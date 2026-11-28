@@ -1,5 +1,10 @@
 # Changelog
 
+## [2026.11.28.08] - 2026-11-28
+
+### Changed
+- **Updated core dependencies and Linux keyring integration.** Updated the ZIP, compression, hashing, regular-expression and SQLite stacks, including bundled SQLite through `rusqlite` 0.43. On Linux, migrated Secret Service key storage to zbus 6's asynchronous client API while preserving Hanstat's existing synchronous key-storage interface and unlock prompts.
+
 ## [2026.11.28.07] - 2026-11-28
 
 ### Fixed

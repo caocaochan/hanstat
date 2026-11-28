@@ -198,9 +198,9 @@ mod imp {
 #[cfg(all(unix, not(target_os = "macos")))]
 mod imp {
     use super::Slot;
+    use futures_util::StreamExt;
     use std::collections::HashMap;
-    use zbus::blocking::Connection;
-    use zbus::zvariant::{ObjectPath, OwnedObjectPath, OwnedValue, Type, Value};
+    use zbus::{Connection, ObjectPath, OwnedObjectPath, OwnedVariant, Type, Variant};
 
     #[derive(Debug, serde::Serialize, serde::Deserialize, Type)]
     struct Secret {
@@ -213,16 +213,14 @@ mod imp {
     #[zbus::proxy(
         interface = "org.freedesktop.Secret.Service",
         default_service = "org.freedesktop.secrets",
-        default_path = "/org/freedesktop/secrets",
-        gen_async = false,
-        blocking_name = "Service"
+        default_path = "/org/freedesktop/secrets"
     )]
     trait Service {
         fn open_session(
             &self,
             algorithm: &str,
-            input: &Value<'_>,
-        ) -> zbus::Result<(OwnedValue, OwnedObjectPath)>;
+            input: &Variant<'_>,
+        ) -> zbus::Result<(OwnedVariant, OwnedObjectPath)>;
         fn search_items(
             &self,
             attributes: HashMap<&str, &str>,
@@ -236,14 +234,12 @@ mod imp {
 
     #[zbus::proxy(
         interface = "org.freedesktop.Secret.Collection",
-        default_service = "org.freedesktop.secrets",
-        gen_async = false,
-        blocking_name = "Collection"
+        default_service = "org.freedesktop.secrets"
     )]
     trait Collection {
         fn create_item(
             &self,
-            properties: HashMap<&str, Value<'_>>,
+            properties: HashMap<&str, Variant<'_>>,
             secret: &Secret,
             replace: bool,
         ) -> zbus::Result<(OwnedObjectPath, OwnedObjectPath)>;
@@ -251,9 +247,7 @@ mod imp {
 
     #[zbus::proxy(
         interface = "org.freedesktop.Secret.Item",
-        default_service = "org.freedesktop.secrets",
-        gen_async = false,
-        blocking_name = "Item"
+        default_service = "org.freedesktop.secrets"
     )]
     trait Item {
         fn get_secret(&self, session: &ObjectPath<'_>) -> zbus::Result<Secret>;
@@ -262,14 +256,12 @@ mod imp {
 
     #[zbus::proxy(
         interface = "org.freedesktop.Secret.Prompt",
-        default_service = "org.freedesktop.secrets",
-        gen_async = false,
-        blocking_name = "Prompt"
+        default_service = "org.freedesktop.secrets"
     )]
     trait Prompt {
         fn prompt(&self, window_id: &str) -> zbus::Result<()>;
         #[zbus(signal)]
-        fn completed(&self, dismissed: bool, result: Value<'_>) -> zbus::Result<()>;
+        fn completed(&self, dismissed: bool, result: Variant<'_>) -> zbus::Result<()>;
     }
 
     fn attributes(s: &Slot) -> HashMap<&'static str, &'static str> {
@@ -282,17 +274,18 @@ mod imp {
 
     struct Session<'c> {
         conn: &'c Connection,
-        service: Service<'c>,
+        service: ServiceProxy<'c>,
         path: OwnedObjectPath,
     }
 
     impl<'c> Session<'c> {
-        fn open(conn: &'c Connection, what: &str) -> Result<Session<'c>, String> {
+        async fn open(conn: &'c Connection, what: &str) -> Result<Session<'c>, String> {
             let none =
                 |e: zbus::Error| format!("No keyring (Secret Service) to keep the {what} in: {e}");
-            let service = Service::new(conn).map_err(none)?;
+            let service = ServiceProxy::new(conn).await.map_err(none)?;
             let (_, path) = service
-                .open_session("plain", &Value::from(""))
+                .open_session("plain", &Variant::from(""))
+                .await
                 .map_err(none)?;
             Ok(Session {
                 conn,
@@ -302,19 +295,20 @@ mod imp {
         }
 
         /// Run a prompt (unlocking the keyring) and wait for the user.
-        fn prompt(&self, prompt: OwnedObjectPath) -> Result<(), String> {
+        async fn prompt(&self, prompt: OwnedObjectPath) -> Result<(), String> {
             if prompt.as_str() == "/" {
                 return Ok(());
             }
-            let p = Prompt::builder(self.conn)
+            let p = PromptProxy::builder(self.conn)
                 .path(prompt)
-                .map_err(err)?
                 .build()
+                .await
                 .map_err(err)?;
-            let mut done = p.receive_completed().map_err(err)?;
-            p.prompt("").map_err(err)?;
+            let mut done = p.receive_completed().await.map_err(err)?;
+            p.prompt("").await.map_err(err)?;
             let signal = done
                 .next()
+                .await
                 .ok_or_else(|| "The keyring's prompt went away".to_owned())?;
             let args = signal.args().map_err(err)?;
             if args.dismissed {
@@ -324,93 +318,112 @@ mod imp {
             }
         }
 
-        fn unlock(&self, path: &OwnedObjectPath) -> Result<(), String> {
-            let (_, prompt) = self.service.unlock(&[path.as_ref()]).map_err(err)?;
-            self.prompt(prompt)
+        async fn unlock(&self, path: &OwnedObjectPath) -> Result<(), String> {
+            let (_, prompt) = self.service.unlock(&[path.as_ref()]).await.map_err(err)?;
+            self.prompt(prompt).await
         }
 
         /// The stored item, unlocked.
-        fn item(&self, s: &Slot) -> Result<Option<OwnedObjectPath>, String> {
-            let (unlocked, locked) = self.service.search_items(attributes(s)).map_err(err)?;
+        async fn item(&self, s: &Slot) -> Result<Option<OwnedObjectPath>, String> {
+            let (unlocked, locked) = self
+                .service
+                .search_items(attributes(s))
+                .await
+                .map_err(err)?;
             if let Some(i) = unlocked.into_iter().next() {
                 return Ok(Some(i));
             }
             let Some(i) = locked.into_iter().next() else {
                 return Ok(None);
             };
-            self.unlock(&i)?;
+            self.unlock(&i).await?;
             Ok(Some(i))
         }
 
-        fn item_proxy(&self, path: OwnedObjectPath) -> Result<Item<'c>, String> {
-            Item::builder(self.conn)
+        async fn item_proxy(&self, path: OwnedObjectPath) -> Result<ItemProxy<'c>, String> {
+            ItemProxy::builder(self.conn)
                 .path(path)
-                .map_err(err)?
                 .build()
+                .await
                 .map_err(err)
         }
     }
 
-    fn connect() -> Result<Connection, String> {
-        Connection::session().map_err(|e| format!("No session bus for the keyring: {e}"))
+    async fn connect() -> Result<Connection, String> {
+        Connection::session()
+            .await
+            .map_err(|e| format!("No session bus for the keyring: {e}"))
     }
 
     pub fn load(s: &Slot) -> Result<Option<String>, String> {
-        let conn = connect()?;
-        let session = Session::open(&conn, s.what)?;
-        let Some(path) = session.item(s)? else {
-            return Ok(None);
-        };
-        let secret = session
-            .item_proxy(path)?
-            .get_secret(&session.path.as_ref())
-            .map_err(err)?;
-        String::from_utf8(secret.value)
-            .map(Some)
-            .map_err(|_| format!("The saved {} is damaged", s.what))
+        zbus::block_on(async {
+            let conn = connect().await?;
+            let session = Session::open(&conn, s.what).await?;
+            let Some(path) = session.item(s).await? else {
+                return Ok(None);
+            };
+            let secret = session
+                .item_proxy(path)
+                .await?
+                .get_secret(&session.path.as_ref())
+                .await
+                .map_err(err)?;
+            String::from_utf8(secret.value)
+                .map(Some)
+                .map_err(|_| format!("The saved {} is damaged", s.what))
+        })
     }
 
     pub fn store(s: &Slot, value: &str) -> Result<(), String> {
-        let conn = connect()?;
-        let session = Session::open(&conn, s.what)?;
-        let collection = session.service.read_alias("default").map_err(err)?;
-        if collection.as_str() == "/" {
-            return Err(format!(
-                "The keyring has no default collection to keep the {} in",
-                s.what
-            ));
-        }
-        session.unlock(&collection)?;
-        let c = Collection::builder(&conn)
-            .path(collection)
-            .map_err(err)?
-            .build()
-            .map_err(err)?;
-        let props = HashMap::from([
-            ("org.freedesktop.Secret.Item.Label", Value::from(s.label)),
-            (
-                "org.freedesktop.Secret.Item.Attributes",
-                Value::from(attributes(s)),
-            ),
-        ]);
-        let secret = Secret {
-            session: session.path.clone(),
-            parameters: Vec::new(),
-            value: value.as_bytes().to_vec(),
-            content_type: "text/plain".to_owned(),
-        };
-        let (_, prompt) = c.create_item(props, &secret, true).map_err(err)?;
-        session.prompt(prompt)
+        zbus::block_on(async {
+            let conn = connect().await?;
+            let session = Session::open(&conn, s.what).await?;
+            let collection = session.service.read_alias("default").await.map_err(err)?;
+            if collection.as_str() == "/" {
+                return Err(format!(
+                    "The keyring has no default collection to keep the {} in",
+                    s.what
+                ));
+            }
+            session.unlock(&collection).await?;
+            let c = CollectionProxy::builder(&conn)
+                .path(collection)
+                .build()
+                .await
+                .map_err(err)?;
+            let props = HashMap::from([
+                ("org.freedesktop.Secret.Item.Label", Variant::from(s.label)),
+                (
+                    "org.freedesktop.Secret.Item.Attributes",
+                    Variant::from(attributes(s)),
+                ),
+            ]);
+            let secret = Secret {
+                session: session.path.clone(),
+                parameters: Vec::new(),
+                value: value.as_bytes().to_vec(),
+                content_type: "text/plain".to_owned(),
+            };
+            let (_, prompt) = c.create_item(props, &secret, true).await.map_err(err)?;
+            session.prompt(prompt).await
+        })
     }
 
     pub fn clear(s: &Slot) -> Result<(), String> {
-        let conn = connect()?;
-        let session = Session::open(&conn, s.what)?;
-        if let Some(path) = session.item(s)? {
-            let prompt = session.item_proxy(path)?.delete().map_err(err)?;
-            session.prompt(prompt)?;
-        }
-        Ok(())
+        zbus::block_on(async {
+            let conn = connect().await?;
+            let session = Session::open(&conn, s.what).await?;
+            if let Some(path) = session.item(s).await? {
+                let prompt = session
+                    .item_proxy(path)
+                    .await?
+                    .delete()
+                    .await
+                    .map_err(err)?;
+                session.prompt(prompt).await?;
+            }
+            Ok(())
+        })
     }
 }
 
