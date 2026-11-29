@@ -25,6 +25,7 @@ mod stats_ui;
 mod style;
 mod theme;
 mod tracker;
+mod translate;
 mod tree;
 mod tts;
 pub(crate) use stats_ui::mins as stats_mins;
@@ -302,6 +303,8 @@ struct Geometry {
 struct TextMenu {
     position: Pos2,
     target: Option<popup::Spot>,
+    /// The sentence under the pointer (`start..end` in `Chapter::chars`), if any.
+    sentence: Option<(u32, u32)>,
 }
 
 pub struct Reader {
@@ -376,6 +379,8 @@ pub struct Reader {
     turned_at: f64,
     /// The dictionary popup.
     dict: popup::Popup,
+    /// Local sentence/selection translation popup.
+    translator: translate::Translator,
     /// The Dictionaries window.
     dicts: dicts_ui::Manager,
     /// Reading aloud.
@@ -626,6 +631,7 @@ impl Reader {
             now: 0.0,
             turned_at: 0.0,
             dict,
+            translator: translate::Translator::default(),
             dicts,
             tts,
             selection_anchor: None,
@@ -1309,7 +1315,18 @@ impl Reader {
     ) {
         let Some(menu) = self.text_menu else { return };
         let has_selection = self.selection.is_some();
-        let (play, export_quote) = egui::Popup::menu(response)
+        let can_translate = hanstat::llm::supported() && (has_selection || menu.sentence.is_some());
+        let translate_label = if has_selection {
+            "Translate selection"
+        } else {
+            "Translate sentence"
+        };
+        let translate_disabled_tip = if !hanstat::llm::supported() {
+            "Local translation is not available on this platform"
+        } else {
+            "Point at a sentence or select text to translate"
+        };
+        let (play, translate, export_quote) = egui::Popup::menu(response)
             .id(id)
             .open_memory(change)
             .at_position(menu.position)
@@ -1320,6 +1337,9 @@ impl Reader {
                 let play = ui
                     .add_enabled(menu.target.is_some(), egui::Button::new("Play from here"))
                     .on_disabled_hover_text("Point at a sentence to start playback there");
+                let translate = ui
+                    .add_enabled(can_translate, egui::Button::new(translate_label))
+                    .on_disabled_hover_text(translate_disabled_tip);
                 #[cfg(test)]
                 {
                     self.probe.text_menu = [Some(copy.rect), Some(play.rect)];
@@ -1329,6 +1349,9 @@ impl Reader {
                     ui.close();
                 }
                 if play.clicked() {
+                    ui.close();
+                }
+                if translate.clicked() {
                     ui.close();
                 }
                 let mut export = false;
@@ -1341,12 +1364,29 @@ impl Reader {
                         ui.close();
                     }
                 }
-                (play.clicked(), export)
+                (play.clicked(), translate.clicked(), export)
             })
-            .map_or((false, false), |menu| menu.inner);
+            .map_or((false, false, false), |menu| menu.inner);
         if play && let Some(spot) = menu.target {
             self.peek_keep();
             self.tts.play_from(spot.spine, spot.src, &self.settings.tts);
+        }
+        if translate {
+            let range = self
+                .selection
+                .clone()
+                .or_else(|| menu.sentence.map(|(a, b)| a..b));
+            if let Some(range) = range
+                && let Some(ch) = self.chapter(self.spine)
+            {
+                let sentences = tts::sentences_of(&ch);
+                if let Some(req) =
+                    translate::build_request(&ch, self.spine, range, &sentences, menu.position)
+                {
+                    self.dict.close();
+                    self.translator.start(req, &response.ctx);
+                }
+            }
         }
         if export_quote && let Some(text) = self.selected_text() {
             let direction = self
@@ -1383,6 +1423,8 @@ impl Reader {
         self.dict.theme.clone_from(&self.settings.popup_theme);
         self.dict.poll();
         self.dict.anchor = None;
+        self.translator.poll();
+        self.translator.anchor = None;
         self.dicts.poll(&ctx, &self.dict);
         self.tts.poll(&self.settings.tts);
         // Anki cards' audio is said by read aloud's voice: the key is looked
@@ -1430,7 +1472,8 @@ impl Reader {
         }
         self.search.poll(now, &ctx);
         let dict_open = self.dict.is_open();
-        let popup_was_open = menus_open || dict_open;
+        let translate_open = self.translator.is_open();
+        let popup_was_open = menus_open || dict_open || translate_open;
         let text_menu_id = egui::Id::unique("reader-text-menu");
         let text_menu_open = egui::Popup::is_id_open(&ctx, text_menu_id);
         let text_input_busy = text_menu_open || self.selection_anchor.is_some();
@@ -1471,6 +1514,8 @@ impl Reader {
                 self.settings_open = false;
             } else if dict_open {
                 self.dict.close_top();
+            } else if translate_open {
+                self.translator.close();
             }
         }
         if self.stats_open
@@ -1791,18 +1836,21 @@ impl Reader {
             };
             if let Some(p) = menu_position {
                 self.dict.close();
-                let target = hit_text(p).and_then(|(src, _, _)| {
+                let hit_sentence = hit_text(p).and_then(|(src, _, _)| {
                     let ch = self.chapter(self.spine)?;
                     let sentences = tts::sentences_of(&ch);
                     let sentence = sentences.get(tts::sentence_at(&sentences, src))?;
-                    sentence.contains(&src).then_some(popup::Spot {
-                        spine: self.spine,
-                        src: sentence.start,
-                    })
+                    sentence.contains(&src).then_some(sentence.clone())
                 });
+                let target = hit_sentence.as_ref().map(|s| popup::Spot {
+                    spine: self.spine,
+                    src: s.start,
+                });
+                let sentence = hit_sentence.map(|s| (s.start, s.end));
                 self.text_menu = Some(TextMenu {
                     position: p,
                     target,
+                    sentence,
                 });
             }
             if menu_position.is_some() || text_menu_open {
@@ -1865,6 +1913,7 @@ impl Reader {
                 self.probe.sides = sides.iter().map(|(i, o, _)| (*i, *o)).collect();
             }
             let highlight = self.dict.highlight(self.spine);
+            let translated = self.translator.highlight(self.spine);
             let stats_line = self.stats_line(crate::reading_stats::now());
             for side in 0..step {
                 let page_rect = g.pages[side];
@@ -1900,6 +1949,14 @@ impl Reader {
                         let r = r.translate(off);
                         painter.rect_filled(r.expand2(hl_pad), 3.0, th.highlight());
                         self.dict.anchor = Some(self.dict.anchor.map_or(r, |a| a.union(r)));
+                    }
+                }
+                if let Some(range) = &translated {
+                    for r in l.char_rects(idx, range.clone()) {
+                        let r = r.translate(off);
+                        painter.rect_filled(r.expand2(hl_pad), 3.0, th.highlight());
+                        self.translator.anchor =
+                            Some(self.translator.anchor.map_or(r, |a| a.union(r)));
                     }
                 }
                 for (i, spoiler) in items {
@@ -1998,6 +2055,7 @@ impl Reader {
                     self.stats_open = false;
                     self.tts.panel_open = false;
                     self.dict.close();
+                    self.translator.close();
                 } else if let Some(t) = hit_link(p) {
                     if let Some(ch) = self.chapter(self.spine)
                         && let Some(tree::LinkTarget::Chapter { path, fragment }) =
@@ -2058,7 +2116,7 @@ impl Reader {
         // the popup scrolls it instead.
         let over_dict = ctx
             .pointer_hover_pos()
-            .is_some_and(|p| self.dict.contains(p));
+            .is_some_and(|p| self.dict.contains(p) || self.translator.contains(p));
         if let Some(g) = geom_for_keys
             && !ctx.text_edit_focused()
             && !egui::Popup::is_any_open(&ctx)
@@ -2144,6 +2202,7 @@ impl Reader {
             let wheel = if over_dict || over_search { 0.0 } else { wheel };
             if fwd || back || home || end || wheel != 0.0 {
                 self.dict.close();
+                self.translator.close();
             }
             if fwd {
                 self.next(&g);
@@ -2214,6 +2273,14 @@ impl Reader {
                 }
             } else {
                 self.dict.close();
+            }
+        }
+        if self.translator.is_open() {
+            if self.translator.highlight(self.spine).is_some() {
+                self.translator
+                    .ui(&ctx, &self.settings.popup_theme, self.settings.size, now);
+            } else {
+                self.translator.close();
             }
         }
         self.tts.popup(self.dict.is_open(), &self.settings.tts);

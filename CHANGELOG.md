@@ -1,5 +1,11 @@
 # Changelog
 
+## [2026.11.29.04] - 2026-11-29
+
+### Added
+
+- **Local sentence and selection translation in the Reader.** Right-click any sentence (or selected passage) in the Reader and choose **Translate sentence** / **Translate selection** to stream a faithful English translation using the existing local Qwen3.5-4B model (`llama-server`), using up to two preceding sentences as context. Shares a single `llama-server` instance with writing-style ratings (auto-unloading after 60 seconds idle), caches translations for the session, and coordinates VRAM with the local TTS voice so smaller GPUs automatically run translation on the CPU or unload idle GPU models instead of running out of memory.
+
 ## [2026.11.29.03] - 2026-11-29
 
 ### Fixed

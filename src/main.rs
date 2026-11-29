@@ -3759,6 +3759,7 @@ impl eframe::App for App {
         self.poll_profiles(true);
         hanstat::saver::flush();
         reading_stats::flush();
+        hanstat::llm::shutdown();
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {

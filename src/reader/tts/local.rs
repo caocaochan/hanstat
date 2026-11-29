@@ -28,7 +28,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Condvar, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
-pub mod gpu;
+pub use hanstat::gpu;
 mod voices;
 pub use voices::{SavedVoice, VoiceStore};
 
@@ -770,10 +770,20 @@ static CAP: AtomicUsize = AtomicUsize::new(usize::MAX);
 /// request ran at 0.4× real time instead of 7.5× on an RTX 5070.
 static SPILL: AtomicBool = AtomicBool::new(false);
 
+/// Graphics memory available on `g` for the local voice, subtracting any
+/// discrete VRAM currently held by the shared `llama-server`.
+fn available_gpu_memory(g: &gpu::Gpu) -> u64 {
+    if g.integrated {
+        g.memory
+    } else {
+        g.memory.saturating_sub(hanstat::llm::gpu_vram_used())
+    }
+}
+
 /// Requests at once the server runs when `asked` for: no more than the
 /// card holds or than worked before. May ask Vulkan (once, briefly).
 pub fn at_once(asked: usize) -> usize {
-    let fit = gpu::gpu().map_or(usize::MAX, |g| fitting(g.memory));
+    let fit = gpu::gpu().map_or(usize::MAX, |g| fitting(available_gpu_memory(g)));
     asked.min(fit).min(CAP.load(Ordering::Relaxed)).max(1)
 }
 
@@ -782,7 +792,7 @@ pub fn at_once(asked: usize) -> usize {
 pub fn at_once_now(asked: usize) -> usize {
     let fit = gpu::known()
         .flatten()
-        .map_or(usize::MAX, |g| fitting(g.memory));
+        .map_or(usize::MAX, |g| fitting(available_gpu_memory(g)));
     asked.min(fit).min(CAP.load(Ordering::Relaxed)).max(1)
 }
 
@@ -900,6 +910,7 @@ pub fn unload() {
         && let Some(s) = g.take()
     {
         s.kill();
+        hanstat::llm::set_external_vram(0);
     }
 }
 
@@ -922,13 +933,20 @@ pub fn server<T>(mode: Mode, parallel: usize, f: impl FnOnce(&Server) -> T) -> R
         let g = SERVER.read().unwrap();
         if let Some(s) = g.as_ref().filter(matches) {
             let r = f(s);
-            if !s.alive() && out_of_memory(&s.log) {
-                // Its first requests' compute buffers didn't fit beside the
-                // KV cache: the next start runs fewer at once, or spills.
-                if s.parallel > 1 {
-                    CAP.fetch_min(s.parallel - 1, Ordering::Relaxed);
-                } else {
-                    SPILL.store(true, Ordering::Relaxed);
+            if !s.alive() {
+                hanstat::llm::set_external_vram(0);
+                if out_of_memory(&s.log) {
+                    // If llama-server was sharing the GPU, release it before
+                    // shrinking our own batch cap or spilling to host memory.
+                    if hanstat::llm::gpu_vram_used() > 0 {
+                        hanstat::llm::release_gpu();
+                    } else if s.parallel > 1 {
+                        // Its first requests' compute buffers didn't fit beside
+                        // the KV cache: the next start runs fewer at once, or spills.
+                        CAP.fetch_min(s.parallel - 1, Ordering::Relaxed);
+                    } else {
+                        SPILL.store(true, Ordering::Relaxed);
+                    }
                 }
             }
             return Ok(r);
@@ -938,6 +956,7 @@ pub fn server<T>(mode: Mode, parallel: usize, f: impl FnOnce(&Server) -> T) -> R
         if g.as_ref().filter(matches).is_none() {
             if let Some(s) = g.take() {
                 s.kill();
+                hanstat::llm::set_external_vram(0);
             }
             *g = Some(start_fitting(mode, asked)?);
         }
@@ -947,16 +966,35 @@ pub fn server<T>(mode: Mode, parallel: usize, f: impl FnOnce(&Server) -> T) -> R
 /// Start the server with as many requests at once as the card holds,
 /// one fewer each time it runs out of graphics memory while loading, and
 /// at one, with what doesn't fit in the computer's memory ([`SPILL`]).
+///
+/// Coordinates VRAM with the shared `llama-server`: on cards too small to
+/// hold both models at once, unloads any GPU `llama-server` first so TTS
+/// gets the full card, and tells `hanstat::llm` how much VRAM TTS holds.
 fn start_fitting(mode: Mode, asked: usize) -> Result<Server, String> {
-    start_from(mode, asked, at_once(asked))
+    hanstat::llm::set_external_vram(memory_needed(1));
+    if hanstat::llm::gpu_vram_used() > 0
+        && gpu::gpu().is_some_and(|g| !hanstat::llm::fits_gpu_alongside(g, memory_needed(1)))
+    {
+        hanstat::llm::release_gpu();
+    }
+    let res = start_from(mode, asked, at_once(asked));
+    if res.is_err() {
+        hanstat::llm::set_external_vram(0);
+    }
+    res
 }
 
 /// [`start_fitting`] trying `n` requests at once first.
 fn start_from(mode: Mode, asked: usize, mut n: usize) -> Result<Server, String> {
     loop {
         let spill = SPILL.load(Ordering::Relaxed);
+        hanstat::llm::set_external_vram(memory_needed(n));
         match Server::start(mode, n, asked, spill) {
             Ok(s) => return Ok(s),
+            Err(Start::OutOfMemory(_)) if hanstat::llm::gpu_vram_used() > 0 => {
+                // Free the shared llama-server's VRAM before degrading TTS.
+                hanstat::llm::release_gpu();
+            }
             Err(Start::OutOfMemory(_)) if n > 1 => {
                 n -= 1;
                 CAP.fetch_min(n, Ordering::Relaxed);
