@@ -206,16 +206,17 @@ impl Settings {
     }
 }
 
-/// Drop any legacy saved place for `book_id` in `reader.json` (used when
-/// resetting a book's reading data so it doesn't fall back to an old place).
-pub(crate) fn forget_position(book_id: &str) {
+/// Drop legacy places in `reader.json` when resetting the reader's saved places.
+pub(crate) fn forget_positions<'a>(ids: impl IntoIterator<Item = &'a str>) -> Result<(), String> {
     if cfg!(test) {
-        return;
+        return Ok(());
     }
     let mut settings = Settings::load();
-    if settings.positions.remove(book_id).is_some() {
-        let _ = settings.save();
+    let mut changed = false;
+    for id in ids {
+        changed |= settings.positions.remove(id).is_some();
     }
+    if changed { settings.save() } else { Ok(()) }
 }
 
 /// Widgets of the settings panel as drawn in the last frame.

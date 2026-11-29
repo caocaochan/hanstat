@@ -1,5 +1,11 @@
 # Changelog
 
+## [2026.11.29.02] - 2026-11-29
+
+### Added
+
+- **Bulk actions in Library Books.** Hover over a row to reveal its checkbox. While books are selected, the Book header offers icon-only Select all, Select none and a menu for marking books read or unread, resetting reading stats and saved positions, recalculating analysis, or removing the selection. Select all follows the current search and filters. One Undo restores the whole removal batch.
+
 ## [2026.11.29.01] - 2026-11-29
 
 ### Fixed

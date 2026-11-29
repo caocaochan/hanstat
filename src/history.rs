@@ -223,25 +223,71 @@ impl History {
     /// Take book `id` out of the list without deleting its cover and word
     /// data, so that [`Self::restore`] can put it back: its place and entry.
     pub fn take(&mut self, id: &str) -> Result<Option<(usize, Entry)>, String> {
-        let Some(i) = self.entries.iter().position(|e| e.id == id) else {
-            return Ok(None);
-        };
-        let e = self.entries.remove(i);
-        self.save().map(|_| Some((i, e)))
+        let mut found = false;
+        let taken = self.take_matching(|e| {
+            let matched = !found && e.id == id;
+            found |= matched;
+            matched
+        })?;
+        Ok(taken.into_iter().next())
+    }
+
+    /// Take a group of books and save the updated list once.
+    pub fn take_matching(
+        &mut self,
+        mut matches: impl FnMut(&Entry) -> bool,
+    ) -> Result<Vec<(usize, Entry)>, String> {
+        let mut taken = Vec::new();
+        let mut index = 0;
+        self.entries.retain_mut(|e| {
+            let remove = matches(e);
+            if remove {
+                taken.push((index, e.clone()));
+            }
+            index += 1;
+            !remove
+        });
+        if !taken.is_empty()
+            && let Err(err) = self.save()
+        {
+            for (index, entry) in taken {
+                self.entries.insert(index, entry);
+            }
+            return Err(err);
+        }
+        Ok(taken)
     }
 
     /// Put back an entry [`Self::take`] took, unless the book has been
     /// recorded again meanwhile.
     pub fn restore(&mut self, i: usize, e: Entry) -> Result<(), String> {
-        if self
-            .entries
-            .iter()
-            .any(|x| x.id == e.id || same_path(&x.path, &e.path))
-        {
-            return Ok(());
+        self.restore_taken(&[(i, e)])
+    }
+
+    /// Restore a group returned by [`Self::take_matching`], in its original order.
+    pub fn restore_taken(&mut self, taken: &[(usize, Entry)]) -> Result<(), String> {
+        let mut inserted = Vec::new();
+        for (index, entry) in taken {
+            if self
+                .entries
+                .iter()
+                .any(|e| e.id == entry.id || same_path(&e.path, &entry.path))
+            {
+                continue;
+            }
+            let index = (*index).min(self.entries.len());
+            self.entries.insert(index, entry.clone());
+            inserted.push(index);
         }
-        self.entries.insert(i.min(self.entries.len()), e);
-        self.save()
+        if !inserted.is_empty()
+            && let Err(err) = self.save()
+        {
+            for index in inserted.into_iter().rev() {
+                self.entries.remove(index);
+            }
+            return Err(err);
+        }
+        Ok(())
     }
 
     /// Delete the cover and word data of a book taken out with
@@ -569,6 +615,24 @@ mod tests {
         h.remove("a").unwrap();
         assert!(!h.cover("a").exists());
         let _ = std::fs::remove_dir_all(p.parent().unwrap());
+    }
+
+    #[test]
+    fn bulk_removal_can_restore_nonadjacent_books_in_order() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("history.json");
+        let (mut h, _) = History::load_from(path.clone());
+        for id in ["d", "c", "b", "a"] {
+            h.record(entry(id, id, 1, 1), true).unwrap();
+        }
+
+        let taken = h
+            .take_matching(|e| matches!(e.id.as_str(), "a" | "c"))
+            .unwrap();
+        let ids = |h: &History| h.entries.iter().map(|e| e.id.clone()).collect::<Vec<_>>();
+        assert_eq!(ids(&History::load_from(path.clone()).0), ["b", "d"]);
+        h.restore_taken(&taken).unwrap();
+        assert_eq!(ids(&History::load_from(path).0), ["a", "b", "c", "d"]);
     }
 
     #[test]

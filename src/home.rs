@@ -922,7 +922,9 @@ impl App {
                         if let Err(e) = rs::save() {
                             self.set_error("reading stats", e);
                         }
-                        reader::forget_position(&target.id);
+                        if let Err(e) = reader::forget_positions([target.id.as_str()]) {
+                            self.set_error("reader position", e);
+                        }
                         let time = ctx.input(|inp| inp.time);
                         self.toast = Some((
                             format!("Reset reading data for “{}”", target.title),

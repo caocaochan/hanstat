@@ -24,7 +24,7 @@ use hanstat::segment::SegmenterKind;
 use hanstat::settings::Settings;
 use hanstat::style;
 use hanstat::update::{self, Release};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
@@ -872,7 +872,7 @@ struct App {
     columns: library_books::ColumnsState,
     /// Which Library files and word data exist, checked in the background.
     exists: Exists,
-    /// A book just removed from the Library, while it can be put back.
+    /// Books just removed from the Library, while they can be put back.
     removed: Option<Removed>,
     /// The Settings window (⚙ in the status bar).
     settings_window: bool,
@@ -1042,11 +1042,9 @@ struct LastRead {
     traditional: bool,
 }
 
-/// A book taken out of the Library with ✖: its place and entry, until when
-/// it can be put back, after which its cover and word data are deleted.
+/// One undo for a Library removal, keeping each book and its original place.
 struct Removed {
-    index: usize,
-    entry: history::Entry,
+    entries: Vec<(usize, history::Entry)>,
     until: f64,
 }
 
@@ -4168,9 +4166,13 @@ impl eframe::App for App {
                 if let Some(r) = &self.removed {
                     undo = ui
                         .button(icons::rich(ui, format!("{ARROW_U_UP_LEFT} Undo")))
-                        .on_hover_text("Put it back in the Library")
+                        .on_hover_text("Restore this removal to the Library")
                         .clicked();
-                    ui.label(format!("Removed “{}” from the Library.", r.entry.title));
+                    let message = match r.entries.as_slice() {
+                        [(_, entry)] => format!("Removed “{}” from the Library.", entry.title),
+                        entries => format!("Removed {} books from the Library.", entries.len()),
+                    };
+                    ui.label(message);
                 }
                 if undo {
                     self.undo_removal();
@@ -7142,7 +7144,7 @@ impl App {
                         "No book in the Library is where it was analysed"
                     });
                 if r.clicked() {
-                    self.recalculate_library(ctx);
+                    self.recalculate_library(None, ctx);
                 }
                 if ui
                     .selectable_label(self.du.open, "Add from DuChinese…")
@@ -7260,9 +7262,15 @@ impl App {
         if !moved.is_empty() {
             // A book removed meanwhile (and not to be put back) keeps no copy.
             let books_dir = self.history.books();
-            for (id, _) in &moved {
-                let kept = self.history.entries.iter().any(|e| e.id == *id)
-                    || self.removed.as_ref().is_some_and(|r| r.entry.id == *id);
+            for (id, path) in &moved {
+                let pending = self
+                    .removed
+                    .as_mut()
+                    .and_then(|r| r.entries.iter_mut().find(|(_, e)| e.id == *id));
+                let kept = self.history.entries.iter().any(|e| e.id == *id) || pending.is_some();
+                if let Some((_, entry)) = pending {
+                    entry.path.clone_from(path);
+                }
                 if !kept {
                     books::delete(&books_dir, id);
                 }
@@ -7325,46 +7333,61 @@ impl App {
         found
     }
 
-    /// Take a book out of the Library; its cover and word data are deleted
-    /// once it can no longer be put back ([`UNDO_SECS`]).
-    fn remove_book(&mut self, id: &str, now: f64) {
+    /// Take books out of the Library together, with a single undo.
+    fn remove_books(&mut self, ids: &BTreeSet<String>, now: f64) {
         self.finish_removal();
-        match self.history.take(id) {
-            Ok(Some((index, entry))) => {
+        match self.history.take_matching(|e| ids.contains(&e.id)) {
+            Ok(entries) if !entries.is_empty() => {
+                for (_, entry) in &entries {
+                    self.columns.unselect(&entry.id);
+                }
                 self.removed = Some(Removed {
-                    index,
-                    entry,
+                    entries,
                     until: now + UNDO_SECS,
                 });
+                self.profiles_version += 1;
             }
-            Ok(None) => {}
+            Ok(_) => {}
             Err(e) => self.history_error = Some(e),
         }
-        self.profiles_version += 1;
     }
 
-    /// Put back the book just removed.
+    fn remove_book(&mut self, id: &str, now: f64) {
+        self.remove_books(&BTreeSet::from([id.to_owned()]), now);
+    }
+
+    /// Put back the books just removed.
     fn undo_removal(&mut self) {
-        let Some(r) = self.removed.take() else { return };
-        if let Err(e) = self.history.restore(r.index, r.entry) {
-            self.history_error = Some(e);
+        let Some(r) = &self.removed else { return };
+        match self.history.restore_taken(&r.entries) {
+            Ok(()) => {
+                self.removed = None;
+                self.profiles_version += 1;
+            }
+            Err(e) => self.history_error = Some(e),
         }
-        self.profiles_version += 1;
     }
 
-    /// The book removed can no longer be put back: delete its cover and word data.
+    /// Finish removing books whose undo period has ended.
     fn finish_removal(&mut self) {
         let Some(r) = self.removed.take() else { return };
-        let id = &r.entry.id;
-        if !self.history.entries.iter().any(|e| e.id == *id) {
+        let mut columns_changed = false;
+        for (_, entry) in r.entries {
+            let id = &entry.id;
+            if self.history.entries.iter().any(|e| e.id == *id) {
+                continue;
+            }
             self.finish_profile_for(id);
             self.history.forget(id);
             self.covers.remove(id);
             self.home_view.forget(id);
             chapter_lengths::forget(id);
             book_series::forget(id);
-            self.columns.forget(id);
+            columns_changed |= self.columns.cols.forget(id);
             self.exists.set(self.history.profile(id), false);
+        }
+        if columns_changed {
+            self.columns.save();
         }
     }
 }
@@ -8058,17 +8081,20 @@ impl App {
         }
     }
 
-    /// Analyse every Library book whose file is still there again, so its row
-    /// reflects the current known words, dictionary and settings.
-    fn recalculate_library(&mut self, ctx: &egui::Context) {
+    /// Reanalyse Library books whose files are still there.
+    fn recalculate_library(&mut self, selected: Option<&BTreeSet<String>>, ctx: &egui::Context) {
         let todo: Vec<BatchItem> = self
             .history
             .entries
             .iter()
+            .filter(|e| selected.is_none_or(|ids| ids.contains(&e.id)))
             .filter(|e| e.path.is_file())
             .map(Self::library_item)
             .collect();
         if todo.is_empty() {
+            if selected.is_some() {
+                self.history_error = Some("The selected books' files are missing.".to_owned());
+            }
             return;
         }
         self.history_error = None;

@@ -5,7 +5,8 @@
 
 use crate::icons::{
     self, ARROW_CLOCKWISE, ARROW_U_UP_LEFT, BOOK_OPEN, CALENDAR, CARET_DOWN, CARET_LEFT,
-    CARET_RIGHT, CARET_UP, CHECK, COLUMNS, DOTS_SIX_VERTICAL, GEAR, PENCIL, STAR, TRASH, X,
+    CARET_RIGHT, CARET_UP, CHECK, COLUMNS, DOTS_SIX_VERTICAL, DOTS_THREE, GEAR, LIST_CHECKS,
+    PENCIL, STAR, TRASH, X,
 };
 use crate::library_columns::{
     self as lc, Columns, Deleted, FieldType, Filter, FilterKind, HistCol, Key, STATS, Val, Value,
@@ -21,13 +22,14 @@ use hanstat::anki::Difficulty;
 use hanstat::history;
 use hanstat::script::Variant;
 use hanstat::search;
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 
 /// The ✔ Read column, and the ✖ column's least width.
 const MARK_COL: f32 = 64.0;
 const REMOVE_COL: f32 = 36.0;
+const SELECT_COL: f32 = 24.0;
 /// The Book column's width when titles are long and columns many.
 const BOOK_MIN: f32 = 140.0;
 const BOOK_FLOOR_MAX: f32 = 280.0;
@@ -54,6 +56,8 @@ pub(crate) struct ColumnsState {
     pub(crate) error: Option<String>,
     /// The reading-stats columns' figures, by book, for a stats revision.
     reading: Option<(u64, Arc<HashMap<String, ReadInfo>>)>,
+    selected: BTreeSet<String>,
+    confirm: Option<(BulkAction, BTreeSet<String>)>,
 }
 
 impl Default for ColumnsState {
@@ -72,11 +76,17 @@ impl Default for ColumnsState {
             rename: None,
             error: None,
             reading: None,
+            selected: BTreeSet::new(),
+            confirm: None,
         }
     }
 }
 
 impl ColumnsState {
+    pub(crate) fn unselect(&mut self, id: &str) {
+        self.selected.remove(id);
+    }
+
     pub(crate) fn cancel_form(&mut self) -> bool {
         self.new_field.take().is_some() || self.rename.take().is_some()
     }
@@ -94,14 +104,10 @@ impl ColumnsState {
 
     /// Book `old` is now `new`: its values follow.
     pub(crate) fn rekey(&mut self, old: &str, new: &str) {
-        if self.cols.rekey(old, new) {
-            self.save();
+        if self.selected.remove(old) {
+            self.selected.insert(new.to_owned());
         }
-    }
-
-    /// A book is gone for good: its values go too.
-    pub(crate) fn forget(&mut self, id: &str) {
-        if self.cols.forget(id) {
+        if self.cols.rekey(old, new) {
             self.save();
         }
     }
@@ -360,11 +366,21 @@ enum Act {
     Read(PathBuf, String, bool),
     Remove(String),
     MarkRead(String),
+    Bulk(BulkAction),
+    Recalculate,
     Sort((HistCol, bool)),
     Filter(HistCol, Filter),
     Value(String, u32, Option<Value>),
     Edit(String, u32, String),
     Page(HistCol),
+}
+
+#[derive(Clone, Copy)]
+enum BulkAction {
+    MarkRead,
+    UnmarkRead,
+    ResetStats,
+    Remove,
 }
 
 /// Today's calendar day (local midnight to midnight), days since 1970-01-01.
@@ -535,6 +551,71 @@ fn describe(c: HistCol, name: &str, f: &Filter) -> String {
         parts.push("has a value".to_owned());
     }
     format!("{name}: {}", parts.join(" · "))
+}
+
+fn selection_tools(
+    ui: &mut egui::Ui,
+    rows: &[usize],
+    data: &Data,
+    selected: &mut BTreeSet<String>,
+    busy: bool,
+) -> Option<Act> {
+    ui.add_space(4.0);
+    let all = ui.small_button(icons::glyph(ui.ctx(), LIST_CHECKS, false));
+    all.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Select all"));
+    if all
+        .on_hover_text("Select all books matching the search and filters")
+        .clicked()
+    {
+        selected.extend(rows.iter().map(|&i| data.entries[i].id.clone()));
+    }
+    let none = ui.small_button(icons::glyph(ui.ctx(), X, false));
+    none.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Select none"));
+    if none.on_hover_text("Select none").clicked() {
+        selected.clear();
+        return None;
+    }
+    let count = selected.len();
+    let marked = selected
+        .iter()
+        .filter(|id| data.read_at.contains_key(*id))
+        .count();
+    let button = egui::Button::new(icons::glyph(ui.ctx(), DOTS_THREE, false)).small();
+    let (menu, action) = egui::containers::menu::MenuButton::from_button(button).ui(ui, |ui| {
+        let actions = [
+            (
+                Act::Bulk(BulkAction::MarkRead),
+                "Mark as read…",
+                count > marked,
+            ),
+            (
+                Act::Bulk(BulkAction::UnmarkRead),
+                "Unmark as read…",
+                marked > 0,
+            ),
+            (
+                Act::Bulk(BulkAction::ResetStats),
+                "Reset reading stats…",
+                true,
+            ),
+            (Act::Recalculate, "Recalculate stats", !busy),
+            (Act::Bulk(BulkAction::Remove), "Remove from Library…", true),
+        ];
+        for (action, label, enabled) in actions {
+            if ui.add_enabled(enabled, egui::Button::new(label)).clicked() {
+                ui.close();
+                return Some(action);
+            }
+        }
+        None
+    });
+    let tip = format!(
+        "Actions for {} selected",
+        crate::plural(count as u64, "book")
+    );
+    menu.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &tip));
+    menu.on_hover_text(tip);
+    action.and_then(|r| r.inner)
 }
 
 /// The filter editor of column `c`: changes `f`, true if it changed.
@@ -814,6 +895,16 @@ impl App {
             rows.reverse();
         }
 
+        let busy = self
+            .batch
+            .as_ref()
+            .is_some_and(|b| b.mode != crate::BatchMode::Auto);
+        let selected = &mut self.columns.selected;
+        if !selected.is_empty() {
+            let matching: HashSet<&str> = rows.iter().map(|&i| entries[i].id.as_str()).collect();
+            selected.retain(|id| matching.contains(id.as_str()));
+        }
+
         let mut acts: Vec<Act> = Vec::new();
         // Pages: the shown columns between the pinned ones, as many as fit.
         let page_cols: Vec<HistCol> = cols
@@ -854,7 +945,7 @@ impl App {
         };
         let book_want = COVER_SIZE.0 + 6.0 + 2.0 * gap + longest + 4.0;
         let book_floor = book_want.clamp(BOOK_MIN, BOOK_FLOOR_MAX);
-        let pinned = READ_COL + MARK_COL + REMOVE_COL + 4.0 * gap + 12.0;
+        let pinned = SELECT_COL + READ_COL + MARK_COL + REMOVE_COL + 5.0 * gap + 12.0;
         let avail = ui.available_width();
         let room = (avail - pinned - book_floor - gap).max(60.0);
         let pages = lc::pack_pages(&widths, room, gap);
@@ -988,11 +1079,13 @@ impl App {
             let hist = &self.history;
             let du = &self.du;
             let edit = &mut self.columns.edit;
+            let table_x = ui.available_rect_before_wrap().x_range();
             let mut tb = TableBuilder::new(ui)
                 // Cells otherwise inherit the top-down layout: text sits at the row top.
                 .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
                 .striped(true)
                 .column(Column::exact(book_w).clip(true))
+                .column(Column::exact(SELECT_COL).clip(true))
                 .column(Column::exact(READ_COL));
             for (_, w) in &shown {
                 tb = tb.column(Column::exact(*w).clip(true));
@@ -1005,7 +1098,13 @@ impl App {
                         {
                             acts.push(Act::Sort(s));
                         }
+                        if !selected.is_empty()
+                            && let Some(act) = selection_tools(ui, &rows, &data, selected, busy)
+                        {
+                            acts.push(act);
+                        }
                     });
+                    h.col(|_| {});
                     h.col(|_| {});
                     for (c, _) in shown.iter().copied().chain([(HistCol::Read, MARK_COL)]) {
                         h.col(|ui| {
@@ -1061,9 +1160,34 @@ impl App {
                         let i = rows[row.index()];
                         let e = &entries[i];
                         let s = &e.stats;
+                        let checked = selected.contains(&e.id);
                         row.col(|ui| {
                             let tex = covers.get_or_request(ctx, &e.id, hist.cover(&e.id));
                             book_cell(ui, i, tex, exists.get(&e.path), du.library_tag(&e.path, data.now), &data, &mut acts);
+                        });
+                        row.col(|ui| {
+                            let y = ui.max_rect().y_range().intersection(ui.clip_rect().y_range());
+                            let bounds = egui::Rect::from_x_y_ranges(table_x, y);
+                            let mut select = checked;
+                            if !checked && !ctx.rect_contains_pointer(ui.layer_id(), bounds)
+                                && !ui.memory(|m| m.has_focus(ui.next_auto_id()))
+                            {
+                                ui.set_opacity(0.0);
+                            }
+                            let r = ui.add(egui::Checkbox::without_text(&mut select));
+                            r.widget_info(|| egui::WidgetInfo::selected(
+                                egui::Role::CheckBox, true, select, format!("Select {}", e.title),
+                            ));
+                            if r.changed() {
+                                if select {
+                                    selected.insert(e.id.clone());
+                                } else {
+                                    selected.remove(&e.id);
+                                    if r.clicked_by(egui::PointerButton::Primary) {
+                                        r.surrender_focus();
+                                    }
+                                }
+                            }
                         });
                         row.col(|ui| {
                             // As on the Overview: the reader takes EPUBs and TXTs.
@@ -1146,6 +1270,13 @@ impl App {
                 }
                 Act::Remove(id) => self.remove_book(&id, ctx.input(|i| i.time)),
                 Act::MarkRead(id) => self.open_read_dialog(&id),
+                Act::Recalculate => {
+                    let ids = self.columns.selected.clone();
+                    self.recalculate_library(Some(&ids), ctx);
+                }
+                Act::Bulk(action) => {
+                    self.columns.confirm = Some((action, self.columns.selected.clone()))
+                }
                 Act::Sort(s) => self.history_sort = s,
                 Act::Filter(c, f) => {
                     self.columns.cols.set_filter(c, f);
@@ -1163,6 +1294,95 @@ impl App {
         }
         if save {
             self.columns.save();
+        }
+        self.confirm_bulk_action(ctx);
+    }
+
+    fn confirm_bulk_action(&mut self, ctx: &egui::Context) {
+        let Some((action, ids)) = &self.columns.confirm else {
+            return;
+        };
+        let count = crate::plural(ids.len() as u64, "book");
+        let (button, question) = match action {
+            BulkAction::MarkRead => (
+                "Mark as read",
+                format!(
+                    "Mark the selected books as read using your current rule? The {}% most frequent words used at least {} times in each newly marked book will count as known.",
+                    self.plan.settings.read_percent, self.plan.settings.read_min_count,
+                ),
+            ),
+            BulkAction::UnmarkRead => (
+                "Unmark as read",
+                format!("Unmark {count} as read and take back the words they taught?"),
+            ),
+            BulkAction::ResetStats => (
+                "Reset",
+                format!(
+                    "Permanently reset reading and listening stats and saved reader positions for {count}?"
+                ),
+            ),
+            BulkAction::Remove => (
+                "Remove",
+                format!(
+                    "Remove {count} from the Library and delete hanstat's copies? You can undo this for {UNDO_SECS:.0} seconds."
+                ),
+            ),
+        };
+        let modal = egui::Modal::new(egui::Id::unique("library-book-selection")).show(ctx, |ui| {
+            ui.set_max_width(420.0);
+            ui.label(question);
+            let confirm = ui.horizontal(|ui| {
+                let mut label = RichText::new(button);
+                if matches!(action, BulkAction::ResetStats | BulkAction::Remove) {
+                    label = label.color(palette::error());
+                }
+                let confirm = ui.button(label).clicked();
+                if ui.button("Cancel").clicked() {
+                    ui.close();
+                }
+                confirm
+            });
+            confirm.inner
+        });
+        if !modal.inner {
+            if modal.should_close() {
+                self.columns.confirm = None;
+            }
+            return;
+        }
+        let Some((action, mut ids)) = self.columns.confirm.take() else {
+            return;
+        };
+        let current: HashSet<&str> = self.history.entries.iter().map(|e| e.id.as_str()).collect();
+        ids.retain(|id| current.contains(id.as_str()));
+        if ids.is_empty() {
+            return;
+        }
+        let now = ctx.input(|i| i.time);
+        let count = crate::plural(ids.len() as u64, "book");
+        match action {
+            BulkAction::MarkRead => self.mark_books_read(&ids, ctx),
+            BulkAction::UnmarkRead => {
+                let count = self.unmark_books_read(ids.iter().map(String::as_str), ctx);
+                self.toast = Some((
+                    format!("Unmarked {} as read", crate::plural(count as u64, "book")),
+                    now + 4.0,
+                ));
+            }
+            BulkAction::ResetStats => {
+                for id in &ids {
+                    rs::reset_book(id);
+                }
+                let saved = rs::save();
+                let positions = crate::reader::forget_positions(ids.iter().map(String::as_str));
+                match saved.and(positions) {
+                    Ok(()) => {
+                        self.toast = Some((format!("Reset reading data for {count}"), now + 4.0))
+                    }
+                    Err(e) => self.set_error("reading stats", e),
+                }
+            }
+            BulkAction::Remove => self.remove_books(&ids, now),
         }
     }
 

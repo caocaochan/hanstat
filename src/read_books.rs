@@ -13,7 +13,7 @@ use hanstat::anki::Knowledge;
 use hanstat::history;
 use hanstat::known::{self, ReadBook};
 use hanstat::profile::Profile;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 
@@ -153,6 +153,103 @@ impl App {
                 self.history_error = Some(e.clone());
             }
         }
+    }
+
+    /// Apply the current reading rule to every selected book with word data.
+    pub(crate) fn mark_books_read(&mut self, ids: &BTreeSet<String>, ctx: &egui::Context) {
+        let (percent, min_count) = (
+            self.plan.settings.read_percent,
+            self.plan.settings.read_min_count,
+        );
+        let marked = self.read_dates();
+        let read = history::now();
+        let mut marks = Vec::new();
+        let mut missing = Vec::new();
+        for entry in &self.history.entries {
+            if !ids.contains(&entry.id) || marked.contains_key(&entry.id) {
+                continue;
+            }
+            let Some(profile) = Profile::load(&self.history.profile(&entry.id)) else {
+                missing.push(entry.title.clone());
+                continue;
+            };
+            let words: Vec<_> = known::read_selection(&profile.words, percent, min_count)
+                .into_iter()
+                .map(|(word, _)| word.clone())
+                .collect();
+            let added = words
+                .iter()
+                .filter(|word| {
+                    self.known
+                        .merged
+                        .as_ref()
+                        .is_none_or(|k| !k.word(word).is_known())
+                })
+                .count();
+            marks.push(ReadBook {
+                id: entry.id.clone(),
+                title: entry.title.clone(),
+                read,
+                percent,
+                min_count,
+                words,
+                added,
+                started: None,
+                finished: None,
+                han: entry.stats.han_total,
+            });
+        }
+        let count = marks.len();
+        if count > 0 {
+            self.edit_known(ctx, |k| {
+                k.read.extend(marks);
+                true
+            });
+            self.toast = Some((
+                format!("Marked {} as read", crate::plural(count as u64, "book")),
+                ctx.input(|i| i.time) + 4.0,
+            ));
+        }
+        if let Some(first) = missing.first() {
+            let detail = if missing.len() == 1 {
+                format!("“{first}” has no word data.")
+            } else {
+                format!(
+                    "{} books have no word data, including “{first}”.",
+                    missing.len()
+                )
+            };
+            self.set_error(
+                "mark as read",
+                format!("{detail} Open or recalculate them first."),
+            );
+        }
+    }
+
+    pub(crate) fn unmark_books_read<'a>(
+        &mut self,
+        ids: impl IntoIterator<Item = &'a str>,
+        ctx: &egui::Context,
+    ) -> usize {
+        let ids: HashSet<_> = ids.into_iter().collect();
+        let mut unmarked = Vec::new();
+        self.edit_known(ctx, |k| {
+            k.read.retain(|book| {
+                if ids.contains(book.id.as_str()) {
+                    unmarked.push(book.id.clone());
+                    false
+                } else {
+                    true
+                }
+            });
+            !unmarked.is_empty()
+        });
+        let path = history::History::path();
+        for id in &unmarked {
+            // Marked again, it is copied again as it is then.
+            let _ = std::fs::remove_file(hanstat::profile::read_copy_path_in(&path, id));
+        }
+        unmarked.len()
     }
 
     /// Open the Mark read window for Library book `id`.
@@ -476,12 +573,7 @@ impl App {
             }
             Some(ReadAct::Unmark) => {
                 self.read_dialog = None;
-                self.edit_known(ctx, |k| k.unset_read(&id));
-                // Marked again, it is copied again as it is then.
-                let _ = std::fs::remove_file(hanstat::profile::read_copy_path_in(
-                    &history::History::path(),
-                    &id,
-                ));
+                self.unmark_books_read([id.as_str()], ctx);
                 self.toast = Some((format!("Unmarked {title}"), time + 3.0));
             }
         }
