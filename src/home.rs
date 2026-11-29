@@ -15,7 +15,7 @@ use crate::icons::{
 use crate::library_reading::{calendar_shades, day_hover, day_level};
 use crate::reader::{self, stats_mins as mins};
 use crate::reading_stats::{self as rs, LeftAt, Summary};
-use crate::{App, HistTab, charts, drop_works, fmt_int, palette};
+use crate::{App, HistTab, charts, drop_works, fmt_int, palette, progress_percent as percent};
 use eframe::egui::{
     self, Align, Align2, Color32, CornerRadius, FontId, Layout, Pos2, Rect, RichText, Sense,
     Shadow, Stroke, StrokeKind, TextureHandle, Ui, UiBuilder, Vec2, pos2, vec2,
@@ -147,6 +147,7 @@ enum Act {
     ResetReading(usize),
     Delete(usize),
     Library(HistTab),
+    ReadingHistory,
     Open,
     Anki,
     Known,
@@ -307,16 +308,6 @@ fn time_left(han: u64, done: f32, cpm: f32) -> Option<String> {
             r => format!("about {} h {r} min left", m / 60),
         }
     })
-}
-
-/// "42%", rounded down, and "<1%" for a start.
-fn percent(p: f32) -> String {
-    let n = (p * 100.0).floor();
-    if p > 0.0 && n < 1.0 {
-        "<1%".to_owned()
-    } else {
-        format!("{n:.0}%")
-    }
 }
 
 /// "today", "yesterday", "3 days ago".
@@ -524,18 +515,23 @@ fn ring(ui: &mut Ui, done: f32, middle: &str, under: &str, hover: &str) {
 }
 
 /// A section's title, its count, and a link at the right.
-fn section_head(ui: &mut Ui, title: &str, count: Option<usize>, link: Option<&str>) -> bool {
+fn section_head(
+    ui: &mut Ui,
+    title: &str,
+    count: Option<usize>,
+    link: Option<(&str, &str)>,
+) -> bool {
     let mut clicked = false;
     ui.horizontal(|ui| {
         ui.label(palette::bold_text(title, 19.0).color(palette::strong()));
         if let Some(n) = count {
             ui.label(
-                RichText::new(n.to_string())
+                RichText::new(fmt_int(n as u64))
                     .size(15.0)
                     .color(palette::weak()),
             );
         }
-        if let Some(l) = link {
+        if let Some((l, hover)) = link {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 clicked = ui
                     .add(
@@ -543,6 +539,7 @@ fn section_head(ui: &mut Ui, title: &str, count: Option<usize>, link: Option<&st
                             .frame(false),
                     )
                     .on_hover_cursor(egui::CursorIcon::PointingHand)
+                    .on_hover_text(hover)
                     .clicked();
             });
         }
@@ -713,9 +710,12 @@ impl App {
                             ui,
                             "Recently read",
                             Some(read),
-                            Some(&format!("See all {CARET_RIGHT}")),
+                            Some((
+                                &format!("See all {CARET_RIGHT}"),
+                                "Show every book with reading stats",
+                            )),
                         ) {
-                            act = Some(Act::Library(HistTab::Stats));
+                            act = Some(Act::ReadingHistory);
                         }
                         ui.add_space(14.0);
                         shelf_row(
@@ -945,6 +945,11 @@ impl App {
             Some(Act::Library(tab)) => {
                 self.show_history = true;
                 self.history_tab = tab;
+            }
+            Some(Act::ReadingHistory) => {
+                self.show_history = true;
+                self.history_tab = HistTab::Stats;
+                self.reading_view.show_history();
             }
             Some(Act::Open) => self.open_dialog(ctx),
             Some(Act::Anki) => self.toggle_anki(ctx),
@@ -1242,7 +1247,7 @@ fn hero_text(
         if let Some(t) = time_left(b.han_total, 0.0, cpm) {
             meta.push(t.replace(" left", " to read"));
         }
-        meta.push(format!("{} characters", fmt_int(b.han_total)));
+        meta.push(crate::plural(b.han_total, "character"));
     }
     if let Some(at) = b.at {
         meta.push(format!(
@@ -1267,10 +1272,12 @@ fn hero_text(
         progress_bar(ui, rect, done.unwrap_or(0.0));
     }
     ui.add_space(24.0);
-    ui.horizontal(|ui| {
+    ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing.x = 12.0;
         if b.readable {
-            let label = if started {
+            let label = if b.finished {
+                format!("{BOOK_OPEN}  Open book")
+            } else if started {
                 format!("{PLAY}  Continue reading")
             } else {
                 format!("{PLAY}  Start reading")
@@ -1312,7 +1319,7 @@ fn today(ui: &mut Ui, sum: &Summary, goal_edit: &mut Option<(u32, u64)>, act: &m
             ui.spacing_mut().item_spacing.y = 3.0;
             ui.add_space(14.0);
             ui.label(
-                RichText::new(format!("{} characters", fmt_int(day.read_chars)))
+                RichText::new(crate::plural(day.read_chars, "character"))
                     .size(14.0)
                     .color(palette::strong()),
             );
@@ -1388,7 +1395,7 @@ fn goal_words(g: &rs::Goal) -> String {
         what.push(format!("{} min", g.minutes));
     }
     if g.chars > 0 {
-        what.push(format!("{} chars", fmt_int(g.chars)));
+        what.push(crate::plural(g.chars, "char"));
     }
     format!("Goal: {} a day", what.join(" + "))
 }
@@ -1564,17 +1571,16 @@ fn year(ui: &mut Ui, sum: &Summary) {
     let days_read = sum
         .days
         .range(first..=sum.today)
-        .filter(|(_, d)| d.read_secs >= rs::DAY_READ_SECS)
+        .filter(|(_, d)| d.read_secs >= 1.0)
         .count();
     ui.horizontal(|ui| {
         ui.label(palette::bold_text(y.to_string(), 19.0).color(palette::strong()));
         ui.label(
-            RichText::new(if read.read_secs >= 60.0 {
+            RichText::new(if days_read > 0 {
                 format!(
-                    "{} read on {} {}",
+                    "{} read on {}",
                     mins(read.read_secs),
-                    days_read,
-                    if days_read == 1 { "day" } else { "days" }
+                    crate::plural(days_read as u64, "day")
                 )
             } else {
                 "nothing read yet".to_owned()
@@ -1624,21 +1630,26 @@ fn year(ui: &mut Ui, sum: &Summary) {
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 3.0;
         ui.label(RichText::new("Less").small().color(weak));
-        for s in shades {
-            let (r, _) = ui.allocate_exact_size(vec2(10.0, 10.0), Sense::hover());
+        for (s, tip) in shades
+            .into_iter()
+            .zip(crate::library_reading::CALENDAR_LEGEND)
+        {
+            let (r, response) = ui.allocate_exact_size(vec2(10.0, 10.0), Sense::hover());
             ui.painter().rect_filled(r, 2.0, s);
+            response.on_hover_text(tip);
         }
         ui.label(RichText::new("More").small().color(weak))
             .on_hover_text("Under 15 min, 15–30, 30–60, an hour or more");
         if sum.goal.is_some() || !sum.goal_days.is_empty() {
             ui.add_space(10.0);
-            let (r, _) = ui.allocate_exact_size(vec2(10.0, 10.0), Sense::hover());
+            let (r, response) = ui.allocate_exact_size(vec2(10.0, 10.0), Sense::hover());
             ui.painter().rect_stroke(
                 r.shrink(0.5),
                 2.0,
                 Stroke::new(1.5, palette::good()),
                 StrokeKind::Inside,
             );
+            response.on_hover_text("Daily reading goal met");
             ui.label(RichText::new("goal met").small().color(weak));
         }
     });
@@ -1685,7 +1696,7 @@ fn totals(
         (
             time,
             "reading",
-            if this_month.read_secs >= 60.0 {
+            if this_month.read_secs >= 1.0 {
                 month_note(mins(this_month.read_secs))
             } else {
                 "none this month".to_owned()
@@ -1700,7 +1711,7 @@ fn totals(
             Some((words, chars)) => (
                 fmt_int(words),
                 "words known",
-                format!("{} characters", fmt_int(chars)),
+                crate::plural(chars, "character"),
             ),
             None => (
                 "–".to_owned(),
@@ -1842,7 +1853,7 @@ fn welcome(ui: &mut Ui, act: &mut Option<Act>) {
             ),
             (
                 "Read",
-                "Read EPUBs here, with a pop-up dictionary. Your reading time and streaks show on this page.",
+                "Read EPUBs and text files here, with a pop-up dictionary. Your reading time and streaks show on this page.",
             ),
         ];
         let wide = w >= 600.0;
@@ -1875,7 +1886,7 @@ fn welcome(ui: &mut Ui, act: &mut Option<Act>) {
                 );
                 if k == 1 {
                     ui.add_space(6.0);
-                    ui.horizontal(|ui| {
+                    ui.horizontal_wrapped(|ui| {
                         if ui
                             .button(icons::rich(ui, format!("{CARDS} Anki…")))
                             .clicked()

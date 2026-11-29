@@ -996,7 +996,8 @@ impl Popup {
             _ => None,
         });
         // ↑ ↓ scroll the topmost popup.
-        let scroll = if level + 1 == self.levels.len() {
+        let topmost = level + 1 == self.levels.len();
+        let scroll = if topmost {
             std::mem::take(&mut self.scroll_lines)
         } else {
             0
@@ -1052,7 +1053,7 @@ impl Popup {
                     .inner_margin(egui::Margin::symmetric(12, 10))
                     .show(ui, |ui| {
                         ui.set_width(inner_w);
-                        if let Some(err) = &cards.browse_error {
+                        if topmost && let Some(err) = &cards.browse_error {
                             ui.label(
                                 RichText::new(format!("Anki browser: {err}"))
                                     .size(size * 0.8)
@@ -1068,7 +1069,7 @@ impl Popup {
                             .min_scrolled_height(max_h)
                             .auto_shrink([false, false]);
                         if fresh {
-                            scroll_area = scroll_area.vertical_scroll_offset(0.0);
+                            scroll_area = scroll_area.scroll_offset(Vec2::ZERO);
                         }
                         let _shown = scroll_area.show(ui, |ui| {
                             #[cfg(test)]
@@ -1093,6 +1094,14 @@ impl Popup {
                                         CardButton::Setup
                                     }
                                 });
+                                if let Some(CardButton::Status(Some(Status::Failed(error)))) = &card
+                                {
+                                    ui.label(
+                                        RichText::new(format!("Could not add to Anki: {error}"))
+                                            .size(size * 0.8)
+                                            .color(look.red),
+                                    );
+                                }
                                 let (click, known_clicked, _button) = header(
                                     ui,
                                     gi,
@@ -1102,6 +1111,7 @@ impl Popup {
                                     show_freq,
                                     card,
                                     known_states[gi],
+                                    topmost && gi == 0,
                                     look,
                                 );
                                 if click.is_some() {
@@ -1396,6 +1406,7 @@ fn header(
     show_freq: bool,
     card: Option<CardButton>,
     known: KnownButton,
+    shortcut: bool,
     look: &Look,
 ) -> (Option<CardClick>, bool, Option<Rect>) {
     let top = ui.cursor().min;
@@ -1405,7 +1416,7 @@ fn header(
     let buttons = 1.0 + card.is_some() as u8 as f32;
     let reserve = buttons * side + (buttons - 1.0) * gap + 8.0;
     let row = ui.allocate_ui_with_layout(
-        vec2(full - reserve, ui.spacing().interact_size.y),
+        vec2((full - reserve).max(1.0), ui.spacing().interact_size.y),
         egui::Layout::left_to_right(egui::Align::Center).with_main_wrap(true),
         |ui| header_text(ui, g, dicts, size, show_freq, look),
     );
@@ -1419,7 +1430,7 @@ fn header(
         card_rect.left()
     };
     let known_rect = Rect::from_min_size(pos2(known_x, y), vec2(side, side));
-    let known_clicked = known_button(ui, known_rect, gi, known, look);
+    let known_clicked = known_button(ui, known_rect, gi, known, shortcut, look);
     let Some(card) = card else {
         return (None, known_clicked, None);
     };
@@ -1433,20 +1444,27 @@ fn header(
 /// An entry's ✓ button: outlined while the word isn't known (a click marks
 /// it), filled green once marked (a click unmarks it), filled in the link
 /// colour when Anki or a word list knows it (not clickable).
-fn known_button(ui: &mut egui::Ui, rect: Rect, gi: usize, state: KnownButton, look: &Look) -> bool {
+fn known_button(
+    ui: &mut egui::Ui,
+    rect: Rect,
+    gi: usize,
+    state: KnownButton,
+    shortcut: bool,
+    look: &Look,
+) -> bool {
     let (fg, filled, enabled, tip, name) = match state {
         KnownButton::Unknown => (
             look.subtle,
             false,
             true,
-            "Mark as known (A)".to_owned(),
+            "Mark as known".to_owned(),
             "Mark known",
         ),
         KnownButton::Marked => (
             look.green,
             true,
             true,
-            "Marked known by you. Click to unmark it (A)".to_owned(),
+            "Marked known by you. Click to unmark it".to_owned(),
             "Known",
         ),
         KnownButton::From(s) => (
@@ -1484,7 +1502,11 @@ fn known_button(ui: &mut egui::Ui, rect: Rect, gi: usize, state: KnownButton, lo
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
     let clicked = resp.clicked();
-    resp.on_hover_text(tip);
+    resp.on_hover_text(if enabled && shortcut {
+        format!("{tip} (A)")
+    } else {
+        tip
+    });
     clicked
 }
 
@@ -1683,7 +1705,7 @@ mod tests {
                             pos2(20.0 + gi as f32 * 40.0, 16.0),
                             vec2(26.0, 26.0),
                         );
-                        known_button(ui, r, gi, *st, &look);
+                        known_button(ui, r, gi, *st, false, &look);
                     }
                 },
             );

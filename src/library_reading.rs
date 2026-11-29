@@ -4,7 +4,7 @@
 //! cards and charts.
 
 use crate::charts::{self, Bar, CalDay};
-use crate::icons::{self, BOOK_OPEN, CARET_LEFT, CARET_RIGHT};
+use crate::icons::{self, CARET_LEFT, CARET_RIGHT};
 use crate::library_stats::{Tile, card, tile_grid};
 use crate::reader::stats_mins as mins;
 use crate::reading_stats::{self as rs, Day, Summary};
@@ -160,11 +160,18 @@ pub(crate) struct ReadingView {
     unit: Unit,
     /// A day in the period shown; `None`: today.
     anchor: Option<i32>,
+    scroll_to_books: bool,
     cache: Option<(u64, i32, Arc<Summary>, rs::TrackerSettings)>,
-    remove: Option<(String, String)>,
+    pub(crate) remove: Option<(String, String)>,
 }
 
 impl ReadingView {
+    pub(crate) fn show_history(&mut self) {
+        self.unit = Unit::All;
+        self.anchor = None;
+        self.scroll_to_books = true;
+    }
+
     fn summary(&mut self) -> (Arc<Summary>, rs::TrackerSettings) {
         let now = rs::now();
         let rev = rs::revision();
@@ -186,11 +193,18 @@ fn speed(d: &Day) -> Option<f64> {
 }
 
 fn plural(n: impl Into<u64>, one: &str) -> String {
-    let n = n.into();
-    format!("{} {one}{}", fmt_int(n), if n == 1 { "" } else { "s" })
+    crate::plural(n.into(), one)
 }
 
 /// The calendar's shades: no reading, then light to dark (blue).
+pub(crate) const CALENDAR_LEGEND: [&str; 5] = [
+    "No reading",
+    "Under 15 min",
+    "15–30 min",
+    "30–60 min",
+    "An hour or more",
+];
+
 pub(crate) fn calendar_shades() -> [egui::Color32; 5] {
     let c = palette::cat();
     let base = c.base;
@@ -268,6 +282,24 @@ impl App {
         let first_day = sum.days.keys().next().copied().unwrap_or(sum.today);
         let view = &mut self.reading_view;
         let period = Period::of(view.unit, view.anchor.unwrap_or(sum.today));
+        if sum.days.is_empty() {
+            if sum.books.is_empty() && std::mem::take(&mut view.scroll_to_books) {
+                ui.scroll_to_cursor(Some(egui::Align::TOP));
+            }
+            ui.label(RichText::new("Reading").size(18.0).strong());
+            ui.label(RichText::new("No reading timed yet. Open a book in the reader to record reading time, speed and streaks.").weak());
+            if let Some(problem) = rs::problem() {
+                ui.colored_label(palette::warn(), problem);
+            }
+            if let Some(id) = self.reading_running(ui, &sum, &set, None) {
+                self.open_book_id(&id, ui.ctx());
+            }
+            if !sum.books.is_empty() {
+                self.reading_books(ui, &sum, &set, None);
+                self.reading_remove_window(ui.ctx());
+            }
+            return;
+        }
         ui.horizontal_wrapped(|ui| {
             ui.label(RichText::new("Reading").size(18.0).strong());
             ui.add_space(16.0);
@@ -320,24 +352,9 @@ impl App {
             }
         });
         ui.add_space(4.0);
-        let problem = rs::problem();
-        if let Some(p) = &problem {
+        if let Some(p) = rs::problem() {
             ui.label(RichText::new(p).color(palette::warn()));
             ui.add_space(4.0);
-        }
-        if sum.days.is_empty() && sum.books.is_empty() {
-            if problem.is_some() {
-                return;
-            }
-            ui.label(icons::rich(
-                ui,
-                RichText::new(format!(
-                    "Nothing timed yet. Open a book with {BOOK_OPEN} Read: the reader times your reading and counts \
-                     the Chinese characters you page past (P pauses it). Your time, speed and streaks show here.",
-                ))
-                .color(palette::weak()),
-            ));
-            return;
         }
         let before = period;
         let period = Period::of(
@@ -462,16 +479,17 @@ impl App {
                 ui.spacing_mut().item_spacing.x = 3.0;
                 let weak = palette::weak();
                 ui.label(RichText::new("Less").small().color(weak));
-                for s in shades {
-                    let (r, _) =
+                for (s, tip) in shades.into_iter().zip(CALENDAR_LEGEND) {
+                    let (r, response) =
                         ui.allocate_exact_size(egui::vec2(11.0, 11.0), egui::Sense::hover());
                     ui.painter().rect_filled(r, 2.0, s);
+                    response.on_hover_text(tip);
                 }
                 ui.label(RichText::new("More").small().color(weak))
                     .on_hover_text("Under 15 min, 15–30, 30–60, an hour or more");
                 if !sum.goal_days.is_empty() || sum.goal.is_some() {
                     ui.add_space(10.0);
-                    let (r, _) =
+                    let (r, response) =
                         ui.allocate_exact_size(egui::vec2(11.0, 11.0), egui::Sense::hover());
                     ui.painter().rect_stroke(
                         r.shrink(0.5),
@@ -479,6 +497,7 @@ impl App {
                         egui::Stroke::new(1.5, palette::good()),
                         egui::StrokeKind::Inside,
                     );
+                    response.on_hover_text("Daily reading goal met");
                     ui.label(RichText::new("goal met").small().color(weak));
                 }
             });
@@ -582,7 +601,11 @@ impl App {
         set: &rs::TrackerSettings,
         period: Option<Period>,
     ) {
+        if std::mem::take(&mut self.reading_view.scroll_to_books) {
+            ui.scroll_to_cursor(Some(egui::Align::TOP));
+        }
         let mut remove = None;
+        let mut open = None;
         // Each book's figures for the period, and the books it has.
         let rows: Vec<(&String, &rs::BookRow, Day)> = sum
             .books
@@ -624,10 +647,7 @@ impl App {
                                 ("Speed", "Characters a minute of reading"),
                                 ("Started", "The first day read"),
                                 ("Finished", "Paged past its last page"),
-                                (
-                                    "Read",
-                                    "Characters read of the book's Chinese characters, all time",
-                                ),
+                                ("Read", "Position in the book. Finished books show 100%."),
                             ] {
                                 let r = ui.strong(h);
                                 if !tip.is_empty() {
@@ -647,7 +667,21 @@ impl App {
                                 } else {
                                     title.to_owned()
                                 };
-                                ui.label(short).on_hover_text(title).context_menu(|ui| {
+                                let entry = self
+                                    .history
+                                    .entries
+                                    .iter()
+                                    .find(|e| e.id.as_str() == id.as_str());
+                                let title_response = if let Some(entry) = entry {
+                                    let response = ui.link(short).on_hover_text(title);
+                                    if response.clicked() {
+                                        open = Some(entry.id.clone());
+                                    }
+                                    response
+                                } else {
+                                    ui.label(short).on_hover_text(title)
+                                };
+                                title_response.context_menu(|ui| {
                                     if ui.button("Remove reading stats…").clicked() {
                                         remove = Some(((*id).clone(), title.to_owned()));
                                         ui.close();
@@ -671,11 +705,20 @@ impl App {
                                     Some(t) => ui.label(rs::date(rs::day_of(t, set))),
                                     None => ui.label(dash()),
                                 };
-                                if b.han_total > 0 {
-                                    let p = (b.totals.read_chars as f64 * 100.0
-                                        / b.han_total as f64)
-                                        .min(100.0);
-                                    ui.label(format!("{p:.0}%"));
+                                let progress = if b.finished.is_some()
+                                    || self.known.settings.read_book(id).is_some()
+                                {
+                                    Some(1.0)
+                                } else if let Some(e) = entry {
+                                    crate::chapter_lengths::saved_progress(id, &e.path, ui.ctx())
+                                } else {
+                                    rs::left_at(id)
+                                        .zip(crate::chapter_lengths::get(id))
+                                        .map(|(at, ch)| crate::chapter_lengths::through(&ch, at))
+                                };
+                                if let Some(p) = progress {
+                                    crate::reading_progress_badge(ui, p)
+                                        .on_hover_text("Reading progress");
                                 } else {
                                     ui.label(dash());
                                 }
@@ -687,6 +730,9 @@ impl App {
         if remove.is_some() {
             self.reading_view.remove = remove;
         }
+        if let Some(id) = open {
+            self.open_book_id(&id, ui.ctx());
+        }
     }
 
     fn reading_remove_window(&mut self, ctx: &egui::Context) {
@@ -694,20 +740,26 @@ impl App {
             return;
         };
         let mut close = false;
+        let mut open = true;
         let bounds = palette::popup_bounds(ctx);
         let max_inner = palette::popup_max_inner(ctx, bounds);
         palette::popup_window(ctx, "Remove reading stats")
+            .id(crate::Win::RemoveReadingStats.layer().id)
+            .open(&mut open)
             .collapsible(false)
             .default_width(400.0_f32.min(max_inner.x))
             .pivot(egui::Align2::CENTER_CENTER)
             .default_pos(bounds.center())
             .show(ctx, |ui| {
                 ui.label(format!(
-                    "Remove the time and characters read in “{title}”? This can't be undone."
+                    "Remove reading and listening stats for “{title}”? This can't be undone."
                 ));
                 ui.add_space(6.0);
                 ui.horizontal(|ui| {
-                    if ui.button("Remove").clicked() {
+                    if ui
+                        .button(RichText::new("Remove").color(palette::error()))
+                        .clicked()
+                    {
                         rs::remove_book(&id);
                         if let Err(e) = rs::save() {
                             self.set_error("reading stats", e);
@@ -719,7 +771,7 @@ impl App {
                     }
                 });
             });
-        if close {
+        if close || !open {
             self.reading_view.remove = None;
         }
     }
@@ -731,7 +783,7 @@ fn goal_words(g: &rs::Goal) -> String {
         what.push(format!("{} min", g.minutes));
     }
     if g.chars > 0 {
-        what.push(format!("{} chars", fmt_int(g.chars)));
+        what.push(plural(g.chars, "char"));
     }
     format!("goal {} a day", what.join(" + "))
 }
@@ -752,15 +804,13 @@ fn reading_tiles(
         None => sum.totals,
         Some(p) => rs::sum_range(&sum.days, p.start, p.end),
     };
-    let days_read = match period {
-        None => sum.days_read,
-        Some(p) => (p.start..p.end).filter(|d| read_day(*d)).count(),
-    };
-    let time = if t.read_secs >= 1.0 {
-        mins(t.read_secs)
-    } else {
-        "–".to_owned()
-    };
+    let days_read = period.map_or(sum.days_read, |p| {
+        sum.days
+            .range(p.start..p.end)
+            .filter(|(_, value)| value.read_secs >= 1.0)
+            .count()
+    });
+    let time = mins(t.read_secs);
     let mut tiles = vec![
         Tile::new(
             "Time read",
@@ -829,7 +879,7 @@ fn reading_tiles(
                 RichText::new(plural(sum.goal_streak.0, "day")),
                 format!("{words} · longest {}", sum.goal_streak.1),
             )
-            .hover("Days in a row the daily goal was met (set in the reader's Stats panel)"),
+            .hover("Days in a row the daily goal was met. Set the goal on Home or in the reader's Stats panel."),
             Some(p) if p.unit == Unit::Day => match rs::goal_in(&sum.goals, p.start) {
                 Some(g) => Tile::new(
                     "Goal",
@@ -844,13 +894,15 @@ fn reading_tiles(
                 let had = |d: &i32| rs::goal_in(&sum.goals, *d).is_some();
                 let n = (p.start..upto).filter(had).count() as u64;
                 let hit = (p.start..upto).filter(|d| met(*d)).count() as u64;
-                Tile::new(
+                if n == 0 {
+                    Tile::new("Goal met", RichText::new("–"), "no goal in this period".to_owned())
+                } else { Tile::new(
                     "Goal met",
                     RichText::new(format!("{hit} of {}", plural(n, "day"))),
                     format!("longest run {}", longest_run(p.start, upto, met)),
-                )
+                ) }
                 .hover(
-                    "Days the daily goal in force then was met (set in the reader's Stats panel)",
+                    "Days the daily goal in force then was met. Set the goal on Home or in the reader's Stats panel.",
                 )
             }
         });
@@ -876,7 +928,7 @@ fn reading_tiles(
             Tile::new(
                 "Listening",
                 RichText::new(mins(t.listen_secs)),
-                format!("{} characters", fmt_int(t.listen_chars)),
+                plural(t.listen_chars, "character"),
             )
             .hover("While read aloud played: kept apart from reading"),
         );
@@ -1225,7 +1277,7 @@ impl App {
                     if let Some(f) = b.finished {
                         hover.push_str(&format!(
                             "\nFinished in the reader {}",
-                            rs::long_date(rs::local_day(f as f64, 0))
+                            rs::long_date(rs::day_of(f, set))
                         ));
                     }
                     let link = self.book_path(&b.id).is_some();
@@ -1477,9 +1529,9 @@ pub(crate) fn book_rows(ui: &mut egui::Ui, id: &str, han_total: u64, cpm: f32, b
     };
     ui.label("Read so far");
     let mut s = format!(
-        "{}, {} characters",
+        "{}, {}",
         mins(t.read_secs),
-        fmt_int(t.read_chars)
+        plural(t.read_chars, "character")
     );
     if total > 0 {
         s.push_str(&format!(

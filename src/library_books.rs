@@ -47,9 +47,9 @@ pub(crate) struct ColumnsState {
     /// had the keyboard yet.
     edit: Option<(String, u32, String, bool)>,
     /// A user column being made: its name and type.
-    new_field: Option<(String, FieldType)>,
+    new_field: Option<(String, FieldType, bool)>,
     /// A user column being renamed.
-    rename: Option<(u32, String)>,
+    rename: Option<(u32, String, bool)>,
     /// Saving failed: shown as an error, once.
     pub(crate) error: Option<String>,
     /// The reading-stats columns' figures, by book, for a stats revision.
@@ -73,6 +73,12 @@ impl Default for ColumnsState {
             error: None,
             reading: None,
         }
+    }
+}
+
+impl ColumnsState {
+    pub(crate) fn cancel_form(&mut self) -> bool {
+        self.new_field.take().is_some() || self.rename.take().is_some()
     }
 }
 
@@ -191,6 +197,8 @@ struct Data<'a> {
     style_off: HashMap<&'a str, f64>,
     read_at: HashMap<String, u64>,
     reading: Arc<HashMap<String, ReadInfo>>,
+    skip_hapax: bool,
+    reading_today: i32,
     /// The series of the books in one with another book: its name and the
     /// volume, and whether it came from the metadata.
     series: HashMap<&'a str, (String, Vec<u32>, bool)>,
@@ -537,6 +545,7 @@ fn filter_editor(
     f: &mut Filter,
     choices: &[String],
     span: (f64, f64),
+    cols: &Columns,
 ) -> bool {
     let before = f.clone();
     let had = f.has_bounds();
@@ -551,7 +560,13 @@ fn filter_editor(
                     ui.checkbox(&mut on, label);
                     if on {
                         let mut x = v.unwrap_or(start);
-                        ui.add(egui::DragValue::new(&mut x).speed(step).suffix(u));
+                        let mut drag = egui::DragValue::new(&mut x).speed(step).suffix(u);
+                        if u == "%" {
+                            drag = drag.range(0.0..=100.0);
+                        } else if matches!(c, HistCol::Field(id) if cols.field(id).is_some_and(|f| f.ty == FieldType::Rating)) {
+                            drag = drag.range(1.0..=5.0).max_decimals(0);
+                        }
+                        ui.add(drag);
                         *v = Some(x);
                     } else {
                         *v = None;
@@ -588,11 +603,7 @@ fn filter_editor(
                     ui.checkbox(&mut on, label);
                     if on {
                         let mut x = v.unwrap_or(start);
-                        ui.add(
-                            egui::DragValue::new(&mut x)
-                                .range(0..=36_500)
-                                .suffix(" days"),
-                        );
+                        ui.add(egui::DragValue::new(&mut x).range(0..=36_500).suffix(" d"));
                         *v = Some(x);
                     } else {
                         *v = None;
@@ -651,7 +662,7 @@ impl App {
         let style_on = self.style_on();
         // Sorted by a column hidden or removed: back to the newest first.
         let (sc, _) = self.history_sort;
-        if !self.columns.cols.is_shown(sc) {
+        if !self.columns.cols.is_shown(sc) || (!style_on && sc == HistCol::Style) {
             self.history_sort = (HistCol::Analysed, true);
         }
         let (col, desc) = self.history_sort;
@@ -751,6 +762,8 @@ impl App {
             style_off,
             read_at: self.read_dates(),
             reading,
+            skip_hapax: self.settings.skip_hapax,
+            reading_today: rs::with(|s| rs::local_day(rs::now(), s.settings.day_start_hour)),
             series,
             now: history::now(),
         };
@@ -773,6 +786,7 @@ impl App {
         let filter_queries: Vec<(HistCol, &Filter, Option<search::Query>)> = cols
             .filters
             .iter()
+            .filter(|(c, _)| style_on || *c != HistCol::Style)
             .map(|(c, f)| {
                 let q = (!f.text.trim().is_empty()).then(|| search::Query::new(&f.text));
                 (*c, f, q)
@@ -785,9 +799,14 @@ impl App {
                 book_matches(&query, &e.title, &e.path, cols.texts(&e.id))
             })
             .filter(|&i| {
-                filter_queries
-                    .iter()
-                    .all(|(c, f, q)| f.passes_with(&data.val(*c, i), today, &day_of, q.as_ref()))
+                filter_queries.iter().all(|(c, f, q)| {
+                    let day = if *c == HistCol::LastRead {
+                        data.reading_today
+                    } else {
+                        today
+                    };
+                    f.passes_with(&data.val(*c, i), day, &day_of, q.as_ref())
+                })
             })
             .collect();
         rows.sort_by_cached_key(|&i| data.key(col, i));
@@ -854,9 +873,9 @@ impl App {
 
         // The row under the header: filters set, and the pager.
         let mut clear_all = false;
-        if !cols.filters.is_empty() || pages.len() > 1 {
+        if !filter_queries.is_empty() || pages.len() > 1 {
             ui.horizontal_wrapped(|ui| {
-                for (c, f) in &cols.filters {
+                for (c, f, _) in &filter_queries {
                     let name = cols.name(*c);
                     let r = ui
                         .add(
@@ -866,7 +885,7 @@ impl App {
                             .small(),
                         )
                         .on_hover_text("Click to change this filter");
-                    let mut nf = f.clone();
+                    let mut nf = (*f).clone();
                     let kind = c.filter_kind(&cols.fields);
                     let mut changed = false;
                     egui::Popup::from_toggle_button_response(&r)
@@ -890,7 +909,8 @@ impl App {
                                     } else {
                                         (0.0, 0.0)
                                     };
-                                    changed = filter_editor(ui, *c, kind, &mut nf, &choices, sp);
+                                    changed =
+                                        filter_editor(ui, *c, kind, &mut nf, &choices, sp, cols);
                                 },
                             );
                         });
@@ -906,7 +926,9 @@ impl App {
                     }
                     ui.add_space(6.0);
                 }
-                if cols.filters.len() > 1 && ui.small_button("Clear filters").clicked() {
+                if (!filter_queries.is_empty() || !query.is_empty())
+                    && ui.small_button("Clear filters").clicked()
+                {
                     clear_all = true;
                 }
                 if pages.len() > 1 {
@@ -921,7 +943,7 @@ impl App {
                         {
                             acts.push(Act::Page(page_cols[pages[page + 1].start]));
                         }
-                        ui.label(format!("{} / {}", page + 1, pages.len()));
+                        ui.label(format!("Columns {} / {}", page + 1, pages.len()));
                         if ui
                             .add_enabled(
                                 page > 0,
@@ -951,7 +973,11 @@ impl App {
 
         if rows.is_empty() {
             ui.label(RichText::new("No book matches the search and filters.").weak());
-            if !cols.filters.is_empty() && ui.button("Clear filters").clicked() {
+            if filter_queries.is_empty()
+                && pages.len() <= 1
+                && !query.is_empty()
+                && ui.button("Clear filters").clicked()
+            {
                 clear_all = true;
             }
         } else {
@@ -1019,7 +1045,7 @@ impl App {
                                         |ui| {
                                             ui.strong(&name);
                                             let choices = if kind == FilterKind::Choice { data.choices(c) } else { Vec::new() };
-                                            changed = filter_editor(ui, c, kind, &mut nf, &choices, span(&data, c));
+                                            changed = filter_editor(ui, c, kind, &mut nf, &choices, span(&data, c), cols);
                                         },
                                     );
                                 });
@@ -1037,7 +1063,7 @@ impl App {
                         let s = &e.stats;
                         row.col(|ui| {
                             let tex = covers.get_or_request(ctx, &e.id, hist.cover(&e.id));
-                            book_cell(ui, e, tex, exists.get(&e.path), du.library_tag(&e.path, data.now), &mut acts);
+                            book_cell(ui, i, tex, exists.get(&e.path), du.library_tag(&e.path, data.now), &data, &mut acts);
                         });
                         row.col(|ui| {
                             // As on the Overview: the reader takes EPUBs and TXTs.
@@ -1098,6 +1124,7 @@ impl App {
         }
 
         if clear_all {
+            self.library_filter.clear();
             self.columns.cols.filters.clear();
             self.columns.save();
         }
@@ -1147,6 +1174,7 @@ impl App {
         let st = &mut self.columns;
         let max_inner = palette::popup_max_inner(ctx, palette::popup_bounds(ctx));
         palette::popup_window(ctx, "Library columns")
+            .id(crate::Win::Columns.layer().id)
             .open(&mut open)
             .collapsible(false)
             .default_width(380.0_f32.min(max_inner.x))
@@ -1160,7 +1188,8 @@ impl App {
                 let mut remove: Option<HistCol> = None;
                 let mut delete: Option<u32> = None;
                 let mut rename_done = false;
-                egui::ScrollArea::vertical().max_height(420.0).show(ui, |ui| {
+                let footer = if st.new_field.is_some() { 180.0 } else { 70.0 };
+                egui::ScrollArea::vertical().max_height((ui.available_height() - footer).max(48.0)).show(ui, |ui| {
                     for i in 0..n {
                         let (c, mut shown) = cols.order[i];
                         let row = ui.horizontal(|ui| {
@@ -1179,19 +1208,25 @@ impl App {
                             {
                                 moved = Some((i, i + 1));
                             }
-                            let renaming = matches!(&st.rename, Some((id, _)) if HistCol::Field(*id) == c);
+                            let renaming = matches!(&st.rename, Some((id, _, _)) if HistCol::Field(*id) == c);
                             if renaming {
-                                if let Some((id, text)) = &mut st.rename {
+                                if let Some((id, text, focus)) = &mut st.rename {
                                     let r = ui.add(egui::TextEdit::singleline(text).desired_width(150.0));
+                                    if std::mem::take(focus) {
+                                        r.request_focus();
+                                    }
                                     let ok = cols.name_free(text, Some(*id));
                                     let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                                    if (ui.add_enabled(ok, egui::Button::new(icons::glyph(ui.ctx(), CHECK, false))).clicked() || (enter && ok))
+                                    let save = ui.add_enabled(ok, egui::Button::new(icons::glyph(ui.ctx(), CHECK, false)))
+                                        .on_hover_text("Rename column")
+                                        .on_disabled_hover_text("Enter a unique column name");
+                                    if (save.clicked() || (enter && ok))
                                         && let Some(f) = cols.fields.iter_mut().find(|f| f.id == *id)
                                     {
                                         f.name = text.trim().to_owned();
                                         rename_done = true;
                                     }
-                                    if ui.small_button("Cancel").clicked() {
+                                    if ui.small_button("Cancel").clicked() || ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
                                         rename_done = true;
                                     }
                                 }
@@ -1220,7 +1255,7 @@ impl App {
                                             delete = Some(id);
                                         }
                                         if ui.small_button(icons::glyph(ui.ctx(), PENCIL, false)).on_hover_text("Rename").clicked() {
-                                            st.rename = Some((id, cols.name(c)));
+                                            st.rename = Some((id, cols.name(c), true));
                                         }
                                     }
                                     c if c.is_stat()
@@ -1290,7 +1325,7 @@ impl App {
                             ui.separator();
                         }
                         if ui.button("Your own…").on_hover_text("A column you name, holding what you enter for each book").clicked() {
-                            st.new_field = Some((String::new(), FieldType::Text));
+                            st.new_field = Some((String::new(), FieldType::Text, true));
                             ui.close();
                         }
                     });
@@ -1304,16 +1339,18 @@ impl App {
                     }
                 });
                 let mut done = false;
-                if let Some((name, ty)) = &mut st.new_field {
+                let type_menu_open = egui::Popup::is_any_open(ui.ctx());
+                if let Some((name, ty, focus)) = &mut st.new_field {
                     ui.separator();
                     ui.strong("New column");
-                    ui.horizontal(|ui| {
+                    let enter = ui.horizontal(|ui| {
                         ui.label("Name");
                         let r = ui.add(egui::TextEdit::singleline(name).desired_width(160.0).hint_text("Author"));
-                        if r.gained_focus() || name.is_empty() {
+                        if std::mem::take(focus) {
                             r.request_focus();
                         }
-                    });
+                        r.lost_focus() && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter))
+                    }).inner;
                     ui.horizontal(|ui| {
                         ui.label("Type");
                         egui::ComboBox::from_id_salt("new-col-type")
@@ -1329,12 +1366,12 @@ impl App {
                         ui.colored_label(palette::warn(), "A column has that name already.");
                     }
                     ui.horizontal(|ui| {
-                        if ui.add_enabled(ok, egui::Button::new("Add")).clicked() {
+                        if ui.add_enabled(ok, egui::Button::new("Add")).on_disabled_hover_text("Enter a unique column name").clicked() || (enter && ok) {
                             cols.add_field(name, *ty);
                             changed = true;
                             done = true;
                         }
-                        if ui.button("Cancel").clicked() {
+                        if ui.button("Cancel").clicked() || (!type_menu_open && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))) {
                             done = true;
                         }
                     });
@@ -1390,12 +1427,14 @@ fn base_width(c: HistCol, cols: &Columns) -> f32 {
 /// The Book cell: the cover, then the title (a link that opens the book).
 fn book_cell(
     ui: &mut egui::Ui,
-    e: &history::Entry,
+    i: usize,
     tex: Option<&egui::TextureHandle>,
     there: bool,
     du_tag: Option<(String, u32)>,
+    data: &Data,
     acts: &mut Vec<Act>,
 ) {
+    let e = &data.entries[i];
     let s = &e.stats;
     let (w, h) = COVER_SIZE;
     match tex {
@@ -1438,6 +1477,9 @@ fn book_cell(
             fmt_int(k.unknown_words)
         ));
         hover.push_str(&format!(", {:.1}% of unique characters", k.unique_chars));
+        if data.skip_hapax {
+            hover.push_str("\nKnown and unknown word figures leave out single-occurrence words.");
+        }
     }
     if s.words_for_98 > 0 {
         hover.push_str(&format!(
@@ -1445,8 +1487,13 @@ fn book_cell(
             fmt_int(s.words_for_98)
         ));
     }
+    let progress = data
+        .progress(i)
+        .map(|p| (p / 100.0) as f32)
+        .or_else(|| chapter_lengths::saved_progress(&e.id, &e.path, ui.ctx()));
     ui.vertical(|ui| {
-        if du_tag.is_some() {
+        ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
+        if du_tag.is_some() || progress.is_some() {
             ui.add_space(6.0);
         }
         if there {
@@ -1457,26 +1504,33 @@ fn book_cell(
             ui.label(RichText::new(&e.title).weak())
                 .on_hover_text(format!("{hover}\n\nThe file is no longer there."));
         }
-        if let Some((progress, new)) = du_tag {
+        if du_tag.is_some() || progress.is_some() {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 4.0;
-                ui.label(
-                    RichText::new("DuChinese")
-                        .small()
-                        .color(palette::highlight()),
-                )
-                .on_hover_text("Imported from DuChinese: new chapters are added as they come out");
-                ui.label(
-                    RichText::new(format!("· {progress}"))
-                        .small()
-                        .color(palette::weak()),
-                );
-                if new > 0 {
+                if let Some(p) = progress {
+                    crate::reading_progress_badge(ui, p).on_hover_text("Reading progress");
+                }
+                if let Some((chapter_progress, new)) = du_tag {
                     ui.label(
-                        RichText::new(format!("· {new} new"))
+                        RichText::new("DuChinese")
                             .small()
-                            .color(palette::accent()),
+                            .color(palette::highlight()),
+                    )
+                    .on_hover_text(
+                        "Imported from DuChinese: new chapters are added as they come out",
                     );
+                    ui.label(
+                        RichText::new(format!("· {chapter_progress}"))
+                            .small()
+                            .color(palette::weak()),
+                    );
+                    if new > 0 {
+                        ui.label(
+                            RichText::new(format!("· {new} new"))
+                                .small()
+                                .color(palette::accent()),
+                        );
+                    }
                 }
             });
         }
@@ -1509,7 +1563,15 @@ fn cell(
         HistCol::Known => match &s.known {
             Some(k) => {
                 ui.label(format!("{:.1}%", k.running_words))
-                    .on_hover_text(format!("Known from {}", k.source));
+                    .on_hover_text(format!(
+                        "Known from {}{}",
+                        k.source,
+                        if data.skip_hapax {
+                            "\nSingle-occurrence words left out."
+                        } else {
+                            ""
+                        }
+                    ));
             }
             None => {
                 ui.label(dash())
@@ -1574,11 +1636,13 @@ fn cell(
         },
         HistCol::LastRead => match v {
             Val::Day(d) => {
-                let ago = today() - d;
+                let ago = data.reading_today - d;
                 ui.label(lc::date_label(d)).on_hover_text(match ago {
                     0 => "Today".to_owned(),
                     1 => "Yesterday".to_owned(),
-                    n => format!("{n} days ago"),
+                    -1 => "Tomorrow".to_owned(),
+                    n if n < 0 => format!("In {}", crate::plural(n.unsigned_abs() as u64, "day")),
+                    n => format!("{} ago", crate::plural(n as u64, "day")),
                 });
             }
             _ => {
@@ -1588,7 +1652,19 @@ fn cell(
         HistCol::Progress => progress_cell(ui, w, i, data),
         HistCol::KnownUnique | HistCol::KnownChars => match v {
             Val::Num(x) => {
-                ui.label(format!("{x:.1}%"));
+                let value = ui.label(format!("{x:.1}%"));
+                if c == HistCol::KnownUnique && data.skip_hapax {
+                    value.on_hover_text("Single-occurrence words left out.");
+                }
+            }
+            _ => {
+                ui.label(dash());
+            }
+        },
+        HistCol::Unknown if data.skip_hapax => match v {
+            Val::Num(x) => {
+                ui.label(fmt_int(x as u64))
+                    .on_hover_text("Single-occurrence words left out.");
             }
             _ => {
                 ui.label(dash());
@@ -1669,11 +1745,7 @@ fn progress_cell(ui: &mut egui::Ui, w: f32, i: usize, data: &Data) {
     }
     ui.vertical(|ui| {
         ui.add_space(10.0);
-        ui.label(if p > 0.0 && p < 1.0 {
-            "<1%".to_owned()
-        } else {
-            format!("{p:.0}%")
-        });
+        ui.label(crate::progress_percent((p / 100.0) as f32));
         let (rect, _) =
             ui.allocate_exact_size(egui::vec2((w - 16.0).max(30.0), 4.0), egui::Sense::hover());
         crate::home::progress_bar(ui, rect, (p / 100.0) as f32);
@@ -1712,6 +1784,12 @@ fn field_cell(
                     && !text.trim().is_empty()
                     && parse_number(text).is_none();
                 if bad {
+                    let tip = "Enter a valid number or leave the cell blank.";
+                    if r.has_focus() {
+                        egui::Tooltip::for_widget(&r).show(|ui| {
+                            ui.colored_label(palette::error(), tip);
+                        });
+                    }
                     ui.painter().rect_stroke(
                         r.rect.expand(1.0),
                         3.0,
@@ -1721,6 +1799,8 @@ fn field_cell(
                 }
                 if esc {
                     *edit = None;
+                } else if bad && r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                    r.request_focus();
                 } else if r.lost_focus() {
                     let t = text.trim();
                     let v = match f.ty {

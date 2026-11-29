@@ -785,6 +785,7 @@ struct App {
     tab: Tab,
     char_filter: String,
     word_filter: String,
+    suggest_filter: String,
     /// The word selected in the Words tab (its key), moved with the arrow keys.
     word_sel: Option<String>,
     /// Its row in the filtered list, to select the row now there if it drops
@@ -797,6 +798,7 @@ struct App {
     cpm: Option<f32>,
     /// `settings` changed by a drag still in progress: saved when it ends.
     settings_unsaved: bool,
+    style_weight_draft: Option<f32>,
     toast: Option<(String, f64)>,
     /// An image export being drawn: its message when done.
     image_job: Option<Receiver<String>>,
@@ -940,10 +942,13 @@ enum Win {
     DuChinese,
     DuSignIn,
     Replace,
+    ResetStats,
+    Columns,
+    RemoveReadingStats,
 }
 
 impl Win {
-    const ALL: [Win; 9] = [
+    const ALL: [Win; 12] = [
         Win::Anki,
         Win::Known,
         Win::Forced,
@@ -953,6 +958,9 @@ impl Win {
         Win::DuChinese,
         Win::DuSignIn,
         Win::Replace,
+        Win::ResetStats,
+        Win::Columns,
+        Win::RemoveReadingStats,
     ];
 
     /// Its layer: the id given to its `egui::Window`.
@@ -967,6 +975,9 @@ impl Win {
             Win::DuChinese => "duchinese-window",
             Win::DuSignIn => "duchinese-sign-in",
             Win::Replace => "replace-book-dialog",
+            Win::ResetStats => "reset-reading-stats",
+            Win::Columns => "library-columns",
+            Win::RemoveReadingStats => "remove-reading-stats",
         });
         egui::LayerId::new(egui::Order::Middle, id)
     }
@@ -1244,6 +1255,7 @@ enum HistTab {
 #[derive(Default)]
 struct PlanState {
     settings: plan::Settings,
+    settings_dragged: bool,
     error: Option<String>,
     /// History ids of the books with a profile, and what they were listed for.
     have: Option<((u64, usize), Vec<String>)>,
@@ -1418,15 +1430,40 @@ struct PlanInputs {
     manual: Option<Vec<String>>,
     /// Target offsets from writing style, by History id (none: 0).
     offsets: Vec<(String, f64)>,
-    /// Learning while reading, the books the reader has a place in:
-    /// (History id, file, spine index, offset, when).
-    reading: Vec<(String, PathBuf, u32, u64, u64)>,
+    /// Learning while reading, the books the reader has a place in.
+    reading: Vec<PlanPlace>,
     /// Learning while reading, the word counts of the books read
     /// ([`read_books::Across::counts`], by `Arc` address; 0: none).
     read_counts: usize,
     /// The series the books name in their metadata, by History id
     /// ([`book_series`]).
     series: Vec<(String, hanstat::series::Meta)>,
+}
+
+#[derive(Clone, PartialEq)]
+struct PlanPlace {
+    id: String,
+    path: PathBuf,
+    plain_text: bool,
+    at: reading_stats::LeftAt,
+}
+
+impl PlanPlace {
+    fn running_word(&self, book: &plan::LibBook) -> Option<u64> {
+        if !self.plain_text && book.has_positions() {
+            let epub = reader::epub::Epub::open(&self.path).ok()?;
+            let href = epub.spine.get(self.at.spine as usize)?;
+            let len = reader::chapter_text_len(&epub, href).max(1);
+            return book.running_word_at(href, self.at.offset as f64 / len as f64);
+        }
+        // TXT profiles have no hrefs, and one TXT section can span several
+        // reader chapters. Approximate from the reader's whole-book position.
+        let lengths = chapter_lengths::get(&self.id).or_else(|| {
+            let book = reader::epub::Epub::open(&self.path).ok()?;
+            Some(chapter_lengths::of_open(&self.id, &book))
+        })?;
+        Some(book.running_word_at_progress(chapter_lengths::through(&lengths, self.at)))
+    }
 }
 
 impl PlanInputs {
@@ -1466,6 +1503,7 @@ struct PlanDone {
     /// With an order set by hand: the planner's own.
     optimised: Option<plan::Path>,
     known_words: usize,
+    path_words: usize,
     secs: f64,
 }
 
@@ -1687,6 +1725,29 @@ enum PlanAction {
     Backfill,
 }
 
+fn plan_left_out(ui: &mut egui::Ui, books: &[(String, String)], action: &mut Option<PlanAction>) {
+    if books.is_empty() {
+        return;
+    }
+    ui.separator();
+    ui.label(RichText::new(format!("Left out ({})", fmt_int(books.len() as u64))).weak());
+    egui::ScrollArea::horizontal()
+        .id_salt("plan-left-out")
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                for (id, title) in books {
+                    if ui
+                        .small_button(icons::rich(ui, format!("{ARROW_U_UP_LEFT} {title}")))
+                        .on_hover_text("Put it back on the path")
+                        .clicked()
+                    {
+                        *action = Some(PlanAction::Include(id.clone()));
+                    }
+                }
+            });
+        });
+}
+
 enum AnkiMsg {
     Opened(Result<anki::Collection, String>),
     Built(Box<Result<anki::Knowledge, String>>),
@@ -1825,8 +1886,12 @@ fn status_colour(s: Status) -> Color32 {
     }
 }
 
-fn status_text(s: Status) -> RichText {
-    let t = RichText::new(s.label());
+fn status_text(s: Status, anki_on: bool) -> RichText {
+    let t = RichText::new(if !anki_on && s == Status::NotInAnki {
+        "Not known"
+    } else {
+        s.label()
+    });
     if s == Status::NotInAnki {
         t.weak()
     } else {
@@ -1858,11 +1923,13 @@ impl Default for App {
             tab: Tab::Overview,
             char_filter: String::new(),
             word_filter: String::new(),
+            suggest_filter: String::new(),
             word_sel: None,
             word_sel_pos: 0,
             word_sel_refill: false,
             cpm: None,
             settings_unsaved: false,
+            style_weight_draft: None,
             toast: None,
             image_job: None,
             suggestions: None,
@@ -2639,6 +2706,10 @@ impl App {
                         .map_or_else(|| "Anki's data folder".to_owned(), |b| b.display().to_string());
                     ui.label(format!("No Anki profiles found in {base}. Use Browse… to pick a collection.anki2."));
                 }
+                changed |= ui
+                    .checkbox(&mut a.settings.match_across_scripts, "Match Traditional ↔ Simplified")
+                    .on_hover_text("Fold Traditional characters to Simplified when matching known words, vocabulary lists and books.")
+                    .changed();
                 let Some(info) = a.info.clone() else { return };
                 // Options and results are pinned to the bottom; the deck and
                 // field lists get whatever height is left and scroll inside it.
@@ -2655,10 +2726,6 @@ impl App {
                     changed |= ui
                         .checkbox(&mut a.settings.include_suspended, "Count suspended cards")
                         .on_hover_text("On: a suspended card counts like any other card. Off: suspended cards are ignored.")
-                        .changed();
-                    changed |= ui
-                        .checkbox(&mut a.settings.match_across_scripts, "Match Traditional ↔ Simplified")
-                        .on_hover_text("Fold both your cards and the book to Simplified (character level) before matching.")
                         .changed();
                 });
                 ui.horizontal_wrapped(|ui| {
@@ -2677,7 +2744,7 @@ impl App {
                         egui::Slider::new(&mut a.settings.mature_stability_days, 1..=365)
                             .logarithmic(true)
                             .prefix("≥ ")
-                            .suffix(" days"),
+                            .suffix(" d"),
                     );
                     // Reclassify once the drag ends, not on every frame of it.
                     changed |= r.drag_stopped() || (r.changed() && !r.dragged());
@@ -2688,25 +2755,26 @@ impl App {
                     let s = &k.summary;
                     ui.add_space(4.0);
                     ui.label(format!(
-                        "{} notes{}{}{}{}",
-                        fmt_int(s.notes),
+                        "{}{}{}{}{}",
+                        plural(s.notes, "note"),
                         if s.notes_without_chinese > 0 {
                             format!(
-                                " ({} have no Chinese in the ticked fields)",
-                                fmt_int(s.notes_without_chinese)
+                                " ({} {} no Chinese in the ticked fields)",
+                                fmt_int(s.notes_without_chinese),
+                                if s.notes_without_chinese == 1 { "has" } else { "have" }
                             )
                         } else {
                             String::new()
                         },
                         if s.suspended_excluded > 0 {
-                            format!(", {} suspended cards ignored", fmt_int(s.suspended_excluded))
+                            format!(", {} ignored", plural(s.suspended_excluded, "suspended card"))
                         } else {
                             String::new()
                         },
                         if s.no_stability > 0 {
                             format!(
-                                ", {} review cards have no FSRS stability and use the {}-day interval",
-                                fmt_int(s.no_stability),
+                                ", {} without FSRS stability counted using the {}-day interval",
+                                plural(s.no_stability, "review card"),
                                 anki::MATURE_IVL
                             )
                         } else {
@@ -2714,8 +2782,8 @@ impl App {
                         },
                         match s.segmenter {
                             Some(k) if s.sentences > 0 => format!(
-                                ", {} sentences split into words ({})",
-                                fmt_int(s.sentences),
+                                ", {} split into words ({})",
+                                plural(s.sentences, "sentence"),
                                 k.label()
                             ),
                             _ => String::new(),
@@ -2762,7 +2830,7 @@ impl App {
                                     ui.add_space(d.depth() as f32 * 18.0);
                                     let mut v = a.settings.deck_selected(d);
                                     if ui
-                                        .checkbox(&mut v, format!("{}  ({} cards)", d.leaf(), d.cards))
+                                        .checkbox(&mut v, format!("{}  ({})", d.leaf(), plural(d.cards, "card")))
                                         .on_hover_text(&d.name)
                                         .changed()
                                     {
@@ -2779,7 +2847,7 @@ impl App {
                         ui.strong("Note types → fields");
                         ui.checkbox(&mut a.show_unused_types, "show unused");
                     });
-                    ui.label(RichText::new("Tick the fields that hold the word (not sentences).").weak());
+                    ui.label(RichText::new("Tick the fields that hold Chinese words or sentences. Sentences are split into words.").weak());
                     egui::ScrollArea::both()
                         .id_salt("anki-types")
                         .auto_shrink([false, true])
@@ -2795,9 +2863,9 @@ impl App {
                                     .filter(|f| a.settings.field_selected(nt, f))
                                     .count();
                                 let title = if n_sel > 0 {
-                                    RichText::new(format!("{}  ({} notes, {n_sel} field(s))", nt.name, nt.notes)).strong()
+                                    RichText::new(format!("{}  ({}, {})", nt.name, plural(nt.notes, "note"), plural(n_sel as u64, "field"))).strong()
                                 } else {
-                                    RichText::new(format!("{}  ({} notes)", nt.name, nt.notes))
+                                    RichText::new(format!("{}  ({})", nt.name, plural(nt.notes, "note")))
                                 };
                                 egui::CollapsingHeader::new(title)
                                     .id_salt(("anki-nt", nt.id))
@@ -2892,7 +2960,7 @@ impl App {
         const FORCED_SHOWN: usize = 5;
         let busy = self.job.is_some();
         let mut words = self.user_words.clone();
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             ui.label("Force a word:");
             let r = ui.add(
                 egui::TextEdit::singleline(&mut self.force_input)
@@ -2903,7 +2971,8 @@ impl App {
             let new = Self::parse_force_input(&self.force_input);
             let add = ui
                 .add_enabled(!busy && !new.is_empty(), egui::Button::new("Add"))
-                .on_hover_text("Always count it as one word, in every book of this language. Several words can be separated by spaces.")
+                .on_hover_text("Count each entry as one word in every book. Separate entries with spaces or commas.")
+                .on_disabled_hover_text(if busy { "Wait for the current analysis to finish" } else { "Enter a word to force" })
                 .clicked();
             if (add || enter) && !busy && !new.is_empty() {
                 for w in new {
@@ -2916,13 +2985,12 @@ impl App {
                     r.request_focus();
                 }
             }
-            if !words.is_empty()
-                && ui
-                    .add_enabled(!busy, egui::Button::new("Remove all"))
-                    .on_hover_text("Remove every forced word of this language (also from the saved list)")
-                    .clicked()
-            {
-                words.clear();
+            if !words.is_empty() {
+                let remove = ui.add_enabled(!busy, egui::Button::new("Remove all"))
+                    .on_hover_text("Remove every word from the saved forced-word list");
+                if palette::confirm_action(&remove, "Remove all forced words?", "Remove all") {
+                    words.clear();
+                }
             }
         });
         if !self.user_words.is_empty() {
@@ -2976,7 +3044,7 @@ impl App {
             .default_width(420.0_f32.min(max_w))
             .show(ctx, |ui| {
                 ui.label(
-                    "Each forced word always counts as one word, in every book of this language: use it for a name the \
+                    "Each forced word always counts as one word in every book. Use it for a name the \
                      segmenter splits or glues to its neighbours (蒋舸没, 蒋舸问). Saved between runs.",
                 );
                 ui.add_space(4.0);
@@ -3282,9 +3350,8 @@ impl App {
             }
             ui.label(
                 RichText::new(
-                    "Words that occur once in a book (many are rare words, typos or segmenter splits you'd guess or skip) \
-                     don't count toward the words you know, the difficulty or the reading path, known or not. \
-                     The word counts and coverage table still include them.",
+                    "This applies to known and unknown word counts, difficulty, Reading path and Library vocabulary statistics. \
+                     A book's total and unique word counts and its Overview coverage table include every word.",
                 )
                 .weak()
                 .small(),
@@ -3392,7 +3459,7 @@ impl App {
             }
             ui.label(
                 RichText::new(
-                    "Chinese books only. Rates how hard a book's prose is to read when you know its words \
+                    "Rates how hard a book's prose is to read when you know its words \
                      (sentence structure, written and classical register, rhetoric and description, what you must infer) \
                      from four samples, shown as a percentage of the rated books in your Library (50% is their median) and a word: plain, typical, literary or very literary. \
                      It counts toward each book's difficulty, with the words you know, and toward the reading path.",
@@ -3435,11 +3502,12 @@ impl App {
                 style::TYPICAL,
                 style::DEFAULT_WEIGHT
             );
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 ui.label("Weight").on_hover_text(icons::rich(ui, hover.as_str()));
+                let mut weight = self.style_weight_draft.unwrap_or(self.settings.style_weight);
                 if ui
                     .add(
-                        egui::DragValue::new(&mut self.settings.style_weight)
+                        egui::DragValue::new(&mut weight)
                             .range(0.0..=10.0)
                             .speed(0.05)
                             .max_decimals(1)
@@ -3447,18 +3515,15 @@ impl App {
                     )
                     .on_hover_text(icons::rich(ui, hover.as_str()))
                     .changed()
-                    && let Err(e) = self.settings.save()
                 {
-                    self.set_error("settings", e);
+                    self.style_weight_draft = Some(weight);
+                    ui.ctx().request_repaint();
                 }
             });
             ui.separator();
             let books = &self.history.entries;
             let rated = books.iter().filter(|e| self.style.store.get(&e.id).is_some()).count();
-            ui.label(format!(
-                "{rated} of the {} books in the Library are rated.",
-                books.len()
-            ));
+            ui.label(format!("Books rated: {} of {}", fmt_int(rated as u64), fmt_int(books.len() as u64)));
             if let Some(place) = self.style.rater.as_ref().and_then(|r| r.placement()) {
                 ui.label(RichText::new(format!("The model runs with {place}.")).weak())
                     .on_hover_text(
@@ -3499,7 +3564,7 @@ impl App {
                 .filter_map(|e| self.style.skipped.get(&e.id).map(|w| format!("{}: {w}", e.title)))
                 .collect();
             if !skipped.is_empty() {
-                ui.label(RichText::new(format!("{} could not be rated.", skipped.len())).weak())
+                ui.label(RichText::new(format!("{} could not be rated.", plural(skipped.len() as u64, "book"))).weak())
                     .on_hover_text(skipped.join("\n"));
             }
             let phase = self.style.rater.as_ref().map(|r| r.phase());
@@ -3522,20 +3587,22 @@ impl App {
                 again = ui
                     .add_enabled(
                         unrated > 0 && !busy,
-                        egui::Button::new(if unrated == 1 {
-                            "Rate the book without a rating".to_owned()
+                        egui::Button::new(if unrated == 0 {
+                            "Rate unrated books".to_owned()
                         } else {
-                            format!("Rate the {unrated} books without a rating")
+                            format!("Rate {} without a rating", plural(unrated as u64, "book"))
                         }),
                     )
                     .on_hover_text(
-                        "Start the rater afresh, with a new log, and try every Chinese book in the Library \
+                        "Start the rater afresh, with a new log, and try every book in the Library \
                          that has no rating yet, those that failed included.",
                     )
-                    .on_disabled_hover_text(if busy {
+                    .on_disabled_hover_text(if books.is_empty() {
+                        "Add a book to the Library first."
+                    } else if busy {
                         "Still rating: the books without a rating are waiting their turn."
                     } else {
-                        "Every Chinese book in the Library is rated."
+                        "Every book in the Library is rated."
                     })
                     .clicked();
                 let log = style::Log::path();
@@ -3705,6 +3772,17 @@ impl eframe::App for App {
         }
         palette::set_dark(ui.visuals().dark_mode);
         let now = ctx.input(|i| i.time);
+        if !ctx.input(|i| i.pointer.any_down()) {
+            if let Some(weight) = self.style_weight_draft.take() {
+                self.settings.style_weight = weight;
+                self.settings_unsaved = true;
+            }
+            if std::mem::take(&mut self.plan.settings_dragged)
+                && let Err(e) = self.plan.settings.save()
+            {
+                self.plan.error = Some(e);
+            }
+        }
         self.poll_job(&ctx);
         self.poll_report(false);
         self.poll_profiles(false);
@@ -3874,9 +3952,16 @@ impl eframe::App for App {
                                 .on_disabled_hover_text("An image is being saved")
                                 .clicked()
                         };
-                        let Some(r) = self.report.as_ref().filter(|_| !on_home) else {
+                        let Some(r) = self.report.as_ref().filter(|_| !on_home && !self.show_history) else {
                             if library_button(ui) {
                                 image = Some(png_report::ImageExport::Library);
+                                ui.close();
+                            }
+                            if self.show_history && !self.user_words.is_empty()
+                                && ui.button("Forced words as user dictionary (TXT)…").clicked()
+                                && let Some(message) = save("dictionary.txt", "txt", self.user_words.join("\n") + "\n")
+                            {
+                                self.toast = Some((message, ui.input(|i| i.time) + 3.0));
                                 ui.close();
                             }
                             return;
@@ -3924,11 +4009,11 @@ impl eframe::App for App {
                         ui.separator();
                         if ui.button("Copy unique characters").clicked() {
                             ctx.copy_text(r.char_freq.iter().map(|x| x.0).collect());
-                            msg = Some(format!("Copied {} characters", r.char_freq.len()));
+                            msg = Some(format!("Copied {}", plural(r.char_freq.len() as u64, "character")));
                         }
                         if ui.button("Copy unique words (one per line)").clicked() {
                             ctx.copy_text(r.word_freq.iter().map(|x| x.0.as_str()).collect::<Vec<_>>().join("\n"));
-                            msg = Some(format!("Copied {} words", r.word_freq.len()));
+                            msg = Some(format!("Copied {}", plural(r.word_freq.len() as u64, "word")));
                         }
                         if let Some(m) = msg {
                             self.toast = Some((m, ui.input(|i| i.time) + 3.0));
@@ -3997,7 +4082,7 @@ impl eframe::App for App {
 
                         let hover = "Words always segmented as single words, saved between runs. Add them here or from the Suggested words tab.";
                         if ui
-                            .selectable_label(self.forced_window, icons::rich(ui, format!("{BOOK_BOOKMARK} {} forced words", self.user_words.len())))
+                            .selectable_label(self.forced_window, icons::rich(ui, format!("{BOOK_BOOKMARK} {}", plural(self.user_words.len() as u64, "forced word"))))
                             .on_hover_text(self.shortcuts.hint(&ctx, Action::ForcedWords, hover))
                             .clicked()
                         {
@@ -4008,8 +4093,8 @@ impl eframe::App for App {
                     ui.separator();
                     let anki_label = match &self.anki.knowledge {
                         Some(k) if self.anki.settings.enabled => format!(
-                            "{CARDS} Anki: {} known words",
-                            fmt_int(k.summary.words.known())
+                            "{CARDS} Anki: {}",
+                            plural(k.summary.words.known(), "known word")
                         ),
                         _ => format!("{CARDS} Anki…"),
                     };
@@ -4435,11 +4520,11 @@ impl App {
             Action::Home => self.go_home(),
             Action::Library => self.show_history = !self.show_history,
             Action::Filter => {
-                if self.show_history || self.report.is_none() {
-                    self.show_history = true;
-                    if self.history_tab == HistTab::Stats {
+                if self.show_history || self.on_home() || self.report.is_none() {
+                    if !self.show_history || self.history_tab == HistTab::Stats {
                         self.history_tab = HistTab::Books;
                     }
+                    self.show_history = true;
                 } else if !matches!(self.tab, Tab::Characters | Tab::Words) {
                     self.switch_tab(Tab::Words, ctx);
                 }
@@ -4504,6 +4589,15 @@ impl App {
                 .pending_open
                 .as_ref()
                 .is_some_and(|p| p.current.is_some()),
+            Win::ResetStats => self.reset_stats,
+            Win::Columns => {
+                self.columns.window_open && self.show_history && self.history_tab == HistTab::Books
+            }
+            Win::RemoveReadingStats => {
+                self.reading_view.remove.is_some()
+                    && self.show_history
+                    && self.history_tab == HistTab::Stats
+            }
         }
     }
 
@@ -4525,6 +4619,13 @@ impl App {
             Some(Win::DuChinese) => self.du.open = false,
             Some(Win::DuSignIn) => self.du.close_sign_in(),
             Some(Win::Replace) => self.pending_open = None,
+            Some(Win::ResetStats) => self.reset_stats = false,
+            Some(Win::Columns) => {
+                if !self.columns.cancel_form() {
+                    self.columns.window_open = false;
+                }
+            }
+            Some(Win::RemoveReadingStats) => self.reading_view.remove = None,
             None => {}
         }
     }
@@ -4580,6 +4681,7 @@ impl App {
         let bounds = palette::popup_bounds(ctx);
         let max_inner = palette::popup_max_inner(ctx, bounds);
         palette::popup_window(ctx, "Reset all reading stats")
+            .id(Win::ResetStats.layer().id)
             .collapsible(false)
             .open(&mut open)
             .default_width(420.0_f32.min(max_inner.x))
@@ -4900,7 +5002,7 @@ impl App {
 
                 ui.horizontal(|ui| {
                     ui.strong("Word lists");
-                    if ui.button(icons::rich(ui, format!("{FOLDER_OPEN} Import TXT…"))).clicked()
+                    if ui.button(icons::rich(ui, format!("{FOLDER_OPEN} Import lists…"))).on_hover_text("Import word lists from TXT, CSV or TSV files").clicked()
                         && let Some(paths) = rfd::FileDialog::new()
                             .add_filter("Word lists", &["txt", "csv", "tsv"])
                             .add_filter("All files", &["*"])
@@ -4930,8 +5032,9 @@ impl App {
                             egui::Grid::new("known-lists-grid").striped(true).spacing([16.0, 4.0]).show(ui, |ui| {
                                 for (i, l) in k.settings.lists.iter().enumerate() {
                                     ui.label(&l.name).on_hover_text(l.path.display().to_string());
-                                    ui.label(format!("{} words", fmt_int(l.words.len() as u64)));
-                                    if ui.small_button(icons::glyph(ui.ctx(), X, false)).on_hover_text("Remove this list").clicked() {
+                                    ui.label(plural(l.words.len() as u64, "word"));
+                                    let button = ui.small_button(icons::glyph(ui.ctx(), X, false)).on_hover_text("Remove this list");
+                                    if palette::confirm_action(&button, format!("Remove “{}” from Known words?", l.name), "Remove list") {
                                         remove = Some(i);
                                     }
                                     ui.end_row();
@@ -4954,19 +5057,17 @@ impl App {
 
                 ui.separator();
                 ui.horizontal(|ui| {
-                    ui.strong(format!("Marked in the Words tab ({})", fmt_int(k.settings.marked.len() as u64)));
-                    if !k.settings.marked.is_empty()
-                        && ui
-                            .small_button("Clear all")
-                            .on_hover_text("Unmark every word you marked with +")
-                            .clicked()
-                    {
-                        k.settings.marked.clear();
-                        changed = true;
+                    ui.strong(format!("Manually marked words ({})", fmt_int(k.settings.marked.len() as u64)));
+                    if !k.settings.marked.is_empty() {
+                        let button = ui.small_button("Clear all").on_hover_text("Unmark every word you marked with +");
+                        if palette::confirm_action(&button, "Unmark all manually marked words?", "Clear all") {
+                            k.settings.marked.clear();
+                            changed = true;
+                        }
                     }
                 });
                 if k.settings.marked.is_empty() {
-                    ui.label(RichText::new("Click + next to a word in the Words tab to mark it known.").weak());
+                    ui.label(RichText::new("Use + next to a word to mark it known.").weak());
                 } else {
                     let mut unmark = None;
                     egui::ScrollArea::vertical()
@@ -5007,17 +5108,16 @@ impl App {
                         .show(ui, |ui| {
                             ui.horizontal_wrapped(|ui| {
                                 for b in k.settings.read.iter().rev() {
-                                    if ui
+                                    let button = ui
                                         .small_button(icons::rich(ui, format!("{} {X}", b.title)))
                                         .on_hover_text(format!(
-                                            "{} words ({}% of those read {}+ times), marked read {}. Click to unmark it and take them back.",
-                                            fmt_int(b.words.len() as u64),
+                                            "{} ({}% of those read {}+ times), marked read {}. Click to unmark the book and take back its words.",
+                                            plural(b.words.len() as u64, "word"),
                                             b.percent,
                                             b.min_count,
                                             history::date(b.read)
-                                        ))
-                                        .clicked()
-                                    {
+                                        ));
+                                    if palette::confirm_action(&button, format!("Unmark “{}” as read and take back the words it taught?", b.title), "Unmark book") {
                                         unread = Some(b.id.clone());
                                     }
                                 }
@@ -5038,16 +5138,16 @@ impl App {
                         let l = &m.listed;
                         ui.label(if anki_on {
                             format!(
-                                "{} distinct words marked known; {} of them are not young/mature in Anki, adding {} characters.",
-                                fmt_int(l.words),
+                                "{} marked known. {} beyond young and mature Anki cards, adding {}.",
+                                plural(l.words, "distinct word"),
                                 fmt_int(l.new_words),
-                                fmt_int(l.new_chars)
+                                plural(l.new_chars, "character")
                             )
                         } else {
                             format!(
-                                "{} distinct words marked known ({} characters). Anki is off, so only these count.",
-                                fmt_int(l.words),
-                                fmt_int(l.new_chars)
+                                "{} marked known ({}).",
+                                plural(l.words, "distinct word"),
+                                plural(l.new_chars, "character")
                             )
                         });
                     }
@@ -5091,15 +5191,19 @@ impl App {
     }
 }
 
-fn anki_filter_combo(ui: &mut egui::Ui, f: &mut AnkiFilter, available: bool) {
-    if !available {
+fn anki_filter_combo(ui: &mut egui::Ui, f: &mut AnkiFilter, anki_on: Option<bool>) {
+    let Some(anki_on) = anki_on else {
         return;
+    };
+    let available = |f| anki_on || !matches!(f, AnkiFilter::Is(s) if s != Status::Listed);
+    if !available(*f) {
+        *f = AnkiFilter::All;
     }
     ui.label("Known:");
     egui::ComboBox::from_id_salt("anki-filter")
         .selected_text(f.label())
         .show_ui(ui, |ui| {
-            for o in AnkiFilter::OPTIONS {
+            for o in AnkiFilter::OPTIONS.into_iter().filter(|&f| available(f)) {
                 ui.selectable_value(f, o, o.label());
             }
         });
@@ -5224,6 +5328,26 @@ fn fmt_int(n: u64) -> String {
     out
 }
 
+fn plural(n: u64, noun: &str) -> String {
+    format!("{} {noun}{}", fmt_int(n), if n == 1 { "" } else { "s" })
+}
+
+fn progress_percent(fraction: f32) -> String {
+    let percent = (fraction * 100.0).floor();
+    if fraction > 0.0 && percent < 1.0 {
+        "<1%".to_owned()
+    } else {
+        format!("{percent:.0}%")
+    }
+}
+
+fn reading_progress_badge(ui: &mut egui::Ui, fraction: f32) -> egui::Response {
+    ui.label(icons::rich(
+        ui,
+        RichText::new(format!("{BOOK_OPEN} {}", progress_percent(fraction))).strong(),
+    ))
+}
+
 /// Counts by Anki status (the Anki window's summary of the selection).
 fn status_grid(ui: &mut egui::Ui, id: &str, rows: &[(&str, &ByStatus)]) {
     let cols = [Status::Mature, Status::Young, Status::Learning, Status::New];
@@ -5235,7 +5359,7 @@ fn status_grid(ui: &mut egui::Ui, id: &str, rows: &[(&str, &ByStatus)]) {
             ui.label("");
             ui.strong("Known").on_hover_text("Young + mature");
             for s in cols {
-                ui.label(status_text(s).strong());
+                ui.label(status_text(s, true).strong());
             }
             ui.end_row();
             for (label, b) in rows {
@@ -5247,47 +5371,6 @@ fn status_grid(ui: &mut egui::Ui, id: &str, rows: &[(&str, &ByStatus)]) {
                 ui.end_row();
             }
         });
-}
-
-fn big_stat(ui: &mut egui::Ui, title: &str, value: u64, sub: &str) {
-    stat_tile(ui, title, RichText::new(fmt_int(value)), sub);
-}
-
-fn stat_tile(ui: &mut egui::Ui, title: &str, value: RichText, sub: &str) -> egui::Response {
-    stat_tile_info(ui, title, value, sub, None)
-}
-
-/// A tile with an ⓘ beside its title that shows `info` when clicked.
-fn stat_tile_info(
-    ui: &mut egui::Ui,
-    title: &str,
-    value: RichText,
-    sub: &str,
-    info: Option<&dyn Fn(&mut egui::Ui)>,
-) -> egui::Response {
-    palette::card()
-        .show(ui, |ui| {
-            ui.set_min_width(222.0);
-            ui.vertical(|ui| {
-                ui.spacing_mut().item_spacing.y = 2.0;
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new(title).size(12.5).color(palette::weak()));
-                    if let Some(f) = info {
-                        info_button(ui, |ui| f(ui));
-                    }
-                });
-                ui.add_space(2.0);
-                ui.label(
-                    value
-                        .size(30.0)
-                        .family(egui::FontFamily::Name(palette::BOLD.into()))
-                        .strong(),
-                );
-                ui.add_space(2.0);
-                ui.label(icons::rich(ui, RichText::new(sub).color(palette::weak())));
-            });
-        })
-        .response
 }
 
 /// A card with a title over `body`, filling the width it is given.
@@ -5386,7 +5469,8 @@ impl App {
             .unwrap_or(0);
         if rec > 0 {
             let msg = format!(
-                "{LIGHTBULB} {rec} likely names/terms are being split by the segmenter, which inflates unique words. Review them in Suggested words."
+                "{LIGHTBULB} Review {} in Suggested words for names and terms split by the segmenter.",
+                plural(rec as u64, "recommended candidate")
             );
             if ui
                 .link(icons::rich(ui, RichText::new(msg).color(palette::warn())))
@@ -5408,14 +5492,18 @@ impl App {
                 Some(s) => (
                     format!("{} · {}", scale.pct(s.score), s.label()),
                     format!(
-                        "Writing style {} against the {} rated books of your Library (50% is their median). \
+                        "Writing style {} against {} in your Library (50% is the median). \
                          The model's own rating: {:.2} on its scale of 1–9 (typical {:.2}); \
                          samples at 30, 45, 60 and 75% of the text: {}",
                         scale.pct(s.score),
-                        scale.books,
+                        plural(scale.books as u64, "rated book"),
                         s.score,
                         style::TYPICAL,
-                        s.samples.iter().map(|x| format!("{x:.2}")).collect::<Vec<_>>().join(", ")
+                        s.samples
+                            .iter()
+                            .map(|x| format!("{x:.2}"))
+                            .collect::<Vec<_>>()
+                            .join(", ")
                     ),
                 ),
                 None => match self.style.skipped.get(id) {
@@ -5434,6 +5522,21 @@ impl App {
         let skip_hapax = self.settings.skip_hapax;
         let image_busy = self.image_busy();
         let traditional_variant = r.variant == Variant::Traditional;
+        let progress = self
+            .report_id
+            .as_deref()
+            .zip(self.path.as_deref())
+            .and_then(|(id, path)| {
+                if self.known.settings.read_book(id).is_some()
+                    || reading_stats::with(|s| {
+                        s.books.get(id).is_some_and(|b| b.finished.is_some())
+                    })
+                {
+                    Some(1.0)
+                } else {
+                    chapter_lengths::saved_progress(id, path, ui.ctx())
+                }
+            });
         let mut save_image = false;
         let mut read_book = false;
         let mut export_audiobook = false;
@@ -5448,6 +5551,9 @@ impl App {
                     ui.horizontal_wrapped(|ui| {
                         if let Some(t) = &r.title {
                             ui.heading(t);
+                        }
+                        if let Some(p) = progress {
+                            reading_progress_badge(ui, p).on_hover_text("Reading progress");
                         }
                         if reader::opens(r.format) && self.path.is_some() {
                             read_book = ui
@@ -5470,48 +5576,34 @@ impl App {
             });
             let (included, sections) = (self.included.iter().filter(|x| **x).count(), self.included.len());
             ui.label(format!(
-                "{} · {:?} Chinese (traditional-only chars: {}, simplified-only: {}) · {} of {} sections included",
+                "{} · {:?} Chinese (traditional-only chars: {}, simplified-only: {}) · {} of {} included",
                 r.format,
                 r.variant,
                 fmt_int(r.trad_marks),
                 fmt_int(r.simp_marks),
-                included,
-                sections
+                fmt_int(included as u64),
+                plural(sections as u64, "section")
             ));
             ui.add_space(8.0);
-            ui.horizontal_wrapped(|ui| {
-                big_stat(ui, "Chinese characters (total)", r.han_total, &format!("{} occur only once", fmt_int(r.han_hapax as u64)));
-                big_stat(ui, "Unique characters", r.han_unique as u64, &format!("{} needed for 99% coverage", r.char_coverage.iter().find(|c| c.percent == 99.0).map(|c| c.items).unwrap_or(0)));
-                big_stat(ui, "Chinese words (total)", r.words_total, &format!("segmenter: {}", r.segmenter.label()));
-                big_stat(
-                    ui,
-                    "Unique words",
-                    r.words_unique as u64,
-                    &format!(
-                        "{} occur only once{}",
-                        fmt_int(r.words_hapax as u64),
-                        if skip_hapax { " · left out (\u{e270})" } else { "" }
-                    ),
-                );
-                if let Some((value, hover)) = &style_info
-                    && r.anki.is_none()
-                {
-                    // On a row of its own: the tiles don't wrap.
-                    ui.end_row();
-                    let explain = |ui: &mut egui::Ui| {
-                        ui.label(hover);
-                        ui.add_space(4.0);
-                        ui.label(icons::rich(ui, RichText::new(STYLE_HOVER).weak()));
-                    };
-                    stat_tile_info(
-                        ui,
-                        "Writing style",
-                        RichText::new(value),
-                        "against your Library: 50% is its median",
-                        Some(&explain),
-                    );
+            use library_stats::{Tile, tile_grid};
+            let once = |n| format!("{} occur{} only once", fmt_int(n), if n == 1 { "s" } else { "" });
+            let mut overview_tiles = vec![
+                Tile::new("Chinese characters (total)", RichText::new(fmt_int(r.han_total)), once(r.han_hapax as u64)),
+                Tile::new("Unique characters", RichText::new(fmt_int(r.han_unique as u64)), format!("{} needed for 99% coverage", fmt_int(r.char_coverage.iter().find(|c| c.percent == 99.0).map_or(0, |c| c.items as u64)))),
+                Tile::new("Chinese words (total)", RichText::new(fmt_int(r.words_total)), format!("Segmenter: {}", r.segmenter.label())),
+                Tile::new("Unique words", RichText::new(fmt_int(r.words_unique as u64)), once(r.words_hapax as u64)),
+            ];
+            let style_explain = |ui: &mut egui::Ui| {
+                if let Some((_, hover)) = &style_info {
+                    ui.label(hover);
+                    ui.add_space(4.0);
+                    ui.label(icons::rich(ui, RichText::new(STYLE_HOVER).weak()));
                 }
-            });
+            };
+            if let Some((value, _)) = &style_info && r.anki.is_none() {
+                overview_tiles.push(Tile::new("Writing style", RichText::new(value), "Against your Library: 50% is its median".to_owned()).info(&style_explain));
+            }
+            tile_grid(ui, overview_tiles);
             ui.add_space(10.0);
 
             if let Some(c) = &r.anki {
@@ -5521,56 +5613,55 @@ impl App {
                     (true, false) => format!("Known from Anki + {lists}"),
                     (false, _) => format!("Known from {lists}"),
                 });
-                ui.horizontal_wrapped(|ui| {
-                    let tiles: &[(&str, &anki::KnownCount)] = &[
+                    let counts = [
                         ("Unique characters you know", &c.unique_chars),
                         ("Unique words you know", &c.unique_words),
                     ];
-                    for (title, k) in tiles {
-                        big_stat(
-                            ui,
-                            title,
-                            k.known,
-                            &format!(
+                    let mut tiles = Vec::new();
+                    for (index, (title, k)) in counts.into_iter().enumerate() {
+                        let mut tile = Tile::new(title, RichText::new(fmt_int(k.known)),
+                            format!(
                                 "{:.1}% of {} · {} not known",
                                 k.percent(),
                                 fmt_int(k.total),
                                 fmt_int(k.not_known())
                             ),
                         );
+                        if index == 1 && skip_hapax {
+                            tile = tile.hover("Single-occurrence words are left out.");
+                        }
+                        tiles.push(tile);
                     }
                     let rw = &c.running_words;
                     let unknown = rw.not_known();
                     let hapax_note = if c.hapax_left_out > 0 {
                         format!(
-                            "{} words that occur only once are left out of these numbers, known or not (Settings, {GEAR}).\n\n",
-                            fmt_int(c.hapax_left_out)
+                            "Single-occurrence words left out (Settings, {GEAR}): {}.\n\n",
+                            fmt_int(c.hapax_left_out),
                         )
                     } else {
                         String::new()
                     };
                     let running_text = hapax_note + &format!(
-                        "Every occurrence counts, so frequent words weigh more. {} of {} word occurrences are known; {} occurrences of names (your user dictionary and the recommended Suggested words) are left out. \
+                        "Every occurrence counts, so frequent words weigh more. {} of {} known. Name occurrences left out: {} (from Forced words and recommended Suggested words). \
                          Of the running characters, {:.1}% are known.",
                         fmt_int(rw.known),
-                        fmt_int(rw.total),
+                        plural(rw.total, "word occurrence"),
                         fmt_int(c.name_tokens),
                         c.running_chars.percent()
                     );
                     let explain_running = |ui: &mut egui::Ui| {
-                        ui.label(&running_text);
+                        ui.label(icons::rich(ui, &running_text));
                     };
-                    stat_tile_info(
-                        ui,
+                    tiles.push(Tile::new(
                         "Running words you know",
                         RichText::new(format!("{:.1}%", rw.percent())),
-                        &if unknown > 0 {
+                        if unknown > 0 {
                             format!("1 unknown every {:.1} words", rw.total as f64 / unknown as f64)
                         } else {
                             "no unknown words".to_owned()
                         },
-                        Some(&explain_running),
-                    );
+                    ).info(&explain_running));
                     // Writing style counts as a share of words known (Settings).
                     let counted = rw.percent() - style_off;
                     let d = Difficulty::from_percent(counted);
@@ -5624,23 +5715,21 @@ impl App {
                             .small(),
                         );
                     };
-                    stat_tile_info(
-                        ui,
+                    tiles.push(Tile::new(
                         "Difficulty for you",
                         RichText::new(d.label()).color(difficulty_color(d)),
-                        &sub,
-                        Some(&explain),
-                    );
-                });
+                        sub.replace('\n', " · "),
+                    ).info(&explain));
+                    tile_grid(ui, tiles);
                 let anki_part = format!(
-                    "on a young or mature card in your selected decks ({} words, {} characters)",
-                    fmt_int(c.anki.words.known()),
-                    fmt_int(c.anki.chars.known()),
+                    "on a young or mature card in your selected decks ({}, {})",
+                    plural(c.anki.words.known(), "word"),
+                    plural(c.anki.chars.known(), "character"),
                 );
                 let list_part = format!(
-                    "in {} ({} words{})",
+                    "in {} ({}{})",
                     lists,
-                    fmt_int(c.listed.words),
+                    plural(c.listed.words, "word"),
                     if c.from_anki {
                         format!(", {} not already known from Anki", fmt_int(c.listed.new_words))
                     } else {
@@ -5662,7 +5751,7 @@ impl App {
                 ui.add_space(10.0);
             }
 
-            let cols_w = ui.available_width().max(760.0);
+            let cols_w = ui.available_width();
             ui.allocate_ui(egui::vec2(cols_w, 0.0), |ui| {
             ui.columns(2, |cols| {
                 let ui = &mut cols[0];
@@ -5837,15 +5926,23 @@ impl App {
                     None => f,
                 };
                 Self::focus_filter_box(&mut self.focus_filter, ui, &f, &self.char_filter);
-                anki_filter_combo(ui, &mut self.anki_filter, r.anki.is_some());
-                ui.label(format!(
-                    "{} unique characters",
-                    fmt_int(r.char_freq.len() as u64)
-                ));
+                anki_filter_combo(
+                    ui,
+                    &mut self.anki_filter,
+                    r.anki.as_ref().map(|c| c.from_anki),
+                );
             });
         }
         let rows = self.char_rows();
         let r = self.report.as_ref().unwrap();
+        ui.label(format!(
+            "{} of {}",
+            fmt_int(rows.len() as u64),
+            plural(r.char_freq.len() as u64, "unique character")
+        ));
+        if rows.is_empty() {
+            ui.weak("No characters match the filters.");
+        }
         let status = r.anki.as_ref().map(|c| &c.char_status);
         let total = r.han_total.max(1) as f64;
         let sort_now = self.char_sort;
@@ -5935,7 +6032,10 @@ impl App {
                             });
                             row.col(|ui| {
                                 if let Some(s) = status {
-                                    ui.label(status_text(s[i]));
+                                    ui.label(status_text(
+                                        s[i],
+                                        r.anki.as_ref().is_some_and(|c| c.from_anki),
+                                    ));
                                 }
                             });
                             row.col(|ui| {
@@ -5965,10 +6065,19 @@ impl App {
         let r = self.report.as_ref().unwrap();
         let status = r.anki.as_ref().map(|c| &c.word_status);
         let f = key.filter.as_str();
+        let folded = self
+            .anki
+            .settings
+            .match_across_scripts
+            .then(|| anki::fold(f, true));
         let mut rows: Vec<usize> = (0..r.word_freq.len())
             .filter(|&i| {
                 let w = &r.word_freq[i].0;
-                f.is_empty() || w.contains(f)
+                f.is_empty()
+                    || w.contains(f)
+                    || folded
+                        .as_ref()
+                        .is_some_and(|f| anki::fold(w, true).contains(f))
             })
             .filter(|&i| status.is_none_or(|s| key.known.matches(s[i])))
             .collect();
@@ -6001,11 +6110,7 @@ impl App {
                     None => f,
                 };
                 Self::focus_filter_box(&mut self.focus_filter, ui, &f, &self.word_filter);
-                anki_filter_combo(ui, &mut self.anki_filter, r.anki.is_some());
-                ui.label(format!(
-                    "{} unique words",
-                    fmt_int(r.word_freq.len() as u64)
-                ));
+                anki_filter_combo(ui, &mut self.anki_filter, r.anki.as_ref().map(|c| c.from_anki));
                 let mark = self.shortcuts.text(ui.ctx(), Action::MarkKnown);
                 let copy = shortcuts::display(
                     ui.ctx(),
@@ -6022,6 +6127,14 @@ impl App {
         }
         let rows = self.word_rows();
         let r = self.report.as_ref().unwrap();
+        ui.label(format!(
+            "{} of {}",
+            fmt_int(rows.len() as u64),
+            plural(r.word_freq.len() as u64, "unique word")
+        ));
+        if rows.is_empty() {
+            ui.weak("No words match the filters.");
+        }
         let status = r.anki.as_ref().map(|c| &c.word_status);
         let total = r.words_total.max(1) as f64;
         let marked = &*self.known.marked_set;
@@ -6047,7 +6160,10 @@ impl App {
         }
         // Keys, unless the filter box is being typed in.
         let mut moved = false;
-        if !ui.ctx().egui_wants_keyboard_input() && !rows.is_empty() {
+        if !ui.ctx().egui_wants_keyboard_input()
+            && !Win::ALL.into_iter().any(|w| self.win_open(w))
+            && !rows.is_empty()
+        {
             let last = rows.len() - 1;
             let page = ((ui.available_height() / ROW_H) as isize - 2).max(1);
             let (home, end, steps, copy) = ui.input_mut(|i| {
@@ -6243,7 +6359,10 @@ impl App {
                             });
                             row.col(|ui| {
                                 if let Some(s) = status {
-                                    ui.label(status_text(s[i]));
+                                    ui.label(status_text(
+                                        s[i],
+                                        r.anki.as_ref().is_some_and(|c| c.from_anki),
+                                    ));
                                 }
                             });
                             row.col(|ui| {
@@ -6455,7 +6574,7 @@ impl App {
                                 }
                             });
                             row.col(|ui| {
-                                ui.label(i.to_string());
+                                ui.label(fmt_int((i + 1) as u64));
                             });
                             row.col(|ui| {
                                 let t = RichText::new(&s.label);
@@ -6531,6 +6650,10 @@ impl App {
                     n_sel > 0 && self.job.is_none(),
                     egui::Button::new(icons::rich(ui, format!("{CHECK} Apply {n_sel} selected"))),
                 )
+                .on_hover_text("Add all selected candidates to Forced words and reanalyse the book")
+                .on_disabled_hover_text(
+                    "Select candidates and wait for any running analysis to finish",
+                )
                 .clicked()
             {
                 apply = true;
@@ -6546,13 +6669,15 @@ impl App {
                 self.selected.clear();
             }
             ui.label(format!(
-                "{} candidates, {} recommended{}",
-                cands.len(),
-                cands.iter().filter(|c| c.recommended).count(),
+                "{} recommended{}",
+                fmt_int(cands.iter().filter(|c| c.recommended).count() as u64),
                 if self.user_words.is_empty() {
                     String::new()
                 } else {
-                    format!(" · {} words already forced", self.user_words.len())
+                    format!(
+                        " · {} already forced",
+                        plural(self.user_words.len() as u64, "word")
+                    )
                 }
             ));
             info_button(ui, |ui| {
@@ -6568,6 +6693,12 @@ impl App {
                     });
             });
         });
+        ui.add(
+            egui::TextEdit::singleline(&mut self.suggest_filter)
+                .hint_text("Filter suggested words")
+                .desired_width(180.0),
+        );
+        let query = search::Query::new(&self.suggest_filter);
         let mut toggles: Vec<String> = Vec::new();
         // (word, mark) from a +/− click, applied after the table.
         let mut mark: Option<(String, bool)> = None;
@@ -6590,6 +6721,7 @@ impl App {
                 .map_or(0usize, |m| m as *const _ as usize)
                 .hash(&mut h);
             (sort_now.0 as u8, sort_now.1).hash(&mut h);
+            self.suggest_filter.hash(&mut h);
             let key = h.finish();
             let id = egui::Id::unique("suggest_sorted_rows");
             if let Some((k, cached)) = ui.ctx().data(|d| d.get_temp::<(u64, Arc<Vec<usize>>)>(id))
@@ -6597,13 +6729,27 @@ impl App {
             {
                 cached
             } else {
-                let mut rows: Vec<usize> = (0..cands.len()).collect();
+                let mut rows: Vec<usize> = (0..cands.len())
+                    .filter(|&i| query.matches([cands[i].word.as_str()]))
+                    .collect();
                 sort_suggest_rows(&mut rows, cands, &self.selected, merged, sort_now);
                 let arc = Arc::new(rows);
                 ui.ctx().data_mut(|d| d.insert_temp(id, (key, arc.clone())));
                 arc
             }
         };
+        ui.label(format!(
+            "{} of {}",
+            fmt_int(rows.len() as u64),
+            plural(cands.len() as u64, "candidate")
+        ));
+        if rows.is_empty() {
+            ui.weak(if cands.is_empty() {
+                "No words suggested for these sections."
+            } else {
+                "No suggested words match the filter."
+            });
+        }
         let mut sort = None;
         let check = CHECK.to_string();
         egui::ScrollArea::horizontal()
@@ -6718,7 +6864,7 @@ impl App {
                     });
                     row.col(|ui| {
                         if let Some(s) = st {
-                            ui.label(status_text(s));
+                            ui.label(status_text(s, merged.is_some_and(|m| m.from_anki)));
                         }
                     });
                     row.col(|ui| {
@@ -6781,14 +6927,14 @@ impl App {
                 }
                 if r.user_words > 0 {
                     ui.label(format!(
-                        "• User dictionary: {} words applied.",
-                        r.user_words
+                        "• User dictionary: {} applied.",
+                        plural(r.user_words as u64, "word")
                     ));
                 }
                 if r.known_words > 0 {
                     ui.label(format!(
-                        "• Imported word lists: {} words used to join words the segmenter split, never cutting through one of its words. Changes apply on returning to the Overview.",
-                        fmt_int(r.known_words as u64)
+                        "• Imported word lists: {} used to join words the segmenter split. Changes apply on returning to the Overview.",
+                        plural(r.known_words as u64, "word")
                     ));
                 }
                 ui.add_space(12.0);
@@ -6849,11 +6995,10 @@ impl App {
                                 bytes as f64 / 1e6,
                                 hanstat::cache::MAX_BYTES as f64 / 1e6
                             ));
-                            if ui
+                            let button = ui
                                 .add_enabled(n > 0, egui::Button::new("Delete all").small())
-                                .on_hover_text("Books are analysed again the next time they are opened.")
-                                .clicked()
-                            {
+                                .on_hover_text("Books are analysed again the next time they are opened.");
+                            if palette::confirm_action(&button, "Delete all saved analyses?", "Delete all") {
                                 clear_cache = true;
                             }
                         });
@@ -7135,8 +7280,8 @@ impl App {
             self.set_error(
                 "copy",
                 format!(
-                    "{} of the Library's books could not be copied into its folder; they are read where they are, and copied next time hanstat starts. {first}",
-                    m.failed.len()
+                    "Could not copy {} into the Library folder. Opening from the original location still works. hanstat retries at startup. {first}",
+                    plural(m.failed.len() as u64, "book")
                 ),
             );
         }
@@ -7421,25 +7566,16 @@ impl App {
             if lib.series_differ(&series) {
                 Arc::make_mut(&mut lib).set_series(series);
             }
-            // Where the reader is in each book started (learning while
-            // reading): its EPUB file, the share of that file's text before
-            // the place (as the reader counts it), then a running word.
+            // Map each saved reader position to the planner's running words.
             let at: HashMap<&str, (u64, u64)> = inputs
                 .reading
                 .iter()
-                .filter_map(|(id, path, spine, offset, saved)| {
+                .filter_map(|place| {
                     if c2.load(Ordering::Relaxed) {
                         return None;
                     }
-                    let b = lib.books.iter().find(|b| b.id == *id)?;
-                    if !b.has_positions() {
-                        return None;
-                    }
-                    let epub = reader::epub::Epub::open(path).ok()?;
-                    let href = epub.spine.get(*spine as usize)?;
-                    let len = reader::chapter_text_len(&epub, href).max(1);
-                    let f = *offset as f64 / len as f64;
-                    Some((id.as_str(), (b.running_word_at(href, f)?, *saved)))
+                    let b = lib.books.iter().find(|b| b.id == place.id)?;
+                    Some((place.id.as_str(), (place.running_word(b)?, place.at.saved)))
                 })
                 .collect();
             if c2.load(Ordering::Relaxed) {
@@ -7503,9 +7639,11 @@ impl App {
                 }
                 None => (best, None),
             };
+            let (path_words, known_words) = lib.vocabulary_counts(&path.order(), &k0);
             let _ = tx.send(PlanDone {
                 key,
-                known_words: k0.len(),
+                known_words,
+                path_words,
                 lib: lib.clone(),
                 files,
                 path,
@@ -7664,19 +7802,12 @@ impl App {
             .pivot(egui::Align2::CENTER_CENTER)
             .default_pos(bounds.center())
             .show(ctx, |ui| {
-                let heading = if total_conflicts > 1 {
-                    format!(
-                        "“{}” is already in the Library ({} of {}). Replace it with this file?",
-                        conflict.title,
-                        decided + 1,
-                        total_conflicts
-                    )
-                } else if conflict.existing.len() > 1 {
-                    format!(
-                        "“{}” is already in the Library ({} copies). Replace them with this file?",
-                        conflict.title,
-                        conflict.existing.len()
-                    )
+                if total_conflicts > 1 {
+                    ui.weak(format!("Conflict {} of {}", fmt_int((decided + 1) as u64), fmt_int(total_conflicts as u64)));
+                }
+                let heading = if conflict.existing.len() > 1 {
+                    format!("There are {} copies of “{}” in the Library. Replace them with this file?",
+                        fmt_int(conflict.existing.len() as u64), conflict.title)
                 } else {
                     format!(
                         "“{}” is already in the Library. Replace it with this file?",
@@ -7689,9 +7820,9 @@ impl App {
                 for e in conflict.existing.iter().take(2) {
                     ui.label(
                         RichText::new(format!(
-                            "In Library: {}, {} characters, added {}",
+                            "In Library: {}, {}, added {}",
                             e.format,
-                            fmt_int(e.han_total),
+                            plural(e.han_total, "character"),
                             history::age(e.analysed, now),
                         ))
                         .weak(),
@@ -7740,8 +7871,12 @@ impl App {
                     if ui.button("Keep both").clicked() {
                         choice = Some(ReplaceChoice::KeepBoth);
                     }
-                    let skip_label = if has_other_files { "Skip" } else { "Cancel" };
-                    if ui.button(skip_label).clicked() {
+                    let (skip_label, tip) = if has_other_files {
+                        ("Skip", "Skip this file and continue the batch. Close the dialog or press Esc to cancel the batch.")
+                    } else {
+                        ("Cancel", "Cancel opening this file")
+                    };
+                    if ui.button(skip_label).on_hover_text(tip).clicked() {
                         choice = Some(ReplaceChoice::Skip);
                     }
                 });
@@ -8406,7 +8541,6 @@ impl App {
         let mut changed = false;
         let style_on = self.style_on();
         let st = &mut self.plan.settings;
-        let read_mode = st.mode == plan::Mode::Read;
         ui.horizontal_wrapped(|ui| {
             changed |= ui
                 .radio_value(&mut st.mode, plan::Mode::Read, "Learn while reading")
@@ -8419,15 +8553,13 @@ impl App {
                 .radio_value(&mut st.mode, plan::Mode::Study, "Study before each book")
                 .on_hover_text("Before each book, study its unknown words until enough of it is known")
                 .changed();
-            ui.separator();
             ui.label("Best order:");
             let (peak, total, peak_hover, total_hover) = match (st.mode, st.fixed) {
                 (plan::Mode::Read, _) => (
                     "Easiest beginning",
-                    "Fewest unknown words",
-                    "Every book as easy to get into as it can be: the order in which even the book with the hardest \
-                     beginning (its first few chapters) has as many of its words known as possible",
-                    "The order in which you meet the fewest unknown words over all the books. \
+                    "Fewest unknown-word encounters",
+                    "Maximize coverage in the hardest beginning. Each beginning covers up to 20,000 running words from the current reading position.",
+                    "The order with the fewest encounters with unknown words across all books. \
                      It can put a long book early, even if it is harder to get into, \
                      because the words it teaches make the books after it easier",
                 ),
@@ -8453,7 +8585,6 @@ impl App {
                 .radio_value(&mut st.objective, plan::Objective::Total, total)
                 .on_hover_text(total_hover)
                 .changed();
-            ui.separator();
             changed |= ui
                 .checkbox(&mut st.keep_series, "Keep series together")
                 .on_hover_text(
@@ -8465,6 +8596,7 @@ impl App {
                 )
                 .changed();
         });
+        let read_mode = st.mode == plan::Mode::Read;
         if read_mode {
             ui.horizontal_wrapped(|ui| {
                 let hover = "The rule \u{e182} Mark read uses (one setting: changing it here changes the Mark read default too). \
@@ -8472,25 +8604,25 @@ impl App {
                 ui.label("A book teaches the").on_hover_text(icons::rich(ui, hover));
                 changed |= ui
                     .add(egui::DragValue::new(&mut st.read_percent).range(1..=100).suffix("%"))
-                    .on_hover_text(hover)
+                    .on_hover_text(icons::rich(ui, hover))
                     .changed();
-                ui.label("most frequent of the words it uses at least").on_hover_text(hover);
+                ui.label("most frequent of the words it uses at least").on_hover_text(icons::rich(ui, hover));
                 changed |= ui
                     .add(
                         egui::DragValue::new(&mut st.read_min_count)
                             .range(1..=10_000)
                             .speed(0.2),
                     )
-                    .on_hover_text(hover)
+                    .on_hover_text(icons::rich(ui, hover))
                     .changed();
-                ui.label(icons::rich(ui, format!("times; words met that often across books are learned too (as {CHECK} Mark read).")))
+                let unit = if st.read_min_count == 1 { "time" } else { "times" };
+                ui.label(icons::rich(ui, format!("{unit}. Words met that often across books are learned too (as with {CHECK} Mark read).")))
                     .on_hover_text(icons::rich(ui, hover));
             });
         }
         if !read_mode {
             ui.horizontal_wrapped(|ui| {
-            ui.label("Before each book, study");
-            changed |= ui.radio_value(&mut st.fixed, false, "until").changed();
+            changed |= ui.radio_value(&mut st.fixed, false, "Study to").changed();
             changed |= ui
                 .add_enabled(
                     !st.fixed,
@@ -8502,16 +8634,15 @@ impl App {
                 )
                 .on_hover_text("95%: adequate comprehension; 98%: comfortable reading (L2 lexical-coverage research, as on the Overview)")
                 .changed();
-            ui.label("of its running words are known, or");
-            changed |= ui.radio_value(&mut st.fixed, true, "").changed();
+            ui.label("known");
+            changed |= ui.radio_value(&mut st.fixed, true, "Study").changed();
             changed |= ui
                 .add_enabled(
                     st.fixed,
                     egui::DragValue::new(&mut st.learn).range(0..=20_000).speed(5.0),
                 )
                 .changed();
-            ui.label("of its words");
-            ui.separator();
+            ui.label("words per book");
             changed |= ui
                 .checkbox(&mut st.incidental_on, "Words read")
                 .on_hover_text(
@@ -8526,7 +8657,6 @@ impl App {
                 )
                 .changed();
             ui.label("are learned");
-            ui.separator();
             ui.label("Look ahead").on_hover_text(
                 "How much the books still to come count when choosing which words to study: \
                  0 studies each book's most frequent unknown words (the fewest for that book); \
@@ -8542,8 +8672,12 @@ impl App {
                 .changed();
         });
         }
-        if changed && let Err(e) = st.save() {
-            self.plan.error = Some(e);
+        if changed {
+            if ctx.input(|i| i.pointer.any_down()) {
+                self.plan.settings_dragged = true;
+            } else if let Err(e) = st.save() {
+                self.plan.error = Some(e);
+            }
         }
         if let Some(e) = &self.plan.error {
             ui.label(icons::rich(
@@ -8617,7 +8751,12 @@ impl App {
                     .filter_map(|id| {
                         let at = reading_stats::left_at(id)?;
                         let e = by_id_map.get(id.as_str())?;
-                        Some((id.clone(), e.path.clone(), at.spine, at.offset, at.saved))
+                        Some(PlanPlace {
+                            id: id.clone(),
+                            path: e.path.clone(),
+                            plain_text: e.stats.format == "TXT",
+                            at,
+                        })
                     })
                     .collect()
             } else {
@@ -8633,7 +8772,7 @@ impl App {
                 .filter_map(|id| Some((id.clone(), all_series.get(id)?.clone())))
                 .collect(),
         };
-        if self.plan.inputs.as_ref() != Some(&inputs) {
+        if !self.plan.settings_dragged && self.plan.inputs.as_ref() != Some(&inputs) {
             // While books are being analysed, only their word data changing:
             // the plan running finishes, and the next waits a little.
             let now = ctx.input(|i| i.time);
@@ -8663,9 +8802,9 @@ impl App {
             let can = missing.iter().filter(|(_, p)| self.exists.get(p)).count();
             ui.horizontal_wrapped(|ui| {
                 ui.label(format!(
-                    "{} of the {} books have no word data yet (analysed by an older version) and are not on the path.",
-                    missing.len(),
-                    entries.len()
+                    "Books without word data: {} of {}. Reanalyse them to add them to the path.",
+                    fmt_int(missing.len() as u64),
+                    fmt_int(entries.len() as u64)
                 ));
                 if can > 0
                     && ui
@@ -8677,21 +8816,38 @@ impl App {
                 }
                 if can < missing.len() {
                     ui.label(
-                        RichText::new(format!("{} are no longer where they were.", missing.len() - can))
+                        RichText::new(format!("Missing book files: {}.", fmt_int((missing.len() - can) as u64)))
                             .weak(),
                     );
                 }
             });
         }
 
+        let by_id: HashMap<&str, &history::Entry> =
+            entries.iter().map(|e| (e.id.as_str(), *e)).collect();
+        let left_out: Vec<_> = self
+            .plan
+            .settings
+            .left_out
+            .iter()
+            .filter_map(|id| {
+                by_id
+                    .get(id.as_str())
+                    .map(|e| (id.clone(), e.title.clone()))
+            })
+            .collect();
         let Some(res) = &self.plan.result else {
             ui.add_space(20.0);
-            ui.centered_and_justified(|ui| {
+            ui.vertical_centered(|ui| {
                 ui.label(
                     RichText::new(if self.plan.job.is_some() {
                         "Planning…"
                     } else if entries.is_empty() {
-                        "No books in this language yet. Open or drop an .epub or .txt file."
+                        if drop_works() {
+                            "No books yet. Open or drop an .epub or .txt file."
+                        } else {
+                            "No books yet. Open an .epub or .txt file."
+                        }
                     } else {
                         "No books on the path."
                     })
@@ -8699,6 +8855,7 @@ impl App {
                     .weak(),
                 );
             });
+            plan_left_out(ui, &left_out, &mut act);
             self.apply_plan_action(act, ui, ctx);
             return;
         };
@@ -8726,8 +8883,11 @@ impl App {
                 if n == 1 { "book" } else { "books" },
                 fmt_int(res.known_words as u64),
                 if n == 1 { "its" } else { "their" },
-                fmt_int(lib.vocab_len() as u64),
+                fmt_int(res.path_words as u64),
             ));
+            if res.key.skip_hapax {
+                ui.label(RichText::new("(single-occurrence words left out)").weak());
+            }
             ui.label(RichText::new(format!("· planned in {:.1} s", res.secs)).weak());
         });
         // The two figures in the order the objective compares them.
@@ -8736,9 +8896,9 @@ impl App {
                 (
                     format!("hardest beginning {:.1}% known", p.lowest_start()),
                     format!(
-                        "{} unknown words met in all, {} learned",
-                        fmt_int(p.total_lookups()),
-                        fmt_int(p.total_learned() as u64)
+                        "{}, {} learned",
+                        plural(p.total_lookups(), "unknown-word encounter"),
+                        plural(p.total_learned() as u64, "distinct word")
                     ),
                 )
             } else if fixed {
@@ -8752,8 +8912,11 @@ impl App {
                 )
             } else {
                 (
-                    format!("at most {} words before one book", fmt_int(p.peak() as u64)),
-                    format!("{} words to study in all", fmt_int(p.total_study() as u64)),
+                    format!(
+                        "at most {} before one book",
+                        plural(p.peak() as u64, "word")
+                    ),
+                    format!("{} to study in all", plural(p.total_study() as u64, "word")),
                 )
             };
             if total_first {
@@ -8767,17 +8930,37 @@ impl App {
         let show_naive = path.steps.len() > 1
             && (res.optimised.is_some()
                 || (res.naive.order() != path.order() && naive_summary != path_summary));
+        let summary_tip = match (reading_mode, fixed, style_on) {
+            (true, _, true) => {
+                "The beginning covers up to 20,000 running words from your current position. Repeated encounters with unknown words each count. Learned words are counted once. The planner subtracts each book's Writing style offset when comparing beginnings. The displayed coverage is raw."
+            }
+            (true, _, false) => {
+                "The beginning covers up to 20,000 running words from your current position. Repeated encounters with unknown words each count. Learned words are counted once."
+            }
+            (false, true, true) => {
+                "The planner subtracts each book's Writing style offset when comparing coverage. The displayed coverage is raw."
+            }
+            (false, true, false) => {
+                "Coverage is the share of running words known after studying for each book."
+            }
+            _ => {
+                "Study counts are distinct words added to your knowledge before reading each book."
+            }
+        };
         ui.horizontal_wrapped(|ui| {
             match &res.optimised {
                 Some(best) => {
-                    ui.label(RichText::new(format!("Your order: {path_summary}.")).strong());
-                    ui.label(format!("The planner's order: {}.", summary(best)));
+                    ui.label(RichText::new(format!("Your order: {path_summary}.")).strong())
+                        .on_hover_text(summary_tip);
+                    ui.label(format!("The planner's order: {}.", summary(best)))
+                        .on_hover_text(summary_tip);
                     if ui.button("Use the planner's order").clicked() {
                         act = Some(PlanAction::Optimise);
                     }
                 }
                 None => {
-                    ui.label(RichText::new(format!("This order: {path_summary}.")).strong());
+                    ui.label(RichText::new(format!("This order: {path_summary}.")).strong())
+                        .on_hover_text(summary_tip);
                 }
             }
             if show_naive {
@@ -8786,7 +8969,8 @@ impl App {
                         "Reading the easiest book first, then the next: {naive_summary}."
                     ))
                     .weak(),
-                );
+                )
+                .on_hover_text(summary_tip);
             }
         });
         let books: Vec<usize> = path.order();
@@ -8832,8 +9016,6 @@ impl App {
         }
         ui.add_space(4.0);
 
-        let by_id: HashMap<&str, &history::Entry> =
-            entries.iter().map(|e| (e.id.as_str(), *e)).collect();
         let style_scores: HashMap<&str, f32> = if style_on {
             self.style.store.current()
         } else {
@@ -8860,17 +9042,6 @@ impl App {
             ui.label(RichText::new("No book on the path matches the search.").weak());
         }
         let dash = || RichText::new("–").weak();
-        let left_out: Vec<(String, String)> = self
-            .plan
-            .settings
-            .left_out
-            .iter()
-            .filter_map(|id| {
-                by_id
-                    .get(id.as_str())
-                    .map(|e| (id.clone(), e.title.clone()))
-            })
-            .collect();
         let read_here = self
             .known
             .settings
@@ -8887,14 +9058,16 @@ impl App {
         .max(120.0);
         // The other columns: #, the writing style, six figures, and the
         // buttons' least width.
-        let others = 88.0 + 96.0 * 6.0 + 96.0 + if style_on { 130.0 } else { 0.0 };
+        let figures = if fixed { 5 } else { 6 };
+        let others = 88.0 + 96.0 * figures as f32 + 96.0 + if style_on { 130.0 } else { 0.0 };
         let book_w = title_column_width(
             ui,
             // Every step, not the search's: the columns stay put while typing.
             path.steps.iter().map(|s| lib.books[s.book].title.as_str()),
             others,
-            8 + style_on as usize,
+            2 + figures + style_on as usize,
         );
+        egui::ScrollArea::horizontal().id_salt("plan-table-horizontal").show(ui, |ui| {
         TableBuilder::new(ui)
             .id_salt("plan_table")
             .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
@@ -8903,15 +9076,15 @@ impl App {
             .column(Column::exact(88.0))
             .column(Column::exact(book_w).clip(true))
             .columns(Column::exact(130.0), style_on as usize)
-            .columns(Column::exact(96.0), 6)
-            .column(Column::remainder())
+            .columns(Column::exact(96.0), figures)
+            .column(Column::exact(96.0))
             .header(24.0, |mut h| {
                 let mut heads: Vec<(&str, &str)> = if reading_mode { vec![
                     ("#", "Reading order. \u{e13c}\u{e136} set your own order; the planner's is shown alongside. A book you have started comes first (\u{e0e6})"),
                     ("Book", "Click a title to open the book"),
                     ("Known now", "Running words you know now (names left out)"),
                     ("When reached", "Running words known when the path reaches the book, before reading it"),
-                    ("Beginning", "How much of its first few chapters you'd know (the next few, in a book you have started), counting the words it teaches as you meet them"),
+                    ("Beginning", "Coverage over up to 20,000 running words from your current position, including words you learn as you encounter them"),
                     ("Over the book", "Running words known over the whole book (the rest of it, in a book started), as its frequent words are learned"),
                     ("Teaches", "Words reading it teaches: the ones it uses often enough, and those met often enough across books"),
                     ("From earlier", "Words of this book you don't know now that the path teaches before it"),
@@ -8926,19 +9099,26 @@ impl App {
                         "Words to study before reading it",
                     ),
                     (
-                        if fixed { "" } else { "If read now" },
+                        "If read now",
                         "Words it would take to reach the target if you read it next",
                     ),
                     ("From earlier", "Words of this book you don't know now that the path teaches before it"),
                     ("While reading", "Running words known while reading it, after studying"),
                     ("", ""),
                 ] };
+                if fixed {
+                    heads.remove(5);
+                }
                 if style_on {
                     heads.insert(
                         2,
                         (
                             "Writing style",
-                            "How hard the prose is when you know its words (\u{e270}); a book above typical gets a higher target, one below a lower",
+                            if reading_mode || fixed {
+                                "How hard the prose is when you know its words (\u{e270}); the planner adjusts coverage before comparing orders"
+                            } else {
+                                "How hard the prose is when you know its words (\u{e270}); the planner raises the target for harder prose and lowers it for easier prose"
+                            },
                         ),
                     );
                 }
@@ -8960,17 +9140,17 @@ impl App {
                         let after_volume = i > 0 && lib.precedes(path.steps[i - 1].book, s.book);
                         let before_volume = i + 1 < n && lib.precedes(s.book, path.steps[i + 1].book);
                         if ui
-                            .add_enabled(i > 0 && !after_volume, egui::Button::new(icons::glyph(ui.ctx(), CARET_UP, false)).small())
+                            .add_enabled(query.is_empty() && i > 0 && !after_volume, egui::Button::new(icons::glyph(ui.ctx(), CARET_UP, false)).small())
                             .on_hover_text("Read earlier")
-                            .on_disabled_hover_text(if after_volume { "The book above is an earlier volume of its series" } else { "" })
+                            .on_disabled_hover_text(if !query.is_empty() { "Clear the search to reorder books" } else if after_volume { "The book above is an earlier volume of its series" } else { "This is the first book on the path" })
                             .clicked()
                         {
                             act = Some(PlanAction::Move(i, -1));
                         }
                         if ui
-                            .add_enabled(i + 1 < n && !before_volume, egui::Button::new(icons::glyph(ui.ctx(), CARET_DOWN, false)).small())
+                            .add_enabled(query.is_empty() && i + 1 < n && !before_volume, egui::Button::new(icons::glyph(ui.ctx(), CARET_DOWN, false)).small())
                             .on_hover_text("Read later")
-                            .on_disabled_hover_text(if before_volume { "The book below is a later volume of its series" } else { "" })
+                            .on_disabled_hover_text(if !query.is_empty() { "Clear the search to reorder books" } else if before_volume { "The book below is a later volume of its series" } else { "This is the last book on the path" })
                             .clicked()
                         {
                             act = Some(PlanAction::Move(i, 1));
@@ -9005,10 +9185,21 @@ impl App {
                             fmt_int(b.unique_words() as u64),
                             fmt_int(b.running_words()),
                         );
-                        // A book started: where the reader is.
-                        if let Some(f) = s.from {
-                            ui.label(icons::rich(ui, RichText::new(format!("{BOOK_OPEN} {:.0}%", f * 100.0)).strong()))
-                                .on_hover_text("You are reading it: it comes first, and its figures are for the rest of it");
+                        // Display the Reader's position, which is available even when
+                        // the planner has no matching chapter in the analysis.
+                        if let Some(p) = e.and_then(|e| chapter_lengths::saved_progress(&b.id, &e.path, ctx))
+                            .filter(|&p| p >= 0.01)
+                        {
+                            let tip = if s.from.is_some() {
+                                if e.is_some_and(|e| e.stats.format == "TXT") || !b.has_positions() {
+                                    "Saved reading position. The planner starts here and estimates the remaining words from overall progress."
+                                } else {
+                                    "Saved reading position. The planner starts here and uses the rest of the book."
+                                }
+                            } else {
+                                "Saved reading position"
+                            };
+                            reading_progress_badge(ui, p).on_hover_text(tip);
                         }
                         match e.filter(|e| exists.get(&e.path)) {
                             Some(e) => {
@@ -9083,8 +9274,8 @@ impl App {
                             let left = (100.0 - s.reading) / 100.0;
                             let per1k = if left > 0.0 { left * 1000.0 } else { 0.0 };
                             let mut hover = format!(
-                                "{} unknown words met reading it{}: {:.0} per 1,000 running words",
-                                fmt_int(s.lookups),
+                                "{} while reading{}: {:.0} per 1,000 running words",
+                                plural(s.lookups, "unknown-word encounter"),
                                 if s.from.is_some() { " (the rest of it)" } else { "" },
                                 per1k,
                             );
@@ -9103,14 +9294,14 @@ impl App {
                     row.col(|ui| {
                         ui.label(RichText::new(fmt_int(s.study.len() as u64)).strong());
                     });
-                    row.col(|ui| match s.study_now {
+                    if !fixed { row.col(|ui| match s.study_now {
                         Some(x) => {
                             ui.label(fmt_int(x as u64));
                         }
                         None => {
                             ui.label(dash());
                         }
-                    });
+                    }); }
                     row.col(|ui| {
                         let t = ui.label(fmt_int(s.gained as u64));
                         if s.by_reading > 0 {
@@ -9143,6 +9334,7 @@ impl App {
                         if ui
                             .add_enabled(any, egui::Button::new(icons::glyph(ui.ctx(), FLOPPY_DISK, false)).small())
                             .on_hover_text(hover)
+                            .on_disabled_hover_text("There are no words to save for this book")
                             .clicked()
                         {
                             act = Some(PlanAction::SaveList(i));
@@ -9164,38 +9356,25 @@ impl App {
                     });
                 });
             });
-        if !left_out.is_empty() || read_here > 0 {
+        });
+        if read_here > 0 {
             ui.separator();
             ui.horizontal_wrapped(|ui| {
-                if read_here > 0 {
-                    ui.label(
-                        RichText::new(format!(
-                            "{read_here} {} marked read {} not on the path.",
-                            if read_here == 1 { "book" } else { "books" },
-                            if read_here == 1 { "is" } else { "are" },
-                        ))
-                        .weak(),
-                    )
-                    .on_hover_text(icons::rich(
-                        ui,
-                        format!("Unmark one with its {CHECK} in the Library's Books tab"),
-                    ));
-                }
-                if left_out.is_empty() {
-                    return;
-                }
-                ui.label(RichText::new(format!("Left out ({}):", left_out.len())).weak());
-                for (id, title) in &left_out {
-                    if ui
-                        .small_button(icons::rich(ui, format!("{ARROW_U_UP_LEFT} {title}")))
-                        .on_hover_text("Put it back on the path")
-                        .clicked()
-                    {
-                        act = Some(PlanAction::Include(id.clone()));
-                    }
-                }
+                ui.label(
+                    RichText::new(format!(
+                        "{read_here} {} marked read {} not on the path.",
+                        if read_here == 1 { "book" } else { "books" },
+                        if read_here == 1 { "is" } else { "are" },
+                    ))
+                    .weak(),
+                )
+                .on_hover_text(icons::rich(
+                    ui,
+                    format!("Unmark one with its {CHECK} in the Library's Books tab"),
+                ));
             });
         }
+        plan_left_out(ui, &left_out, &mut act);
         self.apply_plan_action(act, ui, ctx);
     }
 
@@ -9643,6 +9822,59 @@ fn sort_suggest_rows(
 #[cfg(test)]
 mod sort_tests {
     use super::*;
+
+    #[test]
+    fn a_saved_txt_chapter_starts_the_book_on_the_reading_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("book.txt");
+        std::fs::write(
+            &path,
+            format!(
+                "第一章 开头\n\n{}\n\n第二章 后续\n\n{}",
+                "春天到了。".repeat(25),
+                "花朵盛开。".repeat(75)
+            ),
+        )
+        .unwrap();
+        let analysed =
+            profile::analyse_file(&path, SegmenterKind::Jieba, None, &[], &[], None, false)
+                .unwrap();
+        let id = "plan-txt-progress-test";
+        let profile = Profile::from_report(id, &analysed.report, &analysed.names);
+        let mut library = plan::Library::build_with(
+            false,
+            false,
+            vec![("Book".to_owned(), profile, Some(analysed.positions))],
+        );
+        let epub = reader::epub::Epub::open(&path).unwrap();
+        let spine = epub.toc[1].spine;
+        let place = PlanPlace {
+            id: id.to_owned(),
+            path,
+            plain_text: true,
+            at: reading_stats::LeftAt {
+                spine: spine as u32,
+                offset: 0,
+                saved: 42,
+            },
+        };
+        assert!(
+            library.books[0]
+                .running_word_at(&epub.spine[spine], 0.0)
+                .is_none()
+        );
+        assert!(
+            library.set_reading(|book| place.running_word(book).map(|word| (word, place.at.saved)))
+        );
+        let lengths = chapter_lengths::get(id).unwrap();
+        let progress = chapter_lengths::through(&lengths, place.at);
+        assert!((0.20..0.30).contains(&progress));
+        let params = plan::Settings::default().params();
+        assert_eq!(library.started(&params, &[0]), [0]);
+        let plan = library.evaluate(&library.known(None), &params, &[0]);
+        assert!((plan.steps[0].from.unwrap() - f64::from(progress)).abs() < 0.01);
+        chapter_lengths::forget(id);
+    }
 
     #[test]
     fn char_table_sorts_all_columns() {

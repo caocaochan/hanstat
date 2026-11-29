@@ -410,7 +410,7 @@ impl Search {
                     }
                     // egui lets go of the box on Esc while drawing it.
                     if (out.response.has_focus() || out.response.lost_focus())
-                        && ui.input(|i| i.key_pressed(egui::Key::Escape))
+                        && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
                     {
                         close = true;
                     }

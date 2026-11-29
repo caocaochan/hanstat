@@ -552,6 +552,7 @@ pub struct Tts {
     /// Saved audio: this book's and every book's.
     cache_size: Option<(Kinds, Kinds)>,
     cache_job: Option<Receiver<(Kinds, Kinds)>>,
+    batch_cache_refreshed: bool,
     /// Each chapter's name in the table of contents (empty: none).
     labels: Vec<String>,
     /// The first character of the page shown (the preview reads from it).
@@ -620,6 +621,7 @@ impl Tts {
             du_coverage: None,
             batch: None,
             cache_size: None,
+            batch_cache_refreshed: false,
             cache_job: None,
             labels,
             page_src: 0,
@@ -773,6 +775,11 @@ impl Tts {
             self.cache_size = Some(r);
             self.cache_job = None;
         }
+        if self.batch.as_ref().is_some_and(|b| b.finished()) && !self.batch_cache_refreshed {
+            self.batch_cache_refreshed = true;
+            self.cache_size = None;
+            self.cache_job = None;
+        }
         if let Some((rate, rx)) = &self.book_estimate_job
             && let Ok((sent, billed)) = rx.try_recv()
         {
@@ -781,7 +788,9 @@ impl Tts {
         }
         let Some(engine) = &self.engine else { return };
         let now = engine.now();
-        if now.needs_setup && !self.now.needs_setup {
+        if (now.needs_setup && !self.now.needs_setup)
+            || (now.error.is_some() && now.error != self.now.error)
+        {
             self.panel_open = true;
         }
         self.now = now;
@@ -1162,6 +1171,7 @@ impl Tts {
         });
         self.engine(s).send(Cmd::Pregenerate(spines, batch.clone()));
         self.batch = Some(batch);
+        self.batch_cache_refreshed = false;
         self.cache_size = None;
     }
 
@@ -1169,9 +1179,17 @@ impl Tts {
     /// reading, the transport icons and the playback speed.
     pub fn bar(&mut self, ui: &mut egui::Ui, s: &mut TtsSettings) -> egui::Response {
         self.local.apply_pending_designed(&mut s.local);
-        let b = ui
-            .selectable_label(self.panel_open, RichText::new("Read aloud").size(14.0))
-            .on_hover_text("Have the book read to you by an Azure voice or one on this computer");
+        self.playback_dragging = false;
+        let mut label = RichText::new("Read aloud").size(14.0);
+        if self.now.error.is_some() {
+            label = label.color(crate::reader::theme::get(ui.ctx()).red);
+        }
+        let b = ui.selectable_label(self.panel_open, label).on_hover_text(
+            self.now
+                .error
+                .as_deref()
+                .unwrap_or("Have the book read to you by an Azure voice or one on this computer"),
+        );
         if b.clicked() {
             self.panel_open = !self.panel_open;
             if self.panel_open {
@@ -1240,7 +1258,7 @@ impl Tts {
         if r.double_clicked() {
             s.playback = 1.0;
         }
-        self.playback_dragging = r.dragged();
+        self.playback_dragging |= r.dragged();
     }
 
     /// The panel under the bar's button: playback, voice, speed, the Azure
@@ -1316,6 +1334,12 @@ impl Tts {
                         }
                     }
                 });
+                ui.horizontal(|ui| {
+                    ui.label("Playback speed");
+                    self.playback_slider(ui, s, 90.0);
+                });
+                ui.checkbox(&mut s.pause_for_popup, "Pause while the popup is open")
+                    .on_hover_text("Reading stops while you look a word up and goes on when the popup closes");
                 ui.label(
                     RichText::new("Right-click text and choose Play from here. While reading, you can also click a word to jump to its sentence.")
                         .size(12.0)
@@ -1377,10 +1401,6 @@ impl Tts {
                         )
                         .on_hover_text("Azure reads faster or slower: makes the audio again. For a speed that needs no new audio, use Playback speed");
                         self.rate_dragging = rate_resp.dragged();
-                        ui.end_row();
-                        ui.label("Dictionary");
-                        ui.checkbox(&mut s.pause_for_popup, "Pause while the popup is open")
-                            .on_hover_text("Reading stops while you look a word up and goes on when the popup closes");
                         ui.end_row();
                         ui.label("Region");
                         let r = ui.add(
@@ -1574,21 +1594,28 @@ impl Tts {
                 }
             }
             KeyState::Loaded(_) => {
-                ui.add(
+                let field = ui.add(
                     egui::TextEdit::singleline(&mut self.key_edit)
                         .password(true)
                         .hint_text("Key 1 or Key 2")
                         .desired_width(200.0),
                 );
                 let k = self.key_edit.trim().to_owned();
+                let enter = field.lost_focus()
+                    && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
                 if ui
                     .add_enabled(
                         !k.is_empty() && self.key_saving.is_none(),
                         egui::Button::new("Save"),
                     )
                     .clicked()
+                    || (enter && !k.is_empty() && self.key_saving.is_none())
                 {
                     self.save_key(k);
+                }
+                if self.key_editing && ui.small_button("Cancel").clicked() {
+                    self.key_editing = false;
+                    self.key_edit.clear();
                 }
             }
         });
@@ -1683,9 +1710,9 @@ impl Tts {
                         match est {
                             Some((n, billed)) => ui.label(
                                 RichText::new(format!(
-                                    "{} sentences, ≤ {} characters billed",
-                                    group(n),
-                                    group(billed)
+                                    "{}, ≤ {} billed",
+                                    crate::plural(n as u64, "sentence"),
+                                    crate::plural(billed as u64, "character")
                                 ))
                                 .weak(),
                             ),
@@ -1700,6 +1727,8 @@ impl Tts {
                                 ready && !running && est.is_some(),
                                 egui::Button::new("Make"),
                             )
+                            .on_hover_text("Save audio ahead of playback")
+                            .on_disabled_hover_text("Set up the voice and wait for the sentence count and any running batch")
                             .clicked()
                         {
                             make = Some((what, whole_book));
@@ -1747,22 +1776,21 @@ impl Tts {
                     match u {
                         Some(u) => ui.label(
                             RichText::new(format!(
-                                "{} sentences, {:.1} MB",
-                                group(u.files),
+                                "{}, {:.1} MB",
+                                crate::plural(u.files as u64, "sentence"),
                                 u.bytes as f64 / 1e6
                             ))
                             .weak(),
                         ),
                         None => ui.label(RichText::new("…").weak()),
                     };
-                    if ui
+                    let button = ui
                         .add_enabled(
                             !running && u.is_some_and(|u| u.files > 0),
                             egui::Button::new("Delete"),
                         )
-                        .on_hover_text(tip)
-                        .clicked()
-                    {
+                        .on_hover_text(tip);
+                    if crate::palette::confirm_action(&button, format!("{tip}?"), "Delete audio") {
                         delete = Some(all);
                     }
                     ui.end_row();

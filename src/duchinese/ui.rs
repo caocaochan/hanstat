@@ -83,13 +83,6 @@ struct RowsKey {
     history_len: usize,
 }
 
-struct FrozenRows {
-    rows_gen: u64,
-    catalogue_gen: u64,
-    ids: Vec<u64>,
-    indices: Vec<usize>,
-}
-
 pub struct DuState {
     pub open: bool,
     worker: Option<Worker>,
@@ -98,8 +91,9 @@ pub struct DuState {
     account: Account,
     catalogue: Vec<Course>,
     catalogue_gen: u64,
-    catalogue_index: HashMap<u64, usize>,
     catalogue_asked: bool,
+    catalogue_busy: bool,
+    catalogue_error: Option<String>,
     estimates: BTreeMap<u64, Estimate>,
     estimates_gen: u64,
     /// What the estimates were last asked for with: known words, and how
@@ -132,9 +126,7 @@ pub struct DuState {
     /// Cached filtered and sorted catalogue indices.
     rows_key: Option<RowsKey>,
     rows_cache: Vec<usize>,
-    rows_cache_gen: u64,
-    /// The list's order while the pointer is over it, and whether it was over it last frame.
-    frozen: Option<FrozenRows>,
+    /// Defer reordering from background estimates while the pointer is over the list.
     hovering: bool,
     /// Cached `is_file()` results for imported books missing from the Library.
     file_exists: HashMap<PathBuf, bool>,
@@ -152,8 +144,9 @@ impl Default for DuState {
             account: Account::default(),
             catalogue: Vec::new(),
             catalogue_gen: 0,
-            catalogue_index: HashMap::new(),
             catalogue_asked: false,
+            catalogue_busy: false,
+            catalogue_error: None,
             estimates: store::load_estimates(&store::cache_root()),
             estimates_gen: 0,
             estimates_asked: None,
@@ -178,8 +171,6 @@ impl Default for DuState {
             building: HashSet::new(),
             rows_key: None,
             rows_cache: Vec::new(),
-            rows_cache_gen: 0,
-            frozen: None,
             hovering: false,
             file_exists: HashMap::new(),
             audio_counts: HashMap::new(),
@@ -188,6 +179,15 @@ impl Default for DuState {
 }
 
 impl DuState {
+    fn fit_estimate(&self, id: u64) -> Option<&Estimate> {
+        let (key, _) = self.estimates_asked.as_ref()?;
+        self.estimates.get(&id).filter(|estimate| {
+            estimate
+                .key
+                .strip_prefix(key)
+                .is_some_and(|rest| rest.starts_with('|'))
+        })
+    }
     fn worker(&mut self, ctx: &egui::Context) -> &Worker {
         self.worker.get_or_insert_with(|| Worker::start(ctx))
     }
@@ -366,8 +366,6 @@ impl App {
                 self.du.account = a;
             }
             Event::Catalogue { courses, .. } => {
-                self.du.catalogue_index =
-                    courses.iter().enumerate().map(|(i, c)| (c.id, i)).collect();
                 self.du.catalogue = courses;
                 self.du.catalogue_gen = self.du.catalogue_gen.wrapping_add(1);
                 self.du.estimates_asked = None;
@@ -389,6 +387,10 @@ impl App {
                     self.du.records_gen = self.du.records_gen.wrapping_add(1);
                     self.du_save();
                 }
+            }
+            Event::CatalogueFinished(result) => {
+                self.du.catalogue_busy = false;
+                self.du.catalogue_error = result.err();
             }
             Event::Cover(id, img) => {
                 if !self.du.open {
@@ -736,9 +738,9 @@ impl App {
         if r.locked > 0 && last_chapter {
             return Some(Notice {
                 text: format!(
-                    "{} more chapter{} need a subscription",
+                    "{} more chapter{} a subscription",
                     r.locked,
-                    if r.locked == 1 { "" } else { "s" }
+                    if r.locked == 1 { " needs" } else { "s need" }
                 ),
                 button: None,
                 hover:
@@ -784,8 +786,10 @@ impl App {
         self.du.open = true;
         self.du.file_exists.clear();
         self.du.audio_counts.clear();
-        if !self.du.catalogue_asked {
+        if !self.du.catalogue_asked && !self.du.catalogue_busy {
             self.du.catalogue_asked = true;
+            self.du.catalogue_busy = true;
+            self.du.catalogue_error = None;
             self.du.push(ctx, Task::Catalogue { force: false });
             if self.du.account.signed_in.is_none() {
                 self.du.push(ctx, Task::Verify);
@@ -893,7 +897,7 @@ impl App {
                     || k.sort != self.du.sort
                     || k.catalogue_gen != self.du.catalogue_gen
                     || k.records_gen != self.du.records_gen
-                    || k.estimates_gen != self.du.estimates_gen
+                    || (!self.du.hovering && k.estimates_gen != self.du.estimates_gen)
                     || k.history_version != self.profiles_version
                     || k.history_len != self.history.entries.len()
             }
@@ -907,7 +911,6 @@ impl App {
             return;
         }
         self.du.rows_cache = self.du_rows();
-        self.du.rows_cache_gen = self.du.rows_cache_gen.wrapping_add(1);
         self.du.rows_key = Some(RowsKey {
             search: self.du.search.clone(),
             stories: self.du.stories,
@@ -976,7 +979,7 @@ impl App {
                         let score = book_fit
                             .get(&id)
                             .copied()
-                            .or_else(|| self.du.estimates.get(&id).map(|e| e.percent))
+                            .or_else(|| self.du.fit_estimate(id).map(|e| e.percent))
                             .unwrap_or(-1.0);
                         (i, score)
                     })
@@ -1022,7 +1025,12 @@ impl App {
                     && c.catalogue_gen == catalogue_gen
             });
             if !unchanged && let Some(lang) = self.lang_inputs() {
-                let key = lang.joined();
+                // Estimates from older versions always counted single-occurrence words.
+                let key = if skip_hapax {
+                    format!("hapax-v2:{}", lang.joined())
+                } else {
+                    lang.joined()
+                };
                 self.du.estimate_check = Some(EstimateCheck {
                     merged: merged.clone(),
                     user_words_hash,
@@ -1033,6 +1041,7 @@ impl App {
                 });
                 if self.du.estimates_asked.as_ref() != Some(&(key.clone(), self.du.catalogue.len()))
                 {
+                    self.du.estimates_gen = self.du.estimates_gen.wrapping_add(1);
                     self.du.estimates_asked = Some((key.clone(), self.du.catalogue.len()));
                     let inputs = EstimateInputs {
                         key,
@@ -1042,6 +1051,7 @@ impl App {
                         known_words: self.known.settings.segmenter_words(),
                         cache: self.cache.clone(),
                         fold_chars: self.fold_chars(),
+                        skip_hapax,
                     };
                     self.du_ensure_rows();
                     let mut order: Vec<Course> = self
@@ -1072,45 +1082,13 @@ impl App {
         let mut refresh = false;
         let mut settings_changed = false;
         let now = hanstat::history::now();
-        if self.du.hovering
-            && let Some(f) = &mut self.du.frozen
-        {
-            if f.catalogue_gen != self.du.catalogue_gen {
-                f.indices = f
-                    .ids
-                    .iter()
-                    .filter_map(|id| self.du.catalogue_index.get(id).copied())
-                    .collect();
-                f.catalogue_gen = self.du.catalogue_gen;
-            }
-        } else {
-            self.du_ensure_rows();
-            let needs_freeze = self.du.frozen.as_ref().is_none_or(|f| {
-                f.rows_gen != self.du.rows_cache_gen || f.catalogue_gen != self.du.catalogue_gen
-            });
-            if needs_freeze {
-                let ids = self
-                    .du
-                    .rows_cache
-                    .iter()
-                    .map(|&i| self.du.catalogue[i].id)
-                    .collect();
-                self.du.frozen = Some(FrozenRows {
-                    rows_gen: self.du.rows_cache_gen,
-                    catalogue_gen: self.du.catalogue_gen,
-                    ids,
-                    indices: self.du.rows_cache.clone(),
-                });
-            }
-        }
-        let row_count = self.du.frozen.as_ref().map_or(0, |f| f.indices.len());
         let bounds = palette::popup_bounds(ctx);
         let max_inner = palette::popup_max_inner(ctx, bounds);
         palette::popup_window(ctx, "DuChinese")
             .id(egui::Id::unique("duchinese-window"))
             .open(&mut open)
             .default_size([760.0_f32.min(max_inner.x), 620.0_f32.min(max_inner.y)])
-            .min_size([280.0_f32.min(max_inner.x), 200.0_f32.min(max_inner.y)])
+            .min_size([530.0_f32.min(max_inner.x), 240.0_f32.min(max_inner.y)])
             .show(ctx, |ui| {
                 // Account.
                 ui.horizontal_wrapped(|ui| {
@@ -1159,11 +1137,15 @@ impl App {
                             check = Some(self.du.records.books.clone());
                         }
                         if ui
-                            .small_button(icons::glyph(ui.ctx(), ARROW_CLOCKWISE, false))
+                            .add_enabled(!self.du.catalogue_busy, egui::Button::new("Refresh catalogue").small())
                             .on_hover_text("Fetch the list of stories and courses again")
+                            .on_disabled_hover_text("Catalogue refresh in progress")
                             .clicked()
                         {
                             refresh = true;
+                        }
+                        if self.du.catalogue_busy {
+                            palette::spinner(ui);
                         }
                     });
                 });
@@ -1192,11 +1174,16 @@ impl App {
                     }
                 });
                 ui.horizontal_wrapped(|ui| {
-                    ui.add(
+                    let search = ui.add(
                         egui::TextEdit::singleline(&mut self.du.search)
                             .hint_text(icons::rich(ui, format!("{MAGNIFYING_GLASS} Search")))
                             .desired_width(180.0),
                     );
+                    if !self.du.search.is_empty() && (ui.small_button(icons::glyph(ui.ctx(), X, false)).on_hover_text("Clear search (Esc)").clicked()
+                        || ((search.has_focus() || search.lost_focus()) && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))))
+                    {
+                        self.du.search.clear();
+                    }
                     ui.checkbox(&mut self.du.hide_imported, "Hide imported");
                     ui.label("Sort:");
                     egui::ComboBox::from_id_salt("du-sort")
@@ -1213,11 +1200,36 @@ impl App {
                     }
                 });
                 ui.add_space(4.0);
-                if self.du.catalogue.is_empty() {
+                self.du_ensure_rows();
+                let row_count = self.du.rows_cache.len();
+                if let Some(error) = &self.du.catalogue_error {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.colored_label(palette::error(), error);
+                        refresh |= ui.button("Retry").clicked();
+                    });
+                } else if self.du.catalogue.is_empty() && self.du.catalogue_busy {
                     ui.horizontal(|ui| {
                         crate::palette::spinner(ui);
-                        ui.label("Fetching the list of stories…");
+                        ui.label("Fetching the catalogue…");
                     });
+                } else if self.du.catalogue.is_empty() {
+                    ui.weak("The catalogue has no stories or courses.");
+                }
+                if !self.du.catalogue.is_empty() {
+                    ui.label(RichText::new(format!("{} of {}", crate::fmt_int(row_count as u64), crate::plural(self.du.catalogue.len() as u64, "result"))).weak());
+                    if row_count == 0 {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label("No stories or courses match.");
+                            if ui.button("Clear filters").clicked() {
+                                self.du.search.clear();
+                                self.du.stories = true;
+                                self.du.courses = true;
+                                self.du.levels.fill(true);
+                                self.du.hide_imported = false;
+                                ui.ctx().request_repaint();
+                            }
+                        });
+                    }
                 }
                 let row_h = 56.0;
                 let list = egui::ScrollArea::vertical()
@@ -1225,7 +1237,7 @@ impl App {
                     .max_height((ui.available_height() - 40.0).max(100.0))
                     .show_rows(ui, row_h, row_count, |ui, range| {
                         for i in range {
-                            let cat_idx = self.du.frozen.as_ref().unwrap().indices[i];
+                            let cat_idx = self.du.rows_cache[i];
                             // Asked for only once shown; loaded/decoded off the UI thread.
                             let cover = self.du_cover_by_idx(cat_idx, ctx);
                             let course_id = self.du.catalogue[cat_idx].id;
@@ -1282,8 +1294,8 @@ impl App {
                                         let mut sub = format!("{} · ", c.level().label());
                                         sub.push_str(&match (rec, c.placeholder_count) {
                                             (Some(r), _) => r.progress(),
-                                            (None, 0) => format!("{} chapters", c.lesson_count),
-                                            (None, p) => format!("{} of {} chapters · ongoing", c.lesson_count, c.lesson_count + p),
+                                            (None, 0) => crate::plural(c.lesson_count as u64, "chapter"),
+                                            (None, p) => format!("{} of {} · ongoing", crate::fmt_int(c.lesson_count as u64), crate::plural((c.lesson_count + p) as u64, "chapter")),
                                         });
                                         if let Some(r) = rec {
                                             let n = r.new_chapters(now);
@@ -1300,7 +1312,8 @@ impl App {
                                                 }
                                             }
                                         }
-                                        ui.label(RichText::new(sub).small().color(palette::weak()));
+                                        ui.add(egui::Label::new(RichText::new(&sub).small().color(palette::weak())).truncate())
+                                            .on_hover_text(sub);
                                     });
                                 });
                                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -1350,7 +1363,7 @@ impl App {
                                     ui.allocate_ui(egui::vec2(92.0, h), |ui| {
                                         ui.vertical_centered(|ui| {
                                             let full = entry.and_then(|e| e.stats.known.as_ref());
-                                            let est = self.du.estimates.get(&c.id);
+                                            let est = self.du.fit_estimate(c.id);
                                             let (pct, note) = match (full, est) {
                                                 (Some(k), _) => (Some(k.running_words), "whole book".to_owned()),
                                                 (None, Some(e)) => (Some(e.percent), format!("from chapter {}", e.chapter)),
@@ -1360,7 +1373,11 @@ impl App {
                                                 Some(p) => {
                                                     let d = hanstat::anki::Difficulty::from_percent(p);
                                                     ui.label(RichText::new(format!("{p:.1}% known")).color(crate::difficulty_color(d)))
-                                                        .on_hover_text("Running words you know (names left out), counted as the Library counts them");
+                                                        .on_hover_text(if self.settings.skip_hapax {
+                                                            "Running words you know, excluding names and words that occur only once"
+                                                        } else {
+                                                            "Running words you know, excluding names"
+                                                        });
                                                     ui.label(RichText::new(note).small().color(palette::weak()));
                                                 }
                                                 None => {
@@ -1380,7 +1397,11 @@ impl App {
                     });
                 // The order holds while the pointer is over the list, so a
                 // click lands on the row it was aimed at.
+                let was_hovering = self.du.hovering;
                 self.du.hovering = ui.rect_contains_pointer(list.inner_rect);
+                if was_hovering && !self.du.hovering && self.du_rows_stale() {
+                    ui.ctx().request_repaint();
+                }
                 // Footer: how imports are made.
                 ui.separator();
                 ui.horizontal_wrapped(|ui| {
@@ -1430,7 +1451,9 @@ impl App {
         if settings_changed && let Err(e) = self.settings.save() {
             self.set_error("settings", e);
         }
-        if refresh {
+        if refresh && !self.du.catalogue_busy {
+            self.du.catalogue_busy = true;
+            self.du.catalogue_error = None;
             self.du.push(ctx, Task::Catalogue { force: true });
         }
         if sign_out {
@@ -1509,7 +1532,9 @@ impl App {
                         );
                         ui.add(egui::TextEdit::singleline(&mut s.pasted).hint_text("_reader-server_session value").desired_width(f32::INFINITY));
                         let session = Session::from_pasted(&s.pasted);
-                        if ui.add_enabled(session.is_some(), egui::Button::new("Use this session")).clicked()
+                        if ui.add_enabled(session.is_some() && !s.busy, egui::Button::new("Use this session"))
+                            .on_disabled_hover_text(if s.busy { "Signing in…" } else { "Enter a valid DuChinese session value" })
+                            .clicked()
                             && let Some(x) = session
                         {
                             s.busy = true;

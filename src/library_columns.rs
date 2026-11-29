@@ -749,7 +749,7 @@ pub(crate) fn name(c: HistCol) -> &'static str {
         Known => "Known",
         Difficulty => "Difficulty",
         Style => "Writing style",
-        Time => "Reading",
+        Time => "Estimated reading time",
         Analysed => "Analysed",
         Read => "Read",
         Progress => "Progress",
@@ -787,9 +787,11 @@ pub(crate) fn hover(c: HistCol) -> &'static str {
             "From the share of running words known (and the writing style, while rated), as on the Overview"
         }
         Style => {
-            "How hard the prose is when you know its words, rated by a local AI model (in Settings). The percentage compares it with the Library's rated books (50% is their median); the word is the model's own judgment. Chinese books only"
+            "How hard the prose is when you know its words, rated by a local model. The percentage compares it with the Library's rated books (50% is their median). The label is the model's own judgment."
         }
-        Time => "Reading time at the speeds set on the Overview",
+        Time => {
+            "Estimated reading time at your measured reader speed or the default speed in Settings"
+        }
         Analysed => "When the book was last analysed",
         Read => {
             "Mark a book read to count its most frequent words as known and take it off the reading path"
@@ -799,8 +801,12 @@ pub(crate) fn hover(c: HistCol) -> &'static str {
         }
         UniqueChars => "Distinct Chinese characters",
         Words98 => "The most frequent words needed to cover 98% of the running words",
-        KnownUnique => "Share of the distinct words you knew at the last analysis",
-        Unknown => "Distinct words not known at the last analysis",
+        KnownUnique => {
+            "Share of the distinct words you knew at the last analysis. The single-occurrence setting applies."
+        }
+        Unknown => {
+            "Distinct words not known at the last analysis. The single-occurrence setting applies."
+        }
         KnownChars => "Share of the distinct characters you knew at the last analysis",
         Segmenter => "The word segmenter the book was analysed with",
         Format => "EPUB or TXT",

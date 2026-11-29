@@ -257,7 +257,7 @@ impl App {
                             .range(1..=10_000)
                             .speed(0.2),
                     );
-                    ui.label("times.");
+                    ui.label(if d.min_count == 1 { "time." } else { "times." });
                 });
                 ui.add_space(4.0);
                 let rule_key = (d.percent, d.min_count);
@@ -293,9 +293,9 @@ impl App {
                 }
                 let sc = d.sel_cache.as_ref().unwrap();
                 ui.label(format!(
-                    "{} of the {} words it uses {}+ times; {} of them not known yet. Together they are {:.1}% of its running words.",
+                    "{} of the {} it uses {}+ times. {} still unknown. The selected words cover {:.1}% of its running words.",
                     fmt_int(sc.sel_len as u64),
-                    fmt_int(sc.often as u64),
+                    crate::plural(sc.often as u64, "word"),
                     d.min_count,
                     fmt_int(sc.new_len as u64),
                     sc.share,
@@ -327,14 +327,14 @@ impl App {
                         match d.across_new {
                             // The last figure, for the rule it was worked out for.
                             Some((r, n)) => ui.label(format!(
-                                "With the {} other books read: {} more words met {}+ times across books.",
-                                fmt_int(d.others.len() as u64),
-                                fmt_int(n as u64),
+                                "Across this book and {} read: {} met {}+ times.",
+                                crate::plural(d.others.len() as u64, "other book"),
+                                crate::plural(n as u64, "additional word"),
                                 r.1,
                             )),
                             None => ui.label(format!(
-                                "With the {} other books read: counting the words met {}+ times across books…",
-                                fmt_int(d.others.len() as u64),
+                                "Across this book and {} read: counting words met {}+ times…",
+                                crate::plural(d.others.len() as u64, "other book"),
                                 d.min_count,
                             )),
                         }
@@ -362,7 +362,7 @@ impl App {
                             ui.horizontal_wrapped(|ui| {
                                 for (w, n) in &sc.new_sample {
                                     ui.label(w.as_str())
-                                        .on_hover_text(format!("{} times", fmt_int(*n as u64)));
+                                        .on_hover_text(crate::plural(*n as u64, "time"));
                                 }
                             });
                         });
@@ -378,7 +378,7 @@ impl App {
                     .small(),
                 );
                 ui.add_space(6.0);
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     ui.label("Read from");
                     let (a, b) = d.reader_days;
                     let tip_a = format!("{}; change it with the calendar", crate::reading_stats::long_date(a));
@@ -463,8 +463,8 @@ impl App {
                     }
                 }
                 let msg = format!(
-                    "Marked {title} read: {} words, {} of them new",
-                    fmt_int(b.words.len() as u64),
+                    "Marked {title} read: {}, {} new",
+                    crate::plural(b.words.len() as u64, "word"),
                     fmt_int(b.added as u64)
                 );
                 self.edit_known(ctx, |k| {
@@ -639,7 +639,7 @@ impl App {
                 Tile::new(
                     "Books",
                     RichText::new(fmt_int(marks.len() as u64)),
-                    format!("of the {} books", fmt_int(entries.len() as u64)),
+                    format!("of the {}", crate::plural(entries.len() as u64, "book")),
                 ),
                 Tile::new(
                     "Characters read",

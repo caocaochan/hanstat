@@ -515,6 +515,34 @@ pub(crate) fn tabs<T: Copy + PartialEq>(
         .hline(x, y - 0.5, Stroke::new(1.0, cat().surface0));
 }
 
+/// Ask before applying a destructive action. Closing the popup cancels it.
+pub(crate) fn confirm_action(
+    response: &egui::Response,
+    question: impl Into<egui::WidgetText>,
+    action: &str,
+) -> bool {
+    if !response.enabled() {
+        return false;
+    }
+    let mut confirmed = false;
+    egui::Popup::menu(response).show(|ui| {
+        ui.label(question);
+        ui.horizontal(|ui| {
+            if ui
+                .button(egui::RichText::new(action).color(error()))
+                .clicked()
+            {
+                confirmed = true;
+                ui.close();
+            }
+            if ui.button("Cancel").clicked() {
+                ui.close();
+            }
+        });
+    });
+    confirmed
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

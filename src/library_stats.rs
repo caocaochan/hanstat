@@ -44,25 +44,32 @@ pub(crate) fn pct(a: usize, b: usize) -> f64 {
 }
 
 /// A figure in a box: a title, a large value and a line under it.
-pub(crate) struct Tile {
+pub(crate) struct Tile<'a> {
     title: &'static str,
     value: RichText,
     sub: String,
     hover: Option<String>,
+    info: Option<&'a dyn Fn(&mut egui::Ui)>,
 }
 
-impl Tile {
-    pub(crate) fn new(title: &'static str, value: RichText, sub: String) -> Tile {
+impl<'a> Tile<'a> {
+    pub(crate) fn new(title: &'static str, value: RichText, sub: String) -> Self {
         Tile {
             title,
             value,
             sub,
             hover: None,
+            info: None,
         }
     }
 
-    pub(crate) fn hover(mut self, text: &str) -> Tile {
+    pub(crate) fn hover(mut self, text: &str) -> Self {
         self.hover = Some(text.to_owned());
+        self
+    }
+
+    pub(crate) fn info(mut self, draw: &'a dyn Fn(&mut egui::Ui)) -> Self {
+        self.info = Some(draw);
         self
     }
 }
@@ -71,7 +78,7 @@ impl Tile {
 /// wide. A frame's size is only known once it is drawn, so a wrapping
 /// layout can't move one to the next row: it runs off the right instead.
 /// Text that doesn't fit is cut with "…" and shown whole on hover.
-pub(crate) fn tile_grid(ui: &mut egui::Ui, tiles: Vec<Tile>) {
+pub(crate) fn tile_grid(ui: &mut egui::Ui, tiles: Vec<Tile<'_>>) {
     const TILE_MIN: f32 = 210.0;
     const GAP: f32 = 8.0;
     const MARGIN: f32 = 12.0;
@@ -96,10 +103,15 @@ pub(crate) fn tile_grid(ui: &mut egui::Ui, tiles: Vec<Tile>) {
                             ui.spacing_mut().item_spacing.y = 2.0;
                             let weak = crate::palette::weak();
                             let bold = egui::FontFamily::Name(crate::palette::BOLD.into());
-                            ui.add(
-                                egui::Label::new(RichText::new(t.title).size(12.5).color(weak))
-                                    .truncate(),
-                            );
+                            ui.horizontal(|ui| {
+                                if let Some(draw) = t.info {
+                                    crate::info_button(ui, draw);
+                                }
+                                ui.add(
+                                    egui::Label::new(RichText::new(t.title).size(12.5).color(weak))
+                                        .truncate(),
+                                );
+                            });
                             ui.add_space(2.0);
                             ui.add(
                                 egui::Label::new(t.value.size(30.0).family(bold).strong())
@@ -164,7 +176,7 @@ const WIDESPREAD: usize = 100;
 type Toggle = (String, String, bool);
 
 /// Layout of the saved stats; others are ignored and counted again.
-const FORMAT: u32 = 3;
+const FORMAT: u32 = 4;
 
 /// The Library's vocabulary stats as last counted. Saved in
 /// `library-stats.json` so the tab is filled at start, before they are
@@ -174,6 +186,7 @@ pub(crate) struct Counted {
     format: u32,
     /// Traditional and Simplified spellings were one word.
     pub(crate) fold: bool,
+    skip_hapax: bool,
     /// History ids of the books counted, in the order of `words.book_known`.
     pub(crate) ids: Vec<String>,
     /// What counted as known ("Anki + HSK 1–5"); `None`: nothing.
@@ -275,6 +288,7 @@ impl App {
         self.stats.inputs = Some((key.clone(), knowledge));
         if key.ids.is_empty() {
             self.stats.shown = None;
+            self.stats.job = None;
             let _ = std::fs::remove_file(Counted::path());
             return;
         }
@@ -323,6 +337,7 @@ impl App {
             let counted = Counted {
                 format: FORMAT,
                 fold: lib.fold,
+                skip_hapax: key.skip_hapax,
                 ids: lib.books.iter().map(|b| b.id.clone()).collect(),
                 source,
                 words,
@@ -363,9 +378,13 @@ impl App {
         if self.history.entries.is_empty() {
             ui.centered_and_justified(|ui| {
                 ui.label(
-                    RichText::new("No books analysed yet. Open or drop an .epub or .txt file.")
-                        .size(22.0)
-                        .weak(),
+                    RichText::new(if crate::drop_works() {
+                        "No books analysed yet. Open or drop an .epub or .txt file."
+                    } else {
+                        "No books analysed yet. Open an .epub or .txt file."
+                    })
+                    .size(22.0)
+                    .weak(),
                 );
             });
             return;
@@ -454,7 +473,7 @@ impl App {
             Tile::new(
                 "Reading time",
                 RichText::new(fmt_time(minutes)),
-                format!("{:.0} days of reading 1 h a day", minutes / 60.0),
+                format!("{} at 1 h a day", crate::plural((minutes / 60.0).round() as u64, "day")),
             )
             .hover("At your speed measured in the reader (unless set by hand in Settings, \u{e270})"),
         ];
@@ -475,7 +494,7 @@ impl App {
                 Tile::new(
                     "Longest book",
                     RichText::new(&e.title),
-                    format!("{} characters", fmt_int(length(&e.stats))),
+                    crate::plural(length(&e.stats), "character"),
                 )
                 .hover(&e.title),
             );
@@ -505,12 +524,14 @@ impl App {
         let res = self.stats.shown.as_ref();
         let source = res.and_then(|r| r.source.as_ref());
         let profiled = res.map_or(0, |r| r.ids.len());
-        if res.is_some() && profiled < entries.len() {
+        if profiled == 0 && self.stats.job.is_none() {
+            ui.label(RichText::new("Vocabulary statistics need word data. Use Reading path to reanalyse books without it.").weak());
+        } else if res.is_some() && profiled < entries.len() {
             ui.label(
                 RichText::new(format!(
-                    "{} of the {} books have no word data yet and are left out of the vocabulary below; the Reading path tab can analyse them again.",
-                    entries.len() - profiled,
-                    entries.len()
+                    "Vocabulary covers {} of {}. Use Reading path to reanalyse books without word data.",
+                    fmt_int(profiled as u64),
+                    crate::plural(entries.len() as u64, "book")
                 ))
                 .weak(),
             );
@@ -529,6 +550,14 @@ impl App {
         };
 
         if let Some(r) = res {
+            if r.skip_hapax {
+                ui.label(
+                    RichText::new(
+                        "Word statistics leave out words that occur only once in each book.",
+                    )
+                    .weak(),
+                );
+            }
             let w = &r.words;
             let c = &r.chars;
             let n = r.ids.len();
@@ -540,16 +569,24 @@ impl App {
                 format!("{only_one} in one book only")
             };
             let mut tiles = vec![
-                Tile::new("Distinct words", RichText::new(fmt_int(w.vocab as u64)), sub).hover(
-                    &format!(
-                        "Every word used in these books, counted once{}.\n{only_one} are in one book only, {in_all} in all {n}.",
-                        if r.fold {
-                            "; Traditional and Simplified spellings are one word, as for your known words"
-                        } else {
-                            ""
-                        }
-                    ),
-                ),
+                Tile::new(
+                    "Distinct words",
+                    RichText::new(fmt_int(w.vocab as u64)),
+                    sub,
+                )
+                .hover(&format!(
+                    "{} counted once{}.\nIn one book only: {only_one}. In every book: {in_all}.",
+                    if r.skip_hapax {
+                        "Words occurring more than once in at least one book,"
+                    } else {
+                        "Every word used in these books,"
+                    },
+                    if r.fold {
+                        ", with Traditional and Simplified spellings combined"
+                    } else {
+                        ""
+                    }
+                )),
             ];
             tiles.push(
                 Tile::new(
@@ -682,14 +719,12 @@ impl App {
             .map(|e| {
                 let len = length(&e.stats);
                 let now = known_now.get(e.id.as_str()).copied();
-                let mut hover = format!("{}\n{} characters", e.title, fmt_int(len));
+                let mut hover = format!("{}\n{}", e.title, crate::plural(len, "character"));
                 let color = match now {
                     Some(p) => {
-                        let d = Difficulty::from_percent(p - self.style_offset(&e.id));
-                        hover.push_str(&format!(
-                            "\n{p:.1}% of running words known now · {}",
-                            d.label()
-                        ));
+                        let offset = self.style_offset(&e.id);
+                        let d = Difficulty::from_percent(p - offset);
+                        hover.push_str(&format!("\n{}", coverage_hover(p, offset)));
                         difficulty_fill(d)
                     }
                     None => crate::palette::accent(),
@@ -722,16 +757,18 @@ impl App {
             .filter_map(|e| {
                 let p = *known_now.get(e.id.as_str())?;
                 let len = length(&e.stats);
-                let d = Difficulty::from_percent(p - self.style_offset(&e.id));
+                let offset = self.style_offset(&e.id);
+                let adjusted = p - offset;
+                let d = Difficulty::from_percent(adjusted);
                 Some(Point {
                     x: len.max(1) as f64,
-                    y: p,
+                    y: adjusted.clamp(0.0, 100.0),
                     color: difficulty_fill(d),
                     hover: format!(
-                        "{}\n{} characters · {p:.1}% known · {}",
+                        "{}\n{} · {}",
                         e.title,
-                        fmt_int(len),
-                        d.label()
+                        crate::plural(len, "character"),
+                        coverage_hover(p, offset)
                     ),
                 })
             })
@@ -758,7 +795,11 @@ impl App {
         card(
             ui,
             "Length and difficulty",
-            "Running words known now against length in characters (log scale)",
+            if self.style_on() {
+                "Running words known now, adjusted for Writing style, against length in characters (log scale)"
+            } else {
+                "Running words known now against length in characters (log scale)"
+            },
             |ui| charts::scatter(ui, &points, &bands, (y_lo, 100.0), CHART_HEIGHT),
         );
     }
@@ -806,14 +847,15 @@ fn spread_chart(ui: &mut egui::Ui, r: &Counted) {
             value: *count as f64,
             color: crate::palette::accent(),
             hover: format!(
-                "{} words ({:.1}%) are in {} of the {n} books",
-                fmt_int(*count as u64),
+                "{} ({:.1}%) in {} of the {}",
+                crate::plural(*count as u64, "word"),
                 pct(*count, w.vocab),
                 if lo == hi {
                     label.clone()
                 } else {
-                    format!("{lo} to {hi}")
+                    format!("{} to {}", fmt_int(*lo as u64), fmt_int(*hi as u64))
                 },
+                crate::plural(n as u64, "book"),
             ),
         })
         .collect();
@@ -844,13 +886,7 @@ fn widespread_table(
         "Unknown words in the most books",
         "Not known now and not names: the words worth studying for the library as a whole. + marks a word known, as in the Words tab.",
         |ui| {
-            egui::ScrollArea::vertical()
-                .id_salt("stats_widespread")
-                .max_height(320.0)
-                // Inside the page's own scroll area it would otherwise
-                // shrink to the space left on screen.
-                .min_scrolled_height(320.0)
-                .show(ui, |ui| {
+            ui.scope(|ui| {
                     // Side by side in as many groups as fit, so a wide
                     // window shows more of the list.
                     const GROUP: f32 = 380.0;
@@ -919,6 +955,19 @@ fn widespread_table(
     toggle
 }
 
+fn coverage_hover(raw: f64, offset: f64) -> String {
+    let adjusted = raw - offset;
+    let difficulty = Difficulty::from_percent(adjusted).label();
+    if offset.abs() >= 0.05 {
+        format!(
+            "{raw:.1}% of running words known · Writing style {:+.1} points → {adjusted:.1}% · {difficulty}",
+            -offset
+        )
+    } else {
+        format!("{raw:.1}% of running words known · {difficulty}")
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -940,6 +989,7 @@ mod tests {
         let c = Counted {
             format: FORMAT,
             fold: false,
+            skip_hapax: false,
             ids: Vec::new(),
             source: Some("Anki".into()),
             words: lib.stats(&lib.known(None), WIDESPREAD),

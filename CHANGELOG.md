@@ -1,5 +1,15 @@
 # Changelog
 
+## [2026.11.29.01] - 2026-11-29
+
+### Fixed
+
+- **Reading progress for TXT and EPUB.** Saved positions now show as percentages in Reading Path, Library Books, Book Overview, and Library Stats. TXT books now count as started in Reading Path, which estimates the remaining word counts from overall progress.
+- **Reading Path controls and totals.** Restore excluded books even when the path is empty. The vocabulary summary counts only books on the path, and the table scrolls horizontally on narrow windows.
+- **Reader and Read aloud.** Save and playback errors stay visible. Escape closes one control at a time, in-book search has a toolbar button, and the dictionary pause setting is available for every voice. The quote exporter keeps its save controls visible when the preview and fields scroll.
+- **Library and DuChinese.** Search and sort update while the pointer is over the DuChinese list, and failed catalogue loads offer a retry. Library filters respect which columns are available. Vocabulary figures identify when single-occurrence words are excluded.
+- **Reading stats and destructive actions.** Sub-minute reading contributes to reading totals, and zero time displays as `0 min`. Bulk deletes and resets require confirmation.
+
 ## [2026.11.29.00] - 2026-11-29
 
 Thank you to **Lotus | 荷园** for reporting this!

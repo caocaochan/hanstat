@@ -327,6 +327,7 @@ pub struct Summary {
     pub days: BTreeMap<i32, Day>,
     pub totals: Day,
     pub books_finished: usize,
+    /// Days with timed reading, including days below the streak threshold.
     pub days_read: usize,
     pub read_streak: (u32, u32),
     pub goal_streak: (u32, u32),
@@ -352,7 +353,6 @@ impl Summary {
 pub struct BookRow {
     pub title: String,
     pub totals: Day,
-    pub han_total: u64,
     pub first_read: Option<u64>,
     pub finished: Option<u64>,
     pub last_day: Option<i32>,
@@ -387,7 +387,6 @@ impl ReadingStats {
                     BookRow {
                         title: b.title.clone(),
                         totals: b.totals(),
-                        han_total: b.han_total,
                         first_read: b.first_read,
                         finished: b.finished,
                         last_day: b.days.keys().next_back().copied(),
@@ -401,10 +400,7 @@ impl ReadingStats {
             today,
             totals,
             books_finished: self.books.values().filter(|b| b.finished.is_some()).count(),
-            days_read: days
-                .values()
-                .filter(|d| d.read_secs >= DAY_READ_SECS)
-                .count(),
+            days_read: days.values().filter(|d| d.read_secs >= 1.0).count(),
             read_streak: streaks(&days, today, read),
             goal_streak: streaks(&days, today, goal_ok),
             goal: self.goal_on(today),
@@ -1509,6 +1505,25 @@ mod tests {
         // Speed and the days read stay reading only.
         assert_eq!(sum.days_read, 1);
         assert_eq!(s.measured_speed(12), Some(1000.0 / 20.0));
+    }
+
+    #[test]
+    fn sub_minute_reading_days_count_toward_time_but_not_streaks() {
+        let mut stats = ReadingStats::default();
+        let book = stats.books.entry("a".into()).or_default();
+        for date in [10, 11] {
+            book.days.insert(
+                date,
+                Day {
+                    read_secs: 35.0,
+                    ..Default::default()
+                },
+            );
+        }
+        let sum = stats.summary(11);
+        assert_eq!(sum.days_read, 2);
+        assert_eq!(sum.read_streak, (0, 0));
+        assert_eq!(sum.totals.read_secs, 70.0);
     }
 
     #[test]

@@ -431,6 +431,11 @@ impl LibBook {
     pub fn running_word_at(&self, href: &str, fraction: f64) -> Option<u64> {
         crate::profile::running_word_in(&self.pos.as_ref()?.sections, href, fraction)
     }
+    /// Estimate the running word from overall reading progress when there is
+    /// no chapter link between the reader's text and the analysed sections.
+    pub fn running_word_at_progress(&self, fraction: f32) -> u64 {
+        (f64::from(fraction.clamp(0.0, 1.0)) * self.span() as f64).round() as u64
+    }
     /// Whether it knows where its words occur.
     pub fn has_positions(&self) -> bool {
         self.pos.is_some()
@@ -986,6 +991,22 @@ impl Library {
     /// Distinct words across the library.
     pub fn vocab_len(&self) -> usize {
         self.vocab.len()
+    }
+
+    /// Distinct words and known words in the selected books, using the planner's vocabulary.
+    pub fn vocabulary_counts(&self, books: &[usize], known: &Known) -> (usize, usize) {
+        let mut seen = Known::new(self.vocab_len());
+        let (mut total, mut familiar) = (0, 0);
+        for &book in books {
+            for &(word, _) in &self.books[book].words {
+                if !seen.has(word) {
+                    seen.add(word);
+                    total += 1;
+                    familiar += usize::from(known.has(word));
+                }
+            }
+        }
+        (total, familiar)
     }
 
     pub fn word(&self, id: u32) -> &str {
@@ -2161,6 +2182,26 @@ mod tests {
             lookahead,
             keep_series: false,
         }
+    }
+
+    #[test]
+    fn path_vocabulary_counts_only_selected_books() {
+        let lib = Library::build(
+            true,
+            true,
+            vec![
+                profile("a", &[("書", 5), ("頁", 1)], &[]),
+                profile("b", &[("书", 4), ("字", 3)], &[]),
+                profile("off-path", &[("字", 2), ("讀", 2)], &[]),
+            ],
+        );
+        let mut known = lib.known(None);
+        for word in ["书", "读"] {
+            known.add(lib.vocab.iter().position(|w| w == word).unwrap() as u32);
+        }
+        assert_eq!(lib.vocabulary_counts(&[0], &known), (1, 1));
+        assert_eq!(lib.vocabulary_counts(&[0, 1], &known), (2, 1));
+        assert_eq!(lib.vocabulary_counts(&[], &known), (0, 0));
     }
 
     #[test]

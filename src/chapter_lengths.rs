@@ -1,4 +1,4 @@
-//! Each EPUB's chapter lengths, as the reader counts characters (its places
+//! Each book's chapter lengths, as the reader counts characters (its places
 //! are offsets in them), so that how far through a book the reader is can
 //! be shown without building every chapter again.
 //!
@@ -109,8 +109,20 @@ fn compute_and_store(id: &str, epub: &reader::epub::Epub, flush: bool) -> Arc<[u
     if let Some(l) = get(id) {
         return l;
     }
-    let l: Arc<[usize]> = reader::chapter_text_lens(epub).into();
+    store_lengths(id, reader::chapter_text_lens(epub), flush)
+}
+
+/// Reuse the lengths the Reader already counted before closing the book.
+pub(crate) fn remember(id: &str, lengths: Vec<usize>) {
+    store_lengths(id, lengths, true);
+}
+
+fn store_lengths(id: &str, lengths: Vec<usize>, flush: bool) -> Arc<[usize]> {
     let mut s = store();
+    if let Some(l) = s.books.get(id) {
+        return l.clone();
+    }
+    let l: Arc<[usize]> = lengths.into();
     s.books.insert(id.to_owned(), l.clone());
     if flush {
         save_locked(s);
@@ -118,7 +130,7 @@ fn compute_and_store(id: &str, epub: &reader::epub::Epub, flush: bool) -> Arc<[u
     l
 }
 
-/// Work out the lengths of the EPUB `path` (the book `id`) in the
+/// Work out the lengths of the book at `path` (the book `id`) in the
 /// background, unless they are known, waiting, or it couldn't be opened.
 pub(crate) fn want(id: &str, path: &std::path::Path, ctx: &egui::Context) {
     let mut s = store();
@@ -192,6 +204,17 @@ pub(crate) fn through(chapters: &[usize], at: LeftAt) -> f32 {
         .get(spine)
         .map_or(0, |&n| (at.offset as usize).min(n));
     ((before + here) as f32 / total as f32).clamp(0.0, 1.0)
+}
+
+/// Progress at the saved reader position. Queue chapter lengths if needed.
+pub(crate) fn saved_progress(id: &str, path: &std::path::Path, ctx: &egui::Context) -> Option<f32> {
+    let at = crate::reading_stats::left_at(id)?;
+    if let Some(chapters) = get(id) {
+        Some(through(&chapters, at))
+    } else {
+        want(id, path, ctx);
+        None
+    }
 }
 
 #[cfg(test)]

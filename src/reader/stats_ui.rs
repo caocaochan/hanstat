@@ -58,6 +58,8 @@ struct LineKey {
     listening: bool,
     read_mins: u64,
     time_mins: u64,
+    read_started: bool,
+    time_started: bool,
     read_chars: u64,
     shown_chars: u64,
     speed_rounded: Option<u64>,
@@ -99,9 +101,9 @@ fn goal_hover(g: &Goal, d: &Day, listening: bool) -> String {
     }
     if g.chars > 0 {
         need.push(format!(
-            "{} of {} characters",
+            "{} of {}",
             fmt_int(d.read_chars),
-            fmt_int(g.chars)
+            crate::plural(g.chars, "character")
         ));
     }
     let mut s = format!(
@@ -209,7 +211,9 @@ fn speed_source(c: &Cache, cpm: f32, by_hand: bool) -> (f64, &'static str, u8) {
 /// "<1 min", "42 min", "1 h 05 min".
 pub(crate) fn mins(secs: f64) -> String {
     let m = (secs.max(0.0) / 60.0).floor() as u64;
-    if m == 0 {
+    if secs < 1.0 {
+        "0 min".to_owned()
+    } else if m == 0 {
         "<1 min".to_owned()
     } else if m < 60 {
         format!("{m} min")
@@ -292,6 +296,7 @@ impl Reader {
             .filter(|(k, _)| *k == key)
             .map(|(_, m)| m);
         if was == Some(false) && met {
+            self.show_status(ctx, "Daily reading goal met");
             if glow {
                 self.stats.glow_since = Some(now);
             }
@@ -419,7 +424,7 @@ impl Reader {
     }
 
     /// Flush any deferred settings edit (e.g. a debounced text box edit).
-    fn flush_stats_settings(&mut self, now: f64) {
+    pub(super) fn flush_stats_settings(&mut self, now: f64) {
         self.stats.text_edited_at = None;
         if let Some(set) = self.stats.settings_edit.take()
             && set != self.stats.settings
@@ -540,6 +545,8 @@ impl Reader {
             listening,
             read_mins,
             time_mins,
+            read_started: read >= 1.0,
+            time_started: time >= 1.0,
             read_chars: chars,
             shown_chars: n,
             speed_rounded,
@@ -576,7 +583,7 @@ impl Reader {
             parts.push(s.clone());
         }
         parts.push(mins(time));
-        parts.push(format!("{} chars", fmt_int(n)));
+        parts.push(crate::plural(n, "char"));
         if !listening && let Some(sp) = speed_text(chars, read) {
             parts.push(sp);
         }
@@ -605,19 +612,27 @@ impl Reader {
             }
             State::Running => "Click or press P to pause.".to_owned(),
         };
-        let left_hover = format!(
-            "This session: {} of reading, {} {how}\n{action}",
-            mins(read),
-            if read >= 60.0 && chars > 0 {
-                format!(
-                    "{} characters ({:.0} a minute).",
-                    fmt_int(chars),
-                    chars as f64 / (read / 60.0)
-                )
-            } else {
-                format!("{} characters.", fmt_int(chars))
-            },
-        );
+        let left_hover = if listening {
+            format!(
+                "This session: {} of listening, {}.\nClick to open Stats.",
+                mins(time),
+                crate::plural(n, "character")
+            )
+        } else {
+            format!(
+                "This session: {} of reading, {} {how}\n{action}",
+                mins(read),
+                if read >= 60.0 && chars > 0 {
+                    format!(
+                        "{} ({:.0} a minute).",
+                        crate::plural(chars, "character"),
+                        chars as f64 / (read / 60.0)
+                    )
+                } else {
+                    format!("{}.", crate::plural(chars, "character"))
+                },
+            )
+        };
         // Time left, at the best speed known.
         let right = base_place.map(|p| {
             let chapter = p.chapter_han.saturating_sub(p.han) as f64 / right_speed * 60.0;
@@ -723,7 +738,6 @@ impl Reader {
             self.stats.goal_edit = None;
             self.stats.sound.forget_voices();
         }
-        let was_open = self.stats_open;
         let mut open = self.stats_open;
         egui::Popup::menu(&button)
             .id(egui::Id::unique("reader-stats"))
@@ -741,9 +755,6 @@ impl Reader {
                 );
             });
         self.stats_open = open;
-        if was_open && !self.stats_open {
-            self.flush_stats_settings(rs::now());
-        }
     }
 
     fn stats_panel(&mut self, ui: &mut egui::Ui) {
@@ -822,13 +833,13 @@ impl Reader {
                     ui.label(RichText::new(h).color(muted)).on_hover_text(tip);
                 }
                 if listened {
-                    ui.label(RichText::new("Listening").color(muted)).on_hover_text(
+                    let hover =
                         if self.stats.settings.goal_listening {
                             "Time and characters while read aloud played: kept out of speed, counted toward the daily goal (Settings, \u{e270})"
                         } else {
                             "Time and characters while read aloud played: kept out of speed and goals"
-                        },
-                    );
+                        };
+                    ui.label(RichText::new("Listening").color(muted)).on_hover_text(crate::icons::rich(ui, hover));
                 }
                 ui.end_row();
                 for (name, d) in [
@@ -899,9 +910,9 @@ impl Reader {
             }
             if g.chars > 0 {
                 need.push(format!(
-                    "{} of {} chars",
+                    "{} of {}",
                     fmt_int(gday.read_chars),
-                    fmt_int(g.chars)
+                    crate::plural(g.chars, "char")
                 ));
             }
             let p = g.progress(&gday);
@@ -919,19 +930,24 @@ impl Reader {
         let (cur, best) = sum.read_streak;
         let mut streak = if cur > 0 {
             format!(
-                "Read {cur} day{} in a row (longest {best})",
-                if cur == 1 { "" } else { "s" }
+                "Read {} in a row (longest {})",
+                crate::plural(cur as u64, "day"),
+                crate::plural(best as u64, "day")
             )
         } else if best > 0 {
-            format!("No current streak (longest {best} days)")
+            format!(
+                "No current streak (longest {})",
+                crate::plural(best as u64, "day")
+            )
         } else {
             "Read a minute or more a day to start a streak".to_owned()
         };
         if goal.is_some() || sum.goal_streak.1 > 0 {
             let (gc, gb) = sum.goal_streak;
             streak.push_str(&format!(
-                " · goal met {gc} day{} running (longest {gb})",
-                if gc == 1 { "" } else { "s" }
+                " · goal met {} in a row (longest {})",
+                crate::plural(gc as u64, "day"),
+                crate::plural(gb as u64, "day")
             ));
         }
         ui.label(RichText::new(streak).color(muted))
@@ -972,9 +988,9 @@ impl Reader {
         ui.horizontal(|ui| {
             if self.stats.confirm_discard {
                 ui.label(format!(
-                    "Discard {} and {} chars?",
+                    "Discard {} and {}?",
                     mins(session.read_secs + session.listen_secs),
-                    fmt_int(session.read_chars + session.listen_chars)
+                    crate::plural(session.read_chars + session.listen_chars, "character")
                 ));
                 if ui.button("Discard").clicked() {
                     rs::edit(|s| self.tracker.discard(s, now));
@@ -1036,7 +1052,7 @@ impl Reader {
                         );
                         ui.end_row();
                         ui.label("Under the pages");
-                        ui.checkbox(&mut set.live_line, "Show session and time left");
+                        ui.checkbox(&mut set.live_line, "Show session, time left and daily goal bar");
                         ui.end_row();
                         ui.label("Daily goal");
                         ui.horizontal(|ui| {
@@ -1139,7 +1155,9 @@ impl Reader {
 mod tests {
     #[test]
     fn minutes_read_well() {
-        assert_eq!(super::mins(0.0), "<1 min");
+        assert_eq!(super::mins(0.0), "0 min");
+        assert_eq!(super::mins(0.9), "0 min");
+        assert_eq!(super::mins(1.0), "<1 min");
         assert_eq!(super::mins(59.0), "<1 min");
         assert_eq!(super::mins(61.0), "1 min");
         assert_eq!(super::mins(3600.0 + 300.0), "1 h 05 min");

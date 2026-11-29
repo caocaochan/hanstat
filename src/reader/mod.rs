@@ -362,6 +362,8 @@ pub struct Reader {
     #[cfg(test)]
     probe: Probe,
     error: Option<String>,
+    status_message: Option<(&'static str, f64)>,
+    text_was_focused: bool,
     /// The hidden menu bar ([`Settings::autohide_bar`]): its height when
     /// last drawn, the time it shows until, and the notice it last showed
     /// for.
@@ -615,6 +617,8 @@ impl Reader {
             #[cfg(test)]
             probe: Probe::default(),
             error: None,
+            status_message: None,
+            text_was_focused: false,
             bar_h: 40.0,
             bar_until: 0.0,
             bar_notice: None,
@@ -683,6 +687,12 @@ impl Reader {
         }
         self.end_stats();
         self.save();
+        if self.should_persist() {
+            self.sync_chapter_totals();
+            if let Some((_, lengths, _)) = self.text_totals.take() {
+                crate::chapter_lengths::remember(&self.book_id, lengths);
+            }
+        }
         if let Some((theme, style)) = self.prev_style.take() {
             ctx.set_style_of(theme, style);
         }
@@ -1040,13 +1050,12 @@ impl Reader {
             .filter(|l| !l.is_empty())
             .cloned();
         let (mut back, mut keep, mut find) = (false, false, false);
-        // Over the running head; with the menu bar hidden the top is where
-        // the pointer brings it out, so over the footer line instead.
+        // Leave the footer visible when the top bar is hidden.
         let footer = self
             .drawn
             .or(self.last_geom)
             .filter(|_| self.settings.autohide_bar)
-            .map(|g| g.pages[0].bottom() - g.inset.y * 0.5);
+            .map(|g| g.pages[0].bottom() - g.inset.y * 0.5 - 32.0);
         let (pivot, at) = match footer {
             Some(y) => (egui::Align2::CENTER_CENTER, pos2(area.center().x, y)),
             None => (
@@ -1279,9 +1288,15 @@ impl Reader {
         )
     }
 
-    fn copy_selection(&self, ctx: &egui::Context) {
+    fn show_status(&mut self, ctx: &egui::Context, message: &'static str) {
+        self.status_message = Some((message, self.now + 2.5));
+        ctx.request_repaint();
+    }
+
+    fn copy_selection(&mut self, ctx: &egui::Context) {
         if let Some(text) = self.selected_text() {
             ctx.copy_text(text);
+            self.show_status(ctx, "Selection copied");
         }
     }
 
@@ -1298,9 +1313,12 @@ impl Reader {
             .open_memory(change)
             .at_position(menu.position)
             .show(|ui| {
-                let copy = ui.add_enabled(has_selection, egui::Button::new("Copy"));
-                let play =
-                    ui.add_enabled(menu.target.is_some(), egui::Button::new("Play from here"));
+                let copy = ui
+                    .add_enabled(has_selection, egui::Button::new("Copy"))
+                    .on_disabled_hover_text("Select some text to copy");
+                let play = ui
+                    .add_enabled(menu.target.is_some(), egui::Button::new("Play from here"))
+                    .on_disabled_hover_text("Point at a sentence to start playback there");
                 #[cfg(test)]
                 {
                     self.probe.text_menu = [Some(copy.rect), Some(play.rect)];
@@ -1391,7 +1409,9 @@ impl Reader {
             self.dicts.open = true;
         }
         // A click that closes a popup doesn't also turn the page.
-        let menus_open = egui::Popup::is_any_open(&ctx)
+        let child_popup = egui::Popup::is_any_open(&ctx);
+        let stats_was_open = self.stats_open;
+        let menus_open = child_popup
             || self.settings_open
             || self.stats_open
             || self.tts.panel_open
@@ -1399,7 +1419,8 @@ impl Reader {
             || self.tts.design_window_open()
             || self.dicts.open
             || self.dict.cards.setup_open
-            || self.quote_export.is_some();
+            || self.quote_export.is_some()
+            || self.error.is_some();
         // A search result shown isn't reading: its time doesn't count.
         self.stats_frame(&ctx, menus_open);
         // Ctrl+F, wherever the keys are (the search box too).
@@ -1416,27 +1437,47 @@ impl Reader {
         {
             self.probe.text_menu = [None; 2];
         }
-        // Esc closes an open panel, menu or the dictionary popup (egui closes
-        // its menus itself while drawing them), never the reader with it.
-        let esc_for_popup = popup_was_open && ctx.input(|i| i.key_pressed(Key::Escape));
+        // Egui releases text focus before drawing and otherwise sends Escape
+        // to each popup. Handle it once so only the front control closes.
+        let esc_for_popup =
+            popup_was_open && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Escape));
         if esc_for_popup {
-            self.settings_open = false;
-            self.stats_open = false;
-            if self.tts.design_window_open() {
+            if child_popup {
+                egui::Popup::close_all(&ctx);
+            } else if self.text_was_focused || ctx.text_edit_focused() {
+                ctx.memory_mut(|m| {
+                    if let Some(id) = m.focused() {
+                        m.surrender_focus(id);
+                    }
+                });
+            } else if self.error.is_some() {
+                self.error = None;
+            } else if self.tts.design_window_open() {
                 self.tts.close_design_window();
             } else if self.tts.local_window_open() && !self.tts.panel_open {
                 self.tts.close_local_window();
-            }
-            self.tts.panel_open = false;
-            if self.quote_export.is_some() {
+            } else if self.quote_export.is_some() {
                 self.quote_export = None;
             } else if self.dict.cards.setup_open {
                 self.dict.cards.setup_open = false;
             } else if self.dicts.open {
                 self.dicts.open = false;
-            } else if !menus_open {
+            } else if self.tts.panel_open {
+                self.tts.panel_open = false;
+            } else if self.stats_open {
+                self.stats_open = false;
+            } else if self.settings_open {
+                self.settings_open = false;
+            } else if dict_open {
                 self.dict.close_top();
             }
+        }
+        if self.stats_open
+            && !child_popup
+            && !ctx.text_edit_focused()
+            && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::P))
+        {
+            self.stats_toggle();
         }
         let lookup_key = self.settings.lookup_key;
         let key_held = ctx.input(|i| lookup_key.held(&i.modifiers));
@@ -1772,8 +1813,7 @@ impl Reader {
                     None
                 };
                 self.show_text_menu(&resp, text_menu_id, change);
-            } else if !popup_was_open
-                && resp.has_focus()
+            } else if self.selection.is_some()
                 && !ctx.text_edit_focused()
                 && ctx.input(|i| i.events.contains(&egui::Event::Copy))
             {
@@ -1815,6 +1855,9 @@ impl Reader {
                     src,
                 };
                 self.dict.point(spot, &ch.chars, lookup_key, now, &ctx);
+            }
+            if hovered_blurred_spoiler.is_some() {
+                resp.clone().on_hover_text_at_pointer("Click to reveal this spoiler");
             }
             #[cfg(test)]
             {
@@ -1891,13 +1934,18 @@ impl Reader {
                 // Running head and folio.
                 let small = egui::FontId::proportional((self.settings.size * 0.62).max(11.0));
                 if let Some(t) = &label {
-                    painter_free(ui).text(
-                        pos2(page_rect.center().x, page_rect.top() + g.inset.y * 0.45),
-                        egui::Align2::CENTER_CENTER,
-                        t,
+                    let mut job = egui::text::LayoutJob::simple_singleline(
+                        t.to_string(),
                         small.clone(),
                         th.muted,
                     );
+                    job.wrap.max_width = (page_rect.width() - 2.0 * g.inset.x).max(1.0);
+                    job.wrap.max_rows = 1;
+                    job.wrap.break_anywhere = true;
+                    let galley = ui.fonts_mut(|f| f.layout_job(job));
+                    let at = pos2(page_rect.center().x, page_rect.top() + g.inset.y * 0.45);
+                    let rect = egui::Align2::CENTER_CENTER.anchor_size(at, galley.size());
+                    painter_free(ui).galley(rect.min, galley, th.muted);
                 }
                 let folio = painter_free(ui).text(
                     pos2(page_rect.center().x, page_rect.bottom() - g.inset.y * 0.5),
@@ -1917,8 +1965,7 @@ impl Reader {
                     l.pages.len()
                 ));
             }
-            // Reading stats under the pages: the session (a click pauses or
-            // starts timing) and the time left.
+            // Clicking the session pauses or starts timing, or opens Stats when listening.
             if let Some(line) = &stats_line {
                 let small = egui::FontId::proportional((self.settings.size * 0.62).max(11.0));
                 let parts = Self::draw_stats_line(ui, th, &g, step, line, &small);
@@ -1935,7 +1982,11 @@ impl Reader {
                             ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
                         }
                         if r.clicked() {
-                            self.stats_toggle();
+                            if self.tracker.listening() {
+                                self.stats_open = true;
+                            } else {
+                                self.stats_toggle();
+                            }
                         }
                     }
                 }
@@ -2120,7 +2171,9 @@ impl Reader {
                 self.offset = l.page_offset(self.page);
                 self.sync_position(true);
             }
-            if esc && self.search.open {
+            if esc && self.selection.take().is_some() {
+                self.selection_anchor = None;
+            } else if esc && self.search.open {
                 // Esc with the sidebar shown closes it, not the book.
                 self.search.close();
             } else if esc && self.peek.is_some() {
@@ -2198,6 +2251,9 @@ impl Reader {
                 self.settings.quote_title_font = dlg.title_font.clone();
                 self.dirty = true;
             }
+            if save {
+                dlg.error = None;
+            }
             if save
                 && let Some(path) = rfd::FileDialog::new()
                     .set_file_name(quote::suggested_filename(&dlg.card.title))
@@ -2217,7 +2273,10 @@ impl Reader {
                     fams.as_deref().map(Vec::as_slice),
                     &path,
                 ) {
-                    Ok(()) => keep_open = false,
+                    Ok(()) => {
+                        keep_open = false;
+                        self.show_status(&ctx, "Quote PNG saved");
+                    }
                     Err(e) => dlg.error = Some(e),
                 }
             }
@@ -2235,12 +2294,39 @@ impl Reader {
                 ctx.request_repaint_after(Duration::from_secs_f64((2.0 - elapsed).max(0.05)));
             }
         }
-        if let Some(e) = self.error.take() {
+        if let Some(e) = &self.error {
+            let mut open = true;
+            let mut dismiss = false;
             crate::palette::popup_window(&ctx, "Reader")
                 .collapsible(false)
-                .show(&ctx, |ui| ui.label(e));
+                .open(&mut open)
+                .show(&ctx, |ui| {
+                    ui.label(e);
+                    dismiss = ui.button("OK").clicked();
+                });
+            if !open || dismiss {
+                self.error = None;
+            }
         }
+        if stats_was_open && !self.stats_open {
+            self.flush_stats_settings(crate::reading_stats::now());
+        }
+        self.text_was_focused = ctx.text_edit_focused();
         self.goal_met_effects(&ctx);
+        if let Some((message, until)) = self.status_message {
+            if now < until {
+                egui::Area::new(egui::Id::unique("reader-status"))
+                    .order(egui::Order::Foreground)
+                    .anchor(egui::Align2::CENTER_BOTTOM, vec2(0.0, -42.0))
+                    .interactable(false)
+                    .show(&ctx, |ui| {
+                        egui::Frame::popup(ui.style()).show(ui, |ui| ui.label(message));
+                    });
+                ctx.request_repaint_after(Duration::from_secs_f64(until - now));
+            } else {
+                self.status_message = None;
+            }
+        }
 
         // Navigation and popups take their turn before speculative pagination.
         // If the reader moves into this chapter, layout continues from here.
@@ -2317,30 +2403,17 @@ impl Reader {
             {
                 open = false;
             }
-            ui.add_space(8.0);
-            ui.label(
-                RichText::new(&self.epub.title)
-                    .size(15.0)
-                    .color(th.text)
-                    .strong(),
-            );
-            if let Some(n) = &self.notice {
-                ui.add_space(12.0);
-                ui.label(RichText::new(&n.text).size(14.0).color(th.accent))
-                    .on_hover_text(&n.hover);
-                if let Some(b) = n.button
-                    && ui
-                        .button(RichText::new(b).size(14.0))
-                        .on_hover_text(&n.hover)
-                        .clicked()
-                {
-                    self.notice_clicked = true;
-                }
-            }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 self.settings_menu(ui);
                 self.stats_menu(ui);
                 self.contents_menu(ui);
+                if ui
+                    .button(icons::glyph(ui.ctx(), icons::MAGNIFYING_GLASS, false))
+                    .on_hover_text("Search in this book (Ctrl+F)")
+                    .clicked()
+                {
+                    self.search.show();
+                }
                 let n = self.dicts.updates();
                 let label = if self.dicts.working() {
                     "Dictionaries …".to_owned()
@@ -2351,10 +2424,15 @@ impl Reader {
                 };
                 let b = ui
                     .selectable_label(self.dicts.open, RichText::new(label).size(14.0))
-                    .on_hover_text(format!(
-                        "Look up a word: hold {} with the pointer on it",
-                        self.settings.lookup_key.label()
-                    ));
+                    .on_hover_text(match self.settings.lookup_key {
+                        popup::LookupKey::None => {
+                            "Rest the pointer on a word to look it up".to_owned()
+                        }
+                        key => format!(
+                            "Look up a word: hold {} with the pointer on it",
+                            key.label()
+                        ),
+                    });
                 if b.clicked() {
                     self.dicts.open = !self.dicts.open;
                 }
@@ -2388,6 +2466,7 @@ impl Reader {
                         false,
                         RichText::new("One page").size(14.0),
                     )
+                    .on_hover_text("Show a single page")
                     .on_disabled_hover_text("Vertical mode uses one landscape page");
                 });
                 if self.settings.spread != before {
@@ -2395,8 +2474,39 @@ impl Reader {
                 }
                 ui.separator();
                 if let Some(p) = self.progress() {
-                    ui.label(RichText::new(format!("{:.0}%", p * 100.0)).color(th.muted))
+                    ui.label(RichText::new(crate::progress_percent(p)).color(th.muted))
                         .on_hover_text("Of the book's text, before this page");
+                }
+                if let Some(n) = &self.notice {
+                    if let Some(b) = n.button
+                        && ui
+                            .button(RichText::new(b).size(14.0))
+                            .on_hover_text(&n.hover)
+                            .clicked()
+                    {
+                        self.notice_clicked = true;
+                    }
+                    if ui.available_width() > 160.0 {
+                        ui.add(
+                            egui::Label::new(RichText::new(&n.text).size(14.0).color(th.accent))
+                                .truncate(),
+                        )
+                        .on_hover_text(&n.hover);
+                    }
+                }
+                if ui.available_width() > 12.0 {
+                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(&self.epub.title)
+                                    .size(15.0)
+                                    .color(th.text)
+                                    .strong(),
+                            )
+                            .truncate(),
+                        )
+                        .on_hover_text(&self.epub.title);
+                    });
                 }
             });
         });
@@ -2644,6 +2754,9 @@ impl Reader {
                     });
             },
         );
+        menu.response
+            .clone()
+            .on_hover_text("Jump to a chapter or section");
         #[cfg(test)]
         {
             self.probe.contents = Some(menu.response.rect);
@@ -2843,6 +2956,9 @@ impl Reader {
                         .width(220.0)
                         .height(420.0)
                         .show_ui(ui, |ui| {
+                            if ui.selectable_label(current.is_none(), "Auto / Default").clicked() {
+                                chosen = None;
+                            }
                             match &fams {
                                 None => {
                                     ui.label("Looking for fonts…");
@@ -3775,6 +3891,59 @@ mod position_tests {
             ..Settings::default()
         };
         r
+    }
+
+    #[test]
+    fn escape_closes_one_reader_control_at_a_time() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("book.epub");
+        write_test_epub(&path);
+        let ctx = egui::Context::default();
+        crate::install_fonts(&ctx);
+        let mut reader = open_test_reader(&ctx, &path, "escape-test");
+        let size = vec2(1200.0, 800.0);
+        let mut time = 1.0;
+        wait_ready(&ctx, &mut reader, size, &mut time);
+
+        let mut escape = |reader: &mut Reader| {
+            time += 1.0 / 60.0;
+            let mut open = false;
+            let _ = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, size)),
+                    time: Some(time),
+                    events: vec![egui::Event::Key {
+                        key: Key::Escape,
+                        physical_key: None,
+                        pressed: true,
+                        repeat: false,
+                        modifiers: egui::Modifiers::NONE,
+                    }],
+                    ..Default::default()
+                },
+                |ui| open = reader.ui(ui),
+            );
+            open
+        };
+
+        reader.search.open = true;
+        reader.settings_open = true;
+        let dropdown = egui::Id::unique("escape-test-dropdown");
+        egui::Popup::open_id(&ctx, dropdown);
+        assert!(escape(&mut reader));
+        assert!(!egui::Popup::is_id_open(&ctx, dropdown));
+        assert!(reader.settings_open && reader.search.open);
+
+        assert!(escape(&mut reader));
+        assert!(!reader.settings_open && reader.search.open);
+
+        reader.selection = Some(0..2);
+        assert!(escape(&mut reader));
+        assert!(reader.selection.is_none() && reader.search.open);
+
+        assert!(escape(&mut reader));
+        assert!(!reader.search.open);
+        assert!(!escape(&mut reader));
     }
 
     #[test]

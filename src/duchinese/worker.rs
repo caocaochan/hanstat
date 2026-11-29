@@ -59,6 +59,7 @@ pub struct EstimateInputs {
     pub known_words: Vec<String>,
     pub cache: Option<hanstat::cache::Cache>,
     pub fold_chars: bool,
+    pub skip_hapax: bool,
 }
 
 /// How an import or a rebuild makes the book.
@@ -109,6 +110,7 @@ pub enum Event {
         #[cfg(test)]
         fetched: u64,
     },
+    CatalogueFinished(Result<(), String>),
     /// A series' cover, decoded and resized to a thumbnail off the UI thread.
     Cover(u64, Option<egui::ColorImage>),
     Estimate(u64, Estimate),
@@ -619,6 +621,7 @@ fn catalogue(s: &Shared, force: bool) {
             fetched: cached.fetched,
         });
         if !force && now.saturating_sub(cached.fetched) < CATALOGUE_FOR {
+            s.send(Event::CatalogueFinished(Ok(())));
             return;
         }
     }
@@ -626,7 +629,7 @@ fn catalogue(s: &Shared, force: bool) {
     for cat in super::api::CATEGORIES {
         match s.client.courses(cat) {
             Ok(c) => courses.extend(c),
-            Err(e) => return s.failed(None, e),
+            Err(e) => return s.send(Event::CatalogueFinished(Err(e.to_string()))),
         }
     }
     // Series too new for the listings.
@@ -647,6 +650,7 @@ fn catalogue(s: &Shared, force: bool) {
         #[cfg(test)]
         fetched: now,
     });
+    s.send(Event::CatalogueFinished(Ok(())));
 }
 
 /// Fetch the texts (and, if `audio`, native audio) of `lessons` that are
@@ -1087,7 +1091,7 @@ fn estimate_one(
 }
 
 /// Percent of the running words of `text` known, as the Library counts
-/// them (names left out), with every word counted.
+/// them, excluding names and applying the single-occurrence setting.
 pub fn known_share(text: &Text, inputs: &EstimateInputs) -> Result<f64, String> {
     use hanstat::extract::{Book, Section, SectionKind};
     use hanstat::{analyze, discover};
@@ -1140,7 +1144,7 @@ pub fn known_share(text: &Text, inputs: &EstimateInputs) -> Result<f64, String> 
         &report.char_freq,
         &report.word_freq,
         &names,
-        false,
+        inputs.skip_hapax,
     );
     Ok(cov.running_words.percent())
 }
@@ -1348,6 +1352,7 @@ mod tests {
             known_words: known.segmenter_words(),
             cache: None,
             fold_chars: false,
+            skip_hapax: false,
         };
         let pct = known_share(&text, &inputs).unwrap();
         println!("HSK 1–4 know {pct:.1}% of chapter 1");

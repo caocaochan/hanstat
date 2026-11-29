@@ -146,6 +146,7 @@ pub(super) struct QuoteDialog {
     pub(super) title_font: Option<String>,
     pub(super) error: Option<String>,
     preview: Option<(PreviewKey, egui::TextureHandle)>,
+    preview_after: Option<f64>,
 }
 
 impl QuoteDialog {
@@ -174,6 +175,7 @@ impl QuoteDialog {
             title_font,
             error: None,
             preview: None,
+            preview_after: None,
         }
     }
 
@@ -209,66 +211,73 @@ impl QuoteDialog {
             .pivot(egui::Align2::CENTER_CENTER)
             .default_pos(bounds.center())
             .show(ctx, |ui| {
-                // Layout switcher.
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new("Layout").color(reader_th.subtle));
-                    ui.add_space(6.0);
-                    for layout in QuoteLayout::ALL {
-                        let [pw, ph] = layout.pixel_size();
-                        ui.selectable_value(&mut self.card.layout, layout, layout.label())
-                            .on_hover_text(format!("{pw} × {ph} px"));
-                    }
-                    ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-                        let [pw, ph] = self.card.layout.pixel_size();
-                        ui.label(
-                            RichText::new(format!("{pw} × {ph} px"))
-                                .size(12.0)
-                                .color(reader_th.muted),
-                        );
-                    });
-                });
-                ui.add_space(6.0);
-
-                // Text direction switcher.
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new("Text").color(reader_th.subtle));
-                    ui.add_space(6.0);
-                    for dir in TextDirection::ALL {
-                        let tip = match dir {
-                            TextDirection::Horizontal => "Left to right, top to bottom",
-                            TextDirection::Vertical => {
-                                "Traditional vertical: top to bottom, right to left"
+                let height = (ui.available_height().min(max_inner.y) - 50.0).max(60.0);
+                egui::ScrollArea::vertical()
+                    .id_salt("quote-export-scroll")
+                    .max_height(height)
+                    .auto_shrink([false, true])
+                    .show(ui, |ui| {
+                        // Layout switcher.
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(RichText::new("Layout").color(reader_th.subtle));
+                            ui.add_space(6.0);
+                            for layout in QuoteLayout::ALL {
+                                let [pw, ph] = layout.pixel_size();
+                                ui.selectable_value(&mut self.card.layout, layout, layout.label())
+                                    .on_hover_text(format!("{pw} × {ph} px"));
                             }
-                        };
-                        ui.selectable_value(&mut self.card.direction, dir, dir.label())
-                            .on_hover_text(tip);
-                    }
-                });
-                ui.add_space(6.0);
+                            ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                                let [pw, ph] = self.card.layout.pixel_size();
+                                ui.label(
+                                    RichText::new(format!("{pw} × {ph} px"))
+                                        .size(12.0)
+                                        .color(reader_th.muted),
+                                );
+                            });
+                        });
+                        ui.add_space(6.0);
 
-                // Card theme switcher (independent from the reader's theme).
-                let current_override = self
-                    .theme_id
-                    .as_deref()
-                    .and_then(|id| theme::THEMES.iter().position(|t| t.id == id));
-                let shown_th = current_override.map_or(reader_th, |i| &theme::THEMES[i]);
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new("Theme").color(reader_th.subtle));
-                    ui.add_space(6.0);
-                    let (swatch_rect, _) = ui.allocate_exact_size(vec2(16.0, 16.0), Sense::hover());
-                    let sp = ui.painter();
-                    sp.rect_filled(swatch_rect, 3.5, shown_th.page);
-                    sp.rect_stroke(
-                        swatch_rect,
-                        3.5,
-                        Stroke::new(1.0, theme::mix(shown_th.ink, shown_th.page, 0.25)),
-                        StrokeKind::Inside,
-                    );
-                    sp.circle_filled(swatch_rect.center(), 3.2, shown_th.accent);
+                        // Text direction switcher.
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(RichText::new("Text").color(reader_th.subtle));
+                            ui.add_space(6.0);
+                            for dir in TextDirection::ALL {
+                                let tip = match dir {
+                                    TextDirection::Horizontal => "Left to right, top to bottom",
+                                    TextDirection::Vertical => {
+                                        "Traditional vertical: top to bottom, right to left"
+                                    }
+                                };
+                                ui.selectable_value(&mut self.card.direction, dir, dir.label())
+                                    .on_hover_text(tip);
+                            }
+                        });
+                        ui.add_space(6.0);
 
-                    let btn_label =
-                        current_override.map_or("Same as pages", |i| theme::THEMES[i].name);
-                    let button = ui
+                        // Card theme switcher (independent from the reader's theme).
+                        let current_override = self
+                            .theme_id
+                            .as_deref()
+                            .and_then(|id| theme::THEMES.iter().position(|t| t.id == id));
+                        let shown_th = current_override.map_or(reader_th, |i| &theme::THEMES[i]);
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(RichText::new("Theme").color(reader_th.subtle));
+                            ui.add_space(6.0);
+                            let (swatch_rect, _) =
+                                ui.allocate_exact_size(vec2(16.0, 16.0), Sense::hover());
+                            let sp = ui.painter();
+                            sp.rect_filled(swatch_rect, 3.5, shown_th.page);
+                            sp.rect_stroke(
+                                swatch_rect,
+                                3.5,
+                                Stroke::new(1.0, theme::mix(shown_th.ink, shown_th.page, 0.25)),
+                                StrokeKind::Inside,
+                            );
+                            sp.circle_filled(swatch_rect.center(), 3.2, shown_th.accent);
+
+                            let btn_label =
+                                current_override.map_or("Same as pages", |i| theme::THEMES[i].name);
+                            let button = ui
                         .add(
                             egui::Button::new(btn_label)
                                 .right_text(crate::icons::glyph(
@@ -281,263 +290,278 @@ impl QuoteDialog {
                         .on_hover_text(
                             "Theme used for the exported PNG (independent of the reader theme)",
                         );
-                    egui::Popup::menu(&button)
-                        .id(egui::Id::unique("reader-quote-theme-list"))
-                        .show(|ui| {
-                            let max = crate::palette::dropdown_max_size(ui.ctx(), 72.0);
-                            let col_w = super::THEME_COLUMN;
-                            let w = 2.0 * col_w + ui.spacing().item_spacing.x;
-                            crate::palette::resizable_scroll_popup(
-                                ui,
-                                "reader-quote-theme-list-box",
-                                vec2(w + 12.0, 490.0),
-                                vec2(220.0, 140.0),
-                                max,
-                                |ui| {
-                                    let same = ui
-                                        .allocate_ui(vec2(w, 30.0), |ui| {
-                                            theme::swatch_as(
-                                                ui,
-                                                reader_th,
-                                                "Same as pages",
-                                                current_override.is_none(),
-                                            )
-                                        })
-                                        .inner;
-                                    if same.clicked() {
-                                        self.theme_id = None;
-                                        ui.close();
-                                    }
-                                    ui.horizontal_top(|ui| {
-                                        for dark in [false, true] {
-                                            ui.vertical(|ui| {
-                                                ui.set_width(col_w);
-                                                ui.label(
-                                                    RichText::new(if dark {
-                                                        "Dark"
-                                                    } else {
-                                                        "Light"
-                                                    })
-                                                    .size(12.0)
-                                                    .color(reader_th.muted),
-                                                );
-                                                for (i, t) in theme::THEMES
-                                                    .iter()
-                                                    .enumerate()
-                                                    .filter(|(_, t)| t.dark == dark)
-                                                {
-                                                    let r = theme::swatch(
+                            egui::Popup::menu(&button)
+                                .id(egui::Id::unique("reader-quote-theme-list"))
+                                .show(|ui| {
+                                    let max = crate::palette::dropdown_max_size(ui.ctx(), 72.0);
+                                    let col_w = super::THEME_COLUMN;
+                                    let w = 2.0 * col_w + ui.spacing().item_spacing.x;
+                                    crate::palette::resizable_scroll_popup(
+                                        ui,
+                                        "reader-quote-theme-list-box",
+                                        vec2(w + 12.0, 490.0),
+                                        vec2(220.0, 140.0),
+                                        max,
+                                        |ui| {
+                                            let same = ui
+                                                .allocate_ui(vec2(w, 30.0), |ui| {
+                                                    theme::swatch_as(
                                                         ui,
-                                                        t,
-                                                        Some(i) == current_override,
-                                                    );
-                                                    if r.clicked() {
-                                                        self.theme_id = Some(t.id.to_owned());
-                                                        ui.close();
-                                                    }
+                                                        reader_th,
+                                                        "Same as pages",
+                                                        current_override.is_none(),
+                                                    )
+                                                })
+                                                .inner;
+                                            if same.clicked() {
+                                                self.theme_id = None;
+                                                ui.close();
+                                            }
+                                            ui.horizontal_top(|ui| {
+                                                for dark in [false, true] {
+                                                    ui.vertical(|ui| {
+                                                        ui.set_width(col_w);
+                                                        ui.label(
+                                                            RichText::new(if dark {
+                                                                "Dark"
+                                                            } else {
+                                                                "Light"
+                                                            })
+                                                            .size(12.0)
+                                                            .color(reader_th.muted),
+                                                        );
+                                                        for (i, t) in theme::THEMES
+                                                            .iter()
+                                                            .enumerate()
+                                                            .filter(|(_, t)| t.dark == dark)
+                                                        {
+                                                            let r = theme::swatch(
+                                                                ui,
+                                                                t,
+                                                                Some(i) == current_override,
+                                                            );
+                                                            if r.clicked() {
+                                                                self.theme_id =
+                                                                    Some(t.id.to_owned());
+                                                                ui.close();
+                                                            }
+                                                        }
+                                                    });
                                                 }
                                             });
-                                        }
-                                    });
-                                },
-                            );
+                                        },
+                                    );
+                                });
                         });
-                });
-                ui.add_space(6.0);
+                        ui.add_space(6.0);
 
-                // Independent quote & title font switchers.
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new("Quote").color(reader_th.subtle))
-                        .on_hover_text("Font used for the quote body text");
-                    let quote_label = self.quote_font.as_deref().unwrap_or("Same as reader");
-                    egui::ComboBox::from_id_salt("reader-quote-body-font")
-                        .selected_text(quote_label)
-                        .width(160.0)
-                        .height(360.0)
-                        .show_ui(ui, |ui| {
-                            if ui
-                                .selectable_label(self.quote_font.is_none(), "Same as reader")
-                                .clicked()
-                            {
-                                self.quote_font = None;
-                            }
-                            ui.separator();
-                            match &fams {
-                                None => {
-                                    ui.label("Looking for fonts…");
-                                }
-                                Some(list) => {
-                                    for fam in list.iter() {
-                                        let sel = self
-                                            .quote_font
-                                            .as_deref()
-                                            .is_some_and(|n| n.eq_ignore_ascii_case(&fam.name));
-                                        if ui.selectable_label(sel, fam.label()).clicked() {
-                                            self.quote_font = Some(fam.name.clone());
-                                        }
+                        // Independent quote & title font switchers.
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(RichText::new("Quote").color(reader_th.subtle))
+                                .on_hover_text("Font used for the quote body text");
+                            let quote_label =
+                                self.quote_font.as_deref().unwrap_or("Same as reader");
+                            egui::ComboBox::from_id_salt("reader-quote-body-font")
+                                .selected_text(quote_label)
+                                .width(160.0)
+                                .height(360.0)
+                                .show_ui(ui, |ui| {
+                                    if ui
+                                        .selectable_label(
+                                            self.quote_font.is_none(),
+                                            "Same as reader",
+                                        )
+                                        .clicked()
+                                    {
+                                        self.quote_font = None;
                                     }
-                                }
-                            }
-                        });
-
-                    ui.add_space(8.0);
-                    ui.label(RichText::new("Title").color(reader_th.subtle))
-                        .on_hover_text("Font used for the book title in the footer");
-                    let title_label = match self.title_font.as_deref() {
-                        None => fonts::BUNDLED,
-                        Some(TITLE_SAME_AS_QUOTE) => "Same as quote",
-                        Some(name) => name,
-                    };
-                    egui::ComboBox::from_id_salt("reader-quote-title-font")
-                        .selected_text(title_label)
-                        .width(160.0)
-                        .height(360.0)
-                        .show_ui(ui, |ui| {
-                            let same_sel = self.title_font.as_deref() == Some(TITLE_SAME_AS_QUOTE);
-                            if ui.selectable_label(same_sel, "Same as quote").clicked() {
-                                self.title_font = Some(TITLE_SAME_AS_QUOTE.to_owned());
-                            }
-                            ui.separator();
-                            match &fams {
-                                None => {
-                                    ui.label("Looking for fonts…");
-                                }
-                                Some(list) => {
-                                    for fam in list.iter() {
-                                        let sel = !same_sel
-                                            && self
-                                                .title_font
-                                                .as_deref()
-                                                .unwrap_or(fonts::BUNDLED)
-                                                .eq_ignore_ascii_case(&fam.name);
-                                        if ui.selectable_label(sel, fam.label()).clicked() {
-                                            if fam.name.eq_ignore_ascii_case(fonts::BUNDLED) {
-                                                self.title_font = None;
-                                            } else {
-                                                self.title_font = Some(fam.name.clone());
+                                    ui.separator();
+                                    match &fams {
+                                        None => {
+                                            ui.label("Looking for fonts…");
+                                        }
+                                        Some(list) => {
+                                            for fam in list.iter() {
+                                                let sel =
+                                                    self.quote_font.as_deref().is_some_and(|n| {
+                                                        n.eq_ignore_ascii_case(&fam.name)
+                                                    });
+                                                if ui.selectable_label(sel, fam.label()).clicked() {
+                                                    self.quote_font = Some(fam.name.clone());
+                                                }
                                             }
                                         }
                                     }
+                                });
+
+                            ui.add_space(8.0);
+                            ui.label(RichText::new("Title").color(reader_th.subtle))
+                                .on_hover_text("Font used for the book title in the footer");
+                            let title_label = match self.title_font.as_deref() {
+                                None => fonts::BUNDLED,
+                                Some(TITLE_SAME_AS_QUOTE) => "Same as quote",
+                                Some(name) => name,
+                            };
+                            egui::ComboBox::from_id_salt("reader-quote-title-font")
+                                .selected_text(title_label)
+                                .width(160.0)
+                                .height(360.0)
+                                .show_ui(ui, |ui| {
+                                    let same_sel =
+                                        self.title_font.as_deref() == Some(TITLE_SAME_AS_QUOTE);
+                                    if ui.selectable_label(same_sel, "Same as quote").clicked() {
+                                        self.title_font = Some(TITLE_SAME_AS_QUOTE.to_owned());
+                                    }
+                                    ui.separator();
+                                    match &fams {
+                                        None => {
+                                            ui.label("Looking for fonts…");
+                                        }
+                                        Some(list) => {
+                                            for fam in list.iter() {
+                                                let sel = !same_sel
+                                                    && self
+                                                        .title_font
+                                                        .as_deref()
+                                                        .unwrap_or(fonts::BUNDLED)
+                                                        .eq_ignore_ascii_case(&fam.name);
+                                                if ui.selectable_label(sel, fam.label()).clicked() {
+                                                    if fam.name.eq_ignore_ascii_case(fonts::BUNDLED)
+                                                    {
+                                                        self.title_font = None;
+                                                    } else {
+                                                        self.title_font = Some(fam.name.clone());
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                });
+                        });
+                        ui.add_space(10.0);
+
+                        // Resolve after switchers so changes update the preview on this frame.
+                        let card_th = self.resolved_theme(reader_th);
+
+                        // Live WYSIWYG preview rendered via the same offscreen rasterizer
+                        // as `export_png` into a cached texture. This lets any system font
+                        // be previewed without ever calling `ctx.set_fonts` on the live
+                        // window (which would wipe egui's font atlas and corrupt cached
+                        // reader pages).
+                        let logical = self.card.layout.logical_size();
+                        let max_box = vec2(ui.available_width().max(1.0), 320.0);
+                        let preview_scale = (max_box.x / logical.x).min(max_box.y / logical.y);
+                        let preview_size = logical * preview_scale;
+                        let (slot, _) =
+                            ui.allocate_exact_size(vec2(max_box.x, preview_size.y), Sense::hover());
+                        let preview_rect = Rect::from_center_size(slot.center(), preview_size);
+                        let raster_scale =
+                            (preview_scale * ctx.pixels_per_point()).clamp(0.5, SCALE);
+                        let key = PreviewKey {
+                            quote: self.card.quote.clone(),
+                            title: self.card.title.clone(),
+                            author: self.card.author.clone(),
+                            date: self.card.date.clone(),
+                            layout: self.card.layout,
+                            direction: self.card.direction,
+                            theme_id: card_th.id,
+                            quote_font: self.quote_font.clone(),
+                            title_font: self.title_font.clone(),
+                            reader_fonts_key: reader_fonts.map(|f| f.key.clone()),
+                            sans_default,
+                            raster_scale_bits: raster_scale.to_bits(),
+                            fonts_scanned: fams.is_some(),
+                        };
+                        let needs_render = self.preview.as_ref().is_none_or(|(k, _)| *k != key);
+                        let now = ui.input(|i| i.time);
+                        let preview_wait = self.preview_after.filter(|&due| due > now);
+                        if let Some(due) = preview_wait {
+                            ctx.request_repaint_after(std::time::Duration::from_secs_f64(
+                                due - now,
+                            ));
+                        }
+                        if needs_render && preview_wait.is_none() {
+                            let scene = render_scene_at_scale(
+                                ctx,
+                                &self.card,
+                                card_th,
+                                reader_fonts,
+                                sans_default,
+                                self.quote_font.as_deref(),
+                                self.title_font.as_deref(),
+                                fams.as_deref().map(Vec::as_slice),
+                                raster_scale,
+                            );
+                            let img = scene.to_color_image();
+                            match &mut self.preview {
+                                Some((k, tex)) => {
+                                    tex.set(img, egui::TextureOptions::LINEAR);
+                                    *k = key;
+                                }
+                                None => {
+                                    let tex = ctx.load_texture(
+                                        "reader-quote-preview",
+                                        img,
+                                        egui::TextureOptions::LINEAR,
+                                    );
+                                    self.preview = Some((key, tex));
                                 }
                             }
-                        });
-                });
-                ui.add_space(10.0);
-
-                // Resolve after switchers so changes update the preview on this frame.
-                let card_th = self.resolved_theme(reader_th);
-
-                // Live WYSIWYG preview rendered via the same offscreen rasterizer
-                // as `export_png` into a cached texture. This lets any system font
-                // be previewed without ever calling `ctx.set_fonts` on the live
-                // window (which would wipe egui's font atlas and corrupt cached
-                // reader pages).
-                let logical = self.card.layout.logical_size();
-                let max_box = vec2(420.0, 320.0);
-                let preview_scale = (max_box.x / logical.x).min(max_box.y / logical.y);
-                let preview_size = logical * preview_scale;
-                let (slot, _) =
-                    ui.allocate_exact_size(vec2(max_box.x, preview_size.y), Sense::hover());
-                let preview_rect = Rect::from_center_size(slot.center(), preview_size);
-                let raster_scale = (preview_scale * ctx.pixels_per_point()).clamp(0.5, SCALE);
-                let key = PreviewKey {
-                    quote: self.card.quote.clone(),
-                    title: self.card.title.clone(),
-                    author: self.card.author.clone(),
-                    date: self.card.date.clone(),
-                    layout: self.card.layout,
-                    direction: self.card.direction,
-                    theme_id: card_th.id,
-                    quote_font: self.quote_font.clone(),
-                    title_font: self.title_font.clone(),
-                    reader_fonts_key: reader_fonts.map(|f| f.key.clone()),
-                    sans_default,
-                    raster_scale_bits: raster_scale.to_bits(),
-                    fonts_scanned: fams.is_some(),
-                };
-                let needs_render = self.preview.as_ref().is_none_or(|(k, _)| *k != key);
-                if needs_render {
-                    let scene = render_scene_at_scale(
-                        ctx,
-                        &self.card,
-                        card_th,
-                        reader_fonts,
-                        sans_default,
-                        self.quote_font.as_deref(),
-                        self.title_font.as_deref(),
-                        fams.as_deref().map(Vec::as_slice),
-                        raster_scale,
-                    );
-                    let img = scene.to_color_image();
-                    match &mut self.preview {
-                        Some((k, tex)) => {
-                            tex.set(img, egui::TextureOptions::LINEAR);
-                            *k = key;
                         }
-                        None => {
-                            let tex = ctx.load_texture(
-                                "reader-quote-preview",
-                                img,
-                                egui::TextureOptions::LINEAR,
+                        if let Some((_, tex)) = &self.preview {
+                            ui.painter().image(
+                                tex.id(),
+                                preview_rect,
+                                Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
+                                Color32::WHITE,
                             );
-                            self.preview = Some((key, tex));
                         }
-                    }
-                }
-                if let Some((_, tex)) = &self.preview {
-                    ui.painter().image(
-                        tex.id(),
-                        preview_rect,
-                        Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
-                        Color32::WHITE,
-                    );
-                }
-                ui.painter().rect_stroke(
-                    preview_rect,
-                    CornerRadius::ZERO,
-                    Stroke::new(1.0, theme::mix(reader_th.text, reader_th.page, 0.16)),
-                    StrokeKind::Outside,
-                );
+                        ui.painter().rect_stroke(
+                            preview_rect,
+                            CornerRadius::ZERO,
+                            Stroke::new(1.0, theme::mix(reader_th.text, reader_th.page, 0.16)),
+                            StrokeKind::Outside,
+                        );
 
-                ui.add_space(12.0);
-                // Editable attribution fields (pre-filled from the book & today).
-                egui::Grid::new("reader-quote-fields")
-                    .num_columns(2)
-                    .spacing([10.0, 6.0])
-                    .show(ui, |ui| {
-                        let field_w = 340.0;
-                        ui.label(RichText::new("Title").color(reader_th.subtle));
-                        ui.add(
-                            egui::TextEdit::singleline(&mut self.card.title)
-                                .desired_width(field_w)
-                                .hint_text("Book title"),
-                        );
-                        ui.end_row();
-                        ui.label(RichText::new("Author").color(reader_th.subtle));
-                        ui.add(
-                            egui::TextEdit::singleline(&mut self.card.author)
-                                .desired_width(field_w)
-                                .hint_text("Author (optional)"),
-                        );
-                        ui.end_row();
-                        ui.label(RichText::new("Date").color(reader_th.subtle));
-                        ui.add(
-                            egui::TextEdit::singleline(&mut self.card.date)
-                                .desired_width(field_w)
-                                .hint_text("Date"),
-                        );
-                        ui.end_row();
+                        ui.add_space(12.0);
+                        // Editable attribution fields (pre-filled from the book & today).
+                        for (label, field, hint) in [
+                            ("Title", &mut self.card.title, "Book title"),
+                            ("Author", &mut self.card.author, "Author (optional)"),
+                            ("Date", &mut self.card.date, "Date"),
+                        ] {
+                            ui.horizontal(|ui| {
+                                ui.add_sized(
+                                    [50.0, 18.0],
+                                    egui::Label::new(RichText::new(label).color(reader_th.subtle)),
+                                );
+                                let width = ui.available_width().max(1.0);
+                                if ui
+                                    .add(
+                                        egui::TextEdit::singleline(field)
+                                            .desired_width(width)
+                                            .hint_text(hint),
+                                    )
+                                    .changed()
+                                {
+                                    self.preview_after = Some(now + 0.16);
+                                    ctx.request_repaint_after(std::time::Duration::from_millis(
+                                        160,
+                                    ));
+                                }
+                            });
+                        }
+
+                        if let Some(err) = &self.error {
+                            ui.add_space(6.0);
+                            ui.label(RichText::new(err).color(reader_th.red).size(13.0));
+                        }
                     });
-
-                if let Some(err) = &self.error {
-                    ui.add_space(6.0);
-                    ui.label(RichText::new(err).color(reader_th.red).size(13.0));
-                }
 
                 ui.add_space(12.0);
                 ui.horizontal(|ui| {
                     ui.label(
-                        RichText::new(card_th.name)
+                        RichText::new(self.resolved_theme(reader_th).name)
                             .size(12.0)
                             .color(reader_th.muted),
                     );
