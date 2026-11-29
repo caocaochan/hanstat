@@ -1,5 +1,12 @@
 # Changelog
 
+## [2026.11.29.00] - 2026-11-29
+
+Thank you to **Lotus | 荷园** for reporting this!
+
+### Fixed
+- **Reading path summary polish.** Fixed singular phrasing when only one book is on the path (`1 book · you know … of its … distinct words` instead of `1 books … their`) and hid the *"Reading the easiest book first, then the next"* comparison whenever there is only one book or the planner's order already matches it, avoiding duplicate numbers.
+
 ## [2026.11.28.08] - 2026-11-28
 
 ### Changed

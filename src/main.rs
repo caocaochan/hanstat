@@ -8719,10 +8719,13 @@ impl App {
             if self.plan.job.is_some() {
                 palette::spinner(ui);
             }
+            let n = path.steps.len();
             ui.label(format!(
-                "{} books · you know {} of their {} distinct words ({source})",
-                path.steps.len(),
+                "{} {} · you know {} of {} {} distinct words ({source})",
+                fmt_int(n as u64),
+                if n == 1 { "book" } else { "books" },
                 fmt_int(res.known_words as u64),
+                if n == 1 { "its" } else { "their" },
                 fmt_int(lib.vocab_len() as u64),
             ));
             ui.label(RichText::new(format!("· planned in {:.1} s", res.secs)).weak());
@@ -8759,26 +8762,32 @@ impl App {
                 format!("{peak}, {total}")
             }
         };
+        let path_summary = summary(path);
+        let naive_summary = summary(&res.naive);
+        let show_naive = path.steps.len() > 1
+            && (res.optimised.is_some()
+                || (res.naive.order() != path.order() && naive_summary != path_summary));
         ui.horizontal_wrapped(|ui| {
             match &res.optimised {
                 Some(best) => {
-                    ui.label(RichText::new(format!("Your order: {}.", summary(path))).strong());
+                    ui.label(RichText::new(format!("Your order: {path_summary}.")).strong());
                     ui.label(format!("The planner's order: {}.", summary(best)));
                     if ui.button("Use the planner's order").clicked() {
                         act = Some(PlanAction::Optimise);
                     }
                 }
                 None => {
-                    ui.label(RichText::new(format!("This order: {}.", summary(path))).strong());
+                    ui.label(RichText::new(format!("This order: {path_summary}.")).strong());
                 }
             }
-            ui.label(
-                RichText::new(format!(
-                    "Reading the easiest book first, then the next: {}.",
-                    summary(&res.naive)
-                ))
-                .weak(),
-            );
+            if show_naive {
+                ui.label(
+                    RichText::new(format!(
+                        "Reading the easiest book first, then the next: {naive_summary}."
+                    ))
+                    .weak(),
+                );
+            }
         });
         let books: Vec<usize> = path.order();
         let segs = lib.segmenters(&books);
