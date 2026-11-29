@@ -1,5 +1,11 @@
 # Changelog
 
+## [2026.11.29.03] - 2026-11-29
+
+### Fixed
+
+- **Reading path table width and scrollbar clearance.** Restored the Reading path table to fill the full window width while keeping horizontal scrolling on narrow windows, and gave the action buttons enough right-side room so the vertical scrollbar no longer overlaps the remove (`✕`) buttons.
+
 ## [2026.11.29.02] - 2026-11-29
 
 ### Added

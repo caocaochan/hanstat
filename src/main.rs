@@ -9082,10 +9082,11 @@ impl App {
                 72.0
             })
         .max(120.0);
-        // The other columns: #, the writing style, six figures, and the
-        // buttons' least width.
+        // The other columns: #, the writing style, five or six figures, and the
+        // buttons' least width (with room on the right for the vertical scrollbar).
         let figures = if fixed { 5 } else { 6 };
-        let others = 88.0 + 96.0 * figures as f32 + 96.0 + if style_on { 130.0 } else { 0.0 };
+        let others =
+            88.0 + 96.0 * figures as f32 + PLAN_ACTIONS_COL + if style_on { 130.0 } else { 0.0 };
         let book_w = title_column_width(
             ui,
             // Every step, not the search's: the columns stay put while typing.
@@ -9093,17 +9094,11 @@ impl App {
             others,
             2 + figures + style_on as usize,
         );
-        egui::ScrollArea::horizontal().id_salt("plan-table-horizontal").show(ui, |ui| {
-        TableBuilder::new(ui)
-            .id_salt("plan_table")
-            .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
-            .striped(true)
-            .max_scroll_height(table_h)
-            .column(Column::exact(88.0))
-            .column(Column::exact(book_w).clip(true))
-            .columns(Column::exact(130.0), style_on as usize)
-            .columns(Column::exact(96.0), figures)
-            .column(Column::exact(96.0))
+        egui::ScrollArea::horizontal()
+            .id_salt("plan-table-horizontal")
+            .auto_shrink([false, true])
+            .show(ui, |ui| {
+        plan_table_builder(ui, table_h, book_w, style_on, figures)
             .header(24.0, |mut h| {
                 let mut heads: Vec<(&str, &str)> = if reading_mode { vec![
                     ("#", "Reading order. \u{e13c}\u{e136} set your own order; the planner's is shown alongside. A book you have started comes first (\u{e0e6})"),
@@ -9683,6 +9678,28 @@ const COVER_SIZE: (f32, f32) = (32.0, 44.0);
 const COVER_ROW: f32 = 50.0;
 /// The Library's 📕 Read column.
 const READ_COL: f32 = 76.0;
+/// Least width of the Reading path's actions column (save, mark read, leave
+/// out), including right-side room so the vertical scrollbar never covers `X`.
+const PLAN_ACTIONS_COL: f32 = 120.0;
+
+fn plan_table_builder(
+    ui: &mut egui::Ui,
+    table_h: f32,
+    book_w: f32,
+    style_on: bool,
+    figures: usize,
+) -> TableBuilder<'_> {
+    TableBuilder::new(ui)
+        .id_salt("plan_table")
+        .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
+        .striped(true)
+        .max_scroll_height(table_h)
+        .column(Column::exact(88.0))
+        .column(Column::exact(book_w).clip(true))
+        .columns(Column::exact(130.0), style_on as usize)
+        .columns(Column::exact(96.0), figures)
+        .column(Column::remainder().at_least(PLAN_ACTIONS_COL))
+}
 
 fn cmp_opt<T: Ord>(a: Option<T>, b: Option<T>, desc: bool) -> std::cmp::Ordering {
     match (a, b) {
@@ -10281,6 +10298,172 @@ mod sort_tests {
                     replace: vec!["old-d1".into(), "old-d2".into()],
                 },
             ]
+        );
+    }
+
+    #[test]
+    fn plan_table_fills_wide_window_and_clears_scrollbar_from_x_button() {
+        let run_case = |viewport_w: f32| {
+            let ctx = egui::Context::default();
+            let mut fonts = egui::FontDefinitions::default();
+            icons::install(&mut fonts);
+            ctx.set_fonts(fonts);
+            palette::install(&ctx);
+
+            let mut panel_right = 0.0_f32;
+            let mut scroll_rect = egui::Rect::NOTHING;
+            let mut scroll_content_w = 0.0_f32;
+            let mut actions_col_rect = egui::Rect::NOTHING;
+            let mut x_btn_rect = egui::Rect::NOTHING;
+            let mut footer_rect = egui::Rect::NOTHING;
+            let mut scrollbar_w = 0.0_f32;
+
+            let titles = ["Book A", "Forever Faithful: A Dog's Story"];
+            let figures = 6;
+            let style_on = true;
+
+            for _ in 0..3 {
+                let raw = egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(viewport_w, 600.0),
+                    )),
+                    ..Default::default()
+                };
+                let mut frame_out = ctx.run_ui(raw, |ui| {
+                    egui::CentralPanel::default().show(ui, |ui| {
+                        panel_right = ui.available_rect_before_wrap().right();
+                        scrollbar_w = ui.spacing().scroll.bar_width
+                            + ui.spacing().scroll.bar_inner_margin
+                            + ui.spacing().scroll.bar_outer_margin;
+                        let table_h = (ui.available_height() - 72.0).max(120.0);
+                        let others = 88.0
+                            + 96.0 * figures as f32
+                            + PLAN_ACTIONS_COL
+                            + if style_on { 130.0 } else { 0.0 };
+                        let book_w = title_column_width(
+                            ui,
+                            titles.iter().copied(),
+                            others,
+                            2 + figures + style_on as usize,
+                        );
+                        let out = egui::ScrollArea::horizontal()
+                            .id_salt("plan-table-horizontal")
+                            .auto_shrink([false, true])
+                            .show(ui, |ui| {
+                                plan_table_builder(ui, table_h, book_w, style_on, figures)
+                                    .header(24.0, |mut h| {
+                                        for _ in 0..(3 + figures + style_on as usize) {
+                                            h.col(|ui| {
+                                                ui.strong("H");
+                                            });
+                                        }
+                                    })
+                                    .body(|body| {
+                                        body.rows(COVER_ROW, 30, |mut row| {
+                                            let idx = row.index();
+                                            row.col(|ui| {
+                                                ui.label(format!("{}", idx + 1));
+                                            });
+                                            row.col(|ui| {
+                                                ui.label(titles[idx % titles.len()]);
+                                            });
+                                            if style_on {
+                                                row.col(|ui| {
+                                                    ui.label("27.4% · Typical");
+                                                });
+                                            }
+                                            for _ in 0..figures {
+                                                row.col(|ui| {
+                                                    ui.label("95.1%");
+                                                });
+                                            }
+                                            row.col(|ui| {
+                                                let col_rect = ui.max_rect();
+                                                let _ = ui.add(
+                                                    egui::Button::new(icons::glyph(
+                                                        ui.ctx(),
+                                                        FLOPPY_DISK,
+                                                        false,
+                                                    ))
+                                                    .small(),
+                                                );
+                                                let _ = ui.small_button(icons::glyph(
+                                                    ui.ctx(),
+                                                    CHECK,
+                                                    false,
+                                                ));
+                                                let x_resp = ui.small_button(icons::glyph(
+                                                    ui.ctx(),
+                                                    X,
+                                                    false,
+                                                ));
+                                                if idx == 0 {
+                                                    actions_col_rect = col_rect;
+                                                    x_btn_rect = x_resp.rect;
+                                                }
+                                            });
+                                        });
+                                    });
+                            });
+                        scroll_rect = out.inner_rect;
+                        scroll_content_w = out.content_size.x;
+                        ui.separator();
+                        footer_rect = ui.label("4 books marked read are not on the path.").rect;
+                    });
+                });
+                frame_out.textures_delta.clear();
+            }
+            (
+                panel_right,
+                scroll_rect,
+                scroll_content_w,
+                actions_col_rect,
+                x_btn_rect,
+                footer_rect,
+                scrollbar_w,
+            )
+        };
+
+        // Wide window: table stretches to full panel width, footer stays visible,
+        // and the vertical scrollbar sits far to the right of the X button.
+        let (panel_right, scroll_rect, content_w, actions_rect, x_rect, footer_rect, sb_w) =
+            run_case(1920.0);
+        assert!(
+            (actions_rect.right() - panel_right).abs() <= 24.0,
+            "expected table to fill panel width: actions_right={}, panel_right={panel_right}",
+            actions_rect.right()
+        );
+        assert!(
+            content_w <= scroll_rect.width() + 1.0,
+            "unexpected horizontal overflow on wide window: content_w={content_w}, viewport_w={}",
+            scroll_rect.width()
+        );
+        assert!(
+            actions_rect.right() - x_rect.right() >= sb_w,
+            "scrollbar overlaps X button on wide window: x_right={}, actions_right={}, sb_w={sb_w}",
+            x_rect.right(),
+            actions_rect.right()
+        );
+        assert!(
+            footer_rect.bottom() <= 600.0,
+            "footer pushed off-screen: footer_rect={footer_rect:?}"
+        );
+
+        // Narrow window: horizontal scroll activates, and X button still stays
+        // clear of the vertical scrollbar at the right edge of the actions column.
+        let (_panel_right, narrow_scroll, narrow_content_w, narrow_actions, narrow_x, _, sb_w) =
+            run_case(800.0);
+        assert!(
+            narrow_content_w > narrow_scroll.width(),
+            "expected horizontal scroll on narrow window: content_w={narrow_content_w}, viewport_w={}",
+            narrow_scroll.width()
+        );
+        assert!(
+            narrow_actions.right() - narrow_x.right() >= sb_w,
+            "scrollbar overlaps X button on narrow window: x_right={}, actions_right={}, sb_w={sb_w}",
+            narrow_x.right(),
+            narrow_actions.right()
         );
     }
 }
