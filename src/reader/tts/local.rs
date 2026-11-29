@@ -752,7 +752,15 @@ pub fn memory_needed(n: usize) -> u64 {
 /// leaving a tenth to the desktop and other programs; 1 if none fits, to
 /// try anyway. A 4 GB card gets 1, 6 GB 3, 8 GB and more 4.
 pub fn fitting(memory: u64) -> usize {
-    let usable = memory / 10 * 9;
+    fitting_alongside(memory, 0)
+}
+
+fn fitting_alongside(memory: u64, llm: u64) -> usize {
+    let available = memory.saturating_sub(llm);
+    let mut usable = available / 10 * 9;
+    if llm > 0 {
+        usable = usable.min(available.saturating_sub(hanstat::llm::GPU_MARGIN));
+    }
     (1..=4)
         .rev()
         .find(|&n| memory_needed(n) <= usable)
@@ -770,29 +778,26 @@ static CAP: AtomicUsize = AtomicUsize::new(usize::MAX);
 /// request ran at 0.4× real time instead of 7.5× on an RTX 5070.
 static SPILL: AtomicBool = AtomicBool::new(false);
 
-/// Graphics memory available on `g` for the local voice, subtracting any
-/// discrete VRAM currently held by the shared `llama-server`.
-fn available_gpu_memory(g: &gpu::Gpu) -> u64 {
+/// Voice concurrency after reserving space for the resident LLM and desktop.
+fn fitting_on_gpu(g: &gpu::Gpu) -> usize {
     if g.integrated {
-        g.memory
+        fitting(g.memory)
     } else {
-        g.memory.saturating_sub(hanstat::llm::gpu_vram_used())
+        fitting_alongside(g.memory, hanstat::llm::gpu_vram_used())
     }
 }
 
 /// Requests at once the server runs when `asked` for: no more than the
 /// card holds or than worked before. May ask Vulkan (once, briefly).
 pub fn at_once(asked: usize) -> usize {
-    let fit = gpu::gpu().map_or(usize::MAX, |g| fitting(available_gpu_memory(g)));
+    let fit = gpu::gpu().map_or(usize::MAX, fitting_on_gpu);
     asked.min(fit).min(CAP.load(Ordering::Relaxed)).max(1)
 }
 
 /// [`at_once`] without waiting for Vulkan, for the panel: `asked` until the
 /// card is known.
 pub fn at_once_now(asked: usize) -> usize {
-    let fit = gpu::known()
-        .flatten()
-        .map_or(usize::MAX, |g| fitting(available_gpu_memory(g)));
+    let fit = gpu::known().flatten().map_or(usize::MAX, fitting_on_gpu);
     asked.min(fit).min(CAP.load(Ordering::Relaxed)).max(1)
 }
 
@@ -971,12 +976,6 @@ pub fn server<T>(mode: Mode, parallel: usize, f: impl FnOnce(&Server) -> T) -> R
 /// hold both models at once, unloads any GPU `llama-server` first so TTS
 /// gets the full card, and tells `hanstat::llm` how much VRAM TTS holds.
 fn start_fitting(mode: Mode, asked: usize) -> Result<Server, String> {
-    hanstat::llm::set_external_vram(memory_needed(1));
-    if hanstat::llm::gpu_vram_used() > 0
-        && gpu::gpu().is_some_and(|g| !hanstat::llm::fits_gpu_alongside(g, memory_needed(1)))
-    {
-        hanstat::llm::release_gpu();
-    }
     let res = start_from(mode, asked, at_once(asked));
     if res.is_err() {
         hanstat::llm::set_external_vram(0);
@@ -988,7 +987,18 @@ fn start_fitting(mode: Mode, asked: usize) -> Result<Server, String> {
 fn start_from(mode: Mode, asked: usize, mut n: usize) -> Result<Server, String> {
     loop {
         let spill = SPILL.load(Ordering::Relaxed);
-        hanstat::llm::set_external_vram(memory_needed(n));
+        let voice = memory_needed(n);
+        hanstat::llm::set_external_vram(voice);
+        // Recheck after publishing our reservation: the pool can switch models
+        // between sizing this batch and allocating the voice.
+        let llm_vram = hanstat::llm::gpu_vram_used();
+        if llm_vram > 0
+            && gpu::gpu().is_some_and(|g| !hanstat::llm::fits_gpu_alongside(g, voice, llm_vram))
+        {
+            hanstat::llm::release_gpu();
+            n = at_once(asked);
+            continue;
+        }
         match Server::start(mode, n, asked, spill) {
             Ok(s) => return Ok(s),
             Err(Start::OutOfMemory(_)) if hanstat::llm::gpu_vram_used() > 0 => {
@@ -1638,6 +1648,7 @@ mod tests {
         assert_eq!(fitting(4 * GIB), 1);
         assert_eq!(fitting(6 * GIB), 3);
         assert_eq!(fitting(8 * GIB), 4);
+        assert_eq!(fitting_alongside(8 * GIB, 2 * GIB), 2);
         assert_eq!(fitting(12 * GIB), 4);
         // Too small for one: still try one.
         assert_eq!(fitting(2 * GIB), 1);

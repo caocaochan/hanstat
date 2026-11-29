@@ -1,8 +1,5 @@
-//! Shared local language model (`Qwen3.5-4B`, Q4_K_M, run by `llama.cpp`'s
-//! `llama-server`): one process for the whole app, shared between background
-//! writing-style rating ([`crate::style`]) and interactive reader sentence
-//! translation, so hanstat never spawns a second `llama-server` or doubles
-//! memory usage.
+//! One llama.cpp server slot for writing-style ratings (Qwen3.5-4B) and reader
+//! translations (Hy-MT3-1.8B). Switching tasks unloads the previous model.
 //!
 //! **Priority and lifecycle.** Interactive requests (reader translation) take
 //! priority over queued background requests (style rating), which yield
@@ -20,7 +17,7 @@
 //! finishing) GPU `llama-server` first.
 
 use crate::gpu::{self, Gpu};
-use crate::models::{self, LLAMA_CPP, LLAMA_SERVER, STYLE_LLM};
+use crate::models::{self, LLAMA_CPP, LLAMA_SERVER, Model, STYLE_LLM, TRANSLATION_LLM};
 use serde::{Deserialize, Serialize};
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
@@ -29,9 +26,50 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-/// Approximate VRAM held by `Qwen3.5-4B-Q4_K_M` when fully offloaded to a GPU
-/// with `--ctx-size 8192` (measured ~4.1 GB private bytes on Windows).
-pub const GPU_VRAM_ESTIMATE: u64 = 4 << 30;
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Task {
+    Style,
+    Translation,
+}
+
+impl Task {
+    fn model(self) -> &'static Model {
+        match self {
+            Self::Style => &STYLE_LLM,
+            Self::Translation => &TRANSLATION_LLM,
+        }
+    }
+
+    /// Full GPU offload at 8192 tokens. Hy-MT3 uses 1281 MiB of weights,
+    /// 512 MiB of KV cache and 60 MiB of compute buffers on the RTX 5070.
+    fn vram(self) -> u64 {
+        match self {
+            Self::Style => 4 << 30,
+            Self::Translation => 2 << 30,
+        }
+    }
+
+    // Peak working sets with b12464 on Windows: 1891 MiB on Vulkan,
+    // 2319 MiB on CPU (mapped weights also occupy physical memory).
+    fn physical(self, mode: Mode) -> u64 {
+        match (self, mode) {
+            (Self::Style, _) => 3 << 30,
+            (Self::Translation, Mode::Cpu) => 5 << 29,
+            (Self::Translation, _) => 2 << 30,
+        }
+    }
+
+    // Commit budgets include headroom above the measured private bytes for
+    // Hy-MT3: 2065 MiB fully offloaded and 1145 MiB on CPU.
+    pub fn memory_needed(self, mode: Mode) -> u64 {
+        match (self, mode) {
+            (Self::Style, Mode::Cpu) => 3 << 30,
+            (Self::Style, _) => 9 << 29,
+            (Self::Translation, Mode::Cpu) => 2 << 30,
+            (Self::Translation, _) => 5 << 29,
+        }
+    }
+}
 
 /// Graphics memory left free for the desktop and hanstat's own window
 /// (`--fit-target 1024`).
@@ -40,10 +78,6 @@ const GPU_MARGIN_MIB: &str = "1024";
 
 /// How long the shared server stays loaded after the last request.
 pub const IDLE: Duration = Duration::from_secs(60);
-
-/// Physical memory the server's working set needs (3.2 GB measured) not to
-/// run from the page file.
-const NEED_PHYSICAL: u64 = 3 << 30;
 
 /// With less commit left than this, an already-loaded server is stopped so
 /// hanstat itself does not run out of memory.
@@ -79,60 +113,61 @@ pub fn supported() -> bool {
     LLAMA_SERVER.is_some()
 }
 
-/// Bytes to download before first use (0 once both llama.cpp and the model are cached).
-pub fn download_size() -> u64 {
-    [&LLAMA_CPP, &STYLE_LLM]
-        .iter()
-        .filter(|m| !m.is_cached())
-        .map(|m| m.total_size())
-        .sum()
-}
+impl Task {
+    /// Bytes to download before first use (0 once both llama.cpp and the model are cached).
+    pub fn download_size(self) -> u64 {
+        [&LLAMA_CPP, self.model()]
+            .iter()
+            .filter(|m| !m.is_cached())
+            .map(|m| m.total_size())
+            .sum()
+    }
 
-/// Download any missing files (`LLAMA_CPP` and `STYLE_LLM`), reporting
-/// `(done_bytes, total_bytes)` across the missing files.
-pub fn download(progress: &dyn Fn(u64, u64)) -> Result<(), String> {
-    if !supported() {
-        return Err("llama.cpp has no build for this platform".into());
-    }
-    let total = download_size();
-    if total == 0 {
-        return Ok(());
-    }
-    let mut base = 0u64;
-    for model in [&LLAMA_CPP, &STYLE_LLM] {
-        if model.is_cached() {
-            continue;
+    /// Download the runtime and this task's missing weights, reporting
+    /// `(done_bytes, total_bytes)` across the missing files.
+    pub fn download(self, progress: &dyn Fn(u64, u64)) -> Result<(), String> {
+        if !supported() {
+            return Err("llama.cpp has no build for this platform".into());
         }
-        model.ensure(&|d, _| progress(base + d, total))?;
-        base += model.total_size();
-        progress(base, total);
+        let total = self.download_size();
+        if total == 0 {
+            return Ok(());
+        }
+        let mut base = 0u64;
+        for model in [&LLAMA_CPP, self.model()] {
+            if model.is_cached() {
+                continue;
+            }
+            model.ensure(&|d, _| progress(base + d, total))?;
+            base += model.total_size();
+            progress(base, total);
+        }
+        Ok(())
     }
-    Ok(())
 }
 
 /// VRAM currently held (or being allocated) by another local model in hanstat
 /// (specifically `tts-server`).
 static EXTERNAL_VRAM: AtomicU64 = AtomicU64::new(0);
 
-/// VRAM currently held by the shared `llama-server` (`GPU_VRAM_ESTIMATE` when
-/// loaded with GPU layers, `0` when unloaded or running on CPU).
+/// VRAM budget reserved by the loading or resident GPU model.
 static LLM_GPU_VRAM: AtomicU64 = AtomicU64::new(0);
 
 /// Record how many bytes of GPU VRAM another local model (e.g. local TTS) is
 /// currently holding. Call with `0` when unloaded.
 pub fn set_external_vram(bytes: u64) {
-    EXTERNAL_VRAM.store(bytes, Ordering::Relaxed);
+    EXTERNAL_VRAM.store(bytes, Ordering::SeqCst);
 }
 
 /// Bytes of GPU VRAM currently held by other local models in hanstat.
 pub fn external_vram() -> u64 {
-    EXTERNAL_VRAM.load(Ordering::Relaxed)
+    EXTERNAL_VRAM.load(Ordering::SeqCst)
 }
 
 /// Bytes of GPU VRAM currently held by the shared `llama-server` (`0` if
 /// unloaded or running on CPU only).
 pub fn gpu_vram_used() -> u64 {
-    LLM_GPU_VRAM.load(Ordering::Relaxed)
+    LLM_GPU_VRAM.load(Ordering::SeqCst)
 }
 
 /// Whether `gpu` has enough VRAM to comfortably hold `other_vram` alongside
@@ -140,13 +175,13 @@ pub fn gpu_vram_used() -> u64 {
 ///
 /// For integrated GPUs (shared system memory), VRAM is not separate from RAM,
 /// so system memory checks ([`free_memory`]) govern instead.
-pub fn fits_gpu_alongside(gpu: &Gpu, other_vram: u64) -> bool {
+pub fn fits_gpu_alongside(gpu: &Gpu, other_vram: u64, llm_vram: u64) -> bool {
     if other_vram == 0 || gpu.integrated {
         return true;
     }
     gpu.memory
         >= other_vram
-            .saturating_add(GPU_VRAM_ESTIMATE)
+            .saturating_add(llm_vram)
             .saturating_add(GPU_MARGIN)
 }
 
@@ -203,17 +238,24 @@ impl Mode {
 
     /// `style-llama.json` next to `style.json`: the mode that last worked
     /// with this build of llama.cpp (a new build starts again from the GPU).
-    fn path() -> PathBuf {
-        models::app_dir().join("style-llama.json")
+    fn path(task: Task) -> PathBuf {
+        models::app_dir().join(match task {
+            Task::Style => "style-llama.json",
+            Task::Translation => "translation-llama.json",
+        })
     }
 
     pub fn load() -> Mode {
+        Self::load_for(Task::Style)
+    }
+
+    fn load_for(task: Task) -> Mode {
         #[derive(Deserialize)]
         struct Saved {
             llama: String,
             mode: Mode,
         }
-        std::fs::read(Self::path())
+        std::fs::read(Self::path(task))
             .ok()
             .and_then(|b| serde_json::from_slice::<Saved>(&b).ok())
             .filter(|s| s.llama == LLAMA_CPP.id)
@@ -221,7 +263,11 @@ impl Mode {
     }
 
     pub fn save(self) -> Result<(), String> {
-        let p = Self::path();
+        self.save_for(Task::Style)
+    }
+
+    fn save_for(self, task: Task) -> Result<(), String> {
+        let p = Self::path(task);
         if let Some(d) = p.parent() {
             let _ = std::fs::create_dir_all(d);
         }
@@ -237,10 +283,7 @@ impl Mode {
 /// or split between both (measured 2026-11-25, b12464). Free means
 /// commit left (Windows) or available memory plus swap (Linux).
 pub fn memory_needed(mode: Mode) -> u64 {
-    match mode {
-        Mode::Cpu => 3 << 30,
-        _ => 9 << 29, // 4.5 GiB
-    }
+    Task::Style.memory_needed(mode)
 }
 
 /// Free memory as the system counts it, in bytes; `None` where it is not
@@ -257,8 +300,8 @@ pub struct FreeMemory {
 
 impl FreeMemory {
     /// Why the server can't start now, `None` if it can.
-    pub fn short_for(self, mode: Mode) -> Option<String> {
-        let need = memory_needed(mode);
+    pub fn short_for(self, task: Task, mode: Mode) -> Option<String> {
+        let need = task.memory_needed(mode);
         let gb = |b: u64| b as f64 / 1e9;
         if self.commit < need {
             Some(format!(
@@ -266,11 +309,11 @@ impl FreeMemory {
                 gb(self.commit),
                 gb(need)
             ))
-        } else if self.physical < NEED_PHYSICAL {
+        } else if self.physical < task.physical(mode) {
             Some(format!(
                 "{:.1} GB of RAM available, {:.1} GB needed",
                 gb(self.physical),
-                gb(NEED_PHYSICAL)
+                gb(task.physical(mode))
             ))
         } else {
             None
@@ -281,6 +324,7 @@ impl FreeMemory {
 /// Pick the actual [`Mode`] to launch with given the saved preference,
 /// any VRAM held by local TTS, the Vulkan GPU probe, and system memory.
 pub fn effective_mode(
+    task: Task,
     preferred: Mode,
     other_vram: u64,
     gpu: Option<&Gpu>,
@@ -291,13 +335,13 @@ pub fn effective_mode(
     }
     if other_vram > 0
         && let Some(g) = gpu
-        && !fits_gpu_alongside(g, other_vram)
+        && !fits_gpu_alongside(g, other_vram, task.vram())
     {
         return (Mode::Cpu, CpuReason::GpuBusyWithTts);
     }
     if let Some(f) = mem
-        && f.short_for(preferred).is_some()
-        && f.short_for(Mode::Cpu).is_none()
+        && f.short_for(task, preferred).is_some()
+        && f.short_for(task, Mode::Cpu).is_none()
     {
         return (Mode::Cpu, CpuReason::LowMemory);
     }
@@ -474,9 +518,10 @@ pub(crate) fn tail_chars(s: &str, n: usize) -> &str {
     }
 }
 
-/// llama.cpp's server with [`STYLE_LLM`] loaded, on a free local port. It is
+/// llama.cpp's server with one task's model loaded, on a free local port. It is
 /// stopped when dropped.
 pub struct Server {
+    task: Task,
     child: Arc<Mutex<Child>>,
     url: String,
     agent: ureq::Agent,
@@ -487,7 +532,7 @@ pub struct Server {
     pub placement: Option<String>,
     /// Removed with the server, after the process is killed (fields drop
     /// after `Drop::drop`).
-    _running: Running,
+    _running: Option<Running>,
 }
 
 impl Server {
@@ -495,20 +540,22 @@ impl Server {
     /// (on a GPU mode without a GPU, llama.cpp uses the CPU). Both downloads
     /// must be in the cache. What happens goes to `log`.
     pub fn start(mode: Mode, log: &crate::style::Log) -> Result<Server, String> {
-        Self::start_with(mode, log, |_| {})
+        Self::start_with(Task::Style, mode, log, |_| {})
     }
 
     /// [`Server::start`], handing the process to `spawned` as soon as it
     /// exists, so that it can be killed while the model loads. The process
     /// dies with hanstat even if hanstat is killed ([`crate::child_guard`]).
-    pub fn start_with(
+    fn start_with(
+        task: Task,
         mode: Mode,
         log: &crate::style::Log,
         spawned: impl FnOnce(&Arc<Mutex<Child>>),
     ) -> Result<Server, String> {
         let name = LLAMA_SERVER.ok_or("llama.cpp has no build for this platform")?;
         let exe = LLAMA_CPP.dir().join(name);
-        let model = STYLE_LLM.dir().join(STYLE_LLM.files[0].name);
+        let weights = task.model();
+        let model = weights.dir().join(weights.files[0].name);
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
@@ -556,7 +603,7 @@ impl Server {
             cmd.env("GGML_VK_DISABLE_COOPMAT", "1");
         }
         log.line(format!("Starting llama.cpp {}: {cmd:?}", mode.describe()));
-        let running = Running::mark();
+        let running = (task == Task::Style).then(Running::mark);
         let child = crate::child_guard::spawn(&mut cmd, |w| log.line(w))
             .map_err(|e| format!("Cannot start {}: {e}", exe.display()))?;
         let agent: ureq::Agent = ureq::Agent::config_builder()
@@ -568,6 +615,7 @@ impl Server {
         let child = Arc::new(Mutex::new(child));
         spawned(&child);
         let mut s = Server {
+            task,
             child,
             url: format!("http://127.0.0.1:{port}"),
             agent,
@@ -789,8 +837,6 @@ struct Slot {
     busy: bool,
     /// When the last request finished (for idle auto-unload).
     last_used: Option<Instant>,
-    /// Saved/current preferred mode (`Mode::load()`).
-    mode: Mode,
     /// `release_gpu()` was called while `busy`: unload GPU server on release.
     release_gpu_pending: bool,
     /// True once the idle reaper thread has been spawned.
@@ -805,7 +851,7 @@ struct Pool {
     /// Interactive callers (reader translation) waiting for the slot.
     interactive_waiters: AtomicUsize,
     /// Currently spawned child process, so shutdown can kill it while loading.
-    active_child: Mutex<Option<Arc<Mutex<Child>>>>,
+    active_child: Mutex<Option<(Task, Arc<Mutex<Child>>)>>,
 }
 
 static POOL: OnceLock<Pool> = OnceLock::new();
@@ -816,7 +862,6 @@ fn pool() -> &'static Pool {
             server: None,
             busy: false,
             last_used: None,
-            mode: Mode::load(),
             release_gpu_pending: false,
             reaper_started: false,
             devices_listed: false,
@@ -843,13 +888,10 @@ fn ensure_reaper(p: &'static Pool, st: &mut Slot) {
                 }
                 let elapsed = st.last_used.map_or(Duration::ZERO, |t| t.elapsed());
                 if elapsed >= IDLE {
-                    let dropped = st.server.take();
+                    drop(st.server.take());
                     st.last_used = None;
                     LLM_GPU_VRAM.store(0, Ordering::Relaxed);
                     *p.active_child.lock().unwrap() = None;
-                    drop(st);
-                    drop(dropped);
-                    st = p.slot.lock().unwrap();
                     continue;
                 }
                 let wait = IDLE - elapsed;
@@ -865,18 +907,6 @@ pub fn has_interactive_waiter() -> bool {
     pool().interactive_waiters.load(Ordering::Acquire) > 0
 }
 
-/// The saved/current preferred [`Mode`] of the shared pool.
-pub fn current_mode() -> Mode {
-    pool().slot.lock().unwrap().mode
-}
-
-/// Reset the shared pool's preferred mode from disk (`Mode::load()`).
-pub fn reload_mode() -> Mode {
-    let m = Mode::load();
-    pool().slot.lock().unwrap().mode = m;
-    m
-}
-
 /// Release GPU memory held by the shared `llama-server` (if it is running on
 /// the GPU). Called by local TTS before starting on a GPU that cannot hold
 /// both models at once.
@@ -889,13 +919,12 @@ pub fn release_gpu() {
     loop {
         if !st.busy {
             if st.server.as_ref().is_some_and(|s| s.on_gpu) {
-                let dropped = st.server.take();
+                drop(st.server.take());
                 st.last_used = None;
                 LLM_GPU_VRAM.store(0, Ordering::Relaxed);
                 *p.active_child.lock().unwrap() = None;
                 st.release_gpu_pending = false;
                 drop(st);
-                drop(dropped);
                 p.ready.notify_all();
                 return;
             }
@@ -908,16 +937,15 @@ pub fn release_gpu() {
 }
 
 /// Stop the shared `llama-server` if it is currently idle (not in use).
-pub fn unload_if_idle() {
+pub(crate) fn unload_if_idle(task: Task) {
     let p = pool();
     let mut st = p.slot.lock().unwrap();
-    if !st.busy && st.server.is_some() {
-        let dropped = st.server.take();
+    if !st.busy && st.server.as_ref().is_some_and(|m| m.server.task == task) {
+        drop(st.server.take());
         st.last_used = None;
         LLM_GPU_VRAM.store(0, Ordering::Relaxed);
         *p.active_child.lock().unwrap() = None;
         drop(st);
-        drop(dropped);
         p.ready.notify_all();
     }
 }
@@ -926,22 +954,23 @@ pub fn unload_if_idle() {
 /// process and `style-running` marker are removed.
 pub fn shutdown() {
     let Some(p) = POOL.get() else { return };
-    kill_active_child();
+    kill_active_child(None);
     let mut st = p.slot.lock().unwrap();
-    let dropped = st.server.take();
+    drop(st.server.take());
     st.last_used = None;
     LLM_GPU_VRAM.store(0, Ordering::Relaxed);
     *p.active_child.lock().unwrap() = None;
     drop(st);
-    drop(dropped);
     let _ = std::fs::remove_file(Running::path());
     p.ready.notify_all();
 }
 
 /// Kill any currently running `llama-server` process (used when the style
 /// rater is stopped/dropped and no interactive translation is using it).
-pub(crate) fn kill_active_child() {
-    if let Some(c) = pool().active_child.lock().unwrap().as_ref() {
+pub(crate) fn kill_active_child(task: Option<Task>) {
+    if let Some((active, c)) = pool().active_child.lock().unwrap().as_ref()
+        && task.is_none_or(|t| t == *active)
+    {
         let _ = c.lock().unwrap().kill();
     }
 }
@@ -971,8 +1000,7 @@ pub(crate) enum PoolCall<T> {
 /// Execute `f` on the single process-wide `llama-server`, starting it if
 /// needed and reusing it if already running.
 ///
-/// - `interactive`: true for reader translation (higher priority), false for
-///   background style rating.
+/// Reader translations take priority over queued writing-style samples.
 /// - `cancel`: checked while waiting for the slot or starting.
 /// - `on_starting`: called right before loading a cold model (not called when
 ///   reusing a warm server).
@@ -980,7 +1008,7 @@ pub(crate) enum PoolCall<T> {
 /// - `log`: optional log sink (style rater passes its `style.log`, translation
 ///   passes `Log::default()`).
 pub(crate) fn with_shared_server<T>(
-    interactive: bool,
+    task: Task,
     cancel: &AtomicBool,
     log: &crate::style::Log,
     on_starting: impl Fn(),
@@ -988,13 +1016,13 @@ pub(crate) fn with_shared_server<T>(
     mut f: impl FnMut(&Server) -> Result<T, String>,
 ) -> PoolCall<T> {
     let p = pool();
+    let interactive = task == Task::Translation;
     if interactive {
         p.interactive_waiters.fetch_add(1, Ordering::AcqRel);
     }
 
     // Acquire exclusive slot, letting interactive callers jump ahead of background ones.
     let managed: Option<ManagedServer>;
-    let preferred: Mode;
     let list_devices_now: bool;
     {
         let mut st = p.slot.lock().unwrap();
@@ -1015,7 +1043,6 @@ pub(crate) fn with_shared_server<T>(
                 }
                 ensure_reaper(p, &mut st);
                 managed = st.server.take();
-                preferred = st.mode;
                 list_devices_now = !st.devices_listed;
                 if list_devices_now {
                     st.devices_listed = true;
@@ -1034,26 +1061,24 @@ pub(crate) fn with_shared_server<T>(
     struct Lease<'a> {
         p: &'a Pool,
         managed: Option<ManagedServer>,
-        preferred: Mode,
     }
     impl Drop for Lease<'_> {
         fn drop(&mut self) {
             let mut st = self.p.slot.lock().unwrap();
-            st.mode = self.preferred;
             if let Some(m) = self.managed.take() {
                 if m.on_gpu && st.release_gpu_pending {
-                    // TTS asked us to free VRAM while this request was in flight.
+                    // Release the layers before another caller can claim the slot.
+                    drop(m);
                     LLM_GPU_VRAM.store(0, Ordering::Relaxed);
                     *self.p.active_child.lock().unwrap() = None;
                     st.release_gpu_pending = false;
                     st.busy = false;
                     drop(st);
-                    drop(m);
                     self.p.ready.notify_all();
                     return;
                 }
                 LLM_GPU_VRAM.store(
-                    if m.on_gpu { GPU_VRAM_ESTIMATE } else { 0 },
+                    if m.on_gpu { m.server.task.vram() } else { 0 },
                     Ordering::Relaxed,
                 );
                 st.server = Some(m);
@@ -1070,11 +1095,8 @@ pub(crate) fn with_shared_server<T>(
         }
     }
 
-    let mut lease = Lease {
-        p,
-        managed,
-        preferred,
-    };
+    let mut lease = Lease { p, managed };
+    let mut preferred = Mode::load_for(task);
 
     if list_devices_now {
         log.line(format!("llama.cpp --list-devices:\n{}", list_devices()));
@@ -1091,13 +1113,14 @@ pub(crate) fn with_shared_server<T>(
             let dead = !m.server.alive();
             let low_commit = free_memory().is_some_and(|f| f.commit < LOW_COMMIT);
             let ext = external_vram();
-            let gpu_now_tight =
-                m.on_gpu && ext > 0 && gpu::gpu().is_some_and(|g| !fits_gpu_alongside(g, ext));
+            let gpu_now_tight = m.on_gpu
+                && ext > 0
+                && gpu::gpu().is_some_and(|g| !fits_gpu_alongside(g, ext, m.server.task.vram()));
             let can_upgrade_to_gpu = !m.on_gpu
                 && m.cpu_reason == CpuReason::GpuBusyWithTts
                 && ext == 0
-                && lease.preferred != Mode::Cpu;
-            if dead || low_commit || gpu_now_tight || can_upgrade_to_gpu {
+                && preferred != Mode::Cpu;
+            if m.server.task != task || dead || low_commit || gpu_now_tight || can_upgrade_to_gpu {
                 if low_commit {
                     log.line("Low free memory: stopping llama.cpp before next request");
                 } else if gpu_now_tight {
@@ -1111,34 +1134,41 @@ pub(crate) fn with_shared_server<T>(
 
         // Start a server if none is running.
         if lease.managed.is_none() {
+            if preferred != Mode::Cpu {
+                LLM_GPU_VRAM.store(task.vram(), Ordering::SeqCst);
+            }
             let ext = external_vram();
             let gpu = gpu::gpu();
             let mem = free_memory();
-            let (launch_mode, mut cpu_reason) = effective_mode(lease.preferred, ext, gpu, mem);
+            let (launch_mode, mut cpu_reason) = effective_mode(task, preferred, ext, gpu, mem);
+            if launch_mode == Mode::Cpu {
+                LLM_GPU_VRAM.store(0, Ordering::SeqCst);
+            }
 
-            if let Some(why) = mem.and_then(|f| f.short_for(launch_mode)) {
+            if let Some(why) = mem.and_then(|f| f.short_for(task, launch_mode)) {
                 return PoolCall::InsufficientMemory(why);
             }
 
             on_starting();
             let spawned = |c: &Arc<Mutex<Child>>| {
-                *p.active_child.lock().unwrap() = Some(c.clone());
+                *p.active_child.lock().unwrap() = Some((task, c.clone()));
                 if cancel.load(Ordering::Relaxed) {
                     let _ = c.lock().unwrap().kill();
                 }
             };
 
             let mut used_mode = launch_mode;
-            let started = Server::start_with(launch_mode, log, spawned).or_else(|gpu_err| {
+            let started = Server::start_with(task, launch_mode, log, spawned).or_else(|gpu_err| {
                 if launch_mode == Mode::Cpu || cancel.load(Ordering::Relaxed) {
                     return Err(gpu_err);
                 }
+                LLM_GPU_VRAM.store(0, Ordering::SeqCst);
                 log.line("Trying again on the CPU only");
                 // Re-check CPU memory before falling back.
-                if let Some(why) = free_memory().and_then(|f| f.short_for(Mode::Cpu)) {
+                if let Some(why) = free_memory().and_then(|f| f.short_for(task, Mode::Cpu)) {
                     return Err(format!("{gpu_err}\n\nCannot fall back to CPU: {why}"));
                 }
-                let s = Server::start_with(Mode::Cpu, log, spawned)
+                let s = Server::start_with(task, Mode::Cpu, log, spawned)
                     .map_err(|cpu_err| format!("{gpu_err}\n\nOn the CPU only: {cpu_err}"))?;
                 used_mode = Mode::Cpu;
                 cpu_reason = CpuReason::GpuFallback;
@@ -1152,10 +1182,7 @@ pub(crate) fn with_shared_server<T>(
             match started {
                 Ok(server) => {
                     let on_gpu = server.placement.is_some();
-                    LLM_GPU_VRAM.store(
-                        if on_gpu { GPU_VRAM_ESTIMATE } else { 0 },
-                        Ordering::Relaxed,
-                    );
+                    LLM_GPU_VRAM.store(if on_gpu { task.vram() } else { 0 }, Ordering::Relaxed);
                     lease.managed = Some(ManagedServer {
                         server,
                         on_gpu,
@@ -1208,9 +1235,9 @@ pub(crate) fn with_shared_server<T>(
                 // Try the next safer mode (persisting it when it came from preferred).
                 match crashed_mode.next() {
                     Some(next) => {
-                        if crashed_mode == lease.preferred {
-                            lease.preferred = next;
-                            if let Err(e) = next.save() {
+                        if crashed_mode == preferred {
+                            preferred = next;
+                            if let Err(e) = next.save_for(task) {
                                 log.line(e);
                             }
                         }
@@ -1235,29 +1262,28 @@ pub(crate) fn with_shared_server<T>(
 // ---------------------------------------------------------------------------
 // Sentence / selection translation prompt & helper.
 
-const TRANSLATE_SYSTEM: &str = "Translate the given Chinese text into clear, faithful English for a language learner. Stay close to the original wording and structure rather than paraphrasing freely, while still reading naturally. Do not add or omit meaning. If preceding context is given, use it only to resolve pronouns, names, and tone—translate ONLY the target text. Output only the English translation.";
-
 /// Build the `/v1/chat/completions` JSON request for translating `target`
 /// (with optional preceding context from the same chapter).
 pub fn translation_request(target: &str, context: Option<&str>, stream: bool) -> serde_json::Value {
     let user = match context.map(str::trim).filter(|c| !c.is_empty()) {
         Some(ctx) => {
-            format!("Preceding context (do not translate):\n{ctx}\n\nTarget text:\n{target}")
+            format!(
+                "〖背景信息〗\n{ctx}\n\n请参考背景，将待翻译文本忠实地翻译成自然的英语，只输出译文。\n〖待翻译文本〗\n{target}"
+            )
         }
-        None => target.to_owned(),
+        None => format!("将以下文本忠实地翻译成自然的英语，只输出译文。\n{target}"),
     };
     // Generous token ceiling: ~3 English tokens per Chinese character, clamped.
     let chars = target.chars().count();
     let max_tokens = (chars * 4).clamp(256, 2048);
     serde_json::json!({
-        "messages": [
-            {"role": "system", "content": TRANSLATE_SYSTEM},
-            {"role": "user", "content": user},
-        ],
-        "temperature": 0,
+        "messages": [{"role": "user", "content": user}],
+        "temperature": 0.7,
+        "top_p": 0.6,
+        "top_k": 20,
+        "repeat_penalty": 1.05,
         "max_tokens": max_tokens,
         "stream": stream,
-        "chat_template_kwargs": {"enable_thinking": false},
     })
 }
 
@@ -1273,7 +1299,7 @@ pub enum TranslateEvent {
 }
 
 /// Translate Chinese `target` text into English using the shared `llama-server`,
-/// streaming pieces to `on_event`. Both `LLAMA_CPP` and `STYLE_LLM` must already
+/// streaming pieces to `on_event`. Both `LLAMA_CPP` and `TRANSLATION_LLM` must already
 /// be downloaded.
 pub fn translate_stream(
     target: &str,
@@ -1287,7 +1313,7 @@ pub fn translate_stream(
     let req = translation_request(target, context, true);
     let log = crate::style::Log::default();
     match with_shared_server(
-        true,
+        Task::Translation,
         cancel,
         &log,
         || on_event(TranslateEvent::Starting),
@@ -1342,26 +1368,80 @@ mod tests {
 
         // Without TTS, even a 4 GB card uses GPU (llama.cpp --fit handles partial offload).
         assert_eq!(
-            effective_mode(Mode::Gpu, 0, Some(&card_4), plenty_ram),
+            effective_mode(Task::Style, Mode::Gpu, 0, Some(&card_4), plenty_ram),
             (Mode::Gpu, CpuReason::None)
         );
         // With TTS active, 4 GB and 8 GB cards force CPU so TTS doesn't OOM.
         assert_eq!(
-            effective_mode(Mode::Gpu, tts_1, Some(&card_4), plenty_ram),
+            effective_mode(Task::Style, Mode::Gpu, tts_1, Some(&card_4), plenty_ram),
             (Mode::Cpu, CpuReason::GpuBusyWithTts)
         );
         assert_eq!(
-            effective_mode(Mode::Gpu, tts_1, Some(&card_8), plenty_ram),
+            effective_mode(Task::Style, Mode::Gpu, tts_1, Some(&card_8), plenty_ram),
             (Mode::Cpu, CpuReason::GpuBusyWithTts)
         );
         // On a 12 GB card, both fit alongside desktop margin.
         assert_eq!(
-            effective_mode(Mode::Gpu, tts_1, Some(&card_12), plenty_ram),
+            effective_mode(Task::Style, Mode::Gpu, tts_1, Some(&card_12), plenty_ram),
             (Mode::Gpu, CpuReason::None)
         );
         assert_eq!(
-            effective_mode(Mode::Gpu, tts_4, Some(&card_12), plenty_ram),
+            effective_mode(Task::Style, Mode::Gpu, tts_4, Some(&card_12), plenty_ram),
             (Mode::Gpu, CpuReason::None)
+        );
+    }
+
+    #[test]
+    fn translation_shares_an_eight_gib_card_with_one_voice() {
+        let card = Gpu {
+            name: String::new(),
+            memory: 8 << 30,
+            integrated: false,
+        };
+        let voice = 3700 << 20;
+        assert_eq!(
+            effective_mode(Task::Translation, Mode::Gpu, voice, Some(&card), None),
+            (Mode::Gpu, CpuReason::None)
+        );
+        assert_eq!(
+            effective_mode(Task::Style, Mode::Gpu, voice, Some(&card), None),
+            (Mode::Cpu, CpuReason::GpuBusyWithTts)
+        );
+        assert_eq!(
+            effective_mode(
+                Task::Translation,
+                Mode::Gpu,
+                voice + 3 * (896 << 20),
+                Some(&card),
+                None
+            ),
+            (Mode::Cpu, CpuReason::GpuBusyWithTts)
+        );
+    }
+
+    #[test]
+    fn translation_memory_gates_follow_placement() {
+        let mem = FreeMemory {
+            physical: gb(2.6),
+            commit: gb(2.6),
+        };
+        assert!(mem.short_for(Task::Translation, Mode::Gpu).is_none());
+        assert!(mem.short_for(Task::Style, Mode::Cpu).is_some());
+        let tight = FreeMemory {
+            commit: gb(2.2),
+            ..mem
+        };
+        assert_eq!(
+            effective_mode(Task::Translation, Mode::Gpu, 0, None, Some(tight)),
+            (Mode::Cpu, CpuReason::LowMemory)
+        );
+        assert!(
+            FreeMemory {
+                physical: gb(2.2),
+                ..tight
+            }
+            .short_for(Task::Translation, Mode::Cpu)
+            .is_some()
         );
     }
 
@@ -1377,7 +1457,7 @@ mod tests {
             commit: gb(3.8), // below 4.5 GiB GPU need, above 3.0 GiB CPU need
         });
         assert_eq!(
-            effective_mode(Mode::Gpu, 0, Some(&card_12), tight),
+            effective_mode(Task::Style, Mode::Gpu, 0, Some(&card_12), tight),
             (Mode::Cpu, CpuReason::LowMemory)
         );
     }
@@ -1431,25 +1511,25 @@ mod tests {
             physical: gb_dec(8.0),
             commit: gb_dec(10.0),
         };
-        assert_eq!(plenty.short_for(Mode::Gpu), None);
+        assert_eq!(plenty.short_for(Task::Style, Mode::Gpu), None);
         let low_commit = FreeMemory {
             physical: gb_dec(8.0),
             commit: gb_dec(4.0),
         };
         assert!(
             low_commit
-                .short_for(Mode::Gpu)
+                .short_for(Task::Style, Mode::Gpu)
                 .unwrap()
                 .contains("4.0 GB of memory free")
         );
-        assert_eq!(low_commit.short_for(Mode::Cpu), None);
+        assert_eq!(low_commit.short_for(Task::Style, Mode::Cpu), None);
         let low_ram = FreeMemory {
             physical: gb_dec(2.0),
             commit: gb_dec(10.0),
         };
         assert!(
             low_ram
-                .short_for(Mode::Cpu)
+                .short_for(Task::Style, Mode::Cpu)
                 .unwrap()
                 .contains("of RAM available")
         );
@@ -1458,6 +1538,48 @@ mod tests {
             let f = free_memory().expect("the system's free memory");
             assert!(f.physical > 0 && f.commit >= f.physical / 4, "{f:?}");
         }
+    }
+
+    #[test]
+    #[ignore = "requires cached llama.cpp, Qwen3.5-4B and Hy-MT3-1.8B"]
+    fn switches_models_and_reuses_warm_translations() {
+        let cancel = AtomicBool::new(false);
+        let log = crate::style::Log::default();
+        let style = || {
+            let result = with_shared_server(
+                Task::Style,
+                &cancel,
+                &log,
+                || {},
+                |_| {},
+                |srv| {
+                    assert_eq!(srv.task, Task::Style);
+                    Ok(())
+                },
+            );
+            assert!(matches!(result, PoolCall::Ok(..)));
+        };
+        style();
+        for cold in [true, false] {
+            let started = std::cell::Cell::new(false);
+            let streamed = std::cell::RefCell::new(String::new());
+            let (text, _) = translate_stream(
+                "她打开了窗户。",
+                Some("小林走进房间。"),
+                &cancel,
+                |ev| match ev {
+                    TranslateEvent::Starting => started.set(true),
+                    TranslateEvent::Delta(piece) => streamed.borrow_mut().push_str(&piece),
+                    TranslateEvent::Ready(_) => {}
+                },
+            )
+            .unwrap();
+            assert_eq!(started.get(), cold);
+            assert_eq!(text, streamed.into_inner().trim());
+            assert!(text.to_lowercase().contains("window"), "{text}");
+        }
+        style();
+        shutdown();
     }
 
     #[test]
@@ -1477,13 +1599,20 @@ mod tests {
     #[test]
     fn translation_request_formats_context_cleanly() {
         let bare = translation_request("你好。", None, true);
-        assert_eq!(bare["messages"][1]["content"], "你好。");
-        assert_eq!(bare["chat_template_kwargs"]["enable_thinking"], false);
+        assert_eq!(bare["messages"].as_array().unwrap().len(), 1);
+        assert_eq!(bare["messages"][0]["role"], "user");
+        assert!(
+            bare["messages"][0]["content"]
+                .as_str()
+                .unwrap()
+                .ends_with("\n你好。")
+        );
+        assert_eq!(bare, translation_request("你好。", Some("  "), true));
         assert_eq!(bare["stream"], true);
 
         let with_ctx = translation_request("她笑了。", Some("林小雨看着他。"), false);
-        let user = with_ctx["messages"][1]["content"].as_str().unwrap();
-        assert!(user.contains("Preceding context (do not translate):\n林小雨看着他。"));
-        assert!(user.contains("Target text:\n她笑了。"));
+        let user = with_ctx["messages"][0]["content"].as_str().unwrap();
+        assert!(user.contains("〖背景信息〗\n林小雨看着他。"));
+        assert!(user.contains("〖待翻译文本〗\n她笑了。"));
     }
 }

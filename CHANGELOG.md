@@ -1,5 +1,12 @@
 # Changelog
 
+## [2026.11.29.05] - 2026-11-29
+
+### Changed
+
+- **Reader translation now uses Hy-MT3-1.8B.** On first use, the reader downloads Tencent's 1.35 GB Q4_K_M model. Translation reserves 2 GiB of VRAM and uses its own RAM and commit thresholds. Writing-style ratings continue to use Qwen3.5-4B. The app loads one model at a time and accounts for the local read-aloud voice when sharing the GPU.
+- **Resizable translation popup.** Drag the striped corner to adjust the width and height. Long translations scroll inside the popup, and the reader remembers the size you choose.
+
 ## [2026.11.29.04] - 2026-11-29
 
 ### Added

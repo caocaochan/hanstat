@@ -261,7 +261,7 @@ mod llama_bin {
 /// platforms without a build of it.
 pub const LLAMA_SERVER: Option<&str> = llama_bin::SERVER;
 
-/// llama.cpp's server, which runs [`STYLE_LLM`] for the writing-style rating.
+/// llama.cpp's server for writing-style ratings and reader translations.
 pub const LLAMA_CPP: Model = Model {
     id: "llama.cpp-b12464",
     title: "llama.cpp b12464 server (ggml-org)",
@@ -283,6 +283,21 @@ pub const STYLE_LLM: Model = Model {
         url: "https://huggingface.co/unsloth/Qwen3.5-4B-GGUF/resolve/e87f176479d0855a907a41277aca2f8ee7a09523/Qwen3.5-4B-Q4_K_M.gguf",
         sha256: "00fe7986ff5f6b463e62455821146049db6f9313603938a70800d1fb69ef11a4",
         size: 2_740_937_888,
+        unpack: Unpack::Keep,
+    }],
+};
+
+/// Tencent's official 4-bit GGUF for reader translations.
+pub const TRANSLATION_LLM: Model = Model {
+    id: "hy-mt3-1.8b-q4km",
+    title: "Hy-MT3-1.8B, Q4_K_M (Tencent)",
+    licence: "Apache-2.0",
+    homepage: "https://huggingface.co/tencent/Hy-MT3-1.8B-GGUF",
+    files: &[ModelFile {
+        name: "Hy-MT3-1.8B-Q4_K_M.gguf",
+        url: "https://huggingface.co/tencent/Hy-MT3-1.8B-GGUF/resolve/02969629feae5b30a9c084179517a5de188f8862/Hy-MT3-1.8B-Q4_K_M.gguf",
+        sha256: "bae6e591103654ff43ef0de7d1492f6e6df1f955505f6bb2cc52e86fc399a942",
+        size: 1_348_432_160,
         unpack: Unpack::Keep,
     }],
 };

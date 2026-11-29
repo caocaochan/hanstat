@@ -1280,55 +1280,14 @@ impl Popup {
                 // The grip in the corner away from the word: dragging it
                 // resizes every popup (down and right, up and right, or down
                 // and left when placed left of a vertical column).
-                let r = frame.response.rect;
-                let grip = if left_side {
-                    Rect::from_min_size(r.left_bottom() + vec2(0.0, -GRIP), vec2(GRIP, GRIP))
-                } else if down {
-                    Rect::from_min_size(r.right_bottom() - vec2(GRIP, GRIP), vec2(GRIP, GRIP))
-                } else {
-                    Rect::from_min_size(r.right_top() + vec2(-GRIP, 0.0), vec2(GRIP, GRIP))
-                };
-                let g = ui.interact(grip, egui::Id::unique(("dict-grip", level)), Sense::drag());
-                if g.hovered() || g.dragged() {
-                    ui.ctx().set_cursor_icon(if left_side || !down {
-                        egui::CursorIcon::ResizeNeSw
-                    } else {
-                        egui::CursorIcon::ResizeNwSe
-                    });
-                }
-                if g.dragged() {
-                    let d = g.drag_delta();
-                    resize = Some(vec2(
-                        if left_side { -d.x } else { d.x },
-                        if down { d.y } else { -d.y },
-                    ));
-                }
-                let c = if g.hovered() || g.dragged() {
-                    look.subtle
-                } else {
-                    look.surface2
-                };
-                let p = ui.painter();
-                for k in 1..=3 {
-                    let o = k as f32 * 3.5;
-                    let (a, b) = if left_side {
-                        (
-                            pos2(grip.left() + 2.0, grip.bottom() - 2.0 - o),
-                            pos2(grip.left() + 2.0 + o, grip.bottom() - 2.0),
-                        )
-                    } else if down {
-                        (
-                            pos2(grip.right() - 2.0, grip.bottom() - 2.0 - o),
-                            pos2(grip.right() - 2.0 - o, grip.bottom() - 2.0),
-                        )
-                    } else {
-                        (
-                            pos2(grip.right() - 2.0, grip.top() + 2.0 + o),
-                            pos2(grip.right() - 2.0 - o, grip.top() + 2.0),
-                        )
-                    };
-                    p.line_segment([a, b], egui::Stroke::new(1.2, c));
-                }
+                resize = resize_grip(
+                    ui,
+                    frame.response.rect,
+                    left_side,
+                    down,
+                    look.surface2,
+                    look.subtle,
+                );
             });
         if let Some(d) = resize {
             let cur = vec2(inner_w + (level as f32 * 24.0).min(width * 0.3), max_h);
@@ -1378,6 +1337,48 @@ impl Popup {
 }
 
 /// The egui id of popup `level`'s area.
+/// Draw the grip on the corner away from the anchor and return the size change.
+pub(super) fn resize_grip(
+    ui: &mut egui::Ui,
+    rect: Rect,
+    left: bool,
+    down: bool,
+    idle: Color32,
+    hovered: Color32,
+) -> Option<Vec2> {
+    let corner = pos2(
+        if left { rect.left() } else { rect.right() },
+        if down { rect.bottom() } else { rect.top() },
+    );
+    let dx = if left { 1.0 } else { -1.0 };
+    let dy = if down { -1.0 } else { 1.0 };
+    let grip = Rect::from_two_pos(corner, corner + vec2(dx * GRIP, dy * GRIP));
+    let response = ui
+        .interact(grip, ui.scope_id().with("resize-grip"), Sense::drag())
+        .on_hover_cursor(if left == down {
+            egui::CursorIcon::ResizeNeSw
+        } else {
+            egui::CursorIcon::ResizeNwSe
+        });
+    let color = if response.hovered() || response.dragged() {
+        hovered
+    } else {
+        idle
+    };
+    let tip = corner + vec2(dx * 2.0, dy * 2.0);
+    for k in 1..=3 {
+        let offset = k as f32 * 3.5;
+        ui.painter().line_segment(
+            [tip + vec2(dx * offset, 0.0), tip + vec2(0.0, dy * offset)],
+            egui::Stroke::new(1.2, color),
+        );
+    }
+    response.dragged().then(|| {
+        let d = response.drag_delta();
+        vec2(-d.x * dx, -d.y * dy)
+    })
+}
+
 fn popup_id(level: usize) -> egui::Id {
     egui::Id::unique(("reader-dict-popup", level))
 }

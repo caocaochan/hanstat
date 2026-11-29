@@ -135,6 +135,7 @@ struct Settings {
     /// The popup's size as dragged by its corner (width, height of its
     /// entries' area); `None`: the default.
     popup_size: Option<[f32; 2]>,
+    translation_popup_size: Option<[f32; 2]>,
     /// Anki cards from the popup.
     anki: anki::CardSettings,
     /// Reading aloud.
@@ -177,6 +178,7 @@ impl Default for Settings {
             check_updates: true,
             auto_install: false,
             popup_size: None,
+            translation_popup_size: None,
             anki: anki::CardSettings::default(),
             tts: tts::TtsSettings::default(),
             search_width: 340.0,
@@ -2277,8 +2279,15 @@ impl Reader {
         }
         if self.translator.is_open() {
             if self.translator.highlight(self.spine).is_some() {
-                self.translator
-                    .ui(&ctx, &self.settings.popup_theme, self.settings.size, now);
+                let previous = self.settings.translation_popup_size;
+                self.translator.ui(
+                    &ctx,
+                    &self.settings.popup_theme,
+                    self.settings.size,
+                    &mut self.settings.translation_popup_size,
+                    now,
+                );
+                self.dirty |= previous != self.settings.translation_popup_size;
             } else {
                 self.translator.close();
             }
@@ -3976,7 +3985,7 @@ mod position_tests {
         let mut escape = |reader: &mut Reader| {
             time += 1.0 / 60.0;
             let mut open = false;
-            let _ = ctx.run_ui(
+            let mut frame = ctx.run_ui(
                 egui::RawInput {
                     screen_rect: Some(Rect::from_min_size(Pos2::ZERO, size)),
                     time: Some(time),
@@ -3991,6 +4000,7 @@ mod position_tests {
                 },
                 |ui| open = reader.ui(ui),
             );
+            frame.textures_delta.clear();
             open
         };
 

@@ -45,9 +45,9 @@
 //! to it, written anew each time a [`Rater`] starts ([`Log`]).
 
 use crate::extract::{Book, EncodingChoice, SectionKind};
-use crate::llm::{self, PoolCall, Running};
+use crate::llm::{self, PoolCall, Running, Task};
 pub use crate::llm::{
-    FreeMemory, Mode, Server, download_size, free_memory, list_devices, memory_needed, supported,
+    FreeMemory, Mode, Server, free_memory, list_devices, memory_needed, supported,
 };
 use crate::models::{self, LLAMA_CPP, STYLE_LLM};
 use crate::script::{self, Variant};
@@ -549,6 +549,10 @@ struct State {
 
 type Shared = Arc<(Mutex<State>, Condvar)>;
 
+pub fn download_size() -> u64 {
+    Task::Style.download_size()
+}
+
 /// Rates books one after another on a background thread using the shared
 /// `llama-server` pool ([`crate::llm`]): downloads what is missing, shares
 /// the server with reader translation (yielding between samples), and stops
@@ -569,7 +573,7 @@ impl Rater {
     /// a new [`Log`].
     pub fn new(notify: impl Fn() + Send + 'static) -> Rater {
         let shared: Shared = Arc::default();
-        shared.0.lock().unwrap().mode = llm::reload_mode();
+        shared.0.lock().unwrap().mode = Mode::load();
         let stop = Arc::new(AtomicBool::new(false));
         let owns_server = Arc::new(AtomicBool::new(false));
         let s = shared.clone();
@@ -657,13 +661,13 @@ impl Drop for Rater {
         // Only kill an active llama-server if the rater itself is the one using it
         // (so turning off style ratings won't kill an in-flight reader translation).
         if self.owns_server.load(Ordering::Acquire) {
-            llm::kill_active_child();
+            llm::kill_active_child(Some(Task::Style));
         }
         self.shared.1.notify_all();
         if let Some(t) = self.thread.take() {
             let _ = t.join();
         }
-        llm::unload_if_idle();
+        llm::unload_if_idle(Task::Style);
         self.log
             .line("Stopped: the app closed, the setting was turned off or rating started again");
     }
@@ -791,7 +795,7 @@ fn run(
         };
 
         // Rate one sample at a time through the shared server pool so reader
-        // translations reuse the same server and can jump in between samples.
+        // translations can load their model between samples.
         let mut scores = Vec::with_capacity(samples.len());
         let mut book_err: Option<String> = None;
         let mut server_failed: Option<String> = None;
@@ -807,7 +811,7 @@ fn run(
 
             owns_server.store(true, Ordering::Release);
             let call = llm::with_shared_server(
-                false,
+                Task::Style,
                 &stop,
                 &log,
                 || set(Phase::Starting),

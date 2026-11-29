@@ -1,11 +1,6 @@
-//! Reader sentence and selection translation via the shared local LLM
-//! (`Qwen3.5-4B` on `llama-server`, [`hanstat::llm`]).
-//!
-//! Right-clicking a sentence (or selection) in the reader opens a floating
-//! translation card anchored beside the highlighted text. Translations stream
-//! from a background thread, reuse any already-running `llama-server` (such as
-//! one started by the writing-style rater), respect VRAM limits alongside the
-//! local TTS voice, and cache results in memory for the session.
+//! Reader sentence and selection translation with Hy-MT3-1.8B on llama.cpp.
+//! The card streams results, uses nearby sentences as context, and caches
+//! translations for the session.
 
 use super::popup;
 use super::theme::{self, Theme};
@@ -150,6 +145,92 @@ struct Active {
     copied_until: f64,
 }
 
+impl Active {
+    /// Returns true when the reader requests a download or retry.
+    fn body(&self, ui: &mut egui::Ui, th: &Theme, size: f32) -> bool {
+        // Compact muted source line so it's clear what is translated.
+        let src_preview = preview_source(&self.req.text, 120);
+        ui.label(RichText::new(src_preview).size(size * 0.85).color(th.muted));
+        ui.add_space(4.0);
+        ui.separator();
+        ui.add_space(4.0);
+
+        match &self.phase {
+            Phase::NeedsDownload { size: bytes } => {
+                ui.label(
+                    RichText::new(
+                        "Local translation uses Hy-MT3-1.8B. Download once to translate offline?",
+                    )
+                    .size(size * 0.92)
+                    .color(th.text),
+                );
+                ui.add_space(8.0);
+                let gb = *bytes as f64 / 1e9;
+                if ui
+                    .button(icons::text(
+                        ui.ctx(),
+                        icons::DOWNLOAD,
+                        &format!("Download ({gb:.1} GB)"),
+                        size * 0.9,
+                    ))
+                    .clicked()
+                {
+                    return true;
+                }
+            }
+            Phase::Downloading { done, total } => {
+                let t = (*total).max(1);
+                ui.label(
+                    RichText::new("Downloading Hy-MT3-1.8B…")
+                        .size(size * 0.92)
+                        .color(th.text),
+                );
+                ui.add_space(4.0);
+                ui.add(
+                    egui::ProgressBar::new(*done as f32 / t as f32)
+                        .desired_width(ui.available_width())
+                        .text(format!(
+                            "{:.2} of {:.1} GB",
+                            *done as f64 / 1e9,
+                            t as f64 / 1e9
+                        )),
+                );
+            }
+            Phase::Loading => {
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    ui.label(
+                        RichText::new("Loading local model…")
+                            .size(size * 0.95)
+                            .color(th.subtle),
+                    );
+                });
+            }
+            Phase::Translating { text, .. } if text.is_empty() => {
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    ui.label(
+                        RichText::new("Translating…")
+                            .size(size * 0.95)
+                            .color(th.subtle),
+                    );
+                });
+            }
+            Phase::Translating { text, .. } | Phase::Done { text, .. } => {
+                ui.label(RichText::new(text).size(size).color(th.text));
+            }
+            Phase::Failed(err) => {
+                ui.label(RichText::new(err).size(size * 0.9).color(th.red));
+                ui.add_space(6.0);
+                if ui.button("Retry").clicked() {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+}
+
 impl Drop for Active {
     fn drop(&mut self) {
         self.cancel.store(true, Ordering::Relaxed);
@@ -221,7 +302,7 @@ impl Translator {
             ctx.request_repaint();
             return;
         }
-        let dl_size = llm::download_size();
+        let dl_size = llm::Task::Translation.download_size();
         if dl_size > 0 {
             self.active = Some(Active {
                 req,
@@ -248,7 +329,7 @@ impl Translator {
         let initial_phase = if download_first {
             Phase::Downloading {
                 done: 0,
-                total: llm::download_size().max(1),
+                total: llm::Task::Translation.download_size().max(1),
             }
         } else {
             Phase::Translating {
@@ -265,7 +346,7 @@ impl Translator {
                     ctx_bg.request_repaint();
                 };
                 if download_first {
-                    let res = llm::download(&|done, total| {
+                    let res = llm::Task::Translation.download(&|done, total| {
                         send(Msg::DownloadProgress { done, total });
                     });
                     if let Err(e) = res {
@@ -368,8 +449,15 @@ impl Translator {
         }
     }
 
-    /// Draw the floating translation card. Returns `Some("…")` for a brief status toast if desired.
-    pub fn ui(&mut self, ctx: &egui::Context, popup_theme_id: &str, base_size: f32, now: f64) {
+    /// Draw the translation card, updating its saved size when the grip is dragged.
+    pub fn ui(
+        &mut self,
+        ctx: &egui::Context,
+        popup_theme_id: &str,
+        base_size: f32,
+        saved_size: &mut Option<[f32; 2]>,
+        now: f64,
+    ) {
         if self.active.is_none() {
             return;
         }
@@ -378,45 +466,50 @@ impl Translator {
         } else {
             &theme::THEMES[theme::index(popup_theme_id)]
         };
-        let screen = crate::palette::popup_bounds(ctx);
+        let screen = crate::palette::popup_bounds(ctx).shrink(4.0);
         let size = (base_size * 0.82).clamp(13.0, 17.0);
-        let width = (size * 26.0).clamp(280.0, (screen.width() - 24.0).max(240.0));
-        let inner_w = (width - 24.0).max(160.0);
+        let max_w = screen.width().max(32.0);
+        let min_w = 280.0_f32.min(max_w);
+        let default_w = (size * 26.0).clamp(min_w, max_w);
+        let width = saved_size.map_or(default_w, |s| s[0]).clamp(min_w, max_w);
 
-        // Anchor below the highlighted sentence (or click point), flipping above near the bottom.
         let anchor = self.anchor.unwrap_or_else(|| {
             let p = self.active.as_ref().unwrap().req.click_pos;
             Rect::from_center_size(p, vec2(4.0, 4.0))
         });
-        let below = screen.bottom() - anchor.bottom() >= 200.0
-            || anchor.top() - screen.top() < screen.bottom() - anchor.bottom();
-        let (pos, pivot) = if below {
-            (
-                pos2(
-                    anchor.left().clamp(
-                        screen.left() + 8.0,
-                        (screen.right() - width - 8.0).max(screen.left() + 8.0),
-                    ),
-                    (anchor.bottom() + 8.0).min(screen.bottom() - 40.0),
-                ),
-                egui::Align2::LEFT_TOP,
-            )
+        let above = anchor.top() - screen.top() - 6.0;
+        let below = screen.bottom() - anchor.bottom() - 6.0;
+        let down = below >= 200.0 || below >= above;
+        let max_h = (if down { below } else { above })
+            .max(110.0)
+            .min(screen.height().max(32.0));
+        let min_h = 110.0_f32.min(max_h);
+        let height = saved_size
+            .map_or(screen.height() * 0.5, |s| s[1])
+            .clamp(min_h, max_h);
+        // Choose the grip from the initial placement so dragging cannot flip it.
+        let left = anchor.left() + default_w > screen.right();
+        let x = if left {
+            (anchor.left() + default_w).min(screen.right()) - width
         } else {
-            (
-                pos2(
-                    anchor.left().clamp(
-                        screen.left() + 8.0,
-                        (screen.right() - width - 8.0).max(screen.left() + 8.0),
-                    ),
-                    (anchor.top() - 8.0).max(screen.top() + 40.0),
-                ),
-                egui::Align2::LEFT_BOTTOM,
-            )
+            anchor.left()
         };
-
+        let pos = pos2(
+            x.clamp(screen.left(), (screen.right() - width).max(screen.left())),
+            if down {
+                anchor.bottom() + 6.0
+            } else {
+                anchor.top() - 6.0
+            },
+        );
+        let pivot = if down {
+            egui::Align2::LEFT_TOP
+        } else {
+            egui::Align2::LEFT_BOTTOM
+        };
+        let mut resized = None;
         let mut close_clicked = false;
-        let mut download_clicked = false;
-        let mut retry_clicked = false;
+        let mut start_clicked = false;
 
         let border = theme::mix(th.text, th.page, 0.22);
         let bg = if th.dark {
@@ -434,7 +527,7 @@ impl Translator {
             .constrain_to(screen)
             .show(ctx, |ui| {
                 *ui.visuals_mut() = th.visuals();
-                egui::Frame::new()
+                let frame = egui::Frame::new()
                     .fill(bg)
                     .stroke(egui::Stroke::new(1.0, border))
                     .corner_radius(8)
@@ -444,180 +537,91 @@ impl Translator {
                         spread: 0,
                         color: Color32::from_black_alpha(if th.dark { 90 } else { 40 }),
                     })
-                    .inner_margin(egui::Margin::symmetric(12, 10))
-                    .show(ui, |ui| {
-                        ui.set_width(inner_w);
+                    .inner_margin(egui::Margin::symmetric(12, 10));
+                let inner = vec2(width, height) - frame.total_margin().sum();
+                let frame = frame.show(ui, |ui| {
+                    ui.set_width(inner.x.max(1.0));
+                    ui.set_max_height(inner.y.max(1.0));
+                    if saved_size.is_some() {
+                        ui.set_min_height(inner.y.max(1.0));
+                    }
 
-                        // Header: title + optional CPU note + Copy & Close buttons.
-                        ui.horizontal(|ui| {
-                            ui.label(
-                                RichText::new("Translation")
-                                    .size(size * 0.85)
-                                    .strong()
-                                    .color(th.subtle),
-                            );
-                            if let Some(note) = cpu_badge(&active.phase) {
-                                ui.label(
-                                    RichText::new(note)
-                                        .size(size * 0.78)
-                                        .color(th.muted),
-                                );
-                            }
-                            ui.with_layout(
-                                egui::Layout::right_to_left(egui::Align::Center),
-                                |ui| {
-                                    if ui
-                                        .add(
-                                            egui::Button::new(icons::glyph(ctx, icons::X, false))
-                                                .frame(false),
-                                        )
-                                        .on_hover_text("Close (Esc)")
-                                        .clicked()
-                                    {
-                                        close_clicked = true;
-                                    }
-                                    if let Some(copyable) = translation_text(&active.phase)
-                                        && !copyable.is_empty()
-                                    {
-                                        let copied = now < active.copied_until;
-                                        let lbl = if copied { "Copied" } else { "Copy" };
-                                        if ui
-                                            .add(
-                                                egui::Button::new(
-                                                    RichText::new(lbl)
-                                                        .size(size * 0.82)
-                                                        .color(if copied { th.accent } else { th.subtle }),
-                                                )
-                                                .frame(false),
-                                            )
-                                            .clicked()
-                                        {
-                                            ctx.copy_text(copyable.to_owned());
-                                            active.copied_until = now + 1.5;
-                                        }
-                                    }
-                                },
-                            );
-                        });
-
-                        ui.add_space(4.0);
-                        // Compact muted source line so it's clear what is translated.
-                        let src_preview = preview_source(&active.req.text, 120);
+                    // Header: title + optional CPU note + Copy & Close buttons.
+                    ui.horizontal(|ui| {
                         ui.label(
-                            RichText::new(src_preview)
+                            RichText::new("Translation")
                                 .size(size * 0.85)
-                                .color(th.muted),
+                                .strong()
+                                .color(th.subtle),
                         );
-                        ui.add_space(4.0);
-                        ui.separator();
-                        ui.add_space(4.0);
-
-                        match &active.phase {
-                            Phase::NeedsDownload { size: bytes } => {
-                                ui.label(
-                                    RichText::new(
-                                        "Local translation uses Qwen3.5-4B (shared with writing-style ratings). Download once to translate offline?",
-                                    )
-                                    .size(size * 0.92)
-                                    .color(th.text),
-                                );
-                                ui.add_space(8.0);
-                                let gb = *bytes as f64 / 1e9;
+                        if let Some(note) = cpu_badge(&active.phase) {
+                            ui.label(RichText::new(note).size(size * 0.78).color(th.muted));
+                        }
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui
+                                .add(
+                                    egui::Button::new(icons::glyph(ctx, icons::X, false))
+                                        .frame(false),
+                                )
+                                .on_hover_text("Close (Esc)")
+                                .clicked()
+                            {
+                                close_clicked = true;
+                            }
+                            if let Some(copyable) = translation_text(&active.phase)
+                                && !copyable.is_empty()
+                            {
+                                let copied = now < active.copied_until;
+                                let lbl = if copied { "Copied" } else { "Copy" };
                                 if ui
-                                    .button(icons::text(
-                                        ctx,
-                                        icons::DOWNLOAD,
-                                        &format!("Download ({gb:.1} GB)"),
-                                        size * 0.9,
-                                    ))
+                                    .add(
+                                        egui::Button::new(
+                                            RichText::new(lbl).size(size * 0.82).color(if copied {
+                                                th.accent
+                                            } else {
+                                                th.subtle
+                                            }),
+                                        )
+                                        .frame(false),
+                                    )
                                     .clicked()
                                 {
-                                    download_clicked = true;
+                                    ctx.copy_text(copyable.to_owned());
+                                    active.copied_until = now + 1.5;
                                 }
                             }
-                            Phase::Downloading { done, total } => {
-                                let t = (*total).max(1);
-                                ui.label(
-                                    RichText::new("Downloading Qwen3.5-4B…")
-                                        .size(size * 0.92)
-                                        .color(th.text),
-                                );
-                                ui.add_space(4.0);
-                                ui.add(
-                                    egui::ProgressBar::new(*done as f32 / t as f32)
-                                        .desired_width(inner_w)
-                                        .text(format!(
-                                            "{:.2} of {:.1} GB",
-                                            *done as f64 / 1e9,
-                                            t as f64 / 1e9
-                                        )),
-                                );
-                            }
-                            Phase::Loading => {
-                                ui.horizontal(|ui| {
-                                    ui.spinner();
-                                    ui.label(
-                                        RichText::new("Loading local model…")
-                                            .size(size * 0.95)
-                                            .color(th.subtle),
-                                    );
-                                });
-                            }
-                            Phase::Translating { text, .. } => {
-                                if text.is_empty() {
-                                    ui.horizontal(|ui| {
-                                        ui.spinner();
-                                        ui.label(
-                                            RichText::new("Translating…")
-                                                .size(size * 0.95)
-                                                .color(th.subtle),
-                                        );
-                                    });
-                                } else {
-                                    egui::ScrollArea::vertical()
-                                        .id_salt("reader-translate-scroll")
-                                        .max_height((screen.height() * 0.4).max(120.0))
-                                        .show(ui, |ui| {
-                                            ui.label(
-                                                RichText::new(text).size(size).color(th.text),
-                                            );
-                                        });
-                                }
-                            }
-                            Phase::Done { text, .. } => {
-                                egui::ScrollArea::vertical()
-                                    .id_salt("reader-translate-scroll")
-                                    .max_height((screen.height() * 0.4).max(120.0))
-                                    .show(ui, |ui| {
-                                        ui.label(
-                                            RichText::new(text).size(size).color(th.text),
-                                        );
-                                    });
-                            }
-                            Phase::Failed(err) => {
-                                ui.label(
-                                    RichText::new(err)
-                                        .size(size * 0.9)
-                                        .color(th.red),
-                                );
-                                ui.add_space(6.0);
-                                if ui.button("Retry").clicked() {
-                                    retry_clicked = true;
-                                }
-                            }
-                        }
+                        });
                     });
+
+                    ui.add_space(4.0);
+                    egui::ScrollArea::vertical()
+                        .id_salt("reader-translate-scroll")
+                        .auto_shrink([false, saved_size.is_none()])
+                        .min_scrolled_height(1.0)
+                        .max_height(ui.available_height().max(1.0))
+                        .show(ui, |ui| {
+                            start_clicked = active.body(ui, th, size);
+                        });
+                });
+                let rect = frame.response.rect;
+                if let Some(delta) = popup::resize_grip(ui, rect, left, down, border, th.subtle) {
+                    resized = Some([
+                        (rect.width() + delta.x).clamp(min_w, max_w),
+                        (rect.height() + delta.y).clamp(min_h, max_h),
+                    ]);
+                }
             });
+        if let Some(new_size) = resized {
+            *saved_size = Some(new_size);
+            ctx.request_repaint();
+        }
         active.rect = Some(area.response.rect);
 
         if close_clicked {
             self.close();
-        } else if download_clicked {
+        } else if start_clicked {
             let req = self.active.as_ref().unwrap().req.clone();
-            self.launch_worker(req, true, ctx);
-        } else if retry_clicked {
-            let req = self.active.as_ref().unwrap().req.clone();
-            let dl = llm::download_size() > 0;
+            let dl = llm::Task::Translation.download_size() > 0;
             self.launch_worker(req, dl, ctx);
         }
     }
@@ -685,6 +689,70 @@ mod tests {
             preceding_context(&chars, &sents, 12).as_deref(),
             Some("第二句。\n第三句。")
         );
+    }
+
+    #[test]
+    fn corner_drag_resizes_the_translation_in_both_directions() {
+        for (anchor, direction) in [(pos2(80.0, 80.0), 1.0), (pos2(920.0, 720.0), -1.0)] {
+            let ctx = egui::Context::default();
+            crate::install_fonts(&ctx);
+            let mut translator = Translator::default();
+            let req = Request {
+                spine: 0,
+                range: 0..1,
+                text: "好".into(),
+                context: None,
+                click_pos: anchor,
+            };
+            translator.cache.insert(
+                CacheKey {
+                    text: req.text.clone(),
+                    context: None,
+                },
+                (
+                    "Long enough to wrap across multiple lines. ".repeat(80),
+                    None,
+                ),
+            );
+            translator.start(req, &ctx);
+            let mut saved = None;
+            let mut frame = |events| {
+                let mut output = ctx.run_ui(
+                    egui::RawInput {
+                        events,
+                        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1000.0, 800.0))),
+                        ..Default::default()
+                    },
+                    |_| translator.ui(&ctx, popup::SAME_AS_PAGES, 18.0, &mut saved, 0.0),
+                );
+                output.textures_delta.clear();
+                translator.active.as_ref().unwrap().rect.unwrap()
+            };
+            frame(vec![]);
+            let before = frame(vec![]);
+            let grip = if direction > 0.0 {
+                before.right_bottom() - vec2(6.0, 6.0)
+            } else {
+                before.left_top() + vec2(6.0, 6.0)
+            };
+            let drag = vec2(40.0, 30.0) * direction;
+            let button = |pos, pressed| egui::Event::PointerButton {
+                pos,
+                pressed,
+                button: egui::PointerButton::Primary,
+                modifiers: egui::Modifiers::NONE,
+            };
+            frame(vec![egui::Event::PointerMoved(grip)]);
+            frame(vec![button(grip, true)]);
+            frame(vec![egui::Event::PointerMoved(grip + drag)]);
+            frame(vec![button(grip + drag, false)]);
+            let after = frame(vec![]);
+            assert!(
+                (after.size() - before.size() - drag.abs()).length() < 2.0,
+                "anchor {anchor:?}, before {before:?}, after {after:?}"
+            );
+            assert!(saved.is_some());
+        }
     }
 
     #[test]
