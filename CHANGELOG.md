@@ -1,5 +1,11 @@
 # Changelog
 
+## [2026.11.29.06] - 2026-11-29
+
+### Added
+
+- **Portable book audio.** Choose **Export book audio…** beside **Export audiobook…** on a book’s Overview to save its recordings in a single `.hbook` file. Enable the EPUB/TXT checkbox to include the book. On another instance, choose **Import…** beside **Export** on the main toolbar. Audio-only packages match an existing book by its contents, even if it was renamed. Re-importing fills in missing recordings and keeps existing ones.
+
 ## [2026.11.29.05] - 2026-11-29
 
 ### Changed

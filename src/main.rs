@@ -31,6 +31,7 @@ use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use std::sync::{Arc, Mutex};
 
 mod book_series;
+mod book_transfer;
 mod chapter_lengths;
 mod charts;
 mod duchinese;
@@ -926,6 +927,7 @@ struct App {
     reader: Option<reader::Reader>,
     reader_dictionary: reader::DictionarySession,
     audiobook: Option<reader::Audiobook>,
+    transfer: book_transfer::Transfer,
     /// DuChinese stories: the window, imports and their updates.
     du: duchinese::DuState,
 }
@@ -1997,6 +1999,7 @@ impl Default for App {
             reader: None,
             reader_dictionary: Default::default(),
             audiobook: None,
+            transfer: Default::default(),
             du: duchinese::DuState::default(),
         }
     }
@@ -3799,6 +3802,7 @@ impl eframe::App for App {
         }
         self.poll_batch(&ctx);
         self.poll_pending_open(&ctx);
+        self.poll_book_transfer(&ctx);
         self.poll_moves(&ctx);
         // Each EPUB's series metadata, read once ([`book_series`]), only when
         // the library list changes (and not while the reader fills the window).
@@ -4023,6 +4027,10 @@ impl eframe::App for App {
                         self.export_image(&ctx, what);
                     }
                 }
+                if ui.add_enabled(!self.transfer.busy(), egui::Button::new(icons::rich(ui, format!("{DOWNLOAD} Import…"))))
+                    .on_hover_text("Import book audio from a .hbook file").clicked() {
+                    self.choose_book_import(&ctx);
+                }
                 ui.with_layout(egui::Layout::left_to_right(egui::Align::Center).with_main_wrap(true), |ui| {
                     if ui
                         .selectable_label(on_home, icons::rich(ui, format!("{HOUSE} Home")))
@@ -4162,6 +4170,10 @@ impl eframe::App for App {
                     } else {
                         self.toast = None;
                     }
+                }
+                if let Some(label) = self.transfer.status() {
+                    ui.label(label);
+                    ui.spinner();
                 }
                 let mut undo = false;
                 if let Some(r) = &self.removed {
@@ -5543,6 +5555,7 @@ impl App {
         let mut save_image = false;
         let mut read_book = false;
         let mut export_audiobook = false;
+        let mut export_hbook = false;
         egui::ScrollArea::both()
             .id_salt("overview-scroll")
             .auto_shrink(false)
@@ -5566,6 +5579,15 @@ impl App {
                             export_audiobook = ui
                                 .button(RichText::new("Export audiobook…").size(15.0))
                                 .clicked();
+                            ui.add_enabled_ui(!self.transfer.busy(), |ui| {
+                                ui.menu_button(RichText::new("Export book audio…").size(15.0), |ui| {
+                                    ui.checkbox(&mut self.transfer.include_book, format!("Include the {} in the package", r.format));
+                                    if ui.button("Save .hbook…").clicked() {
+                                        export_hbook = true;
+                                        ui.close();
+                                    }
+                                }).response.on_hover_text("Transfer this book’s saved audio to another Hanstat library");
+                            });
                         }
                     });
                 });
@@ -5842,6 +5864,9 @@ impl App {
             });
         });
         let ctx = ui.ctx().clone();
+        if export_hbook && let Some(path) = self.path.clone() {
+            self.choose_book_export(path, traditional_variant, &ctx);
+        }
         if save_image {
             self.export_image(&ctx, png_report::ImageExport::Book);
         }

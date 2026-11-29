@@ -99,7 +99,7 @@ impl TtsSettings {
         }
     }
 
-    fn speech(&self, source: Source, traditional: bool) -> Speech {
+    pub(super) fn speech(&self, source: Source, traditional: bool) -> Speech {
         match source {
             Source::Azure => Speech {
                 voice: self.voice(traditional),
@@ -283,6 +283,10 @@ pub fn cache_root() -> PathBuf {
 /// The folder of one book's saved audio: its title, to be found in a file
 /// manager, and a hash of its Library id, so two books of one title differ.
 pub fn book_dir(title: &str, book_id: &str) -> PathBuf {
+    cache_root().join(book_folder(title, book_id))
+}
+
+fn book_folder(title: &str, book_id: &str) -> String {
     let name: String = title
         .chars()
         .map(|c| {
@@ -299,11 +303,11 @@ pub fn book_dir(title: &str, book_id: &str) -> PathBuf {
         "{:08x}",
         hanstat::dict::xxh64::xxh64(book_id.as_bytes(), 0) as u32
     );
-    cache_root().join(if name.is_empty() {
+    if name.is_empty() {
         hash
     } else {
         format!("{name} [{hash}]")
-    })
+    }
 }
 
 /// A sentence's audio in its book's folder: `ext` is [`MP3`] or [`OPUS`].
@@ -314,8 +318,11 @@ pub fn clip_path(dir: &Path, key: u64, ext: &str) -> PathBuf {
 /// Where 2026.11.19.02's build kept audio: 256 folders by the key's first
 /// byte, every book's mixed.
 fn legacy_path(key: u64) -> PathBuf {
-    cache_root()
-        .join(format!("{:02x}", key >> 56))
+    legacy_path_in(&cache_root(), key)
+}
+
+fn legacy_path_in(root: &Path, key: u64) -> PathBuf {
+    root.join(format!("{:02x}", key >> 56))
         .join(format!("{key:016x}.mp3"))
 }
 

@@ -1,6 +1,7 @@
 //! The Overview's audiobook dialog. Synthesis fills the normal reader cache.
 
 mod encoder;
+pub(crate) mod hbook;
 mod output;
 #[cfg(test)]
 mod tests;
@@ -59,56 +60,18 @@ impl Book {
         thumbnail: Option<PathBuf>,
     ) -> Result<Form, String> {
         let epub = Epub::open(&source.path)?;
-        let dir = book_dir(&epub.title, &source.id);
-        let labels = chapter_labels(&epub, &toc_labels(&epub.toc));
-        let mut sheets = tree::SheetCache::default();
-        let chapters: Vec<_> = epub
-            .spine
-            .iter()
-            .enumerate()
-            .filter_map(|(i, path)| {
-                let chapter = tree::build(&epub, path, &mut sheets);
-                let sentences = chapter_sentences(&chapter.chars, &chapter.spoiler_ranges);
-                (!sentences.is_empty()).then(|| Chapter {
-                    spine: i,
-                    title: if labels[i].is_empty() {
-                        format!("Part {}", i + 1)
-                    } else {
-                        labels[i].clone()
-                    },
-                    sentences,
-                })
-            })
-            .collect();
         let settings = Settings::load().tts;
-        let defaults = TtsSettings::default();
         let local_voices = local::VoiceStore::default()
             .list_voices()
             .unwrap_or_default();
         let azure_voices = cached_azure_voices(&settings.region);
-        let known_profiles = known_profiles(
-            &settings,
-            &defaults,
-            source.traditional,
-            &azure_voices,
-            &local_voices,
-        );
+        let dir = book_dir(&epub.title, &source.id);
+        let book = Self::scan(&epub, source, dir, &settings, &azure_voices, &local_voices);
         let cover = cover.as_deref().and_then(Cover::from_bytes).or_else(|| {
             let bytes = fs::read(thumbnail?).ok()?;
             Cover::from_bytes(&bytes)
         });
-        let book = Book {
-            title: if epub.title.is_empty() {
-                file_stem(&source.path)
-            } else {
-                epub.title
-            },
-            cover,
-            dir,
-            chapters,
-            known_profiles,
-            reader_profile: settings.speech(settings.source, source.traditional).key(""),
-        };
+        let book = Book { cover, ..book };
         let coverage = book.coverage(None);
         let selected = vec![true; book.chapters.len()];
         Ok(Form {
@@ -128,6 +91,55 @@ impl Book {
             reset_scroll: true,
             encoder: Setup::new(Ffmpeg::find()),
         })
+    }
+
+    fn scan(
+        epub: &Epub,
+        source: &SourceBook,
+        dir: PathBuf,
+        settings: &TtsSettings,
+        azure_voices: &[azure::Voice],
+        local_voices: &[local::SavedVoice],
+    ) -> Self {
+        let labels = chapter_labels(epub, &toc_labels(&epub.toc));
+        let mut sheets = tree::SheetCache::default();
+        let chapters: Vec<_> = epub
+            .spine
+            .iter()
+            .enumerate()
+            .filter_map(|(i, path)| {
+                let chapter = tree::build(epub, path, &mut sheets);
+                let sentences = chapter_sentences(&chapter.chars, &chapter.spoiler_ranges);
+                (!sentences.is_empty()).then(|| Chapter {
+                    spine: i,
+                    title: if labels[i].is_empty() {
+                        format!("Part {}", i + 1)
+                    } else {
+                        labels[i].clone()
+                    },
+                    sentences,
+                })
+            })
+            .collect();
+        let known_profiles = known_profiles(
+            settings,
+            &TtsSettings::default(),
+            source.traditional,
+            azure_voices,
+            local_voices,
+        );
+        Book {
+            title: if epub.title.is_empty() {
+                file_stem(&source.path)
+            } else {
+                epub.title.clone()
+            },
+            cover: None,
+            dir,
+            chapters,
+            known_profiles,
+            reader_profile: settings.speech(settings.source, source.traditional).key(""),
+        }
     }
 
     fn coverage(&self, extra: Option<Speech>) -> Vec<Coverage> {
@@ -157,7 +169,14 @@ impl Book {
         read_cache(&self.dir, &mut mp3, Some(&mut opus));
         // Old Azure caches were shared by all books, with one directory per
         // leading hash byte. Include them without moving files during the scan.
-        for entry in fs::read_dir(cache_root()).into_iter().flatten().flatten() {
+        for entry in self
+            .dir
+            .parent()
+            .and_then(|root| fs::read_dir(root).ok())
+            .into_iter()
+            .flatten()
+            .flatten()
+        {
             if entry.file_name().to_str().is_some_and(super::is_legacy) {
                 read_cache(&entry.path(), &mut mp3, None);
             }

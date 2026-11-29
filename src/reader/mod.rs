@@ -29,6 +29,7 @@ mod translate;
 mod tree;
 mod tts;
 pub(crate) use stats_ui::mins as stats_mins;
+pub(crate) use tts::audiobook::hbook;
 pub(crate) use tts::audiobook::{Action as AudiobookAction, Audiobook};
 
 use eframe::egui::{self, Color32, Key, Pos2, Rect, RichText, Vec2, pos2, vec2};
@@ -314,8 +315,9 @@ pub struct Reader {
     book_id: String,
     traditional: bool,
     settings: Settings,
-    /// Settings to keep on disk when opened with the audiobook's voice.
+    /// Global voice settings before opening a book with its own voice.
     session_tts_default: Option<tts::TtsSettings>,
+    imported_voice: Option<tts::Speech>,
     /// Chapters built by the worker, by spine index.
     chapters: Arc<Mutex<Vec<Option<Arc<Chapter>>>>>,
     /// How many chapters the background worker has built so far.
@@ -472,22 +474,31 @@ impl Reader {
         let book_id = book_id
             .map(str::to_owned)
             .unwrap_or_else(|| path.display().to_string());
-        let (pos, session_tts_default) = if let Some((spine, speech)) = start {
-            let previous = settings.tts.clone();
-            settings.tts.use_speech(speech, traditional);
-            (Position { spine, offset: 0 }, Some(previous))
+        let audio_dir = tts::book_dir(&epub.title, &book_id);
+        let imported_voice = if start.is_none() {
+            hbook::imported_voice(&audio_dir)
+        } else {
+            None
+        };
+        let session_tts_default = start
+            .map(|(_, speech)| speech)
+            .or(imported_voice.as_ref())
+            .map(|speech| {
+                let previous = settings.tts.clone();
+                settings.tts.use_speech(speech, traditional);
+                previous
+            });
+        let pos = if let Some((spine, _)) = start {
+            Position { spine, offset: 0 }
         } else {
             // The database first; reader.json has places saved before it.
             let saved = crate::reading_stats::left_at(&book_id).map(|p| Position {
                 spine: p.spine as usize,
                 offset: p.offset as usize,
             });
-            (
-                saved
-                    .or_else(|| settings.positions.get(&book_id).copied())
-                    .unwrap_or_default(),
-                None,
-            )
+            saved
+                .or_else(|| settings.positions.get(&book_id).copied())
+                .unwrap_or_default()
         };
         let spine = pos.spine.min(epub.spine.len() - 1);
         let n = epub.spine.len();
@@ -540,7 +551,7 @@ impl Reader {
         let toc_labels = toc_labels(&epub.toc);
         let du_audio = epub
             .duchinese
-            .then(|| tts::duchinese::DuBook::open(path, &epub.spine, traditional));
+            .then(|| tts::duchinese::DuBook::open(path, &epub.spine, traditional, &audio_dir));
         let tts = tts::Tts::new(
             chapters.clone(),
             chapter_labels(&epub, &toc_labels),
@@ -589,6 +600,7 @@ impl Reader {
             traditional,
             settings,
             session_tts_default,
+            imported_voice,
             chapters,
             chapters_built,
             text_totals: None,
@@ -770,9 +782,28 @@ impl Reader {
     }
 
     fn save_settings(&mut self) {
+        // A deliberate voice change in the reader supersedes the imported selection.
+        let current = &self.settings.tts;
+        if let Some(voice) = &self.imported_voice
+            && *voice != current.speech(current.source, self.traditional)
+        {
+            if let Err(e) = hbook::forget_voice(&tts::book_dir(&self.epub.title, &self.book_id)) {
+                self.error = Some(e.to_string());
+                return;
+            }
+            self.imported_voice = None;
+            self.session_tts_default = None;
+        }
         let result = if let Some(default) = &self.session_tts_default {
+            let mut tts = default.clone();
+            if self.imported_voice.is_some() {
+                tts.region.clone_from(&current.region);
+                tts.playback = current.playback;
+                tts.pause_for_popup = current.pause_for_popup;
+                tts.prefer_duchinese_audio = current.prefer_duchinese_audio;
+            }
             Settings {
-                tts: default.clone(),
+                tts,
                 ..self.settings.clone()
             }
             .save()

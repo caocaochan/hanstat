@@ -39,6 +39,8 @@ pub fn lesson_from_spine(spine_path: &str) -> Option<String> {
 #[derive(Clone, Debug)]
 pub struct DuBook {
     cache_root: PathBuf,
+    /// Chapter audio restored from a portable book, scoped to that book.
+    imported: Option<PathBuf>,
     pub traditional: bool,
     /// Lesson id per spine index (`None` for non-lesson spine items).
     lessons: Vec<Option<String>>,
@@ -48,7 +50,7 @@ pub struct DuBook {
 
 impl DuBook {
     /// Open a resolver for a DuChinese EPUB at `book_path` with `spine`.
-    pub fn open(book_path: &Path, spine: &[String], traditional: bool) -> DuBook {
+    pub fn open(book_path: &Path, spine: &[String], traditional: bool, book_dir: &Path) -> DuBook {
         let cache_root = store::cache_root();
         let lessons: Vec<Option<String>> = spine.iter().map(|s| lesson_from_spine(s)).collect();
         let mut hashes = HashMap::new();
@@ -60,6 +62,7 @@ impl DuBook {
         }
         DuBook {
             cache_root,
+            imported: Some(book_dir.join("native")),
             traditional,
             lessons,
             hashes,
@@ -75,6 +78,7 @@ impl DuBook {
     ) -> DuBook {
         DuBook {
             cache_root,
+            imported: None,
             traditional,
             lessons,
             hashes,
@@ -84,6 +88,13 @@ impl DuBook {
     /// The `(crd_path, audio_path)` for chapter `spine`, if both files exist on disk.
     pub fn chapter_files(&self, spine: usize) -> Option<(PathBuf, PathBuf)> {
         let lesson = self.lessons.get(spine)?.as_deref()?;
+        if let Some(dir) = &self.imported {
+            let crd = dir.join(format!("{spine}.json"));
+            let audio = dir.join(format!("{spine}.mp3"));
+            if crd.is_file() && audio.is_file() {
+                return Some((crd, audio));
+            }
+        }
         let (crd_hash, audio_hash) = self
             .hashes
             .get(lesson)
