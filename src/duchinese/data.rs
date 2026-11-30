@@ -19,6 +19,9 @@ pub const CRD_VERSION: &str = "2";
 #[serde(default)]
 pub struct Course {
     pub id: u64,
+    /// Present for a standalone lesson imported as a single-chapter book.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub article: Option<Article>,
     pub title: String,
     pub description: String,
     /// `short_stories`, `courses`, `article_collections`.
@@ -31,11 +34,66 @@ pub struct Course {
     pub lesson_count: u32,
     /// Chapters announced and not released yet.
     pub placeholder_count: u32,
-    /// `/lessons/courses/<id>-<slug>/lessons.json`.
+    /// A series' chapter-list endpoint, or a standalone lesson's page.
     pub lessons_url: String,
     pub medium_image_url: Option<String>,
     pub large_image_url: Option<String>,
     pub release_at: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Article {
+    pub lesson_id: String,
+    pub free: bool,
+}
+
+/// One row of the site's article feed. Collection members also appear here.
+#[derive(Deserialize)]
+pub struct ArticleListing {
+    #[serde(flatten)]
+    lesson: Lesson,
+    has_course: bool,
+    canonical_url: String,
+    level: String,
+    synopsis: Option<String>,
+    medium_image_url: Option<String>,
+    large_image_url: Option<String>,
+}
+
+impl ArticleListing {
+    pub fn into_course(self) -> Result<Option<Course>, String> {
+        use sha2::{Digest, Sha256};
+        let lesson = self.lesson;
+        if self.has_course || lesson.course.is_some() || lesson.course_position.is_some() {
+            return Ok(None);
+        }
+        let path = self
+            .canonical_url
+            .strip_prefix(super::api::BASE)
+            .filter(|path| path.starts_with("/lessons/") && !lesson.id.is_empty())
+            .ok_or_else(|| format!("Invalid DuChinese article link: {}", self.canonical_url))?;
+        // Existing records and caches are keyed by numeric course IDs. Reserve
+        // the upper half for lessons, whose native IDs can also be e.g. "T039".
+        let digest = Sha256::digest(lesson.id.as_bytes());
+        let id = u64::from_be_bytes(digest[..8].try_into().unwrap()) | (1 << 63);
+        Ok(Some(Course {
+            id,
+            article: Some(Article {
+                lesson_id: lesson.id,
+                free: lesson.free,
+            }),
+            title: lesson.title,
+            description: self.synopsis.unwrap_or_default(),
+            group: "articles".into(),
+            levels: vec![self.level],
+            lesson_count: 1,
+            lessons_url: path.to_owned(),
+            medium_image_url: self.medium_image_url,
+            large_image_url: self.large_image_url,
+            release_at: lesson.release_at,
+            ..Course::default()
+        }))
+    }
 }
 
 impl Course {
@@ -569,6 +627,36 @@ mod tests {
                 .is_ok()
         );
         assert!(Crd::parse(br#"{"version":"2","words":[]}"#).is_err());
+    }
+
+    #[test]
+    fn standalone_catalogue_excludes_collection_members_and_has_stable_ids() {
+        let row = serde_json::json!({
+            "id": "T039", "title": "Taishan Stone", "has_course": false, "course": null,
+            "level": "advanced", "canonical_url": "https://duchinese.net/lessons/T039-taishan-stone"
+        });
+        let item = |row| {
+            serde_json::from_value::<ArticleListing>(row)
+                .unwrap()
+                .into_course()
+                .unwrap()
+        };
+        let article = item(row.clone()).unwrap();
+        assert_eq!(article.article.as_ref().unwrap().lesson_id, "T039");
+        assert_eq!(article.announced(), 1);
+        assert_eq!(article.level(), Level::Advanced);
+        assert_eq!(article.page(), row["canonical_url"]);
+        assert_eq!(item(row.clone()).unwrap().id, article.id);
+        assert!(article.id >= 1 << 63);
+        let mut member = row.clone();
+        member["has_course"] = true.into();
+        assert!(item(member).is_none());
+        let mut member = row.clone();
+        member["course"] = serde_json::json!({"id":39});
+        assert!(item(member).is_none());
+        let mut numeric = row;
+        numeric["id"] = 39.into();
+        assert_ne!(item(numeric).unwrap().id, article.id);
     }
 
     #[test]

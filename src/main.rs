@@ -5679,17 +5679,22 @@ impl App {
                                 .button(icons::rich(ui, RichText::new(format!("{BOOK_OPEN} Read")).size(15.0)))
                                 .on_hover_text("Read the book in the reader")
                                 .clicked();
-                            export_audiobook = ui
-                                .button(RichText::new("Export audiobook…").size(15.0))
-                                .clicked();
-                            ui.add_enabled_ui(!self.transfer.busy(), |ui| {
-                                ui.menu_button(RichText::new("Export book audio…").size(15.0), |ui| {
-                                    ui.checkbox(&mut self.transfer.include_book, format!("Include the {} in the package", r.format));
-                                    if ui.button("Save .hbook…").clicked() {
+                            ui.menu_button(RichText::new("Export…").size(15.0), |ui| {
+                                if ui.button("Audiobook…").clicked() {
+                                    export_audiobook = true;
+                                    ui.close();
+                                }
+                                ui.separator();
+                                ui.add_enabled_ui(!self.transfer.busy(), |ui| {
+                                    if ui.button("Book audio package (.hbook)…")
+                                        .on_hover_text("Transfer this book’s saved audio to another Hanstat library")
+                                        .clicked()
+                                    {
                                         export_hbook = true;
                                         ui.close();
                                     }
-                                }).response.on_hover_text("Transfer this book’s saved audio to another Hanstat library");
+                                    ui.checkbox(&mut self.transfer.include_book, format!("Include the {} in the package", r.format));
+                                });
                             });
                         }
                     });

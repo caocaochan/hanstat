@@ -73,6 +73,7 @@ struct RowsKey {
     search: String,
     stories: bool,
     courses: bool,
+    articles: bool,
     levels: [bool; 6],
     hide_imported: bool,
     sort: Sort,
@@ -108,6 +109,7 @@ pub struct DuState {
     progress: HashMap<u64, (usize, usize)>,
     stories: bool,
     courses: bool,
+    articles: bool,
     levels: [bool; 6],
     search: String,
     hide_imported: bool,
@@ -158,6 +160,7 @@ impl Default for DuState {
             progress: HashMap::new(),
             stories: true,
             courses: true,
+            articles: true,
             levels: [true; 6],
             search: String::new(),
             hide_imported: false,
@@ -362,6 +365,8 @@ impl App {
                 if a.signed_in == Some(true) && self.du.account.signed_in != Some(true) {
                     // Locked chapters may open up: look again.
                     self.du.catalogue_asked = false;
+                    self.du.estimates_asked = None;
+                    self.du.estimate_check = None;
                 }
                 self.du.account = a;
             }
@@ -892,6 +897,7 @@ impl App {
                 k.search != self.du.search
                     || k.stories != self.du.stories
                     || k.courses != self.du.courses
+                    || k.articles != self.du.articles
                     || k.levels != self.du.levels
                     || k.hide_imported != self.du.hide_imported
                     || k.sort != self.du.sort
@@ -915,6 +921,7 @@ impl App {
             search: self.du.search.clone(),
             stories: self.du.stories,
             courses: self.du.courses,
+            articles: self.du.articles,
             levels: self.du.levels,
             hide_imported: self.du.hide_imported,
             sort: self.du.sort,
@@ -947,7 +954,9 @@ impl App {
         let mut rows: Vec<usize> = (0..self.du.catalogue.len())
             .filter(|&i| {
                 let c = &self.du.catalogue[i];
-                (if c.is_story() {
+                (if c.article.is_some() {
+                    self.du.articles
+                } else if c.is_story() {
                     self.du.stories
                 } else {
                     self.du.courses
@@ -1138,7 +1147,7 @@ impl App {
                         }
                         if ui
                             .add_enabled(!self.du.catalogue_busy, egui::Button::new("Refresh catalogue").small())
-                            .on_hover_text("Fetch the list of stories and courses again")
+                            .on_hover_text("Fetch the list of stories, courses and articles again")
                             .on_disabled_hover_text("Catalogue refresh in progress")
                             .clicked()
                         {
@@ -1168,6 +1177,8 @@ impl App {
                         .on_hover_text("Graded stories told over several chapters");
                     ui.toggle_value(&mut self.du.courses, "Courses")
                         .on_hover_text("Series of separate readings: courses and article series");
+                    ui.toggle_value(&mut self.du.articles, "Articles")
+                        .on_hover_text("Standalone lessons outside stories and collections");
                     ui.add_space(8.0);
                     for (i, l) in Level::ALL.into_iter().enumerate() {
                         ui.toggle_value(&mut self.du.levels[i], l.label());
@@ -1213,17 +1224,18 @@ impl App {
                         ui.label("Fetching the catalogue…");
                     });
                 } else if self.du.catalogue.is_empty() {
-                    ui.weak("The catalogue has no stories or courses.");
+                    ui.weak("The catalogue is empty.");
                 }
                 if !self.du.catalogue.is_empty() {
                     ui.label(RichText::new(format!("{} of {}", crate::fmt_int(row_count as u64), crate::plural(self.du.catalogue.len() as u64, "result"))).weak());
                     if row_count == 0 {
                         ui.horizontal_wrapped(|ui| {
-                            ui.label("No stories or courses match.");
+                            ui.label("No results match.");
                             if ui.button("Clear filters").clicked() {
                                 self.du.search.clear();
                                 self.du.stories = true;
                                 self.du.courses = true;
+                                self.du.articles = true;
                                 self.du.levels.fill(true);
                                 self.du.hide_imported = false;
                                 ui.ctx().request_repaint();
@@ -1292,11 +1304,15 @@ impl App {
                                         ui.add(egui::Label::new(RichText::new(c.title.trim()).strong()).truncate())
                                             .on_hover_text(c.description.trim());
                                         let mut sub = format!("{} · ", c.level().label());
-                                        sub.push_str(&match (rec, c.placeholder_count) {
-                                            (Some(r), _) => r.progress(),
-                                            (None, 0) => crate::plural(c.lesson_count as u64, "chapter"),
-                                            (None, p) => format!("{} of {} · ongoing", crate::fmt_int(c.lesson_count as u64), crate::plural((c.lesson_count + p) as u64, "chapter")),
-                                        });
+                                        if let Some(article) = &c.article {
+                                            sub.push_str(if article.free { "Article · Free" } else { "Article · Premium" });
+                                        } else {
+                                            sub.push_str(&match (rec, c.placeholder_count) {
+                                                (Some(r), _) => r.progress(),
+                                                (None, 0) => crate::plural(c.lesson_count as u64, "chapter"),
+                                                (None, p) => format!("{} of {} · ongoing", crate::fmt_int(c.lesson_count as u64), crate::plural((c.lesson_count + p) as u64, "chapter")),
+                                            });
+                                        }
                                         if let Some(r) = rec {
                                             let n = r.new_chapters(now);
                                             if n > 0 {
@@ -1366,6 +1382,7 @@ impl App {
                                             let est = self.du.fit_estimate(c.id);
                                             let (pct, note) = match (full, est) {
                                                 (Some(k), _) => (Some(k.running_words), "whole book".to_owned()),
+                                                (None, Some(e)) if c.article.is_some() => (Some(e.percent), "whole article".to_owned()),
                                                 (None, Some(e)) => (Some(e.percent), format!("from chapter {}", e.chapter)),
                                                 (None, None) => (None, String::new()),
                                             };

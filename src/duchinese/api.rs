@@ -11,7 +11,7 @@
 //! Requests are spaced out ([`GAP`]) so that fetching a whole story doesn't
 //! hammer the site.
 
-use super::data::{Course, Lesson};
+use super::data::{ArticleListing, Course, Lesson};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::sync::Mutex;
@@ -27,6 +27,8 @@ const GAP: Duration = Duration::from_millis(400);
 pub const CATEGORIES: [&str; 2] = ["short_stories", "courses"];
 /// Pages of a catalogue listing followed at most.
 const MAX_PAGES: usize = 40;
+pub const ARTICLES: &str = "/lessons.json?only_articles=true&order=rank";
+const ACCEPT: &str = "application/json, text/html;q=0.9, */*;q=0.5";
 
 /// What the window keeps of a sign-in, encrypted.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -159,7 +161,7 @@ impl Client {
 
     /// GET `url` (a path on the site, or a full URL on it or the static
     /// host), following redirects on the site. Status and body.
-    fn get(&self, url: &str) -> Result<(u16, Vec<u8>, String), Error> {
+    fn get(&self, url: &str, accept: &str) -> Result<(u16, Vec<u8>, String), Error> {
         let mut url = absolute(url)?;
         for _ in 0..5 {
             self.pace();
@@ -169,7 +171,7 @@ impl Client {
                 if !cookie.is_empty() {
                     req = req.header("Cookie", &cookie);
                 }
-                req = req.header("Accept", "application/json, text/html;q=0.9, */*;q=0.5");
+                req = req.header("Accept", accept);
             }
             let mut resp = req.call().map_err(offline)?;
             if on_site(&url) {
@@ -199,8 +201,8 @@ impl Client {
         )))
     }
 
-    fn get_ok(&self, url: &str) -> Result<Vec<u8>, Error> {
-        match self.get(url)? {
+    fn get_ok(&self, url: &str, accept: &str) -> Result<Vec<u8>, Error> {
+        match self.get(url, accept)? {
             (200, body, _) => Ok(body),
             (401, _, _) => Err(Error::SignedOut),
             (s @ (429 | 500..), _, _) => Err(Error::Offline(format!("it answered {s}"))),
@@ -209,7 +211,7 @@ impl Client {
     }
 
     fn json<T: for<'de> Deserialize<'de>>(&self, url: &str) -> Result<T, Error> {
-        let body = self.get_ok(url)?;
+        let body = self.get_ok(url, ACCEPT)?;
         serde_json::from_slice(&body).map_err(|e| {
             Error::Other(format!(
                 "DuChinese sent something hanstat can't read from {url} ({e})"
@@ -247,12 +249,32 @@ impl Client {
         Ok(self.json::<Page>("/lessons/latest.json")?.lessons)
     }
 
+    pub fn article_page(&self, url: &str) -> Result<(Vec<Course>, Option<String>), Error> {
+        #[derive(Deserialize)]
+        struct Page {
+            lessons: Vec<ArticleListing>,
+            next_page_url: Option<String>,
+        }
+        let page: Page = self.json(url)?;
+        let articles = page
+            .lessons
+            .into_iter()
+            .filter_map(|row| row.into_course().transpose())
+            .collect::<Result<_, _>>()
+            .map_err(Error::Other)?;
+        Ok((articles, page.next_page_url.filter(|u| !u.is_empty())))
+    }
+
     /// A series' chapters, in reading order.
     pub fn lessons(&self, course: &Course) -> Result<Vec<Lesson>, Error> {
         #[derive(Deserialize)]
         struct Page {
             #[serde(default)]
             lessons: Vec<Lesson>,
+        }
+        if let Some(article) = &course.article {
+            let page = self.get_ok(&course.lessons_url, "text/html")?;
+            return Ok(vec![article_lesson(&page, &article.lesson_id)?]);
         }
         if !course.lessons_url.starts_with('/') {
             return Err(Error::Other(format!(
@@ -269,7 +291,7 @@ impl Client {
         if !url.starts_with(STATIC) {
             return Err(Error::Other(format!("not a DuChinese file: {url}")));
         }
-        self.get_ok(url)
+        self.get_ok(url, ACCEPT)
     }
 
     /// Whether the session is signed in (`None`: the site couldn't tell).
@@ -277,7 +299,7 @@ impl Client {
         if self.session.lock().unwrap().cookies.is_empty() {
             return Ok(false);
         }
-        match self.get("/flashcards/status.json") {
+        match self.get("/flashcards/status.json", ACCEPT) {
             Ok((200, _, _)) => Ok(true),
             Ok((401 | 403, _, _)) | Err(Error::SignedOut) => Ok(false),
             Ok((s, _, _)) => Err(Error::Other(format!(
@@ -290,7 +312,7 @@ impl Client {
     /// Sign in with the site's form. On success the session holds the
     /// signed-in cookie.
     pub fn sign_in(&self, email: &str, password: &str) -> Result<(), Error> {
-        let (status, page, _) = self.get("/accounts/sign_in")?;
+        let (status, page, _) = self.get("/accounts/sign_in", ACCEPT)?;
         if status != 200 {
             return Err(Error::Other(format!(
                 "DuChinese's sign-in page answered {status}"
@@ -339,6 +361,26 @@ impl Client {
     }
 }
 
+/// The public reader bootstraps from a JSON object embedded in its HTML.
+/// Decode only that object, including only the media links this session received.
+fn article_lesson(page: &[u8], expected_id: &str) -> Result<Lesson, Error> {
+    let missing = || {
+        Error::Other(format!(
+            "DuChinese's reader page is missing article {expected_id}"
+        ))
+    };
+    let (_, json) = std::str::from_utf8(page)
+        .ok()
+        .and_then(|html| html.split_once("window.lesson = "))
+        .ok_or_else(missing)?;
+    let lesson = Lesson::deserialize(&mut serde_json::Deserializer::from_str(json))
+        .map_err(|e| Error::Other(format!("Invalid DuChinese article {expected_id}: {e}")))?;
+    if lesson.id != expected_id {
+        return Err(missing());
+    }
+    Ok(lesson)
+}
+
 fn offline(e: ureq::Error) -> Error {
     match e {
         ureq::Error::HostNotFound
@@ -385,6 +427,20 @@ fn form_token(page: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn standalone_lesson_uses_the_selected_readers_media_links() {
+        let page = br#"<script>
+            window.lesson = {"id":"T039","crd_url":"https://static.duchinese.net/a.crd"};
+            </script>"#;
+        assert!(article_lesson(page, "T039").unwrap().readable());
+        assert!(article_lesson(page, "39").is_err());
+        assert!(
+            !article_lesson(br#"window.lesson = {"id":39,"locked":true};"#, "39")
+                .unwrap()
+                .readable()
+        );
+    }
 
     #[test]
     fn the_form_token_is_found() {

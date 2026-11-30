@@ -1,5 +1,15 @@
 # Changelog
 
+## [2026.11.30.04] - 2026-11-30
+
+### Added
+
+- **Standalone DuChinese articles.** Under **Library › Add from DuChinese…**, the **Articles** filter includes readings outside stories and collections. Each imports as a one-chapter EPUB with your selected script, sentence translations and native audio settings.
+
+### Changed
+
+- **One Export… button on the book Overview.** Choose **Audiobook…** to export an audiobook or **Book audio package (.hbook)…** to transfer saved recordings. The package can also include the original EPUB or TXT.
+
 ## [2026.11.30.03] - 2026-11-30
 
 ### Changed

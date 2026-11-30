@@ -60,6 +60,9 @@ impl Record {
 
     /// Worth asking DuChinese about on its own: still coming out, or out lately.
     pub fn check_due(&self, now: u64) -> bool {
+        if self.course.article.is_some() {
+            return false;
+        }
         let last = self
             .chapters
             .iter()
@@ -191,6 +194,8 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
 pub struct Catalogue {
     /// When it was fetched (seconds since the Unix epoch).
     pub fetched: u64,
+    /// Older catalogue files contain series only.
+    pub includes_articles: bool,
     pub courses: Vec<Course>,
 }
 
