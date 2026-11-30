@@ -1,5 +1,11 @@
 # Changelog
 
+## [2026.11.30.08] - 2026-11-30
+
+### Added
+
+- **A mascot.** A small pixel flautist lives in the lower right corner. Click him for one of 20 spoken lines of encouragement in Chinese, and drag him where you like: he stays there between launches. When today's reading goal is met he comes out in the reader, says the goal's message and celebrates. **Settings › Mascot** hides him, puts him back in the corner, or keeps him in the reader all the time; read aloud pauses while he speaks.
+
 ## [2026.11.30.07] - 2026-11-30
 
 ### Added

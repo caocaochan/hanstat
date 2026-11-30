@@ -48,6 +48,8 @@ pub(super) struct Cache {
     goal_seen: Option<(GoalKey, bool)>,
     /// When the goal-met glow started ([`rs::now`]).
     pub(super) glow_since: Option<f64>,
+    /// The goal met, for the mascot to say.
+    pub(super) cheer: Option<super::GoalCheer>,
     /// The goal-met sound being made, and the voices for it.
     pub(super) sound: goal_sound::State,
 }
@@ -300,13 +302,21 @@ impl Reader {
             if glow {
                 self.stats.glow_since = Some(now);
             }
+            let mut voice = None;
             if sound {
                 let cached = self.stats.sound.known_secs(&self.stats.settings);
-                let secs = goal_sound::play(&self.stats.settings, cached);
+                let (secs, said) = goal_sound::play(&self.stats.settings, cached);
+                voice = Some((secs, said));
                 // Not over read aloud: it pauses, and goes on after (with a
                 // little for the sound device to open).
                 self.tts.pause_until(now + secs + 0.4);
             }
+            let (secs, voice) = voice.map_or((4.0, None), |(s, v)| (s, Some(v)));
+            self.stats.cheer = Some(super::GoalCheer {
+                text: goal_sound::spoken(&self.stats.settings).to_owned(),
+                secs,
+                voice,
+            });
         }
         self.stats.goal_seen = Some((key, met || was == Some(true)));
         // A sound of the reader's own made: it plays from now on.

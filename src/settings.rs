@@ -29,6 +29,14 @@ pub struct Settings {
     /// Size of the interface's text, as a factor of the default
     /// ([`Settings::text_scale`] keeps it in range).
     pub ui_text: f32,
+    /// Show the mascot (the app's `mascot` module).
+    pub mascot: bool,
+    /// He stays in the reader too, instead of only coming out for the goal.
+    pub mascot_in_reader: bool,
+    /// Where he was dragged to: shares (0 to 1) of the room the window leaves
+    /// beside and above him, so that he stays in the window at any size.
+    /// `None`: the lower right corner.
+    pub mascot_pos: Option<[f32; 2]>,
     /// Keyboard shortcuts changed from their defaults, by action, as
     /// `Ctrl+Shift+K` (empty: none). Read by the app's `shortcuts` module.
     pub shortcuts: BTreeMap<String, String>,
@@ -88,6 +96,9 @@ impl Default for Settings {
             cpm: 300.0,
             cpm_by_hand: false,
             ui_text: 1.0,
+            mascot: true,
+            mascot_in_reader: false,
+            mascot_pos: None,
             shortcuts: BTreeMap::new(),
             duchinese: DuChinese::default(),
         }

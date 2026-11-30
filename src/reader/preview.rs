@@ -2647,6 +2647,52 @@ fn goal_cheer_takes() {
     }
 }
 
+/// Takes of the mascot's lines ([`crate::mascot::LINES`]) read by a designed
+/// local voice, as [`goal_cheer_takes`]: `CHEER_VOICE`, `CHEER_DIR` (gets
+/// `<line>-<take>.wav` and `.opus`, silence at both ends cut), `CHEER_TAKES`
+/// (4) and `CHEER_LINES` (line numbers, all by default).
+#[test]
+#[ignore]
+fn mascot_takes() {
+    let dir = std::path::PathBuf::from(env("CHEER_DIR").expect("set CHEER_DIR"));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut s = tts::local::LocalSettings {
+        designed: Some(env("CHEER_VOICE").expect("set CHEER_VOICE")),
+        temperature: 0.7,
+        sub_temperature: 0.8,
+        ..Default::default()
+    };
+    let n: u32 = env("CHEER_TAKES").and_then(|v| v.parse().ok()).unwrap_or(4);
+    let only: Option<Vec<usize>> =
+        env("CHEER_LINES").map(|v| v.split(',').map(|x| x.trim().parse().unwrap()).collect());
+    for (i, (text, _)) in crate::mascot::LINES.iter().enumerate() {
+        if only.as_ref().is_some_and(|o| !o.contains(&(i + 1))) {
+            continue;
+        }
+        for take in 0..n {
+            s.seed = take;
+            let pcm = tts::local::preview(text, &s).unwrap();
+            // From 40 ms before the voice to 120 ms after it.
+            let rate = tts::opus::RATE as usize;
+            let loud = |x: &i16| x.unsigned_abs() > 200;
+            let a = pcm.iter().position(loud).unwrap_or(0);
+            let z = pcm.iter().rposition(loud).unwrap_or(pcm.len() - 1);
+            let end = (z + rate * 120 / 1000).min(pcm.len());
+            let pcm = &pcm[a.saturating_sub(rate * 40 / 1000)..end];
+            let name = format!("{:02}-{take}", i + 1);
+            write_pcm_wav(&dir.join(format!("{name}.wav")), pcm, tts::opus::RATE);
+            let ogg = tts::opus::encode(pcm).unwrap();
+            std::fs::write(dir.join(format!("{name}.opus")), &ogg).unwrap();
+            let peak = pcm.iter().map(|x| x.unsigned_abs()).max().unwrap_or(0);
+            eprintln!(
+                "{name}: {:.2} s, peak {peak}, {} B {text}",
+                pcm.len() as f64 / rate as f64,
+                ogg.len()
+            );
+        }
+    }
+}
+
 /// How well local-voice chunks are cut into sentences, on real audio: the
 /// chunks of `CUT_SPINES` (comma-separated, at most `CUT_CHUNKS` each, 12 by
 /// default) are made once with the model in `HANSTAT_MODEL_DIR` and kept in
@@ -3513,6 +3559,10 @@ fn goal_glow() {
     d.key(&mut r, Key::ArrowRight);
     assert_eq!(r.tracker.totals.read_chars, 60);
     assert_eq!(r.stats.glow_since, Some(t0 + 20.0), "met on this turn");
+    let c = r.take_goal_cheer().expect("the mascot is told");
+    assert_eq!(c.text, super::goal_sound::CHEER_TEXT);
+    assert!(c.voice.is_some(), "with the sound playing");
+    assert!(r.take_goal_cheer().is_none(), "once");
     assert_eq!(cheers(), c0 + 1, "the sound once");
 
     // Two seconds in: bright, many-hued edges; the middle as without it.

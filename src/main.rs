@@ -41,6 +41,7 @@ mod library_books;
 mod library_columns;
 mod library_reading;
 mod library_stats;
+mod mascot;
 mod palette;
 mod png_report;
 mod portal;
@@ -811,6 +812,7 @@ struct App {
     /// The UI font size being set in Settings, applied once the slider is released.
     ui_text_draft: Option<f32>,
     toast: Option<(String, f64)>,
+    mascot: mascot::Mascot,
     /// An image export being drawn: its message when done.
     image_job: Option<Receiver<String>>,
 
@@ -1942,6 +1944,7 @@ impl Default for App {
             style_weight_draft: None,
             ui_text_draft: None,
             toast: None,
+            mascot: mascot::Mascot::default(),
             image_job: None,
             suggestions: None,
             suggest_rx: None,
@@ -3409,6 +3412,41 @@ impl App {
                 .small(),
             );
             ui.separator();
+            ui.strong("Mascot");
+            ui.horizontal(|ui| {
+                let mut changed = ui
+                    .checkbox(&mut self.settings.mascot, "Show the flautist")
+                    .on_hover_text("Click him for some encouragement; drag him where you like")
+                    .changed();
+                if changed && !self.settings.mascot {
+                    self.mascot.hush();
+                }
+                if ui
+                    .add_enabled(
+                        self.settings.mascot && self.settings.mascot_pos.is_some(),
+                        egui::Button::new("Back to the corner"),
+                    )
+                    .clicked()
+                {
+                    self.settings.mascot_pos = None;
+                    changed = true;
+                }
+                if changed && let Err(e) = self.settings.save() {
+                    self.set_error("settings", e);
+                }
+            });
+            if ui
+                .add_enabled(
+                    self.settings.mascot,
+                    egui::Checkbox::new(&mut self.settings.mascot_in_reader, "Keep him in the reader too"),
+                )
+                .on_hover_text("Otherwise he only comes out there to celebrate when today's reading goal is met")
+                .changed()
+                && let Err(e) = self.settings.save()
+            {
+                self.set_error("settings", e);
+            }
+            ui.separator();
             ui.strong("Counting");
             if ui
                 .checkbox(
@@ -4015,6 +4053,11 @@ impl eframe::App for App {
                 ctx.request_repaint();
                 return;
             }
+            if let Some(c) = r.take_goal_cheer()
+                && self.settings.mascot
+            {
+                self.mascot.cheer(c, now);
+            }
             let finished = r.take_finished().then(|| r.book_id().to_owned());
             // A Library book read to the end: offer Mark read, unless it is.
             if let Some(id) = finished
@@ -4031,6 +4074,15 @@ impl eframe::App for App {
                     r.close(&ctx);
                 }
                 ctx.request_repaint();
+            }
+            let reader = mascot::InReader {
+                stays: self.settings.mascot_in_reader,
+                colors: reader::mascot_colors(&ctx),
+            };
+            let said = self.show_mascot(&ctx, ctx.content_rect(), Some(reader));
+            // Read aloud waits for him (with a little for the sound device).
+            if let (Some(secs), Some(r)) = (said, &mut self.reader) {
+                r.pause_for(secs + 0.4);
             }
             return;
         }
@@ -4247,7 +4299,7 @@ impl eframe::App for App {
             });
         });
 
-        egui::Panel::bottom("status").frame(palette::bar(false)).show(ui, |ui| {
+        let status = egui::Panel::bottom("status").frame(palette::bar(false)).show(ui, |ui| {
             // The version, ⚙ and messages at the right; the rest fills the
             // space left of them, on more lines when it doesn't fit on one.
             // Both start as one row's height: a layout given the panel's whole
@@ -4476,6 +4528,9 @@ impl eframe::App for App {
                 }
             }
         }
+        let mut home = ctx.content_rect();
+        home.max.y = status.response.rect.top();
+        self.show_mascot(&ctx, home, None);
         // Asked for but not drawn (no filter shown): not kept for later.
         self.focus_filter = false;
         self.typing_before = ctx.text_edit_focused();
@@ -4493,6 +4548,27 @@ impl App {
                 .as_ref()
                 .is_some_and(|b| b.mode == BatchMode::Open);
         !self.show_history && (self.home || self.report.is_none() && !opening)
+    }
+
+    /// The mascot, over everything but newer windows; where he is put is
+    /// saved. The seconds of a line he started.
+    fn show_mascot(
+        &mut self,
+        ctx: &egui::Context,
+        home: egui::Rect,
+        reader: Option<mascot::InReader>,
+    ) -> Option<f64> {
+        if !self.settings.mascot {
+            return None;
+        }
+        let shown = self
+            .mascot
+            .show(ctx, home, self.settings.mascot_pos, reader);
+        if shown.moved.is_some() {
+            self.settings.mascot_pos = shown.moved;
+            self.settings_unsaved = true;
+        }
+        shown.said
     }
 
     fn go_home(&mut self) {

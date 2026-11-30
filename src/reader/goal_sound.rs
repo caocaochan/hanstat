@@ -11,7 +11,10 @@ use eframe::egui::{self, Color32, RichText};
 use std::path::Path;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, TryRecvError};
+use std::time::Instant;
 
 /// What the built-in sound says: `assets/goal-met.opus`, read by the
 /// designed local voice Citrus (made by the ignored test
@@ -44,6 +47,11 @@ fn text(set: &rs::TrackerSettings) -> &str {
 pub(super) fn key(set: &rs::TrackerSettings) -> Option<String> {
     let voice = set.goal_sound_voice.as_ref()?;
     Some(format!("{voice}\n{}", text(set)))
+}
+
+/// What the sound that plays for `set` says.
+pub(super) fn spoken(set: &rs::TrackerSettings) -> &str {
+    if is_made(set) { text(set) } else { CHEER_TEXT }
 }
 
 /// The sound made for the chosen voice and message is in `path`.
@@ -115,19 +123,20 @@ pub(super) static PLAYED: std::sync::atomic::AtomicUsize = std::sync::atomic::At
 /// Play the sound for `set` off the UI thread and return its estimated
 /// duration (for pausing read-aloud without blocking the UI on disk/Opus).
 #[cfg(test)]
-pub(super) fn play(set: &rs::TrackerSettings, cached_secs: Option<f64>) -> f64 {
+pub(super) fn play(set: &rs::TrackerSettings, cached_secs: Option<f64>) -> (f64, Arc<Voice>) {
     PLAYED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    if is_made(set) {
+    let secs = if is_made(set) {
         cached_secs.unwrap_or(4.5)
     } else {
         4.0
-    }
+    };
+    (secs, Arc::default())
 }
 
 /// Play the sound for `set` on an output of its own, reading and decoding
 /// off the UI thread. Without a sound device it stays silent.
 #[cfg(not(test))]
-pub(super) fn play(set: &rs::TrackerSettings, cached_secs: Option<f64>) -> f64 {
+pub(super) fn play(set: &rs::TrackerSettings, cached_secs: Option<f64>) -> (f64, Arc<Voice>) {
     let use_made = is_made(set);
     let secs = if use_made {
         cached_secs.unwrap_or(4.5)
@@ -135,32 +144,131 @@ pub(super) fn play(set: &rs::TrackerSettings, cached_secs: Option<f64>) -> f64 {
         4.0
     };
     let file = path();
-    let _ = std::thread::Builder::new()
-        .name("goal-met-sound".into())
+    let voice = say(move || {
+        let bytes = if use_made && let Ok(b) = hanstat::saver::read(&file) {
+            b
+        } else {
+            CHEER.to_vec()
+        };
+        opus::decode(bytes)
+            .or_else(|_| opus::decode(CHEER.to_vec()))
+            .unwrap_or_default()
+    });
+    (secs, voice)
+}
+
+/// Levels of a [`Voice`] per second.
+const LEVELS: usize = 50;
+
+/// A sound being said: how loud it is as it is heard, and a way to stop it.
+#[derive(Default)]
+pub(crate) struct Voice {
+    /// When it started, and its loudness (0 to 1, the loudest part 1),
+    /// [`LEVELS`] times a second.
+    levels: Mutex<Option<(Instant, Vec<f32>)>>,
+    stop: AtomicBool,
+    done: AtomicBool,
+}
+
+impl Voice {
+    /// How loud it is now; `None` before it starts and once it is over.
+    pub(crate) fn level(&self) -> Option<f32> {
+        let l = self.levels.lock().unwrap();
+        let (start, levels) = l.as_ref()?;
+        let i = (start.elapsed().as_secs_f32() * LEVELS as f32) as usize;
+        levels.get(i).copied()
+    }
+
+    /// Fade it out.
+    pub(crate) fn stop(&self) {
+        self.stop.store(true, Ordering::Relaxed);
+    }
+
+    /// It was said to its end, stopped, or can't be heard.
+    pub(crate) fn done(&self) -> bool {
+        self.done.load(Ordering::Relaxed)
+    }
+}
+
+/// The loudness of `pcm`, [`LEVELS`] times a second, the loudest 1.
+fn levels(pcm: &[f32], rate: u32) -> Vec<f32> {
+    let n = (rate as usize / LEVELS).max(1);
+    let mut out: Vec<f32> = pcm
+        .chunks(n)
+        .map(|c| (c.iter().map(|x| x * x).sum::<f32>() / c.len() as f32).sqrt())
+        .collect();
+    let top = out.iter().copied().fold(0.0f32, f32::max);
+    if top > 0.0 {
+        out.iter_mut().for_each(|x| *x /= top);
+    }
+    out
+}
+
+/// The samples of an Ogg Opus clip, and their rate.
+#[cfg(test)]
+pub(crate) fn decode_clip(clip: &[u8]) -> Result<(Vec<f32>, u32), String> {
+    opus::decode(clip.to_vec())
+}
+
+/// Seconds of a mono Ogg Opus clip, from its last page's position (in 48 kHz
+/// samples) less what its header says to skip.
+pub(crate) fn clip_secs(clip: &[u8]) -> f64 {
+    let find = |pat: &[u8], last: bool| {
+        let mut at = clip.windows(pat.len());
+        if last {
+            at.rposition(|w| w == pat)
+        } else {
+            at.position(|w| w == pat)
+        }
+    };
+    let end = find(b"OggS", true)
+        .and_then(|i| clip.get(i + 6..i + 14))
+        .map_or(0, |b| u64::from_le_bytes(b.try_into().unwrap()));
+    let skip = find(b"OpusHead", false)
+        .and_then(|i| clip.get(i + 10..i + 12))
+        .map_or(0, |b| u16::from_le_bytes(b.try_into().unwrap()));
+    end.saturating_sub(skip.into()) as f64 / 48_000.0
+}
+
+/// Play an Ogg Opus clip. Tests play none.
+pub(crate) fn say_clip(clip: &'static [u8]) -> Arc<Voice> {
+    if cfg!(test) {
+        return Arc::default();
+    }
+    say(move || opus::decode(clip.to_vec()).unwrap_or_default())
+}
+
+/// Play what `pcm` gives (samples and their rate) on an output of its own,
+/// off the UI thread. Without a sound device it stays silent.
+fn say(pcm: impl FnOnce() -> (Vec<f32>, u32) + Send + 'static) -> Arc<Voice> {
+    let voice = Arc::<Voice>::default();
+    let v = voice.clone();
+    let spawned = std::thread::Builder::new()
+        .name("said-sound".into())
         .spawn(move || {
-            let bytes = if use_made && let Ok(b) = hanstat::saver::read(&file) {
-                b
-            } else {
-                CHEER.to_vec()
-            };
-            let (pcm, rate) = opus::decode(bytes)
-                .or_else(|_| opus::decode(CHEER.to_vec()))
-                .unwrap_or_default();
-            if pcm.is_empty() {
-                return;
+            let (pcm, rate) = pcm();
+            if !pcm.is_empty()
+                && !v.stop.load(Ordering::Relaxed)
+                && let Ok(out) = super::tts::audio::Output::open(Arc::new(|| {}))
+            {
+                out.push(0, super::tts::audio::resample(&pcm, rate, out.rate));
+                let start = Instant::now();
+                *v.levels.lock().unwrap() = Some((start, levels(&pcm, rate)));
+                // The stream plays while `out` lives: until the sound is heard.
+                while !out.queued().is_empty() && !out.failed() && start.elapsed().as_secs() < 15 {
+                    if v.stop.load(Ordering::Relaxed) {
+                        out.clear();
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                }
+                std::thread::sleep(std::time::Duration::from_millis(150));
             }
-            let Ok(out) = super::tts::audio::Output::open(Arc::new(|| {})) else {
-                return;
-            };
-            out.push(0, super::tts::audio::resample(&pcm, rate, out.rate));
-            // The stream plays while `out` lives: until the sound is heard.
-            let start = std::time::Instant::now();
-            while !out.queued().is_empty() && !out.failed() && start.elapsed().as_secs() < 15 {
-                std::thread::sleep(std::time::Duration::from_millis(50));
-            }
-            std::thread::sleep(std::time::Duration::from_millis(150));
+            v.done.store(true, Ordering::Relaxed);
         });
-    secs
+    if spawned.is_err() {
+        voice.done.store(true, Ordering::Relaxed);
+    }
+    voice
 }
 
 /// Say `text` with `s` (the model loads first if it isn't): the sound as

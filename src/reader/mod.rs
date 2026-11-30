@@ -43,8 +43,28 @@ use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
+#[cfg(test)]
+pub(crate) use goal_sound::decode_clip;
+pub(crate) use goal_sound::{Voice, clip_secs, say_clip};
 pub(crate) use popup::DictionarySession;
 pub(crate) use words::Setup as WordSetup;
+
+/// Today's goal was met in the reader: what the mascot says.
+pub(crate) struct GoalCheer {
+    /// What the sound says (also when it is off).
+    pub(crate) text: String,
+    /// How long it takes to say.
+    pub(crate) secs: f64,
+    /// The sound playing, if it is on.
+    pub(crate) voice: Option<Arc<Voice>>,
+}
+
+/// The reader theme's bar, secondary text, interface text and accent, for
+/// what the mascot says over the pages.
+pub(crate) fn mascot_colors(ctx: &egui::Context) -> [Color32; 4] {
+    let th = theme::get(ctx);
+    [th.bar, th.subtle, th.text, th.accent]
+}
 
 pub(crate) fn prefetch(ctx: &egui::Context, dictionary: &mut DictionarySession) {
     fonts::prefetch();
@@ -1005,6 +1025,16 @@ impl Reader {
             Target::Src(_) | Target::Anchor(_) | Target::Last => {}
         }
         self.target = Some(target);
+    }
+
+    /// Today's goal was met (since last asked).
+    pub fn take_goal_cheer(&mut self) -> Option<GoalCheer> {
+        self.stats.cheer.take()
+    }
+
+    /// Something is said for `secs`: read aloud waits until it is over.
+    pub fn pause_for(&mut self, secs: f64) {
+        self.tts.pause_until(crate::reading_stats::now() + secs);
     }
 
     /// The book was just finished (paged past its end), the first time.
