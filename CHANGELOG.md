@@ -1,5 +1,11 @@
 # Changelog
 
+## [2026.11.30.09] - 2026-11-30
+
+### Changed
+
+- **A new icon.** A centred 字 in the window's own colours, mauve to lavender on a dark tile; the green bars are gone. It is drawn separately for small sizes, so it stays readable in the taskbar.
+
 ## [2026.11.30.08] - 2026-11-30
 
 ### Added
