@@ -26,6 +26,9 @@ pub struct Settings {
     pub cpm: f32,
     /// Use `cpm` instead of the speed measured in the reader.
     pub cpm_by_hand: bool,
+    /// Size of the interface's text, as a factor of the default
+    /// ([`Settings::text_scale`] keeps it in range).
+    pub ui_text: f32,
     /// Keyboard shortcuts changed from their defaults, by action, as
     /// `Ctrl+Shift+K` (empty: none). Read by the app's `shortcuts` module.
     pub shortcuts: BTreeMap<String, String>,
@@ -80,13 +83,26 @@ impl Default for Settings {
             skip_hapax: false,
             cpm: 300.0,
             cpm_by_hand: false,
+            ui_text: 1.0,
             shortcuts: BTreeMap::new(),
             duchinese: DuChinese::default(),
         }
     }
 }
 
+/// What [`Settings::ui_text`] may be.
+pub const UI_TEXT: std::ops::RangeInclusive<f32> = 0.75..=1.5;
+
 impl Settings {
+    /// [`Settings::ui_text`], within [`UI_TEXT`].
+    pub fn text_scale(&self) -> f32 {
+        if self.ui_text.is_finite() {
+            self.ui_text.clamp(*UI_TEXT.start(), *UI_TEXT.end())
+        } else {
+            1.0
+        }
+    }
+
     fn path() -> PathBuf {
         crate::models::app_dir().join("settings.json")
     }
@@ -99,5 +115,23 @@ impl Settings {
 
     pub fn save(&self) -> Result<(), String> {
         crate::saver::write(&Self::path(), serde_json::to_vec_pretty(self).unwrap())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn text_scale_defaults_and_stays_in_range() {
+        let old: Settings = serde_json::from_str("{}").unwrap();
+        assert_eq!(old.text_scale(), 1.0);
+        for (set, got) in [(1.2, 1.2), (9.0, 1.5), (0.0, 0.75), (f32::NAN, 1.0)] {
+            let s = Settings {
+                ui_text: set,
+                ..Settings::default()
+            };
+            assert_eq!(s.text_scale(), got);
+        }
     }
 }

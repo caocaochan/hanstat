@@ -911,6 +911,13 @@ impl App {
             .shown()
             .filter(|c| style_on || *c != HistCol::Style)
             .collect();
+        let fit = palette::fitter(ui);
+        let (select_col, read_col, mark_col, remove_col) = (
+            fit(SELECT_COL),
+            fit(READ_COL),
+            fit(MARK_COL),
+            fit(REMOVE_COL),
+        );
         let gap = ui.spacing().item_spacing.x;
         let font = egui::TextStyle::Body.resolve(ui.style());
         let text_w = |t: &str| {
@@ -921,12 +928,13 @@ impl App {
         };
         let widths: Vec<f32> = page_cols
             .iter()
-            .map(|c| base_width(*c, cols).max(text_w(&cols.name(*c)) + HEADER_EXTRA))
+            .map(|c| fit(base_width(*c, cols)).max(text_w(&cols.name(*c)) + HEADER_EXTRA))
             .collect();
         let longest = {
             use std::hash::{Hash, Hasher};
             let mut h = std::collections::hash_map::DefaultHasher::new();
             font.size.to_bits().hash(&mut h);
+            palette::text_scale(ctx).to_bits().hash(&mut h);
             entries.len().hash(&mut h);
             for e in entries {
                 e.title.hash(&mut h);
@@ -944,8 +952,8 @@ impl App {
             }
         };
         let book_want = COVER_SIZE.0 + 6.0 + 2.0 * gap + longest + 4.0;
-        let book_floor = book_want.clamp(BOOK_MIN, BOOK_FLOOR_MAX);
-        let pinned = SELECT_COL + READ_COL + MARK_COL + REMOVE_COL + 5.0 * gap + 12.0;
+        let book_floor = book_want.clamp(fit(BOOK_MIN), fit(BOOK_FLOOR_MAX));
+        let pinned = select_col + read_col + mark_col + remove_col + 5.0 * gap + 12.0;
         let avail = ui.available_width();
         let room = (avail - pinned - book_floor - gap).max(60.0);
         let pages = lc::pack_pages(&widths, room, gap);
@@ -953,7 +961,9 @@ impl App {
             widths[r.clone()].iter().sum::<f32>() + gap * r.len().saturating_sub(1) as f32
         };
         let widest = pages.iter().map(page_w).fold(0.0, f32::max);
-        let book_w = book_want.min(avail - pinned - widest - gap).max(BOOK_MIN);
+        let book_w = book_want
+            .min(avail - pinned - widest - gap)
+            .max(fit(BOOK_MIN));
         let page = self
             .columns
             .page_at
@@ -1085,14 +1095,14 @@ impl App {
                 .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
                 .striped(true)
                 .column(Column::exact(book_w).clip(true))
-                .column(Column::exact(SELECT_COL).clip(true))
-                .column(Column::exact(READ_COL));
+                .column(Column::exact(select_col).clip(true))
+                .column(Column::exact(read_col));
             for (_, w) in &shown {
                 tb = tb.column(Column::exact(*w).clip(true));
             }
-            tb.column(Column::exact(MARK_COL))
-                .column(Column::remainder().at_least(REMOVE_COL))
-                .header(24.0, |mut h| {
+            tb.column(Column::exact(mark_col))
+                .column(Column::remainder().at_least(remove_col))
+                .header(fit(24.0), |mut h| {
                     h.col(|ui| {
                         if let Some(s) = sort_header(ui, "Book", lc::hover(HistCol::Title), HistCol::Title, (col, desc), false)
                         {
@@ -1106,7 +1116,7 @@ impl App {
                     });
                     h.col(|_| {});
                     h.col(|_| {});
-                    for (c, _) in shown.iter().copied().chain([(HistCol::Read, MARK_COL)]) {
+                    for (c, _) in shown.iter().copied().chain([(HistCol::Read, mark_col)]) {
                         h.col(|ui| {
                             let name = cols.name(c);
                             let hover = match c {
@@ -1156,7 +1166,7 @@ impl App {
                     h.col(|_| {});
                 })
                 .body(|body| {
-                    body.rows(COVER_ROW, rows.len(), |mut row| {
+                    body.rows(fit(COVER_ROW), rows.len(), |mut row| {
                         let i = rows[row.index()];
                         let e = &entries[i];
                         let s = &e.stats;
@@ -1713,9 +1723,15 @@ fn book_cell(
         .or_else(|| chapter_lengths::saved_progress(&e.id, &e.path, ui.ctx()));
     ui.vertical(|ui| {
         ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
-        if du_tag.is_some() || progress.is_some() {
-            ui.add_space(6.0);
-        }
+        // The title, and the line under it where there is one, centred in the row.
+        let line = ui.text_style_height(&egui::TextStyle::Body);
+        let height = if du_tag.is_some() || progress.is_some() {
+            let sp = ui.spacing();
+            line + sp.item_spacing.y + line.max(sp.interact_size.y)
+        } else {
+            line
+        };
+        ui.add_space(((ui.available_height() - height) / 2.0).max(0.0));
         if there {
             if ui.link(&e.title).on_hover_text(hover).clicked() {
                 acts.push(Act::Open(e.path.clone()));

@@ -99,6 +99,11 @@ pub fn install(defs: &mut FontDefinitions) {
     }
 }
 
+/// Whether the font data called `name` is one of the icon fonts.
+pub fn is_font(name: &str) -> bool {
+    name == REGULAR_NAME || name == FILL_NAME
+}
+
 fn family(fill: bool) -> FontFamily {
     if fill {
         FILL_FAMILY.clone()

@@ -1,5 +1,15 @@
 # Changelog
 
+## [2026.11.30.06] - 2026-11-30
+
+### Added
+
+- **UI font size.** A slider under **Settings › Appearance** makes the interface's text smaller or larger, from 75% to 150%, with every size in proportion. Icons, covers and pictures keep their size, and rows, columns and windows make room for larger text. Book pages and the dictionary popup keep their own size, under **Aa** in the reader, and exported images don't change.
+
+### Changed
+
+- **Book titles in the Library** are centred in their rows; those without a reading position sat at the top.
+
 ## [2026.11.30.05] - 2026-11-30
 
 ### Changed

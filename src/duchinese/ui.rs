@@ -1245,7 +1245,7 @@ impl App {
                         });
                     }
                 }
-                let row_h = 56.0;
+                let row_h = crate::palette::fit(ui, 56.0);
                 let list = egui::ScrollArea::vertical()
                     .auto_shrink([false, false])
                     .max_height((ui.available_height() - 40.0).max(100.0))

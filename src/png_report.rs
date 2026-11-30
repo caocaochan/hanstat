@@ -129,9 +129,7 @@ fn add_fonts(defs: &mut egui::FontDefinitions) {
             .cloned()
             .unwrap_or_default(),
     );
-    // Hangul in regular text. The window finds it through eframe's system
-    // font provider, which the page's own context has not got; macOS and
-    // Linux have it in the window's font list.
+    // Hangul in regular text, with its bold beside it (above).
     #[cfg(windows)]
     if let Some(data) = cached_win_font("malgun.ttf") {
         defs.font_data.insert("report-malgun".to_owned(), data);

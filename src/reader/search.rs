@@ -449,7 +449,7 @@ impl Search {
                     };
                     ui.label(RichText::new(status).size(12.0).color(th.subtle));
                     ui.separator();
-                    let row_h = 64.0;
+                    let row_h = crate::palette::fit(ui, 64.0);
                     let hits = &self.hits;
                     let chosen = self.chosen;
                     let mut go = None;

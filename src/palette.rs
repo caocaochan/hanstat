@@ -189,6 +189,44 @@ pub(crate) fn bold_text(s: impl Into<String>, size: f32) -> RichText {
         .size(size)
 }
 
+fn text_scale_id() -> egui::Id {
+    egui::Id::unique("hanstat_text_scale")
+}
+
+/// Record the size of the interface's text (Settings) for [`fit`]. Kept in
+/// the context, so the image exports, drawn in their own, stay as they are.
+pub(crate) fn set_text_scale(ctx: &egui::Context, scale: f32) {
+    ctx.data_mut(|d| d.insert_temp(text_scale_id(), scale));
+}
+
+/// The interface's text size, as a factor of the default.
+pub(crate) fn text_scale(ctx: &egui::Context) -> f32 {
+    ctx.data(|d| d.get_temp(text_scale_id())).unwrap_or(1.0)
+}
+
+/// A fixed length that holds text (a row, a column, a chart's margin): `x`,
+/// or more where the interface's text is larger than the default.
+pub(crate) fn fit(ui: &Ui, x: f32) -> f32 {
+    fitter(ui)(x)
+}
+
+/// [`fit`], for where the `Ui` is borrowed (a table's columns and rows).
+pub(crate) fn fitter(ui: &Ui) -> impl Fn(f32) -> f32 + Copy + use<> {
+    let scale = text_scale(ui.ctx()).max(1.0);
+    move |x| x * scale
+}
+
+/// The least width of a window `width` wide by default: none, or enough for
+/// larger text, also where the window was sized before; within `max`.
+pub(crate) fn text_min_width(ctx: &egui::Context, width: f32, max: f32) -> f32 {
+    let scale = text_scale(ctx);
+    if scale > 1.0 {
+        (width * scale).min(max)
+    } else {
+        0.0
+    }
+}
+
 /// The window's style on both themes.
 pub(crate) fn install(ctx: &egui::Context) {
     for (theme, f) in [(Theme::Dark, &MOCHA), (Theme::Light, &LATTE)] {
@@ -462,9 +500,16 @@ pub(crate) fn resizable_scroll_popup<R>(
     body: impl FnOnce(&mut Ui) -> R,
 ) -> R {
     let max_s = vec2(max_size.x.max(120.0), max_size.y.max(100.0));
-    let min_s = vec2(min_size.x.min(max_s.x), min_size.y.min(max_s.y));
+    // Larger text: wide enough for it, also where it was sized before.
+    let scale = text_scale(ui.ctx());
+    let (def_w, min_w) = if scale > 1.0 {
+        (default_size.x * scale, default_size.x * scale)
+    } else {
+        (default_size.x, min_size.x)
+    };
+    let min_s = vec2(min_w.min(max_s.x), min_size.y.min(max_s.y));
     let def_s = vec2(
-        default_size.x.clamp(min_s.x, max_s.x),
+        def_w.clamp(min_s.x, max_s.x),
         default_size.y.clamp(min_s.y, max_s.y),
     );
     let scroll_id = ui.make_persistent_id((&id, "scroll"));

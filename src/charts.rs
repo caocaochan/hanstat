@@ -2,6 +2,7 @@
 //! columns, a scatter plot and a coverage curve. Colours follow the theme;
 //! hovering a mark shows what it is.
 
+use crate::palette::{self, fit};
 use eframe::egui::{self, Align2, Color32, FontId, Pos2, Rect, Stroke, StrokeKind, Vec2, pos2};
 
 pub struct Bar {
@@ -53,8 +54,8 @@ fn canvas_sensing(ui: &mut egui::Ui, height: f32, sense: egui::Sense) -> Canvas 
     let (response, painter) = ui.allocate_painter(Vec2::new(w, height), sense);
     let r = response.rect;
     let plot = Rect::from_min_max(
-        pos2(r.left() + LEFT, r.top() + TOP),
-        pos2(r.right() - RIGHT, r.bottom() - BOTTOM),
+        pos2(r.left() + fit(ui, LEFT), r.top() + TOP),
+        pos2(r.right() - RIGHT, r.bottom() - fit(ui, BOTTOM)),
     );
     let v = ui.visuals();
     Canvas {
@@ -419,7 +420,8 @@ pub fn coverage_curve(
 pub fn stacked_bar(ui: &mut egui::Ui, parts: &[(usize, Color32, String)]) {
     let total: usize = parts.iter().map(|p| p.0).sum();
     let w = ui.available_width().max(200.0);
-    let (response, painter) = ui.allocate_painter(Vec2::new(w, 26.0), egui::Sense::hover());
+    let (response, painter) =
+        ui.allocate_painter(Vec2::new(w, fit(ui, 26.0)), egui::Sense::hover());
     let r = response.rect;
     let mut x = r.left();
     let mut hovered = None;
@@ -531,28 +533,28 @@ pub fn calendar(ui: &mut egui::Ui, cal: Calendar<'_>, day: &dyn Fn(i32, bool) ->
         focus,
     } = cal;
     const GAP: f32 = 3.0;
-    const LABEL_W: f32 = 30.0;
-    const HEAD: f32 = 16.0;
+    let label_w = fit(ui, 30.0);
+    let head = fit(ui, 16.0);
     let weeks = ((weekday as i32 + n + 6) / 7).max(1);
     let avail = ui.available_width().max(200.0);
-    let cell = ((avail - LABEL_W) / weeks as f32 - GAP).clamp(6.0, 15.0);
-    let w = LABEL_W + weeks as f32 * (cell + GAP);
-    let h = HEAD + 7.0 * (cell + GAP);
+    let cell = ((avail - label_w) / weeks as f32 - GAP).clamp(6.0, 15.0);
+    let w = label_w + weeks as f32 * (cell + GAP);
+    let h = head + 7.0 * (cell + GAP);
     let (response, painter) = ui.allocate_painter(Vec2::new(w, h), egui::Sense::hover());
     let o = response.rect.min;
     let weak = ui.visuals().weak_text_color();
     let pos = |i: i32| {
         let k = i + weekday as i32;
         pos2(
-            o.x + LABEL_W + (k / 7) as f32 * (cell + GAP),
-            o.y + HEAD + (k % 7) as f32 * (cell + GAP),
+            o.x + label_w + (k / 7) as f32 * (cell + GAP),
+            o.y + head + (k % 7) as f32 * (cell + GAP),
         )
     };
     for (row, name) in [(0, "Mon"), (2, "Wed"), (4, "Fri")] {
         painter.text(
             pos2(
-                o.x + LABEL_W - 6.0,
-                o.y + HEAD + row as f32 * (cell + GAP) + cell / 2.0,
+                o.x + label_w - 6.0,
+                o.y + head + row as f32 * (cell + GAP) + cell / 2.0,
             ),
             Align2::RIGHT_CENTER,
             name,
@@ -570,10 +572,10 @@ pub fn calendar(ui: &mut egui::Ui, cal: Calendar<'_>, day: &dyn Fn(i32, bool) ->
         }
     }
     let hovered = response.hover_pos().and_then(|p| {
-        let k = ((p.x - o.x - LABEL_W) / (cell + GAP)).floor() as i32 * 7
-            + ((p.y - o.y - HEAD) / (cell + GAP)).floor() as i32;
+        let k = ((p.x - o.x - label_w) / (cell + GAP)).floor() as i32 * 7
+            + ((p.y - o.y - head) / (cell + GAP)).floor() as i32;
         let i = k - weekday as i32;
-        (p.x >= o.x + LABEL_W && p.y >= o.y + HEAD && (0..n).contains(&i)).then_some(i)
+        (p.x >= o.x + label_w && p.y >= o.y + head && (0..n).contains(&i)).then_some(i)
     });
     let mut hover_text = None;
     for i in 0..n {
@@ -762,6 +764,7 @@ pub fn running_total(
     let cache_key = {
         use std::hash::{Hash, Hasher};
         let mut h = std::collections::hash_map::DefaultHasher::new();
+        palette::text_scale(ui.ctx()).to_bits().hash(&mut h);
         c.plot.width().to_bits().hash(&mut h);
         c.plot.height().to_bits().hash(&mut h);
         r.first.hash(&mut h);

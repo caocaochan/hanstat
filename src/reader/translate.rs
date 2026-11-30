@@ -527,6 +527,7 @@ impl Translator {
             .constrain_to(screen)
             .show(ctx, |ui| {
                 *ui.visuals_mut() = th.visuals();
+                super::fonts::fix_text(ui);
                 let frame = egui::Frame::new()
                     .fill(bg)
                     .stroke(egui::Stroke::new(1.0, border))

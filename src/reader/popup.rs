@@ -1040,6 +1040,7 @@ impl Popup {
             .constrain_to(screen)
             .show(ctx, |ui| {
                 *ui.visuals_mut() = look.visuals();
+                super::fonts::fix_text(ui);
                 let frame = egui::Frame::new()
                     .fill(look.base)
                     .stroke(egui::Stroke::new(1.0, look.surface1))
@@ -1594,7 +1595,7 @@ fn card_button(
     };
     let p = ui.painter();
     p.rect_filled(rect, 5.0, bg);
-    let font = egui::FontId::proportional(rect.height() * 0.72);
+    let font = egui::FontId::new(rect.height() * 0.72, super::fonts::fixed(ui.ctx()));
     match super::icons::font(ui.ctx(), font.size, true) {
         // The check of a card added: Phosphor's, filled.
         Some(icon) if label == "\u{e182}" => {
@@ -1663,7 +1664,7 @@ fn header_text(
 fn freq_badge(ui: &mut egui::Ui, text: String, size: f32, look: &Look) -> egui::Response {
     let pad = vec2(5.0, 1.0);
     let line = (ui.max_rect().width() - 2.0 * pad.x).max(size);
-    let font = egui::FontId::proportional(size * 0.68);
+    let font = egui::FontId::new(size * 0.68, super::fonts::fixed(ui.ctx()));
     let galley = ui.fonts_mut(|f| f.layout(text, font, look.teal, line));
     let (rect, resp) = ui.allocate_exact_size(galley.size() + 2.0 * pad, Sense::hover());
     if ui.is_rect_visible(rect) {

@@ -11,7 +11,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 #[derive(Clone, Debug)]
@@ -436,6 +436,74 @@ pub(crate) fn set_base(defs: FontDefinitions) {
     let _ = BASE.set(defs);
 }
 
+/// The interface's text size ([`set_text_scale`]), as `f32` bits.
+static TEXT_SCALE: AtomicU32 = AtomicU32::new(0x3f80_0000);
+
+/// The family of text sized with the book (the popups, running heads): the
+/// interface's faces at their own size, whatever the interface's text size.
+const FIXED: &str = "reader-fixed";
+
+/// Draw the interface's text at `scale` times its size: every face of the
+/// app's fonts but the icons, so all sizes keep their proportions. Drops the
+/// reader's families, so not while a book is open (opening one installs them).
+pub(crate) fn set_text_scale(ctx: &egui::Context, scale: f32) {
+    TEXT_SCALE.store(scale.to_bits(), Ordering::Relaxed);
+    crate::palette::set_text_scale(ctx, scale);
+    if let Some(base) = BASE.get() {
+        let mut defs = base.clone();
+        scale_faces(&mut defs, scale);
+        ctx.set_fonts(defs);
+    }
+}
+
+/// Every face in `defs` but the icons', `scale` times its size.
+fn scale_faces(defs: &mut FontDefinitions, scale: f32) {
+    for (name, data) in &mut defs.font_data {
+        if !crate::icons::is_font(name) {
+            Arc::make_mut(data).tweak.scale *= scale;
+        }
+    }
+}
+
+/// The app's faces in `defs` back at their own size, for the image exports.
+pub(crate) fn unscale(defs: &mut FontDefinitions) {
+    if let Some(base) = BASE.get() {
+        unscale_to(base, defs);
+    }
+}
+
+fn unscale_to(base: &FontDefinitions, defs: &mut FontDefinitions) {
+    for (name, data) in &base.font_data {
+        if let Some(d) = defs.font_data.get_mut(name) {
+            *d = data.clone();
+        }
+    }
+}
+
+/// The family for text sized with the book ([`FIXED`]).
+pub(super) fn fixed(ctx: &egui::Context) -> FontFamily {
+    let family = FontFamily::Name(FIXED.into());
+    if crate::palette::text_scale(ctx) != 1.0
+        && ctx.fonts(|f| f.definitions().families.contains_key(&family))
+    {
+        family
+    } else {
+        FontFamily::Proportional
+    }
+}
+
+/// Text in `ui` (a popup sized with the book) in the [`fixed`] family.
+pub(super) fn fix_text(ui: &mut egui::Ui) {
+    let family = fixed(ui.ctx());
+    if family != FontFamily::Proportional {
+        for id in ui.style_mut().text_styles.values_mut() {
+            if id.family == FontFamily::Proportional {
+                id.family = family.clone();
+            }
+        }
+    }
+}
+
 /// Unicode Vertical Presentation Forms checked in each installed font's `cmap`,
 /// so vertical layout uses them only when the chosen primary font has the glyph
 /// (falling back to 90° rotation or optical positioning otherwise).
@@ -718,12 +786,40 @@ pub(super) fn definitions(
     sans: &str,
     generation: u64,
 ) -> (FontDefinitions, Installed) {
-    let mut defs = BASE.get().cloned().unwrap_or_default();
+    let base = BASE.get().cloned().unwrap_or_default();
+    let scale = f32::from_bits(TEXT_SCALE.load(Ordering::Relaxed));
+    definitions_at(base, scale, fams, serif, sans, generation)
+}
+
+/// [`definitions`], from the app's fonts with the interface's text at `scale`.
+fn definitions_at(
+    mut defs: FontDefinitions,
+    scale: f32,
+    fams: &[FamilyInfo],
+    serif: &str,
+    sans: &str,
+    generation: u64,
+) -> (FontDefinitions, Installed) {
     let fallback: Vec<String> = defs
         .families
         .get(&FontFamily::Proportional)
         .cloned()
         .unwrap_or_default();
+    // At another text size, the book keeps the faces at their own.
+    let fallback = if scale == 1.0 {
+        fallback
+    } else {
+        let own: Vec<_> = fallback
+            .iter()
+            .filter_map(|n| Some((format!("{FIXED}-{n}"), defs.font_data.get(n)?.clone())))
+            .collect();
+        scale_faces(&mut defs, scale);
+        let names: Vec<String> = own.iter().map(|(n, _)| n.clone()).collect();
+        defs.font_data.extend(own);
+        defs.families
+            .insert(FontFamily::Name(FIXED.into()), names.clone());
+        names
+    };
     let fallback_vert = wenkai_vert();
     // Share a single mmap when regular/bold or serif/sans come from the same file.
     let mut mapped: HashMap<PathBuf, egui::epaint::text::Blob> = HashMap::new();
@@ -801,6 +897,62 @@ pub(super) fn definitions(
 
 #[cfg(test)]
 mod tests {
+    use super::{FIXED, FontFamily, definitions_at, scale_faces};
+    use eframe::egui::{self, FontDefinitions, FontId};
+
+    /// Every size grows alike, and the icons stay as they are.
+    #[test]
+    fn text_scale_keeps_proportions_and_icons() {
+        let sizes = |scale: f32| {
+            let mut defs = FontDefinitions::default();
+            crate::icons::install(&mut defs);
+            scale_faces(&mut defs, scale);
+            let ctx = egui::Context::default();
+            ctx.set_fonts(defs);
+            let _ = ctx.run_ui(Default::default(), |_| {});
+            let width = |t: &str, id: FontId| {
+                ctx.fonts_mut(|f| {
+                    f.layout_no_wrap(t.to_owned(), id, egui::Color32::WHITE)
+                        .size()
+                        .x
+                })
+            };
+            let text = [10.5, 13.0, 19.0, 24.0]
+                .map(|s| width("Running words known", FontId::proportional(s)));
+            let icon = crate::icons::font(&ctx, 16.0, false).unwrap();
+            (text, width(&crate::icons::GEAR.to_string(), icon))
+        };
+        let (text, icon) = sizes(1.0);
+        for scale in [0.75, 1.25, 1.5] {
+            let (t, i) = sizes(scale);
+            for (a, b) in t.iter().zip(text) {
+                assert!((a / b / scale - 1.0).abs() < 0.03, "{scale}: {a} {b}");
+            }
+            assert_eq!(i, icon);
+        }
+    }
+
+    /// At another text size, the book's text and the popups' stay as they are.
+    #[test]
+    fn reader_families_are_not_scaled() {
+        let base = FontDefinitions::default();
+        let (defs, installed) = definitions_at(base.clone(), 1.5, &[], "", "", 0);
+        let ui = &defs.families[&FontFamily::Proportional];
+        let fixed = &defs.families[&FontFamily::Name(FIXED.into())];
+        assert_eq!(ui.len(), fixed.len());
+        assert!(defs.families[&installed.serif].ends_with(fixed));
+        for (u, x) in ui.iter().zip(fixed) {
+            let own = base.font_data[u].tweak.scale;
+            assert_eq!(defs.font_data[u].tweak.scale, own * 1.5);
+            assert_eq!(defs.font_data[x].tweak.scale, own);
+        }
+        let mut export = defs.clone();
+        super::unscale_to(&base, &mut export);
+        for u in ui {
+            assert_eq!(export.font_data[u], base.font_data[u]);
+        }
+    }
+
     #[test]
     #[cfg(windows)]
     fn finds_system_cjk_fonts() {

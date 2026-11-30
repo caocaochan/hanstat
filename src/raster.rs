@@ -106,6 +106,7 @@ pub(crate) fn lay_out_from<T>(
     mut draw: impl FnMut(&mut egui::Ui, &T),
 ) -> Scene {
     let ctx = egui::Context::default();
+    crate::reader::fonts::unscale(&mut defs);
     fonts(&mut defs);
     ctx.set_fonts(defs);
     ctx.set_theme(theme);

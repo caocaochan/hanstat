@@ -499,14 +499,14 @@ fn ring(ui: &mut Ui, done: f32, middle: &str, under: &str, hover: &str) {
         p.add(egui::Shape::line(points, Stroke::new(width, fill)));
     }
     p.text(
-        centre - vec2(0.0, 6.0),
+        centre - vec2(0.0, 6.0) * palette::text_scale(ui.ctx()),
         Align2::CENTER_CENTER,
         middle,
         palette::bold(24.0),
         c.text,
     );
     p.text(
-        centre + vec2(0.0, 15.0),
+        centre + vec2(0.0, 15.0) * palette::text_scale(ui.ctx()),
         Align2::CENTER_CENTER,
         under,
         FontId::proportional(11.0),
@@ -661,7 +661,7 @@ impl App {
                     let wide = w >= WIDE;
                     if let Some(hero) = books.first() {
                         let info = books_info.get(&hero.id).and_then(|i| i.as_ref());
-                        let today_w = if wide { TODAY_W } else { 0.0 };
+                        let today_w = if wide { palette::fit(ui, TODAY_W) } else { 0.0 };
                         ui.horizontal_top(|ui| {
                             ui.spacing_mut().item_spacing.x = 0.0;
                             let r = hero_cover(ui, hero, cover_of(&hero.id), &mut act);
@@ -1461,8 +1461,8 @@ fn shelf_row<'a>(
     set: &rs::TrackerSettings,
     act: &mut Option<Act>,
 ) {
-    let title_h = 36.0;
-    let h = SHELF_COVER.y + 12.0 + 3.0 + 10.0 + title_h + 4.0 + 14.0;
+    let title_h = palette::fit(ui, 36.0);
+    let h = SHELF_COVER.y + 12.0 + 3.0 + 10.0 + title_h + 4.0 + palette::fit(ui, 14.0);
     let w = shelf.len() as f32 * (SHELF_COVER.x + SHELF_GAP) - SHELF_GAP;
     let (area, _) = ui.allocate_exact_size(vec2(w, h), Sense::hover());
     let c = palette::cat();
@@ -1488,7 +1488,10 @@ fn shelf_row<'a>(
         if hovered && !menu_open {
             let pill = Rect::from_center_size(
                 pos2(drawn.center().x, drawn.max.y - 22.0),
-                vec2(84.0, 24.0),
+                vec2(
+                    palette::fit(ui, 84.0).min(SHELF_COVER.x - 8.0),
+                    palette::fit(ui, 24.0),
+                ),
             );
             let pr = ui.interact(pill, id.with("overview"), Sense::click());
             let fill = if pr.hovered() { c.surface1 } else { c.base };
@@ -1769,7 +1772,8 @@ fn welcome(ui: &mut Ui, act: &mut Option<Act>) {
         });
         ui.add_space(32.0);
         let c = palette::cat();
-        let (rect, resp) = ui.allocate_exact_size(vec2(w, 210.0), Sense::click());
+        let (rect, resp) =
+            ui.allocate_exact_size(vec2(w, 150.0 + palette::fit(ui, 60.0)), Sense::click());
         let dragging = ui.ctx().input(|i| !i.raw.hovered_files.is_empty());
         let lit = dragging || resp.hovered();
         let p = ui.painter();

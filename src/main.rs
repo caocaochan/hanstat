@@ -21,7 +21,7 @@ use hanstat::profile::{self, Profile};
 use hanstat::script::Variant;
 use hanstat::search;
 use hanstat::segment::SegmenterKind;
-use hanstat::settings::Settings;
+use hanstat::settings::{self, Settings};
 use hanstat::style;
 use hanstat::update::{self, Release};
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -139,6 +139,9 @@ fn main() -> eframe::Result {
             install_fonts(&cc.egui_ctx);
             let saved: Option<UiState> = cc.storage.and_then(|s| eframe::get_value(s, UI_KEY));
             let mut app = App::default();
+            if app.settings.text_scale() != 1.0 {
+                reader::fonts::set_text_scale(&cc.egui_ctx, app.settings.text_scale());
+            }
             let ui = saved.unwrap_or_default();
             app.window_size = ui.window_size.map(egui::Vec2::from);
             app.window_maximized = ui.window_maximized;
@@ -356,6 +359,7 @@ fn system_fonts() -> (PathBuf, &'static [SystemFont]) {
         ("simsun-extb", "simsunb.ttf", 0),    // SimSun-ExtB: Ext B (SIP)
         ("simsun-extg", "SimsunExtG.ttf", 0), // Ext G
         ("segoe-symbol", "seguisym.ttf", 0),
+        ("malgun", "malgun.ttf", 0), // Hangul
     ];
     (dir, candidates)
 }
@@ -804,6 +808,8 @@ struct App {
     /// `settings` changed by a drag still in progress: saved when it ends.
     settings_unsaved: bool,
     style_weight_draft: Option<f32>,
+    /// The UI font size being set in Settings, applied once the slider is released.
+    ui_text_draft: Option<f32>,
     toast: Option<(String, f64)>,
     /// An image export being drawn: its message when done.
     image_job: Option<Receiver<String>>,
@@ -1934,6 +1940,7 @@ impl Default for App {
             cpm: None,
             settings_unsaved: false,
             style_weight_draft: None,
+            ui_text_draft: None,
             toast: None,
             image_job: None,
             suggestions: None,
@@ -3365,8 +3372,43 @@ impl App {
             .id(egui::Id::unique("settings-window"))
             .open(&mut open)
             .default_width(480.0_f32.min(max_inner.x))
+            .min_width(palette::text_min_width(ctx, 480.0, max_inner.x))
             .default_height((max_inner.y * 0.85).min(640.0))
             .show(ctx, |ui| {
+            ui.strong("Appearance");
+            ui.horizontal(|ui| {
+                ui.label("UI font size");
+                let now = self.settings.text_scale();
+                let mut percent = (self.ui_text_draft.unwrap_or(now) * 100.0).round();
+                let (lo, hi) = (*settings::UI_TEXT.start(), *settings::UI_TEXT.end());
+                // Applied on release: the slider would move under the pointer.
+                let slider = egui::Slider::new(&mut percent, lo * 100.0..=hi * 100.0)
+                    .step_by(5.0)
+                    .fixed_decimals(0)
+                    .suffix("%")
+                    .update_while_editing(false);
+                let mut changed = ui.add(slider).changed();
+                if ui
+                    .add_enabled(percent != 100.0, egui::Button::new("Reset"))
+                    .clicked()
+                {
+                    percent = 100.0;
+                    changed = true;
+                }
+                if changed {
+                    self.ui_text_draft = Some(percent / 100.0);
+                    ui.ctx().request_repaint();
+                }
+            });
+            ui.label(
+                RichText::new(
+                    "Text only: icons, covers and pictures keep their size. \
+                     The text of books and of the dictionary popup has its own size, under Aa in the reader.",
+                )
+                .weak()
+                .small(),
+            );
+            ui.separator();
             ui.strong("Counting");
             if ui
                 .checkbox(
@@ -3814,6 +3856,14 @@ impl eframe::App for App {
             if let Some(weight) = self.style_weight_draft.take() {
                 self.settings.style_weight = weight;
                 self.settings_unsaved = true;
+            }
+            if self.reader.is_none()
+                && let Some(scale) = self.ui_text_draft.take()
+                && scale != self.settings.ui_text
+            {
+                self.settings.ui_text = scale;
+                self.settings_unsaved = true;
+                reader::fonts::set_text_scale(&ctx, self.settings.text_scale());
             }
             if std::mem::take(&mut self.plan.settings_dragged)
                 && let Err(e) = self.plan.settings.save()
@@ -4921,6 +4971,7 @@ impl App {
             .id(egui::Id::unique("known-window"))
             .open(&mut open)
             .default_width(560.0_f32.min(max_inner.x))
+            .min_width(palette::text_min_width(ctx, 560.0, max_inner.x))
             .default_height((max_inner.y * 0.85).min(680.0))
             .show(ctx, |ui| {
                 let k = &mut self.known;
@@ -5506,7 +5557,8 @@ fn section_card(ui: &mut egui::Ui, title: &str, body: impl FnOnce(&mut egui::Ui)
 fn share_bar(ui: &mut egui::Ui, label: &str, f: f32) {
     ui.horizontal(|ui| {
         let h = ui.spacing().interact_size.y;
-        let (r, _) = ui.allocate_exact_size(egui::vec2(64.0, h), egui::Sense::hover());
+        let (r, _) =
+            ui.allocate_exact_size(egui::vec2(palette::fit(ui, 64.0), h), egui::Sense::hover());
         let font = egui::TextStyle::Body.resolve(ui.style());
         let color = ui.visuals().text_color();
         ui.painter().text(
@@ -5516,7 +5568,7 @@ fn share_bar(ui: &mut egui::Ui, label: &str, f: f32) {
             font,
             color,
         );
-        let w = (ui.available_width() - 64.0).clamp(80.0, 320.0);
+        let w = (ui.available_width() - palette::fit(ui, 64.0)).clamp(80.0, 320.0);
         let (bar, _) = ui.allocate_exact_size(egui::vec2(w, 10.0), egui::Sense::hover());
         let c = palette::cat();
         ui.painter().rect_filled(bar, 5, c.surface0);
@@ -6087,18 +6139,23 @@ impl App {
             .id_salt("char-table-hscroll")
             .auto_shrink([false, false])
             .show(ui, |ui| {
+                let fit = palette::fitter(ui);
                 TableBuilder::new(ui)
                     // Cells otherwise inherit the top-down layout: text sits at the row top.
                     .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
                     .striped(true)
-                    .column(Column::exact(70.0))
-                    .column(Column::exact(70.0))
-                    .column(Column::exact(100.0))
-                    .column(Column::exact(90.0))
-                    .column(Column::exact(130.0))
-                    .column(Column::exact(if status.is_some() { 100.0 } else { 0.0 }))
+                    .column(Column::exact(fit(70.0)))
+                    .column(Column::exact(fit(70.0)))
+                    .column(Column::exact(fit(100.0)))
+                    .column(Column::exact(fit(90.0)))
+                    .column(Column::exact(fit(130.0)))
+                    .column(Column::exact(if status.is_some() {
+                        fit(100.0)
+                    } else {
+                        0.0
+                    }))
                     .column(Column::remainder().at_least(100.0))
-                    .header(24.0, |mut h| {
+                    .header(fit(24.0), |mut h| {
                         let heads: [SortHead<'_, CharCol>; 7] = [
                             (
                                 "Rank",
@@ -6148,7 +6205,7 @@ impl App {
                         }
                     })
                     .body(|body| {
-                        body.rows(26.0, rows.len(), |mut row| {
+                        body.rows(fit(26.0), rows.len(), |mut row| {
                             let i = rows[row.index()];
                             let (c, n) = r.char_freq[i];
                             row.col(|ui| {
@@ -6301,7 +6358,7 @@ impl App {
             && !rows.is_empty()
         {
             let last = rows.len() - 1;
-            let page = ((ui.available_height() / ROW_H) as isize - 2).max(1);
+            let page = ((ui.available_height() / palette::fit(ui, ROW_H)) as isize - 2).max(1);
             let (home, end, steps, copy) = ui.input_mut(|i| {
                 use egui::{Key, Modifiers};
                 let mut n = |key| i.count_and_consume_key(Modifiers::NONE, key) as isize;
@@ -6375,30 +6432,35 @@ impl App {
             .id_salt("word-table-hscroll")
             .auto_shrink([false, false])
             .show(ui, |ui| {
+                let fit = palette::fitter(ui);
                 let mut table = TableBuilder::new(ui)
                     // Cells otherwise inherit the top-down layout: text sits at the row top.
                     .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
                     .striped(true)
                     .sense(egui::Sense::click())
-                    .column(Column::exact(70.0))
-                    .column(Column::exact(30.0))
+                    .column(Column::exact(fit(70.0)))
+                    .column(Column::exact(fit(30.0)))
                     // Long words are cut off at its edge; drag it wider to see them.
                     .column(
-                        Column::initial(200.0)
+                        Column::initial(fit(200.0))
                             .at_least(100.0)
                             .resizable(true)
                             .clip(true),
                     )
-                    .column(Column::exact(100.0))
-                    .column(Column::exact(90.0))
-                    .column(Column::exact(130.0))
-                    .column(Column::exact(if status.is_some() { 100.0 } else { 0.0 }))
+                    .column(Column::exact(fit(100.0)))
+                    .column(Column::exact(fit(90.0)))
+                    .column(Column::exact(fit(130.0)))
+                    .column(Column::exact(if status.is_some() {
+                        fit(100.0)
+                    } else {
+                        0.0
+                    }))
                     .column(Column::remainder().at_least(80.0));
                 if moved && let Some(p) = pos {
                     table = table.scroll_to_row(p, None);
                 }
                 table
-                    .header(24.0, |mut h| {
+                    .header(fit(24.0), |mut h| {
                         let heads: [SortHead<'_, WordCol>; 8] = [
                             (
                                 "Rank",
@@ -6453,7 +6515,7 @@ impl App {
                         }
                     })
                     .body(|body| {
-                        body.rows(ROW_H, rows.len(), |mut row| {
+                        body.rows(fit(ROW_H), rows.len(), |mut row| {
                             let i = rows[row.index()];
                             let (w, n) = &r.word_freq[i];
                             row.set_selected(pos == Some(row.index()));
@@ -6616,26 +6678,27 @@ impl App {
             .id_salt("sections-table-hscroll")
             .auto_shrink([false, false])
             .show(ui, |ui| {
+                let fit = palette::fitter(ui);
                 TableBuilder::new(ui)
                     // Cells otherwise inherit the top-down layout: text sits at the row top.
                     .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
                     .striped(true)
-                    .column(Column::exact(42.0))
-                    .column(Column::exact(48.0))
+                    .column(Column::exact(fit(42.0)))
+                    .column(Column::exact(fit(48.0)))
                     .column(
-                        Column::initial(300.0)
+                        Column::initial(fit(300.0))
                             .at_least(120.0)
                             .resizable(true)
                             .clip(true),
                     )
-                    .column(Column::exact(84.0))
-                    .column(Column::exact(84.0))
-                    .column(Column::exact(88.0))
-                    .column(Column::exact(80.0))
-                    .column(Column::exact(84.0))
-                    .column(Column::exact(104.0))
-                    .column(Column::exact(92.0))
-                    .header(24.0, |mut h| {
+                    .column(Column::exact(fit(84.0)))
+                    .column(Column::exact(fit(84.0)))
+                    .column(Column::exact(fit(88.0)))
+                    .column(Column::exact(fit(80.0)))
+                    .column(Column::exact(fit(84.0)))
+                    .column(Column::exact(fit(104.0)))
+                    .column(Column::exact(fit(92.0)))
+                    .header(fit(24.0), |mut h| {
                         let heads: [SortHead<'_, SectionCol>; 10] = [
                             (
                                 &check,
@@ -6700,7 +6763,7 @@ impl App {
                         }
                     })
                     .body(|body| {
-                        body.rows(24.0, rows.len(), |mut row| {
+                        body.rows(fit(24.0), rows.len(), |mut row| {
                             let i = rows[row.index()];
                             let s = &r.sections[i];
                             row.col(|ui| {
@@ -6892,20 +6955,21 @@ impl App {
             .id_salt("suggest-table-hscroll")
             .auto_shrink([false, false])
             .show(ui, |ui| {
+        let fit = palette::fitter(ui);
         TableBuilder::new(ui)
             // Cells otherwise inherit the top-down layout: text sits at the row top.
             .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
             .striped(true)
             .column(Column::exact(42.0))
             .column(Column::exact(30.0))
-            .column(Column::exact(150.0))
-            .column(Column::exact(if merged.is_some() { 100.0 } else { 0.0 }))
-            .column(Column::exact(115.0))
-            .column(Column::exact(110.0))
-            .column(Column::exact(115.0))
-            .column(Column::exact(155.0))
+            .column(Column::exact(fit(150.0)))
+            .column(Column::exact(if merged.is_some() { fit(100.0) } else { 0.0 }))
+            .column(Column::exact(fit(115.0)))
+            .column(Column::exact(fit(110.0)))
+            .column(Column::exact(fit(115.0)))
+            .column(Column::exact(fit(155.0)))
             .column(Column::remainder().at_least(120.0))
-            .header(24.0, |mut h| {
+            .header(fit(24.0), |mut h| {
                 let heads: [SortHead<'_, SuggestCol>; 9] = [
                     (
                         &check,
@@ -6966,7 +7030,7 @@ impl App {
                 }
             })
             .body(|body| {
-                body.rows(26.0, rows.len(), |mut row| {
+                body.rows(fit(26.0), rows.len(), |mut row| {
                     let c = &cands[rows[row.index()]];
                     row.col(|ui| {
                         let mut v = self.selected.contains(&c.word);
@@ -9220,8 +9284,11 @@ impl App {
         // The other columns: #, the writing style, five or six figures, and the
         // buttons' least width (with room on the right for the vertical scrollbar).
         let figures = if fixed { 5 } else { 6 };
-        let others =
-            88.0 + 96.0 * figures as f32 + PLAN_ACTIONS_COL + if style_on { 130.0 } else { 0.0 };
+        let fit = palette::fitter(ui);
+        let others = fit(88.0
+            + 96.0 * figures as f32
+            + PLAN_ACTIONS_COL
+            + if style_on { 130.0 } else { 0.0 });
         let book_w = title_column_width(
             ui,
             // Every step, not the search's: the columns stay put while typing.
@@ -9234,7 +9301,7 @@ impl App {
             .auto_shrink([false, true])
             .show(ui, |ui| {
         plan_table_builder(ui, table_h, book_w, style_on, figures)
-            .header(24.0, |mut h| {
+            .header(fit(24.0), |mut h| {
                 let mut heads: Vec<(&str, &str)> = if reading_mode { vec![
                     ("#", "Reading order. \u{e13c}\u{e136} set your own order; the planner's is shown alongside. A book you have started comes first (\u{e0e6})"),
                     ("Book", "Click a title to open the book"),
@@ -9285,7 +9352,7 @@ impl App {
                 }
             })
             .body(|body| {
-                body.rows(COVER_ROW, shown.len(), |mut row| {
+                body.rows(fit(COVER_ROW), shown.len(), |mut row| {
                     let i = shown[row.index()];
                     let s = &path.steps[i];
                     let b = &lib.books[s.book];
@@ -9775,6 +9842,7 @@ fn title_column_width<'a>(
         use std::hash::{Hash, Hasher};
         let mut h = std::collections::hash_map::DefaultHasher::new();
         font.size.to_bits().hash(&mut h);
+        palette::text_scale(ui.ctx()).to_bits().hash(&mut h);
         list.len().hash(&mut h);
         for t in &list {
             t.hash(&mut h);
@@ -9824,16 +9892,17 @@ fn plan_table_builder(
     style_on: bool,
     figures: usize,
 ) -> TableBuilder<'_> {
+    let fit = palette::fitter(ui);
     TableBuilder::new(ui)
         .id_salt("plan_table")
         .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
         .striped(true)
         .max_scroll_height(table_h)
-        .column(Column::exact(88.0))
+        .column(Column::exact(fit(88.0)))
         .column(Column::exact(book_w).clip(true))
-        .columns(Column::exact(130.0), style_on as usize)
-        .columns(Column::exact(96.0), figures)
-        .column(Column::remainder().at_least(PLAN_ACTIONS_COL))
+        .columns(Column::exact(fit(130.0)), style_on as usize)
+        .columns(Column::exact(fit(96.0)), figures)
+        .column(Column::remainder().at_least(fit(PLAN_ACTIONS_COL)))
 }
 
 fn cmp_opt<T: Ord>(a: Option<T>, b: Option<T>, desc: bool) -> std::cmp::Ordering {

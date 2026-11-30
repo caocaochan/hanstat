@@ -2079,7 +2079,7 @@ impl Reader {
                     }
                 }
                 // Running head and folio.
-                let small = egui::FontId::proportional((self.settings.size * 0.62).max(11.0));
+                let small = egui::FontId::new((self.settings.size * 0.62).max(11.0), fonts::fixed(&ctx));
                 if let Some(t) = &label {
                     let mut job = egui::text::LayoutJob::simple_singleline(
                         t.to_string(),
@@ -2114,7 +2114,7 @@ impl Reader {
             }
             // Clicking the session pauses or starts timing, or opens Stats when listening.
             if let Some(line) = &stats_line {
-                let small = egui::FontId::proportional((self.settings.size * 0.62).max(11.0));
+                let small = egui::FontId::new((self.settings.size * 0.62).max(11.0), fonts::fixed(&ctx));
                 let parts = Self::draw_stats_line(ui, th, &g, step, line, &small);
                 for (i, (r, hover, click)) in parts.into_iter().enumerate() {
                     let sense = if click {
