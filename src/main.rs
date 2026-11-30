@@ -3403,7 +3403,7 @@ impl App {
                     let by_hand = s.cpm_by_hand || measured.is_none();
                     if by_hand {
                         changed |= ui
-                            .add(egui::DragValue::new(&mut s.cpm).range(50.0..=2000.0).speed(5.0).suffix(" chars/min"))
+                            .add(egui::DragValue::new(&mut s.cpm).range(1.0..=2000.0).speed(5.0).suffix(" chars/min"))
                             .on_hover_text("Chinese characters per minute")
                             .changed();
                     } else {
@@ -5861,7 +5861,7 @@ impl App {
                         let default = default_cpm;
                         let mins = r.han_total as f64 / self.cpm.unwrap_or(default) as f64;
                         ui.label(format!("{}h {:02}m at", (mins / 60.0) as u64, (mins % 60.0) as u64));
-                        speed_input(ui, &mut self.cpm, default, 50.0..=2000.0, 5.0, " chars/min");
+                        speed_input(ui, &mut self.cpm, default, 1.0..=2000.0, 5.0, " chars/min");
                     });
                     ui.end_row();
                     if let Some(id) = self.report_id.as_deref() {

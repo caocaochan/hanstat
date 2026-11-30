@@ -1,5 +1,11 @@
 # Changelog
 
+## [2026.11.30.01] - 2026-11-30
+
+### Changed
+
+- **Lower minimum reading speed.** The reading speed in Settings and on a book’s Overview can now be set as low as 1 character a minute, instead of 50.
+
 ## [2026.11.30.00] - 2026-11-30
 
 ### Fixed
