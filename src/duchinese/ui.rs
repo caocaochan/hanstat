@@ -7,7 +7,7 @@
 use super::api::Session;
 use super::data::{Course, Lesson, Level};
 use super::store::{self, Estimate, Record, Records};
-use super::worker::{Account, EstimateInputs, Event, Make, Task, Worker};
+use super::worker::{Account, CatalogueRequest, EstimateInputs, Event, Make, Task, Worker};
 use crate::icons::{self, ARROW_CLOCKWISE, FOLDER_OPEN, MAGNIFYING_GLASS, WARNING, X};
 use crate::reader::Notice;
 use crate::{App, BatchMode, palette};
@@ -795,7 +795,7 @@ impl App {
             self.du.catalogue_asked = true;
             self.du.catalogue_busy = true;
             self.du.catalogue_error = None;
-            self.du.push(ctx, Task::Catalogue { force: false });
+            self.du.push(ctx, Task::Catalogue(CatalogueRequest::Open));
             if self.du.account.signed_in.is_none() {
                 self.du.push(ctx, Task::Verify);
             }
@@ -1088,7 +1088,7 @@ impl App {
         let mut read: Option<Record> = None;
         let mut add_to_library: Option<PathBuf> = None;
         let mut sign_out = false;
-        let mut refresh = false;
+        let mut refresh = None;
         let mut settings_changed = false;
         let now = hanstat::history::now();
         let bounds = palette::popup_bounds(ctx);
@@ -1151,7 +1151,7 @@ impl App {
                             .on_disabled_hover_text("Catalogue refresh in progress")
                             .clicked()
                         {
-                            refresh = true;
+                            refresh = Some(CatalogueRequest::Refresh);
                         }
                         if self.du.catalogue_busy {
                             palette::spinner(ui);
@@ -1216,7 +1216,9 @@ impl App {
                 if let Some(error) = &self.du.catalogue_error {
                     ui.horizontal_wrapped(|ui| {
                         ui.colored_label(palette::error(), error);
-                        refresh |= ui.button("Retry").clicked();
+                        if ui.button("Retry").clicked() {
+                            refresh = Some(CatalogueRequest::Retry);
+                        }
                     });
                 } else if self.du.catalogue.is_empty() && self.du.catalogue_busy {
                     ui.horizontal(|ui| {
@@ -1468,10 +1470,12 @@ impl App {
         if settings_changed && let Err(e) = self.settings.save() {
             self.set_error("settings", e);
         }
-        if refresh && !self.du.catalogue_busy {
+        if let Some(request) = refresh
+            && !self.du.catalogue_busy
+        {
             self.du.catalogue_busy = true;
             self.du.catalogue_error = None;
-            self.du.push(ctx, Task::Catalogue { force: true });
+            self.du.push(ctx, Task::Catalogue(request));
         }
         if sign_out {
             self.du.push(ctx, Task::SignOut);

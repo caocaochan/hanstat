@@ -13,6 +13,7 @@ use crate::secret::Slot;
 use eframe::egui;
 use hanstat::anki::{BookCoverage, Knowledge};
 use hanstat::segment::SegmenterKind;
+use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -71,10 +72,15 @@ pub struct Make {
     pub folder: PathBuf,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum CatalogueRequest {
+    Open,
+    Retry,
+    Refresh,
+}
+
 pub enum Task {
-    Catalogue {
-        force: bool,
-    },
+    Catalogue(CatalogueRequest),
     ArticlePage(Box<ArticleScan>),
     Cover(Course),
     /// Fetch a story's chapters and build it as a new book.
@@ -495,7 +501,7 @@ fn save_session(s: &Shared) -> Result<(), String> {
 
 fn run(s: &Shared, task: Task) -> Option<Box<ArticleScan>> {
     match task {
-        Task::Catalogue { force } => return catalogue(s, force),
+        Task::Catalogue(request) => return catalogue(s, request),
         Task::ArticlePage(mut scan) => match scan.next_page(s) {
             Ok(true) => return Some(scan),
             Ok(false) => s.send(Event::CatalogueFinished(Ok(()))),
@@ -624,11 +630,14 @@ fn run(s: &Shared, task: Task) -> Option<Box<ArticleScan>> {
 
 /// Keep a refresh in progress between requests so imports, audio and covers
 /// are usable while the worker walks the archive.
+#[derive(Serialize, Deserialize)]
 pub struct ArticleScan {
     cat: Catalogue,
     next: String,
     pages: HashSet<String>,
+    #[serde(skip)]
     seen: HashSet<u64>,
+    #[serde(skip)]
     first_load: bool,
 }
 
@@ -641,36 +650,79 @@ fn show_catalogue(s: &Shared, courses: Vec<Course>, _fetched: u64) {
 }
 
 impl ArticleScan {
+    fn save_checkpoint(&self, s: &Shared) {
+        if let Err(e) = store::write_catalogue_json(&s.root, "article-scan.json", self) {
+            s.send(Event::Failed {
+                course: None,
+                error: format!("Could not save DuChinese scan progress: {e}"),
+            });
+        }
+    }
+
+    fn resume(s: &Shared) -> Option<Box<Self>> {
+        let bytes = store::read_cached(&s.root.join("article-scan.json"))?;
+        let mut scan: Self = serde_json::from_slice(&bytes).ok()?;
+        if scan.next.is_empty() || scan.pages.contains(&scan.next) {
+            return None;
+        }
+        scan.first_load = true;
+        scan.seen = scan.cat.courses.iter().map(|c| c.id).collect();
+        show_catalogue(s, scan.cat.courses.clone(), scan.cat.fetched);
+        Some(Box::new(scan))
+    }
+
     fn next_page(&mut self, s: &Shared) -> Result<bool, Error> {
-        if !self.pages.insert(self.next.clone()) {
+        let (articles, next) = s.client.article_page(&self.next)?;
+        self.accept_page(s, articles, next)
+    }
+
+    fn accept_page(
+        &mut self,
+        s: &Shared,
+        articles: Vec<Course>,
+        next: Option<String>,
+    ) -> Result<bool, Error> {
+        self.pages.insert(self.next.clone());
+        if next.as_ref().is_some_and(|url| self.pages.contains(url)) {
             return Err(Error::Other(
                 "DuChinese repeated an article catalogue page".into(),
             ));
         }
-        let (articles, next) = s.client.article_page(&self.next)?;
         self.cat
             .courses
             .extend(articles.into_iter().filter(|a| self.seen.insert(a.id)));
         if let Some(next) = next {
             self.next = next;
             if self.first_load && (self.pages.len() == 1 || self.pages.len().is_multiple_of(10)) {
+                self.save_checkpoint(s);
                 show_catalogue(s, self.cat.courses.clone(), self.cat.fetched);
             }
             return Ok(true);
         }
         self.cat.includes_articles = true;
-        let _ = self.cat.save(&s.root);
+        self.cat.fetched = hanstat::history::now();
+        let saved = self.cat.save(&s.root);
         show_catalogue(s, std::mem::take(&mut self.cat.courses), self.cat.fetched);
+        saved.map_err(Error::Other)?;
+        let _ = std::fs::remove_file(s.root.join("article-scan.json"));
         Ok(false)
     }
 }
 
-fn catalogue(s: &Shared, force: bool) -> Option<Box<ArticleScan>> {
+fn catalogue(s: &Shared, request: CatalogueRequest) -> Option<Box<ArticleScan>> {
     let cached = Catalogue::load(&s.root);
     let now = hanstat::history::now();
+    if !cached.includes_articles
+        && request != CatalogueRequest::Refresh
+        && let Some(scan) = ArticleScan::resume(s)
+    {
+        return Some(scan);
+    }
     if !cached.courses.is_empty() {
         show_catalogue(s, cached.courses.clone(), cached.fetched);
-        if !force && cached.includes_articles && now.saturating_sub(cached.fetched) < CATALOGUE_FOR
+        if request == CatalogueRequest::Open
+            && cached.includes_articles
+            && now.saturating_sub(cached.fetched) < CATALOGUE_FOR
         {
             s.send(Event::CatalogueFinished(Ok(())));
             return None;
@@ -697,7 +749,7 @@ fn catalogue(s: &Shared, force: bool) -> Option<Box<ArticleScan>> {
     let mut visible = courses.clone();
     visible.extend(cached.courses.into_iter().filter(|c| c.article.is_some()));
     show_catalogue(s, visible, now);
-    Some(Box::new(ArticleScan {
+    let scan = Box::new(ArticleScan {
         cat: Catalogue {
             fetched: now,
             courses,
@@ -707,7 +759,11 @@ fn catalogue(s: &Shared, force: bool) -> Option<Box<ArticleScan>> {
         next: super::api::ARTICLES.to_owned(),
         pages: HashSet::new(),
         first_load: !cached.includes_articles,
-    }))
+    });
+    if scan.first_load {
+        scan.save_checkpoint(s);
+    }
+    Some(scan)
 }
 
 /// Fetch the texts (and, if `audio`, native audio) of `lessons` that are
@@ -1227,19 +1283,77 @@ mod tests {
         }
     }
 
-    #[test]
-    #[ignore = "reads the live public DuChinese catalogue"]
-    fn standalone_archive_live() {
-        let dir = tempfile::tempdir().unwrap();
+    fn test_shared(root: PathBuf) -> (Shared, Receiver<Event>) {
         let (tx, rx) = channel();
         let s = Shared {
             client: Client::new(Session::default()),
-            root: dir.path().join("cache"),
+            root,
             tx,
             ctx: egui::Context::default(),
             account: Mutex::new(Account::default()),
         };
-        let mut scan = catalogue(&s, true).expect("series catalogue");
+        (s, rx)
+    }
+
+    #[test]
+    fn interrupted_scan_resumes_the_saved_page_and_finishes_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let (s, rx) = test_shared(dir.path().into());
+        let item = |id| Course {
+            id,
+            ..Default::default()
+        };
+        let mut scan = ArticleScan {
+            cat: Catalogue {
+                courses: vec![item(0)],
+                ..Default::default()
+            },
+            next: "page1".to_owned(),
+            pages: HashSet::new(),
+            seen: HashSet::from([0]),
+            first_load: true,
+        };
+        for i in 1..=13 {
+            assert!(
+                scan.accept_page(&s, vec![item(i)], Some(format!("page{}", i + 1)))
+                    .unwrap()
+            );
+        }
+        drop(scan);
+        drop(rx);
+        let (s, rx) = test_shared(dir.path().into());
+        let mut resumed = catalogue(&s, CatalogueRequest::Open).unwrap();
+        assert_eq!(resumed.next, "page11");
+        assert_eq!(resumed.pages.len(), 10);
+        assert!(
+            matches!(rx.try_recv(), Ok(Event::Catalogue { courses, .. }) if courses.len() == 11)
+        );
+        assert!(
+            !resumed
+                .accept_page(&s, vec![item(10), item(11)], None)
+                .unwrap()
+        );
+        assert!(!s.root.join("article-scan.json").exists());
+        let complete = Catalogue::load(&s.root);
+        assert!(complete.includes_articles);
+        assert_eq!(
+            complete.courses.iter().map(|c| c.id).collect::<Vec<_>>(),
+            (0..=11).collect::<Vec<_>>()
+        );
+        assert!(catalogue(&s, CatalogueRequest::Open).is_none());
+    }
+
+    #[test]
+    #[ignore = "reads the live public DuChinese catalogue"]
+    fn standalone_archive_live() {
+        let dir = tempfile::tempdir().unwrap();
+        let (s, rx) = test_shared(dir.path().join("cache"));
+        let mut scan = catalogue(&s, CatalogueRequest::Refresh).expect("series catalogue");
+        assert!(scan.next_page(&s).unwrap());
+        let cursor = scan.next.clone();
+        drop(scan);
+        let mut scan = catalogue(&s, CatalogueRequest::Open).expect("saved article scan");
+        assert_eq!(scan.next, cursor);
         while scan.next_page(&s).unwrap() {}
         let cached = Catalogue::load(&s.root);
         assert!(cached.includes_articles);
@@ -1339,7 +1453,7 @@ mod tests {
             &mut |e| matches!(e, Event::Account(a) if a.loaded),
         );
 
-        w.push(Task::Catalogue { force: true });
+        w.push(Task::Catalogue(CatalogueRequest::Refresh));
         let mut courses = Vec::new();
         wait("catalogue", &mut |e| match e {
             Event::Catalogue {

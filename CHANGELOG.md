@@ -1,5 +1,11 @@
 # Changelog
 
+## [2026.11.30.05] - 2026-11-30
+
+### Changed
+
+- **DuChinese catalogue discovery resumes after an interruption.** Hanstat saves the series list, the first article page and every tenth page. Reopening the downloader or choosing **Retry** shows the saved entries immediately and continues from the last checkpoint.
+
 ## [2026.11.30.04] - 2026-11-30
 
 ### Added

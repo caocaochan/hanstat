@@ -212,8 +212,22 @@ impl Catalogue {
     }
 
     pub fn save(&self, root: &Path) -> Result<(), String> {
-        write_atomic(&Self::path(root), &serde_json::to_vec(self).unwrap())
+        write_catalogue_json(root, "catalogue.json", self)
     }
+}
+
+/// Replace completed catalogues and scan checkpoints only after the entire
+/// snapshot has been written. Each writer gets its own temporary file.
+pub fn write_catalogue_json(root: &Path, name: &str, value: &impl Serialize) -> Result<(), String> {
+    let path = root.join(name);
+    let write = || -> std::io::Result<()> {
+        std::fs::create_dir_all(root)?;
+        let mut tmp = tempfile::NamedTempFile::new_in(root)?;
+        std::io::Write::write_all(&mut tmp, &serde_json::to_vec(value)?)?;
+        tmp.persist(&path)?;
+        Ok(())
+    };
+    write().map_err(|e| format!("{}: {e}", path.display()))
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
