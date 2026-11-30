@@ -1,5 +1,13 @@
 # Changelog
 
+## [2026.11.30.02] - 2026-11-30
+
+### Added
+
+- **Highlighted words in the Reader.** **Aa › Highlight words** marks the words you don't know yet, or words by their status in Anki: not in Anki, new, learning, young and mature, each of which you can turn on or off. Choose an underline or a coloured background; the colours come from the reader's theme. Names are left alone, and a word you mark known or add to Anki from the popup changes at once.
+- **HSK 3.0 of 2021.** The vocabulary HSK 3.0 was first published with (GF 0025-2021) can be ticked level by level under Known words, alongside or instead of the 2025 lists. The command line has `--hsk2021 N`.
+- **Mark a book read without its words.** Untick **Count as known** in the Mark read window to take a book off the reading path without counting any of its words as known.
+
 ## [2026.11.30.01] - 2026-11-30
 
 ### Changed

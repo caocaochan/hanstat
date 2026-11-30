@@ -3932,10 +3932,24 @@ impl eframe::App for App {
             r.cpm_by_hand = by_hand;
             r.notice = notice;
             r.set_known(self.known.merged.clone(), self.known.marked_set.clone());
+            let anki_on = self.anki.settings.enabled;
+            r.set_anki(
+                self.anki.knowledge.as_ref().filter(|_| anki_on),
+                anki_on && self.anki.knowledge.is_none() && self.anki.rx.is_some(),
+            );
+            if r.wants_word_setup() {
+                r.set_word_setup(reader::WordSetup {
+                    profile: self.history.profile(r.book_id()),
+                    user_words: self.user_words.clone(),
+                    known_words: self.known.settings.segmenter_words(),
+                });
+            }
             let open = r.ui(ui);
             let toggles = r.take_known_toggles();
             if !toggles.is_empty() {
-                // Marked in the popup: saved, and coverage brought up to date.
+                // Marked in the popup: saved, and coverage brought up to date
+                // (the marks on the pages too, next frame).
+                ctx.request_repaint();
                 self.edit_known(&ctx, |k| {
                     let mut changed = false;
                     for (w, on) in &toggles {
@@ -4170,7 +4184,7 @@ impl eframe::App for App {
                     } else {
                         format!("{LIST_CHECKS} Known: {}", self.known.settings.label())
                     };
-                    let hover = "Mark HSK 3.0, HSK 2.0 or TOCFL levels and imported word lists as known, in addition to your Anki cards";
+                    let hover = "Mark HSK 3.0 (2025 or 2021), HSK 2.0 or TOCFL levels and imported word lists as known, in addition to your Anki cards";
                     if ui
                         .selectable_label(self.known.window, icons::rich(ui, label))
                         .on_hover_text(self.shortcuts.hint(&ctx, Action::KnownWords, hover))
@@ -4910,7 +4924,7 @@ impl App {
             .show(ctx, |ui| {
                 let k = &mut self.known;
                 let bands = &known::BANDS;
-                ui.strong("HSK 3.0 vocabulary");
+                ui.strong("HSK 3.0 vocabulary (2025)");
                 ui.label(
                     RichText::new(
                         "《HSK 考试大纲》, released November 2025 (exams from July 2026). Tick each level whose new words you know; levels 7–9 share one list.",
@@ -4951,6 +4965,54 @@ impl App {
                     }
                     if ui.small_button("None").clicked() && !k.settings.levels.is_empty() {
                         k.settings.levels.clear();
+                        changed = true;
+                    }
+                });
+                ui.add_space(6.0);
+                ui.strong("HSK 3.0 vocabulary (2021)");
+                ui.label(
+                    RichText::new(
+                        "《国际中文教育中文水平等级标准》 (GF 0025-2021): the lists HSK 3.0 was first published with, before the 2025 syllabus revised them. \
+                         Tick each level whose new words you know, alongside or instead of the 2025 lists; levels 7–9 share one list.",
+                    )
+                    .weak(),
+                );
+                ui.horizontal_wrapped(|ui| {
+                    let mut cum = 0;
+                    for &b in bands {
+                        let n = known::hsk2021_count(b);
+                        cum += n;
+                        let mut v = k.settings.hsk2021_on(b);
+                        if ui
+                            .checkbox(&mut v, format!("{} ({})", known::band_label(b), fmt_int(n as u64)))
+                            .on_hover_text(format!(
+                                "2021 list: {} words introduced at this level; {} up to and including it",
+                                fmt_int(n as u64),
+                                fmt_int(cum as u64)
+                            ))
+                            .changed()
+                        {
+                            k.settings.set_hsk2021(b, v);
+                            changed = true;
+                        }
+                    }
+                });
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(RichText::new("All up to:").weak());
+                    for (i, &b) in bands.iter().enumerate() {
+                        let label = known::band_label(b);
+                        let short = label.trim_start_matches("HSK ");
+                        if ui
+                            .small_button(short)
+                            .on_hover_text(format!("Tick HSK 1 to {label} (2021) only"))
+                            .clicked()
+                        {
+                            k.settings.hsk2021 = bands[..=i].to_vec();
+                            changed = true;
+                        }
+                    }
+                    if ui.small_button("None").clicked() && !k.settings.hsk2021.is_empty() {
+                        k.settings.hsk2021.clear();
                         changed = true;
                     }
                 });
@@ -5158,15 +5220,20 @@ impl App {
                         .show(ui, |ui| {
                             ui.horizontal_wrapped(|ui| {
                                 for b in k.settings.read.iter().rev() {
-                                    let button = ui
-                                        .small_button(icons::rich(ui, format!("{} {X}", b.title)))
-                                        .on_hover_text(format!(
+                                    let hover = if b.no_words {
+                                        format!("None of its words counted as known, marked read {}. Click to unmark the book.", history::date(b.read))
+                                    } else {
+                                        format!(
                                             "{} ({}% of those read {}+ times), marked read {}. Click to unmark the book and take back its words.",
                                             plural(b.words.len() as u64, "word"),
                                             b.percent,
                                             b.min_count,
                                             history::date(b.read)
-                                        ));
+                                        )
+                                    };
+                                    let button = ui
+                                        .small_button(icons::rich(ui, format!("{} {X}", b.title)))
+                                        .on_hover_text(hover);
                                     if palette::confirm_action(&button, format!("Unmark “{}” as read and take back the words it taught?", b.title), "Unmark book") {
                                         unread = Some(b.id.clone());
                                     }

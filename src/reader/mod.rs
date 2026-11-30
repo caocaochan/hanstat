@@ -28,6 +28,7 @@ mod tracker;
 mod translate;
 mod tree;
 mod tts;
+mod words;
 pub(crate) use stats_ui::mins as stats_mins;
 pub(crate) use tts::audiobook::hbook;
 pub(crate) use tts::audiobook::{Action as AudiobookAction, Audiobook};
@@ -43,6 +44,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 pub(crate) use popup::DictionarySession;
+pub(crate) use words::Setup as WordSetup;
 
 pub(crate) fn prefetch(ctx: &egui::Context, dictionary: &mut DictionarySession) {
     fonts::prefetch();
@@ -120,6 +122,8 @@ struct Settings {
     /// was, Catppuccin Mocha.
     #[serde(default = "popup_theme_before")]
     popup_theme: String,
+    /// Words marked on the pages: unknown ones, or all by Anki status.
+    words: words::MarkSettings,
     /// Where each book was left, by its Library id: kept from before the
     /// reading-stats database, and used again only if it can't be read.
     positions: HashMap<String, Position>,
@@ -172,6 +176,7 @@ impl Default for Settings {
             autohide_bar: false,
             theme: theme::THEMES[0].id.to_owned(),
             popup_theme: popup::SAME_AS_PAGES.to_owned(),
+            words: words::MarkSettings::default(),
             positions: HashMap::new(),
             lookup_key: popup::LookupKey::Shift,
             freq_sort: None,
@@ -249,6 +254,8 @@ struct Probe {
     serif_item: Option<(Rect, String)>,
     /// The Vertical radio button, while the panel is open.
     vertical: Option<Rect>,
+    /// The word marks' radio buttons and boxes, by label, while the panel is open.
+    marks: Vec<(&'static str, Rect)>,
     contents: Option<Rect>,
     /// The contents menu is open: its sixth entry.
     toc_item: Option<Rect>,
@@ -410,6 +417,8 @@ pub struct Reader {
     /// set by the app each frame, and its button clicked.
     pub notice: Option<Notice>,
     notice_clicked: bool,
+    /// The words marked on the pages.
+    words: words::Words,
     /// Ctrl+F: the search sidebar and its results.
     search: search::Search,
     /// A search result is shown: where reading was. Until Back (or "Keep
@@ -579,7 +588,9 @@ impl Reader {
         let search = search::Search::new(chapters.clone(), ctx, settings.search_width);
         let dirty = migrated || crate::reading_stats::is_hidden_recent(&book_id);
         let chapter_names = chapter_labels(&epub, &toc_labels);
+        let words = words::Words::new(chapters.clone(), chapters_built.clone(), traditional, ctx);
         Ok(Reader {
+            words,
             search,
             peek: None,
             search_hit: None,
@@ -1157,7 +1168,24 @@ impl Reader {
         known: Option<Arc<hanstat::anki::Knowledge>>,
         marked: Arc<std::collections::HashSet<String>>,
     ) {
+        self.words.set_known(known.as_ref());
         self.dict.set_known(known, marked);
+    }
+
+    /// The words in Anki alone, each frame (`None`: not used), for the marks
+    /// on the pages; `pending`: the collection is still being read.
+    pub fn set_anki(&mut self, anki: Option<&Arc<hanstat::anki::Knowledge>>, pending: bool) {
+        self.words.set_anki(anki, pending);
+    }
+
+    /// Words are to be marked and the app hasn't given the book's word data
+    /// yet ([`Self::set_word_setup`]).
+    pub fn wants_word_setup(&self) -> bool {
+        self.words.wants_setup(self.settings.words.mode)
+    }
+
+    pub fn set_word_setup(&mut self, s: WordSetup) {
+        self.words.set_setup(s);
     }
 
     /// Words marked known (true) or unmarked in the popup since last asked.
@@ -1455,6 +1483,9 @@ impl Reader {
         self.dict.size = self.settings.popup_size.map(|[w, h]| vec2(w, h));
         self.dict.theme.clone_from(&self.settings.popup_theme);
         self.dict.poll();
+        for w in self.dict.cards.take_added() {
+            self.words.add_new(&w);
+        }
         self.dict.anchor = None;
         self.translator.poll();
         self.translator.anchor = None;
@@ -1948,6 +1979,21 @@ impl Reader {
             let highlight = self.dict.highlight(self.spine);
             let translated = self.translator.highlight(self.spine);
             let stats_line = self.stats_line(crate::reading_stats::now());
+            let marked = self
+                .words
+                .frame(&self.settings.words)
+                .then(|| self.chapter(self.spine))
+                .flatten();
+            if marked.is_some() {
+                let mut shown = sides
+                    .iter()
+                    .map(|s| l.page_src(s.0))
+                    .filter(|r| !r.is_empty());
+                if let Some(first) = shown.next() {
+                    let end = shown.next_back().map_or(first.end, |r| r.end);
+                    self.words.want(self.spine, first.start..end);
+                }
+            }
             for side in 0..step {
                 let page_rect = g.pages[side];
                 draw_page(ui, th, page_rect, side, g.spread);
@@ -1968,6 +2014,10 @@ impl Reader {
                 } else {
                     vec2(1.0, 0.0)
                 };
+                let mut marks = marked.as_ref().and_then(|ch| {
+                    self.words
+                        .page(th, &l, ch, spine, idx, off, ppp, self.settings.size)
+                });
                 if let Some(r) = &reading {
                     for r in l.char_rects(idx, r.clone()) {
                         painter.rect_filled(
@@ -1995,6 +2045,12 @@ impl Reader {
                 for (i, spoiler) in items {
                     if spoiler.is_some_and(|id| !self.revealed_spoilers.contains(&(spine, id))) {
                         continue;
+                    }
+                    // The words' marks go over the book's boxes, under its text.
+                    if marks.is_some()
+                        && !matches!(l.items[i], Item::Fill { .. } | Item::Frame { .. })
+                    {
+                        painter.extend(marks.take().map(egui::Shape::Mesh));
                     }
                     paint_item(&mut self.images, th, &painter, &l.items[i], off, ppp);
                 }
@@ -2909,6 +2965,7 @@ impl Reader {
             self.probe.serif_box = None;
             self.probe.serif_item = None;
             self.probe.vertical = None;
+            self.probe.marks.clear();
         }
         let mut changed = false;
         let mut open = self.settings_open;
@@ -2921,7 +2978,7 @@ impl Reader {
             crate::palette::resizable_scroll_popup(
                 ui,
                 "reader-settings-box",
-                vec2(400.0, 440.0),
+                vec2(400.0, 540.0),
                 vec2(260.0, 160.0),
                 max,
                 |ui| {
@@ -2939,6 +2996,7 @@ impl Reader {
                 self.settings.autohide_bar,
             );
             let before_page = (self.settings.page_width, self.settings.page_height);
+            let before_words = self.settings.words.clone();
             let fams = fonts::families();
             egui::Grid::new("reader-settings").num_columns(2).spacing([12.0, 8.0]).show(ui, |ui| {
                 ui.label("Theme");
@@ -3047,6 +3105,13 @@ impl Reader {
                     self.settings.popup_theme = id.to_owned();
                 }
                 ui.end_row();
+                let menu_marks = self.word_marks_menu(ui);
+                #[cfg(test)]
+                {
+                    self.probe.marks = menu_marks;
+                }
+                #[cfg(not(test))]
+                let _ = menu_marks;
                 for serif in [true, false] {
                     ui.label(if serif { "Serif" } else { "Sans-serif" });
                     let current = if serif { self.settings.serif.clone() } else { self.settings.sans.clone() };
@@ -3209,6 +3274,7 @@ impl Reader {
                 self.settings.spread,
                 self.settings.autohide_bar,
             ) || before_page != (self.settings.page_width, self.settings.page_height)
+                || before_words != self.settings.words
             {
                 changed = true;
             }
@@ -3219,6 +3285,121 @@ impl Reader {
         if changed {
             self.dirty = true;
         }
+    }
+}
+
+impl Reader {
+    /// The Aa panel's rows for the words marked on the pages. Returns where
+    /// its buttons and boxes are.
+    fn word_marks_menu(&mut self, ui: &mut egui::Ui) -> Vec<(&'static str, Rect)> {
+        use words::{MarkStyle, Mode, STATUSES};
+        let th = theme::get(ui.ctx());
+        let mut at = Vec::new();
+        let s = &mut self.settings.words;
+        let (known, anki) = (self.words.has_known(), self.words.has_anki());
+        let pending = self.words.pending();
+        ui.label("Highlight words");
+        ui.horizontal(|ui| {
+            for (mode, name, enabled, hover, why) in [
+                (Mode::Off, "Off", true, "No words are highlighted", ""),
+                (
+                    Mode::Unknown,
+                    "Unknown",
+                    known || pending || s.mode == Mode::Unknown,
+                    "Words you don't know yet, by Anki and the words you marked known; names are left out",
+                    "Nothing is known yet: turn on Anki statistics, or mark words, levels or word lists known",
+                ),
+                (
+                    Mode::Anki,
+                    "By Anki status",
+                    anki || pending || s.mode == Mode::Anki,
+                    "Words by how far you have learned them in Anki",
+                    "Turn on Anki statistics and choose decks and fields first",
+                ),
+            ] {
+                let r = ui
+                    .add_enabled(enabled, egui::RadioButton::new(s.mode == mode, name))
+                    .on_hover_text(hover)
+                    .on_disabled_hover_text(why);
+                if r.clicked() {
+                    s.mode = mode;
+                }
+                at.push((name, r.rect));
+            }
+        });
+        ui.end_row();
+        if s.mode == Mode::Off {
+            return at;
+        }
+        ui.label("Highlight style");
+        ui.horizontal(|ui| {
+            for (style, name) in [
+                (MarkStyle::Underline, "Underline"),
+                (MarkStyle::Background, "Background"),
+            ] {
+                let r = ui.radio_value(&mut s.style, style, name);
+                at.push((name, r.rect));
+            }
+        });
+        ui.end_row();
+        if s.mode == Mode::Anki {
+            ui.label("Anki status");
+            egui::Grid::new("reader-mark-statuses")
+                .spacing([14.0, 4.0])
+                .show(ui, |ui| {
+                    for (i, st) in STATUSES.into_iter().enumerate() {
+                        ui.horizontal(|ui| {
+                            let r = ui.checkbox(&mut s.statuses[i], st.label());
+                            at.push((st.label(), r.rect));
+                            // As it looks on the page.
+                            let (rect, _) =
+                                ui.allocate_exact_size(vec2(34.0, 16.0), egui::Sense::hover());
+                            let p = ui.painter();
+                            p.rect_filled(rect, 3.0, th.page);
+                            match s.style {
+                                MarkStyle::Background => {
+                                    p.rect_filled(rect.shrink(2.0), 3.0, th.word_fill(i));
+                                }
+                                MarkStyle::Underline => {
+                                    let y = rect.bottom() - 4.0;
+                                    p.line_segment(
+                                        [pos2(rect.left() + 3.0, y), pos2(rect.right() - 3.0, y)],
+                                        egui::Stroke::new(2.0, th.word_line(i)),
+                                    );
+                                }
+                            }
+                        })
+                        .response
+                        .on_hover_text(match st {
+                            hanstat::anki::Status::NotInAnki => {
+                                "Not in your Anki decks, and not marked known; names are left out"
+                            }
+                            hanstat::anki::Status::New => "In Anki, not studied yet",
+                            hanstat::anki::Status::Learning => "Being learned or relearned in Anki",
+                            hanstat::anki::Status::Young => "Reviewed in Anki, not mature yet",
+                            _ => "Mature in Anki",
+                        });
+                        if i % 2 == 1 {
+                            ui.end_row();
+                        }
+                    }
+                });
+            ui.end_row();
+        }
+        let note = match s.mode {
+            Mode::Unknown if !known && !pending => {
+                Some("Nothing is known yet: turn on Anki statistics or mark words known".to_owned())
+            }
+            Mode::Anki if !anki && !pending => Some("Anki statistics are off".to_owned()),
+            _ if pending => Some("Reading Anki…".to_owned()),
+            _ => self.words.error(),
+        };
+        if let Some(note) = note {
+            ui.label("");
+            ui.label(RichText::new(note).color(th.muted));
+            ui.end_row();
+        }
+        at
     }
 }
 

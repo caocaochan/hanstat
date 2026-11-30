@@ -38,14 +38,23 @@ pub(super) struct Theme {
     pub(super) cyan: Color32,
     pub(super) red: Color32,
     pub(super) orange: Color32,
+    /// Words by status: not in Anki (or unknown), new, learning, young, mature.
+    pub(super) words: [Color32; 5],
 }
 
 const fn hex(x: u32) -> Color32 {
     Color32::from_rgb((x >> 16) as u8, (x >> 8) as u8, x as u8)
 }
 
-/// `page, desk, bar, ink, text, subtle, muted, accent, yellow, cyan, red, orange`.
-const fn theme(id: &'static str, name: &'static str, dark: bool, c: [u32; 12]) -> Theme {
+/// `page, desk, bar, ink, text, subtle, muted, accent, yellow, cyan, red, orange`, then the
+/// words' colours ([`Theme::words`]).
+const fn theme(
+    id: &'static str,
+    name: &'static str,
+    dark: bool,
+    c: [u32; 12],
+    w: [u32; 5],
+) -> Theme {
     Theme {
         id,
         name,
@@ -62,6 +71,7 @@ const fn theme(id: &'static str, name: &'static str, dark: bool, c: [u32; 12]) -
         cyan: hex(c[9]),
         red: hex(c[10]),
         orange: hex(c[11]),
+        words: [hex(w[0]), hex(w[1]), hex(w[2]), hex(w[3]), hex(w[4])],
     }
 }
 
@@ -76,7 +86,7 @@ pub(super) static THEMES: [Theme; 16] = [
     theme("solarized-light", "Solarized Light", false, [
         0xfdf6e3, 0xeee8d5, 0xeee8d5, 0x657b83, 0x586e75, 0x657b83,
         0x93a1a1, 0x268bd2, 0xb58900, 0x2aa198, 0xdc322f, 0xcb4b16,
-    ]),
+    ], [0xdc322f, 0x268bd2, 0xb58900, 0x2aa198, 0x859900]),
     // ttsu reader's Ecru: its page everywhere, its 87% black text, 60%
     // black tooltips and 33% black hints (laid over the page), its grey
     // selection for links. It has no other colours: the marks and warnings
@@ -84,82 +94,82 @@ pub(super) static THEMES: [Theme; 16] = [
     theme("ecru", "Ecru", false, [
         0xf7f6eb, 0xf7f6eb, 0xf7f6eb, 0x20201f, 0x20201f, 0x63625e,
         0xa5a59d, 0x979797, 0xf0b400, 0x2a9d9d, 0xcf222e, 0xbc4c00,
-    ]),
+    ], [0xcf222e, 0x1f6feb, 0xf0b400, 0x2a9d9d, 0x1a7f37]),
     // hanstat's own: near-white paper, near-black ink.
     theme("paper", "Paper", false, [
         0xfdfdfc, 0xe6e6e3, 0xf1f1ef, 0x1b1b1b, 0x3a3a3a, 0x5c5c5c,
         0x8c8c8c, 0x1f6feb, 0xf0b400, 0x2a9d9d, 0xcf222e, 0xbc4c00,
-    ]),
+    ], [0xcf222e, 0x1f6feb, 0xf0b400, 0x2a9d9d, 0x1a7f37]),
     // Catppuccin: base, crust, mantle, text, text, subtext1, overlay1;
     // blue, yellow, teal, red, peach.
     theme("catppuccin-latte", "Catppuccin Latte", false, [
         0xeff1f5, 0xdce0e8, 0xe6e9ef, 0x4c4f69, 0x4c4f69, 0x5c5f77,
         0x8c8fa1, 0x1e66f5, 0xdf8e1d, 0x179299, 0xd20f39, 0xfe640b,
-    ]),
+    ], [0xd20f39, 0x1e66f5, 0xdf8e1d, 0x179299, 0x40a02b]),
     // Rosé Pine Dawn: base page, overlay desk and bar; text, text, subtle,
     // muted; pine, gold, foam, love, rose.
     theme("rose-pine-dawn", "Rosé Pine Dawn", false, [
         0xfaf4ed, 0xf2e9e1, 0xf2e9e1, 0x464261, 0x464261, 0x797593,
         0x9893a5, 0x286983, 0xea9d34, 0x56949f, 0xb4637a, 0xd7827e,
-    ]),
+    ], [0xb4637a, 0x907aa9, 0xea9d34, 0x56949f, 0x286983]),
     // Gruvbox light: bg0, bg1, bg0_s, fg1, fg1, fg3, gray; faded blue,
     // neutral yellow and aqua, faded red and orange.
     theme("gruvbox-light", "Gruvbox Light", false, [
         0xfbf1c7, 0xebdbb2, 0xf2e5bc, 0x3c3836, 0x3c3836, 0x665c54,
         0x928374, 0x076678, 0xd79921, 0x689d6a, 0x9d0006, 0xaf3a03,
-    ]),
+    ], [0x9d0006, 0x076678, 0xd79921, 0x689d6a, 0x79740e]),
     // Solarized: base03 page, base02 desk and bar; base0 body text, base1
     // emphasised, base01 secondary.
     theme("solarized-dark", "Solarized Dark", true, [
         0x002b36, 0x073642, 0x073642, 0x839496, 0x93a1a1, 0x839496,
         0x586e75, 0x268bd2, 0xb58900, 0x2aa198, 0xdc322f, 0xcb4b16,
-    ]),
+    ], [0xdc322f, 0x268bd2, 0xb58900, 0x2aa198, 0x859900]),
     theme("catppuccin-frappe", "Catppuccin Frappé", true, [
         0x303446, 0x232634, 0x292c3c, 0xc6d0f5, 0xc6d0f5, 0xb5bfe2,
         0x838ba7, 0x8caaee, 0xe5c890, 0x81c8be, 0xe78284, 0xef9f76,
-    ]),
+    ], [0xe78284, 0x8caaee, 0xe5c890, 0x81c8be, 0xa6d189]),
     theme("catppuccin-macchiato", "Catppuccin Macchiato", true, [
         0x24273a, 0x181926, 0x1e2030, 0xcad3f5, 0xcad3f5, 0xb8c0e0,
         0x8087a2, 0x8aadf4, 0xeed49f, 0x8bd5ca, 0xed8796, 0xf5a97f,
-    ]),
+    ], [0xed8796, 0x8aadf4, 0xeed49f, 0x8bd5ca, 0xa6da95]),
     theme("catppuccin-mocha", "Catppuccin Mocha", true, [
         0x1e1e2e, 0x11111b, 0x181825, 0xcdd6f4, 0xcdd6f4, 0xbac2de,
         0x7f849c, 0x89b4fa, 0xf9e2af, 0x94e2d5, 0xf38ba8, 0xfab387,
-    ]),
+    ], [0xf38ba8, 0x89b4fa, 0xf9e2af, 0x94e2d5, 0xa6e3a1]),
     // Rosé Pine: base page, surface desk and bar; text, text, subtle,
     // muted; iris, gold, foam, love, rose.
     theme("rose-pine", "Rosé Pine", true, [
         0x191724, 0x1f1d2e, 0x1f1d2e, 0xe0def4, 0xe0def4, 0x908caa,
         0x6e6a86, 0xc4a7e7, 0xf6c177, 0x9ccfd8, 0xeb6f92, 0xebbcba,
-    ]),
+    ], [0xeb6f92, 0xc4a7e7, 0xf6c177, 0x9ccfd8, 0x31748f]),
     theme("rose-pine-moon", "Rosé Pine Moon", true, [
         0x232136, 0x2a273f, 0x2a273f, 0xe0def4, 0xe0def4, 0x908caa,
         0x6e6a86, 0xc4a7e7, 0xf6c177, 0x9ccfd8, 0xeb6f92, 0xea9a97,
-    ]),
+    ], [0xeb6f92, 0xc4a7e7, 0xf6c177, 0x9ccfd8, 0x3e8fb0]),
     // Gruvbox dark: bg0, bg0_h, bg0_s, fg1, fg1, fg2, gray; bright blue,
     // yellow, aqua, red, orange.
     theme("gruvbox-dark", "Gruvbox Dark", true, [
         0x282828, 0x1d2021, 0x32302f, 0xebdbb2, 0xebdbb2, 0xd5c4a1,
         0x928374, 0x83a598, 0xfabd2f, 0x8ec07c, 0xfb4934, 0xfe8019,
-    ]),
+    ], [0xfb4934, 0x83a598, 0xfabd2f, 0x8ec07c, 0xb8bb26]),
     // Nord: nord0 page, nord1 desk and bar; nord4 text, nord5 emphasised,
     // nord3 secondary; nord8, nord13, nord7, nord11, nord12.
     theme("nord", "Nord", true, [
         0x2e3440, 0x3b4252, 0x3b4252, 0xd8dee9, 0xe5e9f0, 0xd8dee9,
         0x4c566a, 0x88c0d0, 0xebcb8b, 0x8fbcbb, 0xbf616a, 0xd08770,
-    ]),
+    ], [0xbf616a, 0x5e81ac, 0xebcb8b, 0x8fbcbb, 0xa3be8c]),
     // Tokyo Night (night): bg page, bg_dark desk and bar; fg, fg, fg_dark,
     // comment; blue, yellow, cyan, red, orange.
     theme("tokyo-night", "Tokyo Night", true, [
         0x1a1b26, 0x16161e, 0x16161e, 0xc0caf5, 0xc0caf5, 0xa9b1d6,
         0x565f89, 0x7aa2f7, 0xe0af68, 0x7dcfff, 0xf7768e, 0xff9e64,
-    ]),
+    ], [0xf7768e, 0x7aa2f7, 0xe0af68, 0x73daca, 0x9ece6a]),
     // hanstat's own, for OLED screens and dark rooms: black, with grey ink
     // that doesn't glare.
     theme("black", "Black", true, [
         0x000000, 0x000000, 0x111111, 0xbdbdbd, 0xc8c8c8, 0x9e9e9e,
         0x6e6e6e, 0x6ea8fe, 0xe0b000, 0x4fb3b3, 0xff6b6b, 0xff9f43,
-    ]),
+    ], [0xff6b6b, 0x6ea8fe, 0xe0b000, 0x4fb3b3, 0x7cc46f]),
 ];
 
 /// The index of the theme saved as `id` (the first, Solarized Light, if
@@ -281,6 +291,17 @@ impl Theme {
     pub(super) fn reading(&self) -> Color32 {
         let [r, g, b, _] = self.cyan.to_array();
         Color32::from_rgba_unmultiplied(r, g, b, if self.dark { 60 } else { 56 })
+    }
+
+    /// A word of status `i` ([`Theme::words`]): its underline.
+    pub(super) fn word_line(&self, i: usize) -> Color32 {
+        self.words[i]
+    }
+
+    /// Its background (see-through, the page's ink stays readable on it).
+    pub(super) fn word_fill(&self, i: usize) -> Color32 {
+        let [r, g, b, _] = self.words[i].to_array();
+        Color32::from_rgba_unmultiplied(r, g, b, if self.dark { 72 } else { 64 })
     }
 
     /// The shade toward a spread's fold, at full strength.

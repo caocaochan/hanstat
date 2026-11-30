@@ -1222,7 +1222,7 @@ impl App {
                                 let has_words = exists.get(&hist.profile(&e.id));
                                 if ui
                                     .add_enabled(has_words, egui::Button::new(icons::glyph(ui.ctx(), CHECK, false).weak()))
-                                    .on_hover_text("Mark read: count its most frequent words as known and take it off the reading path")
+                                    .on_hover_text("Mark read: take it off the reading path, and count its most frequent words as known if you like")
                                     .on_disabled_hover_text(icons::rich(ui, format!("No word data yet: open the book, or {ARROW_CLOCKWISE} Recalculate library")))
                                     .clicked()
                                 {

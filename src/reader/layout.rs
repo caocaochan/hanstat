@@ -397,6 +397,62 @@ impl ChapterLayout {
             .map(|l| h.src[l.start as usize])
     }
 
+    /// The characters on `page`: from its first to after its last.
+    pub(super) fn page_src(&self, page: usize) -> Range<u32> {
+        let h = &self.hits;
+        let lines = &h.lines[self.page_lines(page)];
+        let mut full = lines.iter().filter(|l| l.len > 0);
+        let Some(first) = full.next() else {
+            return 0..0;
+        };
+        let last = full.next_back().unwrap_or(first);
+        h.src[first.start as usize]..h.src[(last.start + last.len - 1) as usize] + 1
+    }
+
+    /// [`Self::char_rects`] of many ranges (in order, not overlapping), each
+    /// box with its range's value and how many characters it holds, in one
+    /// pass over the page.
+    pub(super) fn span_rects<T: Copy>(
+        &self,
+        page: usize,
+        spans: &[(Range<u32>, T)],
+        mut f: impl FnMut(T, Rect, usize),
+    ) {
+        let h = &self.hits;
+        let mut k = 0;
+        for l in &h.lines[self.page_lines(page)] {
+            let (a, z) = (l.start as usize, (l.start + l.len) as usize);
+            let s = &h.src[a..z];
+            let (Some(&first), Some(&last)) = (s.first(), s.last()) else {
+                continue;
+            };
+            while spans.get(k).is_some_and(|(r, _)| r.end <= first) {
+                k += 1;
+            }
+            for (r, v) in &spans[k..] {
+                if r.start > last {
+                    break;
+                }
+                let i = a + s.partition_point(|x| *x < r.start);
+                let j = a + s.partition_point(|x| *x < r.end);
+                if i < j {
+                    f(*v, self.line_rect(l, i, j), j - i);
+                }
+            }
+        }
+    }
+
+    /// The box of characters `i..j` (of [`Hits`]' arrays) of line `l`.
+    fn line_rect(&self, l: &HitLine, i: usize, j: usize) -> Rect {
+        let h = &self.hits;
+        let (from, to) = (h.x[i], h.x[j - 1] + h.w[j - 1]);
+        if self.vertical {
+            Rect::from_min_max(pos2(-l.glyph_bottom, from), pos2(-l.glyph_top, to))
+        } else {
+            Rect::from_min_max(pos2(from, l.glyph_top), pos2(to, l.glyph_bottom))
+        }
+    }
+
     /// The boxes (flow coordinates) of the characters `src` of
     /// [`Chapter::chars`] that are on `page`, one per line.
     pub(super) fn char_rects(&self, page: usize, src: Range<u32>) -> Vec<Rect> {
@@ -408,18 +464,7 @@ impl ChapterLayout {
             let i = a + s.partition_point(|x| *x < src.start);
             let j = a + s.partition_point(|x| *x < src.end);
             if i < j {
-                let r = if self.vertical {
-                    Rect::from_min_max(
-                        pos2(-l.glyph_bottom, h.x[i]),
-                        pos2(-l.glyph_top, h.x[j - 1] + h.w[j - 1]),
-                    )
-                } else {
-                    Rect::from_min_max(
-                        pos2(h.x[i], l.glyph_top),
-                        pos2(h.x[j - 1] + h.w[j - 1], l.glyph_bottom),
-                    )
-                };
-                out.push(r);
+                out.push(self.line_rect(l, i, j));
             }
         }
         out
@@ -2766,6 +2811,28 @@ mod tests {
         assert!(lines.len() >= 2, "{lines:?}");
         assert!(lines.windows(2).all(|w| w[0].bottom() <= w[1].top() + 0.5));
         // Off the text: nothing.
+        // Many ranges at once: the same boxes.
+        let spans: Vec<(Range<u32>, u32)> = [0..2, 2..5, 5..21, 23..24]
+            .into_iter()
+            .enumerate()
+            .map(|(i, r)| (r, i as u32))
+            .collect();
+        let mut got = Vec::new();
+        l.span_rects(0, &spans, |v, r, _| got.push((v, r)));
+        let mut want: Vec<(u32, Rect)> = spans
+            .iter()
+            .flat_map(|(r, v)| l.char_rects(0, r.clone()).into_iter().map(|b| (*v, b)))
+            .collect();
+        want.sort_by(|a, b| {
+            (a.1.top(), a.1.left())
+                .partial_cmp(&(b.1.top(), b.1.left()))
+                .unwrap()
+        });
+        assert_eq!(got, want);
+        let all = l.page_src(0);
+        assert!(l.char_rects(0, all.start..all.start + 1).len() == 1);
+        assert!(l.char_rects(0, all.end - 1..all.end).len() == 1);
+        assert!(l.char_rects(0, all.end..u32::MAX).is_empty());
         let first = l.char_rects(0, 0..4)[0];
         assert_eq!(l.char_at(0, first.right_center() + vec2(5.0, 0.0)), None);
         assert_eq!(

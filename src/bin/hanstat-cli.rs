@@ -12,12 +12,14 @@ use hanstat::plan;
 use hanstat::segment::SegmenterKind;
 use std::path::PathBuf;
 
-/// `--known`, `--level`/`--hsk`, `--hsk2`, `--tocfl`, `--known-list`.
+/// `--known`, `--level`/`--hsk`, `--hsk2021`, `--hsk2`, `--tocfl`, `--known-list`.
 #[derive(Default)]
 struct KnownArgs {
     saved: bool,
     /// `--level N` or `--hsk N`: HSK bands 1 to N.
     level: Option<u8>,
+    /// `--hsk2021 N`: bands 1 to N of the 2021 HSK 3.0 standard.
+    hsk2021: Option<u8>,
     /// `--hsk2 N`: HSK 2.0 levels 1 to N (2012 lists).
     hsk2: Option<u8>,
     /// `--tocfl N`: TOCFL levels 1 to N (Novice 1 to Level 5).
@@ -30,6 +32,7 @@ impl KnownArgs {
     fn resolve(&self) -> Option<hanstat::known::Settings> {
         if !self.saved
             && self.level.is_none()
+            && self.hsk2021.is_none()
             && self.hsk2.is_none()
             && self.tocfl.is_none()
             && self.lists.is_empty()
@@ -49,8 +52,12 @@ impl KnownArgs {
             for w in &s.marked {
                 k.set_marked(w, true);
             }
+            k.hsk2021 = s.hsk2021;
             k.hsk2 = s.hsk2;
             k.tocfl = s.tocfl;
+        }
+        if let Some(n) = self.hsk2021 {
+            (1..=n).for_each(|b| k.set_hsk2021(b, true));
         }
         if let Some(n) = self.hsk2 {
             (1..=n).for_each(|b| k.set_hsk2(b, true));
@@ -913,7 +920,7 @@ fn main() {
     while let Some(a) = args.next() {
         match a.as_str() {
             "--known" => ka.saved = true,
-            "--hsk" | "--level" => {
+            "--hsk" | "--level" | "--hsk2021" => {
                 let n: u8 = match args.next().and_then(|s| s.parse().ok()) {
                     // 7, 8 and 9 share one list (band 7).
                     Some(n @ 1..=9) => n.min(7),
@@ -924,7 +931,11 @@ fn main() {
                         std::process::exit(2)
                     }
                 };
-                ka.level = Some(n);
+                if a == "--hsk2021" {
+                    ka.hsk2021 = Some(n);
+                } else {
+                    ka.level = Some(n);
+                }
             }
             "--hsk2" => {
                 let n: u8 = match args.next().and_then(|s| s.parse().ok()) {
@@ -1065,12 +1076,13 @@ fn main() {
                     "usage: hanstat-cli <file.epub|file.txt> [--ckip|--ltp|--jieba] [--dict words.txt] [--json] [--top N] [--include-all] [--exclude i,j] [--chars-csv f] [--words-csv f] [--suggest N] [--auto-dict] [--no-cache] [--library]\n\
                      \x20      hanstat-cli --plan [--read [--read-percent P] [--min-count M] | --target P | --learn N] [--incidental M] [--lookahead X] [--objective peak|total] [--keep-series] [--width W] [--study-lists DIR] [--json]\n\
                      \x20      [--anki] [--anki-list] [--anki-collection collection.anki2] [--anki-deck NAME]... [--anki-field \"NOTE TYPE:FIELD\"]... [--anki-mature-stability DAYS] [--anki-save]\n\
-                     \x20      [--known] [--level N] [--hsk2 N] [--tocfl N] [--known-list words.txt]...\n\
+                     \x20      [--known] [--level N] [--hsk2021 N] [--hsk2 N] [--tocfl N] [--known-list words.txt]...\n\
                      \n\
                      The word counts of a book are saved in {} and read back when the same text is analysed again with the same\n\
                      \x20 segmenter, model, --dict and known words by the same analysis code; --no-cache (or HANSTAT_NO_CACHE) analyses afresh and saves nothing.\n\
                      --known adds the levels and word lists marked known in the hanstat window (saved in {}).\n\
                      --level N (or --hsk N) marks HSK 3.0 levels 1 to N known (2025 syllabus; 7, 8, 9: all).\n\
+                     --hsk2021 N marks levels 1 to N of the 2021 HSK 3.0 lists (GF 0025-2021) known (7, 8, 9: all).\n\
                      --hsk2 N marks HSK 2.0 levels 1 to N known (the 2012 lists, 5,000 words).\n\
                      --tocfl N marks TOCFL levels 1 to N known (SC-TOP's 華語八千詞表, 2024: 1–2 are Novice 1–2, 3–7 are Level 1–5).\n\
                      --known-list adds a word list (one word per line).\n\

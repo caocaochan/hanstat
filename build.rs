@@ -80,6 +80,7 @@ const NOT_ANALYSIS: &[&str] = &[
 /// word discovery shares, decide which tokens are split again.)
 const NOT_ANALYSIS_DATA: &[&str] = &[
     "data/HSK30-2025.tsv",
+    "data/HSK30-2021.tsv",
     "data/HSK20-2012.tsv",
     "data/TOCFL-2024.tsv",
 ];

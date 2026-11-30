@@ -2,7 +2,9 @@
 //!
 //! Chinese: the HSK 3.0 vocabulary of the 2025 《HSK 考试大纲》
 //! (中外语言交流合作中心, in force from July 2026), bundled in
-//! `data/HSK30-2025.tsv`; and, ticked separately, the HSK 2.0 levels 1–6 (the
+//! `data/HSK30-2025.tsv`; and, ticked separately, the HSK 3.0 vocabulary as first
+//! published, in the 2021 standard GF 0025-2021 《国际中文教育中文水平等级标准》,
+//! in `data/HSK30-2021.tsv`, the HSK 2.0 levels 1–6 (the
 //! 2012 revision of the new HSK lists, Simplified) in `data/HSK20-2012.tsv`,
 //! and the TOCFL levels of SC-TOP's 華語八千詞表 (2024-09 edition,
 //! Traditional), in `data/TOCFL-2024.tsv`.
@@ -26,10 +28,11 @@ use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
 static HSK_TSV: &str = include_str!("../data/HSK30-2025.tsv");
+static HSK2021_TSV: &str = include_str!("../data/HSK30-2021.tsv");
 static HSK2_TSV: &str = include_str!("../data/HSK20-2012.tsv");
 static TOCFL_TSV: &str = include_str!("../data/TOCFL-2024.tsv");
 
-/// HSK bands: 1–6, and 7 for the shared 7–9 list.
+/// HSK 3.0 bands (2025 and 2021 lists): 1–6, and 7 for the shared 7–9 list.
 pub const BANDS: [u8; 7] = [1, 2, 3, 4, 5, 6, 7];
 
 /// HSK 2.0 levels 1–6 (2012 lists).
@@ -157,6 +160,7 @@ fn parse_levels(tsv: &'static str) -> Vec<(u8, &'static str)> {
 
 /// (band, word), each word once, at the lowest band it is introduced.
 static HSK: LazyLock<Vec<(u8, &'static str)>> = LazyLock::new(|| parse_levels(HSK_TSV));
+static HSK2021: LazyLock<Vec<(u8, &'static str)>> = LazyLock::new(|| parse_levels(HSK2021_TSV));
 static HSK2: LazyLock<Vec<(u8, &'static str)>> = LazyLock::new(|| parse_levels(HSK2_TSV));
 static TOCFL: LazyLock<Vec<(u8, &'static str)>> = LazyLock::new(|| parse_levels(TOCFL_TSV));
 /// "HSK 3", "HSK 7–9".
@@ -176,8 +180,29 @@ pub fn hsk_count(band: u8) -> usize {
     hsk_words(band).count()
 }
 
+/// Words introduced at band `band` of the 2021 standard.
+pub fn hsk2021_words(band: u8) -> impl Iterator<Item = &'static str> {
+    HSK2021
+        .iter()
+        .filter(move |(b, _)| *b == band)
+        .map(|(_, w)| *w)
+}
+
+pub fn hsk2021_count(band: u8) -> usize {
+    hsk2021_words(band).count()
+}
+
 /// "HSK 1–3", "HSK 1, 3, 5–6", "HSK 1–9".
 pub fn bands_label(bands: &[u8]) -> String {
+    format!("HSK {}", bands_numbers(bands))
+}
+
+/// "HSK (2021) 1–3": [`bands_label`] for the 2021 standard's bands.
+pub fn hsk2021_label(bands: &[u8]) -> String {
+    format!("HSK (2021) {}", bands_numbers(bands))
+}
+
+fn bands_numbers(bands: &[u8]) -> String {
     let mut b: Vec<u8> = bands.to_vec();
     b.sort_unstable();
     b.dedup();
@@ -209,7 +234,7 @@ pub fn bands_label(bands: &[u8]) -> String {
         });
         i = j + 1;
     }
-    format!("HSK {}", parts.join(", "))
+    parts.join(", ")
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -239,6 +264,10 @@ pub struct ReadBook {
     /// The words taken, as the book's profile keys them, most frequent first.
     /// Kept as they were, so analysing the book again doesn't change them.
     pub words: Vec<String>,
+    /// Read, but none of its words count as known: `words` is empty, and
+    /// the book is left out of [`across_books`].
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub no_words: bool,
     /// How many of them were not known yet when the book was marked.
     pub added: usize,
     /// When it was read, if given by hand: days since 1970-01-01. Library
@@ -321,6 +350,10 @@ pub struct Settings {
     pub lists: Vec<WordList>,
     /// Words marked known one by one with + in the Words tab, as the book wrote them.
     pub marked: Vec<String>,
+    /// Ticked bands of the 2021 HSK 3.0 standard (see [`BANDS`]), alongside
+    /// the 2025 ones.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub hsk2021: Vec<u8>,
     /// Ticked HSK 2.0 levels (see [`HSK2_LEVELS`]), alongside the HSK 3.0 ones.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub hsk2: Vec<u8>,
@@ -366,6 +399,7 @@ impl Settings {
         self.levels.is_empty()
             && self.lists.iter().all(|l| l.words.is_empty())
             && self.marked.is_empty()
+            && self.hsk2021.is_empty()
             && self.hsk2.is_empty()
             && self.tocfl.is_empty()
             && self.read.iter().all(|b| b.words.is_empty())
@@ -390,6 +424,18 @@ impl Settings {
         let n = self.read.len();
         self.read.retain(|b| b.id != id);
         self.read.len() != n
+    }
+
+    pub fn hsk2021_on(&self, band: u8) -> bool {
+        self.hsk2021.contains(&band)
+    }
+
+    pub fn set_hsk2021(&mut self, band: u8, on: bool) {
+        self.hsk2021.retain(|b| *b != band);
+        if on {
+            self.hsk2021.push(band);
+            self.hsk2021.sort_unstable();
+        }
     }
 
     pub fn hsk2_on(&self, level: u8) -> bool {
@@ -457,6 +503,10 @@ impl Settings {
             .iter()
             .filter(|(b, _)| self.levels.contains(b))
             .map(|(_, w)| *w);
+        let hsk2021 = HSK2021
+            .iter()
+            .filter(|(b, _)| self.hsk2021.contains(b))
+            .map(|(_, w)| *w);
         let hsk2 = HSK2
             .iter()
             .filter(|(b, _)| self.hsk2.contains(b))
@@ -466,6 +516,7 @@ impl Settings {
             .filter(|(b, _)| self.tocfl.contains(b))
             .map(|(_, w)| *w);
         levels
+            .chain(hsk2021)
             .chain(hsk2)
             .chain(tocfl)
             .chain(
@@ -504,6 +555,9 @@ impl Settings {
         if !self.levels.is_empty() {
             parts.push(bands_label(&self.levels));
         }
+        if !self.hsk2021.is_empty() {
+            parts.push(hsk2021_label(&self.hsk2021));
+        }
         if !self.hsk2.is_empty() {
             parts.push(hsk2_label(&self.hsk2));
         }
@@ -518,7 +572,7 @@ impl Settings {
         if !self.marked.is_empty() {
             parts.push(format!("{} marked", self.marked.len()));
         }
-        match self.read.len() {
+        match self.read.iter().filter(|b| !b.no_words).count() {
             0 => {}
             1 => parts.push("1 book read".to_owned()),
             n => parts.push(format!("{n} books read")),
@@ -642,6 +696,70 @@ mod tests {
         assert_eq!(level("着急"), Some(5));
         assert_eq!(level("着名"), None);
         assert_eq!(level("借口"), Some(7));
+    }
+
+    #[test]
+    fn hsk2021_data_matches_the_standard() {
+        // 11,092 entries (500/772/973/1000/1071/1140/5636), variants listed in
+        // full, each word at its first band.
+        let counts: Vec<usize> = BANDS.iter().map(|&b| hsk2021_count(b)).collect();
+        assert_eq!(counts, [506, 750, 949, 973, 1058, 1120, 5603]);
+        assert_eq!(HSK2021.len(), 10_959);
+        let all: HashSet<&str> = HSK2021.iter().map(|(_, w)| *w).collect();
+        assert_eq!(all.len(), HSK2021.len());
+        assert!(all.iter().all(|w| w.chars().all(chars::is_han)));
+        let level = |w: &str| HSK2021.iter().find(|(_, x)| *x == w).map(|(b, _)| *b);
+        assert_eq!(level("爸爸"), Some(1));
+        assert_eq!(level("爸"), Some(1));
+        assert_eq!(level("有一点儿"), Some(2));
+        assert_eq!(level("极了"), Some(3));
+        // Affixes, without the examples of their use.
+        assert_eq!(level("第"), Some(1));
+        assert_eq!(level("第二"), None);
+        // The 2021 bands, not the 2025 ones.
+        assert_eq!(level("网吧"), Some(6));
+        assert!(!HSK.iter().any(|(_, w)| *w == "网吧"));
+    }
+
+    #[test]
+    fn hsk2021_bands_mark_words() {
+        let mut s = Settings::default();
+        assert!(s.is_empty());
+        s.set_hsk2021(6, true);
+        s.set_hsk2021(7, true);
+        assert!(!s.is_empty());
+        assert_eq!(s.label(), "HSK (2021) 6–9");
+        assert_eq!(s.apply(None, false).unwrap().word("网吧"), Status::Listed);
+        s.set_band(1, true);
+        s.set_hsk2(1, true);
+        assert_eq!(s.label(), "HSK 1 + HSK (2021) 6–9 + HSK 2.0 1");
+        // Saved only when ticked.
+        let off = serde_json::to_string(&Settings::default()).unwrap();
+        assert!(!off.contains("hsk2021"), "{off}");
+        let back: Settings = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
+        assert_eq!(back, s);
+    }
+
+    #[test]
+    fn a_book_read_without_its_words_marks_nothing() {
+        let mut s = Settings::default();
+        s.set_read(ReadBook {
+            id: "a".into(),
+            no_words: true,
+            ..Default::default()
+        });
+        assert!(s.is_empty());
+        assert!(s.read_book("a").is_some());
+        assert_eq!(s.label(), "");
+        s.set_band(1, true);
+        assert_eq!(s.label(), "HSK 1");
+        let back: Settings = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
+        assert_eq!(back, s);
+        // Marks saved before the choice existed count their words.
+        let old: ReadBook = serde_json::from_str(r#"{"id":"b","words":["爱"]}"#).unwrap();
+        assert!(!old.no_words);
+        let json = serde_json::to_string(&old).unwrap();
+        assert!(!json.contains("no_words"), "{json}");
     }
 
     #[test]

@@ -799,6 +799,9 @@ pub struct Cards {
     pub browse_error: Option<String>,
     /// Who says cards' audio: read aloud's voice, set by the reader.
     pub voice: Option<Arc<CardVoice>>,
+    /// The words being added, by key, and those added since last asked.
+    adding: HashMap<Key, String>,
+    added: Vec<String>,
 }
 
 impl Cards {
@@ -821,7 +824,14 @@ impl Cards {
             fields_of: None,
             browse_error: None,
             voice: None,
+            adding: HashMap::new(),
+            added: Vec::new(),
         }
+    }
+
+    /// The words added to Anki since last asked.
+    pub fn take_added(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.added)
     }
 
     /// The **+** shows in the popup.
@@ -879,6 +889,7 @@ impl Cards {
             return;
         };
         self.statuses.insert(key_of(g), Status::Adding);
+        self.adding.insert(key_of(g), g.headword.to_string());
         let _ = self.jobs.send(Job::Add {
             cfg: self.cfg.clone(),
             generation: self.generation,
@@ -937,10 +948,17 @@ impl Cards {
                         }
                     }
                 }
-                Answer::AddResult(generation, k, s) if generation == self.generation => {
-                    self.statuses.insert(k, s);
+                Answer::AddResult(generation, k, s) => {
+                    if let Some(w) = self.adding.remove(&k)
+                        && matches!(s, Status::Added(_) | Status::AddedWithout(..))
+                    {
+                        self.added.push(w);
+                    }
+                    if generation == self.generation {
+                        self.statuses.insert(k, s);
+                    }
                 }
-                Answer::Checked(..) | Answer::AddResult(..) => {}
+                Answer::Checked(..) => {}
                 Answer::Lists(r) => self.lists = Some(r),
                 Answer::Fields(m, r) => self.fields_of = Some((m, r)),
                 Answer::Browsed(r) => self.browse_error = r.err(),

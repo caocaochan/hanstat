@@ -44,13 +44,14 @@ struct AcrossDone {
     words: Vec<String>,
 }
 
-/// Of `marks`, those with word counts, as [`known::across_books`] takes them.
+/// Of `marks`, those with word counts that count as known, as [`known::across_books`] takes them.
 pub(crate) fn across_input<'a>(
     marks: &'a [ReadBook],
     counts: &'a HashMap<String, Counts>,
 ) -> Vec<known::ReadCounts<'a>> {
     marks
         .iter()
+        .filter(|m| !m.no_words)
         .filter_map(|m| counts.get(&m.id).map(|c| (&c[..], &m.words[..])))
         .collect()
 }
@@ -62,6 +63,8 @@ pub(crate) struct ReadDialog {
     /// The book's word counts, most frequent first (its profile).
     words: Arc<Vec<(String, u32)>>,
     running: u64,
+    /// Its words count as known; off: only marked read ([`ReadBook::no_words`]).
+    count_words: bool,
     percent: u8,
     min_count: u32,
     /// What is known without this book's mark; `None`: nothing.
@@ -193,6 +196,7 @@ impl App {
                 percent,
                 min_count,
                 words,
+                no_words: false,
                 added,
                 started: None,
                 finished: None,
@@ -292,6 +296,7 @@ impl App {
         let others: Vec<(Counts, Vec<String>)> = k
             .read
             .iter()
+            .filter(|m| !m.no_words)
             .filter_map(|m| {
                 self.across
                     .counts
@@ -305,6 +310,7 @@ impl App {
             title,
             words: Arc::new(p.words),
             running,
+            count_words: mark.as_ref().is_none_or(|m| !m.no_words),
             percent: mark
                 .as_ref()
                 .map_or(self.plan.settings.read_percent, |m| m.percent),
@@ -342,135 +348,37 @@ impl App {
             .default_width(520.0_f32.min(max_inner.x))
             .show(ctx, |ui| {
                 ui.horizontal_wrapped(|ui| {
-                    ui.label("Count as known the");
-                    ui.add(
+                    ui.checkbox(&mut d.count_words, "Count as known the").on_hover_text(
+                        "Untick to mark the book read without counting any of its words as known",
+                    );
+                    ui.add_enabled(
+                        d.count_words,
                         egui::DragValue::new(&mut d.percent)
                             .range(1..=100)
                             .suffix("%"),
                     );
                     ui.label("most frequent of the words it uses at least");
-                    ui.add(
+                    ui.add_enabled(
+                        d.count_words,
                         egui::DragValue::new(&mut d.min_count)
                             .range(1..=10_000)
                             .speed(0.2),
                     );
                     ui.label(if d.min_count == 1 { "time." } else { "times." });
                 });
-                ui.add_space(4.0);
-                let rule_key = (d.percent, d.min_count);
-                if d.sel_cache.as_ref().is_none_or(|c| c.rule != rule_key) {
-                    let sel = known::read_selection(&d.words, d.percent, d.min_count);
-                    let often = d.words.iter().filter(|(_, n)| *n >= d.min_count).count();
-                    let known_fn =
-                        |w: &str| d.before.as_ref().is_some_and(|k| k.word(w).is_known());
-                    let mut new_len = 0usize;
-                    let mut new_sample = Vec::with_capacity(SHOW_NEW);
-                    for &(w, n) in &sel {
-                        if !known_fn(w) {
-                            if new_sample.len() < SHOW_NEW {
-                                new_sample.push((w.clone(), *n));
-                            }
-                            new_len += 1;
-                        }
-                    }
-                    let share = if d.running == 0 {
-                        0.0
-                    } else {
-                        sel.iter().map(|(_, n)| *n as u64).sum::<u64>() as f64 * 100.0
-                            / d.running as f64
-                    };
-                    d.sel_cache = Some(SelCache {
-                        rule: rule_key,
-                        sel_len: sel.len(),
-                        often,
-                        new_len,
-                        new_sample,
-                        share,
-                    });
-                }
-                let sc = d.sel_cache.as_ref().unwrap();
-                ui.label(format!(
-                    "{} of the {} it uses {}+ times. {} still unknown. The selected words cover {:.1}% of its running words.",
-                    fmt_int(sc.sel_len as u64),
-                    crate::plural(sc.often as u64, "word"),
-                    d.min_count,
-                    fmt_int(sc.new_len as u64),
-                    sc.share,
-                ));
-                // What marking it adds across the books read (other books
-                // with these words): worked out again when the rule changes.
-                if !d.others.is_empty() {
-                    let rule = (d.percent, d.min_count);
-                    if let Some((r, rx)) = &d.across_job {
-                        match rx.try_recv() {
-                            Ok(n) => {
-                                d.across_new = Some((*r, n));
-                                d.across_job = None;
-                            }
-                            Err(TryRecvError::Empty) => {}
-                            Err(TryRecvError::Disconnected) => d.across_job = None,
-                        }
-                    }
-                    if d.across_job.is_none() && d.across_new.is_none_or(|(r, _)| r != rule) {
-                        d.across_job = Some((rule, d.across_count(rule, ui.ctx())));
-                    }
-                    let working = d.across_new.is_none_or(|(r, _)| r != rule);
-                    let hover = "A word none of the books took counts as known once it occurs in two or more books read, \
-                                 this many times in all. The reading path's Learn while reading mode counts the same way.";
-                    ui.horizontal_wrapped(|ui| {
-                        if working {
-                            crate::palette::spinner(ui);
-                        }
-                        match d.across_new {
-                            // The last figure, for the rule it was worked out for.
-                            Some((r, n)) => ui.label(format!(
-                                "Across this book and {} read: {} met {}+ times.",
-                                crate::plural(d.others.len() as u64, "other book"),
-                                crate::plural(n as u64, "additional word"),
-                                r.1,
-                            )),
-                            None => ui.label(format!(
-                                "Across this book and {} read: counting words met {}+ times…",
-                                crate::plural(d.others.len() as u64, "other book"),
-                                d.min_count,
-                            )),
-                        }
-                        .on_hover_text(hover);
-                    });
-                }
-                if let Some(n) = &d.note {
-                    ui.label(icons::rich(ui, RichText::new(format!("{WARNING} {n}")).color(crate::palette::warn())));
-                }
-                let sc = d.sel_cache.as_ref().unwrap();
-                if sc.new_len > 0 {
-                    ui.add_space(4.0);
-                    ui.label(
-                        RichText::new(if sc.new_len > SHOW_NEW {
-                            format!("Not known yet, most frequent first (the first {SHOW_NEW}):")
-                        } else {
-                            "Not known yet, most frequent first:".to_owned()
-                        })
-                        .weak(),
-                    );
-                    egui::ScrollArea::vertical()
-                        .id_salt("read_new")
-                        .max_height(120.0)
-                        .show(ui, |ui| {
-                            ui.horizontal_wrapped(|ui| {
-                                for (w, n) in &sc.new_sample {
-                                    ui.label(w.as_str())
-                                        .on_hover_text(crate::plural(*n as u64, "time"));
-                                }
-                            });
-                        });
+                if d.count_words {
+                    d.selection_preview(ui);
                 }
                 ui.add_space(4.0);
                 ui.label(
-                    RichText::new(
+                    RichText::new(if d.count_words {
                         "These words count as known (\"Word list\") in every book, and the book leaves the reading path; \
                          it stays in the Library and its Stats. They don't change how books are segmented. \
-                         Unmarking the book takes them back, except where something else marks them known.",
-                    )
+                         Unmarking the book takes them back, except where something else marks them known."
+                    } else {
+                        "The book leaves the reading path; it stays in the Library and its Stats. \
+                         None of its words count as known because of it."
+                    })
                     .weak()
                     .small(),
                 );
@@ -505,9 +413,12 @@ impl App {
                     let label = if d.marked.is_some() { "Save".to_owned() } else { format!("{CHECK} Mark read") };
                     if ui.add_enabled(dates.is_ok(), egui::Button::new(icons::rich(ui, label))).clicked()
                     {
-                        let sel = known::read_selection(&d.words, d.percent, d.min_count);
-                        let words: Vec<String> = sel.iter().map(|(w, _)| w.clone()).collect();
-                        let added = d.sel_cache.as_ref().map_or(0, |c| c.new_len);
+                        let (mut words, mut added) = (Vec::new(), 0);
+                        if d.count_words {
+                            let sel = known::read_selection(&d.words, d.percent, d.min_count);
+                            words = sel.iter().map(|(w, _)| w.clone()).collect();
+                            added = d.sel_cache.as_ref().map_or(0, |c| c.new_len);
+                        }
                         act = Some(ReadAct::Mark(ReadBook {
                             id: d.id.clone(),
                             title: d.title.clone(),
@@ -515,6 +426,7 @@ impl App {
                             percent: d.percent,
                             min_count: d.min_count,
                             words,
+                            no_words: !d.count_words,
                             added,
                             started: d.started,
                             finished: d.finished,
@@ -547,11 +459,12 @@ impl App {
             None | Some(ReadAct::Cancel) => self.read_dialog = None,
             Some(ReadAct::Mark(b)) => {
                 self.read_dialog = None;
-                if (b.percent, b.min_count)
-                    != (
-                        self.plan.settings.read_percent,
-                        self.plan.settings.read_min_count,
-                    )
+                if !b.no_words
+                    && (b.percent, b.min_count)
+                        != (
+                            self.plan.settings.read_percent,
+                            self.plan.settings.read_min_count,
+                        )
                 {
                     self.plan.settings.read_percent = b.percent;
                     self.plan.settings.read_min_count = b.min_count;
@@ -559,11 +472,15 @@ impl App {
                         self.history_error = Some(e);
                     }
                 }
-                let msg = format!(
-                    "Marked {title} read: {}, {} new",
-                    crate::plural(b.words.len() as u64, "word"),
-                    fmt_int(b.added as u64)
-                );
+                let msg = if b.no_words {
+                    format!("Marked {title} read")
+                } else {
+                    format!(
+                        "Marked {title} read: {}, {} new",
+                        crate::plural(b.words.len() as u64, "word"),
+                        fmt_int(b.added as u64)
+                    )
+                };
                 self.edit_known(ctx, |k| {
                     let changed = k.read_book(&b.id) != Some(&b);
                     k.set_read(b);
@@ -591,7 +508,15 @@ impl App {
             let mut h = std::hash::DefaultHasher::new();
             (fold, min_count).hash(&mut h);
             for m in &self.known.settings.read {
-                (&m.id, m.read, m.percent, m.min_count, m.words.len()).hash(&mut h);
+                (
+                    &m.id,
+                    m.read,
+                    m.percent,
+                    m.min_count,
+                    m.no_words,
+                    m.words.len(),
+                )
+                    .hash(&mut h);
             }
             h.finish()
         };
@@ -632,7 +557,7 @@ impl App {
             let hist = history::History::path();
             let mut counts: HashMap<String, Counts> = HashMap::new();
             let mut missing = 0;
-            for m in &marks {
+            for m in marks.iter().filter(|m| !m.no_words) {
                 if let Some(c) = had.get(&m.id) {
                     counts.insert(m.id.clone(), c.clone());
                     continue;
@@ -785,11 +710,19 @@ impl App {
                         Some(e) => ui.label(&e.title),
                         None => ui
                             .label(RichText::new(&m.title).weak())
-                            .on_hover_text("No longer in the Library; its words still count as known (unmark it in the Known words window)"),
+                            .on_hover_text(if m.no_words {
+                            "No longer in the Library (unmark it in the Known words window)"
+                        } else {
+                            "No longer in the Library; its words still count as known (unmark it in the Known words window)"
+                        }),
                     };
                     ui.label(history::age(m.read, now))
                         .on_hover_text(history::date_time(m.read));
-                    ui.label(format!("{}% of {}+ times", m.percent, m.min_count));
+                    if m.no_words {
+                        ui.label(RichText::new("none").weak());
+                    } else {
+                        ui.label(format!("{}% of {}+ times", m.percent, m.min_count));
+                    }
                     ui.label(fmt_int(m.words.len() as u64));
                     ui.label(fmt_int(m.added as u64));
                     ui.end_row();
@@ -799,6 +732,123 @@ impl App {
 }
 
 impl ReadDialog {
+    /// What the rule selects: how many words, what they cover, which are new.
+    fn selection_preview(&mut self, ui: &mut egui::Ui) {
+        ui.add_space(4.0);
+        let rule_key = (self.percent, self.min_count);
+        if self.sel_cache.as_ref().is_none_or(|c| c.rule != rule_key) {
+            let sel = known::read_selection(&self.words, self.percent, self.min_count);
+            let often = self
+                .words
+                .iter()
+                .filter(|(_, n)| *n >= self.min_count)
+                .count();
+            let known_fn = |w: &str| self.before.as_ref().is_some_and(|k| k.word(w).is_known());
+            let mut new_len = 0usize;
+            let mut new_sample = Vec::with_capacity(SHOW_NEW);
+            for &(w, n) in &sel {
+                if !known_fn(w) {
+                    if new_sample.len() < SHOW_NEW {
+                        new_sample.push((w.clone(), *n));
+                    }
+                    new_len += 1;
+                }
+            }
+            let share = if self.running == 0 {
+                0.0
+            } else {
+                sel.iter().map(|(_, n)| *n as u64).sum::<u64>() as f64 * 100.0 / self.running as f64
+            };
+            self.sel_cache = Some(SelCache {
+                rule: rule_key,
+                sel_len: sel.len(),
+                often,
+                new_len,
+                new_sample,
+                share,
+            });
+        }
+        let sc = self.sel_cache.as_ref().unwrap();
+        ui.label(format!(
+            "{} of the {} it uses {}+ times. {} still unknown. The selected words cover {:.1}% of its running words.",
+            fmt_int(sc.sel_len as u64),
+            crate::plural(sc.often as u64, "word"),
+            self.min_count,
+            fmt_int(sc.new_len as u64),
+            sc.share,
+        ));
+        // What marking it adds across the books read (other books
+        // with these words): worked out again when the rule changes.
+        if !self.others.is_empty() {
+            let rule = (self.percent, self.min_count);
+            if let Some((r, rx)) = &self.across_job {
+                match rx.try_recv() {
+                    Ok(n) => {
+                        self.across_new = Some((*r, n));
+                        self.across_job = None;
+                    }
+                    Err(TryRecvError::Empty) => {}
+                    Err(TryRecvError::Disconnected) => self.across_job = None,
+                }
+            }
+            if self.across_job.is_none() && self.across_new.is_none_or(|(r, _)| r != rule) {
+                self.across_job = Some((rule, self.across_count(rule, ui.ctx())));
+            }
+            let working = self.across_new.is_none_or(|(r, _)| r != rule);
+            let hover = "A word none of the books took counts as known once it occurs in two or more books read, \
+                         this many times in all. The reading path's Learn while reading mode counts the same way.";
+            ui.horizontal_wrapped(|ui| {
+                if working {
+                    crate::palette::spinner(ui);
+                }
+                match self.across_new {
+                    // The last figure, for the rule it was worked out for.
+                    Some((r, n)) => ui.label(format!(
+                        "Across this book and {} read: {} met {}+ times.",
+                        crate::plural(self.others.len() as u64, "other book"),
+                        crate::plural(n as u64, "additional word"),
+                        r.1,
+                    )),
+                    None => ui.label(format!(
+                        "Across this book and {} read: counting words met {}+ times…",
+                        crate::plural(self.others.len() as u64, "other book"),
+                        self.min_count,
+                    )),
+                }
+                .on_hover_text(hover);
+            });
+        }
+        if let Some(n) = &self.note {
+            ui.label(icons::rich(
+                ui,
+                RichText::new(format!("{WARNING} {n}")).color(crate::palette::warn()),
+            ));
+        }
+        let sc = self.sel_cache.as_ref().unwrap();
+        if sc.new_len > 0 {
+            ui.add_space(4.0);
+            ui.label(
+                RichText::new(if sc.new_len > SHOW_NEW {
+                    format!("Not known yet, most frequent first (the first {SHOW_NEW}):")
+                } else {
+                    "Not known yet, most frequent first:".to_owned()
+                })
+                .weak(),
+            );
+            egui::ScrollArea::vertical()
+                .id_salt("read_new")
+                .max_height(120.0)
+                .show(ui, |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        for (w, n) in &sc.new_sample {
+                            ui.label(w.as_str())
+                                .on_hover_text(crate::plural(*n as u64, "time"));
+                        }
+                    });
+                });
+        }
+    }
+
     /// Start working out, in the background, how many more words marking
     /// the book under `rule` (percent, min_count) adds across the books
     /// read: words none of them takes, met `min_count`+ times in two or more,
@@ -842,6 +892,22 @@ enum ReadAct {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_book_read_without_its_words_is_not_counted_across_books() {
+        let mark = |id: &str, no_words| ReadBook {
+            id: id.to_owned(),
+            no_words,
+            ..Default::default()
+        };
+        let marks = [mark("a", false), mark("b", true)];
+        let counts: HashMap<String, Counts> = ["a", "b"]
+            .map(|id| (id.to_owned(), Arc::new(vec![("书".to_owned(), 9)])))
+            .into();
+        let input = across_input(&marks, &counts);
+        assert_eq!(input.len(), 1);
+        assert!(known::across_books(&input, 10, false).is_empty());
+    }
 
     #[test]
     fn dates_are_checked() {

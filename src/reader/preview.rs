@@ -405,7 +405,7 @@ fn selection_book(d: &mut Driver, dir: &Path) -> (Reader, String) {
     let path = dir.join("selection.epub");
     let left = format!("{}第一句。", "山川日月".repeat(10));
     let chapter = format!(
-        r#"<html><meta charset="utf-8"><body><p style="background:#eee">{left}<br>换行。<a href="second.xhtml">脚注。</a></p><p style="break-before:page">{RIGHT_PAGE}</p><p style="break-before:page">下一页。</p></body></html>"#
+        r#"<html><meta charset="utf-8"><body><p style="background:#cde">{left}<br>换行。<a href="second.xhtml">脚注。</a></p><p style="break-before:page">{RIGHT_PAGE}</p><p style="break-before:page">下一页。</p></body></html>"#
     );
     write_zip(
         &path,
@@ -796,7 +796,8 @@ fn settings_panel_clicks() {
     let page = (r.spine, r.page).max(page);
     let g = r.drawn.unwrap();
     let last = if g.spread { g.pages[1] } else { g.pages[0] };
-    let beside = pos2(last.right() + 9.0, d.size.y / 2.0);
+    // Under the panel, which reaches over the pages' edge.
+    let beside = pos2(last.right() + 9.0, d.size.y - 40.0);
     d.click(&mut r, beside);
     assert!(
         r.probe.serif_box.is_none(),
@@ -3202,9 +3203,10 @@ fn reader_search_peek() {
     let back = r.probe.back_bar.expect("Back bar shown");
     assert!(back.top() > reach, "{back:?} under {reach}");
     let g = r.last_geom.unwrap();
+    let footer = g.pages[0].bottom() - g.inset.y * 0.5;
     assert!(
-        back.top() > g.pages[0].bottom() - g.inset.y,
-        "over the footer, not the text: {back:?}"
+        (footer - 24.0..footer - 6.0).contains(&back.bottom()),
+        "just above the footer ({footer}), which stays in view: {back:?}"
     );
     d.snap("search-peek-autohide");
     let on_back = pos2(back.left() + 40.0, back.center().y);
@@ -3369,6 +3371,24 @@ fn goal_sound_settings() {
     d.idle(&mut r, 10);
     let header = text_center(&d, "Settings").expect("Settings header");
     d.click(&mut r, header);
+    // The settings are under the panel's fold.
+    let to_end = |d: &mut Driver, r: &mut Reader| {
+        d.frame(
+            r,
+            vec![
+                egui::Event::PointerMoved(header),
+                egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: vec2(0.0, -4000.0),
+                    phase: egui::TouchPhase::Move,
+                    source: egui::MouseWheelSource::Unknown,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        d.idle(r, 60);
+    };
+    to_end(&mut d, &mut r);
     let texts = shown_text(&d);
     d.snap("goal-sound-built-in");
     for want in [
@@ -3386,6 +3406,7 @@ fn goal_sound_settings() {
 
     rs::update_meta(|s| s.settings.goal_sound_voice = Some("speaker:vivian".into()));
     d.idle(&mut r, 10);
+    to_end(&mut d, &mut r);
     let texts = shown_text(&d);
     d.snap("goal-sound-own-voice");
     for want in [
@@ -4122,4 +4143,205 @@ fn reader_duchinese_blurred_translations() {
         r.text_menu.unwrap().target.is_none(),
         "Play from here must not target a revealed English translation"
     );
+}
+
+/// Words marked on the pages of a real book (`READER_EPUB`, with its word
+/// data in `READER_PROFILE`; `HANSTAT_MODEL_DIR` at the models): unknown
+/// ones and by Anki status, underlined and filled, from the Aa panel, in
+/// several themes and vertically. Once a page's marks are there, they are
+/// made again only when something changes, and cost a frame next to nothing.
+#[test]
+#[ignore = "needs READER_EPUB, READER_PROFILE and the segmenter's model"]
+fn word_marks() {
+    use hanstat::anki::{Knowledge, Status};
+    use words::{MarkSettings, MarkStyle, Mode};
+    let book = env("READER_EPUB").expect("set READER_EPUB");
+    let profile = std::path::PathBuf::from(env("READER_PROFILE").expect("set READER_PROFILE"));
+    let mut d = Driver::new();
+    let mut r = d.open(&book);
+    r.settings = Settings::default();
+    let spine = env("READER_SPINE")
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(5);
+    r.go_chapter(spine, Target::Offset(0));
+    d.ready(&mut r);
+
+    // A share of the book's words in each status, by frequency.
+    let p = hanstat::profile::Profile::load(&profile).expect("word data");
+    let mut anki = Knowledge::empty(true);
+    anki.from_anki = true;
+    let mut merged = Knowledge::empty(true);
+    for (i, (w, _)) in p.words.iter().enumerate() {
+        let s = match i {
+            0..800 => Some(Status::Mature),
+            800..1400 => Some(Status::Young),
+            1400..2000 => Some(Status::Learning),
+            2000..3000 => Some(Status::New),
+            _ => None,
+        };
+        let key = hanstat::anki::fold(w, true);
+        if let Some(s) = s {
+            anki.words.insert(key.clone(), s);
+            merged.words.insert(key, s);
+        } else if i < 4000 {
+            merged.words.insert(key, Status::Listed);
+        }
+    }
+    let (anki, merged) = (Arc::new(anki), Arc::new(merged));
+    r.set_known(Some(merged.clone()), Arc::default());
+    r.set_anki(Some(&anki), false);
+
+    let time = |d: &mut Driver, r: &mut Reader| {
+        d.idle(r, 30);
+        let mut v: Vec<f64> = (0..200)
+            .map(|_| {
+                let t = Instant::now();
+                d.frame(r, vec![]);
+                t.elapsed().as_secs_f64() * 1e6
+            })
+            .collect();
+        v.sort_by(f64::total_cmp);
+        v[v.len() / 2]
+    };
+    let off = time(&mut d, &mut r);
+    assert!(!r.wants_word_setup(), "nothing is asked for while off");
+
+    // Turned on in the panel.
+    let aa = r.probe.aa.expect("Aa drawn");
+    d.click(&mut r, aa.center());
+    let button = |r: &Reader, name: &str| {
+        r.probe
+            .marks
+            .iter()
+            .find(|m| m.0 == name)
+            .unwrap_or_else(|| panic!("{name} drawn"))
+            .1
+            .center()
+    };
+    let at = button(&r, "Unknown");
+    d.click(&mut r, at);
+    assert_eq!(r.settings.words.mode, Mode::Unknown);
+    assert!(r.wants_word_setup());
+    r.set_word_setup(words::Setup {
+        profile,
+        ..Default::default()
+    });
+    let t = Instant::now();
+    let wait = |d: &mut Driver, r: &mut Reader| {
+        let t = Instant::now();
+        while !r.words.drawn(r.probe.sides.len()) {
+            d.frame(r, vec![]);
+            assert!(r.words.error().is_none(), "{:?}", r.words.error());
+            assert!(t.elapsed().as_secs() < 60, "never marked");
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        d.idle(r, 3);
+    };
+    wait(&mut d, &mut r);
+    eprintln!("first marks after {:?}", t.elapsed());
+    d.idle(&mut r, 30);
+    d.snap("marks-panel-unknown");
+    let at = button(&r, "By Anki status");
+    d.click(&mut r, at);
+    assert_eq!(r.settings.words.mode, Mode::Anki);
+    d.idle(&mut r, 30);
+    d.snap("marks-panel-anki");
+    let at = button(&r, "Background");
+    d.click(&mut r, at);
+    assert_eq!(r.settings.words.style, MarkStyle::Background);
+    let at = button(&r, "Mature");
+    d.click(&mut r, at);
+    assert_eq!(r.settings.words.statuses, [true; 5]);
+    d.snap("marks-panel-background");
+    d.key(&mut r, Key::Escape);
+    assert!(!r.settings_open);
+
+    // Drawn again, not made again.
+    wait(&mut d, &mut r);
+    let made = r.words.built_meshes;
+    let on = time(&mut d, &mut r);
+    assert_eq!(r.words.built_meshes, made, "marks are kept");
+    eprintln!("a frame: {off:.0} µs without marks, {on:.0} µs with");
+    r.set_known(Some(Arc::new((*merged).clone())), Arc::default());
+    d.idle(&mut r, 2);
+    assert_eq!(
+        r.words.built_meshes,
+        made + r.probe.sides.len(),
+        "made again when the known words change"
+    );
+    assert!(
+        d.quiet(&mut r, 60) > 0.1,
+        "no repaints for marks that are there"
+    );
+
+    // Page turns: the pages ahead are cut before they are turned to.
+    for _ in 0..6 {
+        d.key(&mut r, Key::ArrowRight);
+        std::thread::sleep(std::time::Duration::from_millis(60));
+        let t = Instant::now();
+        d.frame(&mut r, vec![]);
+        let drawn = r.words.drawn(r.probe.sides.len());
+        eprintln!(
+            "turned to {}:{}: {:?}, marked {drawn}",
+            r.spine,
+            r.page,
+            t.elapsed()
+        );
+    }
+    let look = |d: &mut Driver, r: &mut Reader, name: &str, s: MarkSettings, theme: &str| {
+        r.settings.words = s;
+        r.settings.theme = theme.into();
+        apply_theme(&d.ctx, d.ctx.theme(), theme::index(theme));
+        d.idle(r, 20);
+        wait(d, r);
+        d.frame(r, vec![]);
+        d.snap(name);
+    };
+    for th in &theme::THEMES {
+        for (style, name) in [
+            (MarkStyle::Underline, "line"),
+            (MarkStyle::Background, "fill"),
+        ] {
+            let s = MarkSettings {
+                mode: Mode::Anki,
+                style,
+                statuses: [true; 5],
+            };
+            look(&mut d, &mut r, &format!("{}-{name}", th.id), s, th.id);
+        }
+    }
+    r.settings.vertical = true;
+    for (style, name) in [
+        (MarkStyle::Underline, "vertical-line"),
+        (MarkStyle::Background, "vertical-fill"),
+    ] {
+        let s = MarkSettings {
+            mode: Mode::Unknown,
+            style,
+            ..Default::default()
+        };
+        look(&mut d, &mut r, name, s, "catppuccin-mocha");
+    }
+    // Off: nothing kept, nothing drawn.
+    r.settings.words.mode = Mode::Off;
+    d.idle(&mut r, 2);
+    assert!(!r.words.drawn(1));
+    r.close(&d.ctx);
+
+    // A paragraph with its own background, in a book without word data.
+    let temp = tempfile::tempdir().unwrap();
+    let (mut r, _) = selection_book(&mut d, temp.path());
+    let none = Arc::new(Knowledge::empty(true));
+    r.set_known(Some(none), Arc::default());
+    r.set_word_setup(words::Setup::default());
+    r.settings.words.mode = Mode::Unknown;
+    let t = Instant::now();
+    while !r.words.drawn(2) {
+        d.frame(&mut r, vec![]);
+        assert!(t.elapsed().as_secs() < 60, "never marked");
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    d.idle(&mut r, 3);
+    d.snap("marks-in-a-box");
+    r.close(&d.ctx);
 }
