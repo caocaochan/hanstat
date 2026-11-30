@@ -3,9 +3,9 @@ name: DuChinese catalogue
 # The list of DuChinese's stories, courses and articles that hanstat browses
 # (titles, levels, links; no text), published as catalogue.json on the branch
 # duchinese-catalogue, where src/duchinese/api.rs reads it. The first run
-# reads the site's listings whole; after that each run reads a few pages, at
-# random, so that the list is gone through once a week (see the script). The
-# branch is a single commit, replaced each time.
+# reads the site's listings whole; after that each run adds what just came
+# out, and reads a few pages, at random, so that the list is gone through once
+# a week (see the script). The branch is a single commit, replaced each time.
 
 on:
   schedule:

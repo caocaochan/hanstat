@@ -8,20 +8,36 @@
 //! a crate feature this build doesn't have (a new feature would change the
 //! analysis fingerprint and re-analyse every Library).
 //!
-//! Requests are spaced out ([`GAP`]) so that fetching a whole story doesn't
-//! hammer the site.
+//! Requests are spaced out ([`GAP`], more for what nobody waits on:
+//! [`BACKGROUND_GAP`]) so that fetching a whole story doesn't hammer the
+//! site. When it refuses them ([`Error::Blocked`]), it is left alone for a
+//! while. The catalogue comes from hanstat's own repository
+//! ([`published_catalogue`]), not from the site.
 
 use super::data::{ArticleListing, Course, Lesson};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 pub const BASE: &str = "https://duchinese.net";
 /// Where chapter texts, audio and images are served from.
 const STATIC: &str = "https://static.duchinese.net/";
-/// The least time between two requests.
+/// The least time between two requests the user waits on.
 const GAP: Duration = Duration::from_millis(400);
+/// The least time between any request and one in the background, plus up to
+/// [`BACKGROUND_SPREAD`] so that they don't come as a steady beat.
+const BACKGROUND_GAP: Duration = Duration::from_millis(2000);
+const BACKGROUND_SPREAD: Duration = Duration::from_millis(1000);
+/// How long the site is left alone when it refuses without saying for how long.
+const HOLD: Duration = Duration::from_secs(15 * 60);
+/// A longer wait than this asked for by the site isn't taken literally.
+const HOLD_MOST: Duration = Duration::from_secs(24 * 3600);
+/// The list of stories, courses and articles, published by
+/// `.github/workflows/duchinese-catalogue.yml`.
+const PUBLISHED: &str =
+    "https://raw.githubusercontent.com/caocaochan/hanstat/duchinese-catalogue/catalogue.json";
+const USER_AGENT: &str = concat!("hanstat/", env!("CARGO_PKG_VERSION"));
 /// The catalogue's two kinds of series. (`article_collections` is a subset
 /// of `courses`.)
 pub const CATEGORIES: [&str; 2] = ["short_stories", "courses"];
@@ -81,6 +97,12 @@ pub enum Error {
     Offline(String),
     /// Signed in no longer (or never): the site asked for a sign-in.
     SignedOut,
+    /// The site refuses requests: too many, or not from here.
+    Blocked {
+        status: u16,
+        /// How long it is left alone.
+        wait: Duration,
+    },
     /// Anything else, said as is.
     Other(String),
 }
@@ -90,15 +112,37 @@ impl std::fmt::Display for Error {
         match self {
             Error::Offline(e) => write!(f, "DuChinese can't be reached ({e})"),
             Error::SignedOut => write!(f, "Your DuChinese session expired: sign in again"),
+            Error::Blocked { status, wait } => {
+                let minutes = wait.as_secs().div_ceil(60).max(1);
+                let s = if minutes == 1 { "" } else { "s" };
+                write!(
+                    f,
+                    "DuChinese refused the request ({status}): try again in {minutes} minute{s}"
+                )
+            }
             Error::Other(e) => f.write_str(e),
         }
     }
 }
 
+/// The site refused: leave it alone.
+#[derive(Clone, Copy)]
+struct Hold {
+    status: u16,
+    until: Instant,
+    /// It asked for that itself (or said too many requests): nothing is sent,
+    /// not even what the user asks for.
+    all: bool,
+}
+
+/// One session with the site. Clones share it, and the spacing of requests.
+#[derive(Clone)]
 pub struct Client {
     agent: ureq::Agent,
-    session: Mutex<Session>,
-    last: Mutex<Option<Instant>>,
+    session: Arc<Mutex<Session>>,
+    last: Arc<Mutex<Option<Instant>>>,
+    hold: Arc<Mutex<Option<Hold>>>,
+    background: bool,
 }
 
 impl Client {
@@ -110,13 +154,24 @@ impl Client {
             .http_status_as_error(false)
             // Redirects are followed by hand, keeping the cookies they set.
             .max_redirects(0)
-            .user_agent(concat!("hanstat/", env!("CARGO_PKG_VERSION")))
+            .user_agent(USER_AGENT)
             .build()
             .into();
         Client {
             agent,
-            session: Mutex::new(session),
-            last: Mutex::new(None),
+            session: Arc::new(Mutex::new(session)),
+            last: Arc::default(),
+            hold: Arc::default(),
+            background: false,
+        }
+    }
+
+    /// The same session, for what nobody waits on: slower, and silent while
+    /// the site refuses requests.
+    pub fn background(&self) -> Client {
+        Client {
+            background: true,
+            ..self.clone()
         }
     }
 
@@ -128,16 +183,64 @@ impl Client {
         *self.session.lock().unwrap() = s;
     }
 
-    /// Wait so that requests are at least [`GAP`] apart.
+    /// Wait so that requests are at least [`GAP`] apart ([`BACKGROUND_GAP`]
+    /// in the background, giving way to others meanwhile).
     fn pace(&self) {
-        let mut last = self.last.lock().unwrap();
-        if let Some(t) = *last {
-            let since = t.elapsed();
-            if since < GAP {
-                std::thread::sleep(GAP - since);
-            }
+        let gap = if self.background {
+            BACKGROUND_GAP + spread()
+        } else {
+            GAP
+        };
+        loop {
+            let left = {
+                let mut last = self.last.lock().unwrap();
+                let left = last.map_or(Duration::ZERO, |t| gap.saturating_sub(t.elapsed()));
+                if left.is_zero() {
+                    *last = Some(Instant::now());
+                    return;
+                }
+                left
+            };
+            std::thread::sleep(left);
         }
-        *last = Some(Instant::now());
+    }
+
+    /// Whether the site is being left alone, for this client's requests.
+    pub fn held(&self) -> Option<Error> {
+        let hold = (*self.hold.lock().unwrap())?;
+        let wait = hold.until.saturating_duration_since(Instant::now());
+        if wait.is_zero() || !(hold.all || self.background) {
+            return None;
+        }
+        Some(Error::Blocked {
+            status: hold.status,
+            wait,
+        })
+    }
+
+    /// The user asks to try again: end a wait the site didn't ask for.
+    pub fn release(&self) {
+        let mut hold = self.hold.lock().unwrap();
+        if hold.is_some_and(|h| !h.all) {
+            *hold = None;
+        }
+    }
+
+    /// Note a refusal, if `resp` is one.
+    fn refused(&self, resp: &ureq::http::Response<ureq::Body>) -> Option<Error> {
+        let header = |name: &str| resp.headers().get(name).and_then(|v| v.to_str().ok());
+        let status = resp.status().as_u16();
+        let asked = header("retry-after").and_then(|v| retry_after(v, jiff::Timestamp::now()));
+        if !is_refusal(status, asked.is_some(), header("server").unwrap_or("")) {
+            return None;
+        }
+        let wait = asked.unwrap_or(HOLD).min(HOLD_MOST);
+        *self.hold.lock().unwrap() = Some(Hold {
+            status,
+            until: Instant::now() + wait,
+            all: asked.is_some() || status == 429,
+        });
+        Some(Error::Blocked { status, wait })
     }
 
     fn absorb(&self, resp: &ureq::http::Response<ureq::Body>) {
@@ -164,6 +267,9 @@ impl Client {
     fn get(&self, url: &str, accept: &str) -> Result<(u16, Vec<u8>, String), Error> {
         let mut url = absolute(url)?;
         for _ in 0..5 {
+            if let Some(e) = self.held() {
+                return Err(e);
+            }
             self.pace();
             let mut req = self.agent.get(&url);
             if on_site(&url) {
@@ -188,6 +294,9 @@ impl Client {
                 url = next;
                 continue;
             }
+            if let Some(e) = self.refused(&resp) {
+                return Err(e);
+            }
             let body = resp
                 .body_mut()
                 .with_config()
@@ -205,7 +314,7 @@ impl Client {
         match self.get(url, accept)? {
             (200, body, _) => Ok(body),
             (401, _, _) => Err(Error::SignedOut),
-            (s @ (429 | 500..), _, _) => Err(Error::Offline(format!("it answered {s}"))),
+            (s @ 500.., _, _) => Err(Error::Offline(format!("it answered {s}"))),
             (s, _, u) => Err(Error::Other(format!("DuChinese answered {s} for {u}"))),
         }
     }
@@ -301,7 +410,7 @@ impl Client {
         }
         match self.get("/flashcards/status.json", ACCEPT) {
             Ok((200, _, _)) => Ok(true),
-            Ok((401 | 403, _, _)) | Err(Error::SignedOut) => Ok(false),
+            Ok((401, _, _)) | Err(Error::SignedOut) => Ok(false),
             Ok((s, _, _)) => Err(Error::Other(format!(
                 "DuChinese answered {s} when asked who is signed in"
             ))),
@@ -359,6 +468,80 @@ impl Client {
         self.session.lock().unwrap().email = email.trim().to_owned();
         Ok(())
     }
+}
+
+/// The published catalogue, as of when it was read from the site: one
+/// request to GitHub, with nothing of the session.
+pub fn published_catalogue() -> Result<(u64, Vec<Course>), String> {
+    let fetch = || -> Result<Vec<u8>, ureq::Error> {
+        let agent: ureq::Agent = ureq::Agent::config_builder()
+            .https_only(true)
+            .timeout_connect(Some(Duration::from_secs(10)))
+            .timeout_global(Some(Duration::from_secs(60)))
+            .user_agent(USER_AGENT)
+            .build()
+            .into();
+        agent
+            .get(PUBLISHED)
+            .call()?
+            .body_mut()
+            .with_config()
+            .limit(20 << 20)
+            .read_to_vec()
+    };
+    let body = fetch().map_err(|e| format!("The catalogue can't be fetched from GitHub ({e})"))?;
+    parse_published(&body)
+}
+
+fn parse_published(body: &[u8]) -> Result<(u64, Vec<Course>), String> {
+    #[derive(Deserialize)]
+    struct Published {
+        format: u32,
+        fetched: u64,
+        courses: Vec<Course>,
+        articles: Vec<ArticleListing>,
+    }
+    let p: Published = serde_json::from_slice(body)
+        .map_err(|e| format!("hanstat can't read the catalogue on GitHub ({e})"))?;
+    if p.format != 1 {
+        return Err("The catalogue on GitHub needs a newer hanstat".to_owned());
+    }
+    let mut courses = p.courses;
+    for a in p.articles {
+        courses.extend(a.into_course()?);
+    }
+    Ok((p.fetched, courses))
+}
+
+/// Up to [`BACKGROUND_SPREAD`], different each time.
+fn spread() -> Duration {
+    use std::hash::{BuildHasher, Hasher};
+    let n = std::hash::RandomState::new().build_hasher().finish();
+    Duration::from_millis(n % BACKGROUND_SPREAD.as_millis() as u64)
+}
+
+/// Whether an answer means the site refuses requests. The static host also
+/// answers 403 for a file that isn't there: S3 does, and a block would come
+/// from what is in front of it.
+fn is_refusal(status: u16, asked_to_wait: bool, server: &str) -> bool {
+    match status {
+        429 => true,
+        403 => !server.eq_ignore_ascii_case("AmazonS3"),
+        503 => asked_to_wait,
+        _ => false,
+    }
+}
+
+/// A `Retry-After` header: seconds, or a date.
+fn retry_after(value: &str, now: jiff::Timestamp) -> Option<Duration> {
+    let value = value.trim();
+    if let Ok(secs) = value.parse::<u64>() {
+        return Some(Duration::from_secs(secs));
+    }
+    let at = jiff::fmt::rfc2822::parse(value).ok()?.timestamp();
+    Some(Duration::from_secs(
+        u64::try_from(at.as_second() - now.as_second()).unwrap_or(0),
+    ))
 }
 
 /// The public reader bootstraps from a JSON object embedded in its HTML.
@@ -440,6 +623,124 @@ mod tests {
                 .unwrap()
                 .readable()
         );
+    }
+
+    #[test]
+    fn refusals() {
+        assert!(is_refusal(429, false, "nginx"));
+        assert!(is_refusal(403, false, "CloudFront"));
+        assert!(is_refusal(403, false, "nginx"));
+        assert!(!is_refusal(403, false, "AmazonS3"), "a missing file");
+        assert!(is_refusal(503, true, "nginx"));
+        assert!(!is_refusal(503, false, "nginx"));
+        assert!(!is_refusal(200, true, "nginx"));
+        assert!(!is_refusal(401, false, "nginx"));
+    }
+
+    #[test]
+    fn retry_after_is_seconds_or_a_date() {
+        let now: jiff::Timestamp = "2026-11-30T12:00:00Z".parse().unwrap();
+        assert_eq!(retry_after(" 120 ", now), Some(Duration::from_secs(120)));
+        assert_eq!(
+            retry_after("Mon, 30 Nov 2026 12:05:00 GMT", now),
+            Some(Duration::from_secs(300))
+        );
+        assert_eq!(
+            retry_after("Mon, 30 Nov 2026 11:00:00 GMT", now),
+            Some(Duration::ZERO)
+        );
+        assert_eq!(retry_after("later", now), None);
+    }
+
+    #[test]
+    fn a_hold_stops_the_background_or_everything() {
+        let c = Client::new(Session::default());
+        let bg = c.background();
+        assert!(c.held().is_none() && bg.held().is_none());
+        let hold = |all, until| {
+            *c.hold.lock().unwrap() = Some(Hold {
+                status: 403,
+                until,
+                all,
+            });
+        };
+        let later = Instant::now() + Duration::from_secs(60);
+        hold(false, later);
+        assert!(c.held().is_none());
+        assert!(matches!(
+            bg.held(),
+            Some(Error::Blocked { status: 403, .. })
+        ));
+        // Nothing is sent: a request would fail with no network too, but as
+        // `Offline`.
+        assert!(matches!(
+            bg.get("/lessons/latest.json", ACCEPT),
+            Err(Error::Blocked { .. })
+        ));
+        bg.release();
+        assert!(bg.held().is_none());
+        hold(true, later);
+        assert!(c.held().is_some() && bg.held().is_some());
+        c.release();
+        assert!(c.held().is_some(), "the site asked for this wait");
+        hold(true, Instant::now());
+        assert!(c.held().is_none() && bg.held().is_none());
+    }
+
+    #[test]
+    fn background_requests_are_further_apart() {
+        for _ in 0..100 {
+            assert!(spread() < BACKGROUND_SPREAD);
+        }
+        let c = Client::new(Session::default());
+        let bg = c.background();
+        bg.pace();
+        let t = Instant::now();
+        c.pace();
+        assert!(t.elapsed() >= GAP - Duration::from_millis(50) && t.elapsed() < BACKGROUND_GAP);
+        let t = Instant::now();
+        bg.pace();
+        assert!(t.elapsed() >= BACKGROUND_GAP - Duration::from_millis(50));
+    }
+
+    #[test]
+    fn the_published_catalogue_parses() {
+        let (fetched, c) = parse_published(
+            r#"{"format":1,"fetched":1796043307,
+                "courses":[{"id":148,"title":"Fan Li ","group":"short_stories","levels":["advanced"],
+                  "lesson_count":24,"placeholder_count":0,
+                  "lessons_url":"/lessons/courses/148-fan-li/lessons.json",
+                  "medium_image_url":null,"release_at":"2026-05-11T07:00:00.000+02:00"}],
+                "articles":[{"id":"T039","title":"Taishan Stone","free":true,"has_course":false,
+                  "level":"advanced","canonical_url":"https://duchinese.net/lessons/T039-taishan-stone",
+                  "medium_image_url":null,"release_at":null}]}"#
+                .as_bytes(),
+        )
+        .unwrap();
+        assert_eq!(fetched, 1796043307);
+        assert_eq!(c.len(), 2);
+        assert_eq!((c[0].id, c[0].is_story()), (148, true));
+        let a = c[1].article.as_ref().unwrap();
+        assert_eq!((a.lesson_id.as_str(), a.free), ("T039", true));
+        assert_eq!(c[1].lessons_url, "/lessons/T039-taishan-stone");
+        assert!(
+            parse_published(br#"{"format":2,"fetched":1,"courses":[],"articles":[]}"#).is_err()
+        );
+        assert!(parse_published(b"404: Not Found").is_err());
+    }
+
+    /// `cargo test --release --bin hanstat published_live -- --ignored --nocapture`
+    #[test]
+    #[ignore = "reads the published catalogue from GitHub"]
+    fn published_live() {
+        let (fetched, c) = published_catalogue().unwrap();
+        let articles = c.iter().filter(|c| c.article.is_some()).count();
+        println!(
+            "{} series, {articles} articles, {fetched}",
+            c.len() - articles
+        );
+        assert!(articles > 1000 && c.len() - articles > 100);
+        assert!(c.iter().all(|c| c.lessons_url.starts_with("/lessons/")));
     }
 
     #[test]

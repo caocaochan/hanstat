@@ -194,6 +194,8 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
 pub struct Catalogue {
     /// When it was fetched (seconds since the Unix epoch).
     pub fetched: u64,
+    /// When the published list it was made from was read; 0: read off the site.
+    pub published: u64,
     /// Older catalogue files contain series only.
     pub includes_articles: bool,
     pub courses: Vec<Course>,

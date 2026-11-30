@@ -7,7 +7,8 @@
 #
 # The first run reads everything. After that each run reads a few pages, a
 # random number of them, from where the last one stopped, so that the whole is
-# gone through once a week. Where it stands is kept in state.json next to the
+# gone through once a week; and, every run, what just came out (one request),
+# so that new stories and chapters are in the list within hours. Where it stands is kept in state.json next to the
 # list. Requests are 2-3 s apart. Anything but a 200 ends the run; a refusal
 # leaves the site alone for a day.
 
@@ -132,9 +133,11 @@ $seen = [System.Collections.Generic.HashSet[string]]::new([string[]] @($state.se
 $links = [System.Collections.Generic.HashSet[string]]::new()
 $read = 0
 
-# What just came out, whatever page it would be on.
-if (-not $firstRun -and $pages -gt 0) {
+# What just came out, whatever page it would be on: in the list at once.
+$fresh = $false
+if (-not $firstRun) {
     $latest = Get-Page '/lessons/latest.json'
+    $fresh = $null -ne $latest
     foreach ($l in @($latest.lessons)) {
         if ($null -eq $l) { continue }
         $key = if ($l.course) { Add-Course $l.course } else { Add-Article $l }
@@ -194,7 +197,7 @@ if ($firstRun -and -not $FirstRunPages -and ($courses.Count -lt 100 -or $article
 }
 
 Write-Json $statePath $state
-if ($read -gt 0 -or $firstRun) {
+if ($read -gt 0 -or $fresh) {
     Write-Json $cataloguePath ([ordered]@{ format = 1; fetched = $now; courses = @($courses.Values); articles = @($articles.Values) })
 }
 if ($script:stopped) { "::warning::$script:stopped" | Write-Host }

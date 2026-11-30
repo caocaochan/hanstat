@@ -52,6 +52,9 @@ pub struct DuChinese {
     pub audio: bool,
     /// Check imported stories for new chapters and add them on their own.
     pub auto_update: bool,
+    /// Fetch every story's first chapter to show how much of it is known
+    /// (asked for, at the user's own risk).
+    pub fit_all: bool,
 }
 
 impl Default for DuChinese {
@@ -62,6 +65,7 @@ impl Default for DuChinese {
             translations: false,
             audio: true,
             auto_update: true,
+            fit_all: false,
         }
     }
 }

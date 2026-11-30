@@ -2,8 +2,9 @@
 //!
 //! Two threads share one [`Client`] (so requests stay spaced out between
 //! them): one for what the user waits on (the catalogue, imports, updates,
-//! signing in, covers), one for the fit estimates, which can take minutes
-//! the first time and give way to anything else.
+//! signing in, covers), one for the fit estimates ([`Estimates`]), which
+//! fetch only what is on screen or asked for, unless the user wants them all.
+//! What nobody waits on uses the client's slower background side.
 
 use super::api::{Client, Error, Session};
 use super::data::{Course, Crd, Lesson, Text};
@@ -16,7 +17,7 @@ use hanstat::segment::SegmenterKind;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
@@ -32,8 +33,9 @@ pub const SESSION: Slot = Slot {
     label: "hanstat: DuChinese session",
 };
 
-/// The catalogue is fetched again after this long.
-const CATALOGUE_FOR: u64 = 24 * 3600;
+/// The catalogue is fetched again after this long: new chapters are in the
+/// published one within hours.
+pub const CATALOGUE_FOR: u64 = 3600;
 /// A chapter list kept for the estimates (their first chapter rarely changes).
 const LESSONS_FOR_ESTIMATES: u64 = 7 * 24 * 3600;
 
@@ -74,9 +76,13 @@ pub struct Make {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum CatalogueRequest {
+    /// The window opened: the kept catalogue, or the published one.
     Open,
-    Retry,
+    /// The published one, now.
     Refresh,
+    /// Walk the site's own listings (asked for by hand, where GitHub can't
+    /// be reached).
+    Site,
 }
 
 pub enum Task {
@@ -86,10 +92,12 @@ pub enum Task {
     /// Fetch a story's chapters and build it as a new book.
     Import(Course, Make),
     /// Ask DuChinese about these imported books; `revisions`: also take
-    /// edited chapters (asked for by hand), not only new ones.
+    /// edited chapters (asked for by hand), not only new ones; `auto`:
+    /// nobody asked, so slowly and after anything else.
     Check {
         books: Vec<Record>,
         revisions: bool,
+        auto: bool,
     },
     /// Build an imported book again from its chapters (fetched before).
     Build {
@@ -121,8 +129,12 @@ pub enum Event {
     /// A series' cover, decoded and resized to a thumbnail off the UI thread.
     Cover(u64, Option<egui::ColorImage>),
     Estimate(u64, Estimate),
-    /// Estimates worked out of those wanted; `None` once done.
-    Estimating(Option<(usize, usize)>),
+    /// An estimate asked for by hand that can't be made, and why.
+    NoEstimate(u64, String),
+    /// Estimates still to work out; `None` once done.
+    Estimating(Option<usize>),
+    /// Estimates fetch nothing more until [`Worker::resume_estimates`].
+    EstimatesPaused(String),
     /// Chapters fetched of a story being imported or updated.
     Progress {
         course: u64,
@@ -162,15 +174,24 @@ pub enum Event {
     SignIn(Result<(), String>),
 }
 
+#[derive(Clone)]
 struct Shared {
     client: Client,
     root: PathBuf,
     tx: Sender<Event>,
     ctx: egui::Context,
-    account: Mutex<Account>,
+    account: Arc<Mutex<Account>>,
 }
 
 impl Shared {
+    /// The same, for what nobody waits on.
+    fn background(&self) -> Shared {
+        Shared {
+            client: self.client.background(),
+            ..self.clone()
+        }
+    }
+
     fn send(&self, e: Event) {
         let _ = self.tx.send(e);
         self.ctx.request_repaint();
@@ -202,13 +223,18 @@ impl Shared {
         }
     }
 
-    fn failed(&self, course: Option<u64>, e: Error) {
+    /// The session turned out to be over.
+    fn note_signed_out(&self, e: &Error) {
         if matches!(e, Error::SignedOut) {
             self.set_account(|a| {
                 a.signed_in = Some(false);
                 a.premium = None;
             });
         }
+    }
+
+    fn failed(&self, course: Option<u64>, e: Error) {
+        self.note_signed_out(&e);
         self.send(Event::Failed {
             course,
             error: e.to_string(),
@@ -266,6 +292,9 @@ impl Shared {
             .medium_image_url
             .as_deref()
             .or(c.large_image_url.as_deref())?;
+        if self.client.background().held().is_some() {
+            return None;
+        }
         let b = self.client.file(url).ok()?;
         let _ = store::write_cached(&path, &b);
         Some(b)
@@ -301,15 +330,82 @@ fn decode_cover(bytes: &[u8]) -> Option<egui::ColorImage> {
     ))
 }
 
+/// How an estimate may get its chapter.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum How {
+    /// Fetch it: the user asked for this one.
+    Asked,
+    /// Fetch it, slowly: its row is on screen.
+    Shown,
+    /// Fetch it, slowly: the user wants every story's (the setting).
+    All,
+    /// Only what is already on the disk.
+    Kept,
+}
+
 /// The estimates still to work out, and the known words they're for.
-type EstimateQueue = Arc<(Mutex<Option<(Vec<Course>, EstimateInputs)>>, Condvar)>;
+#[derive(Default)]
+struct Estimates {
+    inputs: Option<EstimateInputs>,
+    /// Bumped with the inputs, so that what was tried is tried again.
+    round: u64,
+    asked: VecDeque<Course>,
+    shown: VecDeque<Course>,
+    /// The whole catalogue: from the disk, or also fetched (`all`).
+    rest: VecDeque<Course>,
+    all: bool,
+    /// The site refused, or can't be reached: fetch only what is asked for.
+    paused: bool,
+}
+
+impl Estimates {
+    fn next(&mut self) -> Option<(Course, How)> {
+        self.inputs.as_ref()?;
+        if let Some(c) = self.asked.pop_front() {
+            return Some((c, How::Asked));
+        }
+        if let Some(c) = self.shown.pop_front() {
+            return Some((c, if self.paused { How::Kept } else { How::Shown }));
+        }
+        let c = self.rest.pop_front()?;
+        let fetch = self.all && !self.paused;
+        Some((c, if fetch { How::All } else { How::Kept }))
+    }
+
+    /// How many are left that may fetch something.
+    fn left(&self) -> usize {
+        let rest = if self.all { self.rest.len() } else { 0 };
+        self.asked.len() + self.shown.len() + rest
+    }
+
+    /// Fetch nothing more on its own.
+    fn pause(&mut self) {
+        self.paused = true;
+    }
+}
+
+type EstimateQueue = Arc<(Mutex<Estimates>, Condvar)>;
+
+/// Whether the text of `c` may be fetched for an estimate. A premium
+/// article's estimate takes the whole article: never only for being on
+/// screen, and only with a subscription otherwise.
+fn may_fetch(c: &Course, how: How, account: &Account) -> bool {
+    let premium_article = c.article.as_ref().is_some_and(|a| !a.free);
+    match how {
+        How::Kept => false,
+        How::Asked => true,
+        How::Shown => !premium_article,
+        How::All => {
+            !premium_article || (account.signed_in == Some(true) && account.premium != Some(false))
+        }
+    }
+}
 
 pub struct Worker {
     tasks: Arc<(Mutex<VecDeque<Task>>, Condvar)>,
     covers: Arc<(Mutex<VecDeque<Course>>, Condvar)>,
     estimates: EstimateQueue,
-    /// Bumped by each new request for estimates: the running one stops.
-    estimate_gen: Arc<AtomicU64>,
+    client: Client,
     stop: Arc<AtomicBool>,
     pub rx: Receiver<Event>,
 }
@@ -331,19 +427,20 @@ impl Worker {
             root: store::cache_root(),
             tx,
             ctx: ctx.clone(),
-            account: Mutex::new(Account::default()),
+            account: Arc::default(),
         });
+        let client = shared.client.clone();
         let tasks: Arc<(Mutex<VecDeque<Task>>, Condvar)> = Arc::default();
         let covers: Arc<(Mutex<VecDeque<Course>>, Condvar)> = Arc::default();
         let estimates: EstimateQueue = Arc::default();
         let stop = Arc::new(AtomicBool::new(false));
-        let estimate_gen = Arc::new(AtomicU64::new(0));
         {
             let (shared, tasks, stop) = (shared.clone(), tasks.clone(), stop.clone());
             std::thread::Builder::new()
                 .name("hanstat-duchinese".into())
                 .spawn(move || {
                     load_session(&shared);
+                    let background = shared.background();
                     loop {
                         let task = {
                             let mut q = tasks.0.lock().unwrap();
@@ -351,12 +448,10 @@ impl Worker {
                                 if stop.load(Ordering::Relaxed) {
                                     return;
                                 }
-                                // Interleave article pages and covers behind user actions.
+                                // Interleave what nobody waits on behind user actions.
                                 let next = q
                                     .iter()
-                                    .position(|t| {
-                                        !matches!(t, Task::Cover(_) | Task::ArticlePage(_))
-                                    })
+                                    .position(|t| !matches!(t, Task::Cover(_)) && !t.background())
                                     .unwrap_or(0);
                                 if let Some(t) = q.remove(next) {
                                     break t;
@@ -364,8 +459,13 @@ impl Worker {
                                 q = tasks.1.wait(q).unwrap();
                             }
                         };
-                        if let Some(scan) = run(&shared, task) {
-                            tasks.0.lock().unwrap().push_back(Task::ArticlePage(scan));
+                        let s = if task.background() {
+                            &background
+                        } else {
+                            &*shared
+                        };
+                        if let Some(rest) = run(s, task) {
+                            tasks.0.lock().unwrap().push_back(rest);
                         }
                     }
                 })
@@ -402,41 +502,17 @@ impl Worker {
                 .expect("cannot start the DuChinese cover thread");
         }
         {
-            let (shared, estimates, stop, generation) = (
-                shared,
-                estimates.clone(),
-                stop.clone(),
-                estimate_gen.clone(),
-            );
+            let (estimates, stop) = (estimates.clone(), stop.clone());
             std::thread::Builder::new()
                 .name("hanstat-duchinese-fit".into())
-                .spawn(move || {
-                    loop {
-                        let (job, my_gen) = {
-                            let mut q = estimates.0.lock().unwrap();
-                            loop {
-                                if stop.load(Ordering::Relaxed) {
-                                    return;
-                                }
-                                if let Some(j) = q.take() {
-                                    break (j, generation.load(Ordering::Relaxed));
-                                }
-                                q = estimates.1.wait(q).unwrap();
-                            }
-                        };
-                        run_estimates(&shared, job.0, &job.1, &|| {
-                            stop.load(Ordering::Relaxed)
-                                || generation.load(Ordering::Relaxed) != my_gen
-                        });
-                    }
-                })
+                .spawn(move || estimate_loop(&shared, &estimates, &stop))
                 .expect("cannot start the DuChinese thread");
         }
         Worker {
             tasks,
             covers,
             estimates,
-            estimate_gen,
+            client,
             stop,
             rx,
         }
@@ -454,12 +530,37 @@ impl Worker {
         self.covers.1.notify_all();
     }
 
-    /// Work out how much of each of `courses` is known, in that order,
-    /// replacing any estimates still to do.
-    pub fn estimate(&self, courses: Vec<Course>, inputs: EstimateInputs) {
-        self.estimate_gen.fetch_add(1, Ordering::Relaxed);
-        *self.estimates.0.lock().unwrap() = Some((courses, inputs));
+    /// Work out how much of each of `courses` is known with `inputs`, in
+    /// that order, from the texts kept; `all`: fetching those that aren't.
+    /// Replaces what was still to do.
+    pub fn estimate(&self, courses: Vec<Course>, inputs: EstimateInputs, all: bool) {
+        let mut q = self.estimates.0.lock().unwrap();
+        q.inputs = Some(inputs);
+        q.round += 1;
+        q.shown.clear();
+        q.rest = courses.into();
+        q.all = all;
+        drop(q);
         self.estimates.1.notify_all();
+    }
+
+    /// The rows on screen without an estimate: theirs come first, and their
+    /// chapters are fetched. Replaces the ones shown before.
+    pub fn estimate_shown(&self, courses: Vec<Course>) {
+        self.estimates.0.lock().unwrap().shown = courses.into();
+        self.estimates.1.notify_all();
+    }
+
+    /// The user asked for this one.
+    pub fn estimate_asked(&self, course: Course) {
+        self.estimates.0.lock().unwrap().asked.push_back(course);
+        self.estimates.1.notify_all();
+    }
+
+    /// Estimates may fetch again ([`Event::EstimatesPaused`]).
+    pub fn resume_estimates(&self) {
+        self.client.release();
+        self.estimates.0.lock().unwrap().paused = false;
     }
 }
 
@@ -499,11 +600,19 @@ fn save_session(s: &Shared) -> Result<(), String> {
     }
 }
 
-fn run(s: &Shared, task: Task) -> Option<Box<ArticleScan>> {
+impl Task {
+    /// Nobody waits on it.
+    fn background(&self) -> bool {
+        matches!(self, Task::ArticlePage(_) | Task::Check { auto: true, .. })
+    }
+}
+
+/// Do `task`; returns what is left of it, to do after anything else.
+fn run(s: &Shared, task: Task) -> Option<Task> {
     match task {
-        Task::Catalogue(request) => return catalogue(s, request),
+        Task::Catalogue(request) => return catalogue(s, request).map(Task::ArticlePage),
         Task::ArticlePage(mut scan) => match scan.next_page(s) {
-            Ok(true) => return Some(scan),
+            Ok(true) => return Some(Task::ArticlePage(scan)),
             Ok(false) => s.send(Event::CatalogueFinished(Ok(()))),
             Err(e) => s.send(Event::CatalogueFinished(Err(e.to_string()))),
         },
@@ -517,15 +626,27 @@ fn run(s: &Shared, task: Task) -> Option<Box<ArticleScan>> {
                 s.failed(Some(id), e);
             }
         }
-        Task::Check { books, revisions } => {
-            for r in books {
+        Task::Check {
+            books,
+            revisions,
+            auto,
+        } => {
+            let mut books = VecDeque::from(books);
+            while let Some(r) = books.pop_front() {
                 let id = r.course.id;
                 if let Err(e) = check(s, r, revisions) {
-                    let offline = matches!(e, Error::Offline(_));
+                    let stop = stops(&e);
                     s.failed(Some(id), e);
-                    if offline {
+                    if stop {
                         break;
                     }
+                }
+                if auto && !books.is_empty() {
+                    return Some(Task::Check {
+                        books: books.into(),
+                        revisions,
+                        auto,
+                    });
                 }
             }
             s.send(Event::Checked);
@@ -628,6 +749,14 @@ fn run(s: &Shared, task: Task) -> Option<Box<ArticleScan>> {
     None
 }
 
+/// Whether going on to the next request would meet the same answer.
+fn stops(e: &Error) -> bool {
+    matches!(
+        e,
+        Error::Offline(_) | Error::SignedOut | Error::Blocked { .. }
+    )
+}
+
 /// Keep a refresh in progress between requests so imports, audio and covers
 /// are usable while the worker walks the archive.
 #[derive(Serialize, Deserialize)]
@@ -709,14 +838,37 @@ impl ArticleScan {
     }
 }
 
+/// The published list, with what `cached` has over it: descriptions (the list
+/// has none), and entries read off the site since it was published.
+fn merge_published(published: (u64, Vec<Course>), cached: Catalogue, now: u64) -> Catalogue {
+    let (stamp, mut courses) = published;
+    let mut seen = HashSet::new();
+    courses.retain(|c| c.id != 0 && seen.insert(c.id));
+    let newer = cached.published == 0 && cached.fetched > stamp;
+    let mut kept: BTreeMap<u64, Course> = cached.courses.into_iter().map(|c| (c.id, c)).collect();
+    for c in &mut courses {
+        if let Some(old) = kept.remove(&c.id)
+            && c.description.is_empty()
+        {
+            c.description = old.description;
+        }
+    }
+    if newer {
+        courses.extend(kept.into_values());
+    }
+    Catalogue {
+        fetched: now,
+        published: stamp,
+        includes_articles: true,
+        courses,
+    }
+}
+
 fn catalogue(s: &Shared, request: CatalogueRequest) -> Option<Box<ArticleScan>> {
     let cached = Catalogue::load(&s.root);
     let now = hanstat::history::now();
-    if !cached.includes_articles
-        && request != CatalogueRequest::Refresh
-        && let Some(scan) = ArticleScan::resume(s)
-    {
-        return Some(scan);
+    if request == CatalogueRequest::Site {
+        return site_catalogue(s, cached, now);
     }
     if !cached.courses.is_empty() {
         show_catalogue(s, cached.courses.clone(), cached.fetched);
@@ -727,6 +879,29 @@ fn catalogue(s: &Shared, request: CatalogueRequest) -> Option<Box<ArticleScan>> 
             s.send(Event::CatalogueFinished(Ok(())));
             return None;
         }
+    }
+    let result = super::api::published_catalogue().and_then(|published| {
+        let cat = merge_published(published, cached, now);
+        let saved = cat.save(&s.root);
+        show_catalogue(s, cat.courses, now);
+        saved?;
+        let _ = std::fs::remove_file(s.root.join("article-scan.json"));
+        Ok(())
+    });
+    s.send(Event::CatalogueFinished(result));
+    None
+}
+
+/// Read the catalogue off the site's own listings: the series now, the
+/// articles a page at a time.
+fn site_catalogue(s: &Shared, cached: Catalogue, now: u64) -> Option<Box<ArticleScan>> {
+    if !cached.includes_articles
+        && let Some(scan) = ArticleScan::resume(s)
+    {
+        return Some(scan);
+    }
+    if !cached.courses.is_empty() {
+        show_catalogue(s, cached.courses.clone(), cached.fetched);
     }
     let mut courses: Vec<Course> = Vec::new();
     for cat in super::api::CATEGORIES {
@@ -753,7 +928,7 @@ fn catalogue(s: &Shared, request: CatalogueRequest) -> Option<Box<ArticleScan>> 
         cat: Catalogue {
             fetched: now,
             courses,
-            includes_articles: false,
+            ..Catalogue::default()
         },
         seen,
         next: super::api::ARTICLES.to_owned(),
@@ -1127,72 +1302,127 @@ fn free_path(folder: &std::path::Path, name: &str, course: u64) -> PathBuf {
     folder.join(format!("{stem} [{course}].epub"))
 }
 
-fn run_estimates(
-    s: &Shared,
-    courses: Vec<Course>,
-    inputs: &EstimateInputs,
-    stopped: &dyn Fn() -> bool,
-) {
+fn estimate_loop(s: &Shared, queue: &EstimateQueue, stop: &AtomicBool) {
+    let slow = s.background();
     let mut all = store::load_estimates(&s.root);
-    let total = courses.len();
-    let mut changed = false;
-    let mut sent_estimating = false;
-    let mut last_progress: Option<Instant> = None;
-    for (i, c) in courses.into_iter().enumerate() {
-        if stopped() {
-            break;
-        }
-        if c.article.as_ref().is_some_and(|a| !a.free) {
-            let account = s.account.lock().unwrap();
-            if account.signed_in == Some(false) || account.premium == Some(false) {
-                continue;
+    // Not yet saved, and what can't be made this round.
+    let mut unsaved = 0;
+    let mut tried: HashSet<(u64, How)> = HashSet::new();
+    let mut tried_round = 0;
+    let mut progress: Option<Instant> = None;
+    loop {
+        let (course, how, inputs, left) = {
+            let mut q = queue.0.lock().unwrap();
+            loop {
+                if stop.load(Ordering::Relaxed) {
+                    if unsaved > 0 {
+                        let _ = store::save_estimates(&s.root, &all);
+                    }
+                    return;
+                }
+                if q.round != tried_round {
+                    tried_round = q.round;
+                    tried.clear();
+                }
+                if let Some((c, how)) = q.next() {
+                    let left = q.left() + 1;
+                    let inputs = q.inputs.clone();
+                    break (c, how, inputs.expect("checked by next"), left);
+                }
+                if unsaved > 0 || progress.is_some() {
+                    drop(q);
+                    if unsaved > 0 {
+                        let _ = store::save_estimates(&s.root, &all);
+                        unsaved = 0;
+                    }
+                    if progress.take().is_some() {
+                        s.send(Event::Estimating(None));
+                    }
+                    q = queue.0.lock().unwrap();
+                    continue;
+                }
+                q = queue.1.wait(q).unwrap();
             }
-        }
-        if all.get(&c.id).is_some_and(|e| {
+        };
+        let id = course.id;
+        let current = all.get(&id).filter(|e| {
             e.key
                 .strip_prefix(&inputs.key)
                 .is_some_and(|rest| rest.starts_with('|'))
-        }) {
+        });
+        if how != How::Asked && (current.is_some() || !tried.insert((id, how))) {
             continue;
         }
-        if last_progress.is_none_or(|t| t.elapsed() >= Duration::from_millis(50)) {
-            s.send(Event::Estimating(Some((i, total))));
-            last_progress = Some(Instant::now());
-            sent_estimating = true;
+        let account = s.account.lock().unwrap().clone();
+        let fetch = may_fetch(&course, how, &account);
+        if fetch && progress.is_none_or(|t| t.elapsed() >= Duration::from_millis(50)) {
+            s.send(Event::Estimating(Some(left)));
+            progress = Some(Instant::now());
         }
-        match estimate_one(s, &c, inputs, all.get(&c.id)) {
+        let with = if how == How::Asked { s } else { &slow };
+        match estimate_one(with, &course, &inputs, all.get(&id), fetch) {
             Ok(Some(e)) => {
-                all.insert(c.id, e.clone());
-                changed = true;
-                s.send(Event::Estimate(c.id, e));
+                all.insert(id, e.clone());
+                unsaved += 1;
+                s.send(Event::Estimate(id, e));
             }
+            Ok(None) if how == How::Asked => match current.cloned() {
+                Some(e) => s.send(Event::Estimate(id, e)),
+                None => s.send(Event::NoEstimate(
+                    id,
+                    "Its text needs a DuChinese subscription".to_owned(),
+                )),
+            },
             Ok(None) => {}
-            Err(Error::Offline(_)) => break,
-            Err(_) => {}
+            Err(e) => {
+                s.note_signed_out(&e);
+                if stops(&e) {
+                    let mut q = queue.0.lock().unwrap();
+                    if !q.paused {
+                        q.pause();
+                        drop(q);
+                        s.send(Event::EstimatesPaused(e.to_string()));
+                    }
+                    // Not tried: it never got an answer.
+                    tried.remove(&(id, how));
+                }
+                if how == How::Asked {
+                    s.send(Event::NoEstimate(id, e.to_string()));
+                }
+            }
         }
-        if changed && i % 10 == 9 {
+        if unsaved >= 10 {
             let _ = store::save_estimates(&s.root, &all);
-            changed = false;
+            unsaved = 0;
         }
-    }
-    if changed {
-        let _ = store::save_estimates(&s.root, &all);
-    }
-    if sent_estimating {
-        s.send(Event::Estimating(None));
     }
 }
 
-/// The estimate for `c`, unless `have` is still current (`None`).
+/// The estimate for `c`, unless `have` is still current or there is no text
+/// to work it out from (`None`). Without `fetch`, only what is kept counts.
 fn estimate_one(
     s: &Shared,
     c: &Course,
     inputs: &EstimateInputs,
     have: Option<&Estimate>,
+    fetch: bool,
 ) -> Result<Option<Estimate>, Error> {
     let now = hanstat::history::now();
-    let lessons = match Chapters::load(&s.root, c.id) {
-        Some(ch) if now.saturating_sub(ch.fetched) < LESSONS_FOR_ESTIMATES => ch.lessons,
+    let kept = Chapters::load(&s.root, c.id);
+    // A kept text is as good as a list fetched again; a list where nothing
+    // could be read may be from before a sign-in.
+    let good = |ch: &Chapters| match ch.lessons.iter().find(|l| l.readable()) {
+        Some(l) if store::crd_path(&s.root, &l.id, l.crd_hash()).is_file() => true,
+        Some(_) => now.saturating_sub(ch.fetched) < LESSONS_FOR_ESTIMATES,
+        None => {
+            let a = s.account.lock().unwrap();
+            now.saturating_sub(ch.fetched) < LESSONS_FOR_ESTIMATES
+                && (a.signed_in != Some(true) || a.premium == Some(false))
+        }
+    };
+    let lessons = match kept {
+        Some(ch) if !fetch || good(&ch) => ch.lessons,
+        None if !fetch => return Ok(None),
         _ => s.lessons(c)?,
     };
     let Some((n, first)) = lessons.iter().enumerate().find(|(_, l)| l.readable()) else {
@@ -1202,7 +1432,14 @@ fn estimate_one(
     if have.is_some_and(|e| e.key == key) {
         return Ok(None);
     }
-    let crd = s.crd(first)?;
+    let crd = if fetch {
+        s.crd(first)?
+    } else {
+        match s.cached_crd(first) {
+            Some(crd) => crd,
+            None => return Ok(None),
+        }
+    };
     let text = super::data::text(&crd, false);
     let percent = known_share(&text, inputs).map_err(Error::Other)?;
     Ok(Some(Estimate {
@@ -1290,7 +1527,7 @@ mod tests {
             root,
             tx,
             ctx: egui::Context::default(),
-            account: Mutex::new(Account::default()),
+            account: Arc::default(),
         };
         (s, rx)
     }
@@ -1322,7 +1559,7 @@ mod tests {
         drop(scan);
         drop(rx);
         let (s, rx) = test_shared(dir.path().into());
-        let mut resumed = catalogue(&s, CatalogueRequest::Open).unwrap();
+        let mut resumed = catalogue(&s, CatalogueRequest::Site).unwrap();
         assert_eq!(resumed.next, "page11");
         assert_eq!(resumed.pages.len(), 10);
         assert!(
@@ -1348,11 +1585,11 @@ mod tests {
     fn standalone_archive_live() {
         let dir = tempfile::tempdir().unwrap();
         let (s, rx) = test_shared(dir.path().join("cache"));
-        let mut scan = catalogue(&s, CatalogueRequest::Refresh).expect("series catalogue");
+        let mut scan = catalogue(&s, CatalogueRequest::Site).expect("series catalogue");
         assert!(scan.next_page(&s).unwrap());
         let cursor = scan.next.clone();
         drop(scan);
-        let mut scan = catalogue(&s, CatalogueRequest::Open).expect("saved article scan");
+        let mut scan = catalogue(&s, CatalogueRequest::Site).expect("saved article scan");
         assert_eq!(scan.next, cursor);
         while scan.next_page(&s).unwrap() {}
         let cached = Catalogue::load(&s.root);
@@ -1395,6 +1632,135 @@ mod tests {
             articles.len(),
             c.title
         );
+    }
+
+    fn article(id: u64, free: bool) -> Course {
+        Course {
+            id,
+            article: Some(super::super::data::Article {
+                lesson_id: id.to_string(),
+                free,
+            }),
+            ..Course::default()
+        }
+    }
+
+    #[test]
+    fn what_estimates_fetch() {
+        let series = Course::default();
+        let (free, premium) = (article(1, true), article(2, false));
+        let out = Account {
+            signed_in: Some(false),
+            ..Account::default()
+        };
+        let subscriber = Account {
+            signed_in: Some(true),
+            premium: Some(true),
+            ..Account::default()
+        };
+        for a in [&out, &subscriber] {
+            for c in [&series, &free, &premium] {
+                assert!(!may_fetch(c, How::Kept, a));
+                assert!(may_fetch(c, How::Asked, a));
+            }
+            assert!(may_fetch(&series, How::Shown, a) && may_fetch(&free, How::Shown, a));
+            assert!(!may_fetch(&premium, How::Shown, a));
+            assert!(may_fetch(&series, How::All, a));
+        }
+        assert!(may_fetch(&premium, How::All, &subscriber));
+        assert!(!may_fetch(&premium, How::All, &out));
+        assert!(
+            !may_fetch(&premium, How::All, &Account::default()),
+            "not known to be signed in"
+        );
+    }
+
+    #[test]
+    fn estimates_come_in_order_and_fetch_nothing_once_paused() {
+        let c = |id| Course {
+            id,
+            ..Course::default()
+        };
+        let mut q = Estimates {
+            rest: [c(3), c(4), c(5), c(6)].into(),
+            shown: [c(2), c(7)].into(),
+            asked: [c(1)].into(),
+            ..Estimates::default()
+        };
+        assert!(q.next().is_none(), "no known words yet");
+        q.inputs = Some(EstimateInputs {
+            key: "k".into(),
+            knowledge: Arc::new(
+                hanstat::known::Settings {
+                    levels: vec![1],
+                    ..Default::default()
+                }
+                .apply(None, false)
+                .unwrap(),
+            ),
+            kind: SegmenterKind::Jieba,
+            user_words: vec![],
+            known_words: vec![],
+            cache: None,
+            fold_chars: false,
+            skip_hapax: false,
+        });
+        let mut next = || q.next().map(|(c, how)| (c.id, how));
+        assert_eq!(next(), Some((1, How::Asked)));
+        assert_eq!(next(), Some((2, How::Shown)));
+        q.pause();
+        q.asked.push_back(c(8));
+        let mut next = || q.next().map(|(c, how)| (c.id, how));
+        assert_eq!(next(), Some((8, How::Asked)));
+        assert_eq!(next(), Some((7, How::Kept)));
+        assert_eq!(next(), Some((3, How::Kept)));
+        q.all = true;
+        assert_eq!(q.next().map(|(c, how)| (c.id, how)), Some((4, How::Kept)));
+        q.paused = false;
+        assert_eq!(q.next().map(|(c, how)| (c.id, how)), Some((5, How::All)));
+        q.all = false;
+        assert_eq!(q.next().map(|(c, how)| (c.id, how)), Some((6, How::Kept)));
+    }
+
+    #[test]
+    fn the_published_list_is_merged() {
+        let c = |id, title: &str, description: &str| Course {
+            id,
+            title: title.into(),
+            description: description.into(),
+            ..Course::default()
+        };
+        let list = || (100, vec![c(1, "One", ""), c(2, "Two", "")]);
+        let cached = |published, fetched| Catalogue {
+            published,
+            fetched,
+            includes_articles: true,
+            courses: vec![c(1, "Old", "About one"), c(9, "Nine", "Newer")],
+        };
+        let ids = |cat: &Catalogue| cat.courses.iter().map(|c| c.id).collect::<Vec<_>>();
+        let m = merge_published(list(), cached(50, 150), 200);
+        assert_eq!(ids(&m), [1, 2], "the list says what there is");
+        assert_eq!(
+            (m.fetched, m.published, m.includes_articles),
+            (200, 100, true)
+        );
+        assert_eq!(m.courses[0].title, "One");
+        assert_eq!(m.courses[0].description, "About one");
+        let m = merge_published(list(), cached(0, 150), 200);
+        assert_eq!(ids(&m), [1, 2, 9], "read off the site after the list");
+        let m = merge_published(list(), cached(0, 50), 200);
+        assert_eq!(ids(&m), [1, 2]);
+    }
+
+    #[test]
+    fn what_stops_a_pass() {
+        assert!(stops(&Error::SignedOut));
+        assert!(stops(&Error::Offline(String::new())));
+        assert!(stops(&Error::Blocked {
+            status: 403,
+            wait: Duration::ZERO
+        }));
+        assert!(!stops(&Error::Other(String::new())));
     }
 
     #[test]
@@ -1527,6 +1893,7 @@ mod tests {
         w.push(Task::Check {
             books: vec![older],
             revisions: false,
+            auto: false,
         });
         let mut fetched = None;
         wait("check", &mut |e| match e {

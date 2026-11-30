@@ -7,7 +7,9 @@
 use super::api::Session;
 use super::data::{Course, Lesson, Level};
 use super::store::{self, Estimate, Record, Records};
-use super::worker::{Account, CatalogueRequest, EstimateInputs, Event, Make, Task, Worker};
+use super::worker::{
+    Account, CATALOGUE_FOR, CatalogueRequest, EstimateInputs, Event, Make, Task, Worker,
+};
 use crate::icons::{self, ARROW_CLOCKWISE, FOLDER_OPEN, MAGNIFYING_GLASS, WARNING, X};
 use crate::reader::Notice;
 use crate::{App, BatchMode, palette};
@@ -25,6 +27,9 @@ const FIRST_CHECK: f64 = 10.0;
 const CHECK_ON_OPEN: u64 = 30 * 60;
 /// Most cover thumbnails kept uploaded in GPU memory at once.
 const MAX_COVERS: usize = 128;
+/// Rows stay on screen this long before their chapters are fetched for the
+/// fit, so that scrolling past fetches nothing (seconds).
+const SHOWN_FOR: f64 = 0.6;
 
 #[derive(Clone, Copy, PartialEq, Eq, Default)]
 enum Sort {
@@ -92,7 +97,8 @@ pub struct DuState {
     account: Account,
     catalogue: Vec<Course>,
     catalogue_gen: u64,
-    catalogue_asked: bool,
+    /// When it was last asked for (seconds since the Unix epoch).
+    catalogue_asked: Option<u64>,
     catalogue_busy: bool,
     catalogue_error: Option<String>,
     estimates: BTreeMap<u64, Estimate>,
@@ -101,7 +107,18 @@ pub struct DuState {
     /// many series.
     estimates_asked: Option<(String, usize)>,
     estimate_check: Option<EstimateCheck>,
-    estimating: Option<(usize, usize)>,
+    estimating: Option<usize>,
+    /// Rows on screen without an estimate, since when (egui time), and
+    /// whether the worker was told.
+    fit_rows: (Vec<u64>, f64, bool),
+    /// Estimates asked for by hand, not back yet.
+    fit_asked: HashSet<u64>,
+    /// Asked for by hand and impossible, and why.
+    fit_failed: HashMap<u64, String>,
+    /// Why estimates fetch nothing more for now.
+    fit_paused: Option<String>,
+    /// Asking whether to fetch every story's first chapter.
+    fit_confirm: bool,
     covers: HashMap<u64, Option<egui::TextureHandle>>,
     cover_order: VecDeque<u64>,
     covers_asked: HashSet<u64>,
@@ -146,7 +163,7 @@ impl Default for DuState {
             account: Account::default(),
             catalogue: Vec::new(),
             catalogue_gen: 0,
-            catalogue_asked: false,
+            catalogue_asked: None,
             catalogue_busy: false,
             catalogue_error: None,
             estimates: store::load_estimates(&store::cache_root()),
@@ -154,6 +171,11 @@ impl Default for DuState {
             estimates_asked: None,
             estimate_check: None,
             estimating: None,
+            fit_rows: (Vec::new(), 0.0, true),
+            fit_asked: HashSet::new(),
+            fit_failed: HashMap::new(),
+            fit_paused: None,
+            fit_confirm: false,
             covers: HashMap::new(),
             cover_order: VecDeque::new(),
             covers_asked: HashSet::new(),
@@ -191,6 +213,42 @@ impl DuState {
                 .is_some_and(|rest| rest.starts_with('|'))
         })
     }
+
+    /// Work the estimates out again (what they're fetched for changed).
+    fn estimates_again(&mut self) {
+        self.estimates_asked = None;
+        self.estimate_check = None;
+        self.fit_rows.2 = false;
+        self.fit_failed.clear();
+    }
+
+    /// Let estimates fetch again.
+    fn resume_fit(&mut self) {
+        if let Some(w) = &self.worker {
+            w.resume_estimates();
+        }
+        self.fit_paused = None;
+        self.estimates_again();
+    }
+
+    /// A premium article the account can't read, as far as is known.
+    fn out_of_reach(&self, c: &Course) -> bool {
+        c.article.as_ref().is_some_and(|a| !a.free)
+            && (self.account.signed_in == Some(false) || self.account.premium == Some(false))
+    }
+
+    /// How many stories and articles fetching them all would fetch.
+    fn fit_missing(&self) -> usize {
+        self.catalogue
+            .iter()
+            .filter(|c| self.fit_estimate(c.id).is_none())
+            .filter(|c| {
+                c.article.as_ref().is_none_or(|a| a.free)
+                    || (self.account.signed_in == Some(true) && !self.out_of_reach(c))
+            })
+            .count()
+    }
+
     fn worker(&mut self, ctx: &egui::Context) -> &Worker {
         self.worker.get_or_insert_with(|| Worker::start(ctx))
     }
@@ -255,6 +313,12 @@ impl App {
         if !self.du.open && !self.du.covers.is_empty() {
             self.du.clear_covers();
         }
+        if !self.du.open && !self.du.fit_rows.0.is_empty() {
+            self.du.fit_rows = (Vec::new(), 0.0, true);
+            if let Some(w) = &self.du.worker {
+                w.estimate_shown(Vec::new());
+            }
+        }
         let now = ctx.input(|i| i.time);
         let events: Vec<Event> = match &self.du.worker {
             Some(w) => w.rx.try_iter().collect(),
@@ -288,6 +352,7 @@ impl App {
                         Task::Check {
                             books,
                             revisions: false,
+                            auto: true,
                         },
                     );
                 }
@@ -364,9 +429,8 @@ impl App {
             Event::Account(a) => {
                 if a.signed_in == Some(true) && self.du.account.signed_in != Some(true) {
                     // Locked chapters may open up: look again.
-                    self.du.catalogue_asked = false;
-                    self.du.estimates_asked = None;
-                    self.du.estimate_check = None;
+                    self.du.catalogue_asked = None;
+                    self.du.resume_fit();
                 }
                 self.du.account = a;
             }
@@ -423,9 +487,16 @@ impl App {
             }
             Event::Estimate(id, est) => {
                 self.du.estimates.insert(id, est);
+                self.du.fit_asked.remove(&id);
+                self.du.fit_failed.remove(&id);
                 self.du.estimates_gen = self.du.estimates_gen.wrapping_add(1);
             }
+            Event::NoEstimate(id, why) => {
+                self.du.fit_asked.remove(&id);
+                self.du.fit_failed.insert(id, why);
+            }
             Event::Estimating(p) => self.du.estimating = p,
+            Event::EstimatesPaused(why) => self.du.fit_paused = Some(why),
             Event::Progress {
                 course,
                 done,
@@ -546,6 +617,7 @@ impl App {
                                 Task::Check {
                                     books,
                                     revisions: false,
+                                    auto: false,
                                 },
                             );
                         }
@@ -791,8 +863,13 @@ impl App {
         self.du.open = true;
         self.du.file_exists.clear();
         self.du.audio_counts.clear();
-        if !self.du.catalogue_asked && !self.du.catalogue_busy {
-            self.du.catalogue_asked = true;
+        let t = hanstat::history::now();
+        let due = self
+            .du
+            .catalogue_asked
+            .is_none_or(|at| t.saturating_sub(at) >= CATALOGUE_FOR);
+        if due && !self.du.catalogue_busy {
+            self.du.catalogue_asked = Some(t);
             self.du.catalogue_busy = true;
             self.du.catalogue_error = None;
             self.du.push(ctx, Task::Catalogue(CatalogueRequest::Open));
@@ -800,7 +877,6 @@ impl App {
                 self.du.push(ctx, Task::Verify);
             }
         }
-        let t = hanstat::history::now();
         let books: Vec<Record> = self
             .du
             .records
@@ -820,6 +896,7 @@ impl App {
                 Task::Check {
                     books,
                     revisions: false,
+                    auto: true,
                 },
             );
         }
@@ -855,6 +932,7 @@ impl App {
             Task::Check {
                 books,
                 revisions: true,
+                auto: false,
             },
         );
     }
@@ -1011,7 +1089,8 @@ impl App {
         if self.known.merged.is_none() {
             self.du.estimate_check = None;
         }
-        // Estimates for the series shown first, then the rest.
+        // Estimates from the texts kept, in the order shown; what isn't kept
+        // is fetched for the rows on screen, or for all with the setting on.
         if !self.du.catalogue.is_empty()
             && !anki_pending
             && let Some(merged) = self.known.merged.clone()
@@ -1077,7 +1156,9 @@ impl App {
                             .filter(|c| !set.contains(&c.id))
                             .cloned(),
                     );
-                    self.du.worker(ctx).estimate(order, inputs);
+                    self.du.fit_rows.2 = false;
+                    let all = self.settings.duchinese.fit_all;
+                    self.du.worker(ctx).estimate(order, inputs, all);
                 }
             }
         }
@@ -1089,6 +1170,7 @@ impl App {
         let mut add_to_library: Option<PathBuf> = None;
         let mut sign_out = false;
         let mut refresh = None;
+        let mut work_out: Option<Course> = None;
         let mut settings_changed = false;
         let now = hanstat::history::now();
         let bounds = palette::popup_bounds(ctx);
@@ -1147,7 +1229,7 @@ impl App {
                         }
                         if ui
                             .add_enabled(!self.du.catalogue_busy, egui::Button::new("Refresh catalogue").small())
-                            .on_hover_text("Fetch the list of stories, courses and articles again")
+                            .on_hover_text("Fetch hanstat's list of stories, courses and articles again. New chapters are in it within hours; DuChinese isn't asked")
                             .on_disabled_hover_text("Catalogue refresh in progress")
                             .clicked()
                         {
@@ -1204,12 +1286,62 @@ impl App {
                                 ui.selectable_value(&mut self.du.sort, s, s.label());
                             }
                         });
-                    if let Some((done, total)) = self.du.estimating {
+                    let mut all = self.settings.duchinese.fit_all;
+                    if ui
+                        .checkbox(&mut all, "Known % for everything")
+                        .on_hover_text("Download the first chapter of everything in the catalogue, at your own risk, to show how much of each you know. Off, it is fetched for the stories on screen, and for an article when you ask")
+                        .changed()
+                    {
+                        if all {
+                            self.du.fit_confirm = true;
+                        } else {
+                            self.settings.duchinese.fit_all = false;
+                            settings_changed = true;
+                            self.du.estimates_again();
+                        }
+                    }
+                    if let Some(left) = self.du.estimating {
                         crate::palette::spinner(ui);
-                        ui.label(RichText::new(format!("Working out the fit: {} of {total}", done + 1)).color(palette::weak()))
-                            .on_hover_text("Each story's first chapter is fetched once and compared with the words you know; later this is instant");
+                        ui.label(RichText::new(format!("Working out the fit: {} left", crate::fmt_int(left as u64))).color(palette::weak()))
+                            .on_hover_text("A first chapter is fetched once, a few seconds apart, and compared with the words you know; later this is instant");
                     }
                 });
+                if self.du.fit_confirm {
+                    let n = self.du.fit_missing();
+                    let minutes = (n as f64 * 2.0 * 2.5 / 60.0).ceil() as u64;
+                    let time = if minutes < 90 { crate::plural(minutes, "minute") } else { crate::plural(minutes.div_ceil(60), "hour") };
+                    egui::Frame::group(ui.style()).show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.label(icons::rich(ui, RichText::new(format!("{WARNING} Download this many first chapters at your own risk")).color(palette::warn()).strong()));
+                        ui.label(format!(
+                            "To show how much you know of everything, hanstat downloads the first chapter of every story and course, and the whole of each article your account can read, from DuChinese: {} now, with up to {} over about {time}, and new ones as they come out.",
+                            crate::plural(n as u64, "text"),
+                            crate::plural(n as u64 * 2, "request"),
+                        ));
+                        ui.label("DuChinese's terms restrict downloading its content, and it may limit or suspend your account for this without notice. hanstat stops when DuChinese refuses a request, but can't protect your account. The texts stay on this computer.");
+                        ui.horizontal(|ui| {
+                            if ui.button(RichText::new("Download at my own risk").color(palette::warn())).clicked() {
+                                self.settings.duchinese.fit_all = true;
+                                self.du.fit_confirm = false;
+                                settings_changed = true;
+                                self.du.resume_fit();
+                            }
+                            if ui.button("Cancel").clicked() {
+                                self.du.fit_confirm = false;
+                            }
+                        });
+                    });
+                }
+                if let Some(why) = self.du.fit_paused.clone() {
+                    let mut again = false;
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(icons::rich(ui, RichText::new(format!("{WARNING} Working out the fit stopped. {why}")).color(palette::warn())));
+                        again = ui.small_button("Try again").clicked();
+                    });
+                    if again {
+                        self.du.resume_fit();
+                    }
+                }
                 ui.add_space(4.0);
                 self.du_ensure_rows();
                 let row_count = self.du.rows_cache.len();
@@ -1217,7 +1349,14 @@ impl App {
                     ui.horizontal_wrapped(|ui| {
                         ui.colored_label(palette::error(), error);
                         if ui.button("Retry").clicked() {
-                            refresh = Some(CatalogueRequest::Retry);
+                            refresh = Some(CatalogueRequest::Refresh);
+                        }
+                        if ui
+                            .button("Read it from DuChinese")
+                            .on_hover_text("If GitHub can't be reached from here: read the whole catalogue off duchinese.net, about 170 pages, a few seconds apart")
+                            .clicked()
+                        {
+                            refresh = Some(CatalogueRequest::Site);
                         }
                     });
                 } else if self.du.catalogue.is_empty() && self.du.catalogue_busy {
@@ -1246,6 +1385,7 @@ impl App {
                     }
                 }
                 let row_h = crate::palette::fit(ui, 56.0);
+                let mut fit_rows: Vec<u64> = Vec::new();
                 let list = egui::ScrollArea::vertical()
                     .auto_shrink([false, false])
                     .max_height((ui.available_height() - 40.0).max(100.0))
@@ -1382,6 +1522,9 @@ impl App {
                                         ui.vertical_centered(|ui| {
                                             let full = entry.and_then(|e| e.stats.known.as_ref());
                                             let est = self.du.fit_estimate(c.id);
+                                            if full.is_none() && est.is_none() && c.article.as_ref().is_none_or(|a| a.free) {
+                                                fit_rows.push(c.id);
+                                            }
                                             let (pct, note) = match (full, est) {
                                                 (Some(k), _) => (Some(k.running_words), "whole book".to_owned()),
                                                 (None, Some(e)) if c.article.is_some() => (Some(e.percent), "whole article".to_owned()),
@@ -1399,12 +1542,36 @@ impl App {
                                                         });
                                                     ui.label(RichText::new(note).small().color(palette::weak()));
                                                 }
+                                                None if have_knowledge && self.du.fit_asked.contains(&c.id) => {
+                                                    palette::spinner(ui);
+                                                }
                                                 None => {
-                                                    ui.label(RichText::new("–").color(palette::weak())).on_hover_text(if have_knowledge {
-                                                        "Not worked out yet"
+                                                    let failed = self.du.fit_failed.get(&c.id);
+                                                    let premium = c.article.as_ref().is_some_and(|a| !a.free);
+                                                    let no = if !have_knowledge {
+                                                        Some("Open a Chinese book (or set your known words) first: the fit is worked out from the words you know")
+                                                    } else if self.du.out_of_reach(c) {
+                                                        Some("A premium article: how much of it you know can be worked out with a DuChinese subscription")
+                                                    } else if let Some(why) = failed {
+                                                        Some(why.as_str())
+                                                    } else if premium || self.du.fit_paused.is_some() {
+                                                        None
                                                     } else {
-                                                        "Open a Chinese book (or set your known words) first: the fit is worked out from the words you know"
-                                                    });
+                                                        Some("Not worked out yet")
+                                                    };
+                                                    if let Some(why) = no {
+                                                        ui.label(RichText::new("–").color(palette::weak())).on_hover_text(why);
+                                                    } else if ui
+                                                        .small_button("Work out")
+                                                        .on_hover_text(if premium {
+                                                            "Fetch this article from DuChinese and work out how much of it you know"
+                                                        } else {
+                                                            "Fetch its first chapter from DuChinese and work out how much of it you know"
+                                                        })
+                                                        .clicked()
+                                                    {
+                                                        work_out = Some(c.clone());
+                                                    }
                                                 }
                                             }
                                         });
@@ -1414,6 +1581,28 @@ impl App {
                             ui.separator();
                         }
                     });
+                // Fetch for the rows on screen once they've been there a moment.
+                let t = ui.input(|i| i.time);
+                if self.du.fit_rows.0 != fit_rows {
+                    self.du.fit_rows = (fit_rows, t, false);
+                }
+                if !self.du.fit_rows.2 && have_knowledge {
+                    let wait = SHOWN_FOR - (t - self.du.fit_rows.1);
+                    if wait <= 0.0 {
+                        self.du.fit_rows.2 = true;
+                        let shown: Vec<Course> = self
+                            .du
+                            .fit_rows
+                            .0
+                            .iter()
+                            .filter_map(|id| self.du.catalogue.iter().find(|c| c.id == *id))
+                            .cloned()
+                            .collect();
+                        self.du.worker(ctx).estimate_shown(shown);
+                    } else {
+                        ui.ctx().request_repaint_after(std::time::Duration::from_secs_f64(wait));
+                    }
+                }
                 // The order holds while the pointer is over the list, so a
                 // click lands on the row it was aimed at.
                 let was_hovering = self.du.hovering;
@@ -1462,7 +1651,12 @@ impl App {
             });
         if !open {
             self.du.open = false;
+            self.du.fit_confirm = false;
             self.du.clear_covers();
+        }
+        if let Some(c) = work_out {
+            self.du.fit_asked.insert(c.id);
+            self.du.worker(ctx).estimate_asked(c);
         }
         if let Some(path) = add_to_library {
             self.du.library.push((path, true));

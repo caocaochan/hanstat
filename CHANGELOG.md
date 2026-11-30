@@ -1,5 +1,22 @@
 # Changelog
 
+## [2026.11.30.07] - 2026-11-30
+
+### Added
+
+- **Known % for everything** in the DuChinese window, off by default. It downloads the first chapter of every story and course, and the whole of each article your account can read, to show how much of each you know. You confirm that you do so **at your own risk**: DuChinese's terms restrict downloading, and it may limit or suspend your account.
+
+### Changed
+
+- **The DuChinese catalogue comes from GitHub.** Hanstat reads one published list of stories, courses and articles instead of walking duchinese.net's 180 pages from every computer. New stories and chapters are added to it within hours. If GitHub can't be reached, **Read it from DuChinese** still does it the old way, slowly. Descriptions are shown only for entries your computer had already fetched.
+- **Far fewer downloads for the known percentages.** A first chapter is fetched only for the stories, courses and free articles that stay on screen; a premium article is fetched only with **Work out**. Percentages for texts already downloaded are worked out without fetching. **Best fit for you** ranks what has a percentage, and the rest comes after it.
+- **Slower requests in the background.** What you don't wait for, such as percentages and automatic chapter checks, is asked for 2–3 seconds apart. Imports keep their speed.
+
+### Fixed
+
+- **Percentages stop when DuChinese refuses.** Hanstat went on to the next story after a refusal (403) or an expired session. It now stops, says why and offers **Try again**, and it waits as long as DuChinese asks.
+- **Stories opened by signing in** could be without a percentage for a week.
+
 ## [2026.11.30.06] - 2026-11-30
 
 ### Added
