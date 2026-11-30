@@ -65,6 +65,7 @@ pub(crate) static LINES: &[(&str, &[u8])] = lines![
     "18" "好样的，继续！",
     "19" "千里之行，始于足下。",
     "20" "熟能生巧，加油哦！",
+    "21" "天天就是天天！",
 ];
 
 /// He sways once every so many seconds, at this rate, and blinks between.
@@ -557,8 +558,7 @@ mod tests {
     }
 
     #[test]
-    fn twenty_lines_of_at_most_three_seconds() {
-        assert_eq!(LINES.len(), 20);
+    fn different_lines_of_at_most_three_seconds() {
         for (text, clip) in LINES {
             let (pcm, rate) = crate::reader::decode_clip(clip).unwrap();
             let secs = pcm.len() as f32 / rate as f32;
@@ -569,7 +569,7 @@ mod tests {
             assert!((0.2..1.0).contains(&peak), "{text}: peak {peak}");
         }
         let texts: std::collections::HashSet<_> = LINES.iter().map(|l| l.0).collect();
-        assert_eq!(texts.len(), 20, "all different");
+        assert_eq!(texts.len(), LINES.len(), "all different");
     }
 
     #[test]
