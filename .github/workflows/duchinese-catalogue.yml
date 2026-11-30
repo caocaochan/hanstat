@@ -1,0 +1,57 @@
+name: DuChinese catalogue
+
+# The list of DuChinese's stories, courses and articles that hanstat browses
+# (titles, levels, links; no text), published as catalogue.json on the branch
+# duchinese-catalogue, where src/duchinese/api.rs reads it. The first run
+# reads the site's listings whole; after that each run reads a few pages, at
+# random, so that the list is gone through once a week (see the script). The
+# branch is a single commit, replaced each time.
+
+on:
+  schedule:
+    - cron: "23 */2 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: duchinese-catalogue
+
+jobs:
+  publish:
+    name: Publish
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: What is published now
+        run: |
+          mkdir "$RUNNER_TEMP/list"
+          if git ls-remote --exit-code origin refs/heads/duchinese-catalogue; then
+            git fetch --depth 1 origin duchinese-catalogue
+            git show FETCH_HEAD:catalogue.json > "$RUNNER_TEMP/list/catalogue.json"
+            git show FETCH_HEAD:state.json > "$RUNNER_TEMP/list/state.json"
+          fi
+
+      - name: Wait a while
+        if: github.event_name == 'schedule'
+        run: sleep $((RANDOM % 2700))
+
+      - name: Read the listings
+        shell: pwsh
+        run: ./.github/scripts/duchinese-catalogue.ps1 -Dir "$env:RUNNER_TEMP/list"
+
+      - name: Publish
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout -q --orphan duchinese-catalogue
+          git rm -rfq .
+          cp "$RUNNER_TEMP/list/catalogue.json" "$RUNNER_TEMP/list/state.json" .
+          git add catalogue.json state.json
+          git commit -qm "DuChinese catalogue, $(date -u '+%F %H:%M')"
+          git push --force origin duchinese-catalogue
