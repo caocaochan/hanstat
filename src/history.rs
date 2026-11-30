@@ -418,7 +418,7 @@ fn write_png(thumb: image::RgbaImage, dest: &Path) -> Result<(), String> {
 }
 
 /// Windows paths compare without regard to case.
-fn same_path(a: &Path, b: &Path) -> bool {
+pub fn same_path(a: &Path, b: &Path) -> bool {
     if cfg!(windows) {
         a.to_string_lossy().to_lowercase() == b.to_string_lossy().to_lowercase()
     } else {

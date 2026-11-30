@@ -1,5 +1,12 @@
 # Changelog
 
+## [2026.11.30.00] - 2026-11-30
+
+### Fixed
+
+- **“Cannot read …” after removing a book and updating.** Removing the book that was open left it open, so the restart after an update tried to open its deleted copy, and did so again after every later update. Removing a book now closes it, and a restart no longer opens a book that is gone.
+- **Removed books coming back.** A removed book that was still open could return to the Library without its file, for example after marking a word known.
+
 ## [2026.11.29.06] - 2026-11-29
 
 ### Added

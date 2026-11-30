@@ -70,6 +70,12 @@ pub fn is_own_in(app: &Path, path: &Path) -> bool {
     })
 }
 
+/// Whether `path` is one of hanstat's own files that is no longer there: a
+/// Library copy whose book was removed, which can't be opened any more.
+pub fn is_gone_in(app: &Path, path: &Path) -> bool {
+    !path.exists() && is_own_in(app, path)
+}
+
 /// A book in the Library's folder.
 #[derive(Debug)]
 pub struct Imported {
@@ -300,8 +306,12 @@ mod tests {
                 .next()
                 .is_none()
         );
+        assert!(!is_gone_in(&app, &first.path));
         delete(&books, &first.id);
         assert_eq!(stored(&books, &first.id), None);
+        assert!(is_gone_in(&app, &first.path));
+        // Someone else's missing file is still an error worth showing.
+        assert!(!is_gone_in(&app, &a));
         let _ = std::fs::remove_dir_all(&d);
     }
 

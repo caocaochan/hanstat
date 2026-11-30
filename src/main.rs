@@ -93,9 +93,12 @@ fn main() -> eframe::Result {
             paths.push(PathBuf::from(a));
         }
     }
+    // A restart may name a Library copy deleted since: nothing to open.
+    let app_dir = hanstat::models::app_dir();
+    paths.retain(|p| !books::is_gone_in(&app_dir, p));
     // What UiState keeps between runs, the window's size among it (its
     // place is not kept: it opens centred; see `App::place_window`).
-    let window_file = hanstat::models::app_dir().join("window.ron");
+    let window_file = app_dir.join("window.ron");
     // History, profiles and known words are written in the background.
     hanstat::saver::defer();
     let options = eframe::NativeOptions {
@@ -2170,6 +2173,12 @@ impl App {
     fn open_replacing(&mut self, path: PathBuf, replace: Vec<String>, ctx: &egui::Context) {
         self.show_history = false;
         self.home = false;
+        self.clear_book();
+        self.start_replacing(path, replace, ctx.clone());
+    }
+
+    /// Let go of the open book's analysis.
+    fn clear_book(&mut self) {
         self.book = None;
         self.prep = None;
         self.report = None;
@@ -2182,7 +2191,31 @@ impl App {
         self.suggestions = None;
         self.selected.clear();
         self.encoding = EncodingChoice::Auto;
-        self.start_replacing(path, replace, ctx.clone());
+    }
+
+    /// Close the book being shown or analysed if it is `entry`'s. A removed
+    /// book left open would be recorded in the Library again by the next
+    /// change to its numbers, and reopened by a restart, without its file.
+    fn close_if_open(&mut self, entry: &history::Entry) {
+        let shown = self.book.is_some() && self.book_id.as_deref() == Some(entry.id.as_str());
+        let same_file = self
+            .path
+            .as_deref()
+            .is_some_and(|p| history::same_path(p, &entry.path));
+        if !shown && !same_file {
+            return;
+        }
+        // Its analysis: while another book's runs, none is shown and `path` is
+        // that one's.
+        if let Some(j) = self.job.take() {
+            j.cancel.store(true, Ordering::Relaxed);
+        }
+        self.clear_book();
+        self.included.clear();
+        self.book_id = None;
+        self.report_id = None;
+        self.path = None;
+        self.clear_error("open");
     }
 
     /// Re-run with the same file (e.g. different segmenter/dictionary/encoding).
@@ -3643,6 +3676,7 @@ impl App {
     /// Start the (now updated) exe on the same file and tab, then close.
     fn restart(&mut self, ctx: &egui::Context) {
         // The new copy reads the Library and known words: write them first.
+        // (A removed book isn't open: `remove_books` closes it.)
         self.finish_removal();
         self.columns.finish_delete();
         self.poll_report(true);
@@ -3656,7 +3690,8 @@ impl App {
             }
         };
         let mut cmd = std::process::Command::new(exe);
-        if let Some(p) = &self.path {
+        // Not one that failed to open because it is gone.
+        if let Some(p) = self.path.as_ref().filter(|p| p.is_file()) {
             cmd.arg(p);
         }
         cmd.args(["--tab", self.tab.arg()]);
@@ -7366,6 +7401,7 @@ impl App {
             Ok(entries) if !entries.is_empty() => {
                 for (_, entry) in &entries {
                     self.columns.unselect(&entry.id);
+                    self.close_if_open(entry);
                 }
                 self.removed = Some(Removed {
                     entries,
