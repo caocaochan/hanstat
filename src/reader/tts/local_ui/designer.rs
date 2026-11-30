@@ -559,6 +559,7 @@ impl Tts {
         if !path
             .extension()
             .is_some_and(|ext| ext.eq_ignore_ascii_case("voice"))
+            && !crate::portal::single_file(&path)
         {
             path.as_mut_os_string().push(".voice");
         }
@@ -622,7 +623,10 @@ impl Tts {
                 });
             }
             Edit::ReplaceExport { path, .. } => {
-                ui.label(format!("Replace the existing file at {}?", path.display()));
+                ui.label(format!(
+                    "Replace the existing file at {}?",
+                    crate::portal::shown(path)
+                ));
                 ui.horizontal(|ui| {
                     confirm = ui.button("Replace file").clicked();
                     cancel = ui.button("Cancel").clicked();

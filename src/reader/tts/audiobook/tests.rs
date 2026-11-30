@@ -52,29 +52,40 @@ fn dialog_expands_when_chapters_load_and_the_save_button_is_visible() {
         error: None,
     };
     let ctx = egui::Context::default();
-    let mut frame = |height| {
+    crate::install_fonts(&ctx);
+    let mut screen = crate::raster::Screen::new();
+    let mut frame = |height, events| {
+        let mut closed = false;
         let mut out = ctx.run_ui(
             egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(
                     egui::Pos2::ZERO,
                     egui::vec2(900.0, height),
                 )),
+                events,
                 ..egui::RawInput::default()
             },
-            |ui| assert!(matches!(dialog.show(ui.ctx()), Action::Keep)),
+            |ui| closed |= matches!(dialog.show(ui.ctx()), Action::Close),
         );
-        // Nothing draws the textures: egui asserts they are not dropped unseen.
-        out.textures_delta.clear();
-        out
+        screen.absorb(&mut out);
+        if let Some(dir) = std::env::var_os("AUDIOBOOK_OUT") {
+            let mut shot = out.clone();
+            screen
+                .picture(&ctx, &mut shot, egui::vec2(900.0, height))
+                .write_png(&Path::new(&dir).join(format!("audiobook-{height}.png")))
+                .unwrap();
+        }
+        (out, closed)
     };
-    frame(750.0);
-    frame(750.0);
+    frame(750.0, Vec::new());
+    frame(750.0, Vec::new());
     let id = egui::Id::unique("export-audiobook");
     let loading_height = egui::AreaState::load(&ctx, id).unwrap().rect().height();
     assert!(send.send(Ok(chapter_list_form())).is_ok());
     for height in [750.0, 460.0, 750.0] {
-        frame(height);
-        let output = frame(height);
+        frame(height, Vec::new());
+        let (output, closed) = frame(height, Vec::new());
+        assert!(!closed);
         let loaded_height = egui::AreaState::load(&ctx, id).unwrap().rect().height();
         assert!(
             loaded_height > loading_height + 180.0,
@@ -95,7 +106,49 @@ fn dialog_expands_when_chapters_load_and_the_save_button_is_visible() {
         assert!(visible("M4B (AAC)"));
         assert!(visible("Export sentence subtitles (.srt)"));
         assert!(visible("Save audiobook…"));
+        assert!(visible("20 of 20 selected"));
+        let dialog = egui::AreaState::load(&ctx, id).unwrap().rect();
+        assert!(
+            egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(900.0, height))
+                .contains_rect(dialog)
+        );
+        // Nothing but the text's own margin at the dialog's edges.
+        for clipped in &output.shapes {
+            if let egui::Shape::Text(shape) = &clipped.shape {
+                let text = shape.visual_bounding_rect();
+                assert!(
+                    text.left() >= dialog.left() + 12.0,
+                    "{}",
+                    shape.galley.text()
+                );
+                assert!(
+                    text.right() <= dialog.right() - 12.0,
+                    "{}",
+                    shape.galley.text()
+                );
+            }
+        }
     }
+    // The X closes the dialog.
+    let dialog = egui::AreaState::load(&ctx, id).unwrap().rect();
+    let mut closed = false;
+    let x = dialog.right_top() + egui::vec2(-22.0, 25.0);
+    for pressed in [true, false] {
+        let (_, now) = frame(
+            750.0,
+            vec![
+                egui::Event::PointerMoved(x),
+                egui::Event::PointerButton {
+                    pos: x,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        closed |= now;
+    }
+    assert!(closed);
 }
 
 fn chapter_list_form() -> Form {

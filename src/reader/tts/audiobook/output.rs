@@ -3,6 +3,7 @@
 
 use super::encoder::{Ffmpeg, start_error};
 use super::{Chapter, Progress, Speech, saved_clip};
+use crate::portal;
 use crate::reader::tts::{audio, local, opus};
 use std::fs::{self, File};
 use std::io::{self, BufWriter, Read, Seek, Write};
@@ -200,10 +201,25 @@ impl Destination {
     fn check(&self) -> Result<bool, String> {
         let exists = self.exists()?;
         if exists && !self.replace {
-            Err(format!("{} already exists.", self.path.display()))
+            Err(format!("{} already exists.", portal::shown(&self.path)))
         } else {
             Ok(exists)
         }
+    }
+
+    /// A temporary file beside the destination. Never in a folder of its
+    /// own: the document portal refuses to make one (see `crate::portal`).
+    pub fn stage(&self, suffix: &str) -> Result<NamedTempFile, String> {
+        let parent = self
+            .path
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+            .unwrap_or(Path::new("."));
+        tempfile::Builder::new()
+            .prefix(".hanstat-audiobook-")
+            .suffix(suffix)
+            .tempfile_in(parent)
+            .map_err(|e| format!("Cannot write the export in {}: {e}", parent.display()))
     }
 }
 
@@ -236,27 +252,20 @@ pub(super) struct Render<'a> {
 
 impl Render<'_> {
     pub fn write(&self) -> Result<(), String> {
-        let parent = self.files.audio.path.parent().unwrap_or(Path::new("."));
-        let work = tempfile::Builder::new()
-            .prefix(".hanstat-audiobook-")
-            .tempdir_in(parent)
-            .map_err(|e| format!("Cannot stage the audiobook in {}: {e}", parent.display()))?;
-        let staged = work.path().join("encoded");
-        let metadata = work.path().join("chapters.ffmetadata");
-        let audio = NamedTempFile::new_in(work.path())
-            .map_err(|e| format!("Cannot stage the audiobook: {e}"))?
-            .into_temp_path();
+        let dest = &self.files.audio;
+        let staged = dest.stage("")?.into_temp_path();
+        let metadata = dest.stage(".ffmetadata")?.into_temp_path();
+        let audio = dest.stage("")?.into_temp_path();
         let subtitles = self
             .files
             .subtitles
             .as_ref()
-            .map(|_| NamedTempFile::new_in(work.path()))
-            .transpose()
-            .map_err(|e| format!("Cannot stage the subtitles: {e}"))?;
+            .map(|dest| dest.stage(""))
+            .transpose()?;
         self.encode(&staged, &metadata, subtitles.as_ref())?;
         self.progress.finishing();
         let cover = if let Some(cover) = self.cover.filter(|_| self.format == Format::M4b) {
-            let path = work.path().join("cover.jpg");
+            let path = dest.stage(".jpg")?.into_temp_path();
             fs::write(&path, &cover.jpeg).map_err(|e| format!("Cannot stage the cover: {e}"))?;
             Some(path)
         } else {
@@ -269,7 +278,7 @@ impl Render<'_> {
             outputs.push((file.into_temp_path(), dest));
         }
         outputs.push((audio, &self.files.audio));
-        publish(outputs, work)
+        publish(outputs)
     }
 
     fn encode(
@@ -521,20 +530,24 @@ fn write_cue(
 
 /// Keep originals until every staged output is in place. Roll back prior
 /// publications if the next destination cannot be installed.
-fn publish(outputs: Vec<(TempPath, &Destination)>, work: tempfile::TempDir) -> Result<(), String> {
-    let mut published = Vec::<(&Destination, Option<PathBuf>)>::new();
+fn publish(outputs: Vec<(TempPath, &Destination)>) -> Result<(), String> {
+    let mut published = Vec::<(&Destination, Option<TempPath>)>::new();
+    let last = outputs.len().saturating_sub(1);
     let result = (|| {
         for (i, (file, dest)) in outputs.into_iter().enumerate() {
-            let backup = if dest.check()? {
-                let backup = work.path().join(format!("original-{i}"));
-                fs::hard_link(&dest.path, &backup)
-                    .or_else(|_| fs::copy(&dest.path, &backup).map(|_| ()))
+            let exists = dest.check()?;
+            // Nothing can fail after the last output, so its original (the
+            // audio, possibly large) is never needed again.
+            let backup = if exists && i < last {
+                let mut backup = dest.stage("")?;
+                File::open(&dest.path)
+                    .and_then(|mut original| io::copy(&mut original, &mut backup))
                     .map_err(|e| format!("Cannot back up {}: {e}", dest.path.display()))?;
-                Some(backup)
+                Some(backup.into_temp_path())
             } else {
                 None
             };
-            if backup.is_some() {
+            if exists {
                 file.persist(&dest.path)
             } else {
                 file.persist_noclobber(&dest.path)
@@ -547,21 +560,26 @@ fn publish(outputs: Vec<(TempPath, &Destination)>, work: tempfile::TempDir) -> R
     if let Err(error) = result {
         let mut restore_errors = Vec::new();
         for (dest, backup) in published.into_iter().rev() {
-            let restored = match backup {
-                Some(backup) => fs::rename(backup, &dest.path),
-                None => fs::remove_file(&dest.path),
-            };
-            if let Err(e) = restored {
-                restore_errors.push(format!("Cannot restore {}: {e}", dest.path.display()));
+            let path = dest.path.display();
+            match backup {
+                Some(backup) => {
+                    if let Err(e) = backup.persist(&dest.path) {
+                        let kept = match e.path.keep() {
+                            Ok(kept) => format!(" Its original is kept as {}.", kept.display()),
+                            Err(_) => String::new(),
+                        };
+                        restore_errors.push(format!("Cannot restore {path}: {}.{kept}", e.error));
+                    }
+                }
+                None => {
+                    if let Err(e) = fs::remove_file(&dest.path) {
+                        restore_errors.push(format!("Cannot remove {path}: {e}."));
+                    }
+                }
             }
         }
         if !restore_errors.is_empty() {
-            return Err(format!(
-                "{} {} Recovery files are in {}.",
-                error,
-                restore_errors.join(" "),
-                work.keep().display()
-            ));
+            return Err(format!("{error} {}", restore_errors.join(" ")));
         }
         return Err(error);
     }
@@ -596,7 +614,6 @@ mod tests {
     #[test]
     fn failed_publication_restores_a_replaced_sidecar() {
         let parent = tempfile::tempdir().unwrap();
-        let work = tempfile::tempdir_in(parent.path()).unwrap();
         let subtitles = Destination {
             path: parent.path().join("book.srt"),
             replace: true,
@@ -607,21 +624,22 @@ mod tests {
         };
         fs::write(&subtitles.path, b"original subtitles").unwrap();
         fs::write(&audio.path, b"file that arrived after confirmation").unwrap();
-        let make_stage = |text: &[u8]| {
-            let mut file = NamedTempFile::new_in(work.path()).unwrap();
+        let make_stage = |dest: &Destination, text: &[u8]| {
+            let mut file = dest.stage("").unwrap();
             file.write_all(text).unwrap();
             file.into_temp_path()
         };
         let files = vec![
-            (make_stage(b"new subtitles"), &subtitles),
-            (make_stage(b"new audio"), &audio),
+            (make_stage(&subtitles, b"new subtitles"), &subtitles),
+            (make_stage(&audio, b"new audio"), &audio),
         ];
-        let error = publish(files, work).unwrap_err();
+        let error = publish(files).unwrap_err();
         assert!(error.contains("already exists"));
         assert_eq!(fs::read(&subtitles.path).unwrap(), b"original subtitles");
         assert_eq!(
             fs::read(&audio.path).unwrap(),
             b"file that arrived after confirmation"
         );
+        assert_eq!(fs::read_dir(parent.path()).unwrap().count(), 2);
     }
 }

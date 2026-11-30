@@ -1,5 +1,16 @@
 # Changelog
 
+## [2026.11.30.03] - 2026-11-30
+
+### Changed
+
+- **Export audiobook window.** It has a close button (✕) and margins around its text. **20 of 23 selected** beside **Clear** counts the chapters ticked, and the chapter list's scroll bar stays in sight: chapters further down the list could stay ticked unnoticed.
+
+### Fixed
+
+- **Exporting an audiobook from the Flatpak.** It failed with “Cannot stage the audiobook … Operation not permitted” where the file was saved through the system's file chooser. The sandbox allows one file per save, so subtitles are asked for in a second save window there.
+- **Exporting a saved voice from the Flatpak.** A name typed without `.voice` reported the voice as exported, but left only a hidden file.
+
 ## [2026.11.30.02] - 2026-11-30
 
 ### Added

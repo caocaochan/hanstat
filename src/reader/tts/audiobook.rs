@@ -11,6 +11,7 @@ use super::{
     MP3, OPUS, Source, Speech, TtsSettings, azure, book_dir, cache_root, key, local, saved_clip,
 };
 use crate::reader::{Reader, Settings, chapter_labels, epub::Epub, toc_labels, tree};
+use crate::{icons, portal};
 use eframe::egui;
 use encoder::{Ffmpeg, Setup};
 use output::{
@@ -418,9 +419,12 @@ impl Audiobook {
     pub fn show(&mut self, ctx: &egui::Context) -> Action {
         self.poll();
         let bounds = crate::palette::popup_bounds(ctx);
+        let style = ctx.style_of(ctx.theme());
+        let frame = egui::Frame::popup(&style).inner_margin(style.spacing.window_margin);
+        let chrome = frame.total_margin().sum() + egui::vec2(4.0, 4.0);
         let max_size = egui::vec2(
-            (bounds.width() - 18.0).max(200.0),
-            (bounds.height() - 18.0).max(120.0),
+            (bounds.width() - chrome.x).max(200.0),
+            (bounds.height() - chrome.y).max(120.0),
         );
         let loaded = self.form.is_some();
         let default_w = 490.0_f32.clamp(240.0_f32.min(max_size.x), max_size.x);
@@ -430,15 +434,19 @@ impl Audiobook {
             100.0_f32.min(max_size.y)
         };
         let min_size = egui::vec2(240.0_f32.min(max_size.x), 80.0_f32.min(max_size.y));
-        let response = egui::Modal::new(egui::Id::unique("export-audiobook")).show(ctx, |ui| {
+        let modal = egui::Modal::new(egui::Id::unique("export-audiobook")).frame(frame);
+        let response = modal.show(ctx, |ui| {
             let mut action = Action::Keep;
+            let mut close = false;
             egui::Resize::default()
                 .id_salt(("export-audiobook-resize", loaded))
                 .default_size(egui::vec2(default_w, default_h))
                 .min_size(min_size)
                 .max_size(max_size)
+                // Its outline would run along the text, inside the margin.
+                .with_stroke(false)
                 .show(ui, |ui| {
-                    ui.heading("Export audiobook");
+                    close = self.title_row(ui);
                     let body_height = (ui.available_height() - 4.0).max(1.0);
                     if self.form.as_ref().is_some_and(|form| form.reset_scroll) {
                         reset_scroll(ui, BODY_SCROLL);
@@ -453,13 +461,30 @@ impl Audiobook {
                         .show(ui, |ui| self.content(ui))
                         .inner;
                 });
-            action
+            if close { Action::Close } else { action }
         });
         if matches!(response.inner, Action::Keep) && self.job.is_none() && response.should_close() {
             Action::Close
         } else {
             response.inner
         }
+    }
+
+    /// The heading and the X; true when the X is clicked.
+    fn title_row(&self, ui: &mut egui::Ui) -> bool {
+        ui.horizontal(|ui| {
+            ui.heading("Export audiobook");
+            let right = egui::Layout::right_to_left(egui::Align::Center);
+            ui.with_layout(right, |ui| {
+                let x = icons::glyph(ui.ctx(), icons::X, false).size(16.0);
+                ui.add_enabled(self.job.is_none(), egui::Button::new(x).frame(false))
+                    .on_hover_text("Close (Esc)")
+                    .on_disabled_hover_text("Cancel the export first")
+                    .clicked()
+            })
+            .inner
+        })
+        .inner
     }
 
     fn poll(&mut self) {
@@ -499,9 +524,9 @@ impl Audiobook {
         }
         if let Some(complete) = &self.complete {
             ui.label("Audiobook saved.");
-            ui.label(complete.audio.display().to_string());
+            ui.label(portal::shown(&complete.audio));
             if let Some(path) = &complete.subtitles {
-                ui.label(path.display().to_string());
+                ui.label(portal::shown(path));
             }
             let mut action = Action::Keep;
             ui.horizontal(|ui| {
@@ -524,7 +549,7 @@ impl Audiobook {
                 .chain(&files.subtitles)
                 .filter(|d| d.replace)
             {
-                ui.label(dest.path.display().to_string());
+                ui.label(portal::shown(&dest.path));
             }
             let mut replace = false;
             let mut cancel = false;
@@ -637,6 +662,9 @@ impl Form {
             if ui.small_button("Clear").clicked() {
                 self.selected.fill(false);
             }
+            // The chapters ticked may be out of sight.
+            let selected = self.selected.iter().filter(|&&selected| selected).count();
+            ui.label(format!("{selected} of {} selected", self.selected.len()));
         });
         let modal_h = ui
             .ctx()
@@ -648,6 +676,12 @@ impl Form {
             reset_scroll(ui, CHAPTER_SCROLL);
         }
         let row_h = ui.spacing().interact_size.y;
+        // A bar that stays in sight, unlike egui's default: the list ends
+        // mid-dialog with nothing else to show that it goes on.
+        let bar = std::mem::replace(
+            &mut ui.spacing_mut().scroll,
+            egui::style::ScrollStyle::thin(),
+        );
         egui::ScrollArea::vertical()
             .id_salt(CHAPTER_SCROLL)
             .max_height(chapter_height)
@@ -658,6 +692,7 @@ impl Form {
                     ui.checkbox(&mut self.selected[i], &self.book.chapters[i].title);
                 }
             });
+        ui.spacing_mut().scroll = bar;
         if self.selected.is_empty() {
             ui.label("This book has no chapters with readable text.");
             return false;
@@ -914,12 +949,31 @@ impl Form {
         else {
             return Ok(None);
         };
-        let audio_path = path.with_extension(ext);
-        let audio = destination(audio_path.clone())?;
-        let subtitles = self
-            .subtitles
-            .then(|| destination(audio_path.with_extension("srt")))
-            .transpose()?;
+        let alone = portal::single_file(&path);
+        let audio_path = if alone {
+            path
+        } else {
+            path.with_extension(ext)
+        };
+        let subtitles = if !self.subtitles {
+            None
+        } else if alone {
+            let Some(path) = rfd::FileDialog::new()
+                .set_title("Save subtitles")
+                .set_file_name(format!("{}.srt", file_stem(&audio_path)))
+                .add_filter("Subtitles", &["srt"])
+                .save_file()
+            else {
+                return Ok(None);
+            };
+            if path == audio_path {
+                return Err("Save the subtitles under another name than the audiobook.".into());
+            }
+            Some(destination(path)?)
+        } else {
+            Some(destination(audio_path.with_extension("srt"))?)
+        };
+        let audio = destination(audio_path)?;
         Ok(Some(Files { audio, subtitles }))
     }
 }
@@ -1133,9 +1187,9 @@ impl Request {
         check_cancel(&p.batch.cancel)?;
         self.files.check()?;
         check_ffmpeg(&self.ffmpeg, self.format)?;
-        let parent = self.files.audio.path.parent().unwrap_or(Path::new("."));
-        tempfile::tempfile_in(parent)
-            .map_err(|e| format!("Cannot write the export in {}: {e}", parent.display()))?;
+        for dest in std::iter::once(&self.files.audio).chain(&self.files.subtitles) {
+            dest.stage("")?;
+        }
         let book = &self.book;
         let speech = &self.speech;
         let chapters: Vec<_> = self.chosen.iter().map(|&i| &book.chapters[i]).collect();

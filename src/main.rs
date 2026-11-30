@@ -43,6 +43,7 @@ mod library_reading;
 mod library_stats;
 mod palette;
 mod png_report;
+mod portal;
 mod raster;
 mod read_books;
 mod reader;

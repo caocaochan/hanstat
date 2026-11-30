@@ -63,6 +63,7 @@ const NOT_ANALYSIS: &[&str] = &[
     "src/update.rs",
     "src/saver.rs",
     "src/palette.rs",
+    "src/portal.rs",
     "src/settings.rs",
     "src/shortcuts.rs",
     "src/search.rs",
