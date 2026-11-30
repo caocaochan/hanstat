@@ -4343,5 +4343,143 @@ fn word_marks() {
     }
     d.idle(&mut r, 3);
     d.snap("marks-in-a-box");
+    for (name, style, size, spacing, sans) in [
+        ("big-fill-sans", MarkStyle::Background, 40.0, 1.75, true),
+        ("big-fill-wide", MarkStyle::Background, 40.0, 2.6, false),
+        ("big-fill-tight", MarkStyle::Background, 40.0, 1.2, true),
+        ("big-line-tight", MarkStyle::Underline, 40.0, 1.2, true),
+        ("big-line-wide", MarkStyle::Underline, 40.0, 2.6, false),
+    ] {
+        r.settings.size = size;
+        r.settings.line_spacing = spacing;
+        r.settings.sans_default = sans;
+        r.settings.sans = env("READER_SANS");
+        r.settings.words.style = style;
+        d.idle(&mut r, 30);
+        d.ready(&mut r);
+        d.idle(&mut r, 5);
+        d.snap(name);
+    }
     r.close(&d.ctx);
+}
+
+/// The boxes words are marked by hold the characters themselves, whatever
+/// the font's metrics, the line height or the size of text inside its
+/// paragraph: the ink of every installed Chinese font against its box.
+#[test]
+#[ignore = "measures every installed font"]
+fn marks_fit_every_font() {
+    // The fallbacks the app installs, for characters a font lacks.
+    crate::install_fonts(&egui::Context::default());
+    let fams = loop {
+        if let Some(f) = fonts::families() {
+            break f;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    };
+    let html = r#"<html><body><p>国谢谢好喝</p><p>国<span style="font-size:3em">国好喝</span>谢</p><p style="line-height:3;font-size:2em">国谢<span style="font-size:0.5em">好喝</span></p></body></html>"#;
+    let doc = scraper::Html::parse_document(html);
+    let ch = tree::build_doc(
+        &doc,
+        &tree::ua_rules(),
+        &Default::default(),
+        tree::Source::Epub {
+            base: String::new(),
+            path: String::new(),
+            duchinese: false,
+        },
+    );
+    let mut misses = Vec::new();
+    for (generation, fam) in fams.iter().enumerate() {
+        // DynaComware's old fonts put their strokes in place with hinting
+        // instructions, which egui doesn't run: their ink is misplaced.
+        if fam.name == "DFKai-SB" {
+            continue;
+        }
+        let (defs, installed) =
+            fonts::definitions(&fams, &fam.name, &fam.name, generation as u64 + 1);
+        let ctx = egui::Context::default();
+        ctx.set_fonts(defs);
+        ctx.run_ui(Default::default(), |_| {})
+            .textures_delta
+            .clear();
+        for (base, line_spacing, vertical) in [
+            (20.0, 1.75, false),
+            (40.0, 1.2, false),
+            (40.0, 2.6, false),
+            (40.0, 1.75, true),
+        ] {
+            let params = Params {
+                base,
+                content_w: 2000.0,
+                page_h: 4000.0,
+                line_spacing,
+                fonts: installed.clone(),
+                serif_default: true,
+                text: Color32::BLACK,
+                link: Color32::BLUE,
+                rule: Color32::GRAY,
+                page: Color32::WHITE,
+                dark: false,
+                vertical,
+            };
+            let mut images = images::Images::with_source("test", Arc::new(|_: &str| None));
+            let l = ctx.fonts_mut(|f| layout::layout(&ch, &params, f, &mut images));
+            // Each character's box, with the fill's margin.
+            let spans: Vec<(Range<u32>, u32)> = (0..ch.chars.len() as u32)
+                .filter(|s| hanstat::chars::is_han(ch.chars[*s as usize]))
+                .map(|s| (s..s + 1, s))
+                .collect();
+            let mut boxes: Vec<Rect> = Vec::new();
+            l.span_boxes(0, &spans, |_, b| boxes.push(b.rect.expand(b.em * 0.1)));
+            assert_eq!(boxes.len(), spans.len());
+            for it in &l.items {
+                let Item::Text { pos, galley, .. } = it else {
+                    continue;
+                };
+                for row in &galley.rows {
+                    for g in &row.glyphs {
+                        let ink = Rect::from_min_size(
+                            *pos + row.pos.to_vec2() + g.pos.to_vec2() + g.uv_rect.offset,
+                            g.uv_rect.size,
+                        );
+                        if g.uv_rect.is_nothing() {
+                            continue;
+                        }
+                        let shift = l.page_shift(0);
+                        let over = boxes
+                            .iter()
+                            .map(|b| {
+                                let b = b.translate(shift);
+                                let ink = ink.translate(shift);
+                                let em = b.height().min(b.width()) / 1.2;
+                                // Along a column, fonts with metrics off the
+                                // middle sit off their cell: where the text is
+                                // put, not where it is marked.
+                                let along = if vertical { em * 0.4 } else { 0.0 };
+                                let d = [
+                                    b.left() - ink.left(),
+                                    b.top() - ink.top() - along,
+                                    ink.right() - b.right(),
+                                    ink.bottom() - b.bottom() - along,
+                                ];
+                                d.into_iter().fold(0.0, f32::max) / em
+                            })
+                            .fold(f32::MAX, f32::min);
+                        if over > 0.05 {
+                            misses.push(format!(
+                                "{} {base} {line_spacing} {vertical}: {} by {over:.2} em",
+                                fam.name, g.chr
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    eprintln!("{} families, {} misses", fams.len(), misses.len());
+    for m in &misses {
+        eprintln!("{m}");
+    }
+    assert!(misses.is_empty());
 }

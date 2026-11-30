@@ -8,8 +8,11 @@
 
 ### Fixed
 
+- **Highlighted words at large text sizes.** In many fonts, at wide line spacing or in text larger than its paragraph, the background sat below the characters and cut off their tops, and underlines were out of place. Both now follow the characters themselves. Thank you to **Lotus | 荷园** for reporting this!
 - **Exporting an audiobook from the Flatpak.** It failed with “Cannot stage the audiobook … Operation not permitted” where the file was saved through the system's file chooser. The sandbox allows one file per save, so subtitles are asked for in a second save window there.
-- **Exporting a saved voice from the Flatpak.** A name typed without `.voice` reported the voice as exported, but left only a hidden file.
+- **Exporting a saved voice or book audio from the Flatpak.** A name typed without `.voice` or `.hbook` was reported as exported, but left only a hidden file.
+
+Every book is analysed again once, in the background, after this update. No counts change.
 
 ## [2026.11.30.02] - 2026-11-30
 

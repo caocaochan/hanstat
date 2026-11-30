@@ -35,6 +35,7 @@ const NOT_ANALYSIS: &[&str] = &[
     "src/history.rs",
     "src/books.rs",
     "src/book_cache.rs",
+    "src/book_transfer.rs",
     "src/history",
     "src/profile.rs",
     "src/plan.rs",

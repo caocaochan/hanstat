@@ -62,8 +62,9 @@ impl App {
         let has_extension = dest
             .extension()
             .is_some_and(|e| e.eq_ignore_ascii_case("hbook"));
-        let replace = has_extension && dest.is_file();
-        if !has_extension {
+        let named = has_extension || crate::portal::single_file(&dest);
+        let replace = named && dest.is_file();
+        if !named {
             dest.as_mut_os_string().push(".hbook");
         }
         let include = self.transfer.include_book;
@@ -121,7 +122,7 @@ impl App {
             Ok(Done::Exported(path, count)) => format!(
                 "Saved {} to {}",
                 crate::plural(count as u64, "recording"),
-                path.display()
+                crate::portal::shown(&path)
             ),
             Ok(Done::Imported(bundle, hbook::Imported::NeedBook(filename))) => {
                 if let Some(book) = rfd::FileDialog::new()

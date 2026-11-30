@@ -2016,7 +2016,7 @@ impl Reader {
                 };
                 let mut marks = marked.as_ref().and_then(|ch| {
                     self.words
-                        .page(th, &l, ch, spine, idx, off, ppp, self.settings.size)
+                        .page(th, &l, ch, spine, idx, off, ppp)
                 });
                 if let Some(r) = &reading {
                     for r in l.char_rects(idx, r.clone()) {

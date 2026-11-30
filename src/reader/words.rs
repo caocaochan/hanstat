@@ -336,8 +336,7 @@ impl Words {
         }
     }
 
-    /// The marks on `page` of chapter `spine`, drawn at `off`. `size`: the
-    /// text size, in points.
+    /// The marks on `page` of chapter `spine`, drawn at `off`.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn page(
         &mut self,
@@ -348,7 +347,6 @@ impl Words {
         page: usize,
         off: Vec2,
         ppp: f32,
-        size: f32,
     ) -> Option<Arc<epaint::Mesh>> {
         let seq = self.shared.seq.load(Ordering::Acquire);
         let frame = self.frame;
@@ -372,7 +370,7 @@ impl Words {
         };
         let spans = self.spans(&blocks, &range, &ch.spoiler_ranges);
         let mesh = (!spans.is_empty())
-            .then(|| Arc::new(self.mesh(th, l, page, off, ppp, size, &spans)))
+            .then(|| Arc::new(self.mesh(th, l, page, off, ppp, &spans)))
             .filter(|m| !m.is_empty());
         #[cfg(test)]
         {
@@ -501,7 +499,6 @@ impl Words {
         page: usize,
         off: Vec2,
         ppp: f32,
-        size: f32,
         spans: &[(Range<u32>, usize)],
     ) -> epaint::Mesh {
         let mut tess = epaint::Tessellator::new(
@@ -511,43 +508,31 @@ impl Words {
             Vec::new(),
         );
         let mut mesh = epaint::Mesh::default();
-        let thick = ((size * 0.09).max(1.5) * ppp).round().max(1.0) / ppp;
-        // Between two marked words side by side.
-        let gap = size * 0.05;
-        l.span_rects(page, spans, |c, r, n| {
-            let r = along(r.translate(off), l.vertical, gap);
-            // Fonts for Chinese often have line boxes much taller than their
-            // characters, most of it above: marks keep to the characters.
-            let (len, h) = if l.vertical {
-                (r.height(), r.width())
-            } else {
-                (r.width(), r.height())
-            };
-            let em = (len + 2.0 * gap) / n as f32;
-            let under = ((h - em) * 0.3).clamp(0.0, h * 0.1);
+        l.span_boxes(page, spans, |c, b| {
+            // Between two marked words side by side; around the characters.
+            let (gap, pad) = (b.em * 0.05, b.em * 0.1);
+            let r = along(b.rect.translate(off), l.vertical, gap);
             let shape = match self.settings.style {
                 MarkStyle::Background => {
-                    let box_ = if l.vertical {
-                        r.shrink2(egui::vec2(under, 0.0))
+                    let across = if l.vertical {
+                        egui::vec2(pad, 0.0)
                     } else {
-                        Rect::from_min_max(
-                            egui::pos2(r.left(), r.top() + under * 1.6),
-                            egui::pos2(r.right(), r.bottom() - under * 0.6),
-                        )
+                        egui::vec2(0.0, pad)
                     };
-                    epaint::RectShape::filled(box_, 3.0, th.word_fill(c))
+                    epaint::RectShape::filled(r.expand2(across), 3.0, th.word_fill(c))
                 }
                 MarkStyle::Underline => {
+                    let thick = ((b.em * 0.09).max(1.5) * ppp).round().max(1.0) / ppp;
                     // Under the line; left of a column, as a side line is.
                     let line = if l.vertical {
                         Rect::from_min_max(
-                            egui::pos2(r.left() - thick + under, r.top()),
-                            egui::pos2(r.left() + under, r.bottom()),
+                            egui::pos2(r.left() - pad * 0.5 - thick, r.top()),
+                            egui::pos2(r.left() - pad * 0.5, r.bottom()),
                         )
                     } else {
                         Rect::from_min_max(
-                            egui::pos2(r.left(), r.bottom() - under),
-                            egui::pos2(r.right(), r.bottom() - under + thick),
+                            egui::pos2(r.left(), r.bottom() + pad * 0.5),
+                            egui::pos2(r.right(), r.bottom() + pad * 0.5 + thick),
                         )
                     };
                     epaint::RectShape::filled(line, 0.0, th.word_line(c))

@@ -149,7 +149,22 @@ pub(super) struct Hits {
     x: Vec<f32>,
     w: Vec<f32>,
     src: Vec<u32>,
+    /// Its size, and the middle of its em box across the line: where the
+    /// character itself is, wherever its font puts it in the line box.
+    em: Vec<f32>,
+    mid: Vec<f32>,
 }
+
+/// The em boxes of a run of characters on one line, together.
+pub(super) struct SpanBox {
+    pub(super) rect: Rect,
+    /// The largest character's size.
+    pub(super) em: f32,
+}
+
+/// From a Chinese character's baseline up to the middle of its em box, in
+/// ems (the box reaches from 0.12 under the baseline to 0.88 over it).
+const EM_MID: f32 = 0.38;
 
 pub(super) struct ChapterLayout {
     pub(super) items: Vec<Item>,
@@ -409,14 +424,14 @@ impl ChapterLayout {
         h.src[first.start as usize]..h.src[(last.start + last.len - 1) as usize] + 1
     }
 
-    /// [`Self::char_rects`] of many ranges (in order, not overlapping), each
-    /// box with its range's value and how many characters it holds, in one
-    /// pass over the page.
-    pub(super) fn span_rects<T: Copy>(
+    /// Where the characters of many ranges (in order, not overlapping) are on
+    /// `page`, in one pass over it: a [`SpanBox`] for each line a range is on,
+    /// with the range's value.
+    pub(super) fn span_boxes<T: Copy>(
         &self,
         page: usize,
         spans: &[(Range<u32>, T)],
-        mut f: impl FnMut(T, Rect, usize),
+        mut f: impl FnMut(T, SpanBox),
     ) {
         let h = &self.hits;
         let mut k = 0;
@@ -436,7 +451,19 @@ impl ChapterLayout {
                 let i = a + s.partition_point(|x| *x < r.start);
                 let j = a + s.partition_point(|x| *x < r.end);
                 if i < j {
-                    f(*v, self.line_rect(l, i, j), j - i);
+                    let (mut top, mut bottom, mut em) = (f32::MAX, f32::MIN, 0.0f32);
+                    for c in i..j {
+                        top = top.min(h.mid[c] - h.em[c] * 0.5);
+                        bottom = bottom.max(h.mid[c] + h.em[c] * 0.5);
+                        em = em.max(h.em[c]);
+                    }
+                    let (from, to) = (h.x[i], h.x[j - 1] + h.w[j - 1]);
+                    let rect = if self.vertical {
+                        Rect::from_min_max(pos2(-bottom, from), pos2(-top, to))
+                    } else {
+                        Rect::from_min_max(pos2(from, top), pos2(to, bottom))
+                    };
+                    f(*v, SpanBox { rect, em });
                 }
             }
         }
@@ -1977,6 +2004,8 @@ impl Flow<'_, '_> {
             bx: Option<usize>,
             ruby: Option<usize>,
             ascent: f32,
+            /// Its atoms.
+            atoms: (usize, usize),
         }
         let mut out: Vec<Seg> = Vec::new();
         for &(a, z) in &segs {
@@ -1994,6 +2023,7 @@ impl Flow<'_, '_> {
                     bx: None,
                     ruby: None,
                     ascent: 0.0,
+                    atoms: (a, z),
                 });
                 continue;
             }
@@ -2011,6 +2041,7 @@ impl Flow<'_, '_> {
                     bx: Some(k),
                     ruby: None,
                     ascent: 0.0,
+                    atoms: (a, z),
                 });
                 continue;
             }
@@ -2076,6 +2107,7 @@ impl Flow<'_, '_> {
                 bx: None,
                 ruby: first.ruby,
                 ascent,
+                atoms: (a, z),
             });
         }
         // Room for ruby above the base.
@@ -2093,6 +2125,11 @@ impl Flow<'_, '_> {
         let baseline_y = top + above;
         let first_item = self.state.items.len();
         let mut ruby_drawn = std::collections::HashSet::new();
+        let ems: Vec<f32> = atoms
+            .iter()
+            .map(|a| self.font_px(self.style(a.style)))
+            .collect();
+        let mut mids: Vec<f32> = ems.iter().map(|em| baseline_y - em * EM_MID).collect();
         for s in out {
             if let Some((k, size)) = s.img {
                 self.state.items.push(Item::Image {
@@ -2107,6 +2144,11 @@ impl Flow<'_, '_> {
             }
             let Some(g) = s.galley else { continue };
             let pos = pos2(s.x, baseline_y - s.base + s.sub_shift);
+            if let Some(row) = g.rows.first() {
+                for (k, gl) in (s.atoms.0..s.atoms.1).zip(&row.glyphs) {
+                    mids[k] = pos.y + row.pos.y + gl.pos.y - ems[k] * EM_MID;
+                }
+            }
             if let Some(r) = s.ruby
                 && ruby_drawn.insert(r)
                 && let Some(rg) = &rubies[r].galley
@@ -2180,6 +2222,8 @@ impl Flow<'_, '_> {
                 self.state.hits.x.push(xs[i]);
                 self.state.hits.w.push(a.w);
                 self.state.hits.src.push(a.src);
+                self.state.hits.em.push(ems[i]);
+                self.state.hits.mid.push(mids[i]);
             }
         }
         let len = self.state.hits.x.len() as u32 - start;
@@ -2522,6 +2566,9 @@ impl Flow<'_, '_> {
                 self.state.hits.x.push(ys[i]);
                 self.state.hits.w.push(a.w);
                 self.state.hits.src.push(a.src);
+                let fp = self.font_px(self.style(a.style));
+                self.state.hits.em.push(fp);
+                self.state.hits.mid.push(b_center);
             }
         }
         let len = self.state.hits.x.len() as u32 - start;
@@ -2818,7 +2865,7 @@ mod tests {
             .map(|(i, r)| (r, i as u32))
             .collect();
         let mut got = Vec::new();
-        l.span_rects(0, &spans, |v, r, _| got.push((v, r)));
+        l.span_boxes(0, &spans, |v, b| got.push((v, b.rect)));
         let mut want: Vec<(u32, Rect)> = spans
             .iter()
             .flat_map(|(r, v)| l.char_rects(0, r.clone()).into_iter().map(|b| (*v, b)))
@@ -2828,7 +2875,13 @@ mod tests {
                 .partial_cmp(&(b.1.top(), b.1.left()))
                 .unwrap()
         });
-        assert_eq!(got, want);
+        assert_eq!(got.len(), want.len());
+        for ((v, g), (u, w)) in got.iter().zip(&want) {
+            // The same characters, in their own box inside the line's.
+            assert_eq!((v, g.left(), g.right()), (u, w.left(), w.right()));
+            assert!(w.top() < g.top() && g.bottom() < w.bottom(), "{g:?} {w:?}");
+            assert_eq!(g.height().round(), 20.0);
+        }
         let all = l.page_src(0);
         assert!(l.char_rects(0, all.start..all.start + 1).len() == 1);
         assert!(l.char_rects(0, all.end - 1..all.end).len() == 1);
