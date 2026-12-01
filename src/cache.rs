@@ -562,8 +562,12 @@ mod tests {
         }
         // Reading the oldest makes it the newest.
         assert!(cache.get(&keys[0], 3).is_some());
-        let size = cache.usage().1 / 3;
-        cache.trim(size * 2);
+        // Exact budget for the two newest entries (`keys[0]` and `keys[2]`):
+        // gzipped sizes vary by a few bytes with the key hash, so averaging can
+        // fall a byte short of keeping both.
+        let keep_two = std::fs::metadata(cache.path(&keys[0])).unwrap().len()
+            + std::fs::metadata(cache.path(&keys[2])).unwrap().len();
+        cache.trim(keep_two);
         assert!(cache.path(&keys[0]).exists());
         assert!(!cache.path(&keys[1]).exists());
         assert!(cache.path(&keys[2]).exists());
