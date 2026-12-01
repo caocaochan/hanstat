@@ -995,6 +995,9 @@ struct SlideLayoutKey {
     dark: bool,
     vertical: bool,
     text_rgba: [u8; 4],
+    link_rgba: [u8; 4],
+    rule_rgba: [u8; 4],
+    page_rgba: [u8; 4],
 }
 
 /// Typewriter reveal animation state for the active VN slide.
@@ -1132,6 +1135,9 @@ impl VnState {
             dark: params.dark,
             vertical: params.vertical,
             text_rgba: params.text.to_array(),
+            link_rgba: params.link.to_array(),
+            rule_rgba: params.rule.to_array(),
+            page_rgba: params.page.to_array(),
         };
         if let Some((used, sl)) = self.layouts.get_mut(&key) {
             self.tick += 1;
@@ -2276,12 +2282,8 @@ impl Reader {
                 .on_hover_text_at_pointer("Click to reveal this spoiler");
         }
 
-        // Highlights & word marks setup.
-        let reading = self
-            .tts
-            .at()
-            .filter(|(sp, _)| *sp == self.spine)
-            .map(|(_, r)| r);
+        // Highlights & word marks setup (spoken TTS sentence highlight is
+        // omitted in VN mode since the active card already isolates it).
         let highlight = self.dict.highlight(self.spine);
         let translated = self.translator.highlight(self.spine);
         let marked = self.words.frame(&self.settings.words);
@@ -2441,15 +2443,6 @@ impl Reader {
 
             let mut paint_main = |painter: &egui::Painter| {
                 let mut marks = marks_mesh.clone();
-                if let Some(r) = &reading {
-                    for r in sl.main.char_rects(0, r.clone()) {
-                        painter.rect_filled(
-                            r.translate(active_off).expand2(hl_pad),
-                            3.0,
-                            th.reading(),
-                        );
-                    }
-                }
                 if let Some((src, n)) = highlight {
                     for r in sl.main.char_rects(0, src..src + n as u32) {
                         painter.rect_filled(

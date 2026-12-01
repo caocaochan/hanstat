@@ -355,6 +355,38 @@ struct TextMenu {
     sentence: Option<(u32, u32)>,
 }
 
+/// Snapshot of egui's font atlas used to detect resets (light ↔ dark
+/// `TextOptions` changes, `ctx.set_fonts`, >80% atlas auto-clear, or DPI
+/// changes) that invalidate cached `Arc<Galley>` UV rectangles.
+#[derive(Clone, Copy)]
+struct FontAtlasStamp {
+    options: egui::epaint::TextOptions,
+    size: [usize; 2],
+    fill_ratio: f32,
+    ppp_bits: u32,
+}
+
+impl FontAtlasStamp {
+    fn current(ctx: &egui::Context) -> Self {
+        let (options, size, fill_ratio) =
+            ctx.fonts(|f| (*f.options(), f.font_image_size(), f.font_atlas_fill_ratio()));
+        Self {
+            options,
+            size,
+            fill_ratio,
+            ppp_bits: ctx.pixels_per_point().to_bits(),
+        }
+    }
+
+    fn reset_since(&self, prev: &Self) -> bool {
+        self.options != prev.options
+            || self.ppp_bits != prev.ppp_bits
+            || self.size[0] != prev.size[0]
+            || self.size[1] < prev.size[1]
+            || self.fill_ratio < prev.fill_ratio
+    }
+}
+
 pub struct Reader {
     epub: Arc<Epub>,
     book_id: String,
@@ -376,6 +408,7 @@ pub struct Reader {
     layouts: HashMap<usize, Arc<ChapterLayout>>,
     layout_work: Option<(usize, layout::LayoutWork)>,
     params: Option<Params>,
+    font_atlas: Option<FontAtlasStamp>,
     images: images::Images,
     fonts: Option<fonts::Installed>,
     spine: usize,
@@ -662,6 +695,7 @@ impl Reader {
             layouts: HashMap::new(),
             layout_work: None,
             params: None,
+            font_atlas: None,
             fonts: None,
             spine,
             page: 0,
@@ -960,7 +994,7 @@ impl Reader {
     /// Drop cached chapter layouts and ensure the current reading position is
     /// restored once the open chapter lays out again.
     fn invalidate_layouts(&mut self) {
-        if self.target.is_none() {
+        if self.settings.view_mode != vn::ViewMode::VisualNovel && self.target.is_none() {
             self.target = Some(self.reflow_target());
         }
         self.layouts.clear();
@@ -1553,6 +1587,15 @@ impl Reader {
         let ctx = ui.ctx().clone();
         let now = ctx.input(|i| i.time);
         self.now = now;
+        let atlas_now = FontAtlasStamp::current(&ctx);
+        if self
+            .font_atlas
+            .as_ref()
+            .is_some_and(|prev| atlas_now.reset_since(prev))
+        {
+            self.invalidate_layouts();
+        }
+        self.font_atlas = Some(atlas_now);
         let th = theme::get(&ctx);
         self.sync_chapter_totals();
         self.images.next_frame();
@@ -2684,6 +2727,7 @@ impl Reader {
                 let _ = self.layout(&ctx, next, deadline);
             }
         }
+        self.font_atlas = Some(FontAtlasStamp::current(&ctx));
         open
     }
 
@@ -4888,5 +4932,134 @@ mod position_tests {
         assert_eq!(r.spine, 1);
         wait_vn(&mut r, &mut time);
         assert_eq!((r.spine, r.vn.slide, r.offset), (1, 0, 0));
+    }
+
+    #[test]
+    fn vn_mode_theme_roundtrip_keeps_glyph_uvs_valid() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("book.epub");
+        write_test_epub(&path);
+
+        let ctx = egui::Context::default();
+        crate::install_fonts(&ctx);
+        let size = vec2(1200.0, 800.0);
+        let mut time = 1.0;
+
+        let mut r = open_test_reader(&ctx, &path, "vn-theme-uv-test");
+        r.settings.view_mode = vn::ViewMode::VisualNovel;
+        r.settings.vn.typewriter = false;
+        r.go_chapter(0, Target::Offset(0));
+
+        let wait_vn = |r: &mut Reader, time: &mut f64| {
+            let start = std::time::Instant::now();
+            while fonts::families().is_none()
+                || r.vn_chapter(r.spine).is_none()
+                || r.target.is_some()
+                || r.probe.vn_card.is_none()
+            {
+                run_frames(&ctx, r, size, time, 1);
+                assert!(
+                    start.elapsed().as_secs() < 30,
+                    "VN reader never became ready"
+                );
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+        };
+
+        // Start on a light theme (Ecru) so slide 0's galleys are cached in the light atlas.
+        let ecru = theme::index("ecru");
+        let mocha = theme::index("catppuccin-mocha");
+        let egui_theme = r.prev_style.as_ref().map_or(ctx.theme(), |p| p.0);
+        r.settings.theme = theme::THEMES[ecru].id.to_owned();
+        apply_theme(&ctx, egui_theme, ecru);
+        wait_vn(&mut r, &mut time);
+        run_frames(&ctx, &mut r, size, &mut time, 2);
+
+        // Switch light -> dark (wipes font atlas), then back dark -> light (wipes again).
+        r.settings.theme = theme::THEMES[mocha].id.to_owned();
+        apply_theme(&ctx, egui_theme, mocha);
+        run_frames(&ctx, &mut r, size, &mut time, 3);
+
+        r.settings.theme = theme::THEMES[ecru].id.to_owned();
+        apply_theme(&ctx, egui_theme, ecru);
+
+        // Paint extra UI text right before the reader on the first light frame so any
+        // stale UVs from the first Ecru atlas cannot accidentally line up with the new one.
+        let mut painted_card_galleys: Vec<Arc<egui::Galley>> = Vec::new();
+        for pass in 0..3 {
+            let raw = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, size)),
+                time: Some(time),
+                predicted_dt: 1.0 / 60.0,
+                ..Default::default()
+            };
+            time += 1.0 / 60.0;
+            let mut out = ctx.run_ui(raw, |ui| {
+                let _ = ui.painter().layout_no_wrap(
+                    "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789abcdefghijklmnopqrstuvwxyz".to_owned(),
+                    egui::FontId::proportional(15.0),
+                    Color32::BLACK,
+                );
+                let _ = r.ui(ui);
+            });
+            out.textures_delta.clear();
+            if pass == 2 {
+                let card = r.probe.vn_card.expect("VN card must be rendered");
+                fn collect(
+                    shapes: &[egui::epaint::ClippedShape],
+                    card: Rect,
+                    out: &mut Vec<Arc<egui::Galley>>,
+                ) {
+                    for cs in shapes {
+                        match &cs.shape {
+                            egui::Shape::Text(t) if card.contains(t.pos) => {
+                                out.push(t.galley.clone());
+                            }
+                            egui::Shape::Vec(v) => {
+                                for s in v {
+                                    if let egui::Shape::Text(t) = s
+                                        && card.contains(t.pos)
+                                    {
+                                        out.push(t.galley.clone());
+                                    }
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+                collect(&out.shapes, card, &mut painted_card_galleys);
+            }
+        }
+        assert!(
+            !painted_card_galleys.is_empty(),
+            "expected text galleys painted inside the VN card"
+        );
+
+        // Every glyph's uv_rect in the painted VN card galleys must match a fresh layout
+        // in the current font atlas (no stale UVs from before the theme-switch atlas reset).
+        let uvs = |g: &egui::Galley| {
+            g.rows
+                .iter()
+                .flat_map(|row| row.glyphs.iter().map(|gl| gl.uv_rect))
+                .collect::<Vec<_>>()
+        };
+        let raw = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, size)),
+            time: Some(time),
+            predicted_dt: 1.0 / 60.0,
+            ..Default::default()
+        };
+        let _ = ctx.run_ui(raw, |ui| {
+            for g in &painted_card_galleys {
+                let fresh = ui.fonts_mut(|f| f.layout_job((*g.job).clone()));
+                assert_eq!(
+                    uvs(g),
+                    uvs(&fresh),
+                    "VN card galley {:?} has stale atlas UVs after light -> dark -> light theme switch",
+                    g.text()
+                );
+            }
+        });
     }
 }

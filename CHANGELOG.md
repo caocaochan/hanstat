@@ -1,5 +1,15 @@
 # Changelog
 
+## [2026.12.01.07] - 2026-12-01
+
+### Changed
+
+- **No spoken-sentence highlight in visual novel mode.** Because the active card already isolates the current line, read-aloud no longer paints the cyan spoken highlight behind its text in visual novel mode.
+
+### Fixed
+
+- **Scrambled text after switching themes back and forth.** Switching between light and dark reader themes rebuilds the font atlas; cached layouts are now invalidated whenever the font atlas resets (preventing stale glyph coordinates in visual novel mode and across the reader), and visual novel slide caches also account for link, rule and page colours.
+
 ## [2026.12.01.06] - 2026-12-01
 
 ### Added
