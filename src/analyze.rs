@@ -138,6 +138,28 @@ pub struct Prepared {
     pub known_words: Vec<String>,
     /// The counts were read from the analysis cache instead of segmenting the book.
     pub cached: bool,
+    /// Summary or skip reason when local-LLM segmentation review was enabled.
+    pub llm_note: Option<String>,
+}
+
+/// Optional stages of book analysis.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct AnalysisOptions {
+    /// Review surviving non-dictionary Han words with the local LLM (Qwen3.5-4B).
+    pub llm_review: bool,
+}
+
+/// Progress updates for the optional local-LLM review stage.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LlmProgress {
+    /// Cold-starting `llama-server` and loading Qwen3.5-4B.
+    Starting,
+    /// Pass 1: confirming pre-discovered book names (`done` of `total`).
+    ConfirmingNames(usize, usize),
+    /// Resuming neural segmentation after Pass 1.
+    Segmenting,
+    /// Pass 2: reviewing surviving non-dictionary words (`done` of `total`).
+    Reviewing(usize, usize),
 }
 
 /// Paragraphs per work unit: CKIP batches the chunks of one group together.
@@ -188,37 +210,70 @@ pub fn analyze_book_cancellable(
     progress: &(dyn Fn(usize, usize) + Sync),
     cancel: &std::sync::atomic::AtomicBool,
 ) -> Result<Prepared, String> {
+    analyze_book_ext(
+        book,
+        kind,
+        user_words,
+        known_words,
+        AnalysisOptions::default(),
+        cache,
+        progress,
+        None,
+        cancel,
+    )
+}
+
+/// [`analyze_book_cancellable`] with [`AnalysisOptions`] (such as optional
+/// local-LLM segmentation review) and an optional LLM progress callback.
+#[allow(clippy::too_many_arguments)]
+pub fn analyze_book_ext(
+    book: &Book,
+    kind: SegmenterKind,
+    user_words: &[String],
+    known_words: &[String],
+    options: AnalysisOptions,
+    cache: Option<&Cache>,
+    progress: &(dyn Fn(usize, usize) + Sync),
+    on_llm: Option<&(dyn Fn(LlmProgress) + Sync)>,
+    cancel: &std::sync::atomic::AtomicBool,
+) -> Result<Prepared, String> {
     analyze_book_impl(
         book,
         kind,
         None,
         user_words,
         known_words,
+        options,
         cache,
         progress,
+        on_llm,
         cancel,
     )
 }
 
-pub(crate) fn analyze_book_with_variant(
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn analyze_book_with_variant_ext(
     book: &Book,
     kind: SegmenterKind,
     variant: Variant,
     user_words: &[String],
     known_words: &[String],
+    options: AnalysisOptions,
     cache: Option<&Cache>,
     progress: &(dyn Fn(usize, usize) + Sync),
+    cancel: &std::sync::atomic::AtomicBool,
 ) -> Result<Prepared, String> {
-    let never = std::sync::atomic::AtomicBool::new(false);
     analyze_book_impl(
         book,
         kind,
         Some(variant),
         user_words,
         known_words,
+        options,
         cache,
         progress,
-        &never,
+        None,
+        cancel,
     )
 }
 
@@ -229,8 +284,10 @@ fn analyze_book_impl(
     variant: Option<Variant>,
     user_words: &[String],
     known_words: &[String],
+    options: AnalysisOptions,
     cache: Option<&Cache>,
     progress: &(dyn Fn(usize, usize) + Sync),
+    on_llm: Option<&(dyn Fn(LlmProgress) + Sync)>,
     cancel: &std::sync::atomic::AtomicBool,
 ) -> Result<Prepared, String> {
     let cancelled = || cancel.load(std::sync::atomic::Ordering::Relaxed);
@@ -251,7 +308,10 @@ fn analyze_book_impl(
         .collect();
     let resolved = kind.resolve(variant);
     let total: usize = book.sections.iter().map(|s| s.paragraphs.len()).sum();
-    let prepared = |stats: Vec<SectionStats>, auto_names: Vec<String>, cached: bool| Prepared {
+    let prepared = |stats: Vec<SectionStats>,
+                    auto_names: Vec<String>,
+                    cached: bool,
+                    llm_note: Option<String>| Prepared {
         segmenter_kind: resolved,
         variant,
         folding_note: segment::folding_note(resolved, variant),
@@ -260,31 +320,94 @@ fn analyze_book_impl(
         auto_names,
         known_words: known_words.to_vec(),
         cached,
+        llm_note,
     };
-    let lookup = |model: &str| {
-        let cache = cache?;
-        let key = Key::new(book, variant, resolved, model, &words, &known);
-        let hit = cache.get(&key, book.sections.len());
-        if hit.is_some() {
-            progress(total, total);
-        }
-        Some((key, hit))
-    };
+
     // The model the segmenter is expected to load: enough to find a saved
     // result without loading it.
     let expected = cache.map(|_| segment::model_identity(resolved));
-    let mut key = None;
-    if let Some((k, hit)) = expected.as_deref().and_then(lookup) {
-        if let Some((stats, auto_names)) = hit {
-            return Ok(prepared(stats, auto_names, true));
-        }
-        key = Some(k);
+    let base_key = expected
+        .as_deref()
+        .map(|model| Key::new(book, variant, resolved, model, &words, &known, ""));
+    let llm_key = if options.llm_review {
+        expected.as_deref().map(|model| {
+            Key::new(
+                book,
+                variant,
+                resolved,
+                model,
+                &words,
+                &known,
+                crate::seg_llm::method(),
+            )
+        })
+    } else {
+        None
+    };
+
+    // Full cache hit (matches requested LLM review setting).
+    if let (Some(cache), Some(k)) = (cache, llm_key.as_ref().or(base_key.as_ref()))
+        && let Some(hit) = cache.get(k, book.sections.len())
+    {
+        progress(total, total);
+        let note = hit.llm_review.map(crate::seg_llm::ReviewStats::note);
+        return Ok(prepared(hit.stats, hit.auto_names, true, note));
     }
     if cancelled() {
         return Err(CANCELLED.to_owned());
     }
-    let auto_names = crate::discover::pre_discover_names(book, &words, cancel)
-        .ok_or_else(|| CANCELLED.to_owned())?;
+
+    let on_starting = || {
+        if let Some(cb) = on_llm {
+            cb(LlmProgress::Starting);
+        }
+    };
+    let on_confirm = |d: usize, t: usize| {
+        if let Some(cb) = on_llm {
+            cb(LlmProgress::ConfirmingNames(d, t));
+        }
+    };
+    let on_review = |d: usize, t: usize| {
+        if let Some(cb) = on_llm {
+            cb(LlmProgress::Reviewing(d, t));
+        }
+    };
+
+    // Pass 1 (optional LLM): confirm extra book names/terms and veto non-names
+    // BEFORE neural segmentation runs, preventing split-name cascades.
+    let (mut auto_names, llm_active, mut llm_note, pre_stats) = if options.llm_review {
+        let pre = crate::discover::pre_discover_candidates(book, &words, cancel)
+            .ok_or_else(|| CANCELLED.to_owned())?;
+        let mut nd = NormStats::default();
+        let norm_text: Vec<String> = book
+            .sections
+            .iter()
+            .flat_map(|s| s.paragraphs.iter())
+            .map(|p| chars::normalize(p, &mut nd))
+            .collect();
+        let conf = crate::seg_llm::confirm_names(
+            &pre,
+            &norm_text,
+            variant,
+            cancel,
+            &on_starting,
+            &on_confirm,
+        )?;
+        if let Some(cb) = on_llm {
+            cb(LlmProgress::Segmenting);
+        }
+        (
+            conf.names,
+            conf.applied,
+            conf.note,
+            (conf.added, conf.vetoed, conf.reviewed),
+        )
+    } else {
+        let names = crate::discover::pre_discover_names(book, &words, cancel)
+            .ok_or_else(|| CANCELLED.to_owned())?;
+        (names, false, None, (0, 0, 0))
+    };
+
     let forced: Vec<String> = words.iter().chain(&auto_names).cloned().collect();
     let seg = Segmenter::new(resolved, &forced, variant)?.with_known(&known)?;
     let done = std::sync::atomic::AtomicUsize::new(0);
@@ -334,11 +457,45 @@ fn analyze_book_impl(
     }
     let protected: Vec<String> = forced.iter().chain(&known).cloned().collect();
     resplit(&mut stats, &protected, &text);
-    if let (Some(cache), Some(key)) = (cache, &key) {
-        // Not being able to save only means analysing again next time.
-        let _ = cache.put(key, &stats, &auto_names);
+
+    if llm_active {
+        // Pass 2 (optional LLM): split surviving over-glued OOVs (skipping
+        // already-confirmed auto_names).
+        let mut totals: HashMap<String, u32> = HashMap::new();
+        for s in &stats {
+            for (w, n) in &s.words {
+                *totals.entry(w.clone()).or_default() += n;
+            }
+        }
+        let outcome = crate::seg_llm::review(
+            &totals,
+            &words,
+            &known,
+            &auto_names,
+            &text,
+            variant,
+            pre_stats,
+            cancel,
+            &on_starting,
+            &on_review,
+        )?;
+        if !outcome.pieces.is_empty() {
+            apply_splits(&mut stats, &outcome.pieces, None);
+            auto_names.retain(|n| !outcome.pieces.contains_key(n));
+        }
+        llm_note = outcome.note;
+        if outcome.applied
+            && let (Some(cache), Some(lk)) = (cache, &llm_key)
+        {
+            let _ = cache.put(lk, &stats, &auto_names, Some(outcome.stats));
+        }
+    } else if !options.llm_review
+        && let (Some(cache), Some(bk)) = (cache, &base_key)
+    {
+        let _ = cache.put(bk, &stats, &auto_names, None);
     }
-    Ok(prepared(stats, auto_names, false))
+
+    Ok(prepared(stats, auto_names, false, llm_note))
 }
 
 /// Split again the tokens the segmenter invented (see [`lexicon::resplit`]).
@@ -355,6 +512,14 @@ fn resplit(stats: &mut [SectionStats], protected: &[String], text: &[String]) {
         pieces: map,
         frequent_glued,
     } = lexicon::resplit(&total, protected, text);
+    apply_splits(stats, &map, Some(&frequent_glued));
+}
+
+fn apply_splits(
+    stats: &mut [SectionStats],
+    map: &HashMap<String, Vec<String>>,
+    frequent_glued: Option<&HashMap<String, String>>,
+) {
     if map.is_empty() {
         return;
     }
@@ -367,7 +532,7 @@ fn resplit(stats: &mut [SectionStats], protected: &[String], text: &[String]) {
             .collect();
         for w in hits {
             let n = s.words.remove(&w).unwrap_or_default();
-            if let Some(name) = frequent_glued.get(&w) {
+            if let Some(name) = frequent_glued.and_then(|fg| fg.get(&w)) {
                 *s.unglued.entry(name.clone()).or_default() += n;
             }
             for p in &map[&w] {
@@ -676,6 +841,9 @@ pub fn build_report(book: &Book, prep: &Prepared, included: &[bool], fold: bool)
     }
     if let Some(n) = prep.folding_note {
         notes.push(n.to_owned());
+    }
+    if let Some(n) = &prep.llm_note {
+        notes.push(n.clone());
     }
     let n = &total.norm;
     if n.compat_ideographs

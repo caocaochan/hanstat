@@ -370,6 +370,7 @@ pub struct Analysed {
     pub positions: Positions,
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn analyse_file(
     path: &Path,
     kind: crate::segment::SegmenterKind,
@@ -378,6 +379,32 @@ pub fn analyse_file(
     known: &[String],
     cache: Option<&crate::cache::Cache>,
     fold_chars: bool,
+) -> Result<Analysed, String> {
+    let never = std::sync::atomic::AtomicBool::new(false);
+    analyse_file_ext(
+        path,
+        kind,
+        included,
+        words,
+        known,
+        crate::analyze::AnalysisOptions::default(),
+        cache,
+        fold_chars,
+        &never,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn analyse_file_ext(
+    path: &Path,
+    kind: crate::segment::SegmenterKind,
+    included: Option<&[bool]>,
+    words: &[String],
+    known: &[String],
+    options: crate::analyze::AnalysisOptions,
+    cache: Option<&crate::cache::Cache>,
+    fold_chars: bool,
+    cancel: &std::sync::atomic::AtomicBool,
 ) -> Result<Analysed, String> {
     use crate::{analyze, discover, extract};
     let book = crate::book_cache::load(path, extract::EncodingChoice::Auto, cache)?;
@@ -388,9 +415,23 @@ pub fn analyse_file(
     {
         m.ensure(&|_, _| {})?;
     }
+    if options.llm_review && crate::seg_llm::supported() && !crate::seg_llm::models_ready() {
+        // Best-effort download in background batch; if offline, seg_llm::review
+        // falls back gracefully to baseline segmentation.
+        let _ = crate::seg_llm::ensure_models(&|_, _| {});
+    }
     let user = words.to_vec();
-    let prep =
-        analyze::analyze_book_with_variant(&book, kind, variant, &user, known, cache, &|_, _| {})?;
+    let prep = analyze::analyze_book_with_variant_ext(
+        &book,
+        kind,
+        variant,
+        &user,
+        known,
+        options,
+        cache,
+        &|_, _| {},
+        cancel,
+    )?;
     let included: Vec<bool> = match included {
         Some(inc) if inc.len() == book.sections.len() => inc.to_vec(),
         _ => book.sections.iter().map(|s| s.default_included()).collect(),
@@ -491,6 +532,7 @@ mod tests {
                 auto_names: Vec::new(),
                 known_words: Vec::new(),
                 cached: false,
+                llm_note: None,
             },
         )
     }

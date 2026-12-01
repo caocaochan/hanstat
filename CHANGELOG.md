@@ -1,5 +1,11 @@
 # Changelog
 
+## [2026.12.01.13] - 2026-12-01
+
+### Added
+
+- **Optional local-AI segmentation review (Settings › Counting).** Turn on *Refine word segmentation with a local AI model* (or pass `--llm-review` to `hanstat-cli`) to use the local Qwen3.5-4B model—shared with Writing style, with no extra download if already cached—in two targeted passes: confirming book-specific proper names, titles, places and organizations (尚藥局, 鈴麗公主, 芙蓉公主, 育奋中学) before segmentation runs, and splitting leftover non-dictionary glued phrases and fragments (皱起眉, 闭上眼, 余光瞥, 分配到, 危害到, 衣帶上) afterwards. Each candidate is judged independently via calibrated token probabilities to avoid batch drift, every split is strictly verified character-for-character (preserving Traditional script losslessly), and results are cached per book.
+
 ## [2026.12.01.12] - 2026-12-01
 
 ### Fixed

@@ -21,6 +21,7 @@ pub mod profile;
 pub mod saver;
 pub mod script;
 pub mod search;
+pub mod seg_llm;
 pub mod segment;
 pub mod series;
 pub mod settings;

@@ -2098,6 +2098,7 @@ impl App {
             .filter_map(|e| e.sections.clone().map(|s| (e.id.clone(), s)))
             .collect();
         let fold = self.fold_chars();
+        let llm_review = self.settings.llm_segmentation;
         let books_dir = self.history.books();
         std::thread::spawn(move || {
             let res = (|| {
@@ -2124,22 +2125,64 @@ impl App {
                     })?;
                     d2.store(0, Ordering::Relaxed);
                 }
+                if llm_review && hanstat::seg_llm::supported() {
+                    let dl = hanstat::seg_llm::download_size();
+                    if dl > 0 {
+                        *s2.lock().unwrap() = format!(
+                            "Downloading local AI model ({:.1} GB, first use only)…",
+                            dl as f64 / 1e9
+                        );
+                        let c2 = ctx.clone();
+                        let _ = hanstat::seg_llm::ensure_models(&|d, t| {
+                            t2.store(t as usize, Ordering::Relaxed);
+                            d2.store(d as usize, Ordering::Relaxed);
+                            c2.request_repaint_after(std::time::Duration::from_millis(100));
+                        });
+                        d2.store(0, Ordering::Relaxed);
+                    }
+                }
+                let para_total: usize = book.sections.iter().map(|s| s.paragraphs.len()).sum();
                 *s2.lock().unwrap() = format!("Segmenting with {}…", resolved.label());
-                t2.store(
-                    book.sections.iter().map(|s| s.paragraphs.len()).sum(),
-                    Ordering::Relaxed,
-                );
+                t2.store(para_total, Ordering::Relaxed);
                 let c2 = ctx.clone();
-                let prep = analyze::analyze_book_cancellable(
+                let seg_label = resolved.label();
+                let on_llm = |stage: analyze::LlmProgress| {
+                    match stage {
+                        analyze::LlmProgress::Starting => {
+                            *s2.lock().unwrap() = "Starting local AI (Qwen3.5-4B)…".to_owned();
+                            t2.store(0, Ordering::Relaxed);
+                            d2.store(0, Ordering::Relaxed);
+                        }
+                        analyze::LlmProgress::ConfirmingNames(done, total) => {
+                            *s2.lock().unwrap() = "Checking book names with local AI…".to_owned();
+                            t2.store(total, Ordering::Relaxed);
+                            d2.store(done, Ordering::Relaxed);
+                        }
+                        analyze::LlmProgress::Segmenting => {
+                            *s2.lock().unwrap() = format!("Segmenting with {seg_label}…");
+                            t2.store(para_total, Ordering::Relaxed);
+                            d2.store(0, Ordering::Relaxed);
+                        }
+                        analyze::LlmProgress::Reviewing(done, total) => {
+                            *s2.lock().unwrap() = "Refining segmentation with local AI…".to_owned();
+                            t2.store(total, Ordering::Relaxed);
+                            d2.store(done, Ordering::Relaxed);
+                        }
+                    }
+                    c2.request_repaint_after(std::time::Duration::from_millis(100));
+                };
+                let prep = analyze::analyze_book_ext(
                     &book,
                     kind,
                     &words,
                     &known_words,
+                    analyze::AnalysisOptions { llm_review },
                     cache.as_ref(),
                     &|d, _| {
                         d2.fetch_max(d, Ordering::Relaxed);
                         c2.request_repaint_after(std::time::Duration::from_millis(100));
                     },
+                    Some(&on_llm),
                     &c3,
                 )?;
                 // The Library's own copy, read from now on.
@@ -3553,6 +3596,45 @@ impl App {
                 .weak()
                 .small(),
             );
+            ui.add_space(6.0);
+            let llm_seg_supported = hanstat::seg_llm::supported();
+            let mut llm_seg = self.settings.llm_segmentation;
+            ui.add_enabled(
+                llm_seg_supported,
+                egui::Checkbox::new(&mut llm_seg, "Refine word segmentation with a local AI model"),
+            )
+            .on_disabled_hover_text(
+                "llama.cpp, which runs the model, has no build for this platform (only Windows x64, macOS on Apple silicon and Linux x86-64).",
+            );
+            if llm_seg != self.settings.llm_segmentation {
+                self.settings.llm_segmentation = llm_seg;
+                if let Err(e) = self.settings.save() {
+                    self.set_error("settings", e);
+                }
+                self.rerun(ctx, false);
+            }
+            let now_seg = ui.input(|i| i.time);
+            let seg_dl_id = egui::Id::unique("settings_seg_llm_dl_size");
+            let seg_dl = match ui.ctx().data(|d| d.get_temp::<(f64, u64)>(seg_dl_id)) {
+                Some((t, v)) if now_seg - t < 2.0 => v,
+                _ => {
+                    let v = hanstat::seg_llm::download_size();
+                    ui.ctx().data_mut(|d| d.insert_temp(seg_dl_id, (now_seg, v)));
+                    v
+                }
+            };
+            let seg_note = if seg_dl > 0 {
+                format!(
+                    "Confirms book-specific names before segmenting and splits leftover non-dictionary fragments or glued phrases afterwards; results are cached per book. \
+                     First use downloads llama.cpp and Qwen3.5-4B ({:.1} GB, shared with Writing style). Runs on your GPU if available (~5–15 seconds per book), otherwise slower on CPU.",
+                    seg_dl as f64 / 1e9
+                )
+            } else {
+                "Confirms book-specific names before segmenting and splits leftover non-dictionary fragments or glued phrases afterwards; results are cached per book. \
+                 Uses the same local Qwen3.5-4B model as Writing style (already downloaded; ~5–15 seconds per book on GPU)."
+                    .to_owned()
+            };
+            ui.label(RichText::new(seg_note).weak().small());
             ui.separator();
             ui.strong("Reading speed");
             let measured = reading_stats::measured_now();
@@ -8661,7 +8743,12 @@ impl App {
             for l in &known.settings.lists {
                 l.words.hash(&mut h);
             }
-            (self.settings.skip_hapax, fold).hash(&mut h);
+            (
+                self.settings.skip_hapax,
+                self.settings.llm_segmentation,
+                fold,
+            )
+                .hash(&mut h);
             h.finish()
         };
         if let Some((q, m, i)) = &self.inputs_memo
@@ -8702,6 +8789,14 @@ impl App {
         let mut h = Sha256::new();
         text(&mut h, env!("HANSTAT_LIBRARY_FINGERPRINT"));
         h.update([u8::from(fold)]);
+        text(
+            &mut h,
+            if self.settings.llm_segmentation {
+                hanstat::seg_llm::method()
+            } else {
+                ""
+            },
+        );
         h.update((user_words.len() as u64).to_le_bytes());
         for w in user_words {
             text(&mut h, w);
@@ -8821,6 +8916,7 @@ impl App {
         let thread_inputs = inputs.clone();
         let cache = self.cache.clone();
         let skip_hapax = self.settings.skip_hapax;
+        let llm_review = self.settings.llm_segmentation;
         let fold_chars = self.fold_chars();
         let history_path = History::path();
         let books_dir = self.history.books();
@@ -8878,14 +8974,16 @@ impl App {
                     d2.fetch_add(1, Ordering::Relaxed);
                     continue;
                 }
-                let res = profile::analyse_file(
+                let res = profile::analyse_file_ext(
                     &path,
                     kind,
                     sections.as_deref(),
                     &words,
                     &known_words,
+                    analyze::AnalysisOptions { llm_review },
                     cache.as_ref(),
                     fold_chars,
+                    &c2,
                 )
                 .and_then(|a| {
                     let id = a
@@ -8961,10 +9059,15 @@ impl App {
                         changed,
                     ))
                 });
-                let _ = tx.send(match res {
-                    Ok((e, changed)) => BatchMsg::Book(Box::new(e), changed, replace),
-                    Err(e) => BatchMsg::Failed(label, path, e),
-                });
+                match res {
+                    Ok((e, changed)) => {
+                        let _ = tx.send(BatchMsg::Book(Box::new(e), changed, replace));
+                    }
+                    Err(e) if e == analyze::CANCELLED && c2.load(Ordering::Relaxed) => break,
+                    Err(e) => {
+                        let _ = tx.send(BatchMsg::Failed(label, path, e));
+                    }
+                }
                 d2.fetch_add(1, Ordering::Relaxed);
                 ctx.request_repaint();
             }

@@ -912,6 +912,7 @@ fn main() {
     let mut words_csv = None;
     let mut suggest: Option<usize> = None;
     let mut auto_dict = false;
+    let mut llm_review = false;
     let mut no_cache = false;
     let mut add_history = false;
     let mut pa = PlanArgs::default();
@@ -1003,6 +1004,7 @@ fn main() {
             "--chars-csv" => chars_csv = args.next().map(PathBuf::from),
             "--words-csv" => words_csv = args.next().map(PathBuf::from),
             "--auto-dict" => auto_dict = true,
+            "--llm-review" => llm_review = true,
             "--no-cache" => no_cache = true,
             "--suggest" => suggest = Some(args.next().and_then(|s| s.parse().ok()).unwrap_or(40)),
             // `--history`: its name before the History became the Library.
@@ -1073,13 +1075,14 @@ fn main() {
             }
             "-h" | "--help" => {
                 eprintln!(
-                    "usage: hanstat-cli <file.epub|file.txt> [--ckip|--ltp|--jieba] [--dict words.txt] [--json] [--top N] [--include-all] [--exclude i,j] [--chars-csv f] [--words-csv f] [--suggest N] [--auto-dict] [--no-cache] [--library]\n\
+                    "usage: hanstat-cli <file.epub|file.txt> [--ckip|--ltp|--jieba] [--dict words.txt] [--llm-review] [--json] [--top N] [--include-all] [--exclude i,j] [--chars-csv f] [--words-csv f] [--suggest N] [--auto-dict] [--no-cache] [--library]\n\
                      \x20      hanstat-cli --plan [--read [--read-percent P] [--min-count M] | --target P | --learn N] [--incidental M] [--lookahead X] [--objective peak|total] [--keep-series] [--width W] [--study-lists DIR] [--json]\n\
                      \x20      [--anki] [--anki-list] [--anki-collection collection.anki2] [--anki-deck NAME]... [--anki-field \"NOTE TYPE:FIELD\"]... [--anki-mature-stability DAYS] [--anki-save]\n\
                      \x20      [--known] [--level N] [--hsk2021 N] [--hsk2 N] [--tocfl N] [--known-list words.txt]...\n\
                      \n\
                      The word counts of a book are saved in {} and read back when the same text is analysed again with the same\n\
                      \x20 segmenter, model, --dict and known words by the same analysis code; --no-cache (or HANSTAT_NO_CACHE) analyses afresh and saves nothing.\n\
+                     --llm-review uses the local Qwen3.5-4B model (llama.cpp, shared with Writing style) to confirm book-specific names before segmenting and split leftover non-dictionary fragments or glued phrases afterwards.\n\
                      --known adds the levels and word lists marked known in the 夜读 window (saved in {}).\n\
                      --level N (or --hsk N) marks HSK 3.0 levels 1 to N known (2025 syllabus; 7, 8, 9: all).\n\
                      --hsk2021 N marks levels 1 to N of the 2021 HSK 3.0 lists (GF 0025-2021) known (7, 8, 9: all).\n\
@@ -1193,12 +1196,45 @@ fn main() {
             std::process::exit(1);
         }
     }
+    struct ShutdownLlm;
+    impl Drop for ShutdownLlm {
+        fn drop(&mut self) {
+            hanstat::llm::shutdown();
+        }
+    }
+    let _shutdown_llm = llm_review.then_some(ShutdownLlm);
+    if llm_review && hanstat::seg_llm::supported() {
+        let dl = hanstat::seg_llm::download_size();
+        if dl > 0 {
+            eprintln!(
+                "Downloading llama.cpp and Qwen3.5-4B ({:.1} GB, first use only) ...",
+                dl as f64 / 1e9
+            );
+            if let Err(e) = hanstat::seg_llm::ensure_models(&|_, _| {}) {
+                eprintln!(
+                    "warning: cannot download local AI model ({e}); continuing without --llm-review"
+                );
+            }
+        }
+    }
+    let never = std::sync::atomic::AtomicBool::new(false);
+    let options = analyze::AnalysisOptions { llm_review };
     let analyse = |words: &[String]| {
-        analyze::analyze_book_cached(&book, kind, words, &seg_known, cache.as_ref(), &|_, _| {})
-            .unwrap_or_else(|e| {
-                eprintln!("{e}");
-                std::process::exit(1)
-            })
+        analyze::analyze_book_ext(
+            &book,
+            kind,
+            words,
+            &seg_known,
+            options,
+            cache.as_ref(),
+            &|_, _| {},
+            None,
+            &never,
+        )
+        .unwrap_or_else(|e| {
+            eprintln!("{e}");
+            std::process::exit(1)
+        })
     };
     let t_analysis = std::time::Instant::now();
     let mut prep = analyse(&words);

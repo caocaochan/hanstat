@@ -19,6 +19,9 @@ pub struct Settings {
     /// shares, difficulty and the reading path
     /// ([`crate::anki::BookCoverage::compute`], [`crate::plan::Library::build`]).
     pub skip_hapax: bool,
+    /// Review book-specific names and surviving non-dictionary tokens with the
+    /// local Qwen3.5-4B language model ([`crate::seg_llm`]).
+    pub llm_segmentation: bool,
     /// Default reading speeds, for the Library and each book's Overview (where
     /// a book's speed can be changed on its own to try another).
     /// Characters per minute. Used when `cpm_by_hand` is on, and until a
@@ -109,6 +112,7 @@ impl Default for Settings {
             writing_style: false,
             style_weight: crate::style::DEFAULT_WEIGHT,
             skip_hapax: false,
+            llm_segmentation: false,
             cpm: 300.0,
             cpm_by_hand: false,
             theme: Theme::System,
@@ -190,5 +194,18 @@ mod tests {
             };
             assert_eq!(s.text_scale(), got);
         }
+    }
+
+    #[test]
+    fn llm_segmentation_defaults_off_and_round_trips() {
+        let old: Settings = serde_json::from_str("{}").unwrap();
+        assert!(!old.llm_segmentation);
+        let s = Settings {
+            llm_segmentation: true,
+            ..Settings::default()
+        };
+        let json = serde_json::to_string(&s).unwrap();
+        assert!(json.contains(r#""llm_segmentation":true"#), "{json}");
+        assert_eq!(serde_json::from_str::<Settings>(&json).unwrap(), s);
     }
 }

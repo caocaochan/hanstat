@@ -95,6 +95,17 @@ fn is_pre_tail_stop(c: char) -> bool {
     in_set("道说问笑看听罢叹摇点拍挥", c)
 }
 
+/// Raw-text pre-discovery result when local-LLM review is enabled:
+/// `strict` are high-confidence names (same criteria as [`pre_discover_names`]);
+/// `extra` are relaxed candidates (`dep >= 0.50`, `hmin >= 1.5`) that the LLM
+/// can confirm as real names/places/terms or reject as phrases before
+/// segmentation runs.
+#[derive(Clone, Debug, Default)]
+pub struct PreCandidates {
+    pub strict: Vec<(String, u32)>,
+    pub extra: Vec<(String, u32)>,
+}
+
 /// Fast raw-text pre-discovery of high-confidence book-specific names (2–4 Han
 /// chars) to force *before* segmentation runs, preventing split-name cascades
 /// (`萧驰野` → `萧驰` + `野往/野眸/...`, `师青玄` → `师青` + `玄道`) in a
@@ -108,6 +119,39 @@ pub fn pre_discover_names(
     user_words: &[String],
     cancel: &AtomicBool,
 ) -> Option<Vec<String>> {
+    let cands = pre_discover_impl(book, user_words, 0.75, 2.2, cancel)?;
+    Some(cands.into_iter().map(|(w, _, _)| w).collect())
+}
+
+/// Relaxed raw-text pre-discovery for the hybrid LLM pass: collects both the
+/// strict high-confidence names and borderline candidates (`dep >= 0.50`,
+/// `hmin >= 1.5`) so the LLM can confirm missed names/titles/places and veto
+/// non-name phrases before segmentation. Returns `None` if `cancel` is set.
+pub fn pre_discover_candidates(
+    book: &Book,
+    user_words: &[String],
+    cancel: &AtomicBool,
+) -> Option<PreCandidates> {
+    let all = pre_discover_impl(book, user_words, 0.50, 1.5, cancel)?;
+    let mut strict = Vec::new();
+    let mut extra = Vec::new();
+    for (w, occ, is_strict) in all {
+        if is_strict {
+            strict.push((w, occ));
+        } else {
+            extra.push((w, occ));
+        }
+    }
+    Some(PreCandidates { strict, extra })
+}
+
+fn pre_discover_impl(
+    book: &Book,
+    user_words: &[String],
+    min_dep: f64,
+    min_h: f64,
+    cancel: &AtomicBool,
+) -> Option<Vec<(String, u32, bool)>> {
     let cancelled = || cancel.load(Ordering::Relaxed);
     let runs: Vec<Vec<char>> = book
         .sections
@@ -209,7 +253,7 @@ pub fn pre_discover_names(
                     .map(|s| f as f64 / get(&cs[..s]).min(get(&cs[s..])).max(1.0))
                     .fold(f64::INFINITY, f64::min)
             };
-            if dep < 0.75 {
+            if dep < min_dep {
                 continue;
             }
             let folded = crate::script::fold_t2s(&word);
@@ -280,22 +324,22 @@ pub fn pre_discover_names(
     if cancelled() {
         return None;
     }
-    let mut kept: Vec<(String, u32)> = cand_meta
+    let mut kept: Vec<(String, u32, bool)> = cand_meta
         .into_iter()
         .zip(neighbours)
-        .filter_map(|((k, occ, _dep), (l, r))| {
+        .filter_map(|((k, occ, dep), (l, r))| {
             let hmin = entropy(&l).min(entropy(&r));
-            (hmin >= 2.2).then(|| (unkey(k), occ))
+            (hmin >= min_h).then(|| (unkey(k), occ, dep >= 0.75 && hmin >= 2.2))
         })
         .collect();
     let all = kept.clone();
-    kept.retain(|(cw, occ)| {
-        !all.iter().any(|(w, n)| {
+    kept.retain(|(cw, occ, _)| {
+        !all.iter().any(|(w, n, _)| {
             w.len() > cw.len() && w.contains(cw.as_str()) && *n as f64 >= 0.8 * *occ as f64
         })
     });
     kept.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
-    Some(kept.into_iter().map(|(w, _)| w).collect())
+    Some(kept)
 }
 
 /// How many occurrences of each 2..=MAX_N-char string the segmenter got right:

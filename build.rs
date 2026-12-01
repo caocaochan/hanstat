@@ -57,6 +57,9 @@ const NOT_ANALYSIS: &[&str] = &[
     "src/read_books.rs",
     "src/style.rs",
     "src/style_scale.rs",
+    // Versioned by `seg_llm::method()` in the cache key, so prompt/parser
+    // tweaks only invalidate LLM-reviewed cache entries, not baseline ones.
+    "src/seg_llm.rs",
     "src/extract",
     "src/anki.rs",
     "src/anki_connect.rs",

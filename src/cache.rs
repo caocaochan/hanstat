@@ -37,7 +37,7 @@ use std::io::{BufReader, BufWriter};
 use std::path::{Path, PathBuf};
 
 /// Layout of an entry; entries of another layout are not found (it is hashed into the key).
-const FORMAT: u32 = 4;
+const FORMAT: u32 = 5;
 
 /// The analysis sources, bundled tables and dependency versions (`build.rs`).
 const FINGERPRINT: &str = env!("HANSTAT_ANALYSIS_FINGERPRINT");
@@ -56,7 +56,9 @@ pub struct Key(String);
 
 impl Key {
     /// `words` and `known` are the forced and known words as the segmenter
-    /// gets them (normalised); `model` is [`crate::segment::model_identity`].
+    /// gets them (normalised); `model` is [`crate::segment::model_identity`];
+    /// `llm_review` is `""` for baseline segmentation or [`crate::seg_llm::method`]
+    /// when local-LLM review was applied.
     pub fn new(
         book: &Book,
         variant: Variant,
@@ -64,6 +66,7 @@ impl Key {
         model: &str,
         words: &[String],
         known: &[String],
+        llm_review: &str,
     ) -> Key {
         let mut h = Sha256::new();
         // Every variable-length item is preceded by its length, so two
@@ -77,6 +80,7 @@ impl Key {
         text(&mut h, FINGERPRINT);
         text(&mut h, &format!("{variant:?}/{segmenter:?}"));
         text(&mut h, model);
+        text(&mut h, llm_review);
         h.update((words.len() as u64).to_le_bytes());
         for w in words {
             text(&mut h, w);
@@ -100,6 +104,14 @@ impl Key {
     }
 }
 
+/// Decoded contents of a cache entry.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CachedAnalysis {
+    pub stats: Vec<SectionStats>,
+    pub auto_names: Vec<String>,
+    pub llm_review: Option<crate::seg_llm::ReviewStats>,
+}
+
 /// On disk: every distinct string once, and the sections' maps as indexes into them.
 #[derive(Serialize, Deserialize)]
 struct Entry {
@@ -109,6 +121,8 @@ struct Entry {
     sections: Vec<Section>,
     #[serde(default)]
     auto_names: Vec<String>,
+    #[serde(default)]
+    llm_review: Option<crate::seg_llm::ReviewStats>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -161,7 +175,12 @@ impl Interner {
     }
 }
 
-fn pack(key: &Key, stats: &[SectionStats], auto_names: &[String]) -> Entry {
+fn pack(
+    key: &Key,
+    stats: &[SectionStats],
+    auto_names: &[String],
+    llm_review: Option<crate::seg_llm::ReviewStats>,
+) -> Entry {
     let mut it = Interner::default();
     let sections = stats
         .iter()
@@ -189,11 +208,12 @@ fn pack(key: &Key, stats: &[SectionStats], auto_names: &[String]) -> Entry {
         strings: it.into_strings(),
         sections,
         auto_names: auto_names.to_vec(),
+        llm_review,
     }
 }
 
 /// `None` if anything is out of range: the entry is damaged.
-fn unpack(e: Entry) -> Option<(Vec<SectionStats>, Vec<String>)> {
+fn unpack(e: Entry) -> Option<CachedAnalysis> {
     let st = &e.strings;
     let get = |i: u32| st.get(i as usize).cloned();
     let pairs = |v: &[u32]| -> Option<HashMap<String, u32>> {
@@ -226,7 +246,11 @@ fn unpack(e: Entry) -> Option<(Vec<SectionStats>, Vec<String>)> {
             })
         })
         .collect();
-    Some((sections?, e.auto_names))
+    Some(CachedAnalysis {
+        stats: sections?,
+        auto_names: e.auto_names,
+        llm_review: e.llm_review,
+    })
 }
 
 /// A folder of saved analyses.
@@ -266,7 +290,7 @@ impl Cache {
     /// The saved counts and pre-discovered names for `key`, one per section;
     /// `None` if there are none (or they are unreadable, or not for a book of
     /// `sections` sections).
-    pub fn get(&self, key: &Key, sections: usize) -> Option<(Vec<SectionStats>, Vec<String>)> {
+    pub fn get(&self, key: &Key, sections: usize) -> Option<CachedAnalysis> {
         let path = self.path(key);
         let file = std::fs::File::open(&path).ok()?;
         let entry: Option<Entry> =
@@ -289,13 +313,15 @@ impl Cache {
         }
     }
 
-    /// Save `stats` and `auto_names` under `key`, then trim the folder to [`MAX_BYTES`].
-    /// Failing to (a full or read-only disk) only means analysing again next time.
+    /// Save `stats`, `auto_names`, and optional `llm_review` stats under `key`,
+    /// then trim the folder to [`MAX_BYTES`]. Failing to (a full or read-only
+    /// disk) only means analysing again next time.
     pub fn put(
         &self,
         key: &Key,
         stats: &[SectionStats],
         auto_names: &[String],
+        llm_review: Option<crate::seg_llm::ReviewStats>,
     ) -> Result<(), String> {
         let err = |e: &dyn std::fmt::Display| format!("Analysis cache {}: {e}", self.dir.display());
         std::fs::create_dir_all(&self.dir).map_err(|e| err(&e))?;
@@ -308,7 +334,7 @@ impl Cache {
                 flate2::Compression::fast(),
             );
             let mut w = BufWriter::new(gz);
-            serde_json::to_writer(&mut w, &pack(key, stats, auto_names))
+            serde_json::to_writer(&mut w, &pack(key, stats, auto_names, llm_review))
                 .map_err(std::io::Error::other)?;
             w.into_inner().map_err(|e| e.into_error())?.finish()?;
             std::fs::rename(&tmp, self.path(key))
@@ -419,6 +445,7 @@ mod tests {
             model,
             &v(words),
             &v(known),
+            "",
         )
     }
 
@@ -451,8 +478,21 @@ mod tests {
         assert!(cache.get(&key, 3).is_none());
         let stats = sample();
         let names = vec!["萧驰野".to_owned()];
-        cache.put(&key, &stats, &names).unwrap();
-        assert_eq!(cache.get(&key, 3), Some((stats, names)));
+        let llm = Some(crate::seg_llm::ReviewStats {
+            names_added: 5,
+            names_vetoed: 1,
+            reviewed: 42,
+            split: 9,
+        });
+        cache.put(&key, &stats, &names, llm).unwrap();
+        assert_eq!(
+            cache.get(&key, 3),
+            Some(CachedAnalysis {
+                stats,
+                auto_names: names,
+                llm_review: llm,
+            })
+        );
         assert_eq!(cache.usage().0, 1);
         // Not for a book with another number of sections; such an entry is dropped.
         assert!(cache.get(&key, 2).is_none());
@@ -488,8 +528,19 @@ mod tests {
             "m",
             &["甲".to_owned()],
             &["乙".to_owned(), "丙".to_owned()],
+            "",
         );
         assert_ne!(k, other);
+        let with_llm = Key::new(
+            &b,
+            Variant::Simplified,
+            SegmenterKind::Ltp,
+            "m",
+            &["甲".to_owned()],
+            &["乙".to_owned(), "丙".to_owned()],
+            "qwen3.5-4b-q4km/v1",
+        );
+        assert_ne!(k, with_llm);
     }
 
     #[test]
@@ -514,31 +565,38 @@ mod tests {
         assert!(!cache.path(&key).exists());
 
         // Cut short.
-        cache.put(&key, &stats, &[]).unwrap();
+        cache.put(&key, &stats, &[], None).unwrap();
         let bytes = std::fs::read(cache.path(&key)).unwrap();
         std::fs::write(cache.path(&key), &bytes[..bytes.len() / 2]).unwrap();
         assert!(cache.get(&key, 3).is_none());
 
         // A string index past the table.
-        let mut e = pack(&key, &stats, &[]);
+        let mut e = pack(&key, &stats, &[], None);
         e.sections[0].words[0] = e.strings.len() as u32;
         write(&e);
         assert!(cache.get(&key, 3).is_none());
 
         // A list that ends in the middle of an item.
-        let mut e = pack(&key, &stats, &[]);
+        let mut e = pack(&key, &stats, &[], None);
         e.sections[0].words.pop();
         write(&e);
         assert!(cache.get(&key, 3).is_none());
 
         // Saved under another key's name.
-        let mut e = pack(&key, &stats, &[]);
+        let mut e = pack(&key, &stats, &[], None);
         e.key = "0".repeat(64);
         write(&e);
         assert!(cache.get(&key, 3).is_none());
 
-        cache.put(&key, &stats, &[]).unwrap();
-        assert_eq!(cache.get(&key, 3), Some((stats, Vec::new())));
+        cache.put(&key, &stats, &[], None).unwrap();
+        assert_eq!(
+            cache.get(&key, 3),
+            Some(CachedAnalysis {
+                stats,
+                auto_names: Vec::new(),
+                llm_review: None,
+            })
+        );
         std::fs::remove_dir_all(cache.dir()).unwrap();
     }
 
@@ -552,7 +610,7 @@ mod tests {
             .collect();
         let t0 = std::time::SystemTime::now() - std::time::Duration::from_secs(1000);
         for (i, k) in keys.iter().enumerate() {
-            cache.put(k, &stats, &[]).unwrap();
+            cache.put(k, &stats, &[], None).unwrap();
             let f = std::fs::File::options()
                 .write(true)
                 .open(cache.path(k))
