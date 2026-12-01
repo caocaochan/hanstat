@@ -104,6 +104,7 @@ fn render_pages() {
             page: th.page,
             dark: th.dark,
             vertical: settings.vertical,
+            popup: None,
         };
         let mut info = String::new();
         let scene = crate::raster::lay_out(
@@ -1582,6 +1583,198 @@ fn popup_theme_setting() {
     let back: popup::PopupSettings =
         serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
     assert_eq!(back.popup_theme, "nord");
+}
+
+/// Visual preview of realistic Chinese Yomitan dictionaries (CC-CEDICT,
+/// 现代汉语规范词典, 现代汉语词典, 汉语大词典, 兩岸詞典) across dark and
+/// light themes, rendering PNGs to `READER_OUT` when set.
+#[test]
+#[ignore = "opens the reader with system fonts for visual inspection"]
+fn popup_chinese_dicts() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut d = Driver::new();
+    let epub = temp.path().join("suidao.epub");
+    write_zip(
+        &epub,
+        &[
+            ("mimetype", "application/epub+zip"),
+            (
+                "META-INF/container.xml",
+                r#"<container><rootfiles><rootfile full-path="c.opf"/></rootfiles></container>"#,
+            ),
+            (
+                "c.opf",
+                r#"<package><metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>隧道测试</dc:title></metadata>
+                <manifest><item id="c1" href="c1.xhtml" media-type="application/xhtml+xml"/></manifest>
+                <spine><itemref idref="c1"/></spine></package>"#,
+            ),
+            (
+                "c1.xhtml",
+                "<html><body><p>隧道穿过了整座大山，列车在黑暗中飞驰。</p></body></html>",
+            ),
+        ],
+    );
+    let mut r = d.open(&epub.to_string_lossy());
+    d.ready(&mut r);
+    let root = temp.path().join("dictionaries");
+
+    // 1. CC-CEDICT
+    import_test_dict(
+        temp.path(),
+        &root,
+        "0000000000000011",
+        &[
+            (
+                "index.json",
+                r#"{"title":"CC-CEDICT [2026-11-30]","revision":"1","format":3}"#,
+            ),
+            (
+                "term_bank_1.json",
+                r#"[["隧道","suìdào","","",10,[{"type":"structured-content","content":{"tag":"div","content":[{"tag":"span","data":{"cccedict":"headword"},"content":"【隧道】"},{"tag":"ul","data":{"cccedict":"definition"},"content":[{"tag":"li","content":"tunnel"}]}]}}],1,""]]"#,
+            ),
+        ],
+    );
+    // 2. 现代汉语规范词典 拼音 (hardcoded #111 + #454545 chips)
+    let guifan_css = r#"
+[data-sc-guifan="simp"] { display: inline-block; line-height: 1; background: #111; color: #257de4; border: 1px solid #454545; border-radius: 4px; padding: 4px; font-size: 1.1em; margin-right: 6px; }
+:is([data-sc-guifan="x-gram"], [data-sc-guifan="x-g"], [data-sc-guifan="x-m"]) { display: inline-block; line-height: 1; background: #111; border: 1px solid #454545; border-radius: 4px; padding: 2px; color: white; margin-inline: 3px; }
+[data-sc-guifan="dt"] { display: block; }
+[data-sc-guifan="dd"] { display: block; color: #588484; }
+"#;
+    import_test_dict(
+        temp.path(),
+        &root,
+        "0000000000000012",
+        &[
+            (
+                "index.json",
+                r#"{"title":"现代汉语规范词典 拼音","revision":"1","format":3}"#,
+            ),
+            ("styles.css", guifan_css),
+            (
+                "term_bank_1.json",
+                r#"[["隧道","suìdào","","",9,[{"type":"structured-content","content":{"tag":"span","content":[{"tag":"span","data":{"guifan":"simp"},"content":"隧道"},{"tag":"span","data":{"guifan":"dt"},"content":[{"tag":"span","data":{"guifan":"x-gram"},"content":"名"},"在地下或山腹中开凿的通道。（也说隧洞。）"]}]}}],1,""]]"#,
+            ),
+        ],
+    );
+    // 3. 现代汉语词典 拼音
+    let hanyu7_css = r#"
+[data-sc-hanyu7="def"] { display: block; }
+[data-sc-hanyu7="simp"] { display: inline-block; line-height: 1; background: #111; color: #257de4; border: 1px solid #454545; border-radius: 4px; padding: 4px; font-size: 1.1em; margin-right: 6px; }
+[data-sc-hanyu7="ps"] { display: inline-block; line-height: 1; background: #111; border: 1px solid #454545; border-radius: 4px; padding: 2px; color: white; margin-inline: 3px; }
+[data-sc-hanyu7="ex"] { color: #588484; }
+"#;
+    import_test_dict(
+        temp.path(),
+        &root,
+        "0000000000000013",
+        &[
+            (
+                "index.json",
+                r#"{"title":"现代汉语词典 拼音","revision":"1","format":3}"#,
+            ),
+            ("styles.css", hanyu7_css),
+            (
+                "term_bank_1.json",
+                r#"[["隧道","suìdào","","",8,[{"type":"structured-content","content":{"tag":"span","content":[{"tag":"span","data":{"hanyu7":"simp"},"content":"隧道"},{"tag":"span","data":{"hanyu7":"def"},"content":[{"tag":"span","data":{"hanyu7":"ps"},"content":"名"},"在山中、地下或海底开凿或挖掘成的通路：",{"tag":"span","data":{"hanyu7":"ex"},"content":"海底隧道。"}]}]}}],1,""]]"#,
+            ),
+        ],
+    );
+    // 4. 汉语大词典 2025 Light
+    let hydcd_css = r#"
+[data-sc-content="traditional-term"] { background: #111; border: 1px solid #454545; border-radius: 4px; color: #e42566; display: inline-block; font-size: 1.1em; line-height: 1; margin-right: 6px; padding: 4px; }
+[data-sc-content="sense"] { margin: .45em 0; }
+[data-sc-content="sense-number"] { background: #8d735f; border-radius: 999px; color: white; display: inline-block; font-size: .82em; margin-right: .45em; min-width: 1.5em; padding: 0 .25em; text-align: center; }
+"#;
+    import_test_dict(
+        temp.path(),
+        &root,
+        "0000000000000014",
+        &[
+            (
+                "index.json",
+                r#"{"title":"汉语大词典 2025 Light","revision":"1","format":3}"#,
+            ),
+            ("styles.css", hydcd_css),
+            (
+                "term_bank_1.json",
+                r#"[["隧道","suìdào","","",7,[{"type":"structured-content","content":{"tag":"div","content":[{"tag":"span","data":{"content":"traditional-term"},"content":"隧道"},{"tag":"div","data":{"content":"sense"},"content":[{"tag":"span","data":{"content":"sense-number"},"content":"1"},"墓道。"]},{"tag":"div","data":{"content":"sense"},"content":[{"tag":"span","data":{"content":"sense-number"},"content":"2"},"在山中或地下凿成的通路。"]}]}}],1,""]]"#,
+            ),
+        ],
+    );
+    // 5. 兩岸詞典 拼音
+    let moedict_css = r#"
+[data-sc-moedict="traditional-term"] { display: inline-block; line-height: 1; background: #111; color: #e42566; border: 1px solid #454545; border-radius: 4px; padding: 4px; font-size: 1.1em; margin-right: 6px; }
+[data-sc-moedict="pos-label"] { display: inline-block; line-height: 1; background: #111; border: 1px solid #454545; border-radius: 4px; padding: 4px; color: white; }
+[data-sc-moedict="definition-entry-example-label"] { display: inline-block; line-height: 1; margin-inline: 4px; background: #522323; border: 1px solid #454545; border-radius: 4px; padding-inline: 4px; padding-block: 2px; color: white; }
+[data-sc-moedict="definition-entry-example-content"] { color: #c39393; }
+"#;
+    import_test_dict(
+        temp.path(),
+        &root,
+        "0000000000000015",
+        &[
+            (
+                "index.json",
+                r#"{"title":"兩岸詞典 拼音","revision":"1","format":3}"#,
+            ),
+            ("styles.css", moedict_css),
+            (
+                "term_bank_1.json",
+                r#"[["隧道","suìdào","","",6,[{"type":"structured-content","content":{"tag":"div","content":[{"tag":"span","data":{"moedict":"traditional-term"},"content":"隧道"},{"tag":"div","content":[{"tag":"span","data":{"moedict":"pos-label"},"content":"名"},"在山中或地下開鑿的通道。",{"tag":"span","data":{"moedict":"definition-entry-example-label"},"content":"例"},{"tag":"span","data":{"moedict":"definition-entry-example-content"},"content":"雪山隧道"}]}]}}],1,""]]"#,
+            ),
+        ],
+    );
+    // 6. Frequencies
+    import_test_dict(
+        temp.path(),
+        &root,
+        "0000000000000016",
+        &[
+            (
+                "index.json",
+                r#"{"title":"Bilibili","revision":"1","format":3}"#,
+            ),
+            ("term_meta_bank_1.json", r#"[["隧道","freq",9957]]"#),
+        ],
+    );
+    import_test_dict(
+        temp.path(),
+        &root,
+        "0000000000000017",
+        &[
+            (
+                "index.json",
+                r#"{"title":"Danmei","revision":"1","format":3}"#,
+            ),
+            ("term_meta_bank_1.json", r#"[["隧道","freq",9574]]"#),
+        ],
+    );
+    d.dict.popup = Some(popup::Popup::with_root(&d.ctx, None, root));
+    let mut known = hanstat::anki::Knowledge::empty(false);
+    known.add_listed(["隧道"], "HSK".into());
+    d.popup_mut()
+        .set_known(Some(Arc::new(known)), Arc::default());
+    let word = displayed_char(&r, 0).center();
+    let shift = egui::Modifiers::SHIFT;
+    let since = Instant::now();
+    while !d.popup().is_open() {
+        d.frame_with(&mut r, vec![egui::Event::PointerMoved(word)], shift);
+        assert!(since.elapsed().as_secs() < 10);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    d.dict.settings.popup_size = Some([540.0, 660.0]);
+    for id in [
+        "catppuccin-mocha",
+        "tokyo-night",
+        "catppuccin-latte",
+        "solarized-light",
+    ] {
+        d.dict.settings.popup_theme = id.to_owned();
+        d.idle(&mut r, 3);
+        d.snap(&format!("popup-suidao-{id}"));
+    }
+    r.close(&d.ctx);
 }
 
 /// Popups of words picked by hand, to look at: `READER_WORDS` (comma-
@@ -3855,6 +4048,7 @@ fn reading_han_counts() {
         page: th.page,
         dark: th.dark,
         vertical: false,
+        popup: None,
     };
     let mut mismatched = 0;
     for path in books {
@@ -4515,6 +4709,7 @@ fn marks_fit_every_font() {
                 page: Color32::WHITE,
                 dark: false,
                 vertical,
+                popup: None,
             };
             let mut images = images::Images::with_source("test", Arc::new(|_: &str| None));
             let l = ctx.fonts_mut(|f| layout::layout(&ch, &params, f, &mut images));

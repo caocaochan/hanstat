@@ -18,27 +18,199 @@ use std::sync::{Arc, Mutex};
 
 /// The popup's own defaults, after the user-agent sheet and before the
 /// dictionary's sheet, in `look`'s colours.
-/// Compact: dictionaries without a sheet of their own (CC-CEDICT) would get
-/// the browser spacing, 1em around every list.
+///
+/// Gives dictionary entries comfortable vertical rhythm, and harmonises
+/// Chinese Yomitan dictionaries' hardcoded dark chips (`#111` background,
+/// `#454545` border) with the active theme's palette so they look crisp on
+/// light and dark themes alike.
 fn popup_sheet(look: &Look) -> String {
     let hex = |c: egui::Color32| format!("#{:02x}{:02x}{:02x}", c.r(), c.g(), c.b());
-    let (subtle, faint, link) = (hex(look.subtle), hex(look.faint), hex(look.link));
+    let dark = look.theme.dark;
+    let bg = look.base;
+    let mix = super::theme::mix;
+    let on_bg = |c: egui::Color32| super::theme::readable(c, bg, 4.2);
+
+    let subtle = hex(on_bg(look.subtle));
+    let faint = hex(look.faint);
+    let link = hex(on_bg(look.link));
+
+    let simp_bg_c = mix(look.link, bg, if dark { 0.14 } else { 0.10 });
+    let simp_bg = hex(simp_bg_c);
+    let simp_bd = hex(mix(look.link, bg, if dark { 0.28 } else { 0.22 }));
+    let simp_fg = hex(super::theme::readable(look.link, simp_bg_c, 4.2));
+
+    let trad_bg_c = mix(look.red, bg, if dark { 0.14 } else { 0.10 });
+    let trad_bg = hex(trad_bg_c);
+    let trad_bd = hex(mix(look.red, bg, if dark { 0.28 } else { 0.22 }));
+    let trad_fg = hex(super::theme::readable(look.red, trad_bg_c, 4.2));
+
+    let var_bg_c = mix(look.theme.orange, bg, if dark { 0.14 } else { 0.10 });
+    let var_bg = hex(var_bg_c);
+    let var_bd = hex(mix(look.theme.orange, bg, if dark { 0.28 } else { 0.22 }));
+    let var_fg = hex(super::theme::readable(look.theme.orange, var_bg_c, 4.2));
+
+    let pos_bg_c = mix(look.text, bg, if dark { 0.10 } else { 0.08 });
+    let pos_bg = hex(pos_bg_c);
+    let pos_bd = hex(mix(look.text, bg, if dark { 0.20 } else { 0.16 }));
+    let pos_fg = hex(super::theme::readable(look.subtle, pos_bg_c, 4.2));
+
+    let num_bg_c = mix(look.theme.orange, bg, if dark { 0.20 } else { 0.14 });
+    let num_bg = hex(num_bg_c);
+    let num_fg = hex(super::theme::readable(look.theme.orange, num_bg_c, 4.2));
+
+    let ex_fg = hex(on_bg(mix(look.teal, look.subtle, 0.42)));
+    let ex_badge_bg_c = mix(look.teal, bg, if dark { 0.15 } else { 0.11 });
+    let ex_badge_bg = hex(ex_badge_bg_c);
+    let ex_badge_bd = hex(mix(look.teal, bg, if dark { 0.28 } else { 0.22 }));
+    let ex_badge_fg = hex(super::theme::readable(look.teal, ex_badge_bg_c, 4.2));
+
+    let meta_bg = hex(mix(look.text, bg, if dark { 0.07 } else { 0.055 }));
+    let meta_bd = hex(mix(look.text, bg, if dark { 0.16 } else { 0.14 }));
+    let yellow_fg = hex(on_bg(look.yellow));
+    let rule = hex(mix(look.text, bg, if dark { 0.18 } else { 0.15 }));
+
     format!(
         r#"
 body {{ margin: 0; padding: 0 }}
-.entry {{ margin: 0 0 0.3em 0 }}
-.tags {{ font-size: 0.72em; color: {subtle}; margin-right: 0.4em }}
-ul, ol, menu, dir {{ margin: 0.05em 0; padding-left: 1.1em }}
+.entry {{ margin: 0 0 0.45em 0 }}
+.tags {{ display: inline-block; font-size: 0.76em; color: {pos_fg}; background: {pos_bg}; border: 1px solid {pos_bd}; border-radius: 0.3em; padding: 0.06em 0.4em; margin: 0 0.45em 0.15em 0; line-height: 1.15 }}
+ul, ol, menu, dir {{ margin: 0.2em 0; padding-left: 1.25em }}
 ul.glossary {{ list-style-type: disc }}
-li {{ margin: 0 }}
-p, dl, figure {{ margin: 0.15em 0 }}
-blockquote {{ margin: 0.15em 0 0.15em 1em }}
-h1, h2, h3, h4, h5, h6 {{ margin: 0.2em 0 }}
-details {{ margin: 0.1em 0 }}
+li {{ margin: 0.16em 0 }}
+p, dl, figure {{ margin: 0.25em 0 }}
+blockquote {{ margin: 0.25em 0 0.25em 1em }}
+h1, h2, h3, h4, h5, h6 {{ margin: 0.28em 0 }}
+details {{ margin: 0.28em 0 }}
 summary, a[href] {{ color: {link} }}
-table {{ margin: 0.1em 0 }}
-[data-sc-cccedict="headword"] {{ display: inline; font-size: 0.82em; color: {subtle}; margin: 0 0.3em 0 0 }}
+table {{ margin: 0.2em 0 }}
+[data-sc-cccedict="headword"] {{ display: inline-block; font-size: 0.84em; color: {subtle}; padding-right: 0.45em }}
 .sep {{ color: {faint} }}
+
+[data-sc-guifan="simp"],
+[data-sc-hanyu7="simp"],
+[data-sc-moedict="simplified-term"],
+[data-sc-content="simplified-term"],
+[data-sc-content="place-simplified"] {{
+    background: {simp_bg} !important;
+    color: {simp_fg} !important;
+    border: 1px solid {simp_bd} !important;
+    border-radius: 0.36em !important;
+    padding: 0.16em 0.5em !important;
+    font-size: 0.96em !important;
+    font-weight: 600 !important;
+    line-height: 1.15 !important;
+    margin: 0.04em 0.45em 0.28em 0 !important;
+}}
+
+[data-sc-guifan="trad"],
+[data-sc-hanyu7="trad"],
+[data-sc-moedict="traditional-term"],
+[data-sc-content="traditional-term"],
+[data-sc-content="place-traditional"] {{
+    background: {trad_bg} !important;
+    color: {trad_fg} !important;
+    border: 1px solid {trad_bd} !important;
+    border-radius: 0.36em !important;
+    padding: 0.16em 0.5em !important;
+    font-size: 0.96em !important;
+    font-weight: 600 !important;
+    line-height: 1.15 !important;
+    margin: 0.04em 0.45em 0.28em 0 !important;
+}}
+
+[data-sc-content="variant-term"] {{
+    background: {var_bg} !important;
+    color: {var_fg} !important;
+    border: 1px solid {var_bd} !important;
+    border-radius: 0.36em !important;
+    padding: 0.16em 0.5em !important;
+    font-size: 0.96em !important;
+    font-weight: 600 !important;
+    line-height: 1.15 !important;
+    margin: 0.04em 0.45em 0.28em 0 !important;
+}}
+
+[data-sc-guifan="x-gram"],
+[data-sc-guifan="x-g"],
+[data-sc-guifan="x-m"],
+[data-sc-hanyu7="ps"],
+[data-sc-moedict="pos-label"] {{
+    background: {pos_bg} !important;
+    color: {pos_fg} !important;
+    border: 1px solid {pos_bd} !important;
+    border-radius: 0.32em !important;
+    padding: 0.09em 0.42em !important;
+    font-size: 0.80em !important;
+    line-height: 1.1 !important;
+    margin: 0.04em 0.48em 0.04em 0 !important;
+}}
+
+[data-sc-content="sense-number"] {{
+    background: {num_bg} !important;
+    color: {num_fg} !important;
+    border: none !important;
+    border-radius: 999px !important;
+    padding: 0.08em 0.38em !important;
+    min-width: 1.45em !important;
+    font-size: 0.80em !important;
+    font-weight: 600 !important;
+    line-height: 1.15 !important;
+    margin: 0.04em 0.48em 0.04em 0 !important;
+}}
+
+[data-sc-content="sense"],
+[data-sc-guifan="dt"],
+[data-sc-hanyu7="def"] {{
+    margin: 0.30em 0 !important;
+}}
+
+[data-sc-guifan="dd"] {{
+    color: {ex_fg} !important;
+    margin: 0.14em 0 0.24em 0.2em !important;
+}}
+
+[data-sc-hanyu7="ex"],
+[data-sc-moedict="definition-entry-example-content"] {{
+    color: {ex_fg} !important;
+}}
+
+[data-sc-moedict="definition-entry-example-label"] {{
+    background: {ex_badge_bg} !important;
+    color: {ex_badge_fg} !important;
+    border: 1px solid {ex_badge_bd} !important;
+    border-radius: 0.30em !important;
+    padding: 0.08em 0.36em !important;
+    font-size: 0.80em !important;
+    line-height: 1.1 !important;
+    margin: 0.04em 0.42em 0.04em 0.1em !important;
+}}
+
+[data-sc-moedict="alt-reading-parent"],
+[data-sc-moedict="mainland-reading-parent"],
+[data-sc-moedict="word-belong-parent"],
+[data-sc-moedict="sound-belong-parent"],
+[data-sc-moedict="synonyms-parent"],
+[data-sc-moedict="antonyms-parent"],
+[data-sc-moedict="other-readings-parent"] {{
+    background: {meta_bg} !important;
+    border: 1px solid {meta_bd} !important;
+    border-radius: 0.36em !important;
+    padding: 0.16em 0.48em !important;
+    font-size: 0.88em !important;
+    margin: 0.12em 0.45em 0.22em 0 !important;
+}}
+
+[data-sc-moedict="synonyms-label"] {{ color: {simp_fg} !important; border-right-color: {rule} !important }}
+[data-sc-moedict="antonyms-label"] {{ color: {trad_fg} !important; border-right-color: {rule} !important }}
+[data-sc-moedict="other-readings-label"],
+[data-sc-moedict="alt-reading-content"] {{ color: {yellow_fg} !important; border-right-color: {rule} !important }}
+[data-sc-moedict="alt-reading-label"],
+[data-sc-moedict="mainland-reading-label"],
+[data-sc-moedict="word-belong-label"],
+[data-sc-moedict="sound-belong-label"] {{ color: {subtle} !important; border-right-color: {rule} !important }}
+[data-sc-content="examples"] > summary {{ color: {num_fg} !important }}
+[data-sc-content="subsense"],
+[data-sc-content="example"] {{ border-left-color: {rule} !important }}
 "#
     )
 }

@@ -1,5 +1,15 @@
 # Changelog
 
+## [2026.12.01.09] - 2026-12-01
+
+### Changed
+
+- **Redesigned dictionary popup.** Roomier padding, clearer typography and line spacing, a bold headword header with frequency ranks neatly beneath as two-tone pills, matched rounded **✓** and **+** action buttons, and full-width collapsible dictionary bars with subtle left guide rails.
+
+### Fixed
+
+- **Harsh black boxes, white borders and cramped pills in Chinese dictionaries.** Hardcoded `#111` chips and `#454545` borders from Chinese Yomitan dictionaries now harmonise with the active theme's palette on both light and dark themes (soft theme-tinted headword, part-of-speech, sense-number and example pills), with CSS logical margins/padding, `min-width`, and two-colour `color-mix()` supported so badges no longer crowd adjacent text.
+
 ## [2026.12.01.08] - 2026-12-01
 
 ### Changed

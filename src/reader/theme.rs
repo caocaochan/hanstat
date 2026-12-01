@@ -216,17 +216,27 @@ fn contrast(a: Color32, b: Color32) -> f32 {
     (x.max(y) + 0.05) / (x.min(y) + 0.05)
 }
 
-/// The colour with its HSL lightness turned over (hue, saturation and alpha
-/// kept): a book's dark blue becomes a light blue, a pale grey box a dark one.
-fn flip(c: Color32) -> Color32 {
-    let [r, g, b, a] = c.to_srgba_unmultiplied();
+/// Alpha-composite `fg` over opaque `bg`.
+pub(super) fn over(fg: Color32, bg: Color32) -> Color32 {
+    let [r, g, b, a] = fg.to_srgba_unmultiplied();
+    if a == 255 {
+        return Color32::from_rgb(r, g, b);
+    }
+    if a == 0 {
+        return bg;
+    }
+    mix(Color32::from_rgb(r, g, b), bg, a as f32 / 255.0)
+}
+
+fn to_hsl(c: Color32) -> (f32, f32, f32) {
+    let [r, g, b, _] = c.to_srgba_unmultiplied();
     let [r, g, b] = [r, g, b].map(|v| v as f32 / 255.0);
     let max = r.max(g).max(b);
     let min = r.min(g).min(b);
     let l = (max + min) / 2.0;
     let d = max - min;
-    let (h, s) = if d == 0.0 {
-        (0.0, 0.0)
+    if d == 0.0 {
+        (0.0, 0.0, l)
     } else {
         let s = d / (1.0 - (2.0 * l - 1.0).abs());
         let h = if max == r {
@@ -236,9 +246,11 @@ fn flip(c: Color32) -> Color32 {
         } else {
             (r - g) / d + 4.0
         };
-        (h * 60.0, s)
-    };
-    let l = 1.0 - l;
+        (h * 60.0, s, l)
+    }
+}
+
+fn from_hsl(h: f32, s: f32, l: f32, a: u8) -> Color32 {
     let c2 = (1.0 - (2.0 * l - 1.0).abs()) * s;
     let x = c2 * (1.0 - ((h / 60.0).rem_euclid(2.0) - 1.0).abs());
     let m = l - c2 / 2.0;
@@ -252,6 +264,45 @@ fn flip(c: Color32) -> Color32 {
     };
     let to = |v: f32| ((v + m) * 255.0).round().clamp(0.0, 255.0) as u8;
     Color32::from_rgba_unmultiplied(to(r), to(g), to(b), a)
+}
+
+/// The colour with its HSL lightness turned over (hue, saturation and alpha
+/// kept): a book's dark blue becomes a light blue, a pale grey box a dark one.
+fn flip(c: Color32) -> Color32 {
+    let a = c.to_srgba_unmultiplied()[3];
+    let (h, s, l) = to_hsl(c);
+    from_hsl(h, s, 1.0 - l, a)
+}
+
+/// Adjust `c`'s HSL lightness just enough to meet `min_contrast` against
+/// opaque `bg` (preserving hue, saturation and alpha). Works for both dark
+/// and light surfaces.
+pub(super) fn readable(c: Color32, bg: Color32, min_contrast: f32) -> Color32 {
+    let [r, g, b, a] = c.to_srgba_unmultiplied();
+    if a == 0 {
+        return c;
+    }
+    let opaque = Color32::from_rgb(r, g, b);
+    if contrast(opaque, bg) >= min_contrast {
+        return c;
+    }
+    let (h, s, l) = to_hsl(c);
+    let target = if luminance(bg) < 0.2 { 1.0 } else { 0.0 };
+    let end = from_hsl(h, s, target, 255);
+    if contrast(end, bg) <= contrast(opaque, bg) {
+        return c;
+    }
+    let (mut lo, mut hi) = (0.0f32, 1.0f32);
+    for _ in 0..10 {
+        let mid = (lo + hi) * 0.5;
+        let cand = from_hsl(h, s, l + (target - l) * mid, 255);
+        if contrast(cand, bg) >= min_contrast {
+            hi = mid;
+        } else {
+            lo = mid;
+        }
+    }
+    from_hsl(h, s, l + (target - l) * hi, a)
 }
 
 /// A book's text colour, readable on `page`: on a dark page, colours that
@@ -503,5 +554,10 @@ mod tests {
             "readable colours stay"
         );
         assert!(luminance(book_fill(hex(0xeeeeee), mocha.dark)) < 0.02);
+        // readable() ensures contrast on both dark and light surfaces.
+        let dim_blue = hex(0x257de4);
+        assert!(contrast(readable(dim_blue, mocha.page, 4.0), mocha.page) >= 3.9);
+        let pale_yellow = hex(0xddcd4b);
+        assert!(contrast(readable(pale_yellow, latte.page, 4.0), latte.page) >= 3.9);
     }
 }

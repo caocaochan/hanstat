@@ -1809,6 +1809,7 @@ impl Reader {
                 page: th.page,
                 dark: th.dark,
                 vertical: self.settings.vertical,
+                popup: None,
             };
             // Not while a slider or the window edge is being dragged (toggling
             // horizontal/vertical switches immediately).

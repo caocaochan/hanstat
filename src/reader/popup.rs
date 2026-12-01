@@ -147,14 +147,20 @@ const WAIT: Duration = Duration::from_millis(3);
 /// Popups open at once: the page's and two inside it.
 pub const MAX_LEVELS: usize = 3;
 /// The popup's height by default, in lines of its text.
-const DEFAULT_LINES: f32 = 16.0;
+const DEFAULT_LINES: f32 = 17.5;
 /// The popup's width by default, in characters of its text.
-const DEFAULT_CHARS: f32 = 30.0;
+const DEFAULT_CHARS: f32 = 32.0;
 /// The corner grip that resizes the popup.
 const GRIP: f32 = 14.0;
 
-/// A popup's frame around its scrolled entries: margins and border.
-const FRAME_V: f32 = 22.0;
+/// Inner padding of the popup frame.
+const FRAME_PAD_X: i8 = 16;
+const FRAME_PAD_Y: i8 = 14;
+/// Total horizontal / vertical overhead of the popup frame (margins + 1 px border each side).
+const FRAME_H: f32 = (FRAME_PAD_X as f32) * 2.0 + 2.0;
+const FRAME_V: f32 = (FRAME_PAD_Y as f32) * 2.0 + 2.0;
+/// Left inset for an open dictionary's body (with a subtle vertical guide).
+const BODY_INDENT: f32 = 10.0;
 
 /// A character of the open book: its chapter and index in [`super::tree::Chapter::chars`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -422,6 +428,13 @@ pub struct Look {
     pub surface0: Color32,
     pub surface1: Color32,
     pub surface2: Color32,
+    /// Subtle outer frame and pill borders.
+    pub border: Color32,
+    /// Hairline dividers and open-section guide rail.
+    pub divider: Color32,
+    /// Collapsible dictionary header bar fill (rest and hover).
+    pub section: Color32,
+    pub section_hover: Color32,
     /// The dictionaries' bars, separators.
     pub faint: Color32,
     /// Readings, tags, the Anki button.
@@ -443,14 +456,19 @@ pub struct Look {
 impl Look {
     pub fn of(t: &'static Theme) -> Look {
         let surface = |a| theme::mix(t.text, t.page, a);
+        let dark = t.dark;
         Look {
             theme: t,
             base: t.page,
             crust: t.desk,
             mantle: t.bar,
-            surface0: surface(0.11),
-            surface1: surface(0.22),
-            surface2: surface(0.33),
+            surface0: surface(if dark { 0.10 } else { 0.08 }),
+            surface1: surface(if dark { 0.18 } else { 0.15 }),
+            surface2: surface(if dark { 0.30 } else { 0.26 }),
+            border: surface(if dark { 0.17 } else { 0.14 }),
+            divider: surface(if dark { 0.12 } else { 0.10 }),
+            section: surface(if dark { 0.055 } else { 0.045 }),
+            section_hover: surface(if dark { 0.105 } else { 0.085 }),
             faint: t.muted,
             subtle: t.subtle,
             text: t.text,
@@ -980,14 +998,14 @@ impl Popup {
         self.renderer.images.next_frame();
         self.renderer.images.poll(ctx);
         let screen = crate::palette::popup_bounds(ctx);
-        let size = (params.base * 0.8).max(13.0);
+        let size = (params.base * 0.84).max(14.0);
         // The entries' area: as dragged, or the default; within the window.
         let want = self.size.unwrap_or(vec2(
-            size * DEFAULT_CHARS - 24.0,
-            size * 1.35 * DEFAULT_LINES,
+            size * DEFAULT_CHARS - FRAME_H,
+            size * 1.45 * DEFAULT_LINES,
         ));
-        let width = (want.x + 24.0).clamp(240.0, (screen.width() - 24.0).max(200.0));
-        let content_h = want.y.clamp(100.0, (screen.height() * 0.9).max(100.0));
+        let width = (want.x + FRAME_H).clamp(280.0, (screen.width() - 24.0).max(240.0));
+        let content_h = want.y.clamp(120.0, (screen.height() * 0.9).max(120.0));
         self.size_changed = false;
         // A click on a popup closes the popups opened from it (where the
         // popups were last frame, as egui finds what the pointer is on).
@@ -1104,16 +1122,17 @@ impl Popup {
             (pos, max_h, down, false)
         };
         let pivot = egui::Align2::LEFT_TOP;
-        let inner_w = width - 24.0;
+        let inner_w = width - FRAME_H;
         // The entries leave the scroll bar room at their right: it floats
         // over them (as wide as `bar_width` when hovered).
         let bar = ctx.style_of(ctx.theme()).spacing.scroll;
         let content_w = inner_w - bar.bar_width - bar.bar_inner_margin;
+        let body_w = (content_w - BODY_INDENT).max(120.0);
         let mut entry_params = params.clone();
         entry_params.base = size;
-        entry_params.content_w = content_w;
+        entry_params.content_w = body_w;
         entry_params.page_h = 1.0e6;
-        entry_params.line_spacing = 1.2;
+        entry_params.line_spacing = 1.42;
         entry_params.vertical = false;
         // Sans-serif throughout, whatever family a dictionary names.
         entry_params.serif_default = false;
@@ -1121,12 +1140,15 @@ impl Popup {
         entry_params.fonts.serif_bold = entry_params.fonts.sans_bold.clone();
         entry_params.fonts.serif_faux_bold = entry_params.fonts.sans_faux_bold;
         entry_params.text = look.ink;
-        entry_params.link = look.link;
-        entry_params.rule = look.surface2;
-        // Dictionaries' colours as they are (as before themes).
+        entry_params.link = theme::readable(look.link, look.base, 4.2);
+        entry_params.rule = look.border;
         entry_params.page = look.base;
-        entry_params.dark = false;
-        let hkey = (content_w.to_bits(), size.to_bits());
+        entry_params.dark = look.theme.dark;
+        entry_params.popup = Some(super::layout::PopupColors {
+            surface: look.surface0,
+            border: look.border,
+        });
+        let hkey = (body_w.to_bits(), size.to_bits());
         if self.levels[level].heights_key != hkey {
             self.levels[level].heights.clear();
             self.levels[level].heights_key = hkey;
@@ -1185,23 +1207,24 @@ impl Popup {
                 super::fonts::fix_text(ui);
                 let frame = egui::Frame::new()
                     .fill(look.base)
-                    .stroke(egui::Stroke::new(1.0, look.surface1))
-                    .corner_radius(8)
+                    .stroke(egui::Stroke::new(1.0, look.border))
+                    .corner_radius(12)
                     .shadow(egui::epaint::Shadow {
-                        offset: [0, 4],
-                        blur: 18,
+                        offset: [0, 6],
+                        blur: 24,
                         spread: 0,
-                        color: Color32::from_black_alpha(if look.theme.dark { 90 } else { 40 }),
+                        color: Color32::from_black_alpha(if look.theme.dark { 105 } else { 45 }),
                     })
-                    .inner_margin(egui::Margin::symmetric(12, 10))
+                    .inner_margin(egui::Margin::symmetric(FRAME_PAD_X, FRAME_PAD_Y))
                     .show(ui, |ui| {
                         ui.set_width(inner_w);
                         if topmost && let Some(err) = &cards.browse_error {
                             ui.label(
                                 RichText::new(format!("Anki browser: {err}"))
-                                    .size(size * 0.8)
-                                    .color(look.red),
+                                    .size(size * 0.82)
+                                    .color(theme::readable(look.red, look.base, 4.2)),
                             );
+                            ui.add_space(6.0);
                         }
                         // Above its word, a popup takes all the room there: its
                         // bottom stays by the word whatever its entries' height
@@ -1219,7 +1242,7 @@ impl Popup {
                             {
                                 scroll_y = (ui.clip_rect().top() - ui.cursor().top()).max(0.0);
                             }
-                            ui.spacing_mut().item_spacing.y = 4.0;
+                            ui.spacing_mut().item_spacing.y = 0.0;
                             // Headers (their Anki buttons) and rules too.
                             ui.set_max_width(content_w);
                             if scroll != 0 {
@@ -1227,8 +1250,17 @@ impl Popup {
                             }
                             for (gi, g) in result.groups.iter().enumerate() {
                                 if gi > 0 {
-                                    ui.add_space(4.0);
-                                    ui.separator();
+                                    ui.add_space(14.0);
+                                    let (sep_rect, _) = ui
+                                        .allocate_exact_size(vec2(content_w, 1.0), Sense::hover());
+                                    if ui.is_rect_visible(sep_rect) {
+                                        ui.painter().hline(
+                                            sep_rect.x_range(),
+                                            sep_rect.center().y,
+                                            egui::Stroke::new(1.0, look.border),
+                                        );
+                                    }
+                                    ui.add_space(12.0);
                                 }
                                 let card = cards.shown().then(|| {
                                     if card_ready {
@@ -1241,9 +1273,10 @@ impl Popup {
                                 {
                                     ui.label(
                                         RichText::new(format!("Could not add to Anki: {error}"))
-                                            .size(size * 0.8)
-                                            .color(look.red),
+                                            .size(size * 0.82)
+                                            .color(theme::readable(look.red, look.base, 4.2)),
                                     );
+                                    ui.add_space(6.0);
                                 }
                                 let (click, known_clicked, _button) = header(
                                     ui,
@@ -1265,52 +1298,42 @@ impl Popup {
                                 }
                                 #[cfg(test)]
                                 drawn.0.extend(_button);
+                                ui.add_space(10.0);
+                                let mut prev_open = false;
                                 for (pi, p) in g.parts.iter().enumerate() {
                                     let Some(dict) = dicts.get(p.dict) else {
                                         continue;
                                     };
+                                    if pi > 0 {
+                                        ui.add_space(if prev_open { 10.0 } else { 5.0 });
+                                    }
                                     // Open unless the dictionary is set to start
                                     // collapsed; a click on its bar toggles it.
                                     let open = !dict.collapsed != lvl.bars.contains(&(gi, pi));
-                                    let label = format!(
-                                        "{} {}{}",
-                                        if open {
-                                            super::icons::CARET_DOWN
-                                        } else {
-                                            super::icons::CARET_RIGHT
-                                        },
-                                        dict.title,
-                                        if p.glossaries.len() > 1 {
-                                            format!("  ×{}", p.glossaries.len())
-                                        } else {
-                                            String::new()
-                                        }
-                                    );
-                                    let bar = ui.add(
-                                        egui::Label::new(super::icons::rich(
-                                            ui,
-                                            RichText::new(label)
-                                                .size(size * 0.72)
-                                                .color(look.faint),
-                                        ))
-                                        .sense(Sense::click()),
+                                    prev_open = open;
+                                    let bar = dict_header_bar(
+                                        ui,
+                                        content_w,
+                                        &dict.title,
+                                        p.glossaries.len(),
+                                        open,
+                                        size,
+                                        look,
                                     );
                                     if bar.clicked() {
                                         toggle_bar = Some((gi, pi));
                                     }
-                                    if bar.hovered() {
-                                        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-                                    }
                                     if !open {
                                         continue;
                                     }
+                                    ui.add_space(6.0);
                                     // Below or above the view: reuse the measured (or
                                     // estimated) height without laying out or hashing.
                                     let clip = ui.clip_rect();
                                     let top = ui.cursor().top();
                                     if top > clip.bottom() + max_h {
                                         let h = lvl.heights.get(&(gi, pi)).copied().unwrap_or_else(
-                                            || estimate(&p.glossaries, content_w, size),
+                                            || estimate(&p.glossaries, body_w, size),
                                         );
                                         ui.allocate_exact_size(
                                             vec2(content_w, h.max(1.0)),
@@ -1339,13 +1362,25 @@ impl Popup {
                                     if lvl.heights.get(&(gi, pi)) != Some(&e.height) {
                                         heights.push(((gi, pi), e.height));
                                     }
-                                    let (rect, _) = ui.allocate_exact_size(
+                                    let (row_rect, _) = ui.allocate_exact_size(
                                         vec2(content_w, e.height.max(1.0)),
                                         Sense::hover(),
                                     );
-                                    if !ui.is_rect_visible(rect) {
+                                    if !ui.is_rect_visible(row_rect) {
                                         continue;
                                     }
+                                    // Subtle vertical guide rail along the left of the open section.
+                                    let rail = Rect::from_min_max(
+                                        pos2(row_rect.left() + 2.0, row_rect.top() + 1.0),
+                                        pos2(row_rect.left() + 4.0, row_rect.bottom() - 1.0),
+                                    );
+                                    if rail.is_positive() {
+                                        ui.painter().rect_filled(rail, 1.0, look.divider);
+                                    }
+                                    let rect = Rect::from_min_max(
+                                        pos2(row_rect.left() + BODY_INDENT, row_rect.top()),
+                                        row_rect.max,
+                                    );
                                     let painter = ui.painter_at(rect.expand(2.0));
                                     let off = rect.min.to_vec2();
                                     if let Some((hg, hp, src, n)) = child_hl
@@ -1479,7 +1514,6 @@ impl Popup {
     }
 }
 
-/// The egui id of popup `level`'s area.
 /// Draw the grip on the corner away from the anchor and return the size change.
 pub(super) fn resize_grip(
     ui: &mut egui::Ui,
@@ -1495,7 +1529,7 @@ pub(super) fn resize_grip(
     );
     let dx = if left { 1.0 } else { -1.0 };
     let dy = if down { -1.0 } else { 1.0 };
-    let grip = Rect::from_two_pos(corner, corner + vec2(dx * GRIP, dy * GRIP));
+    let grip = Rect::from_two_pos(corner, corner + vec2(dx * (GRIP + 2.0), dy * (GRIP + 2.0)));
     let response = ui
         .interact(grip, ui.scope_id().with("resize-grip"), Sense::drag())
         .on_hover_cursor(if left == down {
@@ -1508,18 +1542,86 @@ pub(super) fn resize_grip(
     } else {
         idle
     };
-    let tip = corner + vec2(dx * 2.0, dy * 2.0);
-    for k in 1..=3 {
-        let offset = k as f32 * 3.5;
+    let tip = corner + vec2(dx * 4.0, dy * 4.0);
+    for k in 1..=2 {
+        let offset = k as f32 * 4.0;
         ui.painter().line_segment(
             [tip + vec2(dx * offset, 0.0), tip + vec2(0.0, dy * offset)],
-            egui::Stroke::new(1.2, color),
+            egui::Stroke::new(1.25, color),
         );
     }
     response.dragged().then(|| {
         let d = response.drag_delta();
         vec2(-d.x * dx, -d.y * dy)
     })
+}
+
+/// Full-width collapsible header bar for one dictionary section.
+fn dict_header_bar(
+    ui: &mut egui::Ui,
+    width: f32,
+    title: &str,
+    gloss_count: usize,
+    open: bool,
+    size: f32,
+    look: &Look,
+) -> egui::Response {
+    let pad = vec2(9.0, 5.0);
+    let title_size = (size * 0.80).max(11.5);
+    let caret_size = (size * 0.70).max(10.5);
+    let font = egui::FontId::new(title_size, super::fonts::fixed(ui.ctx()));
+    let count_font = egui::FontId::new((size * 0.74).max(10.5), super::fonts::fixed(ui.ctx()));
+    let count_text = (gloss_count > 1).then(|| format!("×{gloss_count}"));
+    let count_galley =
+        count_text.map(|t| ui.fonts_mut(|f| f.layout_no_wrap(t, count_font, look.faint)));
+    let count_w = count_galley.as_ref().map_or(0.0, |g| g.size().x + 8.0);
+    let caret_slot = caret_size + 7.0;
+    let title_max = (width - 2.0 * pad.x - caret_slot - count_w).max(40.0);
+    let title_color = theme::readable(look.subtle, look.section, 4.2);
+    let title_galley = ui.fonts_mut(|f| f.layout(title.to_owned(), font, title_color, title_max));
+    let h = title_galley.size().y.max(caret_size) + 2.0 * pad.y;
+    let (rect, resp) = ui.allocate_exact_size(vec2(width, h), Sense::click());
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    if ui.is_rect_visible(rect) {
+        let p = ui.painter();
+        let bg = if resp.hovered() {
+            look.section_hover
+        } else {
+            look.section
+        };
+        p.rect_filled(rect, 6.0, bg);
+        let caret = if open {
+            super::icons::CARET_DOWN
+        } else {
+            super::icons::CARET_RIGHT
+        };
+        let caret_color = if resp.hovered() {
+            title_color
+        } else {
+            look.faint
+        };
+        super::icons::paint(
+            p,
+            pos2(rect.left() + pad.x + caret_size * 0.45, rect.center().y),
+            caret,
+            caret_size,
+            false,
+            caret_color,
+        );
+        let title_y = rect.center().y - title_galley.size().y * 0.5;
+        p.galley(
+            pos2(rect.left() + pad.x + caret_slot, title_y),
+            title_galley,
+            title_color,
+        );
+        if let Some(cg) = count_galley {
+            let cy = rect.center().y - cg.size().y * 0.5;
+            p.galley(pos2(rect.right() - pad.x - cg.size().x, cy), cg, look.faint);
+        }
+    }
+    resp
 }
 
 fn popup_id(level: usize) -> egui::Id {
@@ -1541,11 +1643,11 @@ fn estimate(gl: &[hanstat::dict::lookup::Gloss], width: f32, size: f32) -> f32 {
         .sum();
     let chars = bytes as f32 / 3.0;
     let per_line = (width / size).max(4.0);
-    (chars / per_line).ceil().max(1.0) * size * 1.4 + gl.len() as f32 * size * 0.5
+    (chars / per_line).ceil().max(1.0) * size * 1.45 + gl.len() as f32 * size * 0.6
 }
 
-/// A group's headword, reading and frequency ranks, and its Anki button at
-/// the right (a click on it, and where it is).
+/// A group's headword, reading, frequency ranks, and its known / Anki action
+/// buttons at the right.
 #[allow(clippy::too_many_arguments)]
 fn header(
     ui: &mut egui::Ui,
@@ -1561,17 +1663,27 @@ fn header(
 ) -> (Option<CardClick>, bool, Option<Rect>) {
     let top = ui.cursor().min;
     let full = ui.available_width();
-    let side = (size * 1.45).round();
-    let gap = 6.0;
+    let side = (size * 1.72).round().clamp(26.0, 34.0);
+    let gap = 7.0;
     let buttons = 1.0 + card.is_some() as u8 as f32;
-    let reserve = buttons * side + (buttons - 1.0) * gap + 8.0;
+    let reserve = buttons * side + (buttons - 1.0) * gap + 10.0;
     let row = ui.allocate_ui_with_layout(
-        vec2((full - reserve).max(1.0), ui.spacing().interact_size.y),
-        egui::Layout::left_to_right(egui::Align::Center).with_main_wrap(true),
-        |ui| header_text(ui, g, dicts, size, show_freq, look),
+        vec2((full - reserve).max(1.0), side),
+        egui::Layout::left_to_right(egui::Align::Max).with_main_wrap(true),
+        |ui| {
+            ui.spacing_mut().item_spacing = vec2(10.0, 2.0);
+            ui.label(crate::palette::bold_text(&g.headword, size * 1.68).color(look.text));
+            if g.reading != g.headword && !g.reading.is_empty() {
+                ui.add(egui::Label::new(
+                    RichText::new(&g.reading)
+                        .size(size * 1.06)
+                        .color(theme::readable(look.subtle, look.base, 4.2)),
+                ));
+            }
+        },
     );
     // Beside the headword, on the first line: ✓, then +.
-    let line = row.response.rect.height().min(size * 1.55 * 1.4);
+    let line = row.response.rect.height().min(size * 1.68 * 1.45);
     let y = top.y + ((line - side) / 2.0).max(0.0);
     let card_rect = Rect::from_min_size(pos2(top.x + full - side, y), vec2(side, side));
     let known_x = if card.is_some() {
@@ -1581,19 +1693,42 @@ fn header(
     };
     let known_rect = Rect::from_min_size(pos2(known_x, y), vec2(side, side));
     let known_clicked = known_button(ui, known_rect, gi, known, shortcut, look);
-    let Some(card) = card else {
-        return (None, known_clicked, None);
+    let (card_click, card_drawn) = match card {
+        Some(card) => (card_button(ui, card_rect, gi, card, look), Some(card_rect)),
+        None => (None, None),
     };
-    (
-        card_button(ui, card_rect, gi, card, look),
-        known_clicked,
-        Some(card_rect),
-    )
+    if show_freq && !g.freqs.is_empty() {
+        ui.add_space(7.0);
+        ui.allocate_ui_with_layout(
+            vec2(full, 1.0),
+            egui::Layout::left_to_right(egui::Align::Center).with_main_wrap(true),
+            |ui| {
+                ui.spacing_mut().item_spacing = vec2(6.0, 5.0);
+                for b in &g.freqs {
+                    let v = b
+                        .values
+                        .iter()
+                        .map(|v| v.display.as_str())
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    let name = dicts.get(b.dict).map_or("", |d| d.title.as_str());
+                    freq_badge_parts(ui, name, &v, b.folded, size, look).on_hover_text(
+                        if b.folded {
+                            "The rank of the Simplified form: this list has none for the Traditional one"
+                        } else {
+                            "Frequency rank"
+                        },
+                    );
+                }
+            },
+        );
+    }
+    (card_click, known_clicked, card_drawn)
 }
 
 /// An entry's ✓ button: outlined while the word isn't known (a click marks
-/// it), filled green once marked (a click unmarks it), filled in the link
-/// colour when Anki or a word list knows it (not clickable).
+/// it), filled in the theme's green/teal once marked (a click unmarks it),
+/// filled in the link colour when Anki or a word list knows it (not clickable).
 fn known_button(
     ui: &mut egui::Ui,
     rect: Rect,
@@ -1602,23 +1737,18 @@ fn known_button(
     shortcut: bool,
     look: &Look,
 ) -> bool {
-    let (fg, filled, enabled, tip, name) = match state {
-        KnownButton::Unknown => (
-            look.subtle,
-            false,
-            true,
-            "Mark as known".to_owned(),
-            "Mark known",
-        ),
+    let dark = look.theme.dark;
+    let (accent, filled, enabled, tip, name) = match state {
+        KnownButton::Unknown => (None, false, true, "Mark as known".to_owned(), "Mark known"),
         KnownButton::Marked => (
-            look.green,
+            Some(look.green),
             true,
             true,
             "Marked known by you. Click to unmark it".to_owned(),
             "Known",
         ),
         KnownButton::From(s) => (
-            look.link,
+            Some(look.link),
             true,
             false,
             format!("Known: {}", from_label(s)),
@@ -1632,23 +1762,52 @@ fn known_button(
     };
     let resp = ui.interact(rect, ui.scope_id().with(("known-word", gi)), sense);
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, name));
-    let bg = if resp.hovered() && enabled {
-        look.surface1
-    } else {
-        look.surface0
+    let hovered = resp.hovered() && enabled;
+    let (bg, stroke, fg) = match accent {
+        Some(c) => {
+            let fill_a = if hovered {
+                if dark { 0.25 } else { 0.20 }
+            } else if dark {
+                0.16
+            } else {
+                0.12
+            };
+            let bg = theme::mix(c, look.base, fill_a);
+            let bd = theme::mix(c, look.base, if dark { 0.36 } else { 0.30 });
+            (bg, bd, theme::readable(c, bg, 4.0))
+        }
+        None => {
+            let bg = if hovered {
+                look.surface1
+            } else {
+                look.surface0
+            };
+            let fg = if hovered {
+                look.text
+            } else {
+                theme::readable(look.subtle, bg, 4.0)
+            };
+            (bg, look.border, fg)
+        }
     };
     let p = ui.painter();
-    p.rect_filled(rect, 5.0, bg);
+    p.rect_filled(rect, 7.0, bg);
+    p.rect_stroke(
+        rect,
+        7.0,
+        egui::Stroke::new(1.0, stroke),
+        egui::StrokeKind::Inside,
+    );
     // Phosphor's check circle: outlined, or filled once known.
     super::icons::paint(
         p,
         rect.center(),
         super::icons::CHECK_CIRCLE,
-        rect.height() * 0.78,
+        rect.height() * 0.64,
         filled,
         fg,
     );
-    if enabled && resp.hovered() {
+    if hovered {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
     let clicked = resp.clicked();
@@ -1668,8 +1827,8 @@ fn from_label(s: KnownStatus) -> &'static str {
     }
 }
 
-/// An entry's Anki button: + to add (greyed out when the word is already in
-/// Anki), ✔ once added (opens it in Anki's browser).
+/// An entry's Anki button: + to add (muted when the word is already in Anki),
+/// ✔ once added (opens it in Anki's browser).
 fn card_button(
     ui: &mut egui::Ui,
     rect: Rect,
@@ -1677,83 +1836,133 @@ fn card_button(
     card: CardButton,
     look: &Look,
 ) -> Option<CardClick> {
-    let (label, fg, enabled, tip, click): (&str, Color32, bool, String, Option<CardClick>) =
-        match card {
-            CardButton::Setup => (
-                "+",
-                look.subtle,
-                true,
-                "Add to Anki: choose a deck, note type and fields first".into(),
-                Some(CardClick::Setup),
-            ),
-            CardButton::Status(None | Some(Status::Checking)) => (
-                "+",
-                look.subtle,
-                true,
-                "Add to Anki".into(),
-                Some(CardClick::Add(gi)),
-            ),
-            CardButton::Status(Some(Status::CanAdd)) => (
-                "+",
-                look.teal,
-                true,
-                "Add to Anki".into(),
-                Some(CardClick::Add(gi)),
-            ),
-            CardButton::Status(Some(Status::Duplicate)) => {
-                ("+", look.surface2, false, "Already in Anki".into(), None)
-            }
-            CardButton::Status(Some(Status::Adding)) => {
-                ("…", look.subtle, false, "Adding…".into(), None)
-            }
-            CardButton::Status(Some(Status::Added(id))) => (
-                "\u{e182}",
-                look.green,
-                true,
-                "Added. Click to see it in Anki's browser".into(),
-                Some(CardClick::Browse(*id)),
-            ),
-            CardButton::Status(Some(Status::AddedWithout(id, why))) => (
-                "\u{e182}",
-                look.yellow,
-                true,
-                format!("Added, without audio: {why}\nClick to see it in Anki's browser"),
-                Some(CardClick::Browse(*id)),
-            ),
-            CardButton::Status(Some(Status::Failed(e))) => (
-                "+",
-                look.red,
-                true,
-                format!("{e}\nClick to try adding it anyway"),
-                Some(CardClick::Add(gi)),
-            ),
-        };
+    enum Glyph {
+        Plus,
+        Check,
+        Ellipsis,
+    }
+    let dark = look.theme.dark;
+    let (glyph, tint, enabled, tip, click): (
+        Glyph,
+        Option<Color32>,
+        bool,
+        String,
+        Option<CardClick>,
+    ) = match card {
+        CardButton::Setup => (
+            Glyph::Plus,
+            None,
+            true,
+            "Add to Anki: choose a deck, note type and fields first".into(),
+            Some(CardClick::Setup),
+        ),
+        CardButton::Status(None | Some(Status::Checking)) => (
+            Glyph::Plus,
+            None,
+            true,
+            "Add to Anki".into(),
+            Some(CardClick::Add(gi)),
+        ),
+        CardButton::Status(Some(Status::CanAdd)) => (
+            Glyph::Plus,
+            Some(look.teal),
+            true,
+            "Add to Anki".into(),
+            Some(CardClick::Add(gi)),
+        ),
+        CardButton::Status(Some(Status::Duplicate)) => {
+            (Glyph::Plus, None, false, "Already in Anki".into(), None)
+        }
+        CardButton::Status(Some(Status::Adding)) => {
+            (Glyph::Ellipsis, None, false, "Adding…".into(), None)
+        }
+        CardButton::Status(Some(Status::Added(id))) => (
+            Glyph::Check,
+            Some(look.green),
+            true,
+            "Added. Click to see it in Anki's browser".into(),
+            Some(CardClick::Browse(*id)),
+        ),
+        CardButton::Status(Some(Status::AddedWithout(id, why))) => (
+            Glyph::Check,
+            Some(look.yellow),
+            true,
+            format!("Added, without audio: {why}\nClick to see it in Anki's browser"),
+            Some(CardClick::Browse(*id)),
+        ),
+        CardButton::Status(Some(Status::Failed(e))) => (
+            Glyph::Plus,
+            Some(look.red),
+            true,
+            format!("{e}\nClick to try adding it anyway"),
+            Some(CardClick::Add(gi)),
+        ),
+    };
     let sense = if enabled {
         Sense::click()
     } else {
         Sense::hover()
     };
     let resp = ui.interact(rect, ui.scope_id().with(("anki-card", gi)), sense);
-    let bg = if !enabled {
-        look.mantle
-    } else if resp.hovered() {
-        look.surface1
+    let hovered = resp.hovered() && enabled;
+    let (bg, stroke, fg) = if !enabled {
+        (look.mantle, look.divider, look.surface2)
+    } else if let Some(c) = tint {
+        let fill_a = if hovered {
+            if dark { 0.25 } else { 0.20 }
+        } else if dark {
+            0.15
+        } else {
+            0.11
+        };
+        let bg = theme::mix(c, look.base, fill_a);
+        let bd = theme::mix(c, look.base, if dark { 0.36 } else { 0.30 });
+        (bg, bd, theme::readable(c, bg, 4.0))
     } else {
-        look.surface0
+        let bg = if hovered {
+            look.surface1
+        } else {
+            look.surface0
+        };
+        let fg = if hovered {
+            look.text
+        } else {
+            theme::readable(look.subtle, bg, 4.0)
+        };
+        (bg, look.border, fg)
     };
     let p = ui.painter();
-    p.rect_filled(rect, 5.0, bg);
-    let font = egui::FontId::new(rect.height() * 0.72, super::fonts::fixed(ui.ctx()));
-    match super::icons::font(ui.ctx(), font.size, true) {
-        // The check of a card added: Phosphor's, filled.
-        Some(icon) if label == "\u{e182}" => {
-            p.text(rect.center(), egui::Align2::CENTER_CENTER, label, icon, fg);
+    p.rect_filled(rect, 7.0, bg);
+    p.rect_stroke(
+        rect,
+        7.0,
+        egui::Stroke::new(1.0, stroke),
+        egui::StrokeKind::Inside,
+    );
+    match glyph {
+        Glyph::Plus => {
+            let c = rect.center();
+            let arm = (rect.height() * 0.21).round().max(4.0);
+            let s = egui::Stroke::new(1.8, fg);
+            p.line_segment([pos2(c.x - arm, c.y), pos2(c.x + arm, c.y)], s);
+            p.line_segment([pos2(c.x, c.y - arm), pos2(c.x, c.y + arm)], s);
         }
-        _ => {
-            p.text(rect.center(), egui::Align2::CENTER_CENTER, label, font, fg);
+        Glyph::Check => {
+            super::icons::paint(
+                p,
+                rect.center(),
+                super::icons::CHECK,
+                rect.height() * 0.62,
+                true,
+                fg,
+            );
+        }
+        Glyph::Ellipsis => {
+            let font = egui::FontId::new(rect.height() * 0.62, super::fonts::fixed(ui.ctx()));
+            p.text(rect.center(), egui::Align2::CENTER_CENTER, "…", font, fg);
         }
     }
-    if enabled && resp.hovered() {
+    if hovered {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
     let clicked = resp.clicked();
@@ -1761,66 +1970,75 @@ fn card_button(
     if clicked { click } else { None }
 }
 
-fn header_text(
+const FREQ_FONT_SCALE: f32 = 0.76;
+const FREQ_PAD_X: f32 = 8.0;
+const FREQ_PAD_Y: f32 = 3.0;
+
+/// One frequency rank pill with muted list name and highlighted rank number.
+/// Laid out whole before placement so a badge wraps cleanly to the next line
+/// rather than splitting mid-pill.
+fn freq_badge_parts(
     ui: &mut egui::Ui,
-    g: &hanstat::dict::lookup::Group,
-    dicts: &[DictInfo],
+    name: &str,
+    rank: &str,
+    folded: bool,
     size: f32,
-    show_freq: bool,
     look: &Look,
-) {
-    ui.spacing_mut().item_spacing.x = 8.0;
-    ui.label(
-        RichText::new(&g.headword)
-            .size(size * 1.55)
-            .color(look.text),
-    );
-    if g.reading != g.headword && !g.reading.is_empty() {
-        ui.label(
-            RichText::new(&g.reading)
-                .size(size * 1.05)
-                .color(look.subtle),
+) -> egui::Response {
+    let pad = vec2(FREQ_PAD_X, FREQ_PAD_Y);
+    let line = (ui.max_rect().width() - 2.0 * pad.x).max(size);
+    let dark = look.theme.dark;
+    let bg = theme::mix(look.teal, look.base, if dark { 0.11 } else { 0.085 });
+    let bd = theme::mix(look.teal, look.base, if dark { 0.24 } else { 0.20 });
+    let name_fg = theme::readable(look.subtle, bg, 4.2);
+    let rank_fg = theme::readable(look.teal, bg, 4.4);
+    let font_size = (size * FREQ_FONT_SCALE).max(11.0);
+    let regular = egui::FontId::new(font_size, super::fonts::fixed(ui.ctx()));
+    let bold = crate::palette::bold(font_size);
+    let mut job = egui::text::LayoutJob::default();
+    job.wrap.max_width = line;
+    if !name.is_empty() {
+        job.append(
+            name,
+            0.0,
+            egui::TextFormat::simple(regular.clone(), name_fg),
         );
-    }
-    if show_freq {
-        for b in &g.freqs {
-            let v = b
-                .values
-                .iter()
-                .map(|v| v.display.as_str())
-                .collect::<Vec<_>>()
-                .join(", ");
-            let name = dicts.get(b.dict).map_or("", |d| d.title.as_str());
-            let text = if b.folded {
-                format!("{name} {v} (简)")
-            } else {
-                format!("{name} {v}")
-            };
-            freq_badge(ui, text, size, look).on_hover_text(if b.folded {
-                "The rank of the Simplified form: this list has none for the Traditional one"
-            } else {
-                "Frequency rank"
-            });
+        if !rank.is_empty() {
+            job.append(" ", 0.0, egui::TextFormat::simple(regular.clone(), name_fg));
         }
     }
-}
-
-/// One frequency rank, laid out whole before it is placed. A badge that does
-/// not fit in what is left of the line goes to the next line; it only wraps
-/// inside when it is wider than a whole line. (An `egui::Frame` here took the
-/// rest of the line, however narrow, and its label wrapped a letter a line.)
-fn freq_badge(ui: &mut egui::Ui, text: String, size: f32, look: &Look) -> egui::Response {
-    let pad = vec2(5.0, 1.0);
-    let line = (ui.max_rect().width() - 2.0 * pad.x).max(size);
-    let font = egui::FontId::new(size * 0.68, super::fonts::fixed(ui.ctx()));
-    let galley = ui.fonts_mut(|f| f.layout(text, font, look.teal, line));
+    if !rank.is_empty() {
+        job.append(rank, 0.0, egui::TextFormat::simple(bold, rank_fg));
+    }
+    if folded {
+        job.append(
+            " 简",
+            0.0,
+            egui::TextFormat::simple(regular, theme::readable(look.faint, bg, 3.2)),
+        );
+    }
+    let galley = ui.fonts_mut(|f| f.layout_job(job));
     let (rect, resp) = ui.allocate_exact_size(galley.size() + 2.0 * pad, Sense::hover());
     if ui.is_rect_visible(rect) {
         let p = ui.painter();
-        p.rect_filled(rect, 4.0, look.surface0);
-        p.galley(rect.min + pad, galley, look.teal);
+        p.rect_filled(rect, 6.0, bg);
+        p.rect_stroke(
+            rect,
+            6.0,
+            egui::Stroke::new(1.0, bd),
+            egui::StrokeKind::Inside,
+        );
+        p.galley(rect.min + pad, galley, rank_fg);
     }
     resp
+}
+
+#[cfg(test)]
+fn freq_badge(ui: &mut egui::Ui, text: String, size: f32, look: &Look) -> egui::Response {
+    match text.rsplit_once(' ') {
+        Some((name, rank)) => freq_badge_parts(ui, name, rank, false, size, look),
+        None => freq_badge_parts(ui, "", &text, false, size, look),
+    }
 }
 
 #[cfg(test)]
@@ -1960,7 +2178,9 @@ mod tests {
                                 ui.spacing_mut().item_spacing.x = 8.0;
                                 left = ui.max_rect().left();
                                 row_h = ui.fonts_mut(|f| {
-                                    f.row_height(&egui::FontId::proportional(size * 0.68))
+                                    f.row_height(&egui::FontId::proportional(
+                                        size * FREQ_FONT_SCALE,
+                                    ))
                                 });
                                 if lead > 0.0 {
                                     ui.allocate_exact_size(vec2(lead, size), Sense::hover());
@@ -1977,7 +2197,7 @@ mod tests {
                 }
                 for (n, r) in names.iter().zip(&rects) {
                     assert!(
-                        r.height() <= row_h + 2.0 + 0.5,
+                        r.height() <= row_h + 2.0 * FREQ_PAD_Y + 2.0,
                         "width {width}, lead {lead}: {n} is {} tall, one line is {row_h}",
                         r.height()
                     );
@@ -1994,6 +2214,105 @@ mod tests {
                     );
                 }
             }
+        }
+    }
+
+    #[test]
+    fn dark_chips_and_borders_harmonise_with_theme() {
+        let ctx = egui::Context::default();
+        crate::install_fonts(&ctx);
+        ctx.run_ui(Default::default(), |_| {})
+            .textures_delta
+            .clear();
+        let family = super::super::fonts::fixed(&ctx);
+        let dict = DictInfo {
+            id: "test-custom".into(),
+            title: "Custom".into(),
+            dir: std::path::PathBuf::new(),
+            styles: r#"
+                [data-sc-custom="chip"] {
+                    display: inline-block;
+                    background: #111;
+                    border: 1px solid #454545;
+                    border-radius: 4px;
+                    padding: 2px 4px;
+                    color: white;
+                }
+            "#
+            .into(),
+            collapsed: false,
+            has_freq: false,
+        };
+        let gloss = hanstat::dict::lookup::Gloss {
+            def_tags: String::new(),
+            term_tags: String::new(),
+            json: Ok(
+                r#"[{"type":"structured-content","content":{"tag":"span","data":{"custom":"chip"},"content":"名"}}]"#
+                    .into(),
+            ),
+        };
+        let mut renderer = Renderer::new();
+        for id in ["catppuccin-mocha", "catppuccin-latte"] {
+            let th = &theme::THEMES[theme::index(id)];
+            let look = Look::of(th);
+            renderer.set_look(&look);
+            let params = Params {
+                base: 16.0,
+                content_w: 320.0,
+                page_h: 1.0e6,
+                line_spacing: 1.42,
+                fonts: super::super::fonts::Installed {
+                    serif: family.clone(),
+                    serif_bold: family.clone(),
+                    sans: family.clone(),
+                    sans_bold: family.clone(),
+                    serif_faux_bold: true,
+                    sans_faux_bold: true,
+                    serif_vert: Default::default(),
+                    sans_vert: Default::default(),
+                    key: Default::default(),
+                },
+                serif_default: false,
+                text: look.ink,
+                link: look.link,
+                rule: look.border,
+                page: look.base,
+                dark: look.theme.dark,
+                vertical: false,
+                popup: Some(super::super::layout::PopupColors {
+                    surface: look.surface0,
+                    border: look.border,
+                }),
+            };
+            let entry = renderer.part(
+                &ctx,
+                &dict,
+                std::slice::from_ref(&gloss),
+                &HashSet::new(),
+                &params,
+            );
+            let mut saw_fill = false;
+            let mut saw_frame = false;
+            for item in &entry.layout.items {
+                match item {
+                    super::super::layout::Item::Fill { color, .. } => {
+                        saw_fill = true;
+                        assert_eq!(
+                            *color, look.surface0,
+                            "{id}: #111 chip fill should map to theme surface0, got {color:?}"
+                        );
+                    }
+                    super::super::layout::Item::Frame { color, .. } => {
+                        saw_frame = true;
+                        assert_eq!(
+                            *color, look.border,
+                            "{id}: #454545 border should map to theme border, got {color:?}"
+                        );
+                    }
+                    _ => {}
+                }
+            }
+            assert!(saw_fill && saw_frame, "{id}: expected chip fill and frame");
         }
     }
 }

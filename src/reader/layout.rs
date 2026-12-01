@@ -20,6 +20,15 @@ use std::collections::HashMap;
 use std::ops::Range;
 use std::sync::Arc;
 
+/// Popup-only surface and border colours for harmonising dictionary chips and
+/// borders with the active theme; `None` for EPUB pages (keeps book layout
+/// byte-identical).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct PopupColors {
+    pub(super) surface: Color32,
+    pub(super) border: Color32,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct Params {
     /// The reader's text size, in points.
@@ -40,6 +49,8 @@ pub(super) struct Params {
     /// Traditional East Asian vertical layout (`vertical-rl`): columns run
     /// top to bottom and progress right to left.
     pub(super) vertical: bool,
+    /// Set for dictionary popups; `None` for book pages.
+    pub(super) popup: Option<PopupColors>,
 }
 
 pub(super) enum Item {
@@ -644,6 +655,10 @@ struct InBox {
     base: f32,
     /// Border and padding before the content: left, top.
     inset: Vec2,
+    /// Vertical clearance above and below the border box (CSS vertical margins
+    /// plus a small popup buffer so stacked pills never touch).
+    top_gap: f32,
+    bottom_gap: f32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -1126,6 +1141,10 @@ impl Flow<'_, '_> {
     }
 
     fn color_opaque(&self, s: &Style) -> Color32 {
+        self.color_opaque_on(s, self.p.page, false)
+    }
+
+    fn color_opaque_on(&self, s: &Style, bg: Color32, remapped_dark_chip: bool) -> Color32 {
         match s.color {
             None => self.p.text,
             Some(c) => {
@@ -1135,16 +1154,110 @@ impl Flow<'_, '_> {
                     Color32::TRANSPARENT
                 } else if c == super::style::UA_LINK {
                     self.p.link
-                } else if (r as u32 + g as u32 + b as u32) < 3 * 70
-                    && r.abs_diff(g) < 30
-                    && g.abs_diff(b) < 30
+                } else if (self.p.popup.is_some()
+                    && remapped_dark_chip
+                    && r >= 225
+                    && g >= 225
+                    && b >= 225
+                    && r.max(g).max(b) - r.min(g).min(b) <= 15)
+                    || ((r as u32 + g as u32 + b as u32) < 3 * 70
+                        && r.abs_diff(g) < 30
+                        && g.abs_diff(b) < 30)
                 {
                     let [r, g, b, _] = self.p.text.to_srgba_unmultiplied();
                     Color32::from_rgba_unmultiplied(r, g, b, a)
+                } else if self.p.popup.is_some() {
+                    super::theme::readable(c, bg, 3.8)
                 } else {
                     super::theme::book_text(c, self.p.page, self.p.dark)
                 }
             }
+        }
+    }
+
+    /// Resolve a fill colour: in popups, hardcoded pitch-black dictionary chips
+    /// (`#111`, `#000`) are harmonised to the active theme's surface instead of
+    /// appearing as jarring black rectangles, while all other fills (including
+    /// theme-derived `popup_sheet` tints and coloured dictionary badges) stay
+    /// untouched rather than being HSL-flipped by `book_fill`.
+    fn resolve_fill(&self, bg: Color32) -> (Color32, bool) {
+        if let Some(pc) = self.p.popup {
+            let [r, g, b, a] = bg.to_srgba_unmultiplied();
+            let chroma = r.max(g).max(b) - r.min(g).min(b);
+            if a >= 200 && r <= 38 && g <= 38 && b <= 38 && chroma <= 14 {
+                return (pc.surface, true);
+            }
+            return (bg, false);
+        }
+        (super::theme::book_fill(bg, self.p.dark), false)
+    }
+
+    /// Resolve a border colour: in popups, dark neutral borders (`#454545`,
+    /// `#333`, `#000`) map to the theme's subtle border rather than turning
+    /// bright white through the near-black text ink rule.
+    fn resolve_border_color(&self, b: &super::style::Border, opacity: f32) -> Color32 {
+        if let Some(pc) = self.p.popup {
+            let base = match b.color {
+                None => pc.border,
+                Some(c) => {
+                    let [r, g, b, a] = c.to_srgba_unmultiplied();
+                    let chroma = r.max(g).max(b) - r.min(g).min(b);
+                    if a < 200 {
+                        c
+                    } else if r <= 110 && g <= 110 && b <= 110 && chroma <= 20 {
+                        pc.border
+                    } else {
+                        c
+                    }
+                }
+            };
+            return if opacity < 1.0 {
+                base.gamma_multiply(opacity)
+            } else {
+                base
+            };
+        }
+        b.color.map_or(self.p.rule, |c| {
+            let c = self.color_opaque(&Style {
+                color: Some(c),
+                ..Style::default()
+            });
+            if opacity < 1.0 {
+                c.gamma_multiply(opacity)
+            } else {
+                c
+            }
+        })
+    }
+
+    /// Text format inside a popup inline box: compact pill line-height (not
+    /// inflated by body `line_spacing`) and contrast checked against the box's
+    /// actual background fill.
+    fn box_format(&self, s: &Style, bg: Color32, remapped_dark_chip: bool) -> TextFormat {
+        let fp = self.font_px(s);
+        let (family, _) = self.family(s);
+        let mut color = if s.hidden {
+            Color32::TRANSPARENT
+        } else {
+            self.color_opaque_on(s, bg, remapped_dark_chip)
+        };
+        if s.opacity < 1.0 {
+            color = color.gamma_multiply(s.opacity);
+        }
+        let deco = Stroke::new((fp / 16.0).max(0.8), color);
+        TextFormat {
+            font_id: FontId::new(fp, family),
+            extra_letter_spacing: s.letter_spacing * self.p.base,
+            line_height: None,
+            color,
+            italics: s.italic,
+            underline: if s.underline { deco } else { Stroke::NONE },
+            strikethrough: if s.strike { deco } else { Stroke::NONE },
+            valign: match s.valign {
+                VAlign::Super => eframe::egui::Align::TOP,
+                VAlign::Baseline | VAlign::Sub => eframe::egui::Align::BOTTOM,
+            },
+            ..Default::default()
         }
     }
 
@@ -1298,7 +1411,7 @@ impl Flow<'_, '_> {
                 Rect::from_min_max(pos2(left, top), pos2(left + total, bottom))
             };
             if let Some(bg) = s.background.filter(|c| !near_white(*c)) {
-                let bg = super::theme::book_fill(bg, self.p.dark);
+                let (bg, _) = self.resolve_fill(bg);
                 let bg = if s.opacity < 1.0 {
                     bg.gamma_multiply(s.opacity)
                 } else {
@@ -1338,15 +1451,18 @@ impl Flow<'_, '_> {
                         pos2(rect.left() + h, rect.bottom()),
                     ),
                 };
-                let color = b
-                    .color
-                    .map(|c| {
-                        self.color(&Style {
-                            color: Some(c),
-                            ..Style::default()
+                let color = if self.p.popup.is_some() {
+                    self.resolve_border_color(b, s.opacity)
+                } else {
+                    b.color
+                        .map(|c| {
+                            self.color(&Style {
+                                color: Some(c),
+                                ..Style::default()
+                            })
                         })
-                    })
-                    .unwrap_or(self.p.rule);
+                        .unwrap_or(self.p.rule)
+                };
                 self.state.items.push(Item::Line {
                     a,
                     b: z,
@@ -1530,6 +1646,20 @@ impl Flow<'_, '_> {
             .collect();
         let ml = s.margin[3].px(base, avail);
         let mr = s.margin[1].px(base, avail);
+        let mt = s.margin[0].px(base, avail).max(0.0);
+        let mb = s.margin[2].px(base, avail).max(0.0);
+        let (box_bg, remapped_dark_chip) = match s.background {
+            Some(bg) => {
+                let (resolved, remapped) = self.resolve_fill(bg);
+                let resolved = if s.opacity < 1.0 {
+                    resolved.gamma_multiply(s.opacity)
+                } else {
+                    resolved
+                };
+                (super::theme::over(resolved, self.p.page), remapped)
+            }
+            None => (self.p.page, false),
+        };
         // Text runs and images (a dictionary's glyph for a rare character),
         // nested boxes flattened into them.
         enum Run<'a> {
@@ -1581,7 +1711,12 @@ impl Flow<'_, '_> {
         for r in &runs {
             match r {
                 Run::Text(t, st) => {
-                    let f = self.format(&self.ch.styles[*st as usize].clone(), 0.0);
+                    let st_ref = self.ch.styles[*st as usize].clone();
+                    let f = if self.p.popup.is_some() {
+                        self.box_format(&st_ref, box_bg, remapped_dark_chip)
+                    } else {
+                        self.format(&st_ref, 0.0)
+                    };
                     job.append(t, 0.0, f);
                 }
                 Run::Image(img, st) => {
@@ -1605,33 +1740,48 @@ impl Flow<'_, '_> {
         flush(&mut job, &mut x, &mut pieces, self.fonts);
         let above = pieces.iter().map(|p| p.1).fold(0.0, f32::max);
         let below = pieces.iter().map(|p| p.2).fold(0.0, f32::max);
+        let inset = vec2(bw[3] + pad[3], bw[0] + pad[0]);
+        let content_h = above + below;
+        let box_h = content_h + inset.y + pad[2] + bw[2];
+        let min_outer_w = s
+            .min_width
+            .resolve(base, avail)
+            .map(|w| w.min(avail.max(1.0)))
+            .unwrap_or(0.0);
+        let raw_outer_w = x + inset.x + pad[1] + bw[1];
+        let outer_w = raw_outer_w.max(min_outer_w).min(avail.max(1.0));
+        let center_dx = ((outer_w - raw_outer_w) * 0.5).max(0.0);
         let pieces: Vec<BoxPiece> = pieces
             .into_iter()
             .map(|(p, a, _)| match p {
                 BoxPiece::Text { galley, x, .. } => BoxPiece::Text {
                     galley,
-                    x,
+                    x: x + center_dx,
                     y: above - a,
                 },
                 BoxPiece::Image { path, x, size, .. } => BoxPiece::Image {
                     path,
-                    x,
+                    x: x + center_dx,
                     y: above - size.y,
                     size,
                 },
             })
             .collect();
-        let inset = vec2(bw[3] + pad[3], bw[0] + pad[0]);
-        let size = vec2(
-            (x + inset.x + pad[1] + bw[1]).min(avail.max(1.0)),
-            above + below + inset.y + pad[2] + bw[2],
-        );
+        let decorated = s.background.is_some() || bw.iter().any(|w| *w > 0.0);
+        let min_vgap = if self.p.popup.is_some() && decorated {
+            2.0
+        } else {
+            0.0
+        };
+        let size = vec2(outer_w, box_h);
         let b = InBox {
             base: inset.y + above,
             pieces,
             style,
             size,
             inset,
+            top_gap: mt.max(min_vgap),
+            bottom_gap: mb.max(min_vgap),
         };
         (b, ml, mr)
     }
@@ -1646,7 +1796,7 @@ impl Flow<'_, '_> {
         let rect = Rect::from_min_size(pos2(at.x, at.y - base), size);
         let radius = (s.radius * self.p.base).min(size.y / 2.0);
         if let Some(bg) = s.background {
-            let bg = super::theme::book_fill(bg, self.p.dark);
+            let (bg, _) = self.resolve_fill(bg);
             let bg = if s.opacity < 1.0 {
                 bg.gamma_multiply(s.opacity)
             } else {
@@ -1659,17 +1809,7 @@ impl Flow<'_, '_> {
             });
         }
         if let Some(b) = s.border.iter().find(|b| b.visible()) {
-            let color = b.color.map_or(self.p.rule, |c| {
-                let c = self.color_opaque(&Style {
-                    color: Some(c),
-                    ..Style::default()
-                });
-                if s.opacity < 1.0 {
-                    c.gamma_multiply(s.opacity)
-                } else {
-                    c
-                }
-            });
+            let color = self.resolve_border_color(b, s.opacity);
             let width = (b.width * self.p.base).max(0.75);
             self.state.items.push(Item::Frame {
                 rect: rect.shrink(width / 2.0),
@@ -2139,8 +2279,8 @@ impl Flow<'_, '_> {
             }
             if let AKind::Box(k) = first.kind {
                 let b = &self.state.boxes[k];
-                above = above.max(b.base);
-                below = below.max(b.size.y - b.base);
+                above = above.max(b.base + b.top_gap);
+                below = below.max((b.size.y - b.base) + b.bottom_gap);
                 out.push(Seg {
                     x: xs[a],
                     galley: None,
@@ -2891,6 +3031,7 @@ mod tests {
             page: Color32::WHITE,
             dark: false,
             vertical: false,
+            popup: None,
         };
         let mut images = Images::with_source("test", Arc::new(|_: &str| None));
         let l = if sliced {
@@ -3111,6 +3252,7 @@ mod tests {
             page: Color32::WHITE,
             dark: false,
             vertical: true,
+            popup: None,
         };
         let mut images = Images::with_source("test", Arc::new(|_: &str| None));
         let l = if sliced {

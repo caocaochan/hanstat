@@ -1717,6 +1717,7 @@ impl Reader {
             page: th.page,
             dark: th.dark,
             vertical,
+            popup: None,
         };
         // Keep `self.params` populated so the dictionary popup can render glossaries!
         self.params = Some(Params {

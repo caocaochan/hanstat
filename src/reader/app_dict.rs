@@ -403,6 +403,7 @@ fn app_params(ctx: &egui::Context) -> Params {
         page: Color32::BLACK,
         dark: false,
         vertical: false,
+        popup: None,
     }
 }
 

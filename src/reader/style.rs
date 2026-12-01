@@ -174,6 +174,7 @@ pub(super) struct Style {
     pub(super) padding: Sides<Len>,
     pub(super) border: Sides<Border>,
     pub(super) width: Len,
+    pub(super) min_width: Len,
     pub(super) height: Len,
     pub(super) max_width: Len,
     pub(super) max_height: Len,
@@ -217,6 +218,7 @@ impl Default for Style {
             padding: [Len::Base(0.0); 4],
             border: [Border::default(); 4],
             width: Len::Auto,
+            min_width: Len::Auto,
             height: Len::Auto,
             max_width: Len::Auto,
             max_height: Len::Auto,
@@ -535,14 +537,49 @@ fn set(style: &mut Style, parent: &Style, name: &str, value: &str, em: f32, rem:
                 }
             }
         }
+        "margin-inline" | "padding-inline" => {
+            let parts: Vec<Len> = lower.split_whitespace().filter_map(len).collect();
+            let pair = match parts.as_slice() {
+                [a] => Some((*a, *a)),
+                [a, b] => Some((*a, *b)),
+                _ => None,
+            };
+            if let Some((start, end)) = pair {
+                let target = if name == "margin-inline" {
+                    &mut style.margin
+                } else {
+                    &mut style.padding
+                };
+                target[3] = start;
+                target[1] = end;
+            }
+        }
+        "margin-block" | "padding-block" => {
+            let parts: Vec<Len> = lower.split_whitespace().filter_map(len).collect();
+            let pair = match parts.as_slice() {
+                [a] => Some((*a, *a)),
+                [a, b] => Some((*a, *b)),
+                _ => None,
+            };
+            if let Some((start, end)) = pair {
+                let target = if name == "margin-block" {
+                    &mut style.margin
+                } else {
+                    &mut style.padding
+                };
+                target[0] = start;
+                target[2] = end;
+            }
+        }
         "width" => style.width = len(&lower).unwrap_or(Len::Auto),
+        "min-width" => style.min_width = len(&lower).unwrap_or(Len::Auto),
         "height" => style.height = len(&lower).unwrap_or(Len::Auto),
         "max-width" => style.max_width = len(&lower).unwrap_or(Len::Auto),
         "max-height" => style.max_height = len(&lower).unwrap_or(Len::Auto),
         "background-color" | "background" => {
             if let Some(c) = color_mix(&lower, style.color) {
                 style.background = c;
-            } else if let Some(c) = lower.split_whitespace().find_map(color) {
+            } else if let Some(c) = split_ws_top(&lower).into_iter().find_map(color) {
                 style.background = c;
             } else if lower.contains("none") {
                 style.background = None;
@@ -575,11 +612,11 @@ fn set(style: &mut Style, parent: &Style, name: &str, value: &str, em: f32, rem:
             )
         }
         "border" => {
-            let b = border(&lower, em, rem);
+            let b = border(&lower, em, rem, style.color);
             style.border = [b; 4];
         }
         "border-width" | "border-style" | "border-color" => {
-            let parts: Vec<&str> = lower.split_whitespace().collect();
+            let parts = split_ws_top(&lower);
             let sides = match parts.len() {
                 1 => [parts[0]; 4],
                 2 => [parts[0], parts[1], parts[0], parts[1]],
@@ -595,6 +632,7 @@ fn set(style: &mut Style, parent: &Style, name: &str, value: &str, em: f32, rem:
                     p,
                     em,
                     rem,
+                    style.color,
                 );
             }
         }
@@ -610,14 +648,62 @@ fn set(style: &mut Style, parent: &Style, name: &str, value: &str, em: f32, rem:
                         }
                     }
                 }
+                ["margin", "inline", edge] | ["padding", "inline", edge] => {
+                    let i = match *edge {
+                        "start" => Some(3),
+                        "end" => Some(1),
+                        _ => None,
+                    };
+                    if let (Some(i), Some(l)) = (i, len(&lower)) {
+                        if parts[0] == "margin" {
+                            style.margin[i] = l;
+                        } else {
+                            style.padding[i] = l;
+                        }
+                    }
+                }
+                ["margin", "block", edge] | ["padding", "block", edge] => {
+                    let i = match *edge {
+                        "start" => Some(0),
+                        "end" => Some(2),
+                        _ => None,
+                    };
+                    if let (Some(i), Some(l)) = (i, len(&lower)) {
+                        if parts[0] == "margin" {
+                            style.margin[i] = l;
+                        } else {
+                            style.padding[i] = l;
+                        }
+                    }
+                }
+                ["border", "inline", edge] => {
+                    let i = match *edge {
+                        "start" => Some(3),
+                        "end" => Some(1),
+                        _ => None,
+                    };
+                    if let Some(i) = i {
+                        style.border[i] = border(&lower, em, rem, style.color);
+                    }
+                }
+                ["border", "block", edge] => {
+                    let i = match *edge {
+                        "start" => Some(0),
+                        "end" => Some(2),
+                        _ => None,
+                    };
+                    if let Some(i) = i {
+                        style.border[i] = border(&lower, em, rem, style.color);
+                    }
+                }
                 ["border", s] => {
                     if let Some(i) = side_index(s) {
-                        style.border[i] = border(&lower, em, rem);
+                        style.border[i] = border(&lower, em, rem, style.color);
                     }
                 }
                 ["border", s, what] => {
                     if let Some(i) = side_index(s) {
-                        border_part(&mut style.border[i], what, &lower, em, rem);
+                        border_part(&mut style.border[i], what, &lower, em, rem, style.color);
                     }
                 }
                 _ => {}
@@ -653,21 +739,52 @@ fn four<T: Copy>(p: &[T]) -> Option<Sides<T>> {
     })
 }
 
-fn border(v: &str, em: f32, rem: f32) -> Border {
+/// Split at ASCII whitespace outside parentheses (so `rgb(...)` and
+/// `color-mix(...)` stay one token).
+fn split_ws_top(s: &str) -> Vec<&str> {
+    let mut out = Vec::new();
+    let mut depth = 0i32;
+    let mut start: Option<usize> = None;
+    for (i, c) in s.char_indices() {
+        match c {
+            '(' => {
+                start.get_or_insert(i);
+                depth += 1;
+            }
+            ')' => {
+                depth = (depth - 1).max(0);
+            }
+            c if c.is_ascii_whitespace() && depth == 0 => {
+                if let Some(a) = start.take() {
+                    out.push(&s[a..i]);
+                }
+            }
+            _ => {
+                start.get_or_insert(i);
+            }
+        }
+    }
+    if let Some(a) = start {
+        out.push(&s[a..]);
+    }
+    out
+}
+
+fn border(v: &str, em: f32, rem: f32, current: Option<Color32>) -> Border {
     let mut b = Border {
         width: 1.0 / 16.0 * 3.0,
         style: LineStyle::None,
         color: None,
     };
-    for t in v.split_whitespace() {
-        border_part(&mut b, "style", t, em, rem);
-        border_part(&mut b, "width", t, em, rem);
-        border_part(&mut b, "color", t, em, rem);
+    for t in split_ws_top(v) {
+        border_part(&mut b, "style", t, em, rem, current);
+        border_part(&mut b, "width", t, em, rem, current);
+        border_part(&mut b, "color", t, em, rem, current);
     }
     b
 }
 
-fn border_part(b: &mut Border, what: &str, t: &str, em: f32, rem: f32) {
+fn border_part(b: &mut Border, what: &str, t: &str, em: f32, rem: f32, current: Option<Color32>) {
     match what {
         "style" => {
             let s = match t {
@@ -697,7 +814,7 @@ fn border_part(b: &mut Border, what: &str, t: &str, em: f32, rem: f32) {
             }
         }
         "color" => {
-            if let Some(c) = color(t) {
+            if let Some(c) = color_mix(t, current).or_else(|| color(t)) {
                 b.color = c;
             }
         }
@@ -867,18 +984,50 @@ fn color_mix(v: &str, current: Option<Color32>) -> Option<Option<Color32>> {
     };
     let (a, pa) = side(parts[1])?;
     let (b, pb) = side(parts[2])?;
-    let (col, share) = match (a, b) {
-        (Some(c), None) => (c, pa.or(pb.map(|p| 1.0 - p)).unwrap_or(0.5)),
-        (None, Some(c)) => (c, pb.or(pa.map(|p| 1.0 - p)).unwrap_or(0.5)),
-        _ => return None,
-    };
-    let [r, g, b, a] = col.to_srgba_unmultiplied();
-    Some(Some(Color32::from_rgba_unmultiplied(
-        r,
-        g,
-        b,
-        (a as f32 * share.clamp(0.0, 1.0)).round() as u8,
-    )))
+    match (a, b) {
+        (Some(c), None) => {
+            let share = pa.or(pb.map(|p| 1.0 - p)).unwrap_or(0.5).clamp(0.0, 1.0);
+            let [r, g, b, a] = c.to_srgba_unmultiplied();
+            Some(Some(Color32::from_rgba_unmultiplied(
+                r,
+                g,
+                b,
+                (a as f32 * share).round() as u8,
+            )))
+        }
+        (None, Some(c)) => {
+            let share = pb.or(pa.map(|p| 1.0 - p)).unwrap_or(0.5).clamp(0.0, 1.0);
+            let [r, g, b, a] = c.to_srgba_unmultiplied();
+            Some(Some(Color32::from_rgba_unmultiplied(
+                r,
+                g,
+                b,
+                (a as f32 * share).round() as u8,
+            )))
+        }
+        (Some(ca), Some(cb)) => {
+            let (wa, wb) = match (pa, pb) {
+                (Some(p1), Some(p2)) => {
+                    let sum = (p1 + p2).max(1e-6);
+                    (p1 / sum, p2 / sum)
+                }
+                (Some(p1), None) => (p1.clamp(0.0, 1.0), 1.0 - p1.clamp(0.0, 1.0)),
+                (None, Some(p2)) => (1.0 - p2.clamp(0.0, 1.0), p2.clamp(0.0, 1.0)),
+                (None, None) => (0.5, 0.5),
+            };
+            let [ar, ag, ab, aa] = ca.to_srgba_unmultiplied();
+            let [br, bg, bb, ba] = cb.to_srgba_unmultiplied();
+            let mix =
+                |x: u8, y: u8| (x as f32 * wa + y as f32 * wb).round().clamp(0.0, 255.0) as u8;
+            Some(Some(Color32::from_rgba_unmultiplied(
+                mix(ar, br),
+                mix(ag, bg),
+                mix(ab, bb),
+                mix(aa, ba),
+            )))
+        }
+        (None, None) => Some(Some(Color32::TRANSPARENT)),
+    }
 }
 
 fn length(v: &str, em: f32, rem: f32) -> Option<Len> {
@@ -1054,5 +1203,39 @@ mod tests {
         assert_eq!(color("#fff"), Some(Some(Color32::WHITE)));
         assert_eq!(color("rgb(0, 0, 0)"), Some(Some(Color32::BLACK)));
         assert_eq!(color("nonsense"), None);
+        assert_eq!(
+            color_mix("color-mix(in srgb, #ffffff 50%, #000000)", None),
+            Some(Some(Color32::from_rgb(128, 128, 128)))
+        );
+    }
+
+    #[test]
+    fn logical_properties_and_border_color_mix() {
+        let parent = Style {
+            color: Some(Color32::from_rgb(200, 200, 200)),
+            ..Style::default()
+        };
+        let mut s = parent.inherit();
+        let d = [
+            decl("margin-inline", "4px 8px"),
+            decl("padding-block", "2px"),
+            decl("min-width", "1.5em"),
+            decl(
+                "border-inline-start",
+                "2px solid color-mix(in srgb, currentColor 25%, transparent)",
+            ),
+        ];
+        let refs: Vec<&Decl> = d.iter().collect();
+        apply(&mut s, &parent, 1.0, &refs, false);
+        assert_eq!(s.margin[3], Len::Base(4.0 / 16.0));
+        assert_eq!(s.margin[1], Len::Base(8.0 / 16.0));
+        assert_eq!(s.padding[0], Len::Base(2.0 / 16.0));
+        assert_eq!(s.padding[2], Len::Base(2.0 / 16.0));
+        assert_eq!(s.min_width, Len::Base(1.5));
+        assert_eq!(s.border[3].style, LineStyle::Solid);
+        assert_eq!(
+            s.border[3].color,
+            Some(Color32::from_rgba_unmultiplied(200, 200, 200, 64))
+        );
     }
 }
