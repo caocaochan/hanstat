@@ -3,10 +3,14 @@
 //! * `data/chengyu.txt`: idioms of 4+ characters, from 新华成语大词典 and
 //!   汉语成语源流大辞典. The segmenter makes each one token where it occurs
 //!   (LTP cuts 若有所思 into 若/有所思, or glues a name to it: 白柳若/有所思).
-//! * `data/extra-words.txt`: words of 现代汉语规范词典, 现代汉语词典 (7th ed.),
-//!   國語辭典簡編本 and 新华成语大词典 that neither jieba's dictionary,
-//!   `data/CEDICT-words.txt` nor `data/chengyu.txt` has. Rare tokens in these
-//!   lists are kept whole instead of being split again (see `lexicon.rs`).
+//! * `data/normative-words.txt`: headwords of 现代汉语规范词典,
+//!   现代汉语词典 (7th ed.) and 國語辭典簡編本. These authoritative modern
+//!   dictionary words are always kept whole (never split by morphological rules).
+//! * `data/extra-words.txt`: headwords of CC-CEDICT (including proper places,
+//!   weekdays, and mixed-script words like 4S店/T恤) and 新华成语大词典 that
+//!   neither `data/normative-words.txt`, `data/CEDICT-words.txt` nor
+//!   `data/chengyu.txt` has. Together with those three lists, this replaces
+//!   jieba's uncurated 349k-entry dictionary in `lexicon.rs`.
 //!
 //! Larger dictionaries (汉语大词典, 重編國語辭典, 现代汉语大词典, 樂詞網, Wikipedia)
 //! list the fragments a segmenter leaves (幸灾, 下石, 唾手), so they are not used.
@@ -16,15 +20,33 @@ use std::io::Read;
 use std::path::Path;
 
 const CHENGYU: &[&str] = &["xhcycd-yomitan.zip", "hycyyl-yomitan.zip"];
-const EXTRA: &[&str] = &[
+const NORMATIVE: &[&str] = &[
     "guifan-pinyin.zip",
     "hanyu7-pinyin.zip",
     "moe-concised-pinyin.zip",
-    "xhcycd-yomitan.zip",
 ];
+const EXTRA: &[&str] = &["CC-CEDICT.zip", "xhcycd-yomitan.zip"];
 
-/// Han-only headwords of 2+ characters, folded to Simplified, and the dictionary's title.
-fn headwords(path: &Path) -> (String, BTreeSet<String>) {
+/// Accept all-Han headwords of 2+ chars, plus valid mixed-script Han-bearing
+/// headwords (AA制, B超, 4S店, T恤, 3D打印). Skip `0`-prefixed dictionary
+/// frontmatter entries (0元素周期表, 0第1版前言) and strings with punctuation.
+fn valid_headword(t: &str, allow_mixed: bool) -> bool {
+    if t.chars().count() < 2 {
+        return false;
+    }
+    if t.chars().all(hanstat::chars::is_han) {
+        return true;
+    }
+    if !allow_mixed || t.starts_with('0') {
+        return false;
+    }
+    t.chars().any(hanstat::chars::is_han)
+        && t.chars()
+            .all(|c| hanstat::chars::is_han(c) || c.is_ascii_alphanumeric())
+}
+
+/// Headwords of 2+ characters, folded to Simplified, and the dictionary's title.
+fn headwords(path: &Path, allow_mixed: bool) -> (String, BTreeSet<String>) {
     let file = std::fs::File::open(path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
     let mut z = zip::ZipArchive::new(file).expect("zip");
     let mut title = String::new();
@@ -45,7 +67,7 @@ fn headwords(path: &Path) -> (String, BTreeSet<String>) {
         let entries: Vec<serde_json::Value> = serde_json::from_str(&s).unwrap();
         for e in entries {
             let Some(t) = e[0].as_str() else { continue };
-            if t.chars().count() >= 2 && t.chars().all(hanstat::chars::is_han) {
+            if valid_headword(t, allow_mixed) {
                 out.insert(hanstat::script::fold_t2s(t));
             }
         }
@@ -72,7 +94,7 @@ fn main() {
     let mut chengyu = BTreeSet::new();
     let mut titles = Vec::new();
     for f in CHENGYU {
-        let (title, words) = headwords(&dir.join(f));
+        let (title, words) = headwords(&dir.join(f), false);
         titles.push(title);
         chengyu.extend(words.into_iter().filter(|w| w.chars().count() >= 4));
     }
@@ -89,7 +111,26 @@ fn main() {
         &chengyu,
     );
 
-    let jieba = jieba_rs::Jieba::new();
+    let mut normative = BTreeSet::new();
+    let mut norm_titles = Vec::new();
+    for f in NORMATIVE {
+        let (title, words) = headwords(&dir.join(f), true);
+        norm_titles.push(title);
+        normative.extend(words);
+    }
+    write(
+        "data/normative-words.txt",
+        &[
+            format!(
+                "Normative headwords of {} (no definitions),",
+                norm_titles.join(", ")
+            ),
+            "folded to Simplified. Built by examples/headwords.rs; see Headwords-LICENSE.txt."
+                .into(),
+        ],
+        &normative,
+    );
+
     let cedict: BTreeSet<String> = std::fs::read_to_string("data/CEDICT-words.txt")
         .expect("data/CEDICT-words.txt")
         .lines()
@@ -97,23 +138,24 @@ fn main() {
         .map(hanstat::script::fold_t2s)
         .collect();
     let mut extra = BTreeSet::new();
-    let mut titles = Vec::new();
+    let mut extra_titles = Vec::new();
     for f in EXTRA {
-        let (title, words) = headwords(&dir.join(f));
-        titles.push(title);
+        let (title, words) = headwords(&dir.join(f), true);
+        extra_titles.push(title);
         extra.extend(
             words
                 .into_iter()
-                .filter(|w| !jieba.has_word(w) && !cedict.contains(w) && !chengyu.contains(w)),
+                .filter(|w| !normative.contains(w) && !cedict.contains(w) && !chengyu.contains(w)),
         );
     }
     write(
         "data/extra-words.txt",
         &[
-            format!("Headwords of {} (no definitions),", titles.join(", ")),
-            "folded to Simplified, that jieba's dictionary, CEDICT-words.txt and chengyu.txt lack."
+            format!("Headwords of {} (no definitions),", extra_titles.join(", ")),
+            "folded to Simplified, that normative-words.txt, CEDICT-words.txt and chengyu.txt lack."
                 .into(),
-            "Built by examples/headwords.rs; see Headwords-LICENSE.txt.".into(),
+            "Built by examples/headwords.rs; see Headwords-LICENSE.txt and CEDICT-LICENSE.txt."
+                .into(),
         ],
         &extra,
     );

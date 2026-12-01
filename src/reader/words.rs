@@ -754,19 +754,20 @@ impl Engine {
                 .collect()
         };
         let (user, known) = (normal(&setup.user_words), normal(&setup.known_words));
-        let seg = Segmenter::new(kind, &user, variant)?.with_known(&known)?;
-        let names: Vec<&str> = profile
+        let profile_names: Vec<String> = profile
             .iter()
             .flat_map(|p| p.names.iter())
-            .map(String::as_str)
             .filter(|n| n.chars().count() >= 2)
+            .cloned()
             .collect();
-        let names = (!names.is_empty())
-            .then(|| aho_corasick::AhoCorasick::new(&names).ok())
+        let forced: Vec<String> = user.iter().chain(&profile_names).cloned().collect();
+        let seg = Segmenter::new(kind, &forced, variant)?.with_known(&known)?;
+        let names = (!profile_names.is_empty())
+            .then(|| aho_corasick::AhoCorasick::new(&profile_names).ok())
             .flatten();
         Ok(Engine {
             seg,
-            protected: user
+            protected: forced
                 .iter()
                 .chain(&known)
                 .map(|w| script::fold_t2s(w))

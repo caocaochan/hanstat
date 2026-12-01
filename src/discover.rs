@@ -89,6 +89,215 @@ fn is_inner_stop(c: char) -> bool {
     is_edge_stop(c) || in_set("一不没上下来去起", c)
 }
 
+/// Dialogue/action verbs that frequently get glued to the end of a name or
+/// adverb (`喃喃道`, `啐道`, `说罢`), never ending a pre-forced name.
+fn is_pre_tail_stop(c: char) -> bool {
+    in_set("道说问笑看听罢叹摇点拍挥", c)
+}
+
+/// Fast raw-text pre-discovery of high-confidence book-specific names (2–4 Han
+/// chars) to force *before* segmentation runs, preventing split-name cascades
+/// (`萧驰野` → `萧驰` + `野往/野眸/...`, `师青玄` → `师青` + `玄道`) in a
+/// single segmentation pass.
+///
+/// Only uses raw text statistics (frequency, cohesion, dependency, boundary
+/// entropy) so it runs in tens of milliseconds without needing a second model
+/// pass. Returns `None` if `cancel` is set.
+pub fn pre_discover_names(
+    book: &Book,
+    user_words: &[String],
+    cancel: &AtomicBool,
+) -> Option<Vec<String>> {
+    let cancelled = || cancel.load(Ordering::Relaxed);
+    let runs: Vec<Vec<char>> = book
+        .sections
+        .par_iter()
+        .flat_map_iter(|s| {
+            let mut ns = chars::NormStats::default();
+            let mut out = Vec::new();
+            for p in &s.paragraphs {
+                let p = chars::normalize(p, &mut ns);
+                let mut run = Vec::new();
+                for c in p.chars() {
+                    if chars::is_han(c) {
+                        run.push(c);
+                    } else if !run.is_empty() {
+                        out.push(std::mem::take(&mut run));
+                    }
+                }
+                if !run.is_empty() {
+                    out.push(run);
+                }
+            }
+            out
+        })
+        .collect();
+    if cancelled() {
+        return None;
+    }
+    let han_total: u64 = runs.iter().map(|r| r.len() as u64).sum();
+    if han_total < 2_000 {
+        return Some(Vec::new());
+    }
+    let min = ((han_total / 200_000) as u32).clamp(5, 50);
+    const PRE_MAX_N: usize = 4;
+
+    let mut freq: Vec<FxHashMap<u128, u32>> = vec![FxHashMap::default(); PRE_MAX_N + 1];
+    for n in 1..=PRE_MAX_N {
+        if cancelled() {
+            return None;
+        }
+        let prev = if n > 1 { Some(&freq[n - 1]) } else { None };
+        let counts = runs
+            .par_chunks(512)
+            .fold(FxHashMap::<u128, u32>::default, |mut m, chunk| {
+                for r in chunk {
+                    if r.len() < n {
+                        continue;
+                    }
+                    for i in 0..=r.len() - n {
+                        if let Some(prev) = prev
+                            && (!prev.contains_key(&key(&r[i..i + n - 1]))
+                                || !prev.contains_key(&key(&r[i + 1..i + n])))
+                        {
+                            continue;
+                        }
+                        *m.entry(key(&r[i..i + n])).or_default() += 1;
+                    }
+                }
+                m
+            })
+            .reduce(FxHashMap::default, |a, b| {
+                let (mut big, small) = if a.len() >= b.len() { (a, b) } else { (b, a) };
+                for (k, v) in small {
+                    *big.entry(k).or_default() += v;
+                }
+                big
+            });
+        freq[n] = if n == 1 {
+            counts
+        } else {
+            counts.into_iter().filter(|(_, v)| *v >= min).collect()
+        };
+    }
+    let total = han_total as f64;
+    let get = |cs: &[char]| freq[cs.len()].get(&key(cs)).copied().unwrap_or(0) as f64;
+
+    let known: HashSet<&str> = user_words.iter().map(String::as_str).collect();
+    let mut cand_meta: Vec<(u128, u32, f64)> = Vec::new();
+    let mut cand_by_len: Vec<FxHashMap<u128, usize>> = vec![FxHashMap::default(); PRE_MAX_N + 1];
+    for n in 2..=PRE_MAX_N {
+        for (&k, &f) in &freq[n] {
+            let word = unkey(k);
+            if known.contains(word.as_str()) {
+                continue;
+            }
+            let cs: Vec<char> = word.chars().collect();
+            if cs.iter().any(|&c| is_inner_stop(c)) || is_pre_tail_stop(cs[n - 1]) {
+                continue;
+            }
+            let coh = (1..n)
+                .map(|s| f as f64 * total / (get(&cs[..s]) * get(&cs[s..])).max(1.0))
+                .fold(f64::INFINITY, f64::min);
+            if coh < 20.0 {
+                continue;
+            }
+            let dep = if n == 2 && cs[0] == cs[1] {
+                (2.0 * f as f64 / get(&cs[..1]).max(1.0)).min(1.0)
+            } else {
+                (1..n)
+                    .map(|s| f as f64 / get(&cs[..s]).min(get(&cs[s..])).max(1.0))
+                    .fold(f64::INFINITY, f64::min)
+            };
+            if dep < 0.75 {
+                continue;
+            }
+            let folded = crate::script::fold_t2s(&word);
+            if crate::lexicon::is_dictionary_word(&word)
+                || crate::lexicon::is_morphological_combo(&folded)
+            {
+                continue;
+            }
+            let idx = cand_meta.len();
+            cand_meta.push((k, f, dep));
+            cand_by_len[n].insert(k, idx);
+        }
+    }
+    if cancelled() {
+        return None;
+    }
+    let n_cands = cand_meta.len();
+    if n_cands == 0 {
+        return Some(Vec::new());
+    }
+    type Neighbours = FxHashMap<u32, u32>;
+    let neighbours: Vec<(Neighbours, Neighbours)> = runs
+        .par_chunks(512)
+        .fold(
+            || vec![(FxHashMap::default(), FxHashMap::default()); n_cands],
+            |mut acc, chunk| {
+                if cancelled() {
+                    return acc;
+                }
+                for r in chunk {
+                    for n in 2..=PRE_MAX_N.min(r.len()) {
+                        let map = &cand_by_len[n];
+                        if map.is_empty() {
+                            continue;
+                        }
+                        for i in 0..=r.len() - n {
+                            if let Some(&idx) = map.get(&key(&r[i..i + n])) {
+                                let (l, rt) = &mut acc[idx];
+                                *l.entry(if i == 0 { EDGE } else { r[i - 1] as u32 })
+                                    .or_default() += 1;
+                                *rt.entry(if i + n == r.len() {
+                                    EDGE
+                                } else {
+                                    r[i + n] as u32
+                                })
+                                .or_default() += 1;
+                            }
+                        }
+                    }
+                }
+                acc
+            },
+        )
+        .reduce(
+            || vec![(FxHashMap::default(), FxHashMap::default()); n_cands],
+            |mut a, b| {
+                for (dst, src) in a.iter_mut().zip(b) {
+                    for (k, v) in src.0 {
+                        *dst.0.entry(k).or_default() += v;
+                    }
+                    for (k, v) in src.1 {
+                        *dst.1.entry(k).or_default() += v;
+                    }
+                }
+                a
+            },
+        );
+    if cancelled() {
+        return None;
+    }
+    let mut kept: Vec<(String, u32)> = cand_meta
+        .into_iter()
+        .zip(neighbours)
+        .filter_map(|((k, occ, _dep), (l, r))| {
+            let hmin = entropy(&l).min(entropy(&r));
+            (hmin >= 2.2).then(|| (unkey(k), occ))
+        })
+        .collect();
+    let all = kept.clone();
+    kept.retain(|(cw, occ)| {
+        !all.iter().any(|(w, n)| {
+            w.len() > cw.len() && w.contains(cw.as_str()) && *n as f64 >= 0.8 * *occ as f64
+        })
+    });
+    kept.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    Some(kept.into_iter().map(|(w, _)| w).collect())
+}
+
 /// How many occurrences of each 2..=MAX_N-char string the segmenter got right:
 /// the string is the whole token, or lies inside a longer token that is a real
 /// word (`is_word`: 什麼 in 為什麼, 朋友 in 男朋友). Inside a longer token that is

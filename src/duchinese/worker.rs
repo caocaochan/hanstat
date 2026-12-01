@@ -1484,7 +1484,8 @@ pub fn known_share(text: &Text, inputs: &EstimateInputs) -> Result<f64, String> 
         &|_, _| {},
     )?;
     let report = analyze::build_report(&book, &prep, &[true], inputs.fold_chars);
-    let have: HashSet<String> = inputs.user_words.iter().cloned().collect();
+    let mut have: HashSet<String> = inputs.user_words.iter().cloned().collect();
+    have.extend(report.auto_names.iter().cloned());
     let mut names: HashSet<String> = have.clone();
     names.extend(
         discover::discover(

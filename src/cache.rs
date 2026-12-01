@@ -37,7 +37,7 @@ use std::io::{BufReader, BufWriter};
 use std::path::{Path, PathBuf};
 
 /// Layout of an entry; entries of another layout are not found (it is hashed into the key).
-const FORMAT: u32 = 3;
+const FORMAT: u32 = 4;
 
 /// The analysis sources, bundled tables and dependency versions (`build.rs`).
 const FINGERPRINT: &str = env!("HANSTAT_ANALYSIS_FINGERPRINT");
@@ -107,6 +107,8 @@ struct Entry {
     key: String,
     strings: Vec<String>,
     sections: Vec<Section>,
+    #[serde(default)]
+    auto_names: Vec<String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -159,7 +161,7 @@ impl Interner {
     }
 }
 
-fn pack(key: &Key, stats: &[SectionStats]) -> Entry {
+fn pack(key: &Key, stats: &[SectionStats], auto_names: &[String]) -> Entry {
     let mut it = Interner::default();
     let sections = stats
         .iter()
@@ -186,11 +188,12 @@ fn pack(key: &Key, stats: &[SectionStats]) -> Entry {
         key: key.0.clone(),
         strings: it.into_strings(),
         sections,
+        auto_names: auto_names.to_vec(),
     }
 }
 
 /// `None` if anything is out of range: the entry is damaged.
-fn unpack(e: Entry) -> Option<Vec<SectionStats>> {
+fn unpack(e: Entry) -> Option<(Vec<SectionStats>, Vec<String>)> {
     let st = &e.strings;
     let get = |i: u32| st.get(i as usize).cloned();
     let pairs = |v: &[u32]| -> Option<HashMap<String, u32>> {
@@ -200,7 +203,8 @@ fn unpack(e: Entry) -> Option<Vec<SectionStats>> {
         }
         pairs.iter().map(|&[s, n]| Some((get(s)?, n))).collect()
     };
-    e.sections
+    let sections: Option<Vec<SectionStats>> = e
+        .sections
         .iter()
         .map(|s| {
             let han: Vec<char> = s.han.chars().collect();
@@ -221,7 +225,8 @@ fn unpack(e: Entry) -> Option<Vec<SectionStats>> {
                 simp_marks: s.simp_marks,
             })
         })
-        .collect()
+        .collect();
+    Some((sections?, e.auto_names))
 }
 
 /// A folder of saved analyses.
@@ -258,9 +263,10 @@ impl Cache {
         self.dir.join(format!("{}{SUFFIX}", key.0))
     }
 
-    /// The saved counts for `key`, one per section; `None` if there are none
-    /// (or they are unreadable, or not for a book of `sections` sections).
-    pub fn get(&self, key: &Key, sections: usize) -> Option<Vec<SectionStats>> {
+    /// The saved counts and pre-discovered names for `key`, one per section;
+    /// `None` if there are none (or they are unreadable, or not for a book of
+    /// `sections` sections).
+    pub fn get(&self, key: &Key, sections: usize) -> Option<(Vec<SectionStats>, Vec<String>)> {
         let path = self.path(key);
         let file = std::fs::File::open(&path).ok()?;
         let entry: Option<Entry> =
@@ -283,9 +289,14 @@ impl Cache {
         }
     }
 
-    /// Save `stats` under `key`, then trim the folder to [`MAX_BYTES`].
+    /// Save `stats` and `auto_names` under `key`, then trim the folder to [`MAX_BYTES`].
     /// Failing to (a full or read-only disk) only means analysing again next time.
-    pub fn put(&self, key: &Key, stats: &[SectionStats]) -> Result<(), String> {
+    pub fn put(
+        &self,
+        key: &Key,
+        stats: &[SectionStats],
+        auto_names: &[String],
+    ) -> Result<(), String> {
         let err = |e: &dyn std::fmt::Display| format!("Analysis cache {}: {e}", self.dir.display());
         std::fs::create_dir_all(&self.dir).map_err(|e| err(&e))?;
         let tmp = self
@@ -297,7 +308,8 @@ impl Cache {
                 flate2::Compression::fast(),
             );
             let mut w = BufWriter::new(gz);
-            serde_json::to_writer(&mut w, &pack(key, stats)).map_err(std::io::Error::other)?;
+            serde_json::to_writer(&mut w, &pack(key, stats, auto_names))
+                .map_err(std::io::Error::other)?;
             w.into_inner().map_err(|e| e.into_error())?.finish()?;
             std::fs::rename(&tmp, self.path(key))
         })();
@@ -438,8 +450,9 @@ mod tests {
         let key = key_of(&book(&[&["我们学习"]]), "m", &[], &[]);
         assert!(cache.get(&key, 3).is_none());
         let stats = sample();
-        cache.put(&key, &stats).unwrap();
-        assert_eq!(cache.get(&key, 3).as_deref(), Some(stats.as_slice()));
+        let names = vec!["萧驰野".to_owned()];
+        cache.put(&key, &stats, &names).unwrap();
+        assert_eq!(cache.get(&key, 3), Some((stats, names)));
         assert_eq!(cache.usage().0, 1);
         // Not for a book with another number of sections; such an entry is dropped.
         assert!(cache.get(&key, 2).is_none());
@@ -501,31 +514,31 @@ mod tests {
         assert!(!cache.path(&key).exists());
 
         // Cut short.
-        cache.put(&key, &stats).unwrap();
+        cache.put(&key, &stats, &[]).unwrap();
         let bytes = std::fs::read(cache.path(&key)).unwrap();
         std::fs::write(cache.path(&key), &bytes[..bytes.len() / 2]).unwrap();
         assert!(cache.get(&key, 3).is_none());
 
         // A string index past the table.
-        let mut e = pack(&key, &stats);
+        let mut e = pack(&key, &stats, &[]);
         e.sections[0].words[0] = e.strings.len() as u32;
         write(&e);
         assert!(cache.get(&key, 3).is_none());
 
         // A list that ends in the middle of an item.
-        let mut e = pack(&key, &stats);
+        let mut e = pack(&key, &stats, &[]);
         e.sections[0].words.pop();
         write(&e);
         assert!(cache.get(&key, 3).is_none());
 
         // Saved under another key's name.
-        let mut e = pack(&key, &stats);
+        let mut e = pack(&key, &stats, &[]);
         e.key = "0".repeat(64);
         write(&e);
         assert!(cache.get(&key, 3).is_none());
 
-        cache.put(&key, &stats).unwrap();
-        assert_eq!(cache.get(&key, 3), Some(stats));
+        cache.put(&key, &stats, &[]).unwrap();
+        assert_eq!(cache.get(&key, 3), Some((stats, Vec::new())));
         std::fs::remove_dir_all(cache.dir()).unwrap();
     }
 
@@ -539,7 +552,7 @@ mod tests {
             .collect();
         let t0 = std::time::SystemTime::now() - std::time::Duration::from_secs(1000);
         for (i, k) in keys.iter().enumerate() {
-            cache.put(k, &stats).unwrap();
+            cache.put(k, &stats, &[]).unwrap();
             let f = std::fs::File::options()
                 .write(true)
                 .open(cache.path(k))

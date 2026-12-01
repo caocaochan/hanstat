@@ -397,8 +397,10 @@ pub fn analyse_file(
     };
     let report = analyze::build_report(&book, &prep, &included, fold_chars);
     let positions = Positions::from_analysis(&book, &prep, &included, &report.word_freq);
-    let have: std::collections::HashSet<String> = user.iter().cloned().collect();
+    let mut have: std::collections::HashSet<String> = user.iter().cloned().collect();
+    have.extend(report.auto_names.iter().cloned());
     let mut names = user;
+    names.extend(report.auto_names.iter().cloned());
     names.extend(
         discover::discover(
             &book,
@@ -486,6 +488,7 @@ mod tests {
                 folding_note: None,
                 stats,
                 user_words: 0,
+                auto_names: Vec::new(),
                 known_words: Vec::new(),
                 cached: false,
             },

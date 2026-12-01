@@ -1,5 +1,12 @@
 # Changelog
 
+## [2026.12.01.11] - 2026-12-01
+
+### Changed
+
+- **Cleaner word segmentation with far fewer fragments and non-word combinations.** The post-segmentation clean-up now checks against curated modern dictionaries (现代汉语规范词典, 现代汉语词典第7版, 國語辭典簡編本 and CC-CEDICT) instead of jieba's uncurated word list, which previously let thousands of fragments (小事化, 不吭, 一刹, 支箭) and ad-hoc combinations slip through. Productive non-dictionary combinations—numbers, dates, clock times and quantifiers (二十三, 一九三一年, 七点, 二楼, 一个), reduplicated adverbs/adjectives with 的/地 (轻轻地, 缓缓地), verb-directional/potential phrases (住下来, 吃下去, 跟不上), noun-locatives (脸上, 桌上, 嘴里), and demonstrative/degree pairs (这种, 很多, 每个)—are split into their parts while normative dictionary words stay whole.
+- **Automatic name pre-discovery and tighter book-term checks.** High-confidence character names are discovered on raw text before segmentation runs, preventing split-name cascades (萧驰野 → 萧驰/野眸, 师青玄 → 师青/玄道) in a single pass and carrying over to reader word highlights. Non-dictionary tokens of any frequency are checked for boundary freedom and cohesion so genuine names and worldbuilding terms stay whole while fragments (脊肉, 跳声, 卡刷开) and glued tokens (波利道, 淡淡道) are split. Across ten Simplified and Traditional novels this reduces distinct words by 5–14% (and hapax words by 9–21%) and more than doubles LTP analysis speed by skipping jieba's dictionary load. Every book is analysed again once, in the background, after this update.
+
 ## [2026.12.01.10] - 2026-12-01
 
 ### Fixed

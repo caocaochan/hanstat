@@ -61,7 +61,6 @@ const NOT_ANALYSIS: &[&str] = &[
     "src/anki.rs",
     "src/anki_connect.rs",
     "src/known.rs",
-    "src/discover.rs",
     "src/child_guard.rs",
     "src/models.rs",
     "src/update.rs",

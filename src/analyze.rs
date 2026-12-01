@@ -130,6 +130,9 @@ pub struct Prepared {
     pub folding_note: Option<&'static str>,
     pub stats: Vec<SectionStats>,
     pub user_words: usize,
+    /// High-confidence book names pre-discovered on raw text and forced during
+    /// segmentation (preventing split-name cascades in one pass).
+    pub auto_names: Vec<String>,
     /// The known words given to the segmenter, as passed in. Compared to see
     /// if the book needs re-segmenting.
     pub known_words: Vec<String>,
@@ -248,38 +251,42 @@ fn analyze_book_impl(
         .collect();
     let resolved = kind.resolve(variant);
     let total: usize = book.sections.iter().map(|s| s.paragraphs.len()).sum();
-    let prepared = |stats: Vec<SectionStats>, cached: bool| Prepared {
+    let prepared = |stats: Vec<SectionStats>, auto_names: Vec<String>, cached: bool| Prepared {
         segmenter_kind: resolved,
         variant,
         folding_note: segment::folding_note(resolved, variant),
         stats,
         user_words: words.len(),
+        auto_names,
         known_words: known_words.to_vec(),
         cached,
     };
     let lookup = |model: &str| {
         let cache = cache?;
         let key = Key::new(book, variant, resolved, model, &words, &known);
-        let stats = cache.get(&key, book.sections.len());
-        if stats.is_some() {
+        let hit = cache.get(&key, book.sections.len());
+        if hit.is_some() {
             progress(total, total);
         }
-        Some((key, stats))
+        Some((key, hit))
     };
     // The model the segmenter is expected to load: enough to find a saved
     // result without loading it.
     let expected = cache.map(|_| segment::model_identity(resolved));
     let mut key = None;
-    if let Some((k, stats)) = expected.as_deref().and_then(lookup) {
-        if let Some(stats) = stats {
-            return Ok(prepared(stats, true));
+    if let Some((k, hit)) = expected.as_deref().and_then(lookup) {
+        if let Some((stats, auto_names)) = hit {
+            return Ok(prepared(stats, auto_names, true));
         }
         key = Some(k);
     }
     if cancelled() {
         return Err(CANCELLED.to_owned());
     }
-    let seg = Segmenter::new(resolved, &words, variant)?.with_known(&known)?;
+    let auto_names = crate::discover::pre_discover_names(book, &words, cancel)
+        .ok_or_else(|| CANCELLED.to_owned())?;
+    let forced: Vec<String> = words.iter().chain(&auto_names).cloned().collect();
+    let seg = Segmenter::new(resolved, &forced, variant)?.with_known(&known)?;
     let done = std::sync::atomic::AtomicUsize::new(0);
     let section_results: Vec<(SectionStats, Vec<String>)> = book
         .sections
@@ -325,13 +332,13 @@ fn analyze_book_impl(
         stats.push(st);
         text.append(&mut ps);
     }
-    let protected: Vec<String> = words.iter().chain(&known).cloned().collect();
+    let protected: Vec<String> = forced.iter().chain(&known).cloned().collect();
     resplit(&mut stats, &protected, &text);
     if let (Some(cache), Some(key)) = (cache, &key) {
         // Not being able to save only means analysing again next time.
-        let _ = cache.put(key, &stats);
+        let _ = cache.put(key, &stats, &auto_names);
     }
-    Ok(prepared(stats, false))
+    Ok(prepared(stats, auto_names, false))
 }
 
 /// Split again the tokens the segmenter invented (see [`lexicon::resplit`]).
@@ -551,6 +558,9 @@ pub struct Report {
     /// See [`SectionStats::unglued`].
     #[serde(skip)]
     pub unglued: HashMap<String, u32>,
+    /// See [`Prepared::auto_names`].
+    #[serde(skip)]
+    pub auto_names: Vec<String>,
 }
 
 fn coverage<T>(sorted: &[(T, u32)], total: u64) -> Vec<Coverage> {
@@ -737,6 +747,7 @@ pub fn build_report(book: &Book, prep: &Prepared, included: &[bool], fold: bool)
         char_freq,
         word_freq,
         unglued: total.unglued,
+        auto_names: prep.auto_names.clone(),
     }
 }
 

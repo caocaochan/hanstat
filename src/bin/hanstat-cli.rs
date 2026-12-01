@@ -1217,7 +1217,8 @@ fn main() {
     };
     let mut r = analyze::build_report(&book, &prep, &included, fold);
     if auto_dict {
-        let known: std::collections::HashSet<String> = words.iter().cloned().collect();
+        let mut known: std::collections::HashSet<String> = words.iter().cloned().collect();
+        known.extend(r.auto_names.iter().cloned());
         let found = hanstat::discover::discover(
             &book,
             &included,
@@ -1254,7 +1255,8 @@ fn main() {
     let discovered: Option<(Vec<hanstat::discover::Candidate>, std::time::Duration)> =
         (known_k.is_some() || add_history || suggest.is_some()).then(|| {
             let t = std::time::Instant::now();
-            let known: std::collections::HashSet<String> = words.iter().cloned().collect();
+            let mut known: std::collections::HashSet<String> = words.iter().cloned().collect();
+            known.extend(r.auto_names.iter().cloned());
             let found = hanstat::discover::discover(
                 &book,
                 &included,
@@ -1264,11 +1266,12 @@ fn main() {
             );
             (found, t.elapsed())
         });
-    // Names are left out of the difficulty: the user dictionary plus the
-    // recommended discovered words, as the GUI does.
+    // Names are left out of the difficulty: the user dictionary, pre-discovered
+    // names, plus the recommended discovered words, as the GUI does.
     let names: Option<std::collections::HashSet<String>> =
         (known_k.is_some() || add_history).then(|| {
             let mut names: std::collections::HashSet<String> = words.iter().cloned().collect();
+            names.extend(r.auto_names.iter().cloned());
             if let Some((found, _)) = &discovered {
                 names.extend(
                     found

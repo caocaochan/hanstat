@@ -2354,7 +2354,8 @@ impl App {
         let (tx, rx) = channel();
         let (book, included, word_freq) =
             (book.clone(), self.included.clone(), r.word_freq.clone());
-        let known: HashSet<String> = self.user_words.iter().cloned().collect();
+        let mut known: HashSet<String> = self.user_words.iter().cloned().collect();
+        known.extend(r.auto_names.iter().cloned());
         let opts = discover::Options::for_report(r);
         let cancel = Arc::new(AtomicBool::new(false));
         let c2 = cancel.clone();
@@ -2554,6 +2555,9 @@ impl App {
         // Names don't count against the difficulty: the user dictionary plus
         // the recommended Suggested words (once discovery has finished).
         let mut names: HashSet<String> = self.user_words.iter().cloned().collect();
+        if let Some(r) = &self.report {
+            names.extend(r.auto_names.iter().cloned());
+        }
         names.extend(
             self.suggestions
                 .iter()
