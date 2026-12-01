@@ -79,6 +79,7 @@ const NOT_ANALYSIS: &[&str] = &[
     "src/dict",
     "src/duchinese",
     "src/secret.rs",
+    "src/startup.rs",
 ];
 
 /// Bundled data that is not read by the analysis: licences and the

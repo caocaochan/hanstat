@@ -51,6 +51,7 @@ mod reader;
 mod reading_stats;
 mod secret;
 mod shortcuts;
+mod startup;
 mod style_scale;
 mod whats_new;
 
@@ -59,7 +60,7 @@ use library_stats::StatsState;
 use shortcuts::{Action, Shortcuts};
 use style_scale::StyleScale;
 
-fn main() -> eframe::Result {
+fn main() -> std::process::ExitCode {
     // hanstat [file...] [--tab overview|characters|words|sections|notes|library|path|stats]
     // Several files are analysed one after another and the last is shown.
     let mut paths = Vec::new();
@@ -97,97 +98,116 @@ fn main() -> eframe::Result {
     }
     // A restart may name a Library copy deleted since: nothing to open.
     let app_dir = hanstat::models::app_dir();
+    startup::install_panic_hook(&app_dir);
     paths.retain(|p| !books::is_gone_in(&app_dir, p));
     // What UiState keeps between runs, the window's size among it (its
     // place is not kept: it opens centred; see `App::place_window`).
     let window_file = app_dir.join("window.ron");
+    let icon = eframe::icon_data::from_png_bytes(include_bytes!("../assets/icon.png"))
+        .expect("bundled icon is a valid PNG");
     // History, profiles and known words are written in the background.
     hanstat::saver::defer();
-    let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_title("夜读")
-            .with_inner_size([1180.0, 800.0])
-            .with_min_inner_size([760.0, 520.0])
-            .with_drag_and_drop(true)
-            // The Wayland app_id (ignored elsewhere), matching the Flatpak's
-            // .desktop file so the desktop shows its name and icon.
-            .with_app_id("io.github.caocaochan.hanstat")
-            // Same image as the exe's icon resource (build.rs, assets/icon.ico).
-            .with_icon(
-                eframe::icon_data::from_png_bytes(include_bytes!("../assets/icon.png"))
-                    .expect("bundled icon is a valid PNG"),
-            ),
-        // egui repaints on every WM_MOVE; with vsync each of those blocks the
-        // OS move loop until vblank, so dragging the window stutters. egui
-        // only repaints on demand, so dropping vsync costs nothing at idle.
-        wgpu_options: eframe::egui_wgpu::WgpuConfiguration {
-            surface: eframe::egui_wgpu::SurfaceConfig {
-                present_mode: eframe::wgpu::PresentMode::AutoNoVsync,
-                ..eframe::egui_wgpu::SurfaceConfig::HIGH_THROUGHPUT
-            },
+    let outcome = startup::run_with_fallback(|attempt, prior_failures, started| {
+        let mut paths = paths.clone();
+        let fallback_name = attempt.fallback_name.map(str::to_owned);
+        let prior = prior_failures.to_vec();
+        let options = eframe::NativeOptions {
+            viewport: egui::ViewportBuilder::default()
+                .with_title("夜读")
+                .with_inner_size([1180.0, 800.0])
+                .with_min_inner_size([760.0, 520.0])
+                .with_drag_and_drop(true)
+                // The Wayland app_id (ignored elsewhere), matching the Flatpak's
+                // .desktop file so the desktop shows its name and icon.
+                .with_app_id("io.github.caocaochan.hanstat")
+                // Same image as the exe's icon resource (build.rs, assets/icon.ico).
+                .with_icon(icon.clone()),
+            // Default attempt drops vsync so dragging the window doesn't stutter
+            // on Windows' modal WM_MOVE loop; fallback attempts switch backends,
+            // relax device limits, and fall back to software rendering if needed.
+            wgpu_options: attempt.to_wgpu_configuration(),
+            // Centred on the primary monitor, then sized on the first frame.
+            centered: true,
+            persist_window: false,
+            persistence_path: Some(window_file.clone()),
             ..Default::default()
-        },
-        // Centred on the primary monitor, then sized on the first frame.
-        centered: true,
-        persist_window: false,
-        persistence_path: Some(window_file),
-        ..Default::default()
-    };
-    let result = eframe::run_native(
-        "hanstat",
-        options,
-        Box::new(move |cc| {
-            install_fonts(&cc.egui_ctx);
-            let saved: Option<UiState> = cc.storage.and_then(|s| eframe::get_value(s, UI_KEY));
-            let mut app = App::default();
-            cc.egui_ctx.set_theme(theme_preference(app.settings.theme));
-            if app.settings.text_scale() != 1.0 {
-                reader::fonts::set_text_scale(&cc.egui_ctx, app.settings.text_scale());
-            }
-            let ui = saved.unwrap_or_default();
-            app.window_size = ui.window_size.map(egui::Vec2::from);
-            app.window_maximized = ui.window_maximized;
-            app.tab = tab.unwrap_or(ui.tab);
-            app.history_tab = ui.history_tab;
-            app.history_sort = ui.history_sort;
-            if ui.library_hide_read && app.columns.cols.filter(HistCol::Read).is_none() {
-                app.columns.cols.set_filter(
-                    HistCol::Read,
-                    library_columns::Filter {
-                        values: false,
-                        ..Default::default()
-                    },
-                );
-                app.columns.save();
-            }
-            app.char_sort = ui.char_sort;
-            app.word_sort = ui.word_sort;
-            app.section_sort = ui.section_sort;
-            app.suggest_sort = ui.suggest_sort;
-            app.shortcuts = Shortcuts::from_saved(&app.settings.shortcuts);
-            app.models = fetch_models(&cc.egui_ctx);
-            app.updater.start(&cc.egui_ctx);
-            app.whats_new_at_start();
-            app.anki_init(&cc.egui_ctx);
-            (app.history, app.history_error) = History::load();
-            app.move_books(&cc.egui_ctx);
-            (app.plan.settings, app.plan.error) = plan::Settings::load();
-            if let Some(t) = history_tab {
-                app.show_history = true;
-                app.history_tab = t;
-            }
-            app.home = paths.is_empty();
-            match paths.len() {
-                0 => {}
-                // As before: a history view asked for stays up.
-                1 if history_tab.is_some() => app.start(paths.pop().unwrap(), cc.egui_ctx.clone()),
-                _ => app.open_files(paths, &cc.egui_ctx),
-            }
-            Ok(Box::new(app))
-        }),
-    );
+        };
+        eframe::run_native(
+            "hanstat",
+            options,
+            Box::new(move |cc| {
+                startup::mark_app_started(&started);
+                install_fonts(&cc.egui_ctx);
+                let saved: Option<UiState> = cc.storage.and_then(|s| eframe::get_value(s, UI_KEY));
+                let mut app = App::default();
+                if let Some(rs) = &cc.wgpu_render_state {
+                    app.graphics = startup::GraphicsInfo::from_adapter_info(
+                        &rs.adapter.get_info(),
+                        fallback_name,
+                        prior,
+                    );
+                }
+                cc.egui_ctx.set_theme(theme_preference(app.settings.theme));
+                if app.settings.text_scale() != 1.0 {
+                    reader::fonts::set_text_scale(&cc.egui_ctx, app.settings.text_scale());
+                }
+                let ui = saved.unwrap_or_default();
+                app.window_size = ui.window_size.map(egui::Vec2::from);
+                app.window_maximized = ui.window_maximized;
+                app.tab = tab.unwrap_or(ui.tab);
+                app.history_tab = ui.history_tab;
+                app.history_sort = ui.history_sort;
+                if ui.library_hide_read && app.columns.cols.filter(HistCol::Read).is_none() {
+                    app.columns.cols.set_filter(
+                        HistCol::Read,
+                        library_columns::Filter {
+                            values: false,
+                            ..Default::default()
+                        },
+                    );
+                    app.columns.save();
+                }
+                app.char_sort = ui.char_sort;
+                app.word_sort = ui.word_sort;
+                app.section_sort = ui.section_sort;
+                app.suggest_sort = ui.suggest_sort;
+                app.shortcuts = Shortcuts::from_saved(&app.settings.shortcuts);
+                app.models = fetch_models(&cc.egui_ctx);
+                app.updater.start(&cc.egui_ctx);
+                app.whats_new_at_start();
+                app.anki_init(&cc.egui_ctx);
+                (app.history, app.history_error) = History::load();
+                app.move_books(&cc.egui_ctx);
+                (app.plan.settings, app.plan.error) = plan::Settings::load();
+                if let Some(t) = history_tab {
+                    app.show_history = true;
+                    app.history_tab = t;
+                }
+                app.home = paths.is_empty();
+                match paths.len() {
+                    0 => {}
+                    // As before: a history view asked for stays up.
+                    1 if history_tab.is_some() => {
+                        app.start(paths.pop().unwrap(), cc.egui_ctx.clone())
+                    }
+                    _ => app.open_files(paths, &cc.egui_ctx),
+                }
+                Ok(Box::new(app))
+            }),
+        )
+    });
     hanstat::saver::flush();
-    result
+    match &outcome {
+        startup::RunOutcome::Ok => std::process::ExitCode::SUCCESS,
+        startup::RunOutcome::StartupError { .. } => {
+            startup::report_fatal(&outcome);
+            std::process::ExitCode::FAILURE
+        }
+        startup::RunOutcome::Panic { .. } => {
+            startup::report_fatal(&outcome);
+            std::process::ExitCode::from(101)
+        }
+    }
 }
 
 /// [`settings::Theme`] for egui, which sets the title bar's colours too.
@@ -899,6 +919,8 @@ struct App {
     removed: Option<Removed>,
     /// The Settings window (⚙ in the status bar).
     settings_window: bool,
+    /// Graphics backend, adapter and driver chosen at startup (shown in Settings).
+    graphics: startup::GraphicsInfo,
     /// The "Reset all reading stats" confirmation is open.
     reset_stats: bool,
     /// Files being checked for Library title matches, or waiting for the user
@@ -1998,6 +2020,7 @@ impl Default for App {
             exists: Exists::default(),
             removed: None,
             settings_window: false,
+            graphics: startup::GraphicsInfo::default(),
             reset_stats: false,
             pending_open: None,
             char_sort: (CharCol::Rank, false),
@@ -3795,6 +3818,93 @@ impl App {
             if let Some(e) = &self.style.error {
                 ui.colored_label(palette::warn(), e);
             }
+            ui.separator();
+            ui.strong("System");
+            egui::Grid::new("settings_system")
+                .num_columns(2)
+                .spacing([12.0, 4.0])
+                .show(ui, |ui| {
+                    ui.label(RichText::new("Version").weak());
+                    ui.label(update::version_string());
+                    ui.end_row();
+
+                    ui.label(RichText::new("System").weak());
+                    ui.label(startup::system_label());
+                    ui.end_row();
+
+                    if !self.graphics.backend.is_empty() {
+                        ui.label(RichText::new("Backend").weak());
+                        let text = match &self.graphics.fallback {
+                            Some(fb) => format!("{} (fallback: {fb})", self.graphics.backend),
+                            None => self.graphics.backend.clone(),
+                        };
+                        let resp = ui.label(text);
+                        if !self.graphics.prior_failures.is_empty() {
+                            resp.on_hover_text(format!(
+                                "Earlier graphics attempts failed:\n{}",
+                                self.graphics.prior_failures.join("\n")
+                            ));
+                        }
+                        ui.end_row();
+                    }
+
+                    if !self.graphics.adapter.is_empty() {
+                        ui.label(RichText::new("Graphics").weak());
+                        let gpu = if self.graphics.device_type.is_empty() {
+                            self.graphics.adapter.clone()
+                        } else {
+                            format!("{} ({})", self.graphics.adapter, self.graphics.device_type)
+                        };
+                        ui.label(gpu);
+                        ui.end_row();
+                    }
+
+                    if !self.graphics.driver.is_empty() {
+                        ui.label(RichText::new("Driver").weak());
+                        ui.label(&self.graphics.driver);
+                        ui.end_row();
+                    }
+                });
+            ui.horizontal(|ui| {
+                if ui
+                    .button("Copy info")
+                    .on_hover_text(
+                        "Copy version, system and graphics details for troubleshooting.",
+                    )
+                    .clicked()
+                {
+                    ctx.copy_text(self.graphics.summary());
+                    self.toast = Some(("Copied system info".into(), now_t + 3.0));
+                }
+                let data_dir = hanstat::models::app_dir();
+                if ui
+                    .button("Open data folder")
+                    .on_hover_text(data_dir.display().to_string())
+                    .clicked()
+                    && let Err(e) = open_with_system(&data_dir)
+                {
+                    self.set_error("system", e);
+                }
+                let crash_log = startup::crash_log_path();
+                let crash_id = egui::Id::unique("settings_crash_log_exists");
+                let crash_exists = match ui.ctx().data(|d| d.get_temp::<(f64, bool)>(crash_id)) {
+                    Some((t, v)) if now_t - t < 2.0 => v,
+                    _ => {
+                        let v = crash_log.is_file();
+                        ui.ctx().data_mut(|d| d.insert_temp(crash_id, (now_t, v)));
+                        v
+                    }
+                };
+                if crash_exists
+                    && ui
+                        .button("Open crash log")
+                        .on_hover_text(crash_log.display().to_string())
+                        .clicked()
+                    && let Err(e) = open_with_system(&crash_log)
+                {
+                    self.set_error("system", e);
+                }
+            });
         });
         self.settings_window &= open;
     }

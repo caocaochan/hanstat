@@ -1,5 +1,12 @@
 # Changelog
 
+## [2026.12.01.04] - 2026-12-01
+
+### Added
+
+- **Graphics fallback and crash reports.** If 夜读 cannot open a window with the default graphics backend, it tries DirectX 12, OpenGL and software rendering automatically (OpenGL and software rendering on Linux; a compatibility mode on macOS). Startup errors and crashes are saved to `crash.log` in the data folder, and Windows shows an error dialog with the details instead of closing silently.
+- **System info in Settings.** The bottom of **Settings** shows the version, system, graphics backend, graphics card and driver, with buttons to copy the summary and open the data folder (and the crash log, if there is one).
+
 ## [2026.12.01.03] - 2026-12-01
 
 ### Added
