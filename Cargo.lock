@@ -2284,7 +2284,7 @@ dependencies = [
 
 [[package]]
 name = "hanstat"
-version = "2026.1201.11"
+version = "2026.1201.12"
 dependencies = [
  "aho-corasick",
  "candle-core",

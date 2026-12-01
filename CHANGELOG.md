@@ -1,5 +1,11 @@
 # Changelog
 
+## [2026.12.01.12] - 2026-12-01
+
+### Fixed
+
+- **Fragments of idioms and longer words no longer pass as rare book names.** A one-off fragment such as 鹅毛大 (next to 鹅毛大雪), 不驯 (桀骜不驯), 幸灾乐 (幸灾乐祸), 物归原 (物归原主) or 心猿 (心猿意马) previously survived because its occurrences inside the longer word inflated its raw-text count. Rare non-dictionary tokens now discount hits inside longer tokens, require at least three standalone hits when emitted only once, split pronoun-prefixed forms (她爸), and always split numeral and directional combinations (十三话, 两万三千, 停顿下来) regardless of cohesion. Every book is analysed again once, in the background, after this update.
+
 ## [2026.12.01.11] - 2026-12-01
 
 ### Changed

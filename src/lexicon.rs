@@ -291,9 +291,9 @@ const FREQ_OOV_MIN_DEPENDENCY: f64 = 0.20;
 /// after `里`, `跳声` after `心`, `萧驰` before `野`).
 const FRAG_MAX_NEIGHBOR_SHARE: f64 = 0.75;
 
-/// Particles/function characters that never start or end a real OOV name/term.
+/// Particles/function characters and pronouns that never start or end a real OOV name/term.
 const OOV_EDGE_STOP: &str =
-    "的了着著地得过吗呢吧啊呀么嘛哦是在和与就都也又还很被把将从向对给让跟这那些个为";
+    "的了着著地得过吗呢吧啊呀么嘛哦是在和与就都也又还很被把将从向对给让跟这那些个为我你他她它咱您";
 /// Common particles/dialogue verbs ignored when testing if one neighbour makes
 /// a token look like a fragment (so `慌不迭` always before `地` stays whole).
 const FRAG_IGNORE: &str = "的了着著地得过吗呢吧啊呀么嘛哦是在和与就都也又还很被把将从向对给让跟这那些个为道说问笑看听来去一不没有";
@@ -619,12 +619,53 @@ fn keep_oov_tokens<'a>(
             },
         );
 
+    // Count how often each eligible rare candidate occurs strictly inside a
+    // longer token already produced by the book (`鹅毛大` inside `鹅毛大雪`,
+    // `幸灾乐` inside `幸灾乐祸`, `不驯` inside `桀骜不驯`), so raw-text hits
+    // from the longer word cannot inflate a fragment into a "recurring name".
+    let eligible_rare: HashSet<&str> = eligible
+        .iter()
+        .copied()
+        .filter(|w| counts.get(*w).copied().unwrap_or(0) < KEEP_MIN)
+        .collect();
+    let mut inside_longer: HashMap<&str, u32> = HashMap::new();
+    if !eligible_rare.is_empty() {
+        for (longer, &cnt) in counts {
+            if !longer.chars().all(crate::chars::is_han) {
+                continue;
+            }
+            let offs: Vec<usize> = longer
+                .char_indices()
+                .map(|(i, _)| i)
+                .chain([longer.len()])
+                .collect();
+            let n = offs.len() - 1;
+            if n < 3 {
+                continue;
+            }
+            for len in 2..=4.min(n - 1) {
+                for i in 0..=n - len {
+                    let sub = &longer[offs[i]..offs[i + len]];
+                    if let Some(&key) = eligible_rare.get(sub) {
+                        *inside_longer.entry(key).or_default() += cnt;
+                    }
+                }
+            }
+        }
+    }
+
     let count = |p: &str| f[index[p]];
     eligible
         .into_iter()
         .filter(|&w| {
             let n = count(w);
             if n == 0 {
+                return false;
+            }
+            let ws = script::fold_t2s(w);
+            // Morphological combinations (二十三, 十三话, 两万三千, 停顿下来,
+            // 轻轻地, 脸上) are always split regardless of internal dependency.
+            if is_morphological_combo(&ws) {
                 return false;
             }
             let slot = cand_slot[index[w]];
@@ -650,17 +691,13 @@ fn keep_oov_tokens<'a>(
                     })
                     .fold(f64::INFINITY, f64::min)
             };
-            let ws = script::fold_t2s(w);
-            // Morphological combinations (e.g. 二十三, 轻轻地, 脸上, 住下来) are split
-            // unless they have very strong name-like cohesion (e.g. 半月 as a name).
-            if is_morphological_combo(&ws) && dep < 0.55 {
-                return false;
-            }
             let tok_cnt = counts.get(w).copied().unwrap_or(0);
             if tok_cnt >= KEEP_MIN {
                 dep >= FREQ_OOV_MIN_DEPENDENCY
             } else {
-                n >= NAME_MIN_TEXT
+                let standalone_n = n.saturating_sub(inside_longer.get(w).copied().unwrap_or(0));
+                standalone_n >= NAME_MIN_TEXT
+                    && (tok_cnt >= 2 || standalone_n >= 3)
                     && dep >= NAME_MIN_DEPENDENCY
                     && l.distinct() >= 2
                     && r.distinct() >= 2
@@ -1066,5 +1103,27 @@ mod tests {
         assert_eq!(m["脊肉"], ["脊", "肉"]);
         assert_eq!(m["卡刷开"], ["卡", "刷", "开"]);
         assert_eq!(m["波利道"], ["波利", "道"]);
+    }
+
+    #[test]
+    fn fragments_of_longer_words_and_high_dep_combos_are_split() {
+        // 鹅毛大 appears once standalone and once inside 鹅毛大雪; 十三话 appears
+        // twice (TOC + body) with dep=1.0; 她爸 starts with a pronoun.
+        let text: Vec<String> = [
+            "真是鹅毛大的雪花连成一片",
+            "就变成了鹅毛大雪落满头",
+            "目录第十三话开始",
+            "正文第十三话完",
+            "问她爸去哪",
+            "看她爸回家",
+        ]
+        .map(String::from)
+        .into();
+        let c = counts(&[("鹅毛大", 1), ("鹅毛大雪", 1), ("十三话", 2), ("她爸", 2)]);
+        let m = resplit_map(&c, &[], &text);
+        assert_eq!(m["鹅毛大"], ["鹅毛", "大"]);
+        assert_eq!(m["十三话"], ["十", "三", "话"]);
+        assert_eq!(m["她爸"], ["她", "爸"]);
+        assert!(!m.contains_key("鹅毛大雪"));
     }
 }
