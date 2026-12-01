@@ -362,18 +362,32 @@ impl Reader {
 
     /// Where the page settled this frame.
     pub(super) fn stats_place(&mut self, l: &Arc<ChapterLayout>) {
-        // A search result shown: reading is still where it was.
-        if self.peek.is_some() {
-            return;
-        }
-        let now = rs::now();
-        let p = Place {
+        self.stats_place_at(Place {
             spine: self.spine,
             page: self.page,
             han: l.page_han(self.page),
             chapter_han: l.han_total,
             layout: Arc::as_ptr(l) as usize,
-        };
+        });
+    }
+
+    /// Where the Visual Novel slide settled this frame.
+    pub(super) fn stats_place_vn(&mut self, vn: &Arc<super::vn::VnChapter>, slide: usize) {
+        self.stats_place_at(Place {
+            spine: self.spine,
+            page: slide,
+            han: vn.slide_han(slide),
+            chapter_han: vn.han_total,
+            layout: Arc::as_ptr(vn) as usize,
+        });
+    }
+
+    fn stats_place_at(&mut self, p: Place) {
+        // A search result shown: reading is still where it was.
+        if self.peek.is_some() {
+            return;
+        }
+        let now = rs::now();
         let chapters = self.chapters.clone();
         let between = move |r: std::ops::Range<usize>| -> u64 {
             let c = chapters.lock().unwrap();
@@ -733,6 +747,52 @@ impl Reader {
             p.rect_filled(r, 0.0, th.accent.gamma_multiply(0.75));
             let area = Rect::from_min_max(pos2(x0, yy - 4.0), pos2(x1, first.bottom() + 2.0));
             out.push((area, hover.clone(), false));
+        }
+        out
+    }
+
+    /// Draw the session stats line cleanly along the foot of the Visual Novel
+    /// viewport (leaving center room for the slide counter).
+    pub(super) fn draw_vn_stats_line(
+        ui: &egui::Ui,
+        th: &Theme,
+        area: Rect,
+        line: &Line,
+        font: &FontId,
+    ) -> Vec<(Rect, String, bool)> {
+        let p = ui.painter();
+        let mut out = Vec::new();
+        let pad_x = 24.0;
+        let y = area.bottom() - 16.0;
+        let room = (area.width() / 2.0 - pad_x - 52.0).max(40.0);
+        let fit = |a: &str, b: &str| -> Option<std::sync::Arc<egui::Galley>> {
+            [a, b]
+                .into_iter()
+                .map(|s| p.layout_no_wrap(s.to_owned(), font.clone(), th.muted))
+                .find(|gal| gal.size().x <= room)
+        };
+        if let Some(gal) = fit(&line.left, &line.left_short) {
+            let pos = pos2(area.left() + pad_x, y - gal.size().y / 2.0);
+            let r = Rect::from_min_size(pos, gal.size());
+            p.galley(pos, gal, th.muted);
+            out.push((r, line.left_hover.clone(), true));
+        }
+        if let Some((full, short, hover)) = &line.right
+            && let Some(gal) = fit(full, short)
+        {
+            let pos = pos2(area.right() - pad_x - gal.size().x, y - gal.size().y / 2.0);
+            let r = Rect::from_min_size(pos, gal.size());
+            p.galley(pos, gal, th.muted);
+            out.push((r, hover.clone(), false));
+        }
+        if let Some((f, hover)) = &line.goal {
+            let x0 = area.left();
+            let x1 = area.right();
+            let yy = area.bottom() - 2.0;
+            let r = Rect::from_min_max(pos2(x0, yy), pos2(x0 + (x1 - x0) * f, yy + 2.0));
+            p.rect_filled(r, 0.0, th.accent.gamma_multiply(0.75));
+            let hit = Rect::from_min_max(pos2(x0, yy - 4.0), pos2(x1, area.bottom()));
+            out.push((hit, hover.clone(), false));
         }
         out
     }

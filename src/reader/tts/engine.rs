@@ -508,9 +508,12 @@ fn save(path: &Path, bytes: &[u8]) -> Result<(), Fail> {
 /// What the UI asks the player.
 pub enum Cmd {
     /// Read from the sentence holding (or after) character `src` of chapter `spine`.
+    /// When `stop_at` is `Some(end)`, playback stops cleanly once sentences at or
+    /// beyond `end` are reached (still prefetching ahead into the audio cache).
     Play {
         spine: usize,
         src: u32,
+        stop_at: Option<u32>,
     },
     Pause,
     Resume,
@@ -701,6 +704,8 @@ struct Player {
     /// After a speed change: the sentence heard is queued again from this
     /// share of it.
     resume_at: Option<((usize, usize), f32)>,
+    /// Optional end boundary (`spine, end_src`) for single-slide VN playback.
+    stop_at: Option<(usize, u32)>,
 }
 
 /// The clock of the clip heard: `old` while it is still right to within a
@@ -762,6 +767,7 @@ impl Player {
             clock: None,
             playback: 1.0,
             resume_at: None,
+            stop_at: None,
         }
     }
 
@@ -949,8 +955,13 @@ impl Player {
 
     fn command(&mut self, c: Cmd) {
         match c {
-            Cmd::Play { spine, src } => {
+            Cmd::Play {
+                spine,
+                src,
+                stop_at,
+            } => {
                 self.resume_at = None;
+                self.stop_at = stop_at.map(|end| (spine, end));
                 self.error = None;
                 self.needs_setup = false;
                 self.closing = None;
@@ -960,9 +971,11 @@ impl Player {
                 self.output.as_ref().unwrap().clear();
                 // A short heading alone can finish before the following
                 // cloned sentence is ready. Buffer a few seconds first
-                // (not needed when playing local DuChinese chapter audio).
+                // (not needed when playing local DuChinese chapter audio or a
+                // single VN slide).
                 let using_du = self.du_sentences(spine).is_some();
-                self.buffering = !using_du
+                self.buffering = stop_at.is_none()
+                    && !using_du
                     && self
                         .speech
                         .local
@@ -1032,6 +1045,7 @@ impl Player {
                         self.command(Cmd::Play {
                             spine,
                             src: r.start,
+                            stop_at: None,
                         });
                         if paused {
                             self.command(Cmd::Pause);
@@ -1057,7 +1071,11 @@ impl Player {
                         self.du_decoded = None;
                     }
                     if let Some((spine, src, paused)) = restart {
-                        self.command(Cmd::Play { spine, src });
+                        self.command(Cmd::Play {
+                            spine,
+                            src,
+                            stop_at: None,
+                        });
                         if paused {
                             self.command(Cmd::Pause);
                         }
@@ -1133,7 +1151,11 @@ impl Player {
             }
         };
         let paused = self.state == State::Paused;
-        self.command(Cmd::Play { spine, src });
+        self.command(Cmd::Play {
+            spine,
+            src,
+            stop_at: None,
+        });
         if paused {
             self.command(Cmd::Pause);
         }
@@ -1196,6 +1218,7 @@ impl Player {
                 self.command(Cmd::Play {
                     spine,
                     src: r.start,
+                    stop_at: None,
                 });
                 if paused {
                     self.command(Cmd::Pause);
@@ -1264,6 +1287,22 @@ impl Player {
                 Some(Some(a)) => a,
             };
             self.cursor = Some(at);
+            if let Some((end_spine, end_src)) = self.stop_at {
+                let past = at.0 != end_spine
+                    || self
+                        .sentences(at.0)
+                        .and_then(|s| s.get(at.1).cloned())
+                        .is_none_or(|r| r.start >= end_src);
+                if past {
+                    // Still prefetch the upcoming sentences into the cache so
+                    // the next VN step speaks instantaneously.
+                    if self.availability == Availability::Ready && !self.pool.workers.is_empty() {
+                        self.ask(at);
+                    }
+                    self.cursor = None;
+                    return;
+                }
+            }
             if out.queued().is_empty() {
                 // Nothing playing: the sentence waited for is shown.
                 self.heard = Some(at);

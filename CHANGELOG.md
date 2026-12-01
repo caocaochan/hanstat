@@ -1,5 +1,12 @@
 # Changelog
 
+## [2026.12.01.06] - 2026-12-01
+
+### Added
+
+- **Visual novel mode in the reader.** Switch to **VN** from the reader bar or **Aa › Reading mode** to read one sentence, dialogue exchange or paragraph at a time inside a centred or bottom-docked card, in both horizontal and vertical (`vertical-rl`) text. Works with every theme, word highlight, popup dictionary, quote export, book search, DuChinese blurred translation (tucked cleanly under the sentence it translates), reading statistics and read-aloud.
+- **Ghost context lines, typewriter reveal, Backlog and voiced stepping.** Visual novel mode shows dimmed previous line(s) beside or above the active card (clickable to jump back and hoverable for dictionary lookup), animates text at a configurable speed (default 50 ch/s, or off for instant display; pressing Space/Click mid-reveal completes the line first), keeps chapter illustrations in the stage (**H** hides the card), opens a chapter **Backlog** with **L** (with per-line jump and audio replay), translates or toggles spoilers with **T**, replays voice with **R**, and adds an optional **Voice on step** setting so read-aloud speaks one card at a time and waits for you to advance.
+
 ## [2026.12.01.05] - 2026-12-01
 
 ### Changed

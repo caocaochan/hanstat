@@ -882,6 +882,23 @@ impl Tts {
 
     /// Read from the sentence holding character `src` of chapter `spine`.
     pub fn play_from(&mut self, spine: usize, src: u32, s: &TtsSettings) {
+        self.play_impl(spine, src, None, s);
+    }
+
+    /// Read the sentences within `src..end` of chapter `spine`, prefetching
+    /// upcoming sentences into the cache and stopping cleanly at `end`
+    /// (for Visual Novel voice-on-step mode and Backlog replay).
+    pub fn play_until(&mut self, spine: usize, src: u32, end: u32, s: &TtsSettings) {
+        self.play_impl(spine, src, Some(end), s);
+    }
+
+    /// Whether a voice or DuChinese native audio is ready to speak `spine`
+    /// without opening a setup prompt.
+    pub fn can_speak(&self, spine: usize, s: &TtsSettings) -> bool {
+        self.du_active_at(spine, s) || self.client_ready(s)
+    }
+
+    fn play_impl(&mut self, spine: usize, src: u32, stop_at: Option<u32>, s: &TtsSettings) {
         self.paused_by_popup = false;
         self.paused_until = None;
         if s.source == Source::Azure && !self.du_active_at(spine, s) {
@@ -894,7 +911,11 @@ impl Tts {
         self.last_at = None;
         self.poll(s);
         if let Some(e) = &self.engine {
-            e.send(Cmd::Play { spine, src });
+            e.send(Cmd::Play {
+                spine,
+                src,
+                stop_at,
+            });
         }
         self.now.state = State::Loading;
         self.now.needs_setup = false;

@@ -511,7 +511,11 @@ fn reader_plays_the_cached_sentence_before_requesting_setup() {
     engine.send(Cmd::Availability(Availability::Setup(
         "Set up the voice.".into(),
     )));
-    engine.send(Cmd::Play { spine: 0, src: 0 });
+    engine.send(Cmd::Play {
+        spine: 0,
+        src: 0,
+        stop_at: None,
+    });
     let deadline = std::time::Instant::now() + Duration::from_secs(8);
     let mut highlighted = false;
     loop {

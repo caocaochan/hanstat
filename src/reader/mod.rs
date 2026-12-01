@@ -28,6 +28,7 @@ mod tracker;
 mod translate;
 mod tree;
 mod tts;
+mod vn;
 mod words;
 pub(crate) use stats_ui::mins as stats_mins;
 pub(crate) use tts::audiobook::hbook;
@@ -137,6 +138,10 @@ struct Settings {
     spread: bool,
     /// Traditional vertical-rl reading mode on a landscape page.
     vertical: bool,
+    /// Reading presentation: traditional pages or Visual Novel cards.
+    view_mode: vn::ViewMode,
+    /// Visual Novel reading mode settings.
+    vn: vn::VnSettings,
     /// The menu bar shows only with the pointer at the top of the window,
     /// over the pages, which are laid out as if it weren't there.
     autohide_bar: bool,
@@ -198,6 +203,8 @@ impl Default for Settings {
             page_height: None,
             spread: true,
             vertical: false,
+            view_mode: vn::ViewMode::Pages,
+            vn: vn::VnSettings::default(),
             autohide_bar: false,
             theme: theme::THEMES[0].id.to_owned(),
             popup_theme: popup::SAME_AS_PAGES.to_owned(),
@@ -287,6 +294,12 @@ struct Probe {
     /// The pages shown: (page, flow → screen offset).
     sides: Vec<(usize, Vec2)>,
     text_menu: [Option<Rect>; 2],
+    /// The top bar's VN mode toggle button.
+    vn_btn: Option<Rect>,
+    /// The active VN dialogue card rect.
+    vn_card: Option<Rect>,
+    /// The VN Backlog button rect.
+    vn_backlog_btn: Option<Rect>,
 }
 
 /// Cached widths and formatted lengths for the Contents menu.
@@ -457,6 +470,8 @@ pub struct Reader {
     page_area: Option<Rect>,
     /// DuChinese sentence translations revealed by clicking: `(spine, spoiler_id)`.
     revealed_spoilers: HashSet<(usize, u32)>,
+    /// Visual Novel mode state (slide index, caches, reveal timer, backlog).
+    vn: vn::VnState,
 }
 
 impl Drop for Reader {
@@ -622,6 +637,7 @@ impl Reader {
             chapter_names,
             page_area: None,
             revealed_spoilers: HashSet::new(),
+            vn: vn::VnState::default(),
             tracker,
             stats_open: false,
             stats: stats_ui::Cache::default(),
@@ -774,6 +790,23 @@ impl Reader {
                 offset: *o,
             },
             Target::Last | Target::Anchor(_) | Target::Src(_) => {
+                if self.settings.view_mode == vn::ViewMode::VisualNovel
+                    && let Some(vn_ch) = self
+                        .vn
+                        .cached_chapter(self.spine, self.settings.vn.slice_opts())
+                    && !vn_ch.slides.is_empty()
+                {
+                    let idx = match t {
+                        Target::Last => vn_ch.slides.len() - 1,
+                        Target::Anchor(a) => vn_ch.slide_of_anchor(a).unwrap_or(0),
+                        Target::Src(s) => vn_ch.slide_of_src(*s).unwrap_or(vn_ch.slides.len() - 1),
+                        Target::Offset(_) | Target::ReflowSrc { .. } => unreachable!(),
+                    };
+                    return Position {
+                        spine: self.spine,
+                        offset: vn_ch.slide_offset(idx),
+                    };
+                }
                 if let Some(l) = self.layouts.get(&self.spine)
                     && !l.pages.is_empty()
                 {
@@ -932,6 +965,7 @@ impl Reader {
         }
         self.layouts.clear();
         self.layout_work = None;
+        self.vn.invalidate_layouts();
     }
 
     /// Fonts as chosen; reinstalled when the choice changes. `None` until the
@@ -1309,10 +1343,20 @@ impl Reader {
             }
             if e.spine == self.spine
                 && let Some(f) = &e.fragment
-                && let Some(l) = self.layouts.get(&self.spine)
-                && l.page_of_anchor(f).is_some_and(|p| p > self.page)
             {
-                break;
+                if self.settings.view_mode == vn::ViewMode::VisualNovel {
+                    if let Some(vn_ch) = self
+                        .vn
+                        .cached_chapter(self.spine, self.settings.vn.slice_opts())
+                        && vn_ch.slide_of_anchor(f).is_some_and(|s| s > self.vn.slide)
+                    {
+                        break;
+                    }
+                } else if let Some(l) = self.layouts.get(&self.spine)
+                    && l.page_of_anchor(f).is_some_and(|p| p > self.page)
+                {
+                    break;
+                }
             }
             best = Some(i);
         }
@@ -1562,6 +1606,7 @@ impl Reader {
             || self.dicts.open
             || self.dict.cards.setup_open
             || self.quote_export.is_some()
+            || self.vn.backlog_open
             || self.error.is_some();
         // A search result shown isn't reading: its time doesn't count.
         self.stats_frame(&ctx, menus_open);
@@ -1601,6 +1646,8 @@ impl Reader {
                 self.tts.close_local_window();
             } else if self.quote_export.is_some() {
                 self.quote_export = None;
+            } else if self.vn.backlog_open {
+                self.vn.backlog_open = false;
             } else if self.dict.cards.setup_open {
                 self.dict.cards.setup_open = false;
             } else if self.dicts.open {
@@ -1624,6 +1671,13 @@ impl Reader {
         {
             self.stats_toggle();
         }
+        if self.vn.backlog_open
+            && !child_popup
+            && !ctx.text_edit_focused()
+            && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::L))
+        {
+            self.vn.backlog_open = false;
+        }
         let lookup_key = self.settings.lookup_key;
         let key_held = ctx.input(|i| lookup_key.held(&i.modifiers));
         let mut geom_for_keys: Option<Geometry> = self.last_geom;
@@ -1637,14 +1691,16 @@ impl Reader {
             self.probe.aa = None;
             self.probe.bar = None;
             self.probe.back_bar = None;
+            self.probe.vn_btn = None;
         }
         if self.settings.autohide_bar {
             // Over the pages, so they stay where they are whether it shows
             // or not. The bar's panels and windows keep it shown (the
-            // read-aloud windows are drawn from it); the text menu doesn't.
+            // read-aloud windows are drawn from it); the text menu and VN
+            // backlog don't.
             let screen = ui.max_rect();
             let bar_menus = menus_open
-                && (!text_menu_open
+                && (!(text_menu_open || self.vn.backlog_open)
                     || self.settings_open
                     || self.stats_open
                     || self.tts.panel_open
@@ -1691,6 +1747,24 @@ impl Reader {
             let area = ui.max_rect();
             self.page_area = Some(area);
             ui.painter().rect_filled(area, 0.0, th.desk);
+            if self.settings.view_mode == vn::ViewMode::VisualNovel {
+                self.show_vn(
+                    ui,
+                    &ctx,
+                    th,
+                    area,
+                    now,
+                    menus_open,
+                    popup_was_open,
+                    text_input_busy,
+                    lookup_key,
+                    key_held,
+                    text_menu_id,
+                    text_menu_open,
+                    play_page,
+                );
+                return;
+            }
             let g = self.geometry(area);
             geom_for_keys = Some(g);
             // While the window is being resized, the pages laid out before stay
@@ -2241,7 +2315,8 @@ impl Reader {
         let over_dict = ctx
             .pointer_hover_pos()
             .is_some_and(|p| self.dict.contains(p) || self.translator.contains(p));
-        if let Some(g) = geom_for_keys
+        let is_vn = self.settings.view_mode == vn::ViewMode::VisualNovel;
+        if (is_vn || geom_for_keys.is_some())
             && !ctx.text_edit_focused()
             && !egui::Popup::is_any_open(&ctx)
             && !self.settings_open
@@ -2266,6 +2341,34 @@ impl Reader {
             }
             if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::P)) {
                 self.stats_toggle();
+            }
+            if is_vn {
+                let (backlog, hide, translate, replay) = ctx.input_mut(|i| {
+                    (
+                        i.consume_key(egui::Modifiers::NONE, Key::L),
+                        i.consume_key(egui::Modifiers::NONE, Key::H),
+                        i.consume_key(egui::Modifiers::NONE, Key::T),
+                        i.consume_key(egui::Modifiers::NONE, Key::R),
+                    )
+                });
+                if backlog {
+                    self.dict.close();
+                    self.translator.close();
+                    self.vn.backlog_open = true;
+                    self.vn.backlog_scroll_bottom = true;
+                }
+                if hide {
+                    self.vn.card_hidden = !self.vn.card_hidden;
+                }
+                if translate {
+                    let anchor = self
+                        .page_area
+                        .map_or(ctx.content_rect().center(), |r| r.center());
+                    self.vn_translate_or_spoiler(&ctx, anchor);
+                }
+                if replay {
+                    self.vn_replay_slide();
+                }
             }
             // Read aloud: Ctrl+← → by sentences, K pauses (as video players do;
             // Ctrl+Space switches Chinese input methods).
@@ -2295,7 +2398,8 @@ impl Reader {
             let (fwd, back, home, end, esc, wheel) = ctx.input_mut(|i| {
                 let fwd = [fwd_arrow, Key::ArrowDown, Key::PageDown, Key::Space]
                     .iter()
-                    .any(|k| i.consume_key(egui::Modifiers::NONE, *k));
+                    .any(|k| i.consume_key(egui::Modifiers::NONE, *k))
+                    || (is_vn && i.consume_key(egui::Modifiers::NONE, Key::Enter));
                 let back = [back_arrow, Key::ArrowUp, Key::PageUp, Key::Backspace]
                     .iter()
                     .any(|k| i.consume_key(egui::Modifiers::NONE, *k))
@@ -2323,39 +2427,60 @@ impl Reader {
             let over_search = ctx
                 .pointer_hover_pos()
                 .is_some_and(|p| self.search.rect.is_some_and(|r| r.contains(p)));
-            let wheel = if over_dict || over_search { 0.0 } else { wheel };
+            let wheel = if over_dict || over_search || (is_vn && self.vn.wheel_consumed) {
+                0.0
+            } else {
+                wheel
+            };
             if fwd || back || home || end || wheel != 0.0 {
                 self.dict.close();
                 self.translator.close();
             }
-            if fwd {
-                self.next(&g);
+            if is_vn {
+                if fwd {
+                    self.vn_next(now);
+                }
+                if back {
+                    self.vn_prev(now);
+                }
+                if home {
+                    self.vn_home(now);
+                }
+                if end {
+                    self.vn_end(now);
+                }
+            } else if let Some(g) = geom_for_keys {
+                if fwd {
+                    self.next(&g);
+                }
+                if back {
+                    self.prev(&g);
+                }
+                if home {
+                    self.turned_at = self.now;
+                    self.tracker.jumped();
+                    self.target = None;
+                    self.page = 0;
+                    self.offset = 0;
+                    self.sync_position(true);
+                }
+                if end
+                    && let Some(l) = self.layouts.get(&self.spine)
+                    && !l.pages.is_empty()
+                {
+                    let step = self.step(&g);
+                    self.turned_at = self.now;
+                    self.tracker.jumped();
+                    self.target = None;
+                    let last = l.pages.len() - 1;
+                    self.page = last - last % step;
+                    self.offset = l.page_offset(self.page);
+                    self.sync_position(true);
+                }
             }
-            if back {
-                self.prev(&g);
-            }
-            if home {
-                self.turned_at = self.now;
-                self.tracker.jumped();
-                self.target = None;
-                self.page = 0;
-                self.offset = 0;
-                self.sync_position(true);
-            }
-            if end
-                && let Some(l) = self.layouts.get(&self.spine)
-                && !l.pages.is_empty()
-            {
-                let step = self.step(&g);
-                self.turned_at = self.now;
-                self.tracker.jumped();
-                self.target = None;
-                let last = l.pages.len() - 1;
-                self.page = last - last % step;
-                self.offset = l.page_offset(self.page);
-                self.sync_position(true);
-            }
-            if esc && self.selection.take().is_some() {
+            if esc && is_vn && self.vn.card_hidden {
+                self.vn.card_hidden = false;
+            } else if esc && self.selection.take().is_some() {
                 self.selection_anchor = None;
             } else if esc && self.search.open {
                 // Esc with the sidebar shown closes it, not the book.
@@ -2368,10 +2493,18 @@ impl Reader {
             }
             self.scroll += wheel;
             if self.scroll.abs() >= 60.0 {
-                if self.scroll < 0.0 {
-                    self.next(&g);
-                } else {
-                    self.prev(&g);
+                if is_vn {
+                    if self.scroll < 0.0 {
+                        self.vn_next(now);
+                    } else {
+                        self.vn_prev(now);
+                    }
+                } else if let Some(g) = geom_for_keys {
+                    if self.scroll < 0.0 {
+                        self.next(&g);
+                    } else {
+                        self.prev(&g);
+                    }
                 }
                 self.scroll = 0.0;
             } else if wheel == 0.0 {
@@ -2531,6 +2664,7 @@ impl Reader {
         // If the reader moves into this chapter, layout continues from here.
         let next = self.spine + 1;
         if open
+            && self.settings.view_mode == vn::ViewMode::Pages
             && self.target.is_none()
             && next < self.epub.spine.len()
             && self.layouts.contains_key(&self.spine)
@@ -2646,29 +2780,60 @@ impl Reader {
                     self.dirty = true;
                 }
                 ui.separator();
-                let before = self.settings.spread;
-                ui.add_enabled_ui(!self.settings.vertical, |ui| {
-                    let spread_tip = if self.settings.vertical {
-                        "Vertical mode uses one landscape page"
-                    } else {
-                        "Two pages side by side, when the window is wide enough"
-                    };
-                    ui.selectable_value(
-                        &mut self.settings.spread,
-                        true,
-                        RichText::new("Two pages").size(14.0),
+                let before_spread = self.settings.spread;
+                let before_mode = self.settings.view_mode;
+                let vn_btn = ui
+                    .selectable_label(
+                        self.settings.view_mode == vn::ViewMode::VisualNovel,
+                        RichText::new("VN").size(14.0),
                     )
-                    .on_hover_text(spread_tip)
-                    .on_disabled_hover_text("Vertical mode uses one landscape page");
-                    ui.selectable_value(
-                        &mut self.settings.spread,
-                        false,
-                        RichText::new("One page").size(14.0),
-                    )
-                    .on_hover_text("Show a single page")
-                    .on_disabled_hover_text("Vertical mode uses one landscape page");
-                });
-                if self.settings.spread != before {
+                    .on_hover_text("Visual novel mode: one sentence or dialogue card at a time");
+                if vn_btn.clicked() {
+                    self.settings.view_mode = vn::ViewMode::VisualNovel;
+                }
+                #[cfg(test)]
+                {
+                    self.probe.vn_btn = Some(vn_btn.rect);
+                }
+                if self.settings.vertical {
+                    if ui
+                        .selectable_label(
+                            self.settings.view_mode == vn::ViewMode::Pages,
+                            RichText::new("Page").size(14.0),
+                        )
+                        .on_hover_text("Vertical landscape page")
+                        .clicked()
+                    {
+                        self.settings.view_mode = vn::ViewMode::Pages;
+                    }
+                } else {
+                    if ui
+                        .selectable_label(
+                            self.settings.view_mode == vn::ViewMode::Pages && self.settings.spread,
+                            RichText::new("Two pages").size(14.0),
+                        )
+                        .on_hover_text("Two pages side by side, when the window is wide enough")
+                        .clicked()
+                    {
+                        self.settings.view_mode = vn::ViewMode::Pages;
+                        self.settings.spread = true;
+                    }
+                    if ui
+                        .selectable_label(
+                            self.settings.view_mode == vn::ViewMode::Pages && !self.settings.spread,
+                            RichText::new("One page").size(14.0),
+                        )
+                        .on_hover_text("Show a single page")
+                        .clicked()
+                    {
+                        self.settings.view_mode = vn::ViewMode::Pages;
+                        self.settings.spread = false;
+                    }
+                }
+                if self.settings.view_mode != before_mode {
+                    self.on_view_mode_changed(before_mode);
+                    self.dirty = true;
+                } else if self.settings.spread != before_spread {
                     self.dirty = true;
                 }
                 ui.separator();
@@ -3032,6 +3197,9 @@ impl Reader {
             );
             let before_page = (self.settings.page_width, self.settings.page_height);
             let before_words = self.settings.words.clone();
+            let before_mode = self.settings.view_mode;
+            let before_vn = self.settings.vn.clone();
+            let before_slice_opts = self.settings.vn.slice_opts();
             let fams = fonts::families();
             egui::Grid::new("reader-settings").num_columns(2).spacing([12.0, 8.0]).show(ui, |ui| {
                 ui.label("Theme");
@@ -3224,30 +3392,49 @@ impl Reader {
                 ui.end_row();
                 let area = self.page_area.unwrap_or_else(|| ui.ctx().content_rect());
                 let bounds = page_bounds(&self.settings, area);
+                let is_vn = self.settings.view_mode == vn::ViewMode::VisualNovel;
                 page_dimension_row(
                     ui,
-                    "Page width",
+                    if is_vn { "Card width" } else { "Page width" },
                     &mut self.settings.page_width,
                     bounds.default_w,
                     bounds.min_w,
                     bounds.max_w,
-                    if bounds.spread {
+                    if is_vn {
+                        "Width of the horizontal VN card in points (Auto follows the window and text size)"
+                    } else if bounds.spread {
                         "Width of each page in points (Auto follows the window and text size)"
                     } else {
                         "Width of the page in points (Auto follows the window and text size)"
                     },
-                    "Use the default page width",
+                    "Use the default width",
                 );
                 page_dimension_row(
                     ui,
-                    "Page height",
+                    if is_vn { "Column height" } else { "Page height" },
                     &mut self.settings.page_height,
                     bounds.default_h,
                     bounds.min_h,
                     bounds.max_h,
-                    "Height of the page in points (Auto follows the window and text size)",
-                    "Use the default page height",
+                    if is_vn {
+                        "Height of vertical VN columns in points (Auto follows the window and text size)"
+                    } else {
+                        "Height of the page in points (Auto follows the window and text size)"
+                    },
+                    "Use the default height",
                 );
+                ui.label("Reading mode");
+                ui.horizontal(|ui| {
+                    ui.radio_value(&mut self.settings.view_mode, vn::ViewMode::Pages, "Pages");
+                    ui.radio_value(
+                        &mut self.settings.view_mode,
+                        vn::ViewMode::VisualNovel,
+                        "Visual novel",
+                    );
+                })
+                .response
+                .on_hover_text("Pages shows full book pages; Visual novel shows one sentence or dialogue card at a time");
+                ui.end_row();
                 ui.label("Text direction");
                 #[cfg(test)]
                 let mut vert_rect = None;
@@ -3262,23 +3449,33 @@ impl Reader {
                     let _ = v;
                 })
                 .response
-                .on_hover_text("Vertical: top to bottom, right to left, on a landscape page");
+                .on_hover_text("Vertical: top to bottom, right to left (works in both Pages and Visual novel mode)");
                 #[cfg(test)]
                 {
                     self.probe.vertical = vert_rect;
                 }
                 ui.end_row();
                 ui.label("Pages");
-                ui.add_enabled_ui(!self.settings.vertical, |ui| {
+                let pages_enabled =
+                    self.settings.view_mode == vn::ViewMode::Pages && !self.settings.vertical;
+                let pages_disabled_tip = if self.settings.view_mode == vn::ViewMode::VisualNovel {
+                    "Visual novel mode shows one card at a time"
+                } else {
+                    "Vertical mode uses one landscape page"
+                };
+                ui.add_enabled_ui(pages_enabled, |ui| {
                     ui.horizontal(|ui| {
                         ui.radio_value(&mut self.settings.spread, false, "One");
                         ui.radio_value(&mut self.settings.spread, true, "Two side by side");
                     })
                     .response
                     .on_hover_text("Two pages when the window is wide enough")
-                    .on_disabled_hover_text("Vertical mode uses one landscape page");
+                    .on_disabled_hover_text(pages_disabled_tip);
                 });
                 ui.end_row();
+                if self.settings.view_mode == vn::ViewMode::VisualNovel {
+                    self.vn_settings_menu(ui);
+                }
                 ui.label("Menu bar");
                 ui.checkbox(&mut self.settings.autohide_bar, "Hide until the pointer is at the top")
                     .on_hover_text("The bar then shows over the pages, which stay where they are");
@@ -3310,8 +3507,17 @@ impl Reader {
                 self.settings.autohide_bar,
             ) || before_page != (self.settings.page_width, self.settings.page_height)
                 || before_words != self.settings.words
+                || before_mode != self.settings.view_mode
+                || before_vn != self.settings.vn
             {
                 changed = true;
+            }
+            if before_mode != self.settings.view_mode {
+                self.on_view_mode_changed(before_mode);
+            } else if self.settings.view_mode == vn::ViewMode::VisualNovel
+                && before_slice_opts != self.settings.vn.slice_opts()
+            {
+                self.on_vn_slice_opts_changed(before_slice_opts);
             }
                 },
             );
@@ -4463,5 +4669,224 @@ mod position_tests {
         r.peek_back();
         wait_ready(&ctx, &mut r, size, &mut time);
         assert_eq!((r.spine, r.page, r.offset), (1, 3, anchor_offset));
+    }
+
+    #[test]
+    fn settings_serde_backwards_compatible_without_vn_fields() {
+        let s: Settings = serde_json::from_str(r#"{"size": 22.0, "vertical": true}"#).unwrap();
+        assert_eq!(s.size, 22.0);
+        assert!(s.vertical);
+        assert_eq!(s.view_mode, vn::ViewMode::Pages);
+        assert_eq!(s.vn, vn::VnSettings::default());
+        assert!(s.vn.typewriter);
+        assert_eq!(s.vn.reveal_cps, 50.0);
+        assert_eq!(s.vn.placement, vn::VnPlacement::Center);
+        assert_eq!(s.vn.context_lines, 1);
+        assert!(!s.vn.voice_on_step);
+    }
+
+    #[test]
+    fn vn_mode_round_trip_horizontal_vertical_and_reveal() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("book.epub");
+        write_test_epub(&path);
+
+        let ctx = egui::Context::default();
+        crate::install_fonts(&ctx);
+        let size = vec2(1200.0, 800.0);
+        let mut time = 1.0;
+
+        let mut r = open_test_reader(&ctx, &path, "vn-test-1");
+        r.go_chapter(0, Target::Offset(0));
+        wait_ready(&ctx, &mut r, size, &mut time);
+        let g = r.drawn.unwrap();
+        r.next(&g);
+        let saved_offset = r.offset;
+        assert!(saved_offset > 0);
+
+        // Switch Pages -> Visual Novel: preserves reading place and draws VN card.
+        r.settings.view_mode = vn::ViewMode::VisualNovel;
+        r.on_view_mode_changed(vn::ViewMode::Pages);
+        run_frames(&ctx, &mut r, size, &mut time, 4);
+        assert!(r.probe.vn_card.is_some(), "VN card should render");
+        assert!(
+            r.vn.slide > 0,
+            "VN should land past slide 0 for non-zero offset"
+        );
+        let start_slide = r.vn.slide;
+
+        // Typewriter reveal (default 50 ch/s): stepping forward starts an unfinished
+        // reveal; first vn_next finishes it without skipping, second advances!
+        assert!(
+            r.vn.reveal.finished,
+            "mode-switch landing should be instant"
+        );
+        r.vn_next(time);
+        assert_eq!(r.vn.slide, start_slide + 1);
+        assert!(
+            !r.vn.reveal.finished,
+            "forward step starts typewriter reveal"
+        );
+        r.vn_next(time + 0.02);
+        assert_eq!(
+            r.vn.slide,
+            start_slide + 1,
+            "first advance while revealing completes current slide"
+        );
+        assert!(r.vn.reveal.finished);
+        r.vn_next(time + 0.05);
+        assert_eq!(r.vn.slide, start_slide + 2);
+
+        // Stepping back is always instant.
+        r.vn_prev(time + 0.1);
+        assert_eq!(r.vn.slide, start_slide + 1);
+        assert!(r.vn.reveal.finished);
+
+        // Vertical VN + Centered & Bottom placement + 2 ghost context lines all render cleanly.
+        let before_vert_offset = r.offset;
+        for (vert, placement, ctx_lines) in [
+            (true, vn::VnPlacement::Center, 1),
+            (true, vn::VnPlacement::Bottom, 2),
+            (false, vn::VnPlacement::Bottom, 2),
+            (false, vn::VnPlacement::Center, 1),
+        ] {
+            r.settings.vertical = vert;
+            r.settings.vn.placement = placement;
+            r.settings.vn.context_lines = ctx_lines;
+            run_frames(&ctx, &mut r, size, &mut time, 3);
+            assert!(
+                r.probe.vn_card.is_some(),
+                "VN card should render for vert={vert}, placement={placement:?}"
+            );
+            assert_eq!(r.offset, before_vert_offset);
+        }
+
+        // Hide card (H) & restore via vn_next without skipping slide.
+        let slide_before_hide = r.vn.slide;
+        r.vn.card_hidden = true;
+        run_frames(&ctx, &mut r, size, &mut time, 2);
+        assert!(r.probe.vn_card.is_none());
+        r.vn_next(time);
+        assert!(!r.vn.card_hidden);
+        assert_eq!(r.vn.slide, slide_before_hide);
+
+        // Backlog drawer open & close via Esc.
+        r.vn.backlog_open = true;
+        r.vn.backlog_scroll_bottom = true;
+        run_frames(&ctx, &mut r, size, &mut time, 2);
+        let mut raw = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, size)),
+            time: Some(time),
+            ..Default::default()
+        };
+        raw.events.push(egui::Event::Key {
+            key: Key::Escape,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        });
+        time += 0.05;
+        let _ = ctx.run_ui(raw, |ui| {
+            assert!(r.ui(ui), "Esc closes Backlog, not the reader");
+        });
+        assert!(!r.vn.backlog_open);
+
+        // Search peek & Back in VN mode preserves pre-peek place.
+        let pre_peek = r.persistent_position();
+        r.search_go(search::Hit {
+            spine: 2,
+            range: 0..4,
+            before: String::new(),
+            text: String::new(),
+            after: String::new(),
+        });
+        run_frames(&ctx, &mut r, size, &mut time, 4);
+        assert_eq!(r.spine, 2);
+        assert_eq!(r.persistent_position(), pre_peek);
+        r.peek_back();
+        run_frames(&ctx, &mut r, size, &mut time, 4);
+        assert_eq!(r.spine, pre_peek.spine);
+        assert_eq!(r.offset, pre_peek.offset);
+
+        // Switch Visual Novel -> Pages: lands on matching offset.
+        let vn_offset = r.offset;
+        r.settings.view_mode = vn::ViewMode::Pages;
+        r.on_view_mode_changed(vn::ViewMode::VisualNovel);
+        wait_ready(&ctx, &mut r, size, &mut time);
+        assert_eq!(r.offset, vn_offset);
+    }
+
+    #[test]
+    fn vn_mode_chapter_crossing_and_tracker_han_accuracy() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("book.epub");
+        write_test_epub(&path);
+
+        let ctx = egui::Context::default();
+        crate::install_fonts(&ctx);
+        let size = vec2(1200.0, 800.0);
+        let mut time = 1.0;
+
+        let mut r = open_test_reader(&ctx, &path, "vn-stats-test");
+        r.settings.view_mode = vn::ViewMode::VisualNovel;
+        r.settings.vn.typewriter = false; // instant for crisp single-step counting
+        r.go_chapter(0, Target::Offset(0));
+        let wait_vn = |r: &mut Reader, time: &mut f64| {
+            let start = std::time::Instant::now();
+            while fonts::families().is_none()
+                || r.vn_chapter(r.spine).is_none()
+                || r.target.is_some()
+                || r.probe.vn_card.is_none()
+            {
+                run_frames(&ctx, r, size, time, 1);
+                assert!(
+                    start.elapsed().as_secs() < 30,
+                    "VN reader never became ready"
+                );
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+        };
+        wait_vn(&mut r, &mut time);
+        let (_, vn0) = r.vn_chapter(0).unwrap();
+        assert!(vn0.slides.len() >= 4);
+        assert_eq!(r.vn.slide, 0);
+
+        // Ensure tracker is running with a clean session baseline.
+        r.tracker.restart(crate::reading_stats::now());
+        if !r.tracker.running() {
+            r.stats_toggle();
+        }
+        run_frames(&ctx, &mut r, size, &mut time, 1);
+        assert!(
+            r.tracker.running(),
+            "tracker state: {:?}",
+            r.tracker.state()
+        );
+
+        // Step forward 3 slides -> tracker credits exact Han count of slides 0..3.
+        for _ in 0..3 {
+            r.vn_next(time);
+            run_frames(&ctx, &mut r, size, &mut time, 1);
+        }
+        assert_eq!(r.vn.slide, 3);
+        let expected_han = vn0.slide_han(3) as u64;
+        assert_eq!(r.tracker.totals.read_chars, expected_han);
+
+        // Step back 1 slide then forward 1 slide -> zero double-counting!
+        r.vn_prev(time);
+        run_frames(&ctx, &mut r, size, &mut time, 1);
+        r.vn_next(time);
+        run_frames(&ctx, &mut r, size, &mut time, 1);
+        assert_eq!(r.tracker.totals.read_chars, expected_han);
+
+        // Jump to last slide of chapter 0, then step into chapter 1.
+        r.vn_end(time);
+        run_frames(&ctx, &mut r, size, &mut time, 1);
+        assert_eq!(r.vn.slide, vn0.slides.len() - 1);
+        r.vn_next(time);
+        assert_eq!(r.spine, 1);
+        wait_vn(&mut r, &mut time);
+        assert_eq!((r.spine, r.vn.slide, r.offset), (1, 0, 0));
     }
 }

@@ -496,6 +496,116 @@ impl ChapterLayout {
         }
         out
     }
+
+    /// Total laid-out characters on `page` (for VN typewriter reveal).
+    pub(super) fn page_char_count(&self, page: usize) -> usize {
+        self.hits.lines[self.page_lines(page)]
+            .iter()
+            .map(|l| l.len as usize)
+            .sum()
+    }
+
+    /// Disjoint flow-coordinate clip rectangles revealing the first `count`
+    /// laid-out characters on `page` (whole glyphs at a time), bounded by
+    /// `bounds` (in flow coordinates). Returns `None` once every character on
+    /// `page` is revealed.
+    pub(super) fn reveal_clips(
+        &self,
+        page: usize,
+        count: usize,
+        bounds: Rect,
+    ) -> Option<Vec<Rect>> {
+        let lines = &self.hits.lines[self.page_lines(page)];
+        let total: usize = lines.iter().map(|l| l.len as usize).sum();
+        if count >= total {
+            return None;
+        }
+        if count == 0 {
+            return Some(Vec::new());
+        }
+        let mut seen = 0usize;
+        for (idx, l) in lines.iter().enumerate() {
+            let next_seen = seen + l.len as usize;
+            if count > next_seen {
+                seen = next_seen;
+                continue;
+            }
+            let take = count - seen;
+            if take == 0 {
+                // Exactly at the boundary after previous line(s).
+                let prev = &lines[idx - 1];
+                let split = (prev.bottom + l.top) * 0.5;
+                let r = if self.vertical {
+                    Rect::from_min_max(pos2(-split, bounds.top()), bounds.max)
+                } else {
+                    Rect::from_min_max(bounds.min, pos2(bounds.right(), split))
+                };
+                return Some(vec![r.intersect(bounds)]);
+            }
+            let k = l.start as usize + take - 1;
+            let edge = self.hits.x[k] + self.hits.w[k] + 1.0;
+            let mut out = Vec::with_capacity(2);
+            if self.vertical {
+                let split_prev = if idx > 0 {
+                    let prev = &lines[idx - 1];
+                    -((prev.bottom + l.top) * 0.5)
+                } else {
+                    bounds.right()
+                };
+                let split_next = lines
+                    .get(idx + 1)
+                    .map_or(bounds.left(), |n| -((l.bottom + n.top) * 0.5));
+                if idx > 0 {
+                    let full = Rect::from_min_max(
+                        pos2(split_prev, bounds.top()),
+                        pos2(bounds.right(), bounds.bottom()),
+                    )
+                    .intersect(bounds);
+                    if full.is_positive() {
+                        out.push(full);
+                    }
+                }
+                let active = Rect::from_min_max(
+                    pos2(split_next, bounds.top()),
+                    pos2(split_prev, edge.min(bounds.bottom())),
+                )
+                .intersect(bounds);
+                if active.is_positive() {
+                    out.push(active);
+                }
+            } else {
+                let split_prev = if idx > 0 {
+                    let prev = &lines[idx - 1];
+                    (prev.bottom + l.top) * 0.5
+                } else {
+                    bounds.top()
+                };
+                let split_next = lines
+                    .get(idx + 1)
+                    .map_or(bounds.bottom(), |n| (l.bottom + n.top) * 0.5);
+                if idx > 0 {
+                    let full = Rect::from_min_max(
+                        pos2(bounds.left(), bounds.top()),
+                        pos2(bounds.right(), split_prev),
+                    )
+                    .intersect(bounds);
+                    if full.is_positive() {
+                        out.push(full);
+                    }
+                }
+                let active = Rect::from_min_max(
+                    pos2(bounds.left(), split_prev),
+                    pos2(edge.min(bounds.right()), split_next),
+                )
+                .intersect(bounds);
+                if active.is_positive() {
+                    out.push(active);
+                }
+            }
+            return Some(out);
+        }
+        None
+    }
 }
 
 #[derive(Clone, Copy, PartialEq)]
