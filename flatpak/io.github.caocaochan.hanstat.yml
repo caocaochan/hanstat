@@ -1,5 +1,5 @@
-# hanstat as a Flatpak, released as hanstat-x86_64-linux.flatpak (see
-# .github/workflows/ci.yml). Built from this checkout:
+# hanstat as a Flatpak, published to the caocaochan/yedu-flatpak OSTree repo
+# (see .github/workflows/ci.yml and flatpak/publish-repo.sh). Built from this checkout:
 #
 #   flatpak-builder --user --install-deps-from=flathub --force-clean \
 #     --install build flatpak/io.github.caocaochan.hanstat.yml

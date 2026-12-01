@@ -17,9 +17,9 @@ Runs on Windows, macOS and Linux. The Mac app's font handling and self-updating 
 
 **macOS (Apple Silicon, macOS 11+):** download [`hanstat-aarch64-apple-darwin.zip`](https://github.com/caocaochan/hanstat/releases/latest/download/hanstat-aarch64-apple-darwin.zip), unzip it and move `hanstat.app` to Applications. It isn't notarised: the first time, macOS refuses to open it; go to **System Settings → Privacy & Security** and click **Open Anyway**.
 
-**Linux (x86-64):** download [`hanstat-x86_64-linux.flatpak`](https://github.com/caocaochan/hanstat/releases/latest/download/hanstat-x86_64-linux.flatpak) and install it with `flatpak install --user hanstat-x86_64-linux.flatpak` (or open it in your software centre). It brings its own CJK fonts. Under Wayland, files dropped on the window don't arrive; use **📂 Open…**.
+**Linux (x86-64):** install from the Flatpak repository with `flatpak install --user https://caocaochan.github.io/yedu-flatpak/hanstat.flatpakref`, or download [`hanstat.flatpakref`](https://github.com/caocaochan/hanstat/releases/latest/download/hanstat.flatpakref) and open it in your software centre. (If you previously installed the old `.flatpak` bundle, pass `--reinstall` to switch to the repository; your data is kept.) It brings its own CJK fonts. Under Wayland, files dropped on the window don't arrive; use **📂 Open…**.
 
-夜读 updates itself on Windows and macOS (click the version in the status bar to check now, or to turn it off). On Linux, install the newer `.flatpak` the same way.
+夜读 updates itself on Windows and macOS (click the version in the status bar to check now, or to turn it off). On Linux, updates arrive through Flatpak (`flatpak update` or your software centre).
 
 The first start downloads the Chinese segmenters (about 80 MB).
 

@@ -1,5 +1,11 @@
 # Changelog
 
+## [2026.12.01.05] - 2026-12-01
+
+### Changed
+
+- **Linux Flatpak repository for automatic updates.** Linux releases are now published to a signed Flatpak repository (`caocaochan/yedu-flatpak`) and installed via `hanstat.flatpakref`, so `flatpak update` and desktop software centres keep 夜读 up to date automatically. If you previously installed the old `.flatpak` bundle, run `flatpak install --reinstall --user https://caocaochan.github.io/yedu-flatpak/hanstat.flatpakref` once to switch over; your data is kept.
+
 ## [2026.12.01.04] - 2026-12-01
 
 ### Added

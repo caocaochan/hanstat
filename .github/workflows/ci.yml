@@ -1,10 +1,11 @@
 name: CI
 
 # Every push and pull request is tested on Windows, macOS and Linux, and
-# packaged for Windows, macOS and (as a Flatpak bundle) Linux, kept as
-# workflow artifacts. On a push to main whose Cargo.toml version has no tag
-# yet, the publish job then tags yyyy.mm.dd.nn and publishes a release with the
-# three packages. Pushes that don't bump the version are tested only.
+# packaged for Windows, macOS and (as a Flatpak) Linux. On a push to main
+# whose Cargo.toml version has no tag yet, publish-flatpak updates the Flatpak
+# OSTree repository (caocaochan/yedu-flatpak) and publish tags yyyy.mm.dd.nn
+# and creates a GitHub release with the Windows/macOS zips and hanstat.flatpakref.
+# Pushes that don't bump the version are tested only.
 
 on:
   push:
@@ -201,9 +202,9 @@ jobs:
         run: cargo test --release --locked
 
   # The Linux release: flatpak/io.github.caocaochan.hanstat.yml built in the
-  # freedesktop SDK, as hanstat-x86_64-linux.flatpak (a fixed name, so
-  # .../releases/latest/download/hanstat-x86_64-linux.flatpak is a permanent
-  # link). The bundle names Flathub as the source of its runtime.
+  # freedesktop SDK into an unsigned OSTree repo. On releases, publish-flatpak
+  # signs and pushes it to caocaochan/yedu-flatpak (GitHub Pages) and produces
+  # hanstat.flatpakref for the GitHub release.
   flatpak:
     name: Flatpak
     needs: version
@@ -229,15 +230,62 @@ jobs:
           mv "$dir.copy" "$dir"
           flatpak update --system --noninteractive -y
 
-      - uses: flatpak/flatpak-github-actions/flatpak-builder@v6
+      - name: Build Flatpak
+        run: |
+          flatpak-builder --force-clean --install-deps-from=flathub \
+            --disable-rofiles-fuse --default-branch=stable --repo=repo \
+            build flatpak/io.github.caocaochan.hanstat.yml
+          ostree refs --repo=repo
+          ostree rev-parse --repo=repo app/io.github.caocaochan.hanstat/x86_64/stable
+
+      - name: Archive Flatpak build repo
+        if: needs.version.outputs.release == 'true'
+        run: tar -cf flatpak-build-repo.tar -C repo .
+
+      - uses: actions/upload-artifact@v7
+        if: needs.version.outputs.release == 'true'
         with:
-          manifest-path: flatpak/io.github.caocaochan.hanstat.yml
-          bundle: hanstat-x86_64-linux.flatpak
-          artifact-name: hanstat-x86_64-linux
+          name: flatpak-build-repo
+          path: flatpak-build-repo.tar
+          if-no-files-found: error
+          retention-days: 1
+
+  publish-flatpak:
+    name: Publish Flatpak repo
+    needs: [version, windows, macos, linux, flatpak]
+    if: needs.version.outputs.release == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: flatpak-build-repo
+          path: build-repo-artifact
+
+      - name: Install Flatpak repo tools
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends flatpak ostree gnupg openssh-client
+
+      - name: Publish to Flatpak repository
+        env:
+          FLATPAK_GPG_PRIVATE_KEY: ${{ secrets.FLATPAK_GPG_PRIVATE_KEY }}
+          FLATPAK_DEPLOY_KEY: ${{ secrets.FLATPAK_DEPLOY_KEY }}
+          RELEASE_TAG: ${{ needs.version.outputs.tag }}
+        run: |
+          mkdir -p build-repo
+          tar -xf build-repo-artifact/flatpak-build-repo.tar -C build-repo
+          bash flatpak/publish-repo.sh
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: hanstat-flatpakref
+          path: dist/hanstat.flatpakref
+          if-no-files-found: error
+          retention-days: 14
 
   publish:
     name: Publish release
-    needs: [version, windows, macos, linux, flatpak]
+    needs: [version, windows, macos, linux, flatpak, publish-flatpak]
     if: needs.version.outputs.release == 'true'
     runs-on: ubuntu-latest
     permissions:
@@ -248,6 +296,7 @@ jobs:
 
       - uses: actions/download-artifact@v8
         with:
+          pattern: hanstat-*
           path: dist
           merge-multiple: true
 

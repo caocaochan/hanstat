@@ -121,13 +121,11 @@ struct ApiAsset {
 /// The release zip's asset name for this platform. It has no version in it,
 /// so `.../releases/latest/download/<this>` is a permanent link. Platforms
 /// without a release of their own never update (see [`disabled_reason`]).
-/// Linux has a Flatpak bundle instead, which Flatpak installs (see
-/// [`FLATPAK_BUNDLE`]); this name is never looked up there.
+/// Linux is distributed through its own Flatpak repository, so Flatpak
+/// handles updates there; this name is never looked up on Linux.
 #[cfg(not(target_os = "macos"))]
 const ZIP_NAME: &str = "hanstat-x86_64-pc-windows-msvc.zip";
 
-/// The Linux release: a Flatpak bundle, `.../releases/latest/download/<this>`.
-const FLATPAK_BUNDLE: &str = "hanstat-x86_64-linux.flatpak";
 #[cfg(target_os = "macos")]
 const ZIP_NAME: &str = "hanstat-aarch64-apple-darwin.zip";
 
@@ -271,9 +269,10 @@ pub fn exe_path() -> Result<&'static Path, String> {
 pub fn disabled_reason() -> Option<String> {
     // The Flatpak's files are read-only and belong to Flatpak.
     if cfg!(target_os = "linux") && std::env::var_os("FLATPAK_ID").is_some() {
-        return Some(format!(
-            "Installed as a Flatpak: updates are off. To update, download {FLATPAK_BUNDLE} from 夜读's GitHub releases page and open it."
-        ));
+        return Some(
+            "Installed as a Flatpak: Flatpak handles updates (run \"flatpak update\" or use your software centre)."
+                .into(),
+        );
     }
     if !HAS_RELEASE {
         return Some(
