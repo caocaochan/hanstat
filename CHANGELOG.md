@@ -1,5 +1,11 @@
 # Changelog
 
+## [2026.12.01.02] - 2026-12-01
+
+### Added
+
+- **The mascot by night.** From 18:00 to 06:00 he puts his flute away and reads by a silk bag of fireflies (囊萤夜读), with more of them flying around him. He has five lines he says only then, more often than the others.
+
 ## [2026.12.01.01] - 2026-12-01
 
 ### Changed

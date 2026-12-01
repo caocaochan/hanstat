@@ -2647,7 +2647,8 @@ fn goal_cheer_takes() {
     }
 }
 
-/// Takes of the mascot's lines ([`crate::mascot::LINES`]) read by a designed
+/// Takes of the mascot's lines ([`crate::mascot::LINES`], then
+/// [`crate::mascot::NIGHT_LINES`]) read by a designed
 /// local voice, as [`goal_cheer_takes`]: `CHEER_VOICE`, `CHEER_DIR` (gets
 /// `<line>-<take>.wav` and `.opus`, silence at both ends cut), `CHEER_TAKES`
 /// (4) and `CHEER_LINES` (line numbers, all by default).
@@ -2665,7 +2666,10 @@ fn mascot_takes() {
     let n: u32 = env("CHEER_TAKES").and_then(|v| v.parse().ok()).unwrap_or(4);
     let only: Option<Vec<usize>> =
         env("CHEER_LINES").map(|v| v.split(',').map(|x| x.trim().parse().unwrap()).collect());
-    for (i, (text, _)) in crate::mascot::LINES.iter().enumerate() {
+    let lines = crate::mascot::LINES
+        .iter()
+        .chain(crate::mascot::NIGHT_LINES);
+    for (i, (text, _)) in lines.enumerate() {
         if only.as_ref().is_some_and(|o| !o.contains(&(i + 1))) {
             continue;
         }

@@ -3,8 +3,12 @@
 //! the cheer when the reader sees today's goal met. In the reader he is out
 //! of sight until then, and can't be clicked, unless he is to stay there too.
 //!
-//! His pictures are `assets/mascot/sheet.png`, a row per expression
-//! ([`Row`]) of [`FRAMES`] frames; his lines are Ogg Opus clips read by the
+//! From 18:00 to 06:00 he has a book and a bag of fireflies (囊萤夜读) in
+//! place of his flute, and more fireflies around him.
+//!
+//! His pictures are `assets/mascot/sheet.png` and `night.png` (drawn by
+//! `docs/mascot/export.mjs`), a row per expression ([`Row`]) of [`FRAMES`]
+//! frames; his lines are Ogg Opus clips read by the
 //! designed local voice Citrus (made by the ignored test `mascot_takes`).
 
 use crate::palette;
@@ -22,7 +26,20 @@ const H: usize = 78;
 /// Frames in a row: one sway of hair and robes.
 const FRAMES: usize = 12;
 
-static SHEET: &[u8] = include_bytes!("../assets/mascot/sheet.png");
+/// By day and by night.
+static SHEETS: [&[u8]; 2] = [
+    include_bytes!("../assets/mascot/sheet.png"),
+    include_bytes!("../assets/mascot/night.png"),
+];
+
+/// The night: from this hour to that one, the next morning.
+const DUSK: f64 = 18.0;
+const DAWN: f64 = 6.0;
+/// He changes halfway through a hop, and the fireflies come up after it.
+const TURN: f64 = 0.4;
+const RISE: f64 = 1.6;
+/// How often the fireflies move.
+const FLY_FPS: f64 = 8.0;
 
 /// The sheet's rows.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -68,6 +85,25 @@ pub(crate) static LINES: &[(&str, &[u8])] = lines![
     "21" "天天就是天天！",
 ];
 
+/// What he says at night only. There, every other line or so is one of these.
+pub(crate) static NIGHT_LINES: &[(&str, &[u8])] = lines![
+    "22" "今晚夜色真美，正好读书。",
+    "23" "萤火虫来陪你读书了！",
+    "24" "借着萤火，再读一章吧。",
+    "25" "夜里读书，别有一番滋味。",
+    "26" "别读太晚，早点休息哦。",
+];
+
+/// Line `i` of [`LINES`] and then [`NIGHT_LINES`].
+fn line(i: usize) -> (&'static str, &'static [u8]) {
+    LINES
+        .iter()
+        .chain(NIGHT_LINES)
+        .nth(i)
+        .copied()
+        .unwrap_or(LINES[0])
+}
+
 /// He sways once every so many seconds, at this rate, and blinks between.
 const CYCLE: f64 = 8.0;
 const SWAY_FPS: f64 = 5.0;
@@ -94,6 +130,7 @@ struct Speech {
 }
 
 struct Art {
+    night: bool,
     texture: egui::TextureHandle,
     /// Where each frame isn't see-through.
     solid: Vec<bool>,
@@ -103,14 +140,18 @@ struct Art {
 pub(crate) struct Mascot {
     art: Option<Art>,
     speech: Option<Speech>,
-    /// Lines not said yet in this round, the next one last.
-    bag: Vec<usize>,
+    /// Lines ([`line`]) not said yet in this round, the next one last: of
+    /// [`LINES`], and of [`NIGHT_LINES`].
+    bags: [Vec<usize>; 2],
     last: Option<usize>,
     seed: u64,
     /// While dragged: his corner from the pointer.
     grab: Option<Vec2>,
     /// When he was last touched or last played.
     quiet_since: Option<f64>,
+    /// Whether he is as at night, and when he last started to change.
+    night: Option<bool>,
+    turned: Option<f64>,
 }
 
 /// What [`Mascot::show`] did that has to be kept.
@@ -129,13 +170,27 @@ pub(crate) struct InReader {
     pub(crate) stays: bool,
     /// [`crate::reader::mascot_colors`]
     pub(crate) colors: [Color32; 4],
+    /// [`crate::reader::dark_pages`]
+    pub(crate) dark: bool,
+}
+
+/// Whether it is night `clock` seconds after midnight.
+fn is_night(clock: f64) -> bool {
+    !(DAWN * 3600.0..DUSK * 3600.0).contains(&clock)
+}
+
+/// Seconds from then until night falls or ends.
+fn until_change(clock: f64) -> f64 {
+    let at = if is_night(clock) { DAWN } else { DUSK };
+    (at * 3600.0 - clock).rem_euclid(86_400.0)
 }
 
 /// The sheet's pixels.
-fn sheet() -> Result<egui::ColorImage, String> {
-    let img = image::load_from_memory_with_format(SHEET, image::ImageFormat::Png)
-        .map_err(|e| e.to_string())?
-        .to_rgba8();
+fn sheet(night: bool) -> Result<egui::ColorImage, String> {
+    let img =
+        image::load_from_memory_with_format(SHEETS[usize::from(night)], image::ImageFormat::Png)
+            .map_err(|e| e.to_string())?
+            .to_rgba8();
     let size = [img.width() as usize, img.height() as usize];
     Ok(egui::ColorImage::from_rgba_unmultiplied(size, img.as_raw()))
 }
@@ -204,40 +259,52 @@ fn idle(t: f64) -> (Row, usize, f64) {
 }
 
 impl Mascot {
-    /// The next line: each once, in a new order every round, never the same
-    /// twice running.
-    fn next_line(&mut self) -> usize {
+    /// xorshift64
+    fn random(&mut self) -> u64 {
         if self.seed == 0 {
             use std::hash::{BuildHasher, Hasher};
             let s = std::collections::hash_map::RandomState::new();
             self.seed = s.build_hasher().finish() | 1;
         }
-        if self.bag.is_empty() {
-            self.bag = (0..LINES.len()).collect();
-            for i in (1..self.bag.len()).rev() {
-                // xorshift64
-                self.seed ^= self.seed << 13;
-                self.seed ^= self.seed >> 7;
-                self.seed ^= self.seed << 17;
-                self.bag.swap(i, (self.seed % (i as u64 + 1)) as usize);
+        self.seed ^= self.seed << 13;
+        self.seed ^= self.seed >> 7;
+        self.seed ^= self.seed << 17;
+        self.seed
+    }
+
+    /// The next line: each once, in a new order every round, never the same
+    /// twice running. At night, heads or tails, one of the night's own.
+    fn next_line(&mut self) -> usize {
+        let own = usize::from(self.night == Some(true) && (self.random() >> 33).is_multiple_of(2));
+        if self.bags[own].is_empty() {
+            let day = LINES.len();
+            let mut bag: Vec<usize> = if own == 1 {
+                (day..day + NIGHT_LINES.len()).collect()
+            } else {
+                (0..day).collect()
+            };
+            for i in (1..bag.len()).rev() {
+                let j = (self.random() % (i as u64 + 1)) as usize;
+                bag.swap(i, j);
             }
-            if self.bag.last() == self.last.as_ref() {
-                let n = self.bag.len();
-                self.bag.swap(0, n - 1);
+            if bag.last() == self.last.as_ref() {
+                let n = bag.len();
+                bag.swap(0, n - 1);
             }
+            self.bags[own] = bag;
         }
-        let i = self.bag.pop().unwrap_or(0);
+        let i = self.bags[own].pop().unwrap_or(0);
         self.last = Some(i);
         i
     }
 
-    /// Say one of [`LINES`]; what he was saying stops. Its seconds.
+    /// Say a line; what he was saying stops. Its seconds.
     fn say_line(&mut self, now: f64) -> f64 {
         if let Some(v) = self.speech.take().and_then(|s| s.voice) {
             v.stop();
         }
         let i = self.next_line();
-        let (text, clip) = LINES[i];
+        let (text, clip) = line(i);
         let secs = clip_secs(clip);
         self.speech = Some(Speech {
             text: text.to_owned(),
@@ -276,13 +343,15 @@ impl Mascot {
     }
 
     /// Draw him over the window. `home`: where his own corner is (the window
-    /// without its status bar); `at`: where he was put; `reader`: over a book.
+    /// without its status bar); `at`: where he was put; `reader`: over a book;
+    /// `clock`: seconds since local midnight.
     pub(crate) fn show(
         &mut self,
         ctx: &egui::Context,
         home: Rect,
         at: Option<[f32; 2]>,
         reader: Option<InReader>,
+        clock: f64,
     ) -> Shown {
         // Out of sight but for the goal.
         let hides = reader.is_some_and(|r| !r.stays);
@@ -303,10 +372,24 @@ impl Mascot {
             self.grab = None;
             return shown;
         }
-        if self.art.is_none() {
-            let Ok(img) = sheet() else { return shown };
+        // Day and night, changed between while he does nothing else.
+        let dark = is_night(clock);
+        let night = match self.night {
+            None => dark,
+            Some(n) if n == dark || self.speech.is_some() || self.grab.is_some() => n,
+            Some(n) => {
+                let since = *self
+                    .turned
+                    .insert(self.turned.filter(|t| now - t < TURN).unwrap_or(now));
+                if now - since < TURN / 2.0 { n } else { dark }
+            }
+        };
+        self.night = Some(night);
+        if self.art.as_ref().is_none_or(|a| a.night != night) {
+            let Ok(img) = sheet(night) else { return shown };
             let solid = img.pixels.iter().map(|p| p.a() > 0).collect();
             self.art = Some(Art {
+                night,
                 texture: ctx.load_texture("mascot", img, egui::TextureOptions::NEAREST),
                 solid,
             });
@@ -343,6 +426,23 @@ impl Mascot {
             let (r, f, w) = idle(quiet);
             (row, frame, wait) = (r as usize, f, w.min(FLUTE_AFTER - quiet).max(0.02));
         }
+        // The change, and the fireflies: how many of them are up.
+        let turned = self.turned.map_or(f64::INFINITY, |t| now - t);
+        if turned < TURN {
+            if self.speech.is_none() {
+                up = ((turned / TURN * std::f64::consts::PI).sin() * 4.0).round();
+            }
+            wait = wait.min(0.03);
+        }
+        let flies = if night {
+            ((turned - TURN / 2.0) / RISE).clamp(0.0, 1.0) as f32
+        } else {
+            0.0
+        };
+        if night && focused {
+            wait = wait.min(1.0 / FLY_FPS);
+        }
+        wait = wait.min(until_change(clock) + 0.05);
 
         let px = scale(ppp) / ppp;
         let size = vec2(W as f32, H as f32) * px;
@@ -426,15 +526,24 @@ impl Mascot {
                 pos2((frame + 1) as f32 / c, (row + 1) as f32 / l),
             )
         };
+        if flies > 0.0 {
+            let on_dark = reader.map_or_else(palette::dark, |r| r.dark);
+            let motion = match row {
+                r if r == Row::Flute as usize => Flight::Past,
+                r if r >= Row::Cheer as usize => Flight::Out,
+                _ => Flight::Around,
+            };
+            fireflies(&painter, rect.min, px, now, motion, flies, on_dark);
+        }
         painter.image(texture, sprite, uv, Color32::WHITE);
         let f = palette::cat();
         let [fill, edge, ink, accent] =
             reader.map_or([f.base, f.surface2, f.text, f.mauve], |r| r.colors);
-        if row == Row::Flute as usize {
+        if row == Row::Flute as usize && !night {
             notes(&painter, rect.min, px, quiet, accent);
         }
         if let Some(s) = &self.speech {
-            if s.cheer {
+            if s.cheer && !night {
                 sparks(&painter, rect.min, px, now - s.since);
             }
             bubble(&painter, area, sprite, px, &s.text, [fill, edge, ink]);
@@ -503,6 +612,101 @@ fn stamp(
     }
 }
 
+/// How the fireflies fly.
+#[derive(Clone, Copy, PartialEq)]
+enum Flight {
+    Around,
+    /// Out of the bag he holds up.
+    Out,
+    /// Past him, as he plays.
+    Past,
+}
+
+/// Where firefly `n` is `t` seconds in (sprite pixels), and how bright (0 to 1).
+fn fly(n: usize, t: f64, flight: Flight) -> ([f32; 2], f32) {
+    use std::f64::consts::{PI, TAU};
+    const HOMES: [[f64; 2]; FLIES] = [
+        [-4.0, 28.0],
+        [8.0, 8.0],
+        [68.0, 48.0],
+        [74.0, 66.0],
+        [-8.0, 50.0],
+        [62.0, 78.0],
+        [72.0, 26.0],
+        [18.0, -4.0],
+        [2.0, 76.0],
+        [48.0, -6.0],
+        [-6.0, 68.0],
+    ];
+    let k = n as f64;
+    let p = k * 1.618 * TAU;
+    let breath = 0.5 + 0.5 * (t * (1.1 + k * 0.13) + p).sin();
+    let (x, y, b) = match flight {
+        Flight::Around => {
+            let [x, y] = HOMES[n];
+            let x = x + (t * (0.35 + k * 0.05) + p).sin() * 5.0;
+            let y = y + (t * (0.28 + k * 0.04) + p * 1.3).cos() * 6.0;
+            (x, y, breath)
+        }
+        Flight::Out => {
+            let q = (t * 0.3 + k / FLIES as f64).fract();
+            let x = 9.0 + p.cos() * (6.0 + q * 40.0) + q * 10.0;
+            let y = 44.0 - q * 54.0 + (p * 2.0 + t).sin() * 7.0;
+            (x, y, (q * PI).sin())
+        }
+        Flight::Past => {
+            let q = (t * 0.13 + k / FLIES as f64).fract();
+            let x = -6.0 + q * 82.0 + (p + t * 0.8).sin() * 5.0;
+            let y = 40.0 - (q * PI).sin() * 44.0 + (p * 1.7 + t).cos() * 9.0;
+            (x, y, (0.35 + 0.65 * breath) * (q * PI).sin())
+        }
+    };
+    ([x as f32, y as f32], b.clamp(0.0, 1.0) as f32)
+}
+const FLIES: usize = 11;
+
+/// Fireflies behind him: a bright point, a soft cross and a faint halo each.
+/// `amount`: how far they are up (0 to 1).
+fn fireflies(
+    painter: &egui::Painter,
+    o: Pos2,
+    px: f32,
+    t: f64,
+    flight: Flight,
+    amount: f32,
+    on_dark: bool,
+) {
+    let (core, glow) = if on_dark {
+        ([255, 251, 208], [255, 212, 94])
+    } else {
+        ([184, 106, 0], [242, 169, 14])
+    };
+    let dot = |x: f32, y: f32, [r, g, b]: [u8; 3], a: f32| {
+        let a = (a.clamp(0.0, 1.0) * 255.0).round() as u8;
+        if a > 0 {
+            let rect = Rect::from_min_size(o + vec2(x, y) * px, Vec2::splat(px));
+            painter.rect_filled(rect, 0.0, Color32::from_rgba_unmultiplied(r, g, b, a));
+        }
+    };
+    for n in 0..FLIES {
+        let ([x, y], b) = fly(n, t, flight);
+        let (x, y) = (x.round(), y.round());
+        let a = b * amount;
+        for j in -3i32..=3 {
+            for i in -3i32..=3 {
+                let light = match i.abs() + j.abs() {
+                    1 => 0.6,
+                    2 => 0.24,
+                    3 => 0.1,
+                    _ => continue,
+                };
+                dot(x + i as f32, y + j as f32, glow, a * light);
+            }
+        }
+        dot(x, y, core, (0.35 + b).min(1.0) * amount);
+    }
+}
+
 /// Notes rising from the flute.
 fn notes(painter: &egui::Painter, o: Pos2, px: f32, t: f64, color: Color32) {
     const NOTE: [&str; 5] = ["..xx.", "..x.x", "..x..", "xxx..", "xxx.."];
@@ -538,8 +742,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_sheet_has_every_frame() {
-        let img = sheet().unwrap();
+    fn the_sheets_have_every_frame() {
+        for night in [false, true] {
+            every_frame(night);
+        }
+    }
+
+    fn every_frame(night: bool) {
+        let img = sheet(night).unwrap();
         assert_eq!(img.size, [W * FRAMES, H * ROWS]);
         for row in 0..ROWS {
             for f in 0..FRAMES {
@@ -559,7 +769,7 @@ mod tests {
 
     #[test]
     fn different_lines_of_at_most_three_seconds() {
-        for (text, clip) in LINES {
+        for (text, clip) in LINES.iter().chain(NIGHT_LINES) {
             let (pcm, rate) = crate::reader::decode_clip(clip).unwrap();
             let secs = pcm.len() as f32 / rate as f32;
             assert!((0.3..=3.0).contains(&secs), "{text}: {secs} s");
@@ -568,8 +778,15 @@ mod tests {
             let peak = pcm.iter().fold(0f32, |m, s| m.max(s.abs()));
             assert!((0.2..1.0).contains(&peak), "{text}: peak {peak}");
         }
-        let texts: std::collections::HashSet<_> = LINES.iter().map(|l| l.0).collect();
-        assert_eq!(texts.len(), LINES.len(), "all different");
+        let texts: std::collections::HashSet<_> =
+            LINES.iter().chain(NIGHT_LINES).map(|l| l.0).collect();
+        assert_eq!(
+            texts.len(),
+            LINES.len() + NIGHT_LINES.len(),
+            "all different"
+        );
+        assert_eq!(line(0), LINES[0]);
+        assert_eq!(line(LINES.len()), NIGHT_LINES[0]);
     }
 
     #[test]
@@ -587,6 +804,33 @@ mod tests {
             round.sort_unstable();
             assert!(round.iter().copied().eq(0..LINES.len()));
         }
+    }
+
+    #[test]
+    fn the_nights_own_lines_are_said_at_night_and_more_often() {
+        let day = LINES.len();
+        let mut m = Mascot::default();
+        assert!((0..500).all(|_| m.next_line() < day), "not by day");
+        m.night = Some(true);
+        let mut said = vec![0usize; day + NIGHT_LINES.len()];
+        let mut last = None;
+        for _ in 0..4200 {
+            let i = m.next_line();
+            assert_ne!(Some(i), last, "the same twice running");
+            last = Some(i);
+            said[i] += 1;
+        }
+        // About 420 times each, and 100 for each of the others.
+        assert!(
+            said[day..].iter().all(|n| (320..520).contains(n)),
+            "{said:?}"
+        );
+        assert!(
+            said[..day].iter().all(|n| (75..125).contains(n)),
+            "{said:?}"
+        );
+        m.night = Some(false);
+        assert!((0..500).all(|_| m.next_line() < day), "nor in the morning");
     }
 
     #[test]
@@ -612,6 +856,88 @@ mod tests {
         let tiny = window(90.0, 60.0);
         assert_eq!(place(tiny, tiny, size, None), Pos2::ZERO);
         assert_eq!(shares(tiny, size, Pos2::ZERO), [1.0, 1.0]);
+    }
+
+    const NOON: f64 = 12.0 * 3600.0;
+
+    #[test]
+    fn night_is_from_six_to_six() {
+        for (h, night) in [(0.0, true), (5.99, true), (6.0, false), (12.0, false)] {
+            assert_eq!(is_night(h * 3600.0), night, "{h}");
+            assert_eq!(is_night((h + 12.0) * 3600.0), !night, "{h} + 12");
+        }
+        assert_eq!(until_change(17.0 * 3600.0), 3600.0);
+        assert_eq!(until_change(18.0 * 3600.0), 12.0 * 3600.0);
+        assert_eq!(until_change(23.0 * 3600.0), 7.0 * 3600.0);
+        assert_eq!(until_change(5.0 * 3600.0), 3600.0);
+    }
+
+    /// At 18:00 he changes halfway through a hop, not while he speaks, and
+    /// back in the morning; opened at night he is as at night at once.
+    #[test]
+    fn he_changes_at_dusk_and_dawn() {
+        let ctx = egui::Context::default();
+        palette::install(&ctx);
+        let screen = Rect::from_min_size(Pos2::ZERO, vec2(1000.0, 700.0));
+        let mut t = 0.0;
+        let mut step = |m: &mut Mascot, secs: f64, clock: f64| {
+            t += secs;
+            let input = egui::RawInput {
+                screen_rect: Some(screen),
+                time: Some(t),
+                focused: true,
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, |ui| {
+                m.show(ui.ctx(), screen, None, None, clock);
+            });
+            out.textures_delta.clear();
+            t
+        };
+        let (day, night) = (DUSK * 3600.0 - 1.0, DUSK * 3600.0);
+        let mut m = Mascot::default();
+        step(&mut m, 0.1, day);
+        assert_eq!((m.night, m.turned), (Some(false), None));
+        m.say_line(0.1);
+        step(&mut m, 0.1, night);
+        assert_eq!(m.night, Some(false), "not while he speaks");
+        m.speech = None;
+        let began = step(&mut m, 0.1, night);
+        assert_eq!(
+            (m.night, m.turned),
+            (Some(false), Some(began)),
+            "hops first"
+        );
+        step(&mut m, 0.1, night);
+        assert_eq!(m.night, Some(false));
+        step(&mut m, 0.15, night);
+        assert_eq!(m.night, Some(true));
+        assert!(m.art.as_ref().is_some_and(|a| a.night));
+        step(&mut m, 5.0, night + 5.0);
+        assert_eq!(m.turned, Some(began), "once");
+        // Back at dawn, with a hop of its own.
+        let dawn = step(&mut m, 60.0, DAWN * 3600.0);
+        assert_eq!((m.night, m.turned), (Some(true), Some(dawn)));
+        step(&mut m, 0.25, DAWN * 3600.0);
+        assert_eq!(m.night, Some(false));
+
+        let mut m = Mascot::default();
+        step(&mut m, 0.1, night);
+        assert_eq!((m.night, m.turned), (Some(true), None));
+    }
+
+    #[test]
+    fn fireflies_stay_near_him() {
+        for flight in [Flight::Around, Flight::Out, Flight::Past] {
+            for n in 0..FLIES {
+                for k in 0..500 {
+                    let ([x, y], b) = fly(n, k as f64 * 0.37, flight);
+                    assert!((0.0..=1.0).contains(&b));
+                    let near = (-45.0..115.0).contains(&x) && (-25.0..95.0).contains(&y);
+                    assert!(near || b < 0.05, "{n}: {x} {y} {b}");
+                }
+            }
+        }
     }
 
     #[test]
@@ -657,7 +983,7 @@ mod tests {
                     {
                         below += 1;
                     }
-                    let s = m.show(ui.ctx(), screen, *at, reader);
+                    let s = m.show(ui.ctx(), screen, *at, reader, NOON);
                     if s.moved.is_some() {
                         *at = s.moved;
                     }
@@ -670,6 +996,7 @@ mod tests {
             Some(InReader {
                 stays,
                 colors: [Color32::BLACK; 4],
+                dark: false,
             })
         };
         let hidden = book(false);

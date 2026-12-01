@@ -4078,6 +4078,7 @@ impl eframe::App for App {
             let reader = mascot::InReader {
                 stays: self.settings.mascot_in_reader,
                 colors: reader::mascot_colors(&ctx),
+                dark: reader::dark_pages(&ctx),
             };
             let said = self.show_mascot(&ctx, ctx.content_rect(), Some(reader));
             // Read aloud waits for him (with a little for the sound device).
@@ -4561,9 +4562,10 @@ impl App {
         if !self.settings.mascot {
             return None;
         }
+        let clock = reading_stats::local_secs(reading_stats::now());
         let shown = self
             .mascot
-            .show(ctx, home, self.settings.mascot_pos, reader);
+            .show(ctx, home, self.settings.mascot_pos, reader, clock);
         if shown.moved.is_some() {
             self.settings.mascot_pos = shown.moved;
             self.settings_unsaved = true;

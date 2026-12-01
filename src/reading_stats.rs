@@ -1268,6 +1268,11 @@ pub fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
     era * 146_097 + doe - 719_468
 }
 
+/// Seconds since local midnight at Unix time `t`.
+pub fn local_secs(t: f64) -> f64 {
+    (t + utc_offset(t as i64) as f64).rem_euclid(86_400.0)
+}
+
 /// The reading day of Unix time `t`: local days that begin at `start_hour`.
 pub fn local_day(t: f64, start_hour: u32) -> i32 {
     day_with(t, start_hour, &utc_offset)

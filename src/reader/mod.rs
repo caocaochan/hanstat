@@ -66,6 +66,11 @@ pub(crate) fn mascot_colors(ctx: &egui::Context) -> [Color32; 4] {
     [th.bar, th.subtle, th.text, th.accent]
 }
 
+/// Whether the reader's pages are dark.
+pub(crate) fn dark_pages(ctx: &egui::Context) -> bool {
+    theme::get(ctx).dark
+}
+
 pub(crate) fn prefetch(ctx: &egui::Context, dictionary: &mut DictionarySession) {
     fonts::prefetch();
     let root = hanstat::dict::root();
