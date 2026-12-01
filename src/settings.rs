@@ -26,6 +26,8 @@ pub struct Settings {
     pub cpm: f32,
     /// Use `cpm` instead of the speed measured in the reader.
     pub cpm_by_hand: bool,
+    /// The window's colours (the reader has its own themes).
+    pub theme: Theme,
     /// Size of the interface's text, as a factor of the default
     /// ([`Settings::text_scale`] keeps it in range).
     pub ui_text: f32,
@@ -33,6 +35,9 @@ pub struct Settings {
     pub mascot: bool,
     /// He stays in the reader too, instead of only coming out for the goal.
     pub mascot_in_reader: bool,
+    /// When he changes for the night, in minutes after midnight
+    /// ([`Settings::night_start`] keeps it in range).
+    pub mascot_night: u16,
     /// Where he was dragged to: shares (0 to 1) of the room the window leaves
     /// beside and above him, so that he stays in the window at any size.
     /// `None`: the lower right corner.
@@ -42,6 +47,17 @@ pub struct Settings {
     pub shortcuts: BTreeMap<String, String>,
     /// Importing DuChinese stories (the app's `duchinese` module).
     pub duchinese: DuChinese,
+}
+
+/// The window's colours.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Theme {
+    /// As the system's.
+    #[default]
+    System,
+    Light,
+    Dark,
 }
 
 /// How DuChinese stories are imported and kept up to date.
@@ -95,9 +111,11 @@ impl Default for Settings {
             skip_hapax: false,
             cpm: 300.0,
             cpm_by_hand: false,
+            theme: Theme::System,
             ui_text: 1.0,
             mascot: true,
             mascot_in_reader: false,
+            mascot_night: 18 * 60,
             mascot_pos: None,
             shortcuts: BTreeMap::new(),
             duchinese: DuChinese::default(),
@@ -108,6 +126,9 @@ impl Default for Settings {
 /// What [`Settings::ui_text`] may be.
 pub const UI_TEXT: std::ops::RangeInclusive<f32> = 0.75..=1.5;
 
+/// The minutes of a day.
+pub const DAY_MINUTES: u16 = 24 * 60;
+
 impl Settings {
     /// [`Settings::ui_text`], within [`UI_TEXT`].
     pub fn text_scale(&self) -> f32 {
@@ -116,6 +137,11 @@ impl Settings {
         } else {
             1.0
         }
+    }
+
+    /// [`Settings::mascot_night`], within the day.
+    pub fn night_start(&self) -> u16 {
+        self.mascot_night.min(DAY_MINUTES - 1)
     }
 
     fn path() -> PathBuf {
@@ -136,6 +162,22 @@ impl Settings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn theme_and_night_default_and_are_kept() {
+        let old: Settings = serde_json::from_str("{}").unwrap();
+        assert_eq!((old.theme, old.night_start()), (Theme::System, 18 * 60));
+        let s = Settings {
+            theme: Theme::Light,
+            mascot_night: 21 * 60 + 30,
+            ..Settings::default()
+        };
+        let json = serde_json::to_string(&s).unwrap();
+        assert!(json.contains(r#""theme":"light""#), "{json}");
+        assert_eq!(serde_json::from_str::<Settings>(&json).unwrap(), s);
+        let s: Settings = serde_json::from_str(r#"{"mascot_night": 5000}"#).unwrap();
+        assert_eq!(s.night_start(), 1439);
+    }
 
     #[test]
     fn text_scale_defaults_and_stays_in_range() {

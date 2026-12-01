@@ -3,8 +3,8 @@
 use crate::icons::{
     ARROW_CLOCKWISE, ARROW_COUNTER_CLOCKWISE, ARROW_U_UP_LEFT, BOOK_BOOKMARK, BOOK_OPEN, BOOKS,
     CARDS, CARET_DOWN, CARET_UP, CHECK, DOWNLOAD, EXPORT, FLOPPY_DISK, FOLDER_OPEN, GEAR,
-    HOURGLASS, HOUSE, IMAGE, INFO, LIGHTBULB, LIST_CHECKS, MAGNIFYING_GLASS, PAUSE_CIRCLE, WARNING,
-    X,
+    HOURGLASS, HOUSE, IMAGE, INFO, LIGHTBULB, LIST_CHECKS, MAGNIFYING_GLASS, MOON, PAUSE_CIRCLE,
+    SUN, WARNING, X,
 };
 use eframe::egui::{self, Color32, RichText};
 use egui_extras::{Column, TableBuilder};
@@ -140,6 +140,7 @@ fn main() -> eframe::Result {
             install_fonts(&cc.egui_ctx);
             let saved: Option<UiState> = cc.storage.and_then(|s| eframe::get_value(s, UI_KEY));
             let mut app = App::default();
+            cc.egui_ctx.set_theme(theme_preference(app.settings.theme));
             if app.settings.text_scale() != 1.0 {
                 reader::fonts::set_text_scale(&cc.egui_ctx, app.settings.text_scale());
             }
@@ -187,6 +188,15 @@ fn main() -> eframe::Result {
     );
     hanstat::saver::flush();
     result
+}
+
+/// [`settings::Theme`] for egui, which sets the title bar's colours too.
+fn theme_preference(theme: settings::Theme) -> egui::ThemePreference {
+    match theme {
+        settings::Theme::System => egui::ThemePreference::System,
+        settings::Theme::Light => egui::ThemePreference::Light,
+        settings::Theme::Dark => egui::ThemePreference::Dark,
+    }
 }
 
 /// Inter 4.1 (SIL OFL 1.1; its licence is beside it): Latin text on macOS
@@ -3380,6 +3390,20 @@ impl App {
             .show(ctx, |ui| {
             ui.strong("Appearance");
             ui.horizontal(|ui| {
+                ui.label("Theme");
+                let mut theme = self.settings.theme;
+                for (t, label) in [
+                    (settings::Theme::System, "System"),
+                    (settings::Theme::Light, "Light"),
+                    (settings::Theme::Dark, "Dark"),
+                ] {
+                    ui.selectable_value(&mut theme, t, label);
+                }
+                if theme != self.settings.theme {
+                    self.set_theme(ctx, theme);
+                }
+            });
+            ui.horizontal(|ui| {
                 ui.label("UI font size");
                 let now = self.settings.text_scale();
                 let mut percent = (self.ui_text_draft.unwrap_or(now) * 100.0).round();
@@ -3446,6 +3470,27 @@ impl App {
             {
                 self.set_error("settings", e);
             }
+            ui.add_enabled_ui(self.settings.mascot, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label("Night starts at");
+                    let mut start = self.settings.night_start();
+                    let edit = egui::DragValue::new(&mut start)
+                        .range(0..=settings::DAY_MINUTES - 1)
+                        .speed(1.0)
+                        .update_while_editing(false)
+                        .custom_formatter(|m, _| mascot::clock_text(m))
+                        .custom_parser(mascot::parse_clock);
+                    if ui
+                        .add(edit)
+                        .on_hover_text("He reads by fireflies from this time until 06:00. Drag, or click to type.")
+                        .changed()
+                    {
+                        self.settings.mascot_night = start;
+                        self.settings_unsaved = true;
+                        ui.ctx().request_repaint();
+                    }
+                });
+            });
             ui.separator();
             ui.strong("Counting");
             if ui
@@ -4316,6 +4361,21 @@ impl eframe::App for App {
                 {
                     self.settings_window = !self.settings_window;
                 }
+                // The theme a click changes to.
+                let (icon, theme, hover) = if palette::dark() {
+                    (SUN, settings::Theme::Light, "Switch to light mode")
+                } else {
+                    (MOON, settings::Theme::Dark, "Switch to dark mode")
+                };
+                let toggle = ui
+                    .selectable_label(false, icons::glyph(&ctx, icon, false).size(16.0))
+                    .on_hover_text(hover);
+                toggle.widget_info(|| {
+                    egui::WidgetInfo::labeled(egui::Role::Button, true, hover)
+                });
+                if toggle.clicked() {
+                    self.set_theme(&ctx, theme);
+                }
                 if let Some((m, until)) = &self.toast {
                     if now < *until {
                         ui.label(RichText::new(m).strong());
@@ -4551,6 +4611,14 @@ impl App {
         !self.show_history && (self.home || self.report.is_none() && !opening)
     }
 
+    /// Use this theme from now on.
+    fn set_theme(&mut self, ctx: &egui::Context, theme: settings::Theme) {
+        self.settings.theme = theme;
+        self.settings_unsaved = true;
+        ctx.set_theme(theme_preference(theme));
+        ctx.request_repaint();
+    }
+
     /// The mascot, over everything but newer windows; where he is put is
     /// saved. The seconds of a line he started.
     fn show_mascot(
@@ -4563,9 +4631,9 @@ impl App {
             return None;
         }
         let clock = reading_stats::local_secs(reading_stats::now());
-        let shown = self
-            .mascot
-            .show(ctx, home, self.settings.mascot_pos, reader, clock);
+        let dusk = f64::from(self.settings.night_start()) * 60.0;
+        let at = self.settings.mascot_pos;
+        let shown = self.mascot.show(ctx, home, at, reader, clock, dusk);
         if shown.moved.is_some() {
             self.settings.mascot_pos = shown.moved;
             self.settings_unsaved = true;

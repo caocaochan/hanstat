@@ -3,7 +3,7 @@
 //! the cheer when the reader sees today's goal met. In the reader he is out
 //! of sight until then, and can't be clicked, unless he is to stay there too.
 //!
-//! From 18:00 to 06:00 he has a book and a bag of fireflies (囊萤夜读) in
+//! From 18:00 (or the time chosen in Settings) to 06:00 he has a book and a bag of fireflies (囊萤夜读) in
 //! place of his flute, and more fireflies around him.
 //!
 //! His pictures are `assets/mascot/sheet.png` and `night.png` (drawn by
@@ -32,9 +32,10 @@ static SHEETS: [&[u8]; 2] = [
     include_bytes!("../assets/mascot/night.png"),
 ];
 
-/// The night: from this hour to that one, the next morning.
-const DUSK: f64 = 18.0;
-const DAWN: f64 = 6.0;
+/// The night ends at 06:00; when it starts is a setting
+/// ([`hanstat::settings::Settings::mascot_night`]).
+const DAWN: f64 = 6.0 * 3600.0;
+const DAY: f64 = 86_400.0;
 /// He changes halfway through a hop, and the fireflies come up after it.
 const TURN: f64 = 0.4;
 const RISE: f64 = 1.6;
@@ -174,15 +175,34 @@ pub(crate) struct InReader {
     pub(crate) dark: bool,
 }
 
-/// Whether it is night `clock` seconds after midnight.
-fn is_night(clock: f64) -> bool {
-    !(DAWN * 3600.0..DUSK * 3600.0).contains(&clock)
+/// Whether it is night `clock` seconds after midnight, when night falls at
+/// `dusk` (always, if that is when it ends).
+fn is_night(clock: f64, dusk: f64) -> bool {
+    dusk == DAWN || (clock - dusk).rem_euclid(DAY) < (DAWN - dusk).rem_euclid(DAY)
 }
 
 /// Seconds from then until night falls or ends.
-fn until_change(clock: f64) -> f64 {
-    let at = if is_night(clock) { DAWN } else { DUSK };
-    (at * 3600.0 - clock).rem_euclid(86_400.0)
+fn until_change(clock: f64, dusk: f64) -> f64 {
+    let at = if is_night(clock, dusk) { DAWN } else { dusk };
+    (at - clock).rem_euclid(DAY)
+}
+
+/// A time of day as `18:05`, from minutes after midnight.
+pub(crate) fn clock_text(minutes: f64) -> String {
+    let m = minutes.clamp(0.0, 1439.0).round() as u32;
+    format!("{:02}:{:02}", m / 60, m % 60)
+}
+
+/// Minutes after midnight, from `18:05`, `18.05`, `1805` or `18`.
+pub(crate) fn parse_clock(text: &str) -> Option<f64> {
+    let text = text.trim().replace(['：', '.'], ":");
+    let (h, m) = match text.split_once(':') {
+        Some((h, m)) => (h, m),
+        None if text.is_ascii() && (3..=4).contains(&text.len()) => text.split_at(text.len() - 2),
+        None => (text.as_str(), "0"),
+    };
+    let (h, m): (u32, u32) = (h.trim().parse().ok()?, m.trim().parse().ok()?);
+    (h < 24 && m < 60).then(|| f64::from(h * 60 + m))
 }
 
 /// The sheet's pixels.
@@ -344,7 +364,7 @@ impl Mascot {
 
     /// Draw him over the window. `home`: where his own corner is (the window
     /// without its status bar); `at`: where he was put; `reader`: over a book;
-    /// `clock`: seconds since local midnight.
+    /// `clock`: seconds since local midnight; `dusk`: when night falls, likewise.
     pub(crate) fn show(
         &mut self,
         ctx: &egui::Context,
@@ -352,6 +372,7 @@ impl Mascot {
         at: Option<[f32; 2]>,
         reader: Option<InReader>,
         clock: f64,
+        dusk: f64,
     ) -> Shown {
         // Out of sight but for the goal.
         let hides = reader.is_some_and(|r| !r.stays);
@@ -373,7 +394,7 @@ impl Mascot {
             return shown;
         }
         // Day and night, changed between while he does nothing else.
-        let dark = is_night(clock);
+        let dark = is_night(clock, dusk);
         let night = match self.night {
             None => dark,
             Some(n) if n == dark || self.speech.is_some() || self.grab.is_some() => n,
@@ -442,7 +463,7 @@ impl Mascot {
         if night && focused {
             wait = wait.min(1.0 / FLY_FPS);
         }
-        wait = wait.min(until_change(clock) + 0.05);
+        wait = wait.min(until_change(clock, dusk) + 0.05);
 
         let px = scale(ppp) / ppp;
         let size = vec2(W as f32, H as f32) * px;
@@ -859,17 +880,59 @@ mod tests {
     }
 
     const NOON: f64 = 12.0 * 3600.0;
+    const DUSK: f64 = 18.0 * 3600.0;
 
     #[test]
     fn night_is_from_six_to_six() {
         for (h, night) in [(0.0, true), (5.99, true), (6.0, false), (12.0, false)] {
-            assert_eq!(is_night(h * 3600.0), night, "{h}");
-            assert_eq!(is_night((h + 12.0) * 3600.0), !night, "{h} + 12");
+            assert_eq!(is_night(h * 3600.0, DUSK), night, "{h}");
+            assert_eq!(is_night((h + 12.0) * 3600.0, DUSK), !night, "{h} + 12");
         }
-        assert_eq!(until_change(17.0 * 3600.0), 3600.0);
-        assert_eq!(until_change(18.0 * 3600.0), 12.0 * 3600.0);
-        assert_eq!(until_change(23.0 * 3600.0), 7.0 * 3600.0);
-        assert_eq!(until_change(5.0 * 3600.0), 3600.0);
+        assert_eq!(until_change(17.0 * 3600.0, DUSK), 3600.0);
+        assert_eq!(until_change(18.0 * 3600.0, DUSK), 12.0 * 3600.0);
+        assert_eq!(until_change(23.0 * 3600.0, DUSK), 7.0 * 3600.0);
+        assert_eq!(until_change(5.0 * 3600.0, DUSK), 3600.0);
+    }
+
+    #[test]
+    fn night_starts_when_it_is_set_to() {
+        let night = |dusk: f64, hours: [f64; 4]| hours.map(|h| is_night(h * 3600.0, dusk * 3600.0));
+        // Before midnight, at it, after it, and in the morning.
+        assert_eq!(
+            night(21.5, [21.49, 21.5, 5.99, 6.0]),
+            [false, true, true, false]
+        );
+        assert_eq!(
+            night(0.0, [23.99, 0.0, 5.99, 6.0]),
+            [false, true, true, false]
+        );
+        assert_eq!(
+            night(2.0, [1.99, 2.0, 5.99, 18.0]),
+            [false, true, true, false]
+        );
+        assert_eq!(
+            night(8.0, [5.99, 6.0, 7.99, 8.0]),
+            [true, false, false, true]
+        );
+        assert_eq!(night(6.0, [5.99, 6.0, 12.0, 23.0]), [true; 4]);
+        assert_eq!(until_change(1.0 * 3600.0, 2.0 * 3600.0), 3600.0);
+        assert_eq!(until_change(NOON, 2.0 * 3600.0), 14.0 * 3600.0);
+    }
+
+    #[test]
+    fn a_time_of_day_is_written_and_read() {
+        for m in 0..1440 {
+            let text = clock_text(f64::from(m));
+            assert_eq!(parse_clock(&text), Some(f64::from(m)), "{text}");
+        }
+        assert_eq!(clock_text(1085.0), "18:05");
+        for (text, m) in [("21", 1260), ("7:5", 425), ("730", 450), ("２1", -1)] {
+            let want = (m >= 0).then_some(f64::from(m));
+            assert_eq!(parse_clock(text), want, "{text}");
+        }
+        for bad in ["", "24:00", "12:60", "-1", "noon", "晚上八点", "12345"] {
+            assert_eq!(parse_clock(bad), None, "{bad}");
+        }
     }
 
     /// At 18:00 he changes halfway through a hop, not while he speaks, and
@@ -889,12 +952,12 @@ mod tests {
                 ..Default::default()
             };
             let mut out = ctx.run_ui(input, |ui| {
-                m.show(ui.ctx(), screen, None, None, clock);
+                m.show(ui.ctx(), screen, None, None, clock, DUSK);
             });
             out.textures_delta.clear();
             t
         };
-        let (day, night) = (DUSK * 3600.0 - 1.0, DUSK * 3600.0);
+        let (day, night) = (DUSK - 1.0, DUSK);
         let mut m = Mascot::default();
         step(&mut m, 0.1, day);
         assert_eq!((m.night, m.turned), (Some(false), None));
@@ -916,9 +979,9 @@ mod tests {
         step(&mut m, 5.0, night + 5.0);
         assert_eq!(m.turned, Some(began), "once");
         // Back at dawn, with a hop of its own.
-        let dawn = step(&mut m, 60.0, DAWN * 3600.0);
+        let dawn = step(&mut m, 60.0, DAWN);
         assert_eq!((m.night, m.turned), (Some(true), Some(dawn)));
-        step(&mut m, 0.25, DAWN * 3600.0);
+        step(&mut m, 0.25, DAWN);
         assert_eq!(m.night, Some(false));
 
         let mut m = Mascot::default();
@@ -983,7 +1046,7 @@ mod tests {
                     {
                         below += 1;
                     }
-                    let s = m.show(ui.ctx(), screen, *at, reader, NOON);
+                    let s = m.show(ui.ctx(), screen, *at, reader, NOON, DUSK);
                     if s.moved.is_some() {
                         *at = s.moved;
                     }

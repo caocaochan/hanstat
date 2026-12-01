@@ -1,5 +1,12 @@
 # Changelog
 
+## [2026.12.01.03] - 2026-12-01
+
+### Added
+
+- **Light and dark mode.** The sun or moon beside the cogwheel switches between them. **Settings › Appearance › Theme** also has System, which follows your system as before and is still the default. The reader keeps its own themes.
+- **Night starts at**, in **Settings › Mascot**: when the mascot changes for the night, 18:00 unless you choose another time. The night still ends at 06:00.
+
 ## [2026.12.01.02] - 2026-12-01
 
 ### Added

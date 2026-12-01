@@ -69,6 +69,7 @@ glyphs! {
     LIST = '\u{e2f0}', "list";
     LIST_CHECKS = '\u{eadc}', "list-checks";
     MAGNIFYING_GLASS = '\u{e30c}', "magnifying-glass";
+    MOON = '\u{e330}', "moon";
     PAUSE = '\u{e39e}', "pause";
     PAUSE_CIRCLE = '\u{e3a0}', "pause-circle";
     PENCIL = '\u{e3b4}', "pencil-simple";
@@ -77,6 +78,7 @@ glyphs! {
     SKIP_FORWARD = '\u{e5a6}', "skip-forward";
     STAR = '\u{e46a}', "star";
     STOP = '\u{e46c}', "stop";
+    SUN = '\u{e472}', "sun";
     TRASH = '\u{e4a6}', "trash";
     WARNING = '\u{e4e0}', "warning";
     X = '\u{e4f6}', "x";
