@@ -83,6 +83,18 @@ fi
 if [ ! -f "${PAGES_DIR}/repo/config" ]; then
   mkdir -p "${PAGES_DIR}/repo"
   ostree init --repo="${PAGES_DIR}/repo" --mode=archive
+else
+  # Git strips empty directories (such as refs/remotes, refs/mirrors, extensions,
+  # state, tmp/cache), which causes `flatpak build-update-repo` to fail with
+  # `opendir(refs/remotes): No such file or directory`. Recreate the exact
+  # directory skeleton from a fresh `ostree init` without adding placeholder
+  # files (OSTree treats files under refs/ as refs).
+  SKELETON_DIR="${WORKDIR}/ostree-skeleton"
+  mkdir -p "$SKELETON_DIR"
+  ostree init --repo="$SKELETON_DIR" --mode=archive
+  while IFS= read -r dir; do
+    mkdir -p "${PAGES_DIR}/repo/${dir}"
+  done < <(cd "$SKELETON_DIR" && find . -mindepth 1 -type d)
 fi
 
 # Commit the newly built app into the published repo (chaining onto the prior commit)
