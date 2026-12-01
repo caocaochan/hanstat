@@ -1,5 +1,11 @@
 # Changelog
 
+## [2026.12.01.01] - 2026-12-01
+
+### Changed
+
+- **Updates will survive a new address.** The GitHub repository is to be renamed from hanstat to yedu. From this version on, updates find it under either name. A version older than this one will have to be updated by hand after the rename.
+
 ## [2026.12.01.00] - 2026-12-01
 
 ### Changed

@@ -21,7 +21,13 @@ use std::io::{Cursor, Read};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
-const REPO: &str = "caocaochan/hanstat";
+/// The repository's number, which a rename leaves as it is. Releases are looked
+/// up by it: by name, a lookup would go to whatever repository has the name.
+const REPO_ID: u64 = 1458135302;
+/// The repository's name, and the one it is to get. GitHub's API gives download
+/// URLs under the present name, so a copy that knows only the old one refuses
+/// every release made after the rename.
+const REPOS: [&str; 2] = ["caocaochan/hanstat", "caocaochan/yedu"];
 pub const RELEASES_PAGE: &str = "https://github.com/caocaochan/hanstat/releases/latest";
 const OLD_SUFFIX: &str = "hanstat-old";
 const NEW_SUFFIX: &str = "hanstat-new";
@@ -133,7 +139,7 @@ const HAS_RELEASE: bool = cfg!(any(
 ));
 
 /// Parse the `releases/latest` API response. Asset URLs must point at this
-/// repository's own release downloads.
+/// repository's own release downloads, under one of its names.
 fn parse_release(json: &str) -> Result<Release, String> {
     let r: ApiRelease =
         serde_json::from_str(json).map_err(|e| format!("Unexpected GitHub response: {e}"))?;
@@ -144,14 +150,18 @@ fn parse_release(json: &str) -> Result<Release, String> {
         .ok_or_else(|| format!("Unrecognised release tag {:?}", r.tag_name))?;
     let zip_name = ZIP_NAME;
     let sha_name = format!("{zip_name}.sha256");
-    let prefix = format!(
-        "https://github.com/{REPO}/releases/download/{}/",
-        r.tag_name
-    );
+    let ours = |url: &str, name: &str| {
+        REPOS.iter().any(|repo| {
+            url == format!(
+                "https://github.com/{repo}/releases/download/{}/{name}",
+                r.tag_name
+            )
+        })
+    };
     let find = |name: &str| {
         r.assets
             .iter()
-            .find(|a| a.name == name && a.browser_download_url == format!("{prefix}{name}"))
+            .find(|a| a.name == name && ours(&a.browser_download_url, name))
             .ok_or_else(|| format!("Release {} has no {name}", r.tag_name))
     };
     let zip = find(zip_name)?;
@@ -177,7 +187,7 @@ fn get(url: &str) -> Result<ureq::http::Response<ureq::Body>, String> {
 /// The latest release, if it is newer than this build.
 pub fn check() -> Result<Option<Release>, String> {
     let json = get(&format!(
-        "https://api.github.com/repos/{REPO}/releases/latest"
+        "https://api.github.com/repositories/{REPO_ID}/releases/latest"
     ))?
     .body_mut()
     .read_to_string()
@@ -717,20 +727,59 @@ mod tests {
 
     #[test]
     fn release_parsing() {
-        let r = parse_release(&api_json("v9.8.7", REPO)).unwrap();
+        let r = parse_release(&api_json("v9.8.7", REPOS[0])).unwrap();
         assert_eq!(r.version, (9, 8, 7, 0));
-        let r = parse_release(&api_json("2026.11.15.1", REPO)).unwrap();
+        let r = parse_release(&api_json("2026.11.15.1", REPOS[0])).unwrap();
         assert_eq!(r.version, (2026, 11, 15, 1));
-        let r = parse_release(&api_json("v9.8.7", REPO)).unwrap();
+        let r = parse_release(&api_json("v9.8.7", REPOS[0])).unwrap();
         assert_eq!(r.size, 123);
         assert_eq!(r.notes, "### Fixed\n- Things.");
         assert!(
             r.zip_url
                 .ends_with(&format!("/releases/download/v9.8.7/{ZIP_NAME}"))
         );
+        // After the repository's rename, the API gives the new name's URLs.
+        for repo in ["caocaochan/hanstat", "caocaochan/yedu"] {
+            let r = parse_release(&api_json("2026.12.01.0", repo)).unwrap();
+            assert_eq!(
+                r.zip_url,
+                format!("https://github.com/{repo}/releases/download/2026.12.01.0/{ZIP_NAME}")
+            );
+            assert_eq!(r.sha256_url, format!("{}.sha256", r.zip_url));
+        }
         // Assets hosted anywhere else are refused.
-        assert!(parse_release(&api_json("v9.8.7", "someone/else")).is_err());
-        assert!(parse_release(&api_json("nightly", REPO)).is_err());
+        for repo in [
+            "someone/else",
+            "someone/hanstat",
+            "someone/yedu",
+            "caocaochan/else",
+            "caocaochan/yedu-2",
+            "caocaochan/yedu/../else",
+        ] {
+            assert!(parse_release(&api_json("v9.8.7", repo)).is_err(), "{repo}");
+        }
+        assert!(parse_release(&api_json("nightly", REPOS[0])).is_err());
+    }
+
+    /// Asks GitHub: `cargo test --release --lib live_release -- --ignored --nocapture`.
+    #[test]
+    #[ignore = "needs the network"]
+    fn live_release() {
+        let json = get(&format!(
+            "https://api.github.com/repositories/{REPO_ID}/releases/latest"
+        ))
+        .unwrap()
+        .body_mut()
+        .read_to_string()
+        .unwrap();
+        let r = parse_release(&json).unwrap();
+        println!("{} {}", r.tag, r.zip_url);
+        let sha = get(&r.sha256_url)
+            .unwrap()
+            .body_mut()
+            .read_to_string()
+            .unwrap();
+        parse_sha256_file(&sha, ZIP_NAME).unwrap();
     }
 
     #[test]
