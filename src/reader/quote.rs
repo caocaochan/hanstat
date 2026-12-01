@@ -294,7 +294,7 @@ impl QuoteDialog {
                                 .id(egui::Id::unique("reader-quote-theme-list"))
                                 .show(|ui| {
                                     let max = crate::palette::dropdown_max_size(ui.ctx(), 72.0);
-                                    let col_w = super::THEME_COLUMN;
+                                    let col_w = super::theme::THEME_COLUMN;
                                     let w = 2.0 * col_w + ui.spacing().item_spacing.x;
                                     crate::palette::resizable_scroll_popup(
                                         ui,

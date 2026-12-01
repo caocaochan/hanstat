@@ -6,6 +6,7 @@
 //! with the fonts chosen in the reader, and drawn page by page.
 
 mod anki;
+mod app_dict;
 mod css;
 mod dicts_ui;
 pub(crate) mod epub;
@@ -20,6 +21,7 @@ mod popup;
 mod preview;
 mod quote;
 mod render;
+mod screen_lookup;
 mod search;
 mod stats_ui;
 mod style;
@@ -30,6 +32,7 @@ mod tree;
 mod tts;
 mod vn;
 mod words;
+pub(crate) use app_dict::AppDict;
 pub(crate) use stats_ui::mins as stats_mins;
 pub(crate) use tts::audiobook::hbook;
 pub(crate) use tts::audiobook::{Action as AudiobookAction, Audiobook};
@@ -47,7 +50,8 @@ use std::sync::{Arc, Mutex};
 #[cfg(test)]
 pub(crate) use goal_sound::decode_clip;
 pub(crate) use goal_sound::{Voice, clip_secs, say_clip};
-pub(crate) use popup::DictionarySession;
+#[cfg(test)]
+use popup::DictionarySession;
 pub(crate) use words::Setup as WordSetup;
 
 /// Today's goal was met in the reader: what the mascot says.
@@ -72,13 +76,6 @@ pub(crate) fn dark_pages(ctx: &egui::Context) -> bool {
     theme::get(ctx).dark
 }
 
-pub(crate) fn prefetch(ctx: &egui::Context, dictionary: &mut DictionarySession) {
-    fonts::prefetch();
-    let root = hanstat::dict::root();
-    if hanstat::dict::format::Manifest::path(&root).is_file() {
-        dictionary.prefetch(ctx, root, Settings::load().freq_sort);
-    }
-}
 use style::LineStyle;
 use tree::Chapter;
 
@@ -147,32 +144,12 @@ struct Settings {
     autohide_bar: bool,
     /// The colour theme's id.
     theme: String,
-    /// The dictionary popup's theme: [`popup::SAME_AS_PAGES`] or a theme's
-    /// id. Settings saved before there was a choice keep the popup as it
-    /// was, Catppuccin Mocha.
-    #[serde(default = "popup_theme_before")]
-    popup_theme: String,
     /// Words marked on the pages: unknown ones, or all by Anki status.
     words: words::MarkSettings,
     /// Where each book was left, by its Library id: kept from before the
     /// reading-stats database, and used again only if it can't be read.
     positions: HashMap<String, Position>,
-    /// The key held to look up the word under the pointer.
-    lookup_key: popup::LookupKey,
-    /// The frequency list whose ranks order the popup's entries (its id).
-    freq_sort: Option<String>,
-    /// Show frequency ranks in the popup.
-    show_freq: bool,
-    /// Look for dictionary updates once a day.
-    check_updates: bool,
-    /// Install dictionary updates found, without asking.
-    auto_install: bool,
-    /// The popup's size as dragged by its corner (width, height of its
-    /// entries' area); `None`: the default.
-    popup_size: Option<[f32; 2]>,
     translation_popup_size: Option<[f32; 2]>,
-    /// Anki cards from the popup.
-    anki: anki::CardSettings,
     /// Reading aloud.
     tts: tts::TtsSettings,
     /// The search sidebar's width.
@@ -207,17 +184,9 @@ impl Default for Settings {
             vn: vn::VnSettings::default(),
             autohide_bar: false,
             theme: theme::THEMES[0].id.to_owned(),
-            popup_theme: popup::SAME_AS_PAGES.to_owned(),
             words: words::MarkSettings::default(),
             positions: HashMap::new(),
-            lookup_key: popup::LookupKey::Shift,
-            freq_sort: None,
-            show_freq: true,
-            check_updates: true,
-            auto_install: false,
-            popup_size: None,
             translation_popup_size: None,
-            anki: anki::CardSettings::default(),
             tts: tts::TtsSettings::default(),
             search_width: 340.0,
             quote_layout: quote::QuoteLayout::default(),
@@ -227,10 +196,6 @@ impl Default for Settings {
             quote_title_font: None,
         }
     }
-}
-
-fn popup_theme_before() -> String {
-    "catppuccin-mocha".to_owned()
 }
 
 impl Settings {
@@ -274,12 +239,6 @@ struct Probe {
     /// The theme list is open: its entries, their themes and whether each
     /// is in full view (not scrolled away).
     theme_items: Vec<(Rect, usize, bool)>,
-    /// The popup theme box, while the panel is open.
-    popup_theme_box: Option<Rect>,
-    /// The popup theme list is open: its "Same as pages" entry, and the
-    /// themes as in `theme_items`.
-    popup_same: Option<Rect>,
-    popup_theme_items: Vec<(Rect, usize, bool)>,
     /// The serif font box, while the panel is open.
     serif_box: Option<Rect>,
     /// The serif list is open: one of its entries and its family.
@@ -459,12 +418,16 @@ pub struct Reader {
     /// The time of this frame, and of the last page turn.
     now: f64,
     turned_at: f64,
-    /// The dictionary popup.
-    dict: popup::Popup,
     /// Local sentence/selection translation popup.
     translator: translate::Translator,
-    /// The Dictionaries window.
-    dicts: dicts_ui::Manager,
+    /// Pending request from helper methods (`search_go`, `peek_back`, etc.) to
+    /// close the shared dictionary popup.
+    close_dict_next: bool,
+    /// The central page panel's layer id from the last frame, skipped by
+    /// universal screen lookup because pages have their own hit-testing.
+    page_layer: Option<egui::LayerId>,
+    /// Whether universal screen lookup may open a new popup this frame.
+    allow_screen_lookup: bool,
     /// Reading aloud.
     tts: tts::Tts,
     /// The primary press and the selected range, in chapter characters.
@@ -519,9 +482,8 @@ impl Reader {
         book_id: Option<&str>,
         traditional: bool,
         ctx: &egui::Context,
-        dictionary: &mut DictionarySession,
     ) -> Result<Reader, String> {
-        Self::open_at(path, book_id, traditional, None, ctx, dictionary)
+        Self::open_at(path, book_id, traditional, None, ctx)
     }
 
     fn open_with_voice(
@@ -531,16 +493,8 @@ impl Reader {
         spine: usize,
         speech: &tts::Speech,
         ctx: &egui::Context,
-        dictionary: &mut DictionarySession,
     ) -> Result<Reader, String> {
-        Self::open_at(
-            path,
-            Some(book_id),
-            traditional,
-            Some((spine, speech)),
-            ctx,
-            dictionary,
-        )
+        Self::open_at(path, Some(book_id), traditional, Some((spine, speech)), ctx)
     }
 
     fn open_at(
@@ -549,7 +503,6 @@ impl Reader {
         traditional: bool,
         start: Option<(usize, &tts::Speech)>,
         ctx: &egui::Context,
-        dictionary: &mut DictionarySession,
     ) -> Result<Reader, String> {
         let epub = Arc::new(Epub::open(path)?);
         let mut settings = Settings::load();
@@ -643,13 +596,6 @@ impl Reader {
             ctx,
         )
         .with_duchinese(du_audio);
-        let mut dict = popup::Popup::new(ctx, settings.freq_sort.clone(), dictionary);
-        dict.cards.book = Arc::from(epub.title.as_str());
-        let migrated = settings.anki.add_sentence_audio();
-        dict.sync_cards(&settings.anki);
-        let mut dicts = dicts_ui::Manager::new(ctx, &dict);
-        dicts.install_default();
-        dicts.auto_check(ctx, &settings);
         fonts::prefetch();
         // The reader's colours for every widget and popup while it is open.
         let theme = ctx.theme();
@@ -659,7 +605,7 @@ impl Reader {
             tracker::Tracker::new(&book_id, &epub.title, s, crate::reading_stats::now())
         });
         let search = search::Search::new(chapters.clone(), ctx, settings.search_width);
-        let dirty = migrated || crate::reading_stats::is_hidden_recent(&book_id);
+        let dirty = crate::reading_stats::is_hidden_recent(&book_id);
         let chapter_names = chapter_labels(&epub, &toc_labels);
         let words = words::Words::new(chapters.clone(), chapters_built.clone(), traditional, ctx);
         Ok(Reader {
@@ -730,9 +676,10 @@ impl Reader {
             bar_notice: None,
             now: 0.0,
             turned_at: 0.0,
-            dict,
             translator: translate::Translator::default(),
-            dicts,
+            close_dict_next: false,
+            page_layer: None,
+            allow_screen_lookup: true,
             tts,
             selection_anchor: None,
             selection: None,
@@ -1156,7 +1103,7 @@ impl Reader {
         if self.peek.is_none() {
             self.peek = Some(self.persistent_position());
         }
-        self.dict.close();
+        self.close_dict_next = true;
         self.selection = None;
         self.selection_anchor = None;
         self.forward = true;
@@ -1171,7 +1118,7 @@ impl Reader {
         let Some(p) = self.peek.take() else { return };
         self.tracker.jumped();
         self.search_hit = None;
-        self.dict.close();
+        self.close_dict_next = true;
         self.forward = false;
         self.go_chapter(p.spine, Target::Offset(p.offset));
     }
@@ -1265,14 +1212,9 @@ impl Reader {
         }
     }
 
-    /// The app's known words (the popup's ✓ buttons), each frame.
-    pub fn set_known(
-        &mut self,
-        known: Option<Arc<hanstat::anki::Knowledge>>,
-        marked: Arc<std::collections::HashSet<String>>,
-    ) {
-        self.words.set_known(known.as_ref());
-        self.dict.set_known(known, marked);
+    /// The app's known words (for marking words on the pages), each frame.
+    pub fn set_known(&mut self, known: Option<&Arc<hanstat::anki::Knowledge>>) {
+        self.words.set_known(known);
     }
 
     /// The words in Anki alone, each frame (`None`: not used), for the marks
@@ -1291,9 +1233,16 @@ impl Reader {
         self.words.set_setup(s);
     }
 
-    /// Words marked known (true) or unmarked in the popup since last asked.
-    pub fn take_known_toggles(&mut self) -> Vec<(String, bool)> {
-        self.dict.take_known_toggles()
+    /// Information needed by [`AppDict::finish_frame`] after the reader (and
+    /// any app-level Settings window over it) has drawn.
+    pub(crate) fn finish_dict(&self, ctx: &egui::Context, app_dict: &mut AppDict) {
+        app_dict.finish_frame(
+            ctx,
+            true,
+            self.allow_screen_lookup,
+            self.page_layer,
+            self.params.as_ref(),
+        );
     }
 
     /// The notice's button was clicked (since last asked).
@@ -1557,7 +1506,7 @@ impl Reader {
                 if let Some(req) =
                     translate::build_request(&ch, self.spine, range, &sentences, menu.position)
                 {
-                    self.dict.close();
+                    self.close_dict_next = true;
                     self.translator.start(req, &response.ctx);
                 }
             }
@@ -1581,7 +1530,12 @@ impl Reader {
     }
 
     /// Draw the reader. `false` once it is closed.
-    pub fn ui(&mut self, ui: &mut egui::Ui) -> bool {
+    pub fn ui(
+        &mut self,
+        ui: &mut egui::Ui,
+        app_dict: &mut AppDict,
+        app_settings_open: &mut bool,
+    ) -> bool {
         use std::time::{Duration, Instant};
         let frame_start = Instant::now();
         let ctx = ui.ctx().clone();
@@ -1601,27 +1555,33 @@ impl Reader {
         self.images.next_frame();
         self.images.poll(&ctx);
         let mut open = true;
-        self.dict.warm(&ctx);
-        self.dict.size = self.settings.popup_size.map(|[w, h]| vec2(w, h));
-        self.dict.theme.clone_from(&self.settings.popup_theme);
-        self.dict.poll();
-        for w in self.dict.cards.take_added() {
-            self.words.add_new(&w);
+        app_dict.ensure_init(&ctx);
+        app_dict.set_book(&self.epub.title);
+        app_dict.poll(&ctx);
+        if std::mem::take(&mut self.close_dict_next) {
+            app_dict.close();
         }
-        self.dict.anchor = None;
+        if let Some(dict) = app_dict.popup_mut() {
+            for w in dict.cards.take_added() {
+                self.words.add_new(&w);
+            }
+        }
         self.translator.poll();
         self.translator.anchor = None;
-        self.dicts.poll(&ctx, &self.dict);
         self.tts.poll(&self.settings.tts);
         // Anki cards' audio is said by read aloud's voice: the key is looked
         // for once cards with audio are set up, the voice handed over while
         // the popup is open (its + sends it with the note to make).
-        if self.dict.cards.shown() && self.dict.cards.cfg.ready() && self.dict.cards.wants_audio() {
+        if let Some(dict) = app_dict.popup_mut()
+            && dict.cards.shown()
+            && dict.cards.cfg.ready()
+            && dict.cards.wants_audio()
+        {
             if self.settings.tts.source == tts::Source::Azure {
                 self.tts.prepare_key();
             }
-            if self.dict.is_open() {
-                self.dict.cards.voice = self.tts.card_voice(&self.settings.tts);
+            if dict.is_open() {
+                dict.cards.voice = self.tts.card_voice(&self.settings.tts);
             }
         }
         // Dictionaries dropped on the reader are imported.
@@ -1634,8 +1594,8 @@ impl Reader {
                 .collect()
         });
         if !dropped.is_empty() {
-            self.dicts.import(dropped);
-            self.dicts.open = true;
+            app_dict.import(&ctx, dropped);
+            *app_settings_open = true;
         }
         // A click that closes a popup doesn't also turn the page.
         let child_popup = egui::Popup::is_any_open(&ctx);
@@ -1646,8 +1606,8 @@ impl Reader {
             || self.tts.panel_open
             || self.tts.local_window_open()
             || self.tts.design_window_open()
-            || self.dicts.open
-            || self.dict.cards.setup_open
+            || *app_settings_open
+            || app_dict.cards_setup_open()
             || self.quote_export.is_some()
             || self.vn.backlog_open
             || self.error.is_some();
@@ -1658,7 +1618,7 @@ impl Reader {
             self.search.show();
         }
         self.search.poll(now, &ctx);
-        let dict_open = self.dict.is_open();
+        let dict_open = app_dict.is_open();
         let translate_open = self.translator.is_open();
         let popup_was_open = menus_open || dict_open || translate_open;
         let text_menu_id = egui::Id::unique("reader-text-menu");
@@ -1681,6 +1641,8 @@ impl Reader {
                         m.surrender_focus(id);
                     }
                 });
+            } else if dict_open {
+                app_dict.close_top();
             } else if self.error.is_some() {
                 self.error = None;
             } else if self.tts.design_window_open() {
@@ -1691,21 +1653,31 @@ impl Reader {
                 self.quote_export = None;
             } else if self.vn.backlog_open {
                 self.vn.backlog_open = false;
-            } else if self.dict.cards.setup_open {
-                self.dict.cards.setup_open = false;
-            } else if self.dicts.open {
-                self.dicts.open = false;
+            } else if app_dict.cards_setup_open() {
+                app_dict.close_cards_setup();
+            } else if *app_settings_open {
+                *app_settings_open = false;
             } else if self.tts.panel_open {
                 self.tts.panel_open = false;
             } else if self.stats_open {
                 self.stats_open = false;
             } else if self.settings_open {
                 self.settings_open = false;
-            } else if dict_open {
-                self.dict.close_top();
             } else if translate_open {
                 self.translator.close();
             }
+        }
+        // When a screen-lookup popup is open over a reader window/panel (e.g.
+        // Search sidebar, VN backlog, Settings), handle click/scroll/keys for it.
+        if app_dict
+            .popup_mut()
+            .is_some_and(|p| p.screen_origin().is_some())
+        {
+            app_dict.handle_input_outside_reader(
+                &ctx,
+                self.text_was_focused || ctx.text_edit_focused(),
+                child_popup,
+            );
         }
         if self.stats_open
             && !child_popup
@@ -1721,7 +1693,7 @@ impl Reader {
         {
             self.vn.backlog_open = false;
         }
-        let lookup_key = self.settings.lookup_key;
+        let lookup_key = app_dict.settings.lookup_key;
         let key_held = ctx.input(|i| lookup_key.held(&i.modifiers));
         let mut geom_for_keys: Option<Geometry> = self.last_geom;
         let mut play_page = false;
@@ -1749,8 +1721,8 @@ impl Reader {
                     || self.tts.panel_open
                     || self.tts.local_window_open()
                     || self.tts.design_window_open()
-                    || self.dicts.open
-                    || self.dict.cards.setup_open);
+                    || *app_settings_open
+                    || app_dict.cards_setup_open());
             let shown = self.bar_wanted(&ctx, screen, bar_menus);
             let t = ctx.animate_bool_with_time(egui::Id::unique("reader-bar-shown"), shown, 0.12);
             if t > 0.0 {
@@ -1764,7 +1736,7 @@ impl Reader {
                         bar_frame
                             .show(ui, |ui| {
                                 ui.set_width(screen.width() - bar_frame.inner_margin.sum().x);
-                                self.bar(ui, th)
+                                self.bar(ui, th, app_dict, app_settings_open)
                             })
                             .inner
                     });
@@ -1778,7 +1750,7 @@ impl Reader {
         } else {
             let r = egui::Panel::top("reader-bar")
                 .frame(bar_frame)
-                .show(ui, |ui| self.bar(ui, th));
+                .show(ui, |ui| self.bar(ui, th, app_dict, app_settings_open));
             #[cfg(test)]
             {
                 self.probe.bar = Some(r.response.rect);
@@ -1786,7 +1758,10 @@ impl Reader {
             (open, play_page) = r.inner;
         }
 
+        self.page_layer = None;
+        self.allow_screen_lookup = !text_input_busy && self.selection_anchor.is_none();
         egui::CentralPanel::no_frame().show(ui, |ui| {
+            self.page_layer = Some(ui.layer_id());
             let area = ui.max_rect();
             self.page_area = Some(area);
             ui.painter().rect_filled(area, 0.0, th.desk);
@@ -1805,6 +1780,7 @@ impl Reader {
                     text_menu_id,
                     text_menu_open,
                     play_page,
+                    app_dict,
                 );
                 return;
             }
@@ -2051,7 +2027,7 @@ impl Reader {
                 None
             };
             if let Some(p) = menu_position {
-                self.dict.close();
+                app_dict.close();
                 let hit_sentence = hit_text(p).and_then(|(src, _, _)| {
                     let ch = self.chapter(self.spine)?;
                     let sentences = tts::sentences_of(&ch);
@@ -2114,12 +2090,13 @@ impl Reader {
                 && !hit_spoiler(h).is_some_and(|id| !self.revealed_spoilers.contains(&(spine, id)))
                 && let Some((src, _, _)) = hit_text(h)
                 && let Some(ch) = self.chapter(self.spine)
+                && let Some(dict) = app_dict.popup_mut()
             {
                 let spot = popup::Spot {
                     spine: self.spine,
                     src,
                 };
-                self.dict.point(spot, &ch.chars, lookup_key, now, &ctx);
+                dict.point(spot, &ch.chars, lookup_key, now, &ctx);
             }
             if hovered_blurred_spoiler.is_some() {
                 resp.clone().on_hover_text_at_pointer("Click to reveal this spoiler");
@@ -2128,7 +2105,7 @@ impl Reader {
             {
                 self.probe.sides = sides.iter().map(|(i, o, _)| (*i, *o)).collect();
             }
-            let highlight = self.dict.highlight(self.spine);
+            let highlight = app_dict.popup_mut().and_then(|d| d.highlight(self.spine));
             let translated = self.translator.highlight(self.spine);
             let stats_line = self.stats_line(crate::reading_stats::now());
             let marked = self
@@ -2183,7 +2160,9 @@ impl Reader {
                     for r in l.char_rects(idx, src..src + n as u32) {
                         let r = r.translate(off);
                         painter.rect_filled(r.expand2(hl_pad), 3.0, th.highlight());
-                        self.dict.anchor = Some(self.dict.anchor.map_or(r, |a| a.union(r)));
+                        if let Some(dict) = app_dict.popup_mut() {
+                            dict.anchor = Some(dict.anchor.map_or(r, |a| a.union(r)));
+                        }
                     }
                 }
                 if let Some(range) = &translated {
@@ -2295,7 +2274,7 @@ impl Reader {
                     self.settings_open = false;
                     self.stats_open = false;
                     self.tts.panel_open = false;
-                    self.dict.close();
+                    app_dict.close();
                     self.translator.close();
                 } else if let Some(t) = hit_link(p) {
                     if let Some(ch) = self.chapter(self.spine)
@@ -2357,7 +2336,7 @@ impl Reader {
         // the popup scrolls it instead.
         let over_dict = ctx
             .pointer_hover_pos()
-            .is_some_and(|p| self.dict.contains(p) || self.translator.contains(p));
+            .is_some_and(|p| app_dict.contains(p) || self.translator.contains(p));
         let is_vn = self.settings.view_mode == vn::ViewMode::VisualNovel;
         if (is_vn || geom_for_keys.is_some())
             && !ctx.text_edit_focused()
@@ -2369,17 +2348,19 @@ impl Reader {
             && !esc_for_popup
         {
             // With the popup open, ↑ and ↓ scroll it.
-            if self.dict.is_open() {
+            if let Some(dict) = app_dict.popup_mut()
+                && dict.is_open()
+            {
                 let (down, up) = ctx.input_mut(|i| {
                     (
                         i.consume_key(egui::Modifiers::NONE, Key::ArrowDown),
                         i.consume_key(egui::Modifiers::NONE, Key::ArrowUp),
                     )
                 });
-                self.dict.scroll_lines += down as i32 - up as i32;
+                dict.scroll_lines += down as i32 - up as i32;
                 // A: the first entry's word known (or not).
                 if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::A)) {
-                    self.dict.toggle_first_known();
+                    dict.toggle_first_known();
                 }
             }
             if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::P)) {
@@ -2395,7 +2376,7 @@ impl Reader {
                     )
                 });
                 if backlog {
-                    self.dict.close();
+                    app_dict.close();
                     self.translator.close();
                     self.vn.backlog_open = true;
                     self.vn.backlog_scroll_bottom = true;
@@ -2476,7 +2457,7 @@ impl Reader {
                 wheel
             };
             if fwd || back || home || end || wheel != 0.0 {
-                self.dict.close();
+                app_dict.close();
                 self.translator.close();
             }
             if is_vn {
@@ -2555,32 +2536,15 @@ impl Reader {
             }
         }
         self.search_frame(&ctx, th);
-        // The popup, beside its word; gone with the word (a page turned).
-        if self.dict.is_open() {
-            if let (Some(_), Some(params)) = (self.dict.anchor, self.params.clone()) {
-                self.dict.ui(
-                    &ctx,
-                    &params,
-                    self.settings.show_freq,
-                    key_held,
-                    lookup_key,
-                    now,
-                );
-                if self.dict.size_changed {
-                    self.settings.popup_size = self.dict.size.map(|v| [v.x, v.y]);
-                    // Saved once the drag ends (the save waits for the button's release).
-                    self.dirty = true;
-                }
-            } else {
-                self.dict.close();
-            }
+        if std::mem::take(&mut self.close_dict_next) {
+            app_dict.close();
         }
         if self.translator.is_open() {
             if self.translator.highlight(self.spine).is_some() {
                 let previous = self.settings.translation_popup_size;
                 self.translator.ui(
                     &ctx,
-                    &self.settings.popup_theme,
+                    &app_dict.settings.popup_theme,
                     self.settings.size,
                     &mut self.settings.translation_popup_size,
                     now,
@@ -2590,14 +2554,7 @@ impl Reader {
                 self.translator.close();
             }
         }
-        self.tts.popup(self.dict.is_open(), &self.settings.tts);
-        if self.dicts.ui(&ctx, &mut self.dict, &mut self.settings) {
-            self.dirty = true;
-        }
-        if self.dict.cards.window(&ctx, &mut self.settings.anki) {
-            self.dict.sync_cards(&self.settings.anki);
-            self.dirty = true;
-        }
+        self.tts.popup(app_dict.is_open(), &self.settings.tts);
         if let Some(mut dlg) = self.quote_export.take() {
             let before_layout = dlg.card.layout;
             let before_direction = dlg.card.direction;
@@ -2718,7 +2675,7 @@ impl Reader {
             if wait > 0.0 {
                 ctx.request_repaint_after(Duration::from_secs_f64(wait));
             } else if menus_open
-                || self.dict.is_open()
+                || app_dict.is_open()
                 || ctx.input(|i| !i.events.is_empty())
                 || Instant::now() >= deadline
             {
@@ -2766,7 +2723,13 @@ impl Reader {
 
     /// The menu bar's contents: whether the reader stays open, and whether
     /// to read the page aloud.
-    fn bar(&mut self, ui: &mut egui::Ui, th: &Theme) -> (bool, bool) {
+    fn bar(
+        &mut self,
+        ui: &mut egui::Ui,
+        th: &Theme,
+        app_dict: &AppDict,
+        app_settings_open: &mut bool,
+    ) -> (bool, bool) {
         let mut open = true;
         let mut play_page = false;
         ui.horizontal(|ui| {
@@ -2781,6 +2744,27 @@ impl Reader {
                 open = false;
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let mut gear_tip =
+                    format!("Settings & popup dictionary\n{}", app_dict.lookup_hint());
+                let n = app_dict.updates_count();
+                if app_dict.working() {
+                    gear_tip.push_str("\nDictionaries working…");
+                } else if n > 0 {
+                    gear_tip.push_str(&format!(
+                        "\n{n} dictionary update{} available",
+                        if n == 1 { "" } else { "s" }
+                    ));
+                }
+                if ui
+                    .selectable_label(
+                        *app_settings_open,
+                        icons::glyph(ui.ctx(), icons::GEAR, false).size(16.0),
+                    )
+                    .on_hover_text(gear_tip)
+                    .clicked()
+                {
+                    *app_settings_open = !*app_settings_open;
+                }
                 self.settings_menu(ui);
                 self.stats_menu(ui);
                 self.contents_menu(ui);
@@ -2790,28 +2774,6 @@ impl Reader {
                     .clicked()
                 {
                     self.search.show();
-                }
-                let n = self.dicts.updates();
-                let label = if self.dicts.working() {
-                    "Dictionaries …".to_owned()
-                } else if n > 0 {
-                    format!("Dictionaries ({n} update{})", if n == 1 { "" } else { "s" })
-                } else {
-                    "Dictionaries".to_owned()
-                };
-                let b = ui
-                    .selectable_label(self.dicts.open, RichText::new(label).size(14.0))
-                    .on_hover_text(match self.settings.lookup_key {
-                        popup::LookupKey::None => {
-                            "Rest the pointer on a word to look it up".to_owned()
-                        }
-                        key => format!(
-                            "Look up a word: hold {} with the pointer on it",
-                            key.label()
-                        ),
-                    });
-                if b.clicked() {
-                    self.dicts.open = !self.dicts.open;
                 }
                 let before = self.settings.tts.clone();
                 let read = self.tts.bar(ui, &mut self.settings.tts);
@@ -3203,9 +3165,6 @@ impl Reader {
             self.probe.aa = Some(button.rect);
             self.probe.theme_box = None;
             self.probe.theme_items.clear();
-            self.probe.popup_theme_box = None;
-            self.probe.popup_same = None;
-            self.probe.popup_theme_items.clear();
             self.probe.serif_box = None;
             self.probe.serif_item = None;
             self.probe.vertical = None;
@@ -3228,7 +3187,6 @@ impl Reader {
                 |ui| {
             let before = (
                 self.settings.theme.clone(),
-                self.settings.popup_theme.clone(),
                 self.settings.serif.clone(),
                 self.settings.sans.clone(),
                 self.settings.sans_default,
@@ -3260,7 +3218,7 @@ impl Reader {
                     .id(egui::Id::unique("reader-theme-list"))
                     .show(|ui| {
                         let max = crate::palette::dropdown_max_size(ui.ctx(), 72.0);
-                        let w = 2.0 * THEME_COLUMN + ui.spacing().item_spacing.x + 12.0;
+                        let w = 2.0 * theme::THEME_COLUMN + ui.spacing().item_spacing.x + 12.0;
                         crate::palette::resizable_scroll_popup(
                             ui,
                             "reader-theme-list-box",
@@ -3270,11 +3228,11 @@ impl Reader {
                             |ui| {
                                 #[cfg(test)]
                                 {
-                                    chosen = theme_columns(ui, Some(current), &mut items);
+                                    chosen = theme::theme_columns(ui, Some(current), &mut items);
                                 }
                                 #[cfg(not(test))]
                                 {
-                                    chosen = theme_columns(ui, Some(current));
+                                    chosen = theme::theme_columns(ui, Some(current));
                                 }
                             },
                         );
@@ -3288,68 +3246,6 @@ impl Reader {
                     self.settings.theme = theme::THEMES[i].id.to_owned();
                     let egui_theme = self.prev_style.as_ref().map_or(ui.ctx().theme(), |p| p.0);
                     apply_theme(ui.ctx(), egui_theme, i);
-                }
-                ui.end_row();
-                // The dictionary popup's: the pages' theme, or one of its own.
-                ui.label("Popup theme");
-                let pages = theme::index(&self.settings.theme);
-                let current = theme::THEMES.iter().position(|t| t.id == self.settings.popup_theme);
-                let mut chosen = None;
-                #[cfg(test)]
-                let mut same = None;
-                #[cfg(test)]
-                let mut items = Vec::new();
-                let button = ui
-                    .add(
-                        egui::Button::new(current.map_or("Same as pages", |i| theme::THEMES[i].name))
-                            .right_text(icons::glyph(ui.ctx(), icons::CARET_DOWN, false))
-                            .min_size(vec2(220.0, 0.0)),
-                    )
-                    .on_hover_text("The dictionary popup's colours");
-                egui::Popup::menu(&button)
-                    .id(egui::Id::unique("reader-popup-theme-list"))
-                    .show(|ui| {
-                        let max = crate::palette::dropdown_max_size(ui.ctx(), 72.0);
-                        let w = 2.0 * THEME_COLUMN + ui.spacing().item_spacing.x;
-                        crate::palette::resizable_scroll_popup(
-                            ui,
-                            "reader-popup-theme-list-box",
-                            vec2(w + 12.0, 490.0),
-                            vec2(220.0, 140.0),
-                            max,
-                            |ui| {
-                                // As wide as the two columns below it, in the pages' colours.
-                                let r = ui
-                                    .allocate_ui(vec2(w, 30.0), |ui| {
-                                        theme::swatch_as(ui, &theme::THEMES[pages], "Same as pages", current.is_none())
-                                    })
-                                    .inner;
-                                if r.clicked() {
-                                    chosen = Some(popup::SAME_AS_PAGES);
-                                    ui.close();
-                                }
-                                #[cfg(test)]
-                                {
-                                    same = Some(r.rect);
-                                    if let Some(i) = theme_columns(ui, current, &mut items) {
-                                        chosen = Some(theme::THEMES[i].id);
-                                    }
-                                }
-                                #[cfg(not(test))]
-                                if let Some(i) = theme_columns(ui, current) {
-                                    chosen = Some(theme::THEMES[i].id);
-                                }
-                            },
-                        );
-                    });
-                #[cfg(test)]
-                {
-                    self.probe.popup_theme_box = Some(button.rect);
-                    self.probe.popup_same = same;
-                    self.probe.popup_theme_items = items;
-                }
-                if let Some(id) = chosen {
-                    self.settings.popup_theme = id.to_owned();
                 }
                 ui.end_row();
                 let menu_marks = self.word_marks_menu(ui);
@@ -3527,19 +3423,17 @@ impl Reader {
             });
             if (
                 before.0.as_str(),
-                before.1.as_str(),
+                before.1.as_deref(),
                 before.2.as_deref(),
-                before.3.as_deref(),
+                before.3,
                 before.4,
                 before.5,
                 before.6,
                 before.7,
                 before.8,
                 before.9,
-                before.10,
             ) != (
                 self.settings.theme.as_str(),
-                self.settings.popup_theme.as_str(),
                 self.settings.serif.as_deref(),
                 self.settings.sans.as_deref(),
                 self.settings.sans_default,
@@ -4150,49 +4044,6 @@ fn draw_page(ui: &egui::Ui, th: &Theme, r: Rect, side: usize, spread: bool) {
     }
 }
 
-/// A theme list's column width.
-const THEME_COLUMN: f32 = 210.0;
-
-/// The themes to choose from, each shown in its own colours, light and dark
-/// side by side: one column of 16 would scroll (egui sizes a new popup at
-/// most 400 points tall). Returns the theme clicked (and closes the list);
-/// `items` gets each entry's rect, its theme and whether it is in full view
-/// (not scrolled away).
-fn theme_columns(
-    ui: &mut egui::Ui,
-    current: Option<usize>,
-    #[cfg(test)] items: &mut Vec<(Rect, usize, bool)>,
-) -> Option<usize> {
-    let muted = theme::get(ui.ctx()).muted;
-    let mut chosen = None;
-    ui.horizontal_top(|ui| {
-        for dark in [false, true] {
-            ui.vertical(|ui| {
-                ui.set_width(THEME_COLUMN);
-                ui.label(
-                    RichText::new(if dark { "Dark" } else { "Light" })
-                        .size(12.0)
-                        .color(muted),
-                );
-                for (i, t) in theme::THEMES
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, t)| t.dark == dark)
-                {
-                    let r = theme::swatch(ui, t, Some(i) == current);
-                    if r.clicked() {
-                        chosen = Some(i);
-                        ui.close();
-                    }
-                    #[cfg(test)]
-                    items.push((r.rect, i, ui.clip_rect().contains_rect(r.rect)));
-                }
-            });
-        }
-    });
-    chosen
-}
-
 /// Use theme `i` in `ctx`: its colours for the reader's bar, menus and
 /// popups (in egui's `theme` style, the one in use).
 fn apply_theme(ctx: &egui::Context, egui_theme: egui::Theme, i: usize) {
@@ -4420,6 +4271,9 @@ mod position_tests {
     }
 
     fn run_frames(ctx: &egui::Context, r: &mut Reader, size: Vec2, time: &mut f64, n: usize) {
+        let mut dict = AppDict::new();
+        dict.persist = false;
+        let mut settings_open = false;
         for _ in 0..n {
             let raw = egui::RawInput {
                 screen_rect: Some(Rect::from_min_size(Pos2::ZERO, size)),
@@ -4429,7 +4283,8 @@ mod position_tests {
             };
             *time += 1.0 / 60.0;
             let mut out = ctx.run_ui(raw, |ui| {
-                let _ = r.ui(ui);
+                let _ = r.ui(ui, &mut dict, &mut settings_open);
+                r.finish_dict(ui.ctx(), &mut dict);
             });
             out.textures_delta.clear();
         }
@@ -4450,14 +4305,7 @@ mod position_tests {
     }
 
     fn open_test_reader(ctx: &egui::Context, path: &Path, book_id: &str) -> Reader {
-        let mut r = Reader::open(
-            path,
-            Some(book_id),
-            false,
-            ctx,
-            &mut DictionarySession::default(),
-        )
-        .unwrap();
+        let mut r = Reader::open(path, Some(book_id), false, ctx).unwrap();
         r.persist = false;
         r.settings = Settings {
             spread: false,
@@ -4478,6 +4326,9 @@ mod position_tests {
         let size = vec2(1200.0, 800.0);
         let mut time = 1.0;
         wait_ready(&ctx, &mut reader, size, &mut time);
+        let mut dict = AppDict::new();
+        dict.persist = false;
+        let mut app_settings_open = false;
 
         let mut escape = |reader: &mut Reader| {
             time += 1.0 / 60.0;
@@ -4495,7 +4346,10 @@ mod position_tests {
                     }],
                     ..Default::default()
                 },
-                |ui| open = reader.ui(ui),
+                |ui| {
+                    open = reader.ui(ui, &mut dict, &mut app_settings_open);
+                    reader.finish_dict(ui.ctx(), &mut dict);
+                },
             );
             frame.textures_delta.clear();
             open
@@ -4831,8 +4685,15 @@ mod position_tests {
             modifiers: egui::Modifiers::NONE,
         });
         time += 0.05;
+        let mut dict = AppDict::new();
+        dict.persist = false;
+        let mut settings_open = false;
         let _ = ctx.run_ui(raw, |ui| {
-            assert!(r.ui(ui), "Esc closes Backlog, not the reader");
+            assert!(
+                r.ui(ui, &mut dict, &mut settings_open),
+                "Esc closes Backlog, not the reader"
+            );
+            r.finish_dict(ui.ctx(), &mut dict);
         });
         assert!(!r.vn.backlog_open);
 
@@ -4986,6 +4847,9 @@ mod position_tests {
         // Paint extra UI text right before the reader on the first light frame so any
         // stale UVs from the first Ecru atlas cannot accidentally line up with the new one.
         let mut painted_card_galleys: Vec<Arc<egui::Galley>> = Vec::new();
+        let mut dict = AppDict::new();
+        dict.persist = false;
+        let mut settings_open = false;
         for pass in 0..3 {
             let raw = egui::RawInput {
                 screen_rect: Some(Rect::from_min_size(Pos2::ZERO, size)),
@@ -5000,7 +4864,8 @@ mod position_tests {
                     egui::FontId::proportional(15.0),
                     Color32::BLACK,
                 );
-                let _ = r.ui(ui);
+                let _ = r.ui(ui, &mut dict, &mut settings_open);
+                r.finish_dict(ui.ctx(), &mut dict);
             });
             out.textures_delta.clear();
             if pass == 2 {

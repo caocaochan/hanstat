@@ -973,8 +973,6 @@ impl Cards {
             return false;
         }
         let before = s.clone();
-        let th = super::theme::get(ctx);
-        let (faint, red) = (th.muted, th.red);
         // Fields arrived for the chosen note type: its list, templates kept
         // for fields of the same name, guessed for the others.
         if let Some((m, Ok(names))) = &self.fields_of
@@ -1007,13 +1005,15 @@ impl Cards {
             .default_width(620.0_f32.min(max_inner.x))
             .default_height((max_inner.y * 0.85).min(640.0))
             .show(ctx, |ui| {
+                let faint = ui.visuals().weak_text_color();
+                let red = ui.visuals().error_fg_color;
                 ui.label(
                     RichText::new(
                         "The popup's + adds a note for its word to Anki through AnkiConnect: Anki must be running, \
                          with the AnkiConnect add-on (2055492159) or one that works like it installed. \
                          The + is greyed out when the word is already in Anki.",
                     )
-                    .color(super::theme::get(ui.ctx()).subtle),
+                    .color(faint),
                 );
                 ui.add_space(4.0);
                 ui.horizontal(|ui| {
@@ -1103,7 +1103,7 @@ impl Cards {
                     for (m, what) in MARKERS {
                         ui.horizontal_wrapped(|ui| {
                             ui.label(RichText::new(*m).monospace());
-                            ui.label(RichText::new(*what).color(super::theme::get(ui.ctx()).subtle));
+                            ui.label(RichText::new(*what).color(faint));
                         });
                     }
                 });

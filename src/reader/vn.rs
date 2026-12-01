@@ -1283,7 +1283,7 @@ impl Reader {
         self.vn.animate_next = false;
         self.selection = None;
         self.selection_anchor = None;
-        self.dict.close();
+        self.close_dict_next = true;
         self.translator.close();
         self.tracker.jumped();
 
@@ -1494,7 +1494,7 @@ impl Reader {
             if let Some(req) =
                 translate::build_request(&ch, self.spine, range, &sentences, anchor_pos)
             {
-                self.dict.close();
+                self.close_dict_next = true;
                 self.translator.start(req, ctx);
             }
         }
@@ -1555,6 +1555,7 @@ impl Reader {
         text_menu_id: egui::Id,
         text_menu_open: bool,
         play_page: bool,
+        app_dict: &mut super::AppDict,
     ) {
         self.vn.wheel_consumed = false;
         #[cfg(test)]
@@ -2207,7 +2208,7 @@ impl Reader {
             None
         };
         if let Some(p) = menu_position {
-            self.dict.close();
+            app_dict.close();
             let hit_sentence = hit_text(p).and_then(|(src, _)| {
                 let sentences = tts::sentences_of(&ch);
                 let sentence = sentences.get(tts::sentence_at(&sentences, src))?;
@@ -2275,7 +2276,9 @@ impl Reader {
                 spine: self.spine,
                 src,
             };
-            self.dict.point(spot, &ch.chars, lookup_key, now, ctx);
+            if let Some(dict) = app_dict.popup_mut() {
+                dict.point(spot, &ch.chars, lookup_key, now, ctx);
+            }
         }
         if hovered_blurred_spoiler.is_some() {
             resp.clone()
@@ -2284,7 +2287,7 @@ impl Reader {
 
         // Highlights & word marks setup (spoken TTS sentence highlight is
         // omitted in VN mode since the active card already isolates it).
-        let highlight = self.dict.highlight(self.spine);
+        let highlight = app_dict.popup_mut().and_then(|d| d.highlight(self.spine));
         let translated = self.translator.highlight(self.spine);
         let marked = self.words.frame(&self.settings.words);
         if marked {
@@ -2315,7 +2318,9 @@ impl Reader {
                 for r in g_layout.char_rects(0, src..src + n as u32) {
                     let r = r.translate(*g_off);
                     gp.rect_filled(r.expand2(hl_pad), 3.0, th.highlight());
-                    self.dict.anchor = Some(self.dict.anchor.map_or(r, |a| a.union(r)));
+                    if let Some(dict) = app_dict.popup_mut() {
+                        dict.anchor = Some(dict.anchor.map_or(r, |a| a.union(r)));
+                    }
                 }
             }
             for (i, _) in g_layout.page_render_items(0) {
@@ -2431,7 +2436,9 @@ impl Reader {
             if let Some((src, n)) = highlight {
                 for r in sl.main.char_rects(0, src..src + n as u32) {
                     let r = r.translate(active_off);
-                    self.dict.anchor = Some(self.dict.anchor.map_or(r, |a| a.union(r)));
+                    if let Some(dict) = app_dict.popup_mut() {
+                        dict.anchor = Some(dict.anchor.map_or(r, |a| a.union(r)));
+                    }
                 }
             }
             if let Some(range) = &translated {
@@ -2620,7 +2627,7 @@ impl Reader {
                 icons::paint(ui.painter(), br.center(), icons::LIST, 13.0, false, bc);
                 if b_resp.clicked() {
                     utility_clicked = true;
-                    self.dict.close();
+                    app_dict.close();
                     self.translator.close();
                     self.vn.backlog_open = true;
                     self.vn.backlog_scroll_bottom = true;
@@ -2806,7 +2813,7 @@ impl Reader {
 
         // 7. Handle clicks (nav chevrons, popups, links, spoilers, ghost jump, advance).
         if let Some(goes_next) = nav_clicked {
-            self.dict.close();
+            app_dict.close();
             self.translator.close();
             if goes_next {
                 self.vn_next(now);
@@ -2822,7 +2829,7 @@ impl Reader {
                 self.stats_open = false;
                 self.tts.panel_open = false;
                 self.vn.backlog_open = false;
-                self.dict.close();
+                app_dict.close();
                 self.translator.close();
             } else if self.vn.card_hidden {
                 self.vn.card_hidden = false;

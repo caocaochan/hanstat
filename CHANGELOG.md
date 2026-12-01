@@ -1,5 +1,12 @@
 # Changelog
 
+## [2026.12.01.08] - 2026-12-01
+
+### Changed
+
+- **Popup dictionary works everywhere.** Hold the lookup key (or rest the pointer with no key) over Chinese text anywhere in 夜读—Home, Library, Overview, Words, Characters, Suggested words, DuChinese, floating windows, and reader panels like Search and Visual Novel Backlog—to look up words, mark them known, or add Anki cards.
+- **Popup dictionary settings moved to Settings (⚙).** Dictionary management (import, updates, order, enable/disable, collapsed), lookup key, frequency sort, popup theme (matching the active app/reader theme or a chosen theme), popup size, and Anki card setup now live together under **Settings › Popup dictionary**, accessible both from the status bar cogwheel and from a compact **⚙** button in the reader bar.
+
 ## [2026.12.01.07] - 2026-12-01
 
 ### Changed

@@ -63,6 +63,83 @@ impl LookupKey {
     }
 }
 
+fn popup_theme_before() -> String {
+    "catppuccin-mocha".to_owned()
+}
+
+/// Settings for the popup dictionary (everywhere in the app and reader),
+/// saved in `popup_dictionary.json` in [`hanstat::models::app_dir`] (migrated
+/// from `reader.json` on first load if needed).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PopupSettings {
+    /// The key held to look up the word under the pointer.
+    pub lookup_key: LookupKey,
+    /// The frequency list whose ranks order the popup's entries (its id).
+    pub freq_sort: Option<String>,
+    /// Show frequency ranks in the popup.
+    pub show_freq: bool,
+    /// Look for dictionary updates once a day.
+    pub check_updates: bool,
+    /// Install dictionary updates found, without asking.
+    pub auto_install: bool,
+    /// The popup's size as dragged by its corner (width, height of its
+    /// entries' area); `None`: the default.
+    pub popup_size: Option<[f32; 2]>,
+    /// The dictionary popup's theme: [`SAME_AS_PAGES`] or a theme's id.
+    /// Settings saved before there was a choice keep the popup as it was,
+    /// Catppuccin Mocha.
+    #[serde(default = "popup_theme_before")]
+    pub popup_theme: String,
+    /// Anki cards from the popup.
+    pub anki: super::anki::CardSettings,
+}
+
+impl Default for PopupSettings {
+    fn default() -> Self {
+        PopupSettings {
+            lookup_key: LookupKey::Shift,
+            freq_sort: None,
+            show_freq: true,
+            check_updates: true,
+            auto_install: false,
+            popup_size: None,
+            popup_theme: SAME_AS_PAGES.to_owned(),
+            anki: super::anki::CardSettings::default(),
+        }
+    }
+}
+
+impl PopupSettings {
+    fn path() -> std::path::PathBuf {
+        hanstat::models::app_dir().join("popup_dictionary.json")
+    }
+
+    fn legacy_path() -> std::path::PathBuf {
+        hanstat::models::app_dir().join("reader.json")
+    }
+
+    /// Load from `popup_dictionary.json`, falling back to `reader.json` for
+    /// users upgrading from when dictionary settings lived in the reader.
+    pub fn load() -> Self {
+        Self::load_from(&Self::path(), &Self::legacy_path())
+    }
+
+    pub(crate) fn load_from(path: &std::path::Path, legacy_path: &std::path::Path) -> Self {
+        if path.is_file() {
+            hanstat::saver::load_json(path).unwrap_or_default()
+        } else if legacy_path.is_file() {
+            hanstat::saver::load_json(legacy_path).unwrap_or_default()
+        } else {
+            Self::default()
+        }
+    }
+
+    pub fn save(&self) -> Result<(), String> {
+        hanstat::saver::write(&Self::path(), serde_json::to_vec_pretty(self).unwrap())
+    }
+}
+
 /// How long the pointer rests on a word before a lookup with no key.
 const REST: f64 = 0.15;
 /// How long a frame that asked a lookup waits for its answer.
@@ -86,12 +163,20 @@ pub struct Spot {
     pub src: u32,
 }
 
+/// A character in any painted egui text shape outside the reader's pages.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ScreenSpot {
+    pub key: u64,
+    pub char_index: usize,
+}
+
 /// Where a lookup came from inside a popup: (level, group, part, character).
 type InPopup = (usize, usize, usize, u32);
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Origin {
     Page(Spot),
+    Screen(ScreenSpot),
     Popup(InPopup),
     Link(usize),
 }
@@ -287,16 +372,35 @@ pub fn scan_text(chars: &[char], src: usize, max: usize) -> String {
         .collect()
 }
 
-/// `Settings::popup_theme` for a popup in the reader's own theme.
+/// `PopupSettings::popup_theme` for a popup matching the app or reader theme.
 pub const SAME_AS_PAGES: &str = "pages";
 
+/// The fallback theme when `choice` is [`SAME_AS_PAGES`]: the reader's page
+/// theme while the reader is open, or Catppuccin Mocha / Latte to match the
+/// main app's dark or light mode outside the reader.
+pub fn default_theme(ctx: &egui::Context, in_reader: bool) -> &'static Theme {
+    if in_reader {
+        theme::get(ctx)
+    } else if crate::palette::dark() {
+        &theme::THEMES[theme::index("catppuccin-mocha")]
+    } else {
+        &theme::THEMES[theme::index("catppuccin-latte")]
+    }
+}
+
 /// The theme the popup is drawn in: the one saved as `choice`, or the
-/// pages' theme (for [`SAME_AS_PAGES`], or a theme removed since).
-pub fn popup_theme(ctx: &egui::Context, choice: &str) -> &'static Theme {
+/// matching app/reader theme (for [`SAME_AS_PAGES`], or a theme removed since).
+pub fn popup_theme_for(ctx: &egui::Context, choice: &str, in_reader: bool) -> &'static Theme {
     theme::THEMES
         .iter()
         .find(|t| t.id == choice)
-        .unwrap_or_else(|| theme::get(ctx))
+        .unwrap_or_else(|| default_theme(ctx, in_reader))
+}
+
+/// The theme the popup is drawn in inside the reader.
+#[cfg(test)]
+pub fn popup_theme(ctx: &egui::Context, choice: &str) -> &'static Theme {
+    popup_theme_for(ctx, choice, true)
 }
 
 /// The popup's colours, from a reader theme. Its fills are the theme's page,
@@ -630,7 +734,7 @@ impl Popup {
                     return;
                 }
                 let level = match a.origin {
-                    Origin::Page(_) => 0,
+                    Origin::Page(_) | Origin::Screen(_) => 0,
                     Origin::Popup((l, ..)) | Origin::Link(l) => l + 1,
                 };
                 if level >= MAX_LEVELS || level > self.levels.len() {
@@ -763,6 +867,42 @@ impl Popup {
         }
     }
 
+    /// The pointer is on `spot` of a painted UI text shape with the lookup key
+    /// held (`chars` its text). Returns `true` if a new lookup was asked.
+    pub fn point_screen(
+        &mut self,
+        spot: ScreenSpot,
+        chars: &[char],
+        key: LookupKey,
+        now: f64,
+        ctx: &egui::Context,
+    ) -> bool {
+        let origin = Origin::Screen(spot);
+        if !self.has_terms() || self.asked_for(origin) || !self.rested(origin, key, now, ctx) {
+            return false;
+        }
+        let text = scan_text(chars, spot.char_index, self.scan_len);
+        if !text.is_empty() {
+            let sentence = (self.cards.shown() && self.cards.cfg.ready())
+                .then(|| super::anki::sentence_around(chars, spot.char_index))
+                .flatten()
+                .map(Arc::new);
+            self.ask(text, origin, None, sentence);
+            return true;
+        }
+        false
+    }
+
+    /// If the root popup came from a screen text lookup, its spot and matched
+    /// character count.
+    pub fn screen_origin(&self) -> Option<(ScreenSpot, usize)> {
+        let l = self.levels.first()?;
+        match l.origin {
+            Origin::Screen(s) => Some((s, l.result.matched())),
+            _ => None,
+        }
+    }
+
     /// Show `word`'s entries in the open popup (tests: words picked by hand).
     #[cfg(test)]
     pub fn show_word(&mut self, word: &str) {
@@ -822,8 +962,9 @@ impl Popup {
         }
     }
 
-    /// Draw the popups. `params` are the reader's (fonts and colours);
+    /// Draw the popups. `params` provide fonts and base text size;
     /// `key_held`: the lookup key is down (for looking up inside a popup).
+    #[allow(clippy::too_many_arguments)]
     pub fn ui(
         &mut self,
         ctx: &egui::Context,
@@ -832,8 +973,9 @@ impl Popup {
         key_held: bool,
         key: LookupKey,
         now: f64,
+        in_reader: bool,
     ) {
-        let look = Look::of(popup_theme(ctx, &self.theme));
+        let look = Look::of(popup_theme_for(ctx, &self.theme, in_reader));
         self.renderer.set_look(&look);
         self.renderer.images.next_frame();
         self.renderer.images.poll(ctx);
@@ -1382,6 +1524,12 @@ pub(super) fn resize_grip(
 
 fn popup_id(level: usize) -> egui::Id {
     egui::Id::unique(("reader-dict-popup", level))
+}
+
+/// Whether `layer` is one of the dictionary popup areas.
+pub(super) fn is_popup_layer(layer: egui::LayerId) -> bool {
+    layer.order == egui::Order::Foreground
+        && (0..MAX_LEVELS).any(|level| layer.id == popup_id(level))
 }
 
 /// A height for glossaries not laid out yet: their text at about a third of

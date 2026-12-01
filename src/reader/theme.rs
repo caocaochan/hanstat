@@ -333,6 +333,9 @@ impl Theme {
         v.code_bg_color = self.bar;
         v.hyperlink_color = self.accent;
         v.override_text_color = Some(self.text);
+        v.weak_text_color = Some(self.subtle);
+        v.warn_fg_color = self.orange;
+        v.error_fg_color = self.red;
         v.window_stroke = Stroke::new(1.0, toward(0.14));
         let [r, g, b, _] = self.accent.to_array();
         v.selection.bg_fill =
@@ -404,6 +407,45 @@ pub(super) fn swatch_as(
         }
     }
     resp
+}
+
+/// A theme list's column width.
+pub(super) const THEME_COLUMN: f32 = 210.0;
+
+/// The themes to choose from, each shown in its own colours, light and dark
+/// side by side: one column of 16 would scroll (egui sizes a new popup at
+/// most 400 points tall). Returns the theme clicked (and closes the list);
+/// `items` gets each entry's rect, its theme and whether it is in full view
+/// (not scrolled away).
+pub(super) fn theme_columns(
+    ui: &mut egui::Ui,
+    current: Option<usize>,
+    #[cfg(test)] items: &mut Vec<(egui::Rect, usize, bool)>,
+) -> Option<usize> {
+    let muted = ui.visuals().weak_text_color();
+    let mut chosen = None;
+    ui.horizontal_top(|ui| {
+        for dark in [false, true] {
+            ui.vertical(|ui| {
+                ui.set_width(THEME_COLUMN);
+                ui.label(
+                    egui::RichText::new(if dark { "Dark" } else { "Light" })
+                        .size(12.0)
+                        .color(muted),
+                );
+                for (i, t) in THEMES.iter().enumerate().filter(|(_, t)| t.dark == dark) {
+                    let r = swatch(ui, t, Some(i) == current);
+                    if r.clicked() {
+                        chosen = Some(i);
+                        ui.close();
+                    }
+                    #[cfg(test)]
+                    items.push((r.rect, i, ui.clip_rect().contains_rect(r.rect)));
+                }
+            });
+        }
+    });
+    chosen
 }
 
 #[cfg(test)]

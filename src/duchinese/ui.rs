@@ -708,13 +708,7 @@ impl App {
                 .find(|e| store::same_file(&e.path, &path))
             {
                 let traditional = e.stats.variant == "Traditional";
-                match crate::reader::Reader::open(
-                    &path,
-                    Some(&e.id),
-                    traditional,
-                    ctx,
-                    &mut self.reader_dictionary,
-                ) {
+                match crate::reader::Reader::open(&path, Some(&e.id), traditional, ctx) {
                     Ok(r) => self.reader = Some(r),
                     Err(e) => self.set_error("reader", e),
                 }
@@ -941,13 +935,7 @@ impl App {
         let Some(e) = self.du_entry(r) else { return };
         let (path, id) = (e.path.clone(), e.id.clone());
         let traditional = e.stats.variant == "Traditional";
-        match crate::reader::Reader::open(
-            &path,
-            Some(&id),
-            traditional,
-            ctx,
-            &mut self.reader_dictionary,
-        ) {
+        match crate::reader::Reader::open(&path, Some(&id), traditional, ctx) {
             Ok(r) => self.reader = Some(r),
             Err(e) => self.du.error = Some(e),
         }

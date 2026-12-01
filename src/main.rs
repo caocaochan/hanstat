@@ -969,7 +969,7 @@ struct App {
     whats_new: Option<whats_new::WhatsNew>,
     /// The book open in the reader, which then fills the window.
     reader: Option<reader::Reader>,
-    reader_dictionary: reader::DictionarySession,
+    app_dict: reader::AppDict,
     audiobook: Option<reader::Audiobook>,
     transfer: book_transfer::Transfer,
     /// DuChinese stories: the window, imports and their updates.
@@ -2044,7 +2044,7 @@ impl Default for App {
             window_stack: Vec::new(),
             whats_new: None,
             reader: None,
-            reader_dictionary: Default::default(),
+            app_dict: reader::AppDict::new(),
             audiobook: None,
             transfer: Default::default(),
             du: duchinese::DuState::default(),
@@ -3407,9 +3407,9 @@ impl App {
         palette::popup_window(ctx, "Settings")
             .id(egui::Id::unique("settings-window"))
             .open(&mut open)
-            .default_width(480.0_f32.min(max_inner.x))
+            .default_width(680.0_f32.min(max_inner.x))
             .min_width(palette::text_min_width(ctx, 480.0, max_inner.x))
-            .default_height((max_inner.y * 0.85).min(640.0))
+            .default_height((max_inner.y * 0.85).min(680.0))
             .show(ctx, |ui| {
             ui.strong("Appearance");
             ui.horizontal(|ui| {
@@ -3453,11 +3453,21 @@ impl App {
             ui.label(
                 RichText::new(
                     "Text only: icons, covers and pictures keep their size. \
-                     The text of books and of the dictionary popup has its own size, under Aa in the reader.",
+                     Book text in the reader has its own size, under Aa.",
                 )
                 .weak()
                 .small(),
             );
+            ui.separator();
+            ui.strong("Popup dictionary");
+            ui.label(
+                RichText::new(
+                    "Works everywhere in the app and reader: hold the lookup key over any word (or rest the pointer with no key).",
+                )
+                .weak()
+                .small(),
+            );
+            self.app_dict.settings_section_ui(ui, self.reader.is_some());
             ui.separator();
             ui.strong("Mascot");
             ui.horizontal(|ui| {
@@ -4040,7 +4050,7 @@ impl eframe::App for App {
         let ctx = ui.ctx().clone();
         match ctx.cumulative_frame_nr() {
             0 => ctx.request_repaint(),
-            1 => reader::prefetch(&ctx, &mut self.reader_dictionary),
+            1 => self.app_dict.ensure_init(&ctx),
             _ => {}
         }
         palette::set_dark(ui.visuals().dark_mode);
@@ -4159,7 +4169,16 @@ impl eframe::App for App {
                 .collect()
         });
         if self.reader.is_none() && self.audiobook.is_none() && !dropped.is_empty() {
-            self.open_files(dropped, &ctx);
+            let (zips, books): (Vec<_>, Vec<_>) = dropped
+                .into_iter()
+                .partition(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("zip")));
+            if !zips.is_empty() {
+                self.app_dict.import(&ctx, zips);
+                self.settings_window = true;
+            }
+            if !books.is_empty() {
+                self.open_files(books, &ctx);
+            }
         }
         // The reader fills the window while a book is open in it.
         let (cpm, by_hand) = (self.cpm(), self.settings.cpm_by_hand);
@@ -4167,15 +4186,16 @@ impl eframe::App for App {
             .reader
             .as_ref()
             .and_then(|r| self.du_reader_notice(r.book_id(), r.on_last_chapter()));
-        if self.reader.is_some() && self.known.marked_set.len() != self.known.settings.marked.len()
-        {
+        if self.known.marked_set.len() != self.known.settings.marked.len() {
             self.known.marked_set = Arc::new(self.known.settings.marked.iter().cloned().collect());
         }
+        self.app_dict
+            .set_known(self.known.merged.clone(), self.known.marked_set.clone());
         if let Some(r) = &mut self.reader {
             r.cpm = cpm;
             r.cpm_by_hand = by_hand;
             r.notice = notice;
-            r.set_known(self.known.merged.clone(), self.known.marked_set.clone());
+            r.set_known(self.known.merged.as_ref());
             let anki_on = self.anki.settings.enabled;
             r.set_anki(
                 self.anki.knowledge.as_ref().filter(|_| anki_on),
@@ -4188,8 +4208,18 @@ impl eframe::App for App {
                     known_words: self.known.settings.segmenter_words(),
                 });
             }
-            let open = r.ui(ui);
-            let toggles = r.take_known_toggles();
+            let open = r.ui(ui, &mut self.app_dict, &mut self.settings_window);
+            if self.settings_window {
+                self.settings_window(&ctx);
+            }
+            self.app_dict.cards_window(&ctx);
+            if let Some(r) = &self.reader {
+                r.finish_dict(&ctx, &mut self.app_dict);
+            }
+            if let Some(err) = self.app_dict.save_if_dirty(&ctx) {
+                self.set_error("dictionary", err);
+            }
+            let toggles = self.app_dict.take_known_toggles();
             if !toggles.is_empty() {
                 // Marked in the popup: saved, and coverage brought up to date
                 // (the marks on the pages too, next frame).
@@ -4228,6 +4258,8 @@ impl eframe::App for App {
                 if let Some(r) = self.reader.take() {
                     r.close(&ctx);
                 }
+                self.app_dict.close();
+                ctx.set_theme(theme_preference(self.settings.theme));
                 ctx.request_repaint();
             }
             let reader = mascot::InReader {
@@ -4242,7 +4274,23 @@ impl eframe::App for App {
             }
             return;
         }
+        self.app_dict.poll(&ctx);
+        let book_title = if !self.on_home() && !self.show_history {
+            self.book
+                .as_ref()
+                .and_then(|b| b.title.as_deref())
+                .unwrap_or("")
+        } else {
+            ""
+        };
+        self.app_dict.set_book(book_title);
+        self.app_dict.clear_voice();
         if self.audiobook.is_none() {
+            self.app_dict.handle_input_outside_reader(
+                &ctx,
+                self.typing_before || ctx.text_edit_focused(),
+                egui::Popup::is_any_open(&ctx),
+            );
             self.handle_shortcuts(&ctx);
         }
 
@@ -4364,7 +4412,7 @@ impl eframe::App for App {
                             .on_hover_text(format!("Go back to {} where you left it", b.title))
                             .clicked()
                         {
-                            match reader::Reader::open(&b.path, Some(&b.id), b.traditional, &ctx, &mut self.reader_dictionary) {
+                            match reader::Reader::open(&b.path, Some(&b.id), b.traditional, &ctx) {
                                 Ok(r) => self.reader = Some(r),
                                 Err(e) => self.set_error("reader", e),
                             }
@@ -4464,9 +4512,21 @@ impl eframe::App for App {
             let row = egui::vec2(ui.available_width(), ui.spacing().interact_size.y);
             ui.allocate_ui_with_layout(row, egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 self.version_menu(ui, &ctx);
+                let mut gear_tip = self
+                    .shortcuts
+                    .hint(&ctx, Action::Settings, "Settings, popup dictionary, keyboard shortcuts");
+                let dict_updates = self.app_dict.updates_count();
+                if self.app_dict.working() {
+                    gear_tip.push_str("\nDictionaries working…");
+                } else if dict_updates > 0 {
+                    gear_tip.push_str(&format!(
+                        "\n{dict_updates} dictionary update{} available",
+                        if dict_updates == 1 { "" } else { "s" }
+                    ));
+                }
                 if ui
                     .selectable_label(self.settings_window, icons::glyph(&ctx, GEAR, false).size(16.0))
-                    .on_hover_text(self.shortcuts.hint(&ctx, Action::Settings, "Settings, keyboard shortcuts"))
+                    .on_hover_text(gear_tip)
                     .clicked()
                 {
                     self.settings_window = !self.settings_window;
@@ -4691,17 +4751,32 @@ impl eframe::App for App {
             match dialog.show(&ctx) {
                 reader::AudiobookAction::Keep => self.audiobook = Some(dialog),
                 reader::AudiobookAction::Close => {}
-                reader::AudiobookAction::Read(reading) => {
-                    match reading.open(&ctx, &mut self.reader_dictionary) {
-                        Ok(reader) => self.reader = Some(reader),
-                        Err(error) => self.set_error("reader", error),
-                    }
-                }
+                reader::AudiobookAction::Read(reading) => match reading.open(&ctx) {
+                    Ok(reader) => self.reader = Some(reader),
+                    Err(error) => self.set_error("reader", error),
+                },
             }
         }
         let mut home = ctx.content_rect();
         home.max.y = status.response.rect.top();
         self.show_mascot(&ctx, home, None);
+        self.app_dict.cards_window(&ctx);
+        self.app_dict
+            .finish_app_frame(&ctx, self.shortcut_capture.is_none());
+        let toggles = self.app_dict.take_known_toggles();
+        if !toggles.is_empty() {
+            ctx.request_repaint();
+            self.edit_known(&ctx, |k| {
+                let mut changed = false;
+                for (w, on) in &toggles {
+                    changed |= k.set_marked(w, *on);
+                }
+                changed
+            });
+        }
+        if let Some(err) = self.app_dict.save_if_dirty(&ctx) {
+            self.set_error("dictionary", err);
+        }
         // Asked for but not drawn (no filter shown): not kept for later.
         self.focus_filter = false;
         self.typing_before = ctx.text_edit_focused();
@@ -4725,7 +4800,9 @@ impl App {
     fn set_theme(&mut self, ctx: &egui::Context, theme: settings::Theme) {
         self.settings.theme = theme;
         self.settings_unsaved = true;
-        ctx.set_theme(theme_preference(theme));
+        if self.reader.is_none() {
+            ctx.set_theme(theme_preference(theme));
+        }
         ctx.request_repaint();
     }
 
@@ -4975,6 +5052,10 @@ impl App {
     /// Close the floating window in front: the one egui has on top, or else
     /// the one opened last.
     fn close_front_window(&mut self, ctx: &egui::Context) {
+        if self.app_dict.cards_setup_open() {
+            self.app_dict.close_cards_setup();
+            return;
+        }
         let top = ctx.top_layer_id();
         let w = Win::ALL
             .into_iter()
@@ -6301,13 +6382,7 @@ impl App {
                 .report
                 .as_ref()
                 .is_some_and(|r| r.variant == Variant::Traditional);
-            match reader::Reader::open(
-                &path,
-                self.report_id.as_deref(),
-                traditional,
-                &ctx,
-                &mut self.reader_dictionary,
-            ) {
+            match reader::Reader::open(&path, self.report_id.as_deref(), traditional, &ctx) {
                 Ok(r) => self.reader = Some(r),
                 Err(e) => self.set_error("reader", e),
             }

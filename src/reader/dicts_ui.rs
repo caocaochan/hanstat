@@ -1,10 +1,12 @@
-//! The reader's Dictionaries window: the imported Yomitan dictionaries
-//! (turn on and off, reorder, delete), importing more (a file dialog or
-//! zips dropped on the reader), their updates, and the popup's settings.
+//! Popup dictionary management and settings (in the Settings window ⚙):
+//! imported Yomitan dictionaries (turn on and off, reorder, delete),
+//! importing more (a file dialog or zips dropped on the window), their
+//! updates, and the popup's settings (lookup key, frequency order, theme,
+//! size, Anki cards).
 
-use super::Settings;
-use super::popup::{LookupKey, Popup};
-use eframe::egui::{self, RichText};
+use super::popup::{self, LookupKey, Popup, PopupSettings};
+use super::theme;
+use eframe::egui::{self, RichText, vec2};
 use hanstat::dict::format::{CheckResult, Entry, Meta, VERSION};
 use hanstat::dict::jobs::{Jobs, State, Task, check_updates};
 use hanstat::dict::manage;
@@ -19,7 +21,6 @@ type Rows = Vec<(Entry, Option<Meta>)>;
 type DeleteResult = (Result<(), String>, Rows, Option<String>);
 
 pub struct Manager {
-    pub open: bool,
     root: PathBuf,
     rows: Rows,
     jobs: Jobs,
@@ -70,7 +71,6 @@ impl Manager {
                 rep();
             });
         Manager {
-            open: false,
             rows: Vec::new(),
             root,
             jobs,
@@ -185,8 +185,8 @@ impl Manager {
         }
     }
 
-    /// The daily check, when the reader opens.
-    pub fn auto_check(&mut self, ctx: &egui::Context, settings: &Settings) {
+    /// The daily check, on startup.
+    pub fn auto_check(&mut self, ctx: &egui::Context, settings: &PopupSettings) {
         if !settings.check_updates || updates_off() {
             return;
         }
@@ -350,7 +350,7 @@ impl Manager {
     pub(super) fn edit(
         &mut self,
         popup: &Popup,
-        settings: &Settings,
+        settings: &PopupSettings,
         f: impl FnOnce(&mut hanstat::dict::format::Manifest),
     ) {
         let mut new_entries = None;
@@ -376,7 +376,7 @@ impl Manager {
         popup.reload(settings.freq_sort.clone());
     }
 
-    pub(super) fn delete(&mut self, id: &str, popup: &mut Popup, settings: &Settings) {
+    pub(super) fn delete(&mut self, id: &str, popup: &mut Popup, settings: &PopupSettings) {
         if self.deleting.is_some() {
             return;
         }
@@ -400,11 +400,15 @@ impl Manager {
         self.deleting = Some((id.to_owned(), rx));
     }
 
-    /// The window. Returns whether the popup's settings changed.
-    pub fn ui(&mut self, ctx: &egui::Context, popup: &mut Popup, settings: &mut Settings) -> bool {
-        if !self.open {
-            return false;
-        }
+    /// The Popup dictionary section inside the Settings window (⚙).
+    /// Returns whether any popup setting changed.
+    pub fn section_ui(
+        &mut self,
+        ui: &mut egui::Ui,
+        popup: &mut Popup,
+        settings: &mut PopupSettings,
+        in_reader: bool,
+    ) -> bool {
         let before = (
             settings.lookup_key,
             settings.freq_sort.clone(),
@@ -412,73 +416,120 @@ impl Manager {
             settings.check_updates,
             settings.auto_install,
             settings.popup_size,
+            settings.popup_theme.clone(),
         );
-        let mut open = self.open;
         let mut action: Option<Action> = None;
-        let bounds = crate::palette::popup_bounds(ctx);
-        let max_inner = crate::palette::popup_max_inner(ctx, bounds);
-        crate::palette::popup_window(ctx, "Dictionaries")
-            .open(&mut open)
-            .collapsible(false)
-            .default_width(760.0_f32.min(max_inner.x))
-            .default_height((max_inner.y * 0.85).min(620.0))
-            .show(ctx, |ui| {
-                ui.horizontal(|ui| {
-                    if ui
-                        .button("Import…")
-                        .on_hover_text("Yomitan dictionaries (.zip); you can also drop them on the reader")
-                        .clicked()
-                    {
-                        action = Some(Action::Pick);
-                    }
-                    let can_check = !updates_off() && self.checking.is_none();
-                    let check = ui
-                        .add_enabled(can_check, egui::Button::new(if self.checking.is_some() { "Checking…" } else { "Check for updates" }))
-                        .on_hover_text("Asks each dictionary's site for its latest revision")
-                        .on_disabled_hover_text(if updates_off() { "HANSTAT_NO_UPDATE is set: updates are off." } else { "Checking…" });
-                    if check.clicked() {
-                        action = Some(Action::Check);
-                    }
-                    let n = self.updates();
-                    if n > 1 && ui.button(format!("Update all ({n})")).clicked() {
-                        action = Some(Action::UpdateAll);
-                    }
+        let weak = ui.visuals().weak_text_color();
+        let warn = ui.visuals().warn_fg_color;
+        let err_color = ui.visuals().error_fg_color;
+
+        ui.horizontal(|ui| {
+            if ui
+                .button("Import…")
+                .on_hover_text("Yomitan dictionaries (.zip); you can also drop them on the window")
+                .clicked()
+            {
+                action = Some(Action::Pick);
+            }
+            let can_check = !updates_off() && self.checking.is_none();
+            let check = ui
+                .add_enabled(
+                    can_check,
+                    egui::Button::new(if self.checking.is_some() {
+                        "Checking…"
+                    } else {
+                        "Check for updates"
+                    }),
+                )
+                .on_hover_text("Asks each dictionary's site for its latest revision")
+                .on_disabled_hover_text(if updates_off() {
+                    "HANSTAT_NO_UPDATE is set: updates are off."
+                } else {
+                    "Checking…"
                 });
-                ui.add_space(4.0);
-                if self.rows.is_empty() {
-                    ui.label(
-                        RichText::new(
-                            "No dictionaries yet. Import Yomitan dictionaries (.zip files): term dictionaries for the \
-                             popup's definitions, frequency lists for its ranks.",
-                        )
-                        .color(crate::reader::theme::get(ui.ctx()).subtle),
-                    );
-                }
-                egui::Grid::new("dict-rows")
-                    .num_columns(9)
-                    .spacing([10.0, 6.0])
-                    .striped(true)
-                    .show(ui, |ui| {
+            if check.clicked() {
+                action = Some(Action::Check);
+            }
+            let n = self.updates();
+            if n > 1 && ui.button(format!("Update all ({n})")).clicked() {
+                action = Some(Action::UpdateAll);
+            }
+        });
+        ui.add_space(4.0);
+        if self.rows.is_empty() {
+            ui.label(
+                RichText::new(
+                    "No dictionaries yet. Import Yomitan dictionaries (.zip files): term dictionaries for the \
+                     popup's definitions, frequency lists for its ranks.",
+                )
+                .color(weak),
+            );
+        }
+        if !self.rows.is_empty() {
+            egui::ScrollArea::horizontal()
+                .id_salt("dict-rows-scroll")
+                .show(ui, |ui| {
+                    egui::Grid::new("dict-rows")
+                        .num_columns(9)
+                        .spacing([10.0, 6.0])
+                        .striped(true)
+                        .show(ui, |ui| {
                             let n = self.rows.len();
-                            if n > 0 {
-                                let head = |ui: &mut egui::Ui, t: &str| {
-                                    ui.label(RichText::new(t).size(12.0).color(crate::reader::theme::get(ui.ctx()).muted));
-                                };
-                                for t in ["On", "", "Dictionary", "Kind", "Entries", "Size", "Updates", "Collapsed", ""] {
-                                    head(ui, t);
-                                }
-                                ui.end_row();
+                            let head = |ui: &mut egui::Ui, t: &str| {
+                                ui.label(RichText::new(t).size(12.0).color(weak));
+                            };
+                            for t in [
+                                "On",
+                                "",
+                                "Dictionary",
+                                "Kind",
+                                "Entries",
+                                "Size",
+                                "Updates",
+                                "Collapsed",
+                                "",
+                            ] {
+                                head(ui, t);
                             }
+                            ui.end_row();
                             for (i, (e, m)) in self.rows.iter().enumerate() {
                                 let mut on = e.enabled;
-                                if ui.checkbox(&mut on, "").on_hover_text("Use in the popup").changed() {
+                                if ui
+                                    .checkbox(&mut on, "")
+                                    .on_hover_text("Use in the popup")
+                                    .changed()
+                                {
                                     action = Some(Action::Enable(e.id.clone(), on));
                                 }
                                 ui.horizontal(|ui| {
-                                    if ui.add_enabled(i > 0, egui::Button::new(super::icons::glyph(ui.ctx(), super::icons::CARET_UP, false)).small()).on_hover_text("Earlier in the popup").clicked() {
+                                    if ui
+                                        .add_enabled(
+                                            i > 0,
+                                            egui::Button::new(super::icons::glyph(
+                                                ui.ctx(),
+                                                super::icons::CARET_UP,
+                                                false,
+                                            ))
+                                            .small(),
+                                        )
+                                        .on_hover_text("Earlier in the popup")
+                                        .clicked()
+                                    {
                                         action = Some(Action::Move(i, i - 1));
                                     }
-                                    if ui.add_enabled(i + 1 < n, egui::Button::new(super::icons::glyph(ui.ctx(), super::icons::CARET_DOWN, false)).small()).on_hover_text("Later in the popup").clicked() {
+                                    if ui
+                                        .add_enabled(
+                                            i + 1 < n,
+                                            egui::Button::new(super::icons::glyph(
+                                                ui.ctx(),
+                                                super::icons::CARET_DOWN,
+                                                false,
+                                            ))
+                                            .small(),
+                                        )
+                                        .on_hover_text("Later in the popup")
+                                        .clicked()
+                                    {
                                         action = Some(Action::Move(i, i + 1));
                                     }
                                 });
@@ -486,9 +537,20 @@ impl Manager {
                                     Some(m) => {
                                         let title = ui.label(RichText::new(&m.title).strong());
                                         let mut tip = format!("Revision {}", m.revision);
-                                        for (k, v) in [("By", &m.author), ("", &m.description), ("", &m.attribution)] {
+                                        for (k, v) in [
+                                            ("By", &m.author),
+                                            ("", &m.description),
+                                            ("", &m.attribution),
+                                        ] {
                                             if let Some(v) = v {
-                                                tip.push_str(&format!("\n{}{v}", if k.is_empty() { String::new() } else { format!("{k}: ") }));
+                                                tip.push_str(&format!(
+                                                    "\n{}{v}",
+                                                    if k.is_empty() {
+                                                        String::new()
+                                                    } else {
+                                                        format!("{k}: ")
+                                                    }
+                                                ));
                                             }
                                         }
                                         title.on_hover_text(tip);
@@ -500,38 +562,62 @@ impl Manager {
                                         ui.label(crate::fmt_int(m.terms.max(m.freqs)));
                                         ui.label(fmt_size(m.bytes)).on_hover_text("On disk");
                                         // Update status.
-                                        let busy_here = self.jobs.list.iter().find(|j| j.label == m.title && !matches!(j.state(), State::Done(_)));
+                                        let busy_here = self.jobs.list.iter().find(|j| {
+                                            j.label == m.title
+                                                && !matches!(j.state(), State::Done(_))
+                                        });
                                         if busy_here.is_some() {
-                                            ui.label(RichText::new("Updating…").color(crate::reader::theme::get(ui.ctx()).subtle));
+                                            ui.label(RichText::new("Updating…").color(weak));
                                         } else if m.version != VERSION {
                                             if m.update.is_some() {
-                                                if ui.button("Import again").on_hover_text("Made by another version of 夜读: downloaded again from its site").clicked() {
+                                                if ui
+                                                    .button("Import again")
+                                                    .on_hover_text("Made by another version of 夜读: downloaded again from its site")
+                                                    .clicked()
+                                                {
                                                     action = Some(Action::Update(e.id.clone()));
                                                 }
                                             } else {
-                                                ui.label(RichText::new("Import its zip again").color(crate::reader::theme::get(ui.ctx()).orange))
-                                                    .on_hover_text("Made by another version of 夜读");
+                                                ui.label(
+                                                    RichText::new("Import its zip again")
+                                                        .color(warn),
+                                                )
+                                                .on_hover_text("Made by another version of 夜读");
                                             }
                                         } else {
                                             match e.check.as_ref().map(|c| &c.result) {
-                                                Some(CheckResult::Available { revision, .. }) => {
+                                                Some(CheckResult::Available {
+                                                    revision, ..
+                                                }) => {
                                                     if ui
                                                         .button(format!("Update to {revision}"))
-                                                        .on_hover_text(format!("Installed: {}", m.revision))
+                                                        .on_hover_text(format!(
+                                                            "Installed: {}",
+                                                            m.revision
+                                                        ))
                                                         .clicked()
                                                     {
                                                         action = Some(Action::Update(e.id.clone()));
                                                     }
                                                 }
                                                 Some(CheckResult::UpToDate) => {
-                                                    ui.label(RichText::new("Up to date").color(crate::reader::theme::get(ui.ctx()).muted));
+                                                    ui.label(
+                                                        RichText::new("Up to date").color(weak),
+                                                    );
                                                 }
                                                 Some(CheckResult::Failed(err)) => {
-                                                    ui.label(RichText::new("Check failed").color(crate::reader::theme::get(ui.ctx()).orange)).on_hover_text(err);
+                                                    ui.label(
+                                                        RichText::new("Check failed").color(warn),
+                                                    )
+                                                    .on_hover_text(err);
                                                 }
                                                 None if m.update.is_none() => {
-                                                    ui.label(RichText::new("No updates").color(crate::reader::theme::get(ui.ctx()).muted))
-                                                        .on_hover_text("This dictionary doesn't say where updates are published");
+                                                    ui.label(
+                                                        RichText::new("No updates").color(weak),
+                                                    )
+                                                    .on_hover_text(
+                                                        "This dictionary doesn't say where updates are published",
+                                                    );
                                                 }
                                                 None => {
                                                     ui.label("");
@@ -540,7 +626,7 @@ impl Manager {
                                         }
                                     }
                                     None => {
-                                        ui.label(RichText::new("Unreadable").color(crate::reader::theme::get(ui.ctx()).orange));
+                                        ui.label(RichText::new("Unreadable").color(warn));
                                         ui.label("");
                                         ui.label("");
                                         ui.label("");
@@ -560,18 +646,14 @@ impl Manager {
                                     ui.label("");
                                 }
                                 if self.deleting.as_ref().is_some_and(|(id, _)| id == &e.id) {
-                                    ui.label(
-                                        RichText::new("Deleting…")
-                                            .color(crate::reader::theme::get(ui.ctx()).subtle),
-                                    );
+                                    ui.label(RichText::new("Deleting…").color(weak));
                                 } else if self.confirm_delete.as_deref() == Some(&e.id) {
                                     ui.horizontal(|ui| {
                                         if ui
                                             .add_enabled(
                                                 self.deleting.is_none(),
                                                 egui::Button::new(
-                                                    RichText::new("Delete")
-                                                        .color(crate::reader::theme::get(ui.ctx()).red),
+                                                    RichText::new("Delete").color(err_color),
                                                 ),
                                             )
                                             .clicked()
@@ -599,117 +681,214 @@ impl Manager {
                                 ui.end_row();
                             }
                         });
-                // Jobs.
-                for j in &self.jobs.list {
-                    ui.horizontal(|ui| {
-                        let (text, frac) = match j.state() {
-                            State::Waiting => ("waiting".to_owned(), 0.0),
-                            State::Downloading { done, total } => (
-                                format!("downloading {}", total.map_or(fmt_size(done), |t| format!("{} of {}", fmt_size(done), fmt_size(t)))),
-                                total.map_or(0.0, |t| done as f32 / t.max(1) as f32),
-                            ),
-                            State::Importing => ("importing".to_owned(), j.progress.fraction()),
-                            State::Done(_) => ("done".to_owned(), 1.0),
-                        };
-                        ui.label(&j.label);
-                        ui.add(egui::ProgressBar::new(frac).desired_width(220.0).text(text));
-                        if ui.small_button("Cancel").clicked() {
-                            j.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
-                        }
-                    });
+                });
+        }
+        // Jobs.
+        for j in &self.jobs.list {
+            ui.horizontal(|ui| {
+                let (text, frac) = match j.state() {
+                    State::Waiting => ("waiting".to_owned(), 0.0),
+                    State::Downloading { done, total } => (
+                        format!(
+                            "downloading {}",
+                            total.map_or(fmt_size(done), |t| format!(
+                                "{} of {}",
+                                fmt_size(done),
+                                fmt_size(t)
+                            ))
+                        ),
+                        total.map_or(0.0, |t| done as f32 / t.max(1) as f32),
+                    ),
+                    State::Importing => ("importing".to_owned(), j.progress.fraction()),
+                    State::Done(_) => ("done".to_owned(), 1.0),
+                };
+                ui.label(&j.label);
+                ui.add(egui::ProgressBar::new(frac).desired_width(220.0).text(text));
+                if ui.small_button("Cancel").clicked() {
+                    j.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
                 }
-                for (ok, n) in self.notes.iter().rev().take(4) {
-                    ui.label(RichText::new(n).color(if *ok { crate::reader::theme::get(ui.ctx()).subtle } else { crate::reader::theme::get(ui.ctx()).red }));
-                }
-                for e in &popup.errors {
-                    ui.label(RichText::new(e).color(crate::reader::theme::get(ui.ctx()).red));
-                }
-                ui.separator();
-                egui::Grid::new("dict-settings").num_columns(2).spacing([12.0, 6.0]).show(ui, |ui| {
-                    ui.label("Look up with");
-                    ui.horizontal(|ui| {
-                        for k in LookupKey::ALL {
-                            ui.radio_value(&mut settings.lookup_key, k, k.label());
-                        }
-                    })
-                    .response
-                    .on_hover_text("Hold it with the pointer on a word (or, with no key, rest the pointer on it)");
-                    ui.end_row();
-                    let lists: Vec<(String, String)> = popup
-                        .dicts
-                        .iter()
-                        .filter(|d| d.has_freq)
-                        .map(|d| (d.id.clone(), d.title.clone()))
-                        .collect();
-                    ui.label("Order by");
-                    let shown = settings
-                        .freq_sort
-                        .as_ref()
-                        .and_then(|id| lists.iter().find(|(i, _)| i == id))
-                        .map_or("Dictionary order".to_owned(), |(_, t)| format!("{t} ranks"));
-                    egui::ComboBox::from_id_salt("dict-freq-sort").selected_text(shown).show_ui(ui, |ui| {
+            });
+        }
+        for (ok, n) in self.notes.iter().rev().take(4) {
+            ui.label(RichText::new(n).color(if *ok { weak } else { err_color }));
+        }
+        for e in &popup.errors {
+            ui.label(RichText::new(e).color(err_color));
+        }
+        ui.add_space(6.0);
+        egui::Grid::new("dict-settings")
+            .num_columns(2)
+            .spacing([12.0, 6.0])
+            .show(ui, |ui| {
+                ui.label("Look up with");
+                ui.horizontal_wrapped(|ui| {
+                    for k in LookupKey::ALL {
+                        ui.radio_value(&mut settings.lookup_key, k, k.label());
+                    }
+                })
+                .response
+                .on_hover_text(
+                    "Hold it with the pointer on a word (or, with no key, rest the pointer on it)",
+                );
+                ui.end_row();
+                let lists: Vec<(String, String)> = popup
+                    .dicts
+                    .iter()
+                    .filter(|d| d.has_freq)
+                    .map(|d| (d.id.clone(), d.title.clone()))
+                    .collect();
+                ui.label("Order by");
+                let shown = settings
+                    .freq_sort
+                    .as_ref()
+                    .and_then(|id| lists.iter().find(|(i, _)| i == id))
+                    .map_or("Dictionary order".to_owned(), |(_, t)| format!("{t} ranks"));
+                egui::ComboBox::from_id_salt("dict-freq-sort")
+                    .selected_text(shown)
+                    .show_ui(ui, |ui| {
                         ui.selectable_value(&mut settings.freq_sort, None, "Dictionary order");
                         for (id, t) in &lists {
-                            ui.selectable_value(&mut settings.freq_sort, Some(id.clone()), format!("{t} ranks"));
+                            ui.selectable_value(
+                                &mut settings.freq_sort,
+                                Some(id.clone()),
+                                format!("{t} ranks"),
+                            );
                         }
                     })
                     .response
                     .on_hover_text("Which reading or word comes first when several match as long");
-                    ui.end_row();
-                    ui.label("");
-                    ui.checkbox(&mut settings.show_freq, "Show frequency ranks");
-                    ui.end_row();
-                    ui.label("Popup size");
-                    ui.horizontal(|ui| {
-                        ui.label(match settings.popup_size {
-                            Some([w, h]) => format!("{w:.0} × {h:.0}"),
-                            None => "Default".to_owned(),
-                        })
-                        .on_hover_text("Drag the popup's corner to resize it; longer entries scroll inside it (also with ↑ ↓)");
-                        if ui
-                            .add_enabled(settings.popup_size.is_some(), egui::Button::new("Reset"))
-                            .clicked()
-                        {
-                            settings.popup_size = None;
-                        }
-                    });
-                    ui.end_row();
-                    ui.label("Anki cards");
-                    ui.horizontal(|ui| {
-                        if ui
-                            .button("Set up…")
-                            .on_hover_text("The deck, note type and fields of the notes the popup's + adds")
-                            .clicked()
-                        {
-                            popup.cards.open_setup();
-                        }
-                        let c = &settings.anki;
-                        ui.label(
-                            RichText::new(if !c.enabled {
-                                "Off".to_owned()
-                            } else if c.ready() {
-                                format!("{} → {}", c.model, c.deck)
-                            } else {
-                                "Not set up".to_owned()
-                            })
-                            .color(crate::reader::theme::get(ui.ctx()).subtle),
+                ui.end_row();
+                ui.label("");
+                ui.checkbox(&mut settings.show_freq, "Show frequency ranks");
+                ui.end_row();
+                // Popup theme: match the active app/reader theme, or pick one of its own.
+                ui.label("Popup theme");
+                let fallback = popup::default_theme(ui.ctx(), in_reader);
+                let current = theme::THEMES
+                    .iter()
+                    .position(|t| t.id == settings.popup_theme);
+                let mut chosen: Option<&'static str> = None;
+                let button = ui
+                    .add(
+                        egui::Button::new(
+                            current.map_or("Match app / reader", |i| theme::THEMES[i].name),
+                        )
+                        .right_text(super::icons::glyph(
+                            ui.ctx(),
+                            super::icons::CARET_DOWN,
+                            false,
+                        ))
+                        .min_size(vec2(220.0, 0.0)),
+                    )
+                    .on_hover_text("The dictionary popup's colours");
+                egui::Popup::menu(&button)
+                    .id(egui::Id::unique("dict-popup-theme-list"))
+                    .show(|ui| {
+                        let max = crate::palette::dropdown_max_size(ui.ctx(), 72.0);
+                        let w = 2.0 * theme::THEME_COLUMN + ui.spacing().item_spacing.x;
+                        crate::palette::resizable_scroll_popup(
+                            ui,
+                            "dict-popup-theme-list-box",
+                            vec2(w + 12.0, 490.0),
+                            vec2(220.0, 140.0),
+                            max,
+                            |ui| {
+                                let r = ui
+                                    .allocate_ui(vec2(w, 30.0), |ui| {
+                                        theme::swatch_as(
+                                            ui,
+                                            fallback,
+                                            "Match app / reader",
+                                            current.is_none(),
+                                        )
+                                    })
+                                    .inner;
+                                if r.clicked() {
+                                    chosen = Some(popup::SAME_AS_PAGES);
+                                    ui.close();
+                                }
+                                #[cfg(test)]
+                                {
+                                    let mut _items = Vec::new();
+                                    if let Some(i) =
+                                        theme::theme_columns(ui, current, &mut _items)
+                                    {
+                                        chosen = Some(theme::THEMES[i].id);
+                                    }
+                                }
+                                #[cfg(not(test))]
+                                if let Some(i) = theme::theme_columns(ui, current) {
+                                    chosen = Some(theme::THEMES[i].id);
+                                }
+                            },
                         );
                     });
-                    ui.end_row();
-                    ui.label("Updates");
-                    ui.vertical(|ui| {
-                        ui.add_enabled(!updates_off(), egui::Checkbox::new(&mut settings.check_updates, "Check once a day"));
-                        ui.add_enabled(!updates_off(), egui::Checkbox::new(&mut settings.auto_install, "Install what is found without asking"));
-                        ui.label(
-                            RichText::new("Checks ask each dictionary's own site (most are on GitHub) for its latest revision.")
-                                .size(12.0)
-                                .color(crate::reader::theme::get(ui.ctx()).muted),
-                        );
-                    });
-                    ui.end_row();
+                if let Some(id) = chosen {
+                    settings.popup_theme = id.to_owned();
+                }
+                ui.end_row();
+                ui.label("Popup size");
+                ui.horizontal(|ui| {
+                    ui.label(match settings.popup_size {
+                        Some([w, h]) => format!("{w:.0} × {h:.0}"),
+                        None => "Default".to_owned(),
+                    })
+                    .on_hover_text(
+                        "Drag the popup's corner to resize it; longer entries scroll inside it (also with ↑ ↓)",
+                    );
+                    if ui
+                        .add_enabled(settings.popup_size.is_some(), egui::Button::new("Reset"))
+                        .clicked()
+                    {
+                        settings.popup_size = None;
+                    }
                 });
+                ui.end_row();
+                ui.label("Anki cards");
+                ui.horizontal(|ui| {
+                    if ui
+                        .button("Set up…")
+                        .on_hover_text(
+                            "The deck, note type and fields of the notes the popup's + adds",
+                        )
+                        .clicked()
+                    {
+                        popup.cards.open_setup();
+                    }
+                    let c = &settings.anki;
+                    ui.label(
+                        RichText::new(if !c.enabled {
+                            "Off".to_owned()
+                        } else if c.ready() {
+                            format!("{} → {}", c.model, c.deck)
+                        } else {
+                            "Not set up".to_owned()
+                        })
+                        .color(weak),
+                    );
+                });
+                ui.end_row();
+                ui.label("Updates");
+                ui.vertical(|ui| {
+                    ui.add_enabled(
+                        !updates_off(),
+                        egui::Checkbox::new(&mut settings.check_updates, "Check once a day"),
+                    );
+                    ui.add_enabled(
+                        !updates_off(),
+                        egui::Checkbox::new(
+                            &mut settings.auto_install,
+                            "Install what is found without asking",
+                        ),
+                    );
+                    ui.label(
+                        RichText::new("Checks ask each dictionary's own site (most are on GitHub) for its latest revision.")
+                            .size(12.0)
+                            .color(weak),
+                    );
+                });
+                ui.end_row();
             });
-        self.open = open;
         match action {
             Some(Action::Pick) => {
                 if let Some(files) = rfd::FileDialog::new()
@@ -720,7 +899,7 @@ impl Manager {
                     self.import(files);
                 }
             }
-            Some(Action::Check) => self.check(ctx, false),
+            Some(Action::Check) => self.check(ui.ctx(), false),
             Some(Action::UpdateAll) => self.update_all(),
             Some(Action::Update(id)) => self.update(&id),
             Some(Action::Enable(id, on)) => self.edit(popup, settings, |m| {
@@ -753,6 +932,7 @@ impl Manager {
             settings.check_updates,
             settings.auto_install,
             settings.popup_size,
+            settings.popup_theme.clone(),
         );
         if after.1 != before.1 {
             popup.reload(settings.freq_sort.clone());

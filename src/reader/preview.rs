@@ -202,12 +202,16 @@ struct Driver {
     out_dir: Option<std::path::PathBuf>,
     /// Seconds: 60 frames a second, so animations (popups fading in) run.
     time: f64,
+    dict: AppDict,
+    settings_open: bool,
 }
 
 impl Driver {
     fn new() -> Driver {
         let ctx = egui::Context::default();
         crate::install_fonts(&ctx);
+        let mut dict = AppDict::new();
+        dict.persist = false;
         Driver {
             ctx,
             screen: crate::raster::Screen::new(),
@@ -215,18 +219,31 @@ impl Driver {
             last: None,
             out_dir: env("READER_OUT").map(std::path::PathBuf::from),
             time: 0.0,
+            dict,
+            settings_open: false,
         }
     }
 
+    fn popup(&self) -> &popup::Popup {
+        self.dict.popup.as_ref().expect("popup initialized")
+    }
+
+    fn popup_mut(&mut self) -> &mut popup::Popup {
+        self.dict.ensure_init(&self.ctx);
+        self.dict.popup.as_mut().unwrap()
+    }
+
+    fn manager(&self) -> &dicts_ui::Manager {
+        self.dict.manager.as_ref().expect("manager initialized")
+    }
+
+    fn manager_mut(&mut self) -> &mut dicts_ui::Manager {
+        self.dict.ensure_init(&self.ctx);
+        self.dict.manager.as_mut().unwrap()
+    }
+
     fn open(&self, book: &str) -> Reader {
-        let mut r = Reader::open(
-            Path::new(book),
-            Some("ui-test"),
-            false,
-            &self.ctx,
-            &mut DictionarySession::default(),
-        )
-        .unwrap();
+        let mut r = Reader::open(Path::new(book), Some("ui-test"), false, &self.ctx).unwrap();
         r.persist = false;
         r
     }
@@ -254,7 +271,20 @@ impl Driver {
         };
         self.time += 1.0 / 60.0;
         let mut open = true;
-        let mut out = self.ctx.run_ui(raw, |ui| open = r.ui(ui));
+        let mut out = self.ctx.run_ui(raw, |ui| {
+            open = r.ui(ui, &mut self.dict, &mut self.settings_open);
+            if self.settings_open {
+                let mut s_open = self.settings_open;
+                crate::palette::popup_window(ui.ctx(), "Settings")
+                    .open(&mut s_open)
+                    .show(ui.ctx(), |ui| {
+                        self.dict.settings_section_ui(ui, true);
+                    });
+                self.settings_open = s_open;
+            }
+            self.dict.cards_window(ui.ctx());
+            r.finish_dict(ui.ctx(), &mut self.dict);
+        });
         self.screen.absorb(&mut out);
         self.last = Some(out);
         open
@@ -279,7 +309,9 @@ impl Driver {
             };
             self.time += 1.0 / 60.0;
             let mut out = self.ctx.run_ui(raw, |ui| {
-                r.ui(ui);
+                r.ui(ui, &mut self.dict, &mut self.settings_open);
+                self.dict.cards_window(ui.ctx());
+                r.finish_dict(ui.ctx(), &mut self.dict);
             });
             self.screen.absorb(&mut out);
             self.last = Some(out);
@@ -610,11 +642,11 @@ fn reader_text_selection() {
     manage::add_to_manifest(&root, id).unwrap();
     let mut dictionary = DictionarySession::default();
     dictionary.prefetch(&d.ctx, root, None);
-    r.dict = popup::Popup::new(&d.ctx, None, &mut dictionary);
+    d.dict.popup = Some(popup::Popup::new(&d.ctx, None, &mut dictionary));
 
     let footnote = displayed_char(&r, 0).center();
     let since = Instant::now();
-    while !r.dict.is_open() {
+    while !d.popup().is_open() {
         d.frame_with(
             &mut r,
             vec![egui::Event::PointerMoved(footnote)],
@@ -626,14 +658,14 @@ fn reader_text_selection() {
         );
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
-    assert_eq!(r.dict.highlight(1), Some((0, 2)));
-    r.dict = popup::Popup::new(&d.ctx, None, &mut dictionary);
+    assert_eq!(d.popup().highlight(1), Some((0, 2)));
+    d.dict.popup = Some(popup::Popup::new(&d.ctx, None, &mut dictionary));
     assert!(
-        r.dict.has_terms(),
+        d.popup().has_terms(),
         "a new popup already has the session's dictionaries"
     );
-    assert!(!r.dict.is_open(), "a new book has no outstanding lookup");
-    r.dict.unloader().unload(vec![id.into()]).unwrap();
+    assert!(!d.popup().is_open(), "a new book has no outstanding lookup");
+    d.popup().unloader().unload(vec![id.into()]).unwrap();
 }
 
 #[test]
@@ -955,7 +987,7 @@ fn dictionary_popup() {
     r.target = Some(Target::Offset(0));
     d.ready(&mut r);
     let t = Instant::now();
-    while !r.dict.has_terms() {
+    while !d.popup().has_terms() {
         d.frame(&mut r, vec![]);
         assert!(
             t.elapsed().as_secs() < 30,
@@ -966,8 +998,8 @@ fn dictionary_popup() {
     }
     eprintln!(
         "{} dictionaries, scan {} characters",
-        r.dict.dicts.len(),
-        r.dict.scan_len
+        d.popup().dicts.len(),
+        d.popup().scan_len
     );
     let l = r.layouts[&r.spine].clone();
     let ch = r.chapter(r.spine).unwrap();
@@ -996,7 +1028,7 @@ fn dictionary_popup() {
         .enumerate()
     {
         // Under the popup the pointer is on the popup, not the page (as in Yomitan).
-        if r.dict.contains(rect.center()) {
+        if d.popup().contains(rect.center()) {
             covered += 1;
             continue;
         }
@@ -1007,21 +1039,32 @@ fn dictionary_popup() {
             shift,
         );
         frames.push(t.elapsed().as_secs_f64() * 1e3);
-        if r.dict.highlight(r.spine).is_some_and(|(hs, _)| hs == *src) {
-            micros.push(r.dict.last_micros);
-            layouts.push(r.dict.last_layout_ms);
+        if d.popup()
+            .highlight(r.spine)
+            .is_some_and(|(hs, _)| hs == *src)
+        {
+            micros.push(d.popup().last_micros);
+            layouts.push(d.popup().last_layout_ms);
             shown += 1;
         } else {
             // Not in this frame: a slow lookup, or nothing found.
             let mut frames_more = 0;
-            while frames_more < 60 && !r.dict.highlight(r.spine).is_some_and(|(hs, _)| hs == *src) {
+            while frames_more < 60
+                && !d
+                    .popup()
+                    .highlight(r.spine)
+                    .is_some_and(|(hs, _)| hs == *src)
+            {
                 d.frame_with(&mut r, vec![], shift);
                 std::thread::sleep(std::time::Duration::from_millis(2));
                 frames_more += 1;
             }
             let c = ch.chars[*src as usize];
-            if r.dict.highlight(r.spine).is_some_and(|(hs, _)| hs == *src) {
-                late.push((c, frames_more, r.dict.last_micros));
+            if d.popup()
+                .highlight(r.spine)
+                .is_some_and(|(hs, _)| hs == *src)
+            {
+                late.push((c, frames_more, d.popup().last_micros));
             } else {
                 none.push(c);
             }
@@ -1074,14 +1117,14 @@ fn dictionary_popup() {
             vec![egui::Event::PointerMoved(last_rect.center())],
             shift,
         );
-        assert_eq!(r.dict.levels.len(), 1, "one popup (frame {i})");
+        assert_eq!(d.popup().levels.len(), 1, "one popup (frame {i})");
         assert_eq!(
-            r.dict.highlight(r.spine).map(|h| h.0),
+            d.popup().highlight(r.spine).map(|h| h.0),
             Some(last_src),
             "frame {i}"
         );
     }
-    let pr = r.dict.levels[0].rect.unwrap();
+    let pr = d.popup().levels[0].rect.unwrap();
     assert!(pr.bottom() <= last_rect.top(), "above its word");
     // Its top-right grip (away from the word) resizes it: up and right.
     let grip = pr.right_top() + vec2(-6.0, 6.0);
@@ -1104,10 +1147,10 @@ fn dictionary_popup() {
     }
     d.frame(&mut r, vec![button(grip + vec2(40.0, -30.0), false)]);
     d.idle(&mut r, 3);
-    let after = r.dict.levels[0].rect.unwrap().size();
+    let after = d.popup().levels[0].rect.unwrap().size();
     eprintln!(
         "resized {before:?} -> {after:?}; saved {:?}",
-        r.settings.popup_size
+        d.dict.settings.popup_size
     );
     assert!((after.x - before.x - 40.0).abs() < 2.0, "wider by the drag");
     assert!(
@@ -1115,21 +1158,21 @@ fn dictionary_popup() {
         "taller by the drag"
     );
     assert!(
-        r.settings.popup_size.is_some(),
+        d.dict.settings.popup_size.is_some(),
         "the size goes in the settings"
     );
-    assert!(r.dict.is_open(), "resizing keeps the popup");
+    assert!(d.popup().is_open(), "resizing keeps the popup");
     // Reset: the default size again.
-    r.settings.popup_size = None;
+    d.dict.settings.popup_size = None;
     d.idle(&mut r, 3);
-    let reset = r.dict.levels[0].rect.unwrap().size();
+    let reset = d.popup().levels[0].rect.unwrap().size();
     assert!((reset - before).length() < 2.0, "{reset:?} {before:?}");
     // Without Shift, moving the pointer changes nothing.
-    let before = r.dict.highlight(r.spine);
+    let before = d.popup().highlight(r.spine);
     d.frame(&mut r, vec![egui::Event::PointerMoved(spots[0].1.center())]);
-    assert_eq!(r.dict.highlight(r.spine), before);
+    assert_eq!(d.popup().highlight(r.spine), before);
     // A word in the popup, with Shift: a child popup beside it.
-    let pr = r.dict.levels[0].rect.expect("drawn");
+    let pr = d.popup().levels[0].rect.expect("drawn");
     let mut child_at = None;
     'find: for y in (0..)
         .map(|k| pr.top() + 30.0 + k as f32 * 9.0)
@@ -1140,7 +1183,7 @@ fn dictionary_popup() {
             .take_while(|x| *x < pr.right() - 16.0)
         {
             d.frame_with(&mut r, vec![egui::Event::PointerMoved(pos2(x, y))], shift);
-            if r.dict.levels.len() == 2 {
+            if d.popup().levels.len() == 2 {
                 child_at = Some(pos2(x, y));
                 break 'find;
             }
@@ -1149,11 +1192,11 @@ fn dictionary_popup() {
     let child_at = child_at.expect("a word in the popup opens a child popup");
     eprintln!(
         "child popup for {:?} at {child_at:?}",
-        r.dict.levels[1].result.text
+        d.popup().levels[1].result.text
     );
     // Drawn in the frame that asked it (egui knew its area already).
     assert!(
-        r.dict.levels[1]
+        d.popup().levels[1]
             .rect
             .is_some_and(|c| c.is_positive() && c.left() > -1000.0),
         "drawn"
@@ -1168,7 +1211,7 @@ fn dictionary_popup() {
     );
     d.snap("popup-child");
     // The child stays above its parent, even after the pointer was on the parent.
-    let cr = r.dict.levels[1].rect.expect("child drawn");
+    let cr = d.popup().levels[1].rect.expect("child drawn");
     let both = cr.intersect(pr);
     if both.is_positive() {
         let off_child = [
@@ -1191,7 +1234,7 @@ fn dictionary_popup() {
         );
     }
     // A click on the parent (off the child) closes the child.
-    let cr = r.dict.levels[1].rect.expect("child drawn");
+    let cr = d.popup().levels[1].rect.expect("child drawn");
     let on_parent = [
         pr.left_top() + vec2(6.0, 6.0),
         pr.right_top() + vec2(-6.0, 6.0),
@@ -1203,19 +1246,19 @@ fn dictionary_popup() {
     .expect("some of the parent is not under the child");
     d.click(&mut r, on_parent);
     assert_eq!(
-        r.dict.levels.len(),
+        d.popup().levels.len(),
         1,
         "a click on the parent closes the child"
     );
     assert_eq!((r.spine, r.page), page, "and doesn't turn the page");
     // Open again; Esc closes the child only.
     d.frame_with(&mut r, vec![egui::Event::PointerMoved(child_at)], shift);
-    assert_eq!(r.dict.levels.len(), 2, "the child opens again");
+    assert_eq!(d.popup().levels.len(), 2, "the child opens again");
     // After that click raised the parent, the new child is still on top.
     d.idle(&mut r, 2);
     let (pr2, cr2) = (
-        r.dict.levels[0].rect.unwrap(),
-        r.dict.levels[1].rect.unwrap(),
+        d.popup().levels[0].rect.unwrap(),
+        d.popup().levels[1].rect.unwrap(),
     );
     let both = cr2.intersect(pr2);
     if both.is_positive() {
@@ -1230,20 +1273,21 @@ fn dictionary_popup() {
         );
     }
     assert!(d.key(&mut r, Key::Escape), "the reader stays open");
-    assert_eq!(r.dict.levels.len(), 1, "Esc closes the child only");
+    assert_eq!(d.popup().levels.len(), 1, "Esc closes the child only");
     // ↓ scrolls the popup; the page stays.
     assert!(d.key(&mut r, Key::ArrowDown));
-    assert!(r.dict.is_open(), "↓ scrolls the popup");
+    assert!(d.popup().is_open(), "↓ scrolls the popup");
     assert_eq!((r.spine, r.page), page, "and doesn't turn the page");
     for _ in 0..4 {
         d.key(&mut r, Key::ArrowDown);
     }
-    assert!(r.dict.levels[0].scroll_y > 0.0, "scrolled down");
+    assert!(d.popup().levels[0].scroll_y > 0.0, "scrolled down");
     // Another word's popup starts at the top.
     let other = spots
         .iter()
         .find(|(s, rect)| {
-            !r.dict.contains(rect.center()) && r.dict.highlight(r.spine).is_none_or(|h| h.0 != *s)
+            !d.popup().contains(rect.center())
+                && d.popup().highlight(r.spine).is_none_or(|h| h.0 != *s)
         })
         .unwrap();
     d.frame_with(
@@ -1253,27 +1297,28 @@ fn dictionary_popup() {
     );
     d.idle(&mut r, 2);
     assert_eq!(
-        r.dict.highlight(r.spine).map(|h| h.0),
+        d.popup().highlight(r.spine).map(|h| h.0),
         Some(other.0),
         "another word"
     );
     assert_eq!(
-        r.dict.levels[0].scroll_y, 0.0,
+        d.popup().levels[0].scroll_y,
+        0.0,
         "a new popup starts at the top"
     );
     // Esc closes the popup, not the reader.
-    assert!(r.dict.is_open());
+    assert!(d.popup().is_open());
     assert!(d.key(&mut r, Key::Escape), "the reader stays open");
-    assert!(!r.dict.is_open(), "Esc closes the popup");
+    assert!(!d.popup().is_open(), "Esc closes the popup");
     // A click on the page closes it without turning the page.
     d.frame_with(
         &mut r,
         vec![egui::Event::PointerMoved(spots[10].1.center())],
         shift,
     );
-    assert!(r.dict.is_open());
+    assert!(d.popup().is_open());
     d.click(&mut r, pos2(d.size.x - 60.0, d.size.y - 40.0));
-    assert!(!r.dict.is_open(), "a click closes the popup");
+    assert!(!d.popup().is_open(), "a click closes the popup");
     assert_eq!((r.spine, r.page), page, "and doesn't turn the page");
     // A page turn closes it.
     d.frame_with(
@@ -1281,9 +1326,9 @@ fn dictionary_popup() {
         vec![egui::Event::PointerMoved(spots[20].1.center())],
         shift,
     );
-    assert!(r.dict.is_open());
+    assert!(d.popup().is_open());
     d.key(&mut r, Key::ArrowRight);
-    assert!(!r.dict.is_open(), "turning the page closes the popup");
+    assert!(!d.popup().is_open(), "turning the page closes the popup");
     assert_ne!((r.spine, r.page), page);
     r.close(&d.ctx);
 }
@@ -1317,49 +1362,11 @@ fn popup_themes() {
     let temp = tempfile::tempdir().unwrap();
     let mut d = Driver::new();
     let (mut r, _) = selection_book(&mut d, temp.path());
-    assert_eq!(r.settings.popup_theme, popup::SAME_AS_PAGES, "the default");
-
-    // The chooser: "Same as pages", then every theme.
-    let aa = r.probe.aa.expect("Aa drawn");
-    d.click(&mut r, aa.center());
-    let theme_box = r.probe.theme_box.expect("Aa opens the panel");
-    let popup_box = r.probe.popup_theme_box.expect("the popup theme box");
-    assert!(
-        (popup_box.top() - theme_box.bottom()).abs() < 16.0 && popup_box.left() == theme_box.left(),
-        "right under Theme: {theme_box:?} {popup_box:?}"
-    );
-    d.click(&mut r, popup_box.center());
-    assert_eq!(r.probe.popup_theme_items.len(), theme::THEMES.len());
-    let same = r.probe.popup_same.expect("Same as pages listed");
-    d.idle(&mut r, 10);
-    assert!(
-        r.probe.popup_theme_items.iter().all(|(_, _, shown)| *shown),
-        "the whole list shows without scrolling"
-    );
-    d.snap("popup-theme-list");
-    let mocha = theme::index("catppuccin-mocha");
-    let (item, _, _) = *r
-        .probe
-        .popup_theme_items
-        .iter()
-        .find(|(_, i, _)| *i == mocha)
-        .unwrap();
-    d.click(&mut r, item.center());
-    assert_eq!(r.settings.popup_theme, "catppuccin-mocha");
-    assert!(r.probe.popup_theme_items.is_empty(), "the list closes");
-    assert!(r.probe.theme_box.is_some(), "the panel stays open");
     assert_eq!(
-        theme::get(&d.ctx).id,
-        theme::THEMES[0].id,
-        "the pages keep theirs"
+        d.dict.settings.popup_theme,
+        popup::SAME_AS_PAGES,
+        "the default"
     );
-    let popup_box = r.probe.popup_theme_box.unwrap();
-    d.click(&mut r, popup_box.center());
-    assert!(r.probe.popup_same.is_some_and(|s| s == same));
-    d.click(&mut r, same.center());
-    assert_eq!(r.settings.popup_theme, popup::SAME_AS_PAGES);
-    assert!(d.key(&mut r, Key::Escape));
-    assert!(r.probe.theme_box.is_none(), "Esc closes the panel");
 
     // Dictionaries: a rich one, a collapsed one and a frequency list.
     let root = temp.path().join("dictionaries");
@@ -1415,22 +1422,23 @@ fn popup_themes() {
         }
     })
     .unwrap();
-    r.dict = popup::Popup::with_root(&d.ctx, None, root);
+    d.dict.popup = Some(popup::Popup::with_root(&d.ctx, None, root));
     // Anki buttons, against nothing (a closed port): every check fails.
-    r.settings.anki = anki::CardSettings {
+    d.dict.settings.anki = anki::CardSettings {
         url: "http://127.0.0.1:9".into(),
         deck: "Test".into(),
         model: "Basic".into(),
         fields: vec![("Front".into(), "{expression}".into())],
         ..Default::default()
     };
-    r.dict.sync_cards(&r.settings.anki);
+    let anki_cfg = d.dict.settings.anki.clone();
+    d.popup_mut().sync_cards(&anki_cfg);
 
     let word = displayed_char(&r, 0).center();
     let shift = egui::Modifiers::SHIFT;
     let since = Instant::now();
-    while r
-        .dict
+    while d
+        .popup()
         .levels
         .first()
         .is_none_or(|l| l.result.groups.len() < 4)
@@ -1439,9 +1447,9 @@ fn popup_themes() {
         assert!(
             since.elapsed().as_secs() < 10,
             "the popup never opened: {} dictionaries, errors {:?}, {:?}",
-            r.dict.dicts.len(),
-            r.dict.errors,
-            r.dict.levels.first().map(|l| l
+            d.popup().dicts.len(),
+            d.popup().errors,
+            d.popup().levels.first().map(|l| l
                 .result
                 .groups
                 .iter()
@@ -1450,11 +1458,13 @@ fn popup_themes() {
         );
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
-    let groups = r.dict.levels[0].result.groups.clone();
-    while groups
-        .iter()
-        .any(|g| matches!(r.dict.cards.status(g), None | Some(anki::Status::Checking)))
-    {
+    let groups = d.popup().levels[0].result.groups.clone();
+    while groups.iter().any(|g| {
+        matches!(
+            d.popup().cards.status(g),
+            None | Some(anki::Status::Checking)
+        )
+    }) {
         d.frame(&mut r, vec![]);
         assert!(since.elapsed().as_secs() < 20, "Anki checks never answered");
         std::thread::sleep(std::time::Duration::from_millis(5));
@@ -1464,10 +1474,10 @@ fn popup_themes() {
         anki::Status::Added(1),
         anki::Status::Duplicate,
     ]) {
-        r.dict.cards.set_status(g, s);
+        d.popup_mut().cards.set_status(g, s);
     }
     // A child popup: the cross-reference looked up with Shift.
-    let pr = r.dict.levels[0].rect.expect("drawn");
+    let pr = d.popup().levels[0].rect.expect("drawn");
     'find: for y in (0..)
         .map(|k| pr.top() + 20.0 + k as f32 * 6.0)
         .take_while(|y| *y < pr.bottom())
@@ -1477,16 +1487,16 @@ fn popup_themes() {
             .take_while(|x| *x < pr.right() - 16.0)
         {
             d.frame_with(&mut r, vec![egui::Event::PointerMoved(pos2(x, y))], shift);
-            if r.dict.levels.len() == 2 {
+            if d.popup().levels.len() == 2 {
                 break 'find;
             }
         }
     }
-    assert_eq!(r.dict.levels.len(), 2, "a child popup");
+    assert_eq!(d.popup().levels.len(), 2, "a child popup");
     // The Anki buttons stay clear of the scroll bar, even hovered (at its
     // widest), in both popups.
     let scroll = d.ctx.style_of(d.ctx.theme()).spacing.scroll;
-    for (level, l) in r.dict.levels.iter().enumerate() {
+    for (level, l) in d.popup().levels.iter().enumerate() {
         let (buttons, entries) = &l.drawn;
         assert!(!buttons.is_empty(), "popup {level} has Anki buttons");
         let bar_left = entries.right() - scroll.bar_width;
@@ -1497,7 +1507,7 @@ fn popup_themes() {
             );
         }
     }
-    assert_eq!(r.dict.levels[1].result.text, "日月");
+    assert_eq!(d.popup().levels[1].result.text, "日月");
     let held = d.ctx.input(|i| i.pointer.hover_pos()).unwrap();
     let mut themes = vec![
         popup::SAME_AS_PAGES.to_owned(),
@@ -1514,18 +1524,18 @@ fn popup_themes() {
     );
     for id in &themes {
         // Changed with the popups open: they take it in the next frame.
-        r.settings.popup_theme = id.clone();
+        d.dict.settings.popup_theme = id.clone();
         for _ in 0..3 {
             d.frame_with(&mut r, vec![egui::Event::PointerMoved(held)], shift);
         }
-        assert_eq!(r.dict.levels.len(), 2, "{id}: both popups stay");
+        assert_eq!(d.popup().levels.len(), 2, "{id}: both popups stay");
         let t = popup::popup_theme(&d.ctx, id);
         if id == popup::SAME_AS_PAGES {
             assert_eq!(t.id, theme::THEMES[0].id);
         } else {
             assert_eq!(t.id, *id);
         }
-        let rects: Vec<Rect> = r.dict.levels.iter().map(|l| l.rect.unwrap()).collect();
+        let rects: Vec<Rect> = d.popup().levels.iter().map(|l| l.rect.unwrap()).collect();
         let shot = d.shot(&format!("popup-theme-{id}"));
         for (level, pr) in rects.iter().enumerate() {
             // In the frame's margin, left of the entries.
@@ -1543,12 +1553,12 @@ fn popup_themes() {
     // The parent alone, scrolled to its last entries' Anki buttons (added,
     // already in Anki, failed).
     assert!(d.key(&mut r, Key::Escape));
-    assert_eq!(r.dict.levels.len(), 1, "Esc closes the child");
-    r.dict.scroll_lines = 20;
+    assert_eq!(d.popup().levels.len(), 1, "Esc closes the child");
+    d.popup_mut().scroll_lines = 20;
     d.idle(&mut r, 3);
-    assert!(r.dict.levels[0].scroll_y > 0.0, "scrolled");
+    assert!(d.popup().levels[0].scroll_y > 0.0, "scrolled");
     for id in &themes {
-        r.settings.popup_theme = id.clone();
+        d.dict.settings.popup_theme = id.clone();
         d.idle(&mut r, 3);
         d.snap(&format!("popup-theme-{id}-end"));
     }
@@ -1559,15 +1569,18 @@ fn popup_themes() {
 /// popup's old look.
 #[test]
 fn popup_theme_setting() {
-    assert_eq!(Settings::default().popup_theme, popup::SAME_AS_PAGES);
-    let old: Settings = serde_json::from_str(r#"{"theme":"paper"}"#).unwrap();
+    assert_eq!(
+        popup::PopupSettings::default().popup_theme,
+        popup::SAME_AS_PAGES
+    );
+    let old: popup::PopupSettings = serde_json::from_str(r#"{"theme":"paper"}"#).unwrap();
     assert_eq!(old.popup_theme, "catppuccin-mocha");
-    assert_eq!(old.theme, "paper");
-    let s = Settings {
+    let s = popup::PopupSettings {
         popup_theme: "nord".into(),
-        ..Settings::default()
+        ..popup::PopupSettings::default()
     };
-    let back: Settings = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
+    let back: popup::PopupSettings =
+        serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
     assert_eq!(back.popup_theme, "nord");
 }
 
@@ -1587,7 +1600,7 @@ fn popup_words() {
         .unwrap_or(5);
     r.target = Some(Target::Offset(0));
     d.ready(&mut r);
-    while !r.dict.has_terms() {
+    while !d.popup().has_terms() {
         d.frame(&mut r, vec![]);
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
@@ -1611,34 +1624,34 @@ fn popup_words() {
         );
         // The first lookup can miss its frame while the files are cold.
         for _ in 0..100 {
-            if r.dict.is_open() {
+            if d.popup().is_open() {
                 break;
             }
             d.frame_with(&mut r, vec![], shift);
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
-        assert!(r.dict.is_open());
-        r.dict.show_word(w);
+        assert!(d.popup().is_open());
+        d.popup_mut().show_word(w);
         for _ in 0..100 {
-            if r.dict.levels[0].result.text == w {
+            if d.popup().levels[0].result.text == w {
                 break;
             }
             d.frame_with(&mut r, vec![], egui::Modifiers::NONE);
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
-        assert_eq!(r.dict.levels[0].result.text, w);
-        r.dict.open_all();
+        assert_eq!(d.popup().levels[0].result.text, w);
+        d.popup_mut().open_all();
         let t = Instant::now();
         d.frame_with(&mut r, vec![], egui::Modifiers::NONE);
         eprintln!(
             "{w}: {} groups, frame {:?}, entries {:.2} ms",
-            r.dict.levels[0].result.groups.len(),
+            d.popup().levels[0].result.groups.len(),
             t.elapsed(),
-            r.dict.last_layout_ms
+            d.popup().last_layout_ms
         );
         d.idle(&mut r, 3);
         if let Some(n) = env("READER_SCROLL").and_then(|v| v.parse().ok()) {
-            r.dict.scroll_lines = n;
+            d.popup_mut().scroll_lines = n;
             // Images arrive decoded a few frames later.
             for _ in 0..20 {
                 d.frame(&mut r, vec![]);
@@ -1664,15 +1677,15 @@ fn anki_buttons() {
     d.size = vec2(1200.0, 900.0);
     let mut r = d.open(&book);
     assert!(
-        r.settings.anki.ready(),
-        "set the anki settings in reader.json"
+        d.dict.settings.anki.ready(),
+        "set the anki settings in popup_dictionary.json or reader.json"
     );
     r.spine = env("READER_SPINE")
         .and_then(|s| s.parse().ok())
         .unwrap_or(5);
     r.target = Some(Target::Offset(0));
     d.ready(&mut r);
-    while !r.dict.has_terms() {
+    while !d.popup().has_terms() {
         d.frame(&mut r, vec![]);
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
@@ -1693,24 +1706,24 @@ fn anki_buttons() {
         vec![egui::Event::PointerMoved(first.center())],
         shift,
     );
-    assert!(r.dict.is_open());
-    let lv = &r.dict.levels[0];
+    assert!(d.popup().is_open());
+    let lv = &d.popup().levels[0];
     let g = &lv.result.groups[0];
     eprintln!(
         "page word {}: {:?}, sentence {:?}",
         g.headword,
-        r.dict.cards.status(g),
+        d.popup().cards.status(g),
         lv.sentence_text()
     );
     for (i, w) in words.split(',').enumerate() {
-        r.dict.show_word(w);
+        d.popup_mut().show_word(w);
         let t = Instant::now();
         loop {
             d.frame_with(&mut r, vec![], egui::Modifiers::NONE);
-            let res = &r.dict.levels[0].result;
+            let res = &d.popup().levels[0].result;
             if res.text == w
                 && !matches!(
-                    r.dict.cards.status(&res.groups[0]),
+                    d.popup().cards.status(&res.groups[0]),
                     None | Some(super::anki::Status::Checking)
                 )
             {
@@ -1719,11 +1732,11 @@ fn anki_buttons() {
             assert!(t.elapsed().as_secs() < 15, "Anki never answered");
             std::thread::sleep(std::time::Duration::from_millis(2));
         }
-        let res = r.dict.levels[0].result.clone();
+        let res = d.popup().levels[0].result.clone();
         let st: Vec<String> = res
             .groups
             .iter()
-            .map(|g| format!("{} {:?}", g.headword, r.dict.cards.status(g)))
+            .map(|g| format!("{} {:?}", g.headword, d.popup().cards.status(g)))
             .collect();
         eprintln!("{w}: answered in {:?}: {st:?}", t.elapsed());
         d.idle(&mut r, 3);
@@ -1731,10 +1744,11 @@ fn anki_buttons() {
     }
     // A click on the first entry's +, with nothing listening at the address:
     // it tries to add, and fails (nothing is written anywhere).
-    r.settings.anki.url = "http://127.0.0.1:9".into();
-    r.dict.sync_cards(&r.settings.anki);
+    d.dict.settings.anki.url = "http://127.0.0.1:9".into();
+    let anki_cfg = d.dict.settings.anki.clone();
+    d.popup_mut().sync_cards(&anki_cfg);
     d.idle(&mut r, 2);
-    let rect = r.dict.levels[0].rect.unwrap();
+    let rect = d.popup().levels[0].rect.unwrap();
     let side = (r.settings.size * 0.8).max(13.0) * 1.45;
     let plus = pos2(
         rect.max.x - 13.0 - side / 2.0,
@@ -1745,8 +1759,8 @@ fn anki_buttons() {
     let t = Instant::now();
     loop {
         d.frame(&mut r, vec![]);
-        let g = &r.dict.levels[0].result.groups[0];
-        match r.dict.cards.status(g) {
+        let g = &d.popup().levels[0].result.groups[0];
+        match d.popup().cards.status(g) {
             Some(super::anki::Status::Failed(e)) => {
                 eprintln!("clicked +: {e}");
                 break;
@@ -1756,12 +1770,13 @@ fn anki_buttons() {
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
     // The setup window, with Anki's lists.
-    r.settings.anki.url = hanstat::anki_connect::DEFAULT_URL.into();
-    r.dict.sync_cards(&r.settings.anki);
-    r.dict.close();
-    r.dict.cards.open_setup();
+    d.dict.settings.anki.url = hanstat::anki_connect::DEFAULT_URL.into();
+    let anki_cfg = d.dict.settings.anki.clone();
+    d.popup_mut().sync_cards(&anki_cfg);
+    d.popup_mut().close();
+    d.popup_mut().cards.open_setup();
     let t = Instant::now();
-    while r.dict.cards.lists.is_none() || r.dict.cards.fields_of.is_none() {
+    while d.popup().cards.lists.is_none() || d.popup().cards.fields_of.is_none() {
         d.frame(&mut r, vec![]);
         assert!(t.elapsed().as_secs() < 10, "no lists");
         std::thread::sleep(std::time::Duration::from_millis(5));
@@ -1769,8 +1784,8 @@ fn anki_buttons() {
     d.idle(&mut r, 3);
     eprintln!(
         "setup: {} fields, ready {}",
-        r.settings.anki.fields.len(),
-        r.settings.anki.ready()
+        d.dict.settings.anki.fields.len(),
+        d.dict.settings.anki.ready()
     );
     d.snap("anki-setup");
     r.close(&d.ctx);
@@ -1790,14 +1805,14 @@ fn dictionaries_window() {
     r.spine = 5;
     r.target = Some(Target::Offset(0));
     d.ready(&mut r);
-    assert!(r.dicts.listed().is_empty(), "an empty start");
-    r.dicts.open = true;
+    assert!(d.manager().listed().is_empty(), "an empty start");
+    d.settings_open = true;
     d.idle(&mut r, 3);
     d.snap("dicts-empty");
     let t = Instant::now();
-    r.dicts
+    d.manager_mut()
         .import(vec![zips.join("CC-CEDICT.zip"), zips.join("Danmei.zip")]);
-    while r.dicts.busy() || !r.dict.has_terms() {
+    while d.manager().busy() || !d.popup().has_terms() {
         d.frame(&mut r, vec![]);
         assert!(t.elapsed().as_secs() < 60, "imports finish");
         std::thread::sleep(std::time::Duration::from_millis(10));
@@ -1805,13 +1820,13 @@ fn dictionaries_window() {
     eprintln!(
         "imported in {:?}: {:?}; {:?}",
         t.elapsed(),
-        r.dicts.listed(),
-        r.dicts.notes()
+        d.manager().listed(),
+        d.manager().notes()
     );
-    assert_eq!(r.dicts.listed().len(), 2);
+    assert_eq!(d.manager().listed().len(), 2);
     d.idle(&mut r, 3);
     d.snap("dicts-two");
-    r.dicts.open = false;
+    d.settings_open = false;
     // egui finds what is under the pointer from the last frame's windows.
     d.idle(&mut r, 2);
     // Looked up, with the rank.
@@ -1831,39 +1846,43 @@ fn dictionaries_window() {
         vec![egui::Event::PointerMoved(spot.center())],
         egui::Modifiers::SHIFT,
     );
-    assert!(r.dict.is_open(), "found in CC-CEDICT");
-    let g = &r.dict.levels[0].result.groups[0];
+    assert!(d.popup().is_open(), "found in CC-CEDICT");
+    let g = &d.popup().levels[0].result.groups[0];
     assert!(!g.freqs.is_empty(), "with a Danmei rank");
     d.key(&mut r, Key::Escape);
     // CC-CEDICT set to start collapsed: the popup is told.
     {
-        let id = r
-            .dicts
+        let id = d
+            .manager()
             .listed()
             .iter()
             .find(|x| x.1.starts_with("CC-CEDICT"))
             .unwrap()
             .0
             .clone();
-        let settings = r.settings.clone();
-        r.dicts.edit(&r.dict, &settings, |m| {
+        let settings = d.dict.settings.clone();
+        let (mgr, pop) = (
+            d.dict.manager.as_mut().unwrap(),
+            d.dict.popup.as_ref().unwrap(),
+        );
+        mgr.edit(pop, &settings, |m| {
             m.dicts.iter_mut().find(|e| e.id == id).unwrap().collapsed = true;
         });
         let t = Instant::now();
-        while !r.dict.dicts.iter().any(|d| d.collapsed) {
+        while !d.popup().dicts.iter().any(|d| d.collapsed) {
             d.frame(&mut r, vec![]);
             assert!(t.elapsed().as_secs() < 10, "the popup sees the setting");
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
-        r.dicts.open = true;
+        d.settings_open = true;
         d.idle(&mut r, 3);
         d.snap("dicts-collapsed");
-        r.dicts.open = false;
+        d.settings_open = false;
         d.idle(&mut r, 2);
     }
     // CC-CEDICT off: nothing to look up in.
     let (cedict, danmei) = {
-        let l = r.dicts.listed();
+        let l = d.manager().listed();
         (
             l.iter()
                 .find(|x| x.1.starts_with("CC-CEDICT"))
@@ -1873,27 +1892,39 @@ fn dictionaries_window() {
             l.iter().find(|x| x.1 == "Danmei").unwrap().0.clone(),
         )
     };
-    let settings = r.settings.clone();
-    r.dicts.edit(&r.dict, &settings, |m| {
-        m.dicts.iter_mut().find(|e| e.id == cedict).unwrap().enabled = false;
-    });
+    let settings = d.dict.settings.clone();
+    {
+        let (mgr, pop) = (
+            d.dict.manager.as_mut().unwrap(),
+            d.dict.popup.as_ref().unwrap(),
+        );
+        mgr.edit(pop, &settings, |m| {
+            m.dicts.iter_mut().find(|e| e.id == cedict).unwrap().enabled = false;
+        });
+    }
     let t = Instant::now();
-    while r.dict.has_terms() {
+    while d.popup().has_terms() {
         d.frame(&mut r, vec![]);
         assert!(t.elapsed().as_secs() < 10);
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
     // Danmei deleted: its folder is gone.
-    r.dicts.delete(&danmei, &mut r.dict, &settings);
+    {
+        let (mgr, pop) = (
+            d.dict.manager.as_mut().unwrap(),
+            d.dict.popup.as_mut().unwrap(),
+        );
+        mgr.delete(&danmei, pop, &settings);
+    }
     let t = Instant::now();
-    while r.dicts.busy() {
+    while d.manager().busy() {
         d.frame(&mut r, vec![]);
         assert!(t.elapsed().as_secs() < 10);
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
-    assert_eq!(r.dicts.listed().len(), 1);
+    assert_eq!(d.manager().listed().len(), 1);
     assert!(!hanstat::dict::root().join(&danmei).exists());
-    r.dicts.open = true;
+    d.settings_open = true;
     d.idle(&mut r, 3);
     d.snap("dicts-after");
     r.close(&d.ctx);
@@ -1910,34 +1941,41 @@ fn default_dictionary() {
     let mut r = d.open(&book);
     d.ready(&mut r);
     let t = Instant::now();
-    while r.dicts.busy() || !r.dict.has_terms() {
+    while d.manager().busy() || !d.popup().has_terms() {
         d.frame(&mut r, vec![]);
         assert!(
             t.elapsed().as_secs() < 120,
             "downloaded: {:?}",
-            r.dicts.notes()
+            d.manager().notes()
         );
         std::thread::sleep(std::time::Duration::from_millis(20));
     }
-    eprintln!("installed in {:?}: {:?}", t.elapsed(), r.dicts.notes());
-    let listed = r.dicts.listed();
+    eprintln!("installed in {:?}: {:?}", t.elapsed(), d.manager().notes());
+    let listed = d.manager().listed();
     assert_eq!(listed.len(), 1);
     assert!(listed[0].1.starts_with("CC-CEDICT"), "{listed:?}");
-    let settings = r.settings.clone();
-    r.dicts.delete(&listed[0].0, &mut r.dict, &settings);
+    let settings = d.dict.settings.clone();
+    {
+        let (mgr, pop) = (
+            d.dict.manager.as_mut().unwrap(),
+            d.dict.popup.as_mut().unwrap(),
+        );
+        mgr.delete(&listed[0].0, pop, &settings);
+    }
     let t = Instant::now();
-    while r.dicts.busy() {
+    while d.manager().busy() {
         d.frame(&mut r, vec![]);
         assert!(t.elapsed().as_secs() < 10);
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
     r.close(&d.ctx);
     // Opened again: nothing downloaded.
+    let mut d = Driver::new();
     let mut r = d.open(&book);
     d.ready(&mut r);
     d.idle(&mut r, 10);
     assert!(
-        !r.dicts.busy() && r.dicts.listed().is_empty(),
+        !d.manager().busy() && d.manager().listed().is_empty(),
         "a deleted default stays deleted"
     );
     r.close(&d.ctx);
@@ -2078,7 +2116,7 @@ fn read_aloud() {
     // The dictionary popup (a word looked up with Shift) pauses the reading,
     // and closing it (Esc) resumes it.
     let t = Instant::now();
-    while !r.dict.has_terms() {
+    while !d.popup().has_terms() {
         d.frame(&mut r, vec![]);
         assert!(
             t.elapsed().as_secs() < 30,
@@ -2097,12 +2135,12 @@ fn read_aloud() {
     d.frame_with(&mut r, vec![egui::Event::PointerMoved(at)], shift);
     // The first lookup can take a few frames in a debug build.
     let t = Instant::now();
-    while !r.dict.is_open() && t.elapsed().as_secs() < 5 {
+    while !d.popup().is_open() && t.elapsed().as_secs() < 5 {
         d.frame_with(&mut r, vec![], shift);
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
     d.frame(&mut r, vec![]);
-    assert!(r.dict.is_open(), "the popup opened");
+    assert!(d.popup().is_open(), "the popup opened");
     wait(&mut d, &mut r, 5, "paused by the popup", &|r| {
         r.tts.state() == PlayState::Paused
     });
@@ -2115,7 +2153,7 @@ fn read_aloud() {
         d.key(&mut r, Key::Escape),
         "Esc closes the popup, not the reader"
     );
-    assert!(!r.dict.is_open());
+    assert!(!d.popup().is_open());
     wait(&mut d, &mut r, 10, "resumes", &|r| {
         r.tts.state() == PlayState::Playing
     });
@@ -2126,7 +2164,7 @@ fn read_aloud() {
         d.frame_with(&mut r, vec![], shift);
     }
     d.idle(&mut r, 10);
-    assert!(r.dict.is_open());
+    assert!(d.popup().is_open());
     assert_ne!(r.tts.state(), PlayState::Paused, "the setting is off");
     d.key(&mut r, Key::Escape);
     r.settings.tts.pause_for_popup = true;
@@ -3223,7 +3261,7 @@ fn reader_search_peek() {
     let side = r.search.rect.expect("sidebar shown");
     d.click(&mut r, pos2(side.left() + 60.0, side.top() + 120.0));
     assert_eq!(r.spine, 1, "the click chose the result");
-    assert!(!r.dict.is_open() && r.selection.is_none());
+    assert!(!d.popup().is_open() && r.selection.is_none());
     // Keep reading here, after a turn while it was shown: the place moves
     // (a jump: no characters).
     d.key(&mut r, Key::ArrowLeft);
@@ -4242,7 +4280,7 @@ fn word_marks() {
         }
     }
     let (anki, merged) = (Arc::new(anki), Arc::new(merged));
-    r.set_known(Some(merged.clone()), Arc::default());
+    r.set_known(Some(&merged));
     r.set_anki(Some(&anki), false);
 
     let time = |d: &mut Driver, r: &mut Reader| {
@@ -4316,7 +4354,8 @@ fn word_marks() {
     let on = time(&mut d, &mut r);
     assert_eq!(r.words.built_meshes, made, "marks are kept");
     eprintln!("a frame: {off:.0} µs without marks, {on:.0} µs with");
-    r.set_known(Some(Arc::new((*merged).clone())), Arc::default());
+    let merged2 = Arc::new((*merged).clone());
+    r.set_known(Some(&merged2));
     d.idle(&mut r, 2);
     assert_eq!(
         r.words.built_meshes,
@@ -4386,7 +4425,7 @@ fn word_marks() {
     let temp = tempfile::tempdir().unwrap();
     let (mut r, _) = selection_book(&mut d, temp.path());
     let none = Arc::new(Knowledge::empty(true));
-    r.set_known(Some(none), Arc::default());
+    r.set_known(Some(&none));
     r.set_word_setup(words::Setup::default());
     r.settings.words.mode = Mode::Unknown;
     let t = Instant::now();
