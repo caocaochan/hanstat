@@ -405,7 +405,7 @@ pub fn analyse_file(
             &included,
             &report.word_freq,
             &have,
-            &discover::Options::for_size(report.han_total),
+            &discover::Options::for_report(&report),
         )
         .into_iter()
         .filter(|c| c.recommended)

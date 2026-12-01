@@ -2355,7 +2355,7 @@ impl App {
         let (book, included, word_freq) =
             (book.clone(), self.included.clone(), r.word_freq.clone());
         let known: HashSet<String> = self.user_words.iter().cloned().collect();
-        let opts = discover::Options::for_size(r.han_total);
+        let opts = discover::Options::for_report(r);
         let cancel = Arc::new(AtomicBool::new(false));
         let c2 = cancel.clone();
         let ctx = ctx.clone();
@@ -7564,7 +7564,7 @@ const SUGGEST_COLUMNS: [(&str, &str); 4] = [
     ),
     (
         "Wrong",
-        "Occurrences the segmenter did NOT keep as one word: split apart, or glued to a neighbour (蒋舸没)",
+        "Occurrences the segmenter did NOT keep as one word: split apart, or glued to a neighbour (蒋舸没). The word counts may already correct some of them",
     ),
     (
         "Dependency",

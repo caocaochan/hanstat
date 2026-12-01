@@ -21,6 +21,10 @@ pub struct SectionStats {
     pub class_counts: [u64; 9],
     pub han: HashMap<char, u32>,
     pub words: HashMap<String, u32>,
+    /// Name → how many of its occurrences in `words` the segmenter had glued
+    /// to another word, over and over ([`lexicon::Resplit::frequent_glued`]).
+    /// Word discovery counts them as wrong, and so still finds the name.
+    pub unglued: HashMap<String, u32>,
     pub foreign_words: HashMap<String, u32>,
     pub numbers: u64,
     pub norm: NormStats,
@@ -59,6 +63,9 @@ impl SectionStats {
                 self.words.insert(k.clone(), *v);
             }
         }
+        for (k, v) in &o.unglued {
+            *self.unglued.entry(k.clone()).or_default() += v;
+        }
         for (k, v) in &o.foreign_words {
             if let Some(e) = self.foreign_words.get_mut(k) {
                 *e += v;
@@ -83,6 +90,9 @@ impl SectionStats {
         }
         for (k, v) in o.words {
             *self.words.entry(k).or_default() += v;
+        }
+        for (k, v) in o.unglued {
+            *self.unglued.entry(k).or_default() += v;
         }
         for (k, v) in o.foreign_words {
             *self.foreign_words.entry(k).or_default() += v;
@@ -316,7 +326,7 @@ fn analyze_book_impl(
         text.append(&mut ps);
     }
     let protected: Vec<String> = words.iter().chain(&known).cloned().collect();
-    resplit_rare(&mut stats, &protected, &text);
+    resplit(&mut stats, &protected, &text);
     if let (Some(cache), Some(key)) = (cache, &key) {
         // Not being able to save only means analysing again next time.
         let _ = cache.put(key, &stats);
@@ -324,17 +334,20 @@ fn analyze_book_impl(
     Ok(prepared(stats, false))
 }
 
-/// Split again the tokens the segmenter invented (see [`lexicon::resplit_map`]).
+/// Split again the tokens the segmenter invented (see [`lexicon::resplit`]).
 /// Judged on the whole book, included sections or not, so that ticking a
 /// section never changes how a word is counted.
-fn resplit_rare(stats: &mut [SectionStats], protected: &[String], text: &[String]) {
+fn resplit(stats: &mut [SectionStats], protected: &[String], text: &[String]) {
     let mut total: HashMap<String, u32> = HashMap::new();
     for s in stats.iter() {
         for (w, n) in &s.words {
             *total.entry(w.clone()).or_default() += n;
         }
     }
-    let map = lexicon::resplit_map(&total, protected, text);
+    let lexicon::Resplit {
+        pieces: map,
+        frequent_glued,
+    } = lexicon::resplit(&total, protected, text);
     if map.is_empty() {
         return;
     }
@@ -347,6 +360,9 @@ fn resplit_rare(stats: &mut [SectionStats], protected: &[String], text: &[String
             .collect();
         for w in hits {
             let n = s.words.remove(&w).unwrap_or_default();
+            if let Some(name) = frequent_glued.get(&w) {
+                *s.unglued.entry(name.clone()).or_default() += n;
+            }
             for p in &map[&w] {
                 *s.words.entry(p.clone()).or_default() += n;
             }
@@ -532,6 +548,9 @@ pub struct Report {
     pub char_freq: Vec<(char, u32)>,
     #[serde(skip)]
     pub word_freq: Vec<(String, u32)>,
+    /// See [`SectionStats::unglued`].
+    #[serde(skip)]
+    pub unglued: HashMap<String, u32>,
 }
 
 fn coverage<T>(sorted: &[(T, u32)], total: u64) -> Vec<Coverage> {
@@ -717,6 +736,7 @@ pub fn build_report(book: &Book, prep: &Prepared, included: &[bool], fold: bool)
         anki: None,
         char_freq,
         word_freq,
+        unglued: total.unglued,
     }
 }
 

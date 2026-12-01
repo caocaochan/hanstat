@@ -1223,7 +1223,7 @@ fn main() {
             &included,
             &r.word_freq,
             &known,
-            &hanstat::discover::Options::for_size(r.han_total),
+            &hanstat::discover::Options::for_report(&r),
         );
         let rec: Vec<String> = found
             .into_iter()
@@ -1260,7 +1260,7 @@ fn main() {
                 &included,
                 &r.word_freq,
                 &known,
-                &hanstat::discover::Options::for_size(r.han_total),
+                &hanstat::discover::Options::for_report(&r),
             );
             (found, t.elapsed())
         });

@@ -1,5 +1,11 @@
 # Changelog
 
+## [2026.12.01.10] - 2026-12-01
+
+### Fixed
+
+- **Names no longer count together with the word after them.** The segmenter glues a main character's name to its neighbours so often that some of the results passed for words of the book: 天官赐福 had 谢怜笑 (52), 谢怜心 (77) and 谢怜道 (1,122), and 谢怜 itself was counted 1,800 times too few. A token made of a name that is glued to many different words is now split however often it occurs; terms such as 乌庸人 stay whole. On 64 novels this corrects about 28,000 occurrences and leaves the suggested names as they were. Every book is analysed again once, in the background, after this update.
+
 ## [2026.12.01.09] - 2026-12-01
 
 ### Changed

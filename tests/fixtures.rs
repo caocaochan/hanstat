@@ -265,13 +265,31 @@ fn discovers_invented_name() {
         &inc,
         &r.word_freq,
         &Default::default(),
-        &hanstat::discover::Options { min_occurrences: 5 },
+        &hanstat::discover::Options {
+            min_occurrences: 5,
+            unglued: Default::default(),
+        },
     );
     let c = found
         .iter()
         .find(|c| c.word == "墨尘渊")
         .unwrap_or_else(|| panic!("not found: {found:?}"));
     assert!(c.recommended, "{c:?}");
+    let kept = c.kept_whole;
+    assert!(kept >= 3, "{c:?}");
+    // Occurrences the word counts put right still count as the segmenter's errors.
+    let found2 = hanstat::discover::discover(
+        &book,
+        &inc,
+        &r.word_freq,
+        &Default::default(),
+        &hanstat::discover::Options {
+            min_occurrences: 5,
+            unglued: [("墨尘渊".to_owned(), 3)].into(),
+        },
+    );
+    let c2 = found2.iter().find(|c| c.word == "墨尘渊").unwrap();
+    assert_eq!(c2.kept_whole, kept - 3);
     assert!(
         !found.iter().any(|c| c.word == "尘渊" && c.recommended),
         "fragment recommended"

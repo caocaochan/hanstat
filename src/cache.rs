@@ -37,7 +37,7 @@ use std::io::{BufReader, BufWriter};
 use std::path::{Path, PathBuf};
 
 /// Layout of an entry; entries of another layout are not found (it is hashed into the key).
-const FORMAT: u32 = 2;
+const FORMAT: u32 = 3;
 
 /// The analysis sources, bundled tables and dependency versions (`build.rs`).
 const FINGERPRINT: &str = env!("HANSTAT_ANALYSIS_FINGERPRINT");
@@ -123,6 +123,7 @@ struct Section {
     han_counts: Vec<u32>,
     /// (string, count) pairs, flattened.
     words: Vec<u32>,
+    unglued: Vec<u32>,
     foreign_words: Vec<u32>,
 }
 
@@ -175,6 +176,7 @@ fn pack(key: &Key, stats: &[SectionStats]) -> Entry {
                 han,
                 han_counts,
                 words: it.pairs(&s.words),
+                unglued: it.pairs(&s.unglued),
                 foreign_words: it.pairs(&s.foreign_words),
             }
         })
@@ -209,6 +211,7 @@ fn unpack(e: Entry) -> Option<Vec<SectionStats>> {
                 class_counts: s.class_counts,
                 han: han.into_iter().zip(s.han_counts.iter().copied()).collect(),
                 words: pairs(&s.words)?,
+                unglued: pairs(&s.unglued)?,
                 foreign_words: pairs(&s.foreign_words)?,
                 numbers: s.numbers,
                 norm: s.norm.clone(),
@@ -421,6 +424,7 @@ mod tests {
         a.han.extend([('我', 3), ('𠮷', 1)]);
         a.words
             .extend([("我们".to_owned(), 2), ("学习".to_owned(), 1)]);
+        a.unglued.insert("我们".to_owned(), 1);
         a.foreign_words.insert("abc".to_owned(), 4);
         // An empty section, and one sharing strings with the first.
         let mut c = SectionStats::default();

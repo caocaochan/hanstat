@@ -15,7 +15,7 @@ use crate::extract::Book;
 use rayon::prelude::*;
 use rustc_hash::FxHashMap;
 use serde::Serialize;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 const MAX_N: usize = 6;
@@ -28,7 +28,7 @@ pub struct Candidate {
     pub occurrences: u32,
     /// How many of those the segmenter got right: the token is this string, or
     /// a longer dictionary word containing it. The rest were split, or glued to
-    /// a neighbour (蒋舸没).
+    /// a neighbour (蒋舸没), which the word counts may already put right.
     pub kept_whole: u32,
     pub cohesion: f64,
     /// Min over split points of f(w) / min(f(left), f(right)): the share of the rarer
@@ -138,12 +138,17 @@ fn entropy(m: &FxHashMap<u32, u32>) -> f64 {
 
 pub struct Options {
     pub min_occurrences: u32,
+    /// Name → how many of its tokens the segmenter had glued to another word
+    /// ([`crate::analyze::SectionStats::unglued`]): not counted as kept whole.
+    pub unglued: HashMap<String, u32>,
 }
 
 impl Options {
-    pub fn for_size(han_total: u64) -> Self {
+    /// For the book (and its included sections) of `report`.
+    pub fn for_report(report: &crate::analyze::Report) -> Self {
         Options {
-            min_occurrences: ((han_total / 200_000) as u32).clamp(5, 50),
+            min_occurrences: ((report.han_total / 200_000) as u32).clamp(5, 50),
+            unglued: report.unglued.clone(),
         }
     }
 }
@@ -370,7 +375,13 @@ fn discover_impl(
                 return None;
             }
             let occurrences = freq[word.chars().count()][&k];
-            let kept_whole = tokens.get(&k).copied().unwrap_or(0).min(occurrences);
+            let unglued = opts.unglued.get(&word).copied().unwrap_or(0);
+            let kept_whole = tokens
+                .get(&k)
+                .copied()
+                .unwrap_or(0)
+                .saturating_sub(unglued)
+                .min(occurrences);
             let split = occurrences - kept_whole;
             // Only worth suggesting if the segmenter splits it a meaningful share of the time.
             if split < min || (split as f64) < 0.01 * occurrences as f64 {
