@@ -1,12 +1,12 @@
 [Desktop Entry]
 Type=Application
-Name=hanstat
-GenericName=Book vocabulary statistics
-Comment=Character and word statistics for Chinese books
+Name=夜读
+GenericName=Chinese book reader
+Comment=Read Chinese books and see how much of each you know
 Exec=hanstat %F
 Icon=io.github.caocaochan.hanstat
 Terminal=false
 Categories=Education;Languages;
 MimeType=application/epub+zip;text/plain;
-Keywords=Chinese;EPUB;vocabulary;Anki;HSK;TOCFL;
+Keywords=Yedu;hanstat;Chinese;EPUB;vocabulary;Anki;HSK;TOCFL;
 StartupWMClass=hanstat

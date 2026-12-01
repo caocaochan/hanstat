@@ -765,7 +765,7 @@ impl Tts {
                     (true, format!("Saved, {}.", key::where_kept()))
                 }
                 Ok(()) => (true, "Removed.".to_owned()),
-                Err(e) => (false, format!("{e}. The key is used until hanstat closes.")),
+                Err(e) => (false, format!("{e}. The key is used until 夜读 closes.")),
             });
         }
         if let Voices::Loading(rx) = &self.voices

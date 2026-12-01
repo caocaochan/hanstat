@@ -43,7 +43,7 @@ impl Transfer {
 fn dialog(title: &str) -> rfd::FileDialog {
     rfd::FileDialog::new()
         .set_title(title)
-        .add_filter("Hanstat book audio", &["hbook"])
+        .add_filter("夜读 book audio", &["hbook"])
 }
 
 impl App {

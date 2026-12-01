@@ -112,7 +112,7 @@ impl VoiceStore {
         let manifest: Manifest =
             serde_json::from_slice(&json).map_err(|e| format!("Invalid voice metadata: {e}"))?;
         if manifest.format != FORMAT {
-            return Err("This file is not a Hanstat voice.".into());
+            return Err("This file is not a 夜读 voice.".into());
         }
         if manifest.version != VERSION {
             return Err(format!(

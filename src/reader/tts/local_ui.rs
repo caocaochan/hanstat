@@ -1003,8 +1003,8 @@ when making audio.\n\n\
 4 is the fastest (about 18 times faster than listening on an RTX 5070) and needs \
 about 6.2 GB of graphics memory; 1 is about a third as fast and needs about 3.6 GB. \
 Each one more needs about 0.9 GB.\n\n\
-hanstat uses fewer when the graphics card has less memory, and one fewer each time it \
-runs out (until hanstat closes). Lower it yourself if other programs need the \
+夜读 uses fewer when the graphics card has less memory, and one fewer each time it \
+runs out (until 夜读 closes). Lower it yourself if other programs need the \
 graphics card.\n\n\
 It never changes how the audio sounds.";
 

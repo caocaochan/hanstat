@@ -1,5 +1,12 @@
 # Changelog
 
+## [2026.12.01.00] - 2026-12-01
+
+### Changed
+
+- **hanstat is now 夜读** (Yèdú, "night reading"), from 囊萤夜读: reading at night by the light of a bag of fireflies. Only the name is new. Your Library, settings, shortcuts and updates carry on as before, and the program's files are still called hanstat.
+- **A new icon.** A firefly whose wings are an open book, lit from below.
+
 ## [2026.11.30.10] - 2026-11-30
 
 ### Added

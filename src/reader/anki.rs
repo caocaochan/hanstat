@@ -112,10 +112,10 @@ pub const MARKERS: &[(&str, &str)] = &[
         "{sentence-audio}",
         "The sentence, said by the read-aloud voice (empty with none set up)",
     ),
-    ("{screenshot}", "Empty: hanstat takes no screenshots"),
+    ("{screenshot}", "Empty: 夜读 takes no screenshots"),
     (
         "{popup-selection-text}",
-        "Empty: hanstat has no text selection",
+        "Empty: 夜读 has no text selection",
     ),
 ];
 

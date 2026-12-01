@@ -183,10 +183,10 @@ jobs:
           cat > notes.md <<EOF
           tts-server from [qwentts.cpp](https://github.com/ServeurpersoCom/qwentts.cpp) at
           [${{ inputs.commit }}](https://github.com/ServeurpersoCom/qwentts.cpp/commit/${{ inputs.commit }}) (MIT),
-          for hanstat's local read-aloud voice. Built by
+          for 夜读's local read-aloud voice. Built by
           [this run](${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}):
           Windows and Linux with Vulkan SDK $VULKAN_SDK_VERSION, macOS with Metal; static, OpenMP off.
-          Not a hanstat release: hanstat downloads these by itself.
+          Not a 夜读 release: 夜读 downloads these by itself.
           EOF
           cat dist/*.sha256
           gh release create "$tag" dist/* --repo "${{ github.repository }}" --target "${{ github.sha }}" \

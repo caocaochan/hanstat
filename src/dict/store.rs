@@ -46,7 +46,7 @@ impl Store {
             })?;
         if meta.version != format::VERSION {
             return Err(format!(
-                "{}: made by another version of hanstat (format {}, this one reads {})",
+                "{}: made by another version of 夜读 (format {}, this one reads {})",
                 meta.title,
                 meta.version,
                 format::VERSION

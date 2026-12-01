@@ -55,7 +55,7 @@ enum PendingDesigned {
 fn voice_dialog(title: &str) -> rfd::FileDialog {
     rfd::FileDialog::new()
         .set_title(title)
-        .add_filter("Hanstat voice", &["voice"])
+        .add_filter("夜读 voice", &["voice"])
 }
 
 fn export_filename(name: &str) -> String {

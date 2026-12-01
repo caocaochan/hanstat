@@ -391,8 +391,8 @@ pub fn window(ctx: &egui::Context, state: &mut WhatsNew) -> bool {
     let default_h = (max_inner.y * 0.78).clamp(180.0_f32.min(max_inner.y), max_inner.y);
     let version = hanstat::update::version_string();
     let title = match state.since {
-        Some(_) => format!("What's new in hanstat {version}"),
-        None => "hanstat changelog".to_owned(),
+        Some(_) => format!("What's new in 夜读 {version}"),
+        None => "夜读 changelog".to_owned(),
     };
     crate::palette::popup_window(ctx, title)
         .id(egui::Id::unique(WINDOW_ID))

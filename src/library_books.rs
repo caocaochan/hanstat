@@ -1246,7 +1246,7 @@ impl App {
                             if ui
                                 .small_button(icons::glyph(ui.ctx(), X, false))
                                 .on_hover_text(
-                                    "Remove from the Library, with hanstat's copy of the book (the file you added it from is not touched); it can be put back for a few seconds",
+                                    "Remove from the Library, with 夜读's copy of the book (the file you added it from is not touched); it can be put back for a few seconds",
                                 )
                                 .clicked()
                             {
@@ -1334,7 +1334,7 @@ impl App {
             BulkAction::Remove => (
                 "Remove",
                 format!(
-                    "Remove {count} from the Library and delete hanstat's copies? You can undo this for {UNDO_SECS:.0} seconds."
+                    "Remove {count} from the Library and delete 夜读's copies? You can undo this for {UNDO_SECS:.0} seconds."
                 ),
             ),
         };

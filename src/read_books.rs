@@ -392,7 +392,7 @@ impl App {
                     ui.label("to");
                     crate::library_books::day_picker_from(ui, &mut d.finished, "read_finished", b, &tip_b);
                     ui.label(RichText::new("(optional)").weak()).on_hover_text(
-                        "When you read it, if not (only) in hanstat's reader: Library Stats' \
+                        "When you read it, if not (only) in 夜读's reader: Library Stats' \
                          \"Characters read over time\" spreads the book's characters evenly over these days, \
                          less what the reader timed. A start alone runs to the day it was marked read; \
                          a finish alone is one day.",

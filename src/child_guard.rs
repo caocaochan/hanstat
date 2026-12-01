@@ -30,7 +30,7 @@ pub fn spawn(cmd: &mut Command, warn: impl FnOnce(String)) -> io::Result<Child> 
     #[cfg(windows)]
     if let Err(e) = windows::assign(&child) {
         warn(format!(
-            "Cannot tie process {} to hanstat ({e}): it may outlive hanstat if hanstat is killed",
+            "Cannot tie process {} to 夜读 ({e}): it may outlive 夜读 if 夜读 is killed",
             child.id()
         ));
     }

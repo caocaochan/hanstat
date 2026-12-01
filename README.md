@@ -1,13 +1,15 @@
-# hanstat
+# 夜读
 
 [![CI](https://github.com/caocaochan/hanstat/actions/workflows/ci.yml/badge.svg)](https://github.com/caocaochan/hanstat/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/caocaochan/hanstat)](https://github.com/caocaochan/hanstat/releases/latest)
 
-How hard is this book for you? hanstat counts the characters and words of Chinese `.epub` and `.txt` files and measures them against what you know: your Anki cards, vocabulary levels (HSK 3.0 of 2025 and 2021, HSK 2.0, TOCFL) and word lists. It keeps a library of your books, suggests an order to read them in, and tracks the books you've read.
+**夜读** (Yedu, "night reading") is the new name of hanstat. Its files, folders and downloads are still called hanstat.
+
+How hard is this book for you? 夜读 counts the characters and words of Chinese `.epub` and `.txt` files and measures them against what you know: your Anki cards, vocabulary levels (HSK 3.0 of 2025 and 2021, HSK 2.0, TOCFL) and word lists. It keeps a library of your books, suggests an order to read them in, and tracks the books you've read.
 
 Runs on Windows, macOS and Linux. The Mac app's font handling and self-updating are by [@linlin56](https://github.com/linlin56), from [#1](https://github.com/caocaochan/hanstat/pull/1).
 
-![hanstat's Home page: the book being read with its cover, chapter, progress and time left, today's reading against the goal with the streak, and the covers of the books read recently](docs/screenshot.png)
+![夜读's Home page: the book being read with its cover, chapter, progress and time left, today's reading against the goal with the streak, and the covers of the books read recently](docs/screenshot.png)
 
 ## Install
 
@@ -17,7 +19,7 @@ Runs on Windows, macOS and Linux. The Mac app's font handling and self-updating 
 
 **Linux (x86-64):** download [`hanstat-x86_64-linux.flatpak`](https://github.com/caocaochan/hanstat/releases/latest/download/hanstat-x86_64-linux.flatpak) and install it with `flatpak install --user hanstat-x86_64-linux.flatpak` (or open it in your software centre). It brings its own CJK fonts. Under Wayland, files dropped on the window don't arrive; use **📂 Open…**.
 
-hanstat updates itself on Windows and macOS (click the version in the status bar to check now, or to turn it off). On Linux, install the newer `.flatpak` the same way.
+夜读 updates itself on Windows and macOS (click the version in the status bar to check now, or to turn it off). On Linux, install the newer `.flatpak` the same way.
 
 The first start downloads the Chinese segmenters (about 80 MB).
 
@@ -47,7 +49,7 @@ Open a book or drop it on the window. It is segmented with LTP (Simplified) or C
 
 ## Anki add-on
 
-[Hanstat TTS](https://ankiweb.net/shared/info/194815963) (code `194815963`) adds word and sentence audio to your Anki cards with hanstat's voices: the local Qwen3-TTS voice, including the voices you designed or imported, or Azure with the key saved in hanstat. Set up a voice in **Read aloud** first; hanstat doesn't need to be running.
+[Hanstat TTS](https://ankiweb.net/shared/info/194815963) (code `194815963`) adds word and sentence audio to your Anki cards with 夜读's voices: the local Qwen3-TTS voice, including the voices you designed or imported, or Azure with the key saved in 夜读. Set up a voice in **Read aloud** first; 夜读 doesn't need to be running.
 
 ## Command line
 

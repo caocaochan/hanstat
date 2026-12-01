@@ -271,11 +271,11 @@ pub struct Word {
 impl Crd {
     pub fn parse(bytes: &[u8]) -> Result<Crd, String> {
         let crd: Crd = serde_json::from_slice(bytes)
-            .map_err(|e| format!("DuChinese sent a chapter hanstat can't read ({e})"))?;
+            .map_err(|e| format!("DuChinese sent a chapter 夜读 can't read ({e})"))?;
         if crd.version != CRD_VERSION {
             return Err(format!(
-                "DuChinese changed its chapter format (version {:?}, hanstat reads {CRD_VERSION}): \
-                 a newer hanstat is needed",
+                "DuChinese changed its chapter format (version {:?}, 夜读 reads {CRD_VERSION}): \
+                 a newer 夜读 is needed",
                 crd.version
             ));
         }

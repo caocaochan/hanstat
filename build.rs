@@ -13,6 +13,9 @@ fn icon() {
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
         winresource::WindowsResource::new()
             .set_icon("assets/icon.ico")
+            // The shown name; Task Manager and "Open with" read FileDescription.
+            .set("ProductName", "夜读")
+            .set("FileDescription", "夜读")
             .compile()
             .expect("failed to compile the Windows icon resource");
     }

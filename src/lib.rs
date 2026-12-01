@@ -85,7 +85,7 @@ fn save_user_dict_to(p: &std::path::Path, words: &[String]) -> Result<(), String
         std::fs::create_dir_all(d).map_err(err)?;
     }
     let mut text = String::from(
-        "# hanstat forced words: each is always counted as one word. One per line; # starts a comment.\n",
+        "# 夜读 forced words: each is always counted as one word. One per line; # starts a comment.\n",
     );
     for w in words {
         text.push_str(w);

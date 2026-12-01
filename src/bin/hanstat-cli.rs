@@ -202,7 +202,7 @@ fn load_anki(a: &AnkiArgs) -> Result<Option<(anki::Collection, anki::Settings)>,
     }
     if !s.has_selection() {
         return Err(
-            "No Anki decks/fields selected. Choose them in the hanstat window (Anki button), or pass --anki-deck and --anki-field (see --anki-list)."
+            "No Anki decks/fields selected. Choose them in the 夜读 window (Anki button), or pass --anki-deck and --anki-field (see --anki-list)."
                 .into(),
         );
     }
@@ -1080,14 +1080,14 @@ fn main() {
                      \n\
                      The word counts of a book are saved in {} and read back when the same text is analysed again with the same\n\
                      \x20 segmenter, model, --dict and known words by the same analysis code; --no-cache (or HANSTAT_NO_CACHE) analyses afresh and saves nothing.\n\
-                     --known adds the levels and word lists marked known in the hanstat window (saved in {}).\n\
+                     --known adds the levels and word lists marked known in the 夜读 window (saved in {}).\n\
                      --level N (or --hsk N) marks HSK 3.0 levels 1 to N known (2025 syllabus; 7, 8, 9: all).\n\
                      --hsk2021 N marks levels 1 to N of the 2021 HSK 3.0 lists (GF 0025-2021) known (7, 8, 9: all).\n\
                      --hsk2 N marks HSK 2.0 levels 1 to N known (the 2012 lists, 5,000 words).\n\
                      --tocfl N marks TOCFL levels 1 to N known (SC-TOP's 華語八千詞表, 2024: 1–2 are Novice 1–2, 3–7 are Level 1–5).\n\
                      --known-list adds a word list (one word per line).\n\
                      These count as known together with young/mature Anki cards, or on their own without --anki.\n\
-                     --anki uses the decks/note types/fields chosen in the hanstat window (saved in {}).\n\
+                     --anki uses the decks/note types/fields chosen in the 夜读 window (saved in {}).\n\
                      --anki-deck/--anki-field replace that choice for this run (repeatable; a deck includes its subdecks); --anki-save keeps it.\n\
                      --anki-mature-stability DAYS counts a review card as mature once its FSRS stability reaches DAYS instead of at an interval of 21+ days (0: interval rule).\n\
                      Without a file, --anki prints the collection summary only.\n\

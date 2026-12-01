@@ -1156,7 +1156,7 @@ fn cover_menu_button(
                 RichText::new(format!("{TRASH}  Delete from Library")).color(palette::error()),
             ))
             .on_hover_text(
-                "Remove from the Library, with hanstat's copy of the book \
+                "Remove from the Library, with 夜读's copy of the book \
                  (the original file is not touched); can be undone for a few seconds",
             )
             .clicked()
@@ -1760,7 +1760,7 @@ fn welcome(ui: &mut Ui, act: &mut Option<Act>) {
     column(ui, 760.0, |ui, w| {
         ui.add_space(56.0);
         ui.vertical_centered(|ui| {
-            ui.label(palette::bold_text("Welcome to hanstat", 30.0).color(palette::strong()));
+            ui.label(palette::bold_text("Welcome to 夜读", 30.0).color(palette::strong()));
             ui.add_space(6.0);
             ui.label(
                 RichText::new(

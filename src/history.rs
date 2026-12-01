@@ -71,7 +71,7 @@ impl History {
                 Ok(f) => {
                     h.read_only = true;
                     Some(format!(
-                        "{} is from a newer hanstat (format {}); the library is not saved",
+                        "{} is from a newer 夜读 (format {}); the library is not saved",
                         h.path.display(),
                         f.format
                     ))

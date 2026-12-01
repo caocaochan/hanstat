@@ -483,7 +483,7 @@ fn store() -> MutexGuard<'static, Store> {
                     s.broken = Some((
                         format!(
                             "The reading stats in {} can't be read ({e}). They are left as they are, \
-                             and nothing new is saved until hanstat can read them.",
+                             and nothing new is saved until 夜读 can read them.",
                             p.display()
                         ),
                         false,
@@ -793,7 +793,7 @@ mod db {
             .map_err(|e| e.to_string())?;
         if v > VERSION {
             return Err(format!(
-                "they were saved by a newer hanstat (format {v}, this one reads {VERSION})"
+                "they were saved by a newer 夜读 (format {v}, this one reads {VERSION})"
             ));
         }
         c.execute_batch(
@@ -1776,7 +1776,7 @@ mod tests {
             c.pragma_update(None, "user_version", 99).unwrap();
         }
         let e = db::open(&newer).err().unwrap();
-        assert!(e.contains("newer hanstat"), "{e}");
+        assert!(e.contains("newer 夜读"), "{e}");
     }
 
     #[test]

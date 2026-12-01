@@ -274,7 +274,7 @@ fn import_into(
         serde_json::from_slice(&bytes)?
     };
     if manifest.format != "hanstat-book-audio" || manifest.version != 1 {
-        return Err("Unsupported Hanstat audio package format or version.".into());
+        return Err("Unsupported 夜读 audio package format or version.".into());
     }
     if !hex(&manifest.book_id, 64) || !book_filename(&manifest.filename) {
         return Err("Invalid book identity or filename in the audio package.".into());

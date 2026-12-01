@@ -324,7 +324,7 @@ fn page(ui: &mut egui::Ui, look: Look, body: impl FnOnce(&mut egui::Ui)) {
             p.text(
                 r.left_center(),
                 Align2::LEFT_CENTER,
-                "hanstat",
+                "夜读",
                 bold(13.0),
                 look.weak,
             );
@@ -719,13 +719,13 @@ impl App {
     /// encoding on a background thread.
     pub(crate) fn export_image(&mut self, ctx: &egui::Context, what: ImageExport) {
         let name = match what {
-            ImageExport::Library => "hanstat library.png".to_owned(),
+            ImageExport::Library => "夜读 library.png".to_owned(),
             ImageExport::Book => format!(
                 "{}.png",
                 self.path
                     .as_deref()
                     .map(crate::file_stem)
-                    .unwrap_or_else(|| "hanstat".into())
+                    .unwrap_or_else(|| "夜读".into())
             ),
         };
         let Some(path) = rfd::FileDialog::new()
@@ -972,7 +972,7 @@ fn draw_library_page(
         header(
             ui,
             look,
-            "hanstat · Library",
+            "夜读 · Library",
             "My reading library",
             &format!(
                 "{} {}",
@@ -1408,7 +1408,7 @@ fn draw_book_page(
                     caps(
                         ui.painter(),
                         r0.left_top(),
-                        "hanstat · Book report",
+                        "夜读 · Book report",
                         palette::accent(),
                     );
                     ui.add_space(8.0);

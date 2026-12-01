@@ -323,7 +323,7 @@ impl Client {
         let body = self.get_ok(url, ACCEPT)?;
         serde_json::from_slice(&body).map_err(|e| {
             Error::Other(format!(
-                "DuChinese sent something hanstat can't read from {url} ({e})"
+                "DuChinese sent something 夜读 can't read from {url} ({e})"
             ))
         })
     }
@@ -429,7 +429,7 @@ impl Client {
         }
         let page = String::from_utf8_lossy(&page);
         let token = form_token(&page).ok_or_else(|| {
-            Error::Other("DuChinese's sign-in page has changed: hanstat can't sign in".to_owned())
+            Error::Other("DuChinese's sign-in page has changed: 夜读 can't sign in".to_owned())
         })?;
         self.pace();
         let cookie = self.session.lock().unwrap().header();
@@ -502,9 +502,9 @@ fn parse_published(body: &[u8]) -> Result<(u64, Vec<Course>), String> {
         articles: Vec<ArticleListing>,
     }
     let p: Published = serde_json::from_slice(body)
-        .map_err(|e| format!("hanstat can't read the catalogue on GitHub ({e})"))?;
+        .map_err(|e| format!("夜读 can't read the catalogue on GitHub ({e})"))?;
     if p.format != 1 {
-        return Err("The catalogue on GitHub needs a newer hanstat".to_owned());
+        return Err("The catalogue on GitHub needs a newer 夜读".to_owned());
     }
     let mut courses = p.courses;
     for a in p.articles {

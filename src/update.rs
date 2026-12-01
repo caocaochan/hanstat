@@ -262,12 +262,12 @@ pub fn disabled_reason() -> Option<String> {
     // The Flatpak's files are read-only and belong to Flatpak.
     if cfg!(target_os = "linux") && std::env::var_os("FLATPAK_ID").is_some() {
         return Some(format!(
-            "Installed as a Flatpak: updates are off. To update, download {FLATPAK_BUNDLE} from hanstat's GitHub releases page and open it."
+            "Installed as a Flatpak: updates are off. To update, download {FLATPAK_BUNDLE} from 夜读's GitHub releases page and open it."
         ));
     }
     if !HAS_RELEASE {
         return Some(
-            "No release for this platform: updates are off. New versions are on hanstat's GitHub releases page."
+            "No release for this platform: updates are off. New versions are on 夜读's GitHub releases page."
                 .into(),
         );
     }
@@ -295,7 +295,7 @@ pub fn disabled_reason() -> Option<String> {
         }
         if is_translocated(p) {
             return Some(
-                "macOS is running hanstat from a read-only copy. Move hanstat.app to Applications to get updates."
+                "macOS is running 夜读 from a read-only copy. Move hanstat.app to Applications to get updates."
                     .into(),
             );
         }

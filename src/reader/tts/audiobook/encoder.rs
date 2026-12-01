@@ -105,7 +105,9 @@ impl Setup {
                 self.offer_download(ui);
                 #[cfg(not(windows))]
                 {
-                    ui.label("Install FFmpeg and make sure it is on hanstat’s PATH to export audiobooks.");
+                    ui.label(
+                        "Install FFmpeg and make sure it is on 夜读’s PATH to export audiobooks.",
+                    );
                     ui.hyperlink_to("FFmpeg downloads", DOWNLOAD_PAGE);
                 }
             }
@@ -128,7 +130,7 @@ impl Setup {
     #[cfg(windows)]
     fn offer_download(&mut self, ui: &mut egui::Ui) {
         ui.label(
-            "FFmpeg is required to export. Download it to hanstat’s app data or install it on PATH.",
+            "FFmpeg is required to export. Download it to 夜读’s app data or install it on PATH.",
         );
         if let Some(download) = &self.download {
             let done = download.bytes.load(std::sync::atomic::Ordering::Relaxed);

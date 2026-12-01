@@ -271,4 +271,4 @@ jobs:
           $tag = "${{ needs.version.outputs.tag }}"
           # Creates the tag on the tested commit.
           gh release create $tag (Get-ChildItem dist -File).FullName `
-            --target "${{ github.sha }}" --title "hanstat $tag" --notes-file notes.md
+            --target "${{ github.sha }}" --title "夜读 $tag" --notes-file notes.md

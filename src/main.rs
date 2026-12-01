@@ -105,7 +105,7 @@ fn main() -> eframe::Result {
     hanstat::saver::defer();
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_title("hanstat")
+            .with_title("夜读")
             .with_inner_size([1180.0, 800.0])
             .with_min_inner_size([760.0, 520.0])
             .with_drag_and_drop(true)
@@ -3105,7 +3105,7 @@ impl App {
                 ui.separator();
                 palette::spinner(ui);
                 ui.label(format!(
-                    "Downloading hanstat {tag} ({:.0} of {:.0} MB)",
+                    "Downloading 夜读 {tag} ({:.0} of {:.0} MB)",
                     done as f64 / 1e6,
                     total as f64 / 1e6
                 ));
@@ -3133,7 +3133,7 @@ impl App {
                         .color(palette::good()),
                 );
                 let hover = format!(
-                    "hanstat {} is installed and starts next time. Restart now to use it; the open file is reopened.\n\n{}",
+                    "夜读 {} is installed and starts next time. Restart now to use it; the open file is reopened.\n\n{}",
                     rel.tag,
                     notes_preview(&rel)
                 );
@@ -3188,7 +3188,7 @@ impl App {
                             });
                         }
                         UpdatePhase::UpToDate => {
-                            ui.label("hanstat is up to date.");
+                            ui.label("夜读 is up to date.");
                         }
                         UpdatePhase::Available(rel) => {
                             ui.label(format!("{} is available.", rel.tag));
@@ -3643,7 +3643,7 @@ impl App {
                 ui.label(RichText::new(format!("The model runs with {place}.")).weak())
                     .on_hover_text(
                         "llama.cpp puts as many of the model's layers on the graphics card as its free memory holds, \
-                         keeping 1 GB for hanstat's window and the desktop, and runs the rest on the CPU. \
+                         keeping 1 GB for 夜读's window and the desktop, and runs the rest on the CPU. \
                          More on the card is faster; the ratings are the same either way.",
                     );
             }
@@ -4121,7 +4121,7 @@ impl eframe::App for App {
                             }
                             return;
                         };
-                        let stem = self.path.as_deref().map(file_stem).unwrap_or_else(|| "hanstat".into());
+                        let stem = self.path.as_deref().map(file_stem).unwrap_or_else(|| "夜读".into());
                         let mut msg = None;
                         if ui.button("Character frequency (CSV)…").clicked() {
                             msg = save(&format!("{stem}-characters.csv"), "csv", analyze::freq_csv(&r.char_freq, "character"));
@@ -5815,7 +5815,7 @@ impl App {
                                 ui.separator();
                                 ui.add_enabled_ui(!self.transfer.busy(), |ui| {
                                     if ui.button("Book audio package (.hbook)…")
-                                        .on_hover_text("Transfer this book’s saved audio to another Hanstat library")
+                                        .on_hover_text("Transfer this book’s saved audio to another 夜读 library")
                                         .clicked()
                                     {
                                         export_hbook = true;
@@ -7262,7 +7262,7 @@ impl App {
                         } else {
                             "• This book was analysed just now; its counts are saved for the next time it is opened."
                         });
-                        ui.label("• A saved analysis is used only if the text, the segmenter and its model, the forced and known words and hanstat's analysis code are all unchanged. Including or excluding sections, Anki and vocabulary levels never need a new analysis.");
+                        ui.label("• A saved analysis is used only if the text, the segmenter and its model, the forced and known words and 夜读's analysis code are all unchanged. Including or excluding sections, Anki and vocabulary levels never need a new analysis.");
                         ui.horizontal_wrapped(|ui| {
                             let (n, bytes) = self.cache_usage;
                             ui.label(format!(
@@ -7562,7 +7562,7 @@ impl App {
             self.set_error(
                 "copy",
                 format!(
-                    "Could not copy {} into the Library folder. Opening from the original location still works. hanstat retries at startup. {first}",
+                    "Could not copy {} into the Library folder. Opening from the original location still works. 夜读 retries at startup. {first}",
                     plural(m.failed.len() as u64, "book")
                 ),
             );

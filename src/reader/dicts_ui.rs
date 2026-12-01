@@ -505,12 +505,12 @@ impl Manager {
                                             ui.label(RichText::new("Updating…").color(crate::reader::theme::get(ui.ctx()).subtle));
                                         } else if m.version != VERSION {
                                             if m.update.is_some() {
-                                                if ui.button("Import again").on_hover_text("Made by another version of hanstat: downloaded again from its site").clicked() {
+                                                if ui.button("Import again").on_hover_text("Made by another version of 夜读: downloaded again from its site").clicked() {
                                                     action = Some(Action::Update(e.id.clone()));
                                                 }
                                             } else {
                                                 ui.label(RichText::new("Import its zip again").color(crate::reader::theme::get(ui.ctx()).orange))
-                                                    .on_hover_text("Made by another version of hanstat");
+                                                    .on_hover_text("Made by another version of 夜读");
                                             }
                                         } else {
                                             match e.check.as_ref().map(|c| &c.result) {

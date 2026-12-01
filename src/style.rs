@@ -290,7 +290,7 @@ impl Log {
             }
         };
         log.line(format!(
-            "hanstat {} on {}-{}, {} UTC; rating method {}",
+            "夜读 {} on {}-{}, {} UTC; rating method {}",
             env!("CARGO_PKG_VERSION"),
             std::env::consts::OS,
             std::env::consts::ARCH,
@@ -581,8 +581,8 @@ impl Rater {
         let owns = owns_server.clone();
         let log = Log::create();
         if Running::left_over(&Running::path()) {
-            let why = "Paused: hanstat closed while the writing-style model was loaded \
-                       (a crash, or hanstat was ended). So that it can't crash again on every start, \
+            let why = "Paused: 夜读 closed while the writing-style model was loaded \
+                       (a crash, or 夜读 was ended). So that it can't crash again on every start, \
                        rating waits for \"Rate the books without a rating\" in Settings.";
             log.line(why);
             shared.0.lock().unwrap().phase = Phase::Paused(why.into());

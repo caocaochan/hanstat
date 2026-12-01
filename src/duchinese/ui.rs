@@ -804,7 +804,7 @@ impl App {
                 ),
                 button: None,
                 hover: if self.settings.duchinese.auto_update {
-                    "DuChinese usually releases one a week; hanstat adds them as they come out"
+                    "DuChinese usually releases one a week; 夜读 adds them as they come out"
                         .to_owned()
                 } else {
                     "DuChinese usually releases one a week; check for them in the DuChinese window"
@@ -1229,7 +1229,7 @@ impl App {
                         }
                         if ui
                             .add_enabled(!self.du.catalogue_busy, egui::Button::new("Refresh catalogue").small())
-                            .on_hover_text("Fetch hanstat's list of stories, courses and articles again. New chapters are in it within hours; DuChinese isn't asked")
+                            .on_hover_text("Fetch 夜读's list of stories, courses and articles again. New chapters are in it within hours; DuChinese isn't asked")
                             .on_disabled_hover_text("Catalogue refresh in progress")
                             .clicked()
                         {
@@ -1314,11 +1314,11 @@ impl App {
                         ui.set_width(ui.available_width());
                         ui.label(icons::rich(ui, RichText::new(format!("{WARNING} Download this many first chapters at your own risk")).color(palette::warn()).strong()));
                         ui.label(format!(
-                            "To show how much you know of everything, hanstat downloads the first chapter of every story and course, and the whole of each article your account can read, from DuChinese: {} now, with up to {} over about {time}, and new ones as they come out.",
+                            "To show how much you know of everything, 夜读 downloads the first chapter of every story and course, and the whole of each article your account can read, from DuChinese: {} now, with up to {} over about {time}, and new ones as they come out.",
                             crate::plural(n as u64, "text"),
                             crate::plural(n as u64 * 2, "request"),
                         ));
-                        ui.label("DuChinese's terms restrict downloading its content, and it may limit or suspend your account for this without notice. hanstat stops when DuChinese refuses a request, but can't protect your account. The texts stay on this computer.");
+                        ui.label("DuChinese's terms restrict downloading its content, and it may limit or suspend your account for this without notice. 夜读 stops when DuChinese refuses a request, but can't protect your account. The texts stay on this computer.");
                         ui.horizontal(|ui| {
                             if ui.button(RichText::new("Download at my own risk").color(palette::warn())).clicked() {
                                 self.settings.duchinese.fit_all = true;
