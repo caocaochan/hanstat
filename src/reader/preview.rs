@@ -3836,6 +3836,32 @@ fn reading_stats_tracker() {
     let line = r.stats_line(rs::now()).expect("line shown");
     assert!(line.left.contains("60 chars"), "{}", line.left);
     assert!(line.right.is_some(), "time left shown");
+    // Characters through the page: page 3 of 3 ends chapter one (90 of the
+    // book's 102); one page back, 60.
+    r.settings.bottom_bar.chapter_chars = true;
+    r.settings.bottom_bar.book_chars = true;
+    r.settings.bottom_bar.chapter_time_left = false;
+    r.settings.bottom_bar.book_time_left = false;
+    let right = |r: &mut Reader| r.stats_line(rs::now()).unwrap().right.clone().unwrap().0;
+    assert_eq!(right(&mut r)[0], "Chapter 90 / 90 · Book 90 / 102");
+    d.key(&mut r, Key::ArrowLeft);
+    assert_eq!(right(&mut r)[0], "Chapter 60 / 90 · Book 60 / 102");
+    r.settings.bottom_bar.chapter_time_left = true;
+    r.settings.bottom_bar.book_time_left = true;
+    d.idle(&mut r, 1);
+    d.snap("stats-line-chars");
+    let both = right(&mut r);
+    assert!(both[0].starts_with("Chapter 60 / 90, "), "{both:?}");
+    assert!(both[0].contains(" · Book 60 / 102, "), "{both:?}");
+    assert_eq!(
+        both[both.len() - 2..],
+        ["Book 60 / 102", "Chapter 60 / 90"],
+        "narrow fallbacks: {both:?}"
+    );
+    r.settings.bottom_bar.chapter_chars = false;
+    r.settings.bottom_bar.book_chars = false;
+    d.key(&mut r, Key::ArrowRight);
+    assert_eq!(chars(&r), 60);
 
     // Paused by hand: a turn into the next chapter only moves the place.
     d.key(&mut r, Key::P);
@@ -3891,7 +3917,7 @@ fn reading_stats_tracker() {
     for _ in 0..n {
         r.stats_frame(&d.ctx, false);
         let l = r.layouts[&r.spine].clone();
-        r.stats_place(&l);
+        r.stats_place(&l, 1);
         std::hint::black_box(r.stats_line(rs::now()));
     }
     let stats = t.elapsed() / n;

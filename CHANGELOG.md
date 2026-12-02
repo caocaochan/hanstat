@@ -2,6 +2,10 @@
 
 ## [2026.12.02.12] - 2026-12-02
 
+### Added
+
+- **Reader: characters in the chapter and the book (Aa › Bottom bar).** Two new bottom bar items, each turned on separately: **Chapter chars** and **Book chars** show the Chinese characters through the page (or slide) you're on, out of the chapter's or the book's total, e.g. `Chapter 1,240 / 5,310 · Book 48,900 / 212,400`. They share the right of the bar with time left (`Chapter 1,240 / 5,310, 12 min`). When the bar is too narrow, the book's part shows alone. The book's count appears once every chapter has been built. Both are off by default.
+
 ### Changed
 
 - **The toolbar is the title bar (Windows).** The window's own title bar is gone: minimise, maximise/restore and close now sit at the right end of the toolbar, after Import and Export, and of the Reader's menu bar. Drag an empty part of either bar to move the window (Snap and Win+arrow keys work as before), double-click it to maximise or restore, and drag the window's edges or corners to resize it. Win+Z opens Snap layouts and Alt+Space the window menu. macOS and Linux keep the system's title bar.

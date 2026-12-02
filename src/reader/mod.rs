@@ -136,6 +136,10 @@ pub(super) struct BottomBarSettings {
     pub(super) chapter_time_left: bool,
     /// Estimated time left in the book.
     pub(super) book_time_left: bool,
+    /// Chinese characters through this page in the chapter, of the chapter's.
+    pub(super) chapter_chars: bool,
+    /// Chinese characters through this page in the book, of the book's.
+    pub(super) book_chars: bool,
     /// Daily reading goal hairline along the foot of the pages.
     pub(super) goal_bar: bool,
 }
@@ -149,8 +153,24 @@ impl Default for BottomBarSettings {
             session_speed: true,
             chapter_time_left: true,
             book_time_left: true,
+            chapter_chars: false,
+            book_chars: false,
             goal_bar: true,
         }
+    }
+}
+
+impl BottomBarSettings {
+    /// Any item of the stats line (all but the page number).
+    pub(super) fn any_stats(&self) -> bool {
+        self.session_time
+            || self.session_chars
+            || self.session_speed
+            || self.chapter_time_left
+            || self.book_time_left
+            || self.chapter_chars
+            || self.book_chars
+            || self.goal_bar
     }
 }
 
@@ -1927,7 +1947,7 @@ impl Reader {
             }
             self.page = self.page.min(l.pages.len().saturating_sub(1));
             self.page -= self.page % step;
-            self.stats_place(&l);
+            self.stats_place(&l, step);
             self.tts.page_src = l.page_first_src(self.page).unwrap_or(0);
             self.tts.page_end = l.page_first_src(self.page + step).unwrap_or(u32::MAX);
             if play_page {
@@ -3605,14 +3625,7 @@ impl Reader {
                 ui.end_row();
                 ui.label("Bottom bar");
                 let bb = &mut self.settings.bottom_bar;
-                let before_bb_stats = (
-                    bb.session_time,
-                    bb.session_chars,
-                    bb.session_speed,
-                    bb.chapter_time_left,
-                    bb.book_time_left,
-                    bb.goal_bar,
-                );
+                let before_bb = *bb;
                 egui::Grid::new("reader-bottom-bar-grid")
                     .num_columns(2)
                     .spacing([12.0, 4.0])
@@ -3634,26 +3647,24 @@ impl Reader {
                         ui.end_row();
                         ui.checkbox(&mut bb.session_speed, "Reading speed")
                             .on_hover_text("Characters per minute in this session");
+                        ui.checkbox(&mut bb.chapter_chars, "Chapter chars")
+                            .on_hover_text(
+                                "Chinese characters through this page in the chapter, of the chapter's",
+                            );
+                        ui.end_row();
                         ui.label("");
+                        ui.checkbox(&mut bb.book_chars, "Book chars")
+                            .on_hover_text(
+                                "Chinese characters through this page in the book, of the book's",
+                            );
                         ui.end_row();
                     });
-                let after_bb_stats = (
-                    bb.session_time,
-                    bb.session_chars,
-                    bb.session_speed,
-                    bb.chapter_time_left,
-                    bb.book_time_left,
-                    bb.goal_bar,
-                );
+                let mut after_bb = *bb;
+                after_bb.page_number = before_bb.page_number;
                 // If user turns on a stats item while the legacy stats master switch was off,
                 // turn the master switch back on so the item appears immediately.
-                if after_bb_stats != before_bb_stats
-                    && (after_bb_stats.0
-                        || after_bb_stats.1
-                        || after_bb_stats.2
-                        || after_bb_stats.3
-                        || after_bb_stats.4
-                        || after_bb_stats.5)
+                if after_bb != before_bb
+                    && after_bb.any_stats()
                     && !self.stats.settings.live_line
                 {
                     crate::reading_stats::update_meta(|s| s.settings.live_line = true);
@@ -5387,17 +5398,31 @@ mod position_tests {
         let full_line = r.stats_line(now_ts).expect("stats line shown by default");
         assert!(!full_line.left.is_empty());
         let right_full = full_line.right.as_ref().expect("time left shown");
-        assert!(right_full.0.contains("Chapter"));
+        assert!(right_full.0[0].contains("Chapter"));
+        assert!(!right_full.0[0].contains(" / "), "chars off by default");
 
         r.settings.bottom_bar.book_time_left = false;
         let no_book = r.stats_line(now_ts).unwrap();
         let right_ch = no_book.right.as_ref().unwrap();
-        assert!(right_ch.0.contains("Chapter"));
-        assert!(!right_ch.0.contains("Book"));
+        assert!(right_ch.0[0].contains("Chapter"));
+        assert!(!right_ch.0[0].contains("Book"));
 
         r.settings.bottom_bar.chapter_time_left = false;
         let no_time_left = r.stats_line(now_ts).unwrap();
         assert!(no_time_left.right.is_none());
+
+        // Chapter characters alone: "Chapter <through> / <total>", nothing else.
+        r.settings.bottom_bar.chapter_chars = true;
+        let ch_chars = r.stats_line(now_ts).unwrap();
+        let (texts, hover) = ch_chars.right.as_ref().expect("chapter chars shown");
+        assert!(
+            texts[0].starts_with("Chapter ")
+                && texts[0].contains(" / ")
+                && !texts[0].contains("min"),
+            "{texts:?}"
+        );
+        assert!(hover.contains("the chapter's"), "{hover}");
+        r.settings.bottom_bar.chapter_chars = false;
 
         r.settings.bottom_bar.session_time = false;
         r.settings.bottom_bar.session_chars = false;

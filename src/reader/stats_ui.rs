@@ -29,6 +29,9 @@ pub(super) struct Cache {
     /// those before the open chapter.
     book_han: Option<u64>,
     before: Option<(usize, u64)>,
+    /// `(spine, n)`: the chapter's Chinese characters through the end of
+    /// the page(s) or slide shown where reading is.
+    through: Option<(usize, u32)>,
     /// `(chapters_built, spine)` at the last `stats_place` scan of `self.chapters`.
     han_checked: Option<(usize, usize)>,
     saved_at: f64,
@@ -71,6 +74,7 @@ struct LineKey {
     right_source: u8,
     book_han: Option<u64>,
     before: Option<(usize, u64)>,
+    through: Option<(usize, u32)>,
     goal: Option<(u32, u64, bool, u64, u64, bool, u32)>,
     bottom_bar: super::BottomBarSettings,
 }
@@ -86,7 +90,9 @@ pub(super) struct Line {
     pub(super) left: String,
     left_short: String,
     left_hover: String,
-    pub(super) right: Option<(String, String, String)>,
+    /// Chapter and book (time left, characters): the texts to try, longest
+    /// first, and the hover text.
+    pub(super) right: Option<(Vec<String>, String)>,
     /// Today's goal: how far (0..=1) and the bar's hover text.
     goal: Option<(f32, String)>,
 }
@@ -364,33 +370,41 @@ impl Reader {
         ctx.request_repaint();
     }
 
-    /// Where the page settled this frame.
-    pub(super) fn stats_place(&mut self, l: &Arc<ChapterLayout>) {
-        self.stats_place_at(Place {
-            spine: self.spine,
-            page: self.page,
-            han: l.page_han(self.page),
-            chapter_han: l.han_total,
-            layout: Arc::as_ptr(l) as usize,
-        });
+    /// Where the page settled this frame, `step` pages shown.
+    pub(super) fn stats_place(&mut self, l: &Arc<ChapterLayout>, step: usize) {
+        self.stats_place_at(
+            Place {
+                spine: self.spine,
+                page: self.page,
+                han: l.page_han(self.page),
+                chapter_han: l.han_total,
+                layout: Arc::as_ptr(l) as usize,
+            },
+            l.page_han(self.page + step.max(1)),
+        );
     }
 
     /// Where the Visual Novel slide settled this frame.
     pub(super) fn stats_place_vn(&mut self, vn: &Arc<super::vn::VnChapter>, slide: usize) {
-        self.stats_place_at(Place {
-            spine: self.spine,
-            page: slide,
-            han: vn.slide_han(slide),
-            chapter_han: vn.han_total,
-            layout: Arc::as_ptr(vn) as usize,
-        });
+        self.stats_place_at(
+            Place {
+                spine: self.spine,
+                page: slide,
+                han: vn.slide_han(slide),
+                chapter_han: vn.han_total,
+                layout: Arc::as_ptr(vn) as usize,
+            },
+            vn.slide_han(slide + 1),
+        );
     }
 
-    fn stats_place_at(&mut self, p: Place) {
+    /// `through`: the chapter's Chinese characters to the end of what is shown.
+    fn stats_place_at(&mut self, p: Place, through: u32) {
         // A search result shown: reading is still where it was.
         if self.peek.is_some() {
             return;
         }
+        self.stats.through = Some((p.spine, through));
         let now = rs::now();
         let chapters = self.chapters.clone();
         let between = move |r: std::ops::Range<usize>| -> u64 {
@@ -545,13 +559,7 @@ impl Reader {
     pub(super) fn stats_line(&mut self, now: f64) -> Option<Arc<Line>> {
         self.stats_refresh(now);
         let bb = self.settings.bottom_bar;
-        let any_stats = bb.session_time
-            || bb.session_chars
-            || bb.session_speed
-            || bb.chapter_time_left
-            || bb.book_time_left
-            || bb.goal_bar;
-        if !self.stats.settings.live_line || !any_stats {
+        if !self.stats.settings.live_line || !bb.any_stats() {
             return None;
         }
         let t = &self.tracker;
@@ -591,6 +599,7 @@ impl Reader {
             right_source: right_source_tag,
             book_han: self.stats.book_han,
             before: self.stats.before,
+            through: self.stats.through,
             goal: goal_day.map(|(g, d)| {
                 (
                     g.minutes,
@@ -684,42 +693,100 @@ impl Reader {
                 },
             )
         };
-        // Time left, at the best speed known.
-        let right = (bb.chapter_time_left || bb.book_time_left)
-            .then(|| {
-                base_place.and_then(|p| {
-                    let chapter = p.chapter_han.saturating_sub(p.han) as f64 / right_speed * 60.0;
-                    let book = match (self.stats.book_han, self.stats.before) {
-                        (Some(total), Some((spine, before))) if spine == p.spine => Some(
-                            total.saturating_sub(before + p.han as u64) as f64 / right_speed * 60.0,
-                        ),
-                        _ => None,
-                    };
-                    let ch_text = bb
-                        .chapter_time_left
-                        .then(|| format!("Chapter {}", mins(chapter)));
-                    let bk_text = bb
-                        .book_time_left
-                        .then(|| book.map(|b| format!("Book {}", mins(b))))
-                        .flatten();
-                    let (full, short, what) = match (ch_text, bk_text) {
-                        (Some(c), Some(b)) => (
-                            format!("{c} · {b}"),
-                            b,
-                            "to the end of the chapter and of the book",
-                        ),
-                        (Some(c), None) => (c.clone(), c, "to the end of the chapter"),
-                        (None, Some(b)) => (b.clone(), b, "to the end of the book"),
-                        (None, None) => return None,
-                    };
-                    let hover = format!(
-                        "Time left {what}, at {:.0} characters a minute ({right_source}).",
-                        right_speed
-                    );
-                    Some((full, short, hover))
-                })
-            })
-            .flatten();
+        // Chapter and book: characters through this page and time left (at
+        // the best speed known).
+        let right = base_place.and_then(|p| {
+            let book_before = match (self.stats.book_han, self.stats.before) {
+                (Some(total), Some((spine, before))) if spine == p.spine => Some((total, before)),
+                _ => None,
+            };
+            let through = self
+                .stats
+                .through
+                .filter(|t| t.0 == p.spine)
+                .map_or(p.han, |t| t.1)
+                .min(p.chapter_han);
+            let mut chapter = Vec::new();
+            let mut book = Vec::new();
+            if bb.chapter_chars {
+                chapter.push(format!(
+                    "{} / {}",
+                    fmt_int(through as u64),
+                    fmt_int(p.chapter_han as u64)
+                ));
+            }
+            if bb.chapter_time_left {
+                let secs = p.chapter_han.saturating_sub(p.han) as f64 / right_speed * 60.0;
+                chapter.push(mins(secs));
+            }
+            if let Some((total, before)) = book_before {
+                if bb.book_chars {
+                    book.push(format!(
+                        "{} / {}",
+                        fmt_int((before + through as u64).min(total)),
+                        fmt_int(total)
+                    ));
+                }
+                if bb.book_time_left {
+                    let secs =
+                        total.saturating_sub(before + p.han as u64) as f64 / right_speed * 60.0;
+                    book.push(mins(secs));
+                }
+            }
+            let group = |name: &str, items: &[String]| -> Option<String> {
+                (!items.is_empty()).then(|| format!("{name} {}", items.join(", ")))
+            };
+            let ch_text = group("Chapter", &chapter);
+            let bk_text = group("Book", &book);
+            // Too long for the room: the book's alone, then the chapter's,
+            // then the characters alone.
+            let mut texts = Vec::new();
+            if let (Some(c), Some(b)) = (&ch_text, &bk_text) {
+                texts.push(format!("{c} · {b}"));
+            }
+            texts.extend(bk_text.iter().cloned());
+            texts.extend(ch_text.iter().cloned());
+            if book.len() > 1 {
+                texts.push(format!("Book {}", book[0]));
+            }
+            if chapter.len() > 1 {
+                texts.push(format!("Chapter {}", chapter[0]));
+            }
+            if texts.is_empty() {
+                return None;
+            }
+            let has_book = book_before.is_some();
+            let of = |ch: bool, bk: bool, chapter: &str, book: &str, both: &str| match (ch, bk) {
+                (true, true) => Some(both.to_owned()),
+                (true, false) => Some(chapter.to_owned()),
+                (false, true) => Some(book.to_owned()),
+                (false, false) => None,
+            };
+            let mut hover = Vec::new();
+            if let Some(w) = of(
+                bb.chapter_chars,
+                bb.book_chars && has_book,
+                "the chapter's",
+                "the book's",
+                "the chapter's and the book's",
+            ) {
+                hover.push(format!(
+                    "Chinese characters through this page, of {w}."
+                ));
+            }
+            if let Some(w) = of(
+                bb.chapter_time_left,
+                bb.book_time_left && has_book,
+                "the chapter",
+                "the book",
+                "the chapter and of the book",
+            ) {
+                hover.push(format!(
+                    "Time left to the end of {w}, at {right_speed:.0} characters a minute ({right_source})."
+                ));
+            }
+            Some((texts, hover.join("\n")))
+        });
         let goal = bb
             .goal_bar
             .then(|| {
@@ -759,21 +826,21 @@ impl Reader {
         let y = first.bottom() - g.inset.y * 0.5;
         // Half a page less the folio.
         let room = first.width() / 2.0 - g.inset.x - 36.0;
-        let fit = |a: &str, b: &str| -> Option<std::sync::Arc<egui::Galley>> {
-            [a, b]
-                .into_iter()
+        let fit = |texts: &[&str]| -> Option<std::sync::Arc<egui::Galley>> {
+            texts
+                .iter()
                 .filter(|s| !s.is_empty())
-                .map(|s| p.layout_no_wrap(s.to_owned(), font.clone(), th.muted))
+                .map(|s| p.layout_no_wrap(s.to_string(), font.clone(), th.muted))
                 .find(|gal| gal.size().x <= room)
         };
-        if let Some(gal) = fit(&line.left, &line.left_short) {
+        if let Some(gal) = fit(&[&line.left, &line.left_short]) {
             let pos = pos2(first.left() + g.inset.x, y - gal.size().y / 2.0);
             let r = Rect::from_min_size(pos, gal.size());
             p.galley(pos, gal, th.muted);
             out.push((r, line.left_hover.clone(), true));
         }
-        if let Some((full, short, hover)) = &line.right
-            && let Some(gal) = fit(full, short)
+        if let Some((texts, hover)) = &line.right
+            && let Some(gal) = fit(&texts.iter().map(String::as_str).collect::<Vec<_>>())
         {
             let pos = pos2(
                 last.right() - g.inset.x - gal.size().x,
@@ -811,21 +878,21 @@ impl Reader {
         let pad_x = 24.0;
         let y = area.bottom() - 16.0;
         let room = (area.width() / 2.0 - pad_x - 52.0).max(40.0);
-        let fit = |a: &str, b: &str| -> Option<std::sync::Arc<egui::Galley>> {
-            [a, b]
-                .into_iter()
+        let fit = |texts: &[&str]| -> Option<std::sync::Arc<egui::Galley>> {
+            texts
+                .iter()
                 .filter(|s| !s.is_empty())
-                .map(|s| p.layout_no_wrap(s.to_owned(), font.clone(), th.muted))
+                .map(|s| p.layout_no_wrap(s.to_string(), font.clone(), th.muted))
                 .find(|gal| gal.size().x <= room)
         };
-        if let Some(gal) = fit(&line.left, &line.left_short) {
+        if let Some(gal) = fit(&[&line.left, &line.left_short]) {
             let pos = pos2(area.left() + pad_x, y - gal.size().y / 2.0);
             let r = Rect::from_min_size(pos, gal.size());
             p.galley(pos, gal, th.muted);
             out.push((r, line.left_hover.clone(), true));
         }
-        if let Some((full, short, hover)) = &line.right
-            && let Some(gal) = fit(full, short)
+        if let Some((texts, hover)) = &line.right
+            && let Some(gal) = fit(&texts.iter().map(String::as_str).collect::<Vec<_>>())
         {
             let pos = pos2(area.right() - pad_x - gal.size().x, y - gal.size().y / 2.0);
             let r = Rect::from_min_size(pos, gal.size());
@@ -1172,7 +1239,7 @@ impl Reader {
                         ui.vertical(|ui| {
                             ui.checkbox(
                                 &mut set.live_line,
-                                "Show session, time left and daily goal bar",
+                                "Show session, progress, time left and daily goal bar",
                             );
                             if set.live_line {
                                 let before_bb = self.settings.bottom_bar;
@@ -1183,6 +1250,8 @@ impl Reader {
                                     ui.checkbox(&mut bb.session_speed, "Speed");
                                     ui.checkbox(&mut bb.chapter_time_left, "Chapter left");
                                     ui.checkbox(&mut bb.book_time_left, "Book left");
+                                    ui.checkbox(&mut bb.chapter_chars, "Chapter chars");
+                                    ui.checkbox(&mut bb.book_chars, "Book chars");
                                     ui.checkbox(&mut bb.goal_bar, "Goal bar");
                                     ui.checkbox(&mut bb.page_number, "Page number");
                                 });
