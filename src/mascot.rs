@@ -351,6 +351,8 @@ pub(crate) struct Mascot {
     custom_bag: Vec<usize>,
     custom_bag_for: Option<MascotDesign>,
     last_custom: Option<usize>,
+    /// When a mascot was last picked, by [`Mascot::shuffle`] or by hand.
+    shuffled: Option<f64>,
 }
 
 /// A line to say: one of the mascot's own ([`line`]), or a custom one.
@@ -649,6 +651,8 @@ impl Mascot {
         match self.tiles(ui, egui::Role::RadioButton, |d| d == now) {
             Some(d) if d != now => {
                 *selected = d;
+                // A full turn for the one picked before the shuffle goes on.
+                self.shuffled = Some(ui.input(|i| i.time));
                 true
             }
             _ => false,
@@ -757,6 +761,43 @@ impl Mascot {
             }
         });
         clicked
+    }
+
+    /// Switching between all the mascots at random: another one than
+    /// `design` when it is time, first when the app starts, then every
+    /// `every` minutes (0: never again), not while he speaks or is dragged.
+    /// He comes in with a hop.
+    pub(crate) fn shuffle(
+        &mut self,
+        ctx: &egui::Context,
+        design: MascotDesign,
+        every: u16,
+    ) -> Option<MascotDesign> {
+        let now = ctx.input(|i| i.time);
+        if let Some(last) = self.shuffled {
+            if every == 0 {
+                return None;
+            }
+            let due = last + f64::from(every) * 60.0;
+            if now < due {
+                ctx.request_repaint_after(Duration::from_secs_f64(due - now));
+                return None;
+            }
+        }
+        // Speech and drags repaint when they end.
+        if self.speech.is_some() || self.grab.is_some() {
+            return None;
+        }
+        self.shuffled = Some(now);
+        let others: Vec<_> = MascotDesign::ALL
+            .into_iter()
+            .filter(|&d| d != design)
+            .collect();
+        let next = others[(self.random() >> 33) as usize % others.len()];
+        self.turned = Some(now);
+        self.quiet_since = Some(now);
+        ctx.request_repaint();
+        Some(next)
     }
 
     /// Stop talking: he is out of sight. (The goal's sound is the reader's.)
@@ -1600,6 +1641,53 @@ mod tests {
             out.textures_delta.clear();
             assert_eq!(m.art.as_ref().map(|a| a.design), Some(design));
         }
+    }
+
+    /// Another mascot at startup, then each time the minutes are up, never
+    /// while he speaks; with 0 minutes only the first.
+    #[test]
+    fn shuffle_switches_at_start_then_when_due() {
+        let ctx = egui::Context::default();
+        let at = |m: &mut Mascot, t: f64, design, every| {
+            let mut got = None;
+            let mut out = ctx.run_ui(
+                egui::RawInput {
+                    time: Some(t),
+                    ..Default::default()
+                },
+                |ui| got = m.shuffle(ui.ctx(), design, every),
+            );
+            out.textures_delta.clear();
+            got
+        };
+        let mut m = Mascot::default();
+        let mut d = MascotDesign::Design1;
+        for _ in 0..50 {
+            let mut fresh = Mascot::default();
+            let next = at(&mut fresh, 0.0, d, 0).expect("at startup");
+            assert_ne!(next, d);
+            assert_eq!(fresh.turned, Some(0.0), "comes in with a hop");
+            assert_eq!(at(&mut fresh, 1e6, next, 0), None, "only at startup");
+        }
+        d = at(&mut m, 1.0, d, 5).unwrap();
+        assert_eq!(at(&mut m, 1.0 + 299.0, d, 5), None);
+        m.say_line(d, 301.0);
+        assert_eq!(at(&mut m, 301.0, d, 5), None, "not while he speaks");
+        m.speech = None;
+        let next = at(&mut m, 302.0, d, 5).expect("due");
+        assert_ne!(next, d);
+        assert_eq!(at(&mut m, 302.0 + 299.0, next, 5), None);
+        assert!(at(&mut m, 302.0 + 300.0, next, 5).is_some());
+        // Every design comes up.
+        let mut seen = Vec::new();
+        let mut d = MascotDesign::Design1;
+        for i in 0..400 {
+            d = at(&mut m, 1000.0 + f64::from(i) * 60.0, d, 1).unwrap();
+            if !seen.contains(&d) {
+                seen.push(d);
+            }
+        }
+        assert_eq!(seen.len(), MascotDesign::ALL.len());
     }
 
     #[test]

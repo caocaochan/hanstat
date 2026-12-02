@@ -1,5 +1,11 @@
 # Changelog
 
+## [2026.12.02.11] - 2026-12-02
+
+### Added
+
+- **Switch mascots at random (Settings › Mascot › Switch at random).** Shows another mascot, picked at random from all of them, when the app starts and then as often as the slider says: from **Only on app start**, through every 24 to 2 hours in hour steps, down to every 119 to 1 minutes in minute steps. The new mascot hops in; it never switches while one is speaking or being dragged. Picking a mascot by hand gives it a full turn before the next switch.
+
 ## [2026.12.02.10] - 2026-12-02
 
 ### Added

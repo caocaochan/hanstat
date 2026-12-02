@@ -38,6 +38,12 @@ pub struct Settings {
     pub mascot: bool,
     /// Which mascot design is shown.
     pub mascot_design: MascotDesign,
+    /// Switch between all the mascots at random, instead of always showing
+    /// [`Settings::mascot_design`] (which then holds the one shown).
+    pub mascot_shuffle: bool,
+    /// How often: minutes between switches; 0: only when the app starts
+    /// ([`SHUFFLE_STEPS`]).
+    pub mascot_shuffle_every: u16,
     /// The mascot stays in the reader too, instead of only coming out for the goal.
     pub mascot_in_reader: bool,
     /// When the mascot changes for the night, in minutes after midnight
@@ -181,6 +187,8 @@ impl Default for Settings {
             ui_text: 1.0,
             mascot: true,
             mascot_design: MascotDesign::Design1,
+            mascot_shuffle: false,
+            mascot_shuffle_every: 0,
             mascot_in_reader: false,
             mascot_night: 18 * 60,
             mascot_night_end: 6 * 60,
@@ -198,6 +206,31 @@ pub const UI_TEXT: std::ops::RangeInclusive<f32> = 0.75..=1.5;
 
 /// The minutes of a day.
 pub const DAY_MINUTES: u16 = 24 * 60;
+
+/// The places of the mascot shuffle's slider, slowest first: only when the
+/// app starts, every 24 to 2 hours by the hour, then every 119 to 1 minutes.
+pub const SHUFFLE_STEPS: usize = 1 + 23 + 119;
+
+/// [`Settings::mascot_shuffle_every`] at a place of the slider (0 to
+/// [`SHUFFLE_STEPS`] − 1).
+pub fn shuffle_minutes(step: usize) -> u16 {
+    match step {
+        0 => 0,
+        1..=23 => (25 - step as u16) * 60,
+        _ => 143u16.saturating_sub(step as u16).max(1),
+    }
+}
+
+/// The slider's place nearest to `minutes` between switches.
+pub fn shuffle_step(minutes: u16) -> usize {
+    (0..SHUFFLE_STEPS)
+        .min_by_key(|&s| match (shuffle_minutes(s), minutes) {
+            (0, 0) => 0,
+            (0, _) | (_, 0) => u16::MAX,
+            (m, n) => m.abs_diff(n),
+        })
+        .unwrap_or(0)
+}
 
 impl Settings {
     /// [`Settings::ui_text`], within [`UI_TEXT`].
@@ -264,6 +297,23 @@ mod tests {
         let s: Settings =
             serde_json::from_str(r#"{"mascot_night": 5000, "mascot_night_end": 9999}"#).unwrap();
         assert_eq!((s.night_start(), s.night_end()), (1439, 1439));
+    }
+
+    #[test]
+    fn shuffle_slider_goes_from_startup_by_hours_then_minutes() {
+        let all: Vec<u16> = (0..SHUFFLE_STEPS).map(shuffle_minutes).collect();
+        assert_eq!(&all[..3], &[0, 24 * 60, 23 * 60]);
+        assert_eq!(&all[22..26], &[3 * 60, 2 * 60, 119, 118]);
+        assert_eq!(all.last(), Some(&1));
+        assert!(all.windows(2).skip(1).all(|w| w[0] > w[1]));
+        for (step, &m) in all.iter().enumerate() {
+            assert_eq!(shuffle_step(m), step);
+        }
+        // Hand-edited values go to the nearest place.
+        assert_eq!(shuffle_minutes(shuffle_step(140)), 120);
+        assert_eq!(shuffle_minutes(shuffle_step(5000)), 24 * 60);
+        let old: Settings = serde_json::from_str("{}").unwrap();
+        assert_eq!((old.mascot_shuffle, old.mascot_shuffle_every), (false, 0));
     }
 
     #[test]

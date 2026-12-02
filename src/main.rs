@@ -3637,6 +3637,39 @@ impl App {
                     ui.ctx().request_repaint();
                 }
             });
+            ui.add_enabled_ui(self.settings.mascot, |ui| {
+                ui.horizontal(|ui| {
+                    let mut save = ui
+                        .checkbox(&mut self.settings.mascot_shuffle, "Switch at random")
+                        .on_hover_text("Shows another of the mascots now and then, picked at random from all of them")
+                        .changed();
+                    ui.add_enabled_ui(self.settings.mascot_shuffle, |ui| {
+                        let every = self.settings.mascot_shuffle_every;
+                        let mut step = settings::shuffle_step(every);
+                        ui.spacing_mut().slider_width = 220.0;
+                        let r = ui
+                            .add(
+                                egui::Slider::new(&mut step, 0..=settings::SHUFFLE_STEPS - 1)
+                                    .show_value(false),
+                            )
+                            .on_hover_text("How often: from only when the app starts (left) to every minute (right)");
+                        if r.changed() {
+                            self.settings.mascot_shuffle_every = settings::shuffle_minutes(step);
+                            save = true;
+                        }
+                        ui.label(match self.settings.mascot_shuffle_every {
+                            0 => "Only on app start".to_owned(),
+                            1 => "Every minute".to_owned(),
+                            m if m % 60 == 0 && m >= 120 => format!("Every {} hours", m / 60),
+                            m => format!("Every {m} minutes"),
+                        });
+                    });
+                    if save {
+                        self.settings_unsaved = true;
+                        ui.ctx().request_repaint();
+                    }
+                });
+            });
             if ui
                 .add_enabled(
                     self.settings.mascot,
@@ -5089,6 +5122,16 @@ impl App {
         }
         if !self.settings.mascot {
             return None;
+        }
+        if self.settings.mascot_shuffle
+            && let Some(next) = self.mascot.shuffle(
+                ctx,
+                self.settings.mascot_design,
+                self.settings.mascot_shuffle_every,
+            )
+        {
+            self.settings.mascot_design = next;
+            self.settings_unsaved = true;
         }
         let clock = reading_stats::local_secs(reading_stats::now());
         let dusk = f64::from(self.settings.night_start()) * 60.0;
