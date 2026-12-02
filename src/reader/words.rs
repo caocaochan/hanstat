@@ -328,6 +328,27 @@ impl Words {
         self.setup = Some(s);
     }
 
+    /// The user's forced words changed: once running, the thread stops and
+    /// a new one cuts the text again with them (and the profile as it is now).
+    pub(super) fn set_user_words(&mut self, words: &[String]) {
+        let Some(setup) = &mut self.setup else { return };
+        if setup.user_words == words {
+            return;
+        }
+        setup.user_words = words.to_vec();
+        if !self.started {
+            return;
+        }
+        self.shared.state.lock().unwrap().stop = true;
+        self.shared.wake.notify_all();
+        self.shared = Arc::default();
+        self.started = false;
+        self.asked = None;
+        self.last_word.set(None);
+        self.generation += 1;
+        self.start();
+    }
+
     /// The app's known words, each frame.
     pub(super) fn set_known(&mut self, known: Option<&Arc<Knowledge>>) {
         if !same(self.known.as_ref(), known) {
@@ -877,8 +898,16 @@ impl Engine {
             .collect();
         let forced: Vec<String> = user.iter().chain(&profile_names).cloned().collect();
         let seg = Segmenter::new(kind, &forced, variant)?.with_known(&known)?;
-        let names = (!profile_names.is_empty())
-            .then(|| aho_corasick::AhoCorasick::new(&profile_names).ok())
+        // The profile's names hold the user's words as they were when the
+        // book was analysed; one forced since (from the popup) is a name too.
+        let mut name_list: Vec<&String> = profile_names
+            .iter()
+            .chain(user.iter().filter(|w| w.chars().count() >= 2))
+            .collect();
+        name_list.sort_unstable();
+        name_list.dedup();
+        let names = (!name_list.is_empty())
+            .then(|| aho_corasick::AhoCorasick::new(&name_list).ok())
             .flatten();
         Ok(Engine {
             seg,

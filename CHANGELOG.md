@@ -1,5 +1,16 @@
 # Changelog
 
+## [2026.12.02.06] - 2026-12-02
+
+### Added
+
+- **Add a word as a name from the popup.** Each popup entry has a new person button, left of ✓. Clicking it adds the word to your names: it is always counted as one word and left out of the difficulty, in every book. The button turns orange once the word is one of your names, and a second click takes it out again. **N** does the same for the first entry (in the reader it is the rebindable shortcut "Popup: add word as a name"). The open book is analysed again, and the reader's pages are cut again straight away, so highlights and the popup's words follow without reopening the book.
+
+### Changed
+
+- **Suggested words is now Names, and explains itself.** The tab says what it's for (names and terms the word counter cuts apart or glues to the next word) and what to do: tick the real names and click **Add as names** (was "Apply N selected"). **Tick best guesses** and **Untick all** replace Select recommended / Select none, the **Wrong** column is now **Cut wrongly**, and the Dependency and Boundary freedom statistics are behind **Show details**. Your own names are listed under the table instead of above it.
+- **Forced words are now called your names** everywhere: the toolbar button ("N names"), the **Your names** window, **Add a name**, and the export item.
+
 ## [2026.12.02.05] - 2026-12-02
 
 ### Added

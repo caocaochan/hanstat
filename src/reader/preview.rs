@@ -1978,6 +1978,28 @@ fn unlisted_words() {
         d.popup_mut().take_known_toggles(),
         [("林黛玉".to_owned(), true)]
     );
+    // The name button, left of ✓, forces it; a second click takes it back.
+    d.idle(&mut r, 2);
+    let plus = d.popup().levels[0].drawn.0[0];
+    let name = plus.center() - vec2(2.0 * (plus.width() + 7.0), 0.0);
+    d.frame(&mut r, vec![egui::Event::PointerMoved(name)]);
+    d.click(&mut r, name);
+    d.idle(&mut r, 2);
+    d.snap("forced-name");
+    d.click(&mut r, name);
+    assert_eq!(
+        d.popup_mut().take_forced_toggles(),
+        [("林黛玉".to_owned(), true), ("林黛玉".to_owned(), false)]
+    );
+    // Forced words given to the open book cut its pages again: 日月都好,
+    // which the segmenter splits, is then one word in the popup.
+    let before = point(&mut d, &mut r, 8, &|h| !h.is_empty());
+    assert_ne!(before[0].0, "日月都好", "{before:?}");
+    r.set_user_words(&["林黛玉".into(), "日月都好".into()]);
+    let heads = point(&mut d, &mut r, 9, &|h| {
+        h.first().is_some_and(|g| g.0 == "日月都好")
+    });
+    assert!(heads[0].1, "{heads:?}");
     r.close(&d.ctx);
 }
 

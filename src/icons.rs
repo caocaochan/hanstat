@@ -81,6 +81,7 @@ glyphs! {
     STOP = '\u{e46c}', "stop";
     SUN = '\u{e472}', "sun";
     TRASH = '\u{e4a6}', "trash";
+    USER = '\u{e4c2}', "user";
     WARNING = '\u{e4e0}', "warning";
     X = '\u{e4f6}', "x";
 }

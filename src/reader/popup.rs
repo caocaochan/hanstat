@@ -350,6 +350,12 @@ pub struct Popup {
     marked_here: HashMap<String, bool>,
     /// Words marked (true) or unmarked here, for the app to save.
     pub known_toggles: Vec<(String, bool)>,
+    /// The app's forced words (names, its user dictionary), as saved.
+    forced: Arc<HashSet<String>>,
+    /// Forced or unforced here since `forced` was last set.
+    forced_here: HashMap<String, bool>,
+    /// Words forced (true) or unforced here, for the app to save.
+    forced_toggles: Vec<(String, bool)>,
     /// The reading and definition typed for words no dictionary has, by
     /// word (kept while the app runs).
     pub typed: HashMap<String, Typed>,
@@ -668,6 +674,9 @@ impl Popup {
             marked: Arc::new(HashSet::new()),
             marked_here: HashMap::new(),
             known_toggles: Vec::new(),
+            forced: Arc::new(HashSet::new()),
+            forced_here: HashMap::new(),
+            forced_toggles: Vec::new(),
             typed: HashMap::new(),
             typed_ids: Vec::new(),
             #[cfg(test)]
@@ -719,6 +728,48 @@ impl Popup {
     /// The words marked or unmarked since last asked.
     pub fn take_known_toggles(&mut self) -> Vec<(String, bool)> {
         std::mem::take(&mut self.known_toggles)
+    }
+
+    /// The app's forced words, each frame: what the name buttons show.
+    pub fn set_forced(&mut self, forced: Arc<HashSet<String>>) {
+        if !Arc::ptr_eq(&forced, &self.forced) {
+            self.forced_here.clear();
+        }
+        self.forced = forced;
+    }
+
+    /// Whether `word` (as the book wrote it) is forced: changed here (not
+    /// saved yet) first, then the app's list.
+    fn is_forced(&self, word: &str) -> bool {
+        self.forced_here
+            .get(word)
+            .copied()
+            .unwrap_or_else(|| self.forced.contains(word))
+    }
+
+    /// Force `word` as one word, a name (or stop forcing it): shown at
+    /// once, saved by the app.
+    fn toggle_forced(&mut self, word: String) {
+        let on = !self.is_forced(&word);
+        self.forced_here.insert(word.clone(), on);
+        self.forced_toggles.push((word, on));
+    }
+
+    /// N: the top popup's first entry's name button.
+    pub fn toggle_first_forced(&mut self) {
+        let Some(l) = self.levels.last() else { return };
+        let Some(g) = l.result.groups.first() else {
+            return;
+        };
+        let w = book_word(&l.result, g);
+        if !w.is_empty() {
+            self.toggle_forced(w);
+        }
+    }
+
+    /// The words forced or unforced since last asked.
+    pub fn take_forced_toggles(&mut self) -> Vec<(String, bool)> {
+        std::mem::take(&mut self.forced_toggles)
     }
 
     pub fn has_terms(&self) -> bool {
@@ -1290,10 +1341,16 @@ impl Popup {
         let mut want = None;
         let mut card_click = None;
         let mut known_click: Option<String> = None;
+        let mut forced_click: Option<String> = None;
         let known_states: Vec<KnownButton> = result
             .groups
             .iter()
             .map(|g| self.known_state(&book_word(&result, g)))
+            .collect();
+        let forced_states: Vec<bool> = result
+            .groups
+            .iter()
+            .map(|g| self.is_forced(&book_word(&result, g)))
             .collect();
         let dicts = &self.dicts;
         let cards = &self.cards;
@@ -1403,7 +1460,7 @@ impl Popup {
                                     );
                                     ui.add_space(6.0);
                                 }
-                                let (click, known_clicked, _button) = header(
+                                let h = header(
                                     ui,
                                     gi,
                                     g,
@@ -1412,14 +1469,19 @@ impl Popup {
                                     show_freq,
                                     card,
                                     known_states[gi],
+                                    forced_states[gi],
                                     topmost && gi == 0,
                                     look,
                                 );
-                                if click.is_some() {
-                                    card_click = click;
+                                let _button = h.card_rect;
+                                if h.card.is_some() {
+                                    card_click = h.card;
                                 }
-                                if known_clicked {
+                                if h.known {
                                     known_click = Some(book_word(&result, g));
+                                }
+                                if h.forced {
+                                    forced_click = Some(book_word(&result, g));
                                 }
                                 #[cfg(test)]
                                 drawn.0.extend(_button);
@@ -1642,6 +1704,9 @@ impl Popup {
         if let Some(w) = known_click.filter(|w| !w.is_empty()) {
             self.toggle_known(w);
         }
+        if let Some(w) = forced_click.filter(|w| !w.is_empty()) {
+            self.toggle_forced(w);
+        }
         let l = &mut self.levels[level];
         l.fresh = false;
         #[cfg(test)]
@@ -1843,8 +1908,17 @@ fn typed_fields(
     ]
 }
 
-/// A group's headword, reading, frequency ranks, and its known / Anki action
-/// buttons at the right.
+/// What a click on an entry's header buttons asks for.
+struct HeaderClicks {
+    card: Option<CardClick>,
+    known: bool,
+    forced: bool,
+    /// Where the Anki button was drawn (tests).
+    card_rect: Option<Rect>,
+}
+
+/// A group's headword, reading, frequency ranks, and its name / known /
+/// Anki action buttons at the right.
 #[allow(clippy::too_many_arguments)]
 fn header(
     ui: &mut egui::Ui,
@@ -1855,14 +1929,15 @@ fn header(
     show_freq: bool,
     card: Option<CardButton>,
     known: KnownButton,
+    forced: bool,
     shortcut: bool,
     look: &Look,
-) -> (Option<CardClick>, bool, Option<Rect>) {
+) -> HeaderClicks {
     let top = ui.cursor().min;
     let full = ui.available_width();
     let side = (size * 1.72).round().clamp(26.0, 34.0);
     let gap = 7.0;
-    let buttons = 1.0 + card.is_some() as u8 as f32;
+    let buttons = 2.0 + card.is_some() as u8 as f32;
     let reserve = buttons * side + (buttons - 1.0) * gap + 10.0;
     let row = ui.allocate_ui_with_layout(
         vec2((full - reserve).max(1.0), side),
@@ -1879,7 +1954,7 @@ fn header(
             }
         },
     );
-    // Beside the headword, on the first line: ✓, then +.
+    // Beside the headword, on the first line: name, ✓, then +.
     let line = row.response.rect.height().min(size * 1.68 * 1.45);
     let y = top.y + ((line - side) / 2.0).max(0.0);
     let card_rect = Rect::from_min_size(pos2(top.x + full - side, y), vec2(side, side));
@@ -1889,6 +1964,8 @@ fn header(
         card_rect.left()
     };
     let known_rect = Rect::from_min_size(pos2(known_x, y), vec2(side, side));
+    let forced_rect = known_rect.translate(vec2(-(gap + side), 0.0));
+    let forced_clicked = forced_button(ui, forced_rect, gi, forced, shortcut, look);
     let known_clicked = known_button(ui, known_rect, gi, known, shortcut, look);
     let (card_click, card_drawn) = match card {
         Some(card) => (card_button(ui, card_rect, gi, card, look), Some(card_rect)),
@@ -1920,7 +1997,107 @@ fn header(
             },
         );
     }
-    (card_click, known_clicked, card_drawn)
+    HeaderClicks {
+        card: card_click,
+        known: known_clicked,
+        forced: forced_clicked,
+        card_rect: card_drawn,
+    }
+}
+
+/// The fill, border and icon colours of a square header button: tinted with
+/// `accent` when on, plain surface when off.
+fn button_colors(
+    look: &Look,
+    accent: Option<Color32>,
+    hovered: bool,
+) -> (Color32, Color32, Color32) {
+    let dark = look.dark;
+    match accent {
+        Some(c) => {
+            let fill_a = if hovered {
+                if dark { 0.25 } else { 0.20 }
+            } else if dark {
+                0.16
+            } else {
+                0.12
+            };
+            let bg = theme::mix(c, look.base, fill_a);
+            let bd = theme::mix(c, look.base, if dark { 0.36 } else { 0.30 });
+            (bg, bd, theme::readable(c, bg, 4.0))
+        }
+        None => {
+            let bg = if hovered {
+                look.surface1
+            } else {
+                look.surface0
+            };
+            let fg = if hovered {
+                look.text
+            } else {
+                theme::readable(look.subtle, bg, 4.0)
+            };
+            (bg, look.border, fg)
+        }
+    }
+}
+
+/// An entry's name button: outlined while the word isn't forced (a click
+/// forces it as one word, a name, in every book), filled in the theme's
+/// orange once forced (a click stops forcing it).
+fn forced_button(
+    ui: &mut egui::Ui,
+    rect: Rect,
+    gi: usize,
+    on: bool,
+    shortcut: bool,
+    look: &Look,
+) -> bool {
+    let (tip, name) = if on {
+        (
+            "One of your names: always one word, left out of the difficulty. Click to remove it",
+            "Name",
+        )
+    } else {
+        (
+            "Add as a name: always counted as one word and left out of the difficulty, in every book",
+            "Add as name",
+        )
+    };
+    let resp = ui.interact(
+        rect,
+        ui.scope_id().with(("forced-word", gi)),
+        Sense::click(),
+    );
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, name));
+    let hovered = resp.hovered();
+    let (bg, stroke, fg) = button_colors(look, on.then_some(look.orange), hovered);
+    let p = ui.painter();
+    p.rect_filled(rect, 7.0, bg);
+    p.rect_stroke(
+        rect,
+        7.0,
+        egui::Stroke::new(1.0, stroke),
+        egui::StrokeKind::Inside,
+    );
+    super::icons::paint(
+        p,
+        rect.center(),
+        super::icons::USER,
+        rect.height() * 0.6,
+        on,
+        fg,
+    );
+    if hovered {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    let clicked = resp.clicked();
+    resp.on_hover_text(if shortcut {
+        format!("{tip} (N)")
+    } else {
+        tip.to_owned()
+    });
+    clicked
 }
 
 /// An entry's ✓ button: outlined while the word isn't known (a click marks
@@ -1935,7 +2112,6 @@ fn known_button(
     shortcut: bool,
     look: &Look,
 ) -> bool {
-    let dark = look.dark;
     let enabled = state.clickable();
     let (accent, filled, tip, name) = match state {
         KnownButton::Unknown => (None, false, "Mark as known".to_owned(), "Mark known"),
@@ -1964,33 +2140,7 @@ fn known_button(
     let resp = ui.interact(rect, ui.scope_id().with(("known-word", gi)), sense);
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, name));
     let hovered = resp.hovered() && enabled;
-    let (bg, stroke, fg) = match accent {
-        Some(c) => {
-            let fill_a = if hovered {
-                if dark { 0.25 } else { 0.20 }
-            } else if dark {
-                0.16
-            } else {
-                0.12
-            };
-            let bg = theme::mix(c, look.base, fill_a);
-            let bd = theme::mix(c, look.base, if dark { 0.36 } else { 0.30 });
-            (bg, bd, theme::readable(c, bg, 4.0))
-        }
-        None => {
-            let bg = if hovered {
-                look.surface1
-            } else {
-                look.surface0
-            };
-            let fg = if hovered {
-                look.text
-            } else {
-                theme::readable(look.subtle, bg, 4.0)
-            };
-            (bg, look.border, fg)
-        }
-    };
+    let (bg, stroke, fg) = button_colors(look, accent, hovered);
     let p = ui.painter();
     p.rect_filled(rect, 7.0, bg);
     p.rect_stroke(

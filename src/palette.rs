@@ -742,7 +742,7 @@ mod tests {
             (1, "Characters"),
             (2, "Words"),
             (3, "Sections"),
-            (4, "Suggested words"),
+            (4, "Names"),
             (5, "Notes & method"),
         ];
         let mut cur = 0u8;

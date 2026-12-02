@@ -37,7 +37,7 @@ Open a book or drop it on the window. It is segmented with LTP (Simplified) or C
 
 **What you know.** Click **🃏 Anki**, tick your decks and the field that holds the word: young and mature cards count as known (your collection is only read, never changed). Or click **📚** to tick vocabulary levels (HSK 3.0 of 2025 or 2021, HSK 2.0, TOCFL) or import word lists, and mark single words known with **+** in the Words tab.
 
-**Names.** Character names inflate the unknown words. **Suggested words** lists the likely names and terms the segmenter split or glued to other words; apply them, or type one into **Force a word**.
+**Names.** The word counter doesn't know a book's characters, places and made-up terms, so it cuts them apart or glues them to the next word, which fills the word list with fragments and makes the book look harder. The **Names** tab lists the likely ones with its best guesses ticked: untick any that aren't names and click **Add as names**. Each then counts as one word and is left out of the difficulty, in every book. Type a missing one into **Add a name**, or click the person button beside a word in the popup dictionary (N).
 
 **Library.** Every book you open is added to **📖 Library**, with its length, the share of running words you know, its difficulty and reading time; click a column to sort. Rows update on their own when what you know changes. Click **✔** in the **Read** column once you've read a book: the most frequent of its words (90% of those it uses 10+ times, adjustable) count as known from then on, and so do words met 10+ times across the books you've read; it leaves the reading path. Untick **Count as known** to mark it read without its words.
 

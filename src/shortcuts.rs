@@ -92,14 +92,14 @@ impl Action {
             Action::Characters => "Characters tab",
             Action::Words => "Words tab",
             Action::Sections => "Sections tab",
-            Action::Suggestions => "Suggested words tab",
+            Action::Suggestions => "Names tab",
             Action::Notes => "Notes & method tab",
             Action::ReadWords => "Words from reading tab",
             Action::NextTab => "Next tab",
             Action::PrevTab => "Previous tab",
             Action::KnownWords => "Known words window",
             Action::Anki => "Anki window",
-            Action::ForcedWords => "Forced words window",
+            Action::ForcedWords => "Your names window",
             Action::Settings => "Settings window",
             Action::CloseWindow => "Close the front window",
             Action::MarkKnown => "Mark the selected word known",
@@ -488,6 +488,7 @@ pub enum ReaderAction {
     NextSentence,
     PrevSentence,
     MarkKnown,
+    ForceName,
     PopupScrollDown,
     PopupScrollUp,
     VnBacklog,
@@ -502,7 +503,7 @@ pub enum ReaderAction {
 const RN: usize = ReaderAction::ALL.len();
 
 impl ReaderAction {
-    pub const ALL: [ReaderAction; 19] = [
+    pub const ALL: [ReaderAction; 20] = [
         ReaderAction::NextPage,
         ReaderAction::PrevPage,
         ReaderAction::ChapterStart,
@@ -513,6 +514,7 @@ impl ReaderAction {
         ReaderAction::NextSentence,
         ReaderAction::PrevSentence,
         ReaderAction::MarkKnown,
+        ReaderAction::ForceName,
         ReaderAction::PopupScrollDown,
         ReaderAction::PopupScrollUp,
         ReaderAction::VnBacklog,
@@ -536,6 +538,7 @@ impl ReaderAction {
             ReaderAction::NextSentence => "tts-next",
             ReaderAction::PrevSentence => "tts-prev",
             ReaderAction::MarkKnown => "popup-mark-known",
+            ReaderAction::ForceName => "popup-force-name",
             ReaderAction::PopupScrollDown => "popup-scroll-down",
             ReaderAction::PopupScrollUp => "popup-scroll-up",
             ReaderAction::VnBacklog => "vn-backlog",
@@ -560,6 +563,7 @@ impl ReaderAction {
             ReaderAction::NextSentence => "Read aloud: next sentence",
             ReaderAction::PrevSentence => "Read aloud: previous sentence",
             ReaderAction::MarkKnown => "Popup: mark word known",
+            ReaderAction::ForceName => "Popup: add word as a name",
             ReaderAction::PopupScrollDown => "Popup: scroll down",
             ReaderAction::PopupScrollUp => "Popup: scroll up",
             ReaderAction::VnBacklog => "Visual novel: backlog",
@@ -582,6 +586,7 @@ impl ReaderAction {
                 "In vertical mode, default ← and → swap automatically to match reading direction."
             }
             ReaderAction::MarkKnown
+            | ReaderAction::ForceName
             | ReaderAction::PopupScrollDown
             | ReaderAction::PopupScrollUp => "Active while the dictionary popup is open.",
             ReaderAction::ToggleTts | ReaderAction::NextSentence | ReaderAction::PrevSentence => {
@@ -600,7 +605,10 @@ impl ReaderAction {
     fn popup_scope(self) -> bool {
         matches!(
             self,
-            ReaderAction::MarkKnown | ReaderAction::PopupScrollDown | ReaderAction::PopupScrollUp
+            ReaderAction::MarkKnown
+                | ReaderAction::ForceName
+                | ReaderAction::PopupScrollDown
+                | ReaderAction::PopupScrollUp
         )
     }
 
@@ -631,6 +639,7 @@ impl ReaderAction {
             ReaderAction::NextSentence => vec![k(ctrl, Key::ArrowRight)],
             ReaderAction::PrevSentence => vec![k(ctrl, Key::ArrowLeft)],
             ReaderAction::MarkKnown => vec![k(none, Key::A)],
+            ReaderAction::ForceName => vec![k(none, Key::N)],
             ReaderAction::PopupScrollDown => vec![k(none, Key::ArrowDown)],
             ReaderAction::PopupScrollUp => vec![k(none, Key::ArrowUp)],
             ReaderAction::VnBacklog => vec![k(none, Key::L)],

@@ -1274,6 +1274,12 @@ impl Reader {
         self.words.set_setup(s);
     }
 
+    /// The app's forced words changed: the pages are cut again with them.
+    pub fn set_user_words(&mut self, words: &[String]) {
+        self.words.set_user_words(words);
+        self.popup_words.set_user_words(words);
+    }
+
     /// The popup is in use: its words are cut around `range` of the
     /// chapter shown (the pages, or the lines, shown).
     fn want_popup_words(&mut self, app_dict: &mut AppDict, range: std::ops::Range<u32>) {
@@ -2471,6 +2477,9 @@ impl Reader {
                 dict.scroll_lines += down as i32 - up as i32;
                 if self.shortcuts.consume(&ctx, RA::MarkKnown) {
                     dict.toggle_first_known();
+                }
+                if self.shortcuts.consume(&ctx, RA::ForceName) {
+                    dict.toggle_first_forced();
                 }
             }
             if self.shortcuts.consume(&ctx, RA::PauseTiming) {

@@ -819,6 +819,8 @@ struct App {
     /// Forced words, saved in `dictionary.txt`
     /// (see [`hanstat::user_dict_path`]).
     user_words: Vec<String>,
+    /// The same, for the popup's name buttons (made again when they change).
+    forced_set: Arc<HashSet<String>>,
     /// The "Force a word" text box, the Forced words window, and a load/save error.
     force_input: String,
     forced_window: bool,
@@ -843,6 +845,8 @@ struct App {
     char_filter: String,
     word_filter: String,
     suggest_filter: String,
+    /// The Names table shows its statistics columns (Dependency, Boundary freedom).
+    suggest_details: bool,
     /// The word selected in the Words tab (its key), moved with the arrow keys.
     word_sel: Option<String>,
     /// Its row in the filtered list, to select the row now there if it drops
@@ -1056,7 +1060,7 @@ const TABS: [(Tab, &str); 7] = [
     (Tab::Characters, "Characters"),
     (Tab::Words, "Words"),
     (Tab::Sections, "Sections"),
-    (Tab::Suggestions, "Suggested words"),
+    (Tab::Suggestions, "Names"),
     (Tab::Notes, "Notes & method"),
     (Tab::ReadWords, "Words from reading"),
 ];
@@ -1973,6 +1977,7 @@ impl Default for App {
             segmenter: SegmenterKind::Auto,
             encoding: EncodingChoice::Auto,
             user_words: Vec::new(),
+            forced_set: Arc::default(),
             force_input: String::new(),
             forced_window: false,
             forced_expanded: false,
@@ -1991,6 +1996,7 @@ impl Default for App {
             char_filter: String::new(),
             word_filter: String::new(),
             suggest_filter: String::new(),
+            suggest_details: false,
             word_sel: None,
             word_sel_pos: 0,
             word_sel_refill: false,
@@ -2446,6 +2452,7 @@ impl App {
     fn anki_init(&mut self, ctx: &egui::Context) {
         let (w, warn) = hanstat::load_user_dict();
         self.user_words = w;
+        self.forced_set = Arc::new(self.user_words.iter().cloned().collect());
         self.dict_error = warn;
         let (s, warn) = anki::Settings::load();
         self.anki.settings = s;
@@ -3088,8 +3095,31 @@ impl App {
             return;
         }
         self.user_words = words;
+        self.forced_set = Arc::new(self.user_words.iter().cloned().collect());
         self.dict_error = hanstat::save_user_dict(&self.user_words).err();
+        // The open book's pages (marks, the popup's words) are cut again too.
+        if let Some(r) = &mut self.reader {
+            r.set_user_words(&self.user_words);
+        }
         self.rerun(ctx, false);
+    }
+
+    /// Words forced (true) or unforced in the dictionary popup: saved, and
+    /// the book analysed again.
+    fn apply_forced_toggles(&mut self, ctx: &egui::Context) {
+        let toggles = self.app_dict.take_forced_toggles();
+        if toggles.is_empty() {
+            return;
+        }
+        ctx.request_repaint();
+        let mut words = self.user_words.clone();
+        for (w, on) in toggles {
+            words.retain(|x| *x != w);
+            if on {
+                words.push(w);
+            }
+        }
+        self.set_user_words(words, ctx);
     }
 
     /// Words typed in the "Force a word" box: separated by spaces, commas or
@@ -3111,7 +3141,7 @@ impl App {
         let busy = self.job.is_some();
         let mut words = self.user_words.clone();
         ui.horizontal_wrapped(|ui| {
-            ui.label("Force a word:");
+            ui.label("Add a name:");
             let r = ui.add(
                 egui::TextEdit::singleline(&mut self.force_input)
                     .hint_text("蒋舸")
@@ -3121,8 +3151,8 @@ impl App {
             let new = Self::parse_force_input(&self.force_input);
             let add = ui
                 .add_enabled(!busy && !new.is_empty(), egui::Button::new("Add"))
-                .on_hover_text("Count each entry as one word in every book. Separate entries with spaces or commas.")
-                .on_disabled_hover_text(if busy { "Wait for the current analysis to finish" } else { "Enter a word to force" })
+                .on_hover_text("Count each as one word, a name, in every book. Separate names with spaces or commas.")
+                .on_disabled_hover_text(if busy { "Wait for the current analysis to finish" } else { "Type a name to add" })
                 .clicked();
             if (add || enter) && !busy && !new.is_empty() {
                 for w in new {
@@ -3137,8 +3167,8 @@ impl App {
             }
             if !words.is_empty() {
                 let remove = ui.add_enabled(!busy, egui::Button::new("Remove all"))
-                    .on_hover_text("Remove every word from the saved forced-word list");
-                if palette::confirm_action(&remove, "Remove all forced words?", "Remove all") {
+                    .on_hover_text("Remove every name you added");
+                if palette::confirm_action(&remove, "Remove all your names?", "Remove all") {
                     words.clear();
                 }
             }
@@ -3146,7 +3176,7 @@ impl App {
         if !self.user_words.is_empty() {
             ui.horizontal_wrapped(|ui| {
                 let n = self.user_words.len();
-                ui.label(format!("{n} forced:"));
+                ui.label(format!("Your names ({n}):"));
                 // Newest are appended last, so a collapsed list shows the tail.
                 let hidden = if collapse && !self.forced_expanded {
                     n.saturating_sub(FORCED_SHOWN)
@@ -3157,7 +3187,7 @@ impl App {
                     let b = egui::Button::new(icons::rich(ui, format!("{w} {X}"))).small();
                     if ui
                         .add_enabled(!busy, b)
-                        .on_hover_text("Stop forcing this word")
+                        .on_hover_text("Remove this name")
                         .clicked()
                     {
                         words.retain(|x| x != w);
@@ -3166,7 +3196,7 @@ impl App {
                 if hidden > 0 {
                     if ui
                         .add(egui::Button::new(format!("… {hidden} more")).small())
-                        .on_hover_text("Show every forced word (the newest are shown)")
+                        .on_hover_text("Show all your names (the newest are shown)")
                         .clicked()
                     {
                         self.forced_expanded = true;
@@ -3188,14 +3218,15 @@ impl App {
     fn forced_window(&mut self, ctx: &egui::Context) {
         let mut open = self.forced_window;
         let max_w = palette::popup_max_inner(ctx, palette::popup_bounds(ctx)).x;
-        palette::popup_window(ctx, "Forced words")
+        palette::popup_window(ctx, "Your names")
             .id(egui::Id::unique("forced-window"))
             .open(&mut open)
             .default_width(420.0_f32.min(max_w))
             .show(ctx, |ui| {
                 ui.label(
-                    "Each forced word always counts as one word in every book. Use it for a name the \
-                     segmenter splits or glues to its neighbours (蒋舸没, 蒋舸问). Saved between runs.",
+                    "Each name always counts as one word and is left out of the difficulty, in every book. \
+                     Add the names and terms 夜读 cuts apart or glues to the next word (蒋舸没, 蒋舸问). \
+                     The Names tab suggests them for the open book. Saved between runs.",
                 );
                 ui.add_space(4.0);
                 self.forced_words_ui(ui, ctx, false);
@@ -4364,6 +4395,7 @@ impl eframe::App for App {
         }
         self.app_dict
             .set_known(self.known.merged.clone(), self.known.marked_set.clone());
+        self.app_dict.set_forced(self.forced_set.clone());
         if self.reader.is_some() && self.shortcut_capture.is_some() {
             // While rebinding a shortcut in Settings over the reader, capture keys
             // before the reader processes them.
@@ -4414,6 +4446,7 @@ impl eframe::App for App {
                     changed
                 });
             }
+            self.apply_forced_toggles(&ctx);
             let Some(r) = &mut self.reader else { return };
             if r.take_notice_click() {
                 self.du_reload(&ctx);
@@ -4500,7 +4533,7 @@ impl eframe::App for App {
                                 ui.close();
                             }
                             if self.show_history && !self.user_words.is_empty()
-                                && ui.button("Forced words as user dictionary (TXT)…").clicked()
+                                && ui.button("Your names as user dictionary (TXT)…").clicked()
                                 && let Some(message) = save("dictionary.txt", "txt", self.user_words.join("\n") + "\n")
                             {
                                 self.toast = Some((message, ui.input(|i| i.time) + 3.0));
@@ -4531,7 +4564,7 @@ impl eframe::App for App {
                                 .collect();
                             msg = save(&format!("{stem}-unknown-words.txt"), "txt", list.join("\n") + "\n");
                         }
-                        if !self.user_words.is_empty() && ui.button("Forced words as user dictionary (TXT)…").clicked() {
+                        if !self.user_words.is_empty() && ui.button("Your names as user dictionary (TXT)…").clicked() {
                             msg = save(&format!("{stem}-dictionary.txt"), "txt", self.user_words.join("\n") + "\n");
                         }
                         ui.separator();
@@ -4626,9 +4659,9 @@ impl eframe::App for App {
                             self.rerun(&ctx, false);
                         }
 
-                        let hover = "Words always segmented as single words, saved between runs. Add them here or from the Suggested words tab.";
+                        let hover = "Names and terms always counted as one word and left out of the difficulty, in every book. Add them here, from the Names tab, or with the person button in the popup.";
                         if ui
-                            .selectable_label(self.forced_window, icons::rich(ui, format!("{BOOK_BOOKMARK} {}", plural(self.user_words.len() as u64, "forced word"))))
+                            .selectable_label(self.forced_window, icons::rich(ui, format!("{BOOK_BOOKMARK} {}", plural(self.user_words.len() as u64, "name"))))
                             .on_hover_text(self.shortcuts.hint(&ctx, Action::ForcedWords, hover))
                             .clicked()
                         {
@@ -4959,6 +4992,7 @@ impl eframe::App for App {
                 changed
             });
         }
+        self.apply_forced_toggles(&ctx);
         if let Some(err) = self.app_dict.save_if_dirty(&ctx) {
             self.set_error("dictionary", err);
         }
@@ -6408,8 +6442,12 @@ impl App {
             .unwrap_or(0);
         if rec > 0 {
             let msg = format!(
-                "{LIGHTBULB} Review {} in Suggested words for names and terms split by the segmenter.",
-                plural(rec as u64, "recommended candidate")
+                "{LIGHTBULB} {} cut wrongly in this book. Review them in Names.",
+                if rec == 1 {
+                    "1 likely name is".to_owned()
+                } else {
+                    format!("{} likely names are", fmt_int(rec as u64))
+                }
             );
             if ui
                 .link(icons::rich(ui, RichText::new(msg).color(palette::warn())))
@@ -6597,7 +6635,7 @@ impl App {
                         String::new()
                     };
                     let running_text = hapax_note + &format!(
-                        "Every occurrence counts, so frequent words weigh more. {} of {} known. Name occurrences left out: {} (from Forced words and recommended Suggested words). \
+                        "Every occurrence counts, so frequent words weigh more. {} of {} known. Name occurrences left out: {} (your names and the best guesses in Names). \
                          Of the running characters, {:.1}% are known.",
                         fmt_int(rw.known),
                         plural(rw.total, "word occurrence"),
@@ -7586,62 +7624,83 @@ impl App {
     }
 
     fn suggestions_tab(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
-        self.forced_words_ui(ui, ctx, true);
-        ui.separator();
+        ui.label(RichText::new("Names and terms in this book that 夜读 cuts wrongly.").strong());
+        ui.label(
+            "The word counter doesn't know this book's characters, places and made-up terms. It cuts them apart \
+             (蒋 + 舸) or glues them to the next word (蒋舸没). That fills Words with fragments and can make the book \
+             look harder than it is.",
+        );
+        ui.add_space(2.0);
+        ui.label(
+            "Tick the real names, then click Add as names. Each one then counts as a single word and is left out of \
+             the difficulty, in this book and every other. The ticked ones are 夜读's best guesses, and they already \
+             don't count against this book's difficulty. Adding them also fixes the word counts and keeps them for \
+             your other books. Untick anything that isn't a name. A name that's missing can be typed in below, or \
+             added while reading with the person button in the popup (N).",
+        );
+        ui.add_space(4.0);
+        // Your names stay pinned under the table, which scrolls above them.
+        egui::Panel::bottom("names-own")
+            .frame(egui::Frame::NONE.inner_margin(egui::Margin {
+                top: 6,
+                ..Default::default()
+            }))
+            .show(ui, |ui| {
+                ui.separator();
+                egui::ScrollArea::vertical()
+                    .id_salt("names-own-scroll")
+                    .max_height(160.0)
+                    .auto_shrink([false, true])
+                    .show(ui, |ui| self.forced_words_ui(ui, ctx, true));
+            });
         let Some(cands) = &self.suggestions else {
             ui.horizontal(|ui| {
                 palette::spinner(ui);
-                ui.label("Looking for book-specific words…");
+                ui.label("Looking for names in this book…");
             });
             return;
         };
-        ui.label(
-            "Strings that recur in this book, behave like single words (their parts rarely occur apart; many different \
-             characters appear on either side), but are split by the segmenter or glued to a neighbour (蒋舸没). These are \
-             mostly character names, places and in-world terms. Pre-ticked = high confidence (unknown to a general dictionary, \
-             and either the segmenter already gets it right part of the time or the statistical evidence is very strong). \
-             Applying forces the ticked strings to always count as one word; forced words are saved and apply to every book. \
-             A word missing here can be typed in above.",
-        );
-        ui.add_space(4.0);
         let n_sel = self.selected.len();
         let mut apply = false;
         ui.horizontal_wrapped(|ui| {
             if ui
                 .add_enabled(
                     n_sel > 0 && self.job.is_none(),
-                    egui::Button::new(icons::rich(ui, format!("{CHECK} Apply {n_sel} selected"))),
+                    egui::Button::new(icons::rich(ui, format!("{CHECK} Add {n_sel} as names"))),
                 )
-                .on_hover_text("Add all selected candidates to Forced words and reanalyse the book")
+                .on_hover_text("Add the ticked words to your names and analyse the book again")
                 .on_disabled_hover_text(
-                    "Select candidates and wait for any running analysis to finish",
+                    "Tick some words, and wait for any running analysis to finish",
                 )
                 .clicked()
             {
                 apply = true;
             }
-            if ui.button("Select recommended").clicked() {
+            if ui.button("Tick best guesses").clicked() {
                 self.selected = cands
                     .iter()
                     .filter(|c| c.recommended)
                     .map(|c| c.word.clone())
                     .collect();
             }
-            if ui.button("Select none").clicked() {
+            if ui.button("Untick all").clicked() {
                 self.selected.clear();
             }
+            let guesses = cands.iter().filter(|c| c.recommended).count() as u64;
             ui.label(format!(
-                "{} recommended{}",
-                fmt_int(cands.iter().filter(|c| c.recommended).count() as u64),
+                "{} best {}{}",
+                fmt_int(guesses),
+                if guesses == 1 { "guess" } else { "guesses" },
                 if self.user_words.is_empty() {
                     String::new()
                 } else {
-                    format!(
-                        " · {} already forced",
-                        plural(self.user_words.len() as u64, "word")
-                    )
+                    format!(" · {} added", plural(self.user_words.len() as u64, "name"))
                 }
             ));
+            ui.checkbox(&mut self.suggest_details, "Show details")
+                .on_hover_text(
+                    "Show the statistics behind the guesses: Dependency and Boundary freedom",
+                );
             info_button(ui, |ui| {
                 egui::Grid::new("suggest-columns")
                     .num_columns(2)
@@ -7657,7 +7716,7 @@ impl App {
         });
         ui.add(
             egui::TextEdit::singleline(&mut self.suggest_filter)
-                .hint_text("Filter suggested words")
+                .hint_text("Filter")
                 .desired_width(180.0),
         );
         let query = search::Query::new(&self.suggest_filter);
@@ -7703,17 +7762,18 @@ impl App {
         ui.label(format!(
             "{} of {}",
             fmt_int(rows.len() as u64),
-            plural(cands.len() as u64, "candidate")
+            plural(cands.len() as u64, "suggestion")
         ));
         if rows.is_empty() {
             ui.weak(if cands.is_empty() {
-                "No words suggested for these sections."
+                "No names found in these sections."
             } else {
-                "No suggested words match the filter."
+                "Nothing matches the filter."
             });
         }
         let mut sort = None;
         let check = CHECK.to_string();
+        let details = self.suggest_details;
         egui::ScrollArea::horizontal()
             .id_salt("suggest-table-hscroll")
             .auto_shrink([false, false])
@@ -7729,15 +7789,15 @@ impl App {
             .column(Column::exact(if merged.is_some() { fit(100.0) } else { 0.0 }))
             .column(Column::exact(fit(115.0)))
             .column(Column::exact(fit(110.0)))
-            .column(Column::exact(fit(115.0)))
-            .column(Column::exact(fit(155.0)))
+            .column(Column::exact(if details { fit(115.0) } else { 0.0 }))
+            .column(Column::exact(if details { fit(155.0) } else { 0.0 }))
             .column(Column::remainder().at_least(120.0))
             .header(fit(24.0), |mut h| {
                 let heads: [SortHead<'_, SuggestCol>; 9] = [
                     (
                         &check,
                         Some((SuggestCol::Selected, true)),
-                        "Ticked to apply as a forced word",
+                        "Ticked: added by Add as names",
                     ),
                     ("", None, ""),
                     (
@@ -7761,19 +7821,19 @@ impl App {
                         SUGGEST_COLUMNS[1].1,
                     ),
                     (
-                        SUGGEST_COLUMNS[2].0,
-                        Some((SuggestCol::Dependency, true)),
+                        if details { SUGGEST_COLUMNS[2].0 } else { "" },
+                        details.then_some((SuggestCol::Dependency, true)),
                         SUGGEST_COLUMNS[2].1,
                     ),
                     (
-                        SUGGEST_COLUMNS[3].0,
-                        Some((SuggestCol::BoundaryFreedom, true)),
+                        if details { SUGGEST_COLUMNS[3].0 } else { "" },
+                        details.then_some((SuggestCol::BoundaryFreedom, true)),
                         SUGGEST_COLUMNS[3].1,
                     ),
                     (
                         "Note",
                         Some((SuggestCol::Note, false)),
-                        "Recommended first, then other candidates, always split, and general words",
+                        "Best guesses first, then other suggestions, always cut apart, and common words",
                     ),
                 ];
                 for (t, c, tip) in heads {
@@ -7815,7 +7875,7 @@ impl App {
                             && ui
                                 .small_button("+")
                                 .on_hover_text(
-                                    "Mark as known (added to your known words, kept between runs). To keep a name whole, apply it instead.",
+                                    "Mark as known (added to your known words, kept between runs). For a name, tick it and click Add as names instead.",
                                 )
                                 .clicked()
                         {
@@ -7841,19 +7901,23 @@ impl App {
                         ));
                     });
                     row.col(|ui| {
-                        ui.label(format!("{:.2}", c.dependency));
+                        if details {
+                            ui.label(format!("{:.2}", c.dependency));
+                        }
                     });
                     row.col(|ui| {
-                        ui.label(format!("{:.1}", c.left_entropy.min(c.right_entropy)));
+                        if details {
+                            ui.label(format!("{:.1}", c.left_entropy.min(c.right_entropy)));
+                        }
                     });
                     row.col(|ui| {
                         if c.recommended {
-                            ui.label(RichText::new("recommended").color(palette::good()));
+                            ui.label(RichText::new("best guess").color(palette::good()));
                         } else if c.in_dictionary {
-                            ui.label(RichText::new("general word").weak())
+                            ui.label(RichText::new("common word").weak())
                                 .on_hover_text("In a general dictionary (jieba's or CC-CEDICT): the split is usually a granularity choice, not an error.");
                         } else if c.split_occurrences() == c.occurrences {
-                            ui.label(RichText::new("always split").weak())
+                            ui.label(RichText::new("always cut apart").weak())
                                 .on_hover_text("The segmenter never keeps this whole: often a set phrase or a compound its standard splits.");
                         }
                     });
@@ -7890,8 +7954,8 @@ impl App {
                 }
                 if r.user_words > 0 {
                     ui.label(format!(
-                        "• User dictionary: {} applied.",
-                        plural(r.user_words as u64, "word")
+                        "• Your names: {} applied.",
+                        plural(r.user_words as u64, "name")
                     ));
                 }
                 if r.known_words > 0 {
@@ -7949,7 +8013,7 @@ impl App {
                         } else {
                             "• This book was analysed just now; its counts are saved for the next time it is opened."
                         });
-                        ui.label("• A saved analysis is used only if the text, the segmenter and its model, the forced and known words and 夜读's analysis code are all unchanged. Including or excluding sections, Anki and vocabulary levels never need a new analysis.");
+                        ui.label("• A saved analysis is used only if the text, the segmenter and its model, your names and known words and 夜读's analysis code are all unchanged. Including or excluding sections, Anki and vocabulary levels never need a new analysis.");
                         ui.horizontal_wrapped(|ui| {
                             let (n, bytes) = self.cache_usage;
                             ui.label(format!(
@@ -7995,8 +8059,8 @@ const SUGGEST_COLUMNS: [(&str, &str); 4] = [
         "Times the string occurs in the included sections",
     ),
     (
-        "Wrong",
-        "Occurrences the segmenter did NOT keep as one word: split apart, or glued to a neighbour (蒋舸没). The word counts may already correct some of them",
+        "Cut wrongly",
+        "Occurrences not kept as one word: cut apart, or glued to a neighbour (蒋舸没). The word counts may already correct some of them",
     ),
     (
         "Dependency",
@@ -8015,7 +8079,7 @@ const METHOD: &[&str] = &[
     "TXT: encoding from BOM, strict UTF-8 validation, UTF-16 statistics, then chardetng (GBK is read as GB18030). Each line is a paragraph unless the file is detected as hard-wrapped.",
     "Words: there is no single correct segmentation of Chinese; different standards (PKU, CTB, MSR, AS) disagree on 5–15% of boundaries, and unique-word counts can differ by 20–40% between segmenters. Only tokens containing Chinese characters are counted as Chinese words. Character counts, by contrast, are exact.",
     "Segmenters (SIGHAN 2005 F1): LTP perceptron is best on Simplified text (MSR 87.7, PKU 95.2) and takes seconds; CKIP BERT is best on Traditional text (CityU 90.1, AS 97.9) and keeps character names together more consistently, but takes minutes per novel; jieba is fastest and least accurate (81–84). Auto picks LTP for Simplified and CKIP for Traditional.",
-    "Proper names are the main source of segmentation errors. Apply them from the Suggested words tab to force them as single words; forced words apply to every segmenter.",
+    "Proper names are the main source of segmentation errors. Add them from the Names tab (or the popup's person button) to count each as one word; your names apply to every segmenter and every book.",
     "Script folding for the segmenter only: Traditional text is folded to Simplified for LTP/jieba (character-level), and Simplified text to Traditional for CKIP (OpenCC phrase-level, e.g. 以后→以後), matching each model's training script. The conversion is length-preserving and all counts and lists keep the original characters.",
     "Sentences end at 。！？!?… (runs count once) or the end of a paragraph; a sentence must contain a letter or digit.",
     "Coverage = the number of most-frequent distinct characters/words whose occurrences add up to X% of all occurrences.",

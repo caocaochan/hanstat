@@ -194,6 +194,19 @@ impl AppDict {
             .map_or_else(Vec::new, Popup::take_known_toggles)
     }
 
+    /// The app's forced words (its user dictionary), each frame.
+    pub(crate) fn set_forced(&mut self, forced: Arc<HashSet<String>>) {
+        if let Some(popup) = &mut self.popup {
+            popup.set_forced(forced);
+        }
+    }
+
+    pub(crate) fn take_forced_toggles(&mut self) -> Vec<(String, bool)> {
+        self.popup
+            .as_mut()
+            .map_or_else(Vec::new, Popup::take_forced_toggles)
+    }
+
     pub(crate) fn set_book(&mut self, title: &str) {
         if let Some(popup) = &mut self.popup
             && self.book_title != title
@@ -348,16 +361,20 @@ impl AppDict {
             }
             return;
         }
-        let (up, down, mark) = ctx.input_mut(|i| {
+        let (up, down, mark, force) = ctx.input_mut(|i| {
             (
                 i.consume_key(egui::Modifiers::NONE, Key::ArrowUp),
                 i.consume_key(egui::Modifiers::NONE, Key::ArrowDown),
                 i.consume_key(egui::Modifiers::NONE, Key::A),
+                i.consume_key(egui::Modifiers::NONE, Key::N),
             )
         });
         popup.scroll_lines += down as i32 - up as i32;
         if mark {
             popup.toggle_first_known();
+        }
+        if force {
+            popup.toggle_first_forced();
         }
     }
 
@@ -670,6 +687,27 @@ mod tests {
             &mut label_rect,
         );
         assert_eq!(dict.take_known_toggles(), vec![("山川".to_owned(), true)]);
+
+        // N forces it as a name; again stops forcing it.
+        for _ in 0..2 {
+            run_step(
+                &mut dict,
+                &mut time,
+                vec![egui::Event::Key {
+                    key: Key::N,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                }],
+                egui::Modifiers::NONE,
+                &mut label_rect,
+            );
+        }
+        assert_eq!(
+            dict.take_forced_toggles(),
+            vec![("山川".to_owned(), true), ("山川".to_owned(), false)]
+        );
 
         // Pressing Esc closes the popup.
         run_step(
