@@ -211,6 +211,34 @@ impl Speech {
 /// An Azure region and key.
 type AzureClient = (String, String);
 
+/// Where a region's voice list is kept.
+fn voices_file(region: &str) -> PathBuf {
+    cache_root().join(format!("voices-{region}.json"))
+}
+
+/// The region's Chinese voices ([`azure::chinese_voices`]): the list kept
+/// from before, unless `refresh` or there is none; else asked of Azure
+/// (slow) and kept.
+pub(crate) fn azure_voices(
+    region: &str,
+    key: &str,
+    refresh: bool,
+) -> Result<Vec<azure::Voice>, String> {
+    let file = voices_file(region);
+    if !refresh
+        && let Ok(b) = std::fs::read(&file)
+        && let Ok(v) = serde_json::from_slice::<Vec<azure::Voice>>(&b)
+    {
+        return Ok(azure::chinese_voices(v));
+    }
+    let all = azure::Azure::new(region, key)
+        .voices()
+        .map_err(|e| e.to_string())?;
+    let _ = std::fs::create_dir_all(cache_root());
+    let _ = std::fs::write(&file, serde_json::to_vec(&all).unwrap_or_default());
+    Ok(azure::chinese_voices(all))
+}
+
 /// Audio for Anki cards, made the way read aloud reads: saved with the
 /// book's read-aloud clips (a sentence already heard costs nothing).
 pub struct CardVoice {
@@ -1082,9 +1110,8 @@ impl Tts {
         if !azure::valid_region(&region) {
             return;
         }
-        let file = cache_root().join(format!("voices-{region}.json"));
         if !refresh
-            && let Ok(b) = std::fs::read(&file)
+            && let Ok(b) = std::fs::read(voices_file(&region))
             && let Ok(v) = serde_json::from_slice::<Vec<azure::Voice>>(&b)
         {
             self.voices = Voices::Ready(azure::chinese_voices(v));
@@ -1097,15 +1124,7 @@ impl Tts {
         let _ = std::thread::Builder::new()
             .name("tts-voices".into())
             .spawn(move || {
-                let r = azure::Azure::new(&region, &key)
-                    .voices()
-                    .map_err(|e| e.to_string())
-                    .map(|all| {
-                        let _ = std::fs::create_dir_all(cache_root());
-                        let _ = std::fs::write(&file, serde_json::to_vec(&all).unwrap_or_default());
-                        azure::chinese_voices(all)
-                    });
-                let _ = tx.send(r);
+                let _ = tx.send(azure_voices(&region, &key, true));
                 repaint();
             });
         self.voices = Voices::Loading(rx);

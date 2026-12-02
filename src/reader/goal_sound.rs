@@ -91,7 +91,7 @@ pub(super) fn voice_settings(
 
 /// The reader's local voices, as (id, label): designed voices, then the
 /// built-in speakers, each once its model is downloaded.
-fn voices() -> Vec<(String, String)> {
+pub(super) fn voices() -> Vec<(String, String)> {
     let mut out = Vec::new();
     if local::design_downloaded()
         && let Ok(list) = local::VoiceStore::default().list_voices()
@@ -240,7 +240,7 @@ pub(crate) fn say_clip(clip: &'static [u8]) -> Arc<Voice> {
 
 /// Play what `pcm` gives (samples and their rate) on an output of its own,
 /// off the UI thread. Without a sound device it stays silent.
-fn say(pcm: impl FnOnce() -> (Vec<f32>, u32) + Send + 'static) -> Arc<Voice> {
+pub(super) fn say(pcm: impl FnOnce() -> (Vec<f32>, u32) + Send + 'static) -> Arc<Voice> {
     let voice = Arc::<Voice>::default();
     let v = voice.clone();
     let spawned = std::thread::Builder::new()

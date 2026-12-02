@@ -20,7 +20,7 @@
 //!   plus five exclusive Citrus-voiced quotes.
 
 use crate::palette;
-use crate::reader::{GoalCheer, Voice, clip_secs, say_clip};
+use crate::reader::{GoalCheer, MascotLine, Voice, clip_secs, say_clip, say_file};
 use eframe::egui::{
     self, Align2, Color32, CornerRadius, CursorIcon, FontId, Pos2, Rect, Sense, Stroke, Vec2, pos2,
     vec2,
@@ -344,6 +344,20 @@ pub(crate) struct Mascot {
     /// Whether he is as at night, and when he last started to change.
     night: Option<bool>,
     turned: Option<f64>,
+    /// The user's own lines ([`crate::reader::MascotLine`]), each said by the
+    /// mascots it was given to.
+    custom: Vec<MascotLine>,
+    /// Custom lines not said yet in this round, for this design, the next last.
+    custom_bag: Vec<usize>,
+    custom_bag_for: Option<MascotDesign>,
+    last_custom: Option<usize>,
+}
+
+/// A line to say: one of the mascot's own ([`line`]), or a custom one.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Pick {
+    Own(usize),
+    Custom(usize),
 }
 
 /// What [`Mascot::show`] did that has to be kept.
@@ -548,6 +562,42 @@ impl Mascot {
         i
     }
 
+    /// The user's lines changed.
+    pub(crate) fn set_custom(&mut self, lines: Vec<MascotLine>) {
+        self.custom = lines;
+        self.custom_bag.clear();
+        self.custom_bag_for = None;
+        self.last_custom = None;
+    }
+
+    /// The next line for `design`: when it was given custom lines, heads or
+    /// tails one of those (each once per round, never the same twice
+    /// running), else one of its own ([`Self::next_line_for`]).
+    fn next_pick(&mut self, design: MascotDesign) -> Pick {
+        let mine: Vec<usize> = (0..self.custom.len())
+            .filter(|&i| self.custom[i].mascots.contains(&design))
+            .collect();
+        if mine.is_empty() || (self.random() >> 33).is_multiple_of(2) {
+            return Pick::Own(self.next_line_for(design));
+        }
+        if self.custom_bag_for != Some(design) || self.custom_bag.is_empty() {
+            let mut bag = mine;
+            for i in (1..bag.len()).rev() {
+                let j = (self.random() % (i as u64 + 1)) as usize;
+                bag.swap(i, j);
+            }
+            if bag.last() == self.last_custom.as_ref() {
+                let n = bag.len();
+                bag.swap(0, n - 1);
+            }
+            self.custom_bag = bag;
+            self.custom_bag_for = Some(design);
+        }
+        let i = self.custom_bag.pop().unwrap_or(0);
+        self.last_custom = Some(i);
+        Pick::Custom(i)
+    }
+
     #[cfg(test)]
     fn next_line(&mut self) -> usize {
         self.next_line_for(MascotDesign::Design1)
@@ -558,14 +608,21 @@ impl Mascot {
         if let Some(v) = self.speech.take().and_then(|s| s.voice) {
             v.stop();
         }
-        let i = self.next_line_for(design);
-        let (text, clip) = line(design, i);
-        let secs = clip_secs(clip);
+        let (text, secs, voice) = match self.next_pick(design) {
+            Pick::Own(i) => {
+                let (text, clip) = line(design, i);
+                (text.to_owned(), clip_secs(clip), say_clip(clip))
+            }
+            Pick::Custom(i) => {
+                let l = &self.custom[i];
+                (l.text.clone(), l.secs, say_file(l.clip()))
+            }
+        };
         self.speech = Some(Speech {
-            text: text.to_owned(),
+            text,
             since: now,
             until: now + secs + 0.6,
-            voice: Some(say_clip(clip)),
+            voice: Some(voice),
             cheer: false,
         });
         self.quiet_since = Some(now);
@@ -588,6 +645,42 @@ impl Mascot {
     /// Clickable sprite thumbnails for picking which mascot is shown in the
     /// settings menu. Returns `true` when the choice changed.
     pub(crate) fn picker(&mut self, ui: &mut egui::Ui, selected: &mut MascotDesign) -> bool {
+        let now = *selected;
+        match self.tiles(ui, egui::Role::RadioButton, |d| d == now) {
+            Some(d) if d != now => {
+                *selected = d;
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// The same thumbnails, any number chosen: a click adds or removes one.
+    /// Returns `true` when `chosen` changed (kept in the designs' order).
+    pub(crate) fn multi_picker(
+        &mut self,
+        ui: &mut egui::Ui,
+        chosen: &mut Vec<MascotDesign>,
+    ) -> bool {
+        let Some(d) = self.tiles(ui, egui::Role::CheckBox, |d| chosen.contains(&d)) else {
+            return false;
+        };
+        if chosen.contains(&d) {
+            chosen.retain(|&c| c != d);
+        } else {
+            chosen.push(d);
+            chosen.sort_by_key(|c| MascotDesign::ALL.iter().position(|a| a == c));
+        }
+        true
+    }
+
+    /// A thumbnail per design, those `is_selected` outlined: the one clicked.
+    fn tiles(
+        &mut self,
+        ui: &mut egui::Ui,
+        role: egui::Role,
+        is_selected: impl Fn(MascotDesign) -> bool,
+    ) -> Option<MascotDesign> {
         let previews = self.previews.get_or_insert_with(|| {
             let ctx = ui.ctx();
             MascotDesign::ALL.map(|d| {
@@ -617,26 +710,20 @@ impl Mascot {
             Color32::from_white_alpha(120)
         };
 
-        let mut changed = false;
+        let mut clicked = None;
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
             for (i, d) in MascotDesign::ALL.into_iter().enumerate() {
-                let is_selected = *selected == d;
+                let is_selected = is_selected(d);
                 let (rect, response) = ui.allocate_exact_size(tile_size, Sense::click());
                 response.widget_info(|| {
-                    egui::WidgetInfo::selected(
-                        egui::Role::RadioButton,
-                        enabled,
-                        is_selected,
-                        d.label(),
-                    )
+                    egui::WidgetInfo::selected(role, enabled, is_selected, d.label())
                 });
                 if response.hovered() && enabled {
                     ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                 }
-                if response.clicked() && !is_selected {
-                    *selected = d;
-                    changed = true;
+                if response.clicked() {
+                    clicked = Some(d);
                 }
 
                 let fill = if is_selected {
@@ -669,7 +756,7 @@ impl Mascot {
                 p.image(previews[i].id(), img_rect, uv, tint);
             }
         });
-        changed
+        clicked
     }
 
     /// Stop talking: he is out of sight. (The goal's sound is the reader's.)
@@ -1244,6 +1331,46 @@ mod tests {
             }
         }
         assert_eq!(seen_wl.len(), WANGLIN_LINES.len());
+    }
+
+    #[test]
+    fn custom_lines_are_said_by_their_mascots_only() {
+        let custom = |text: &str, mascots: Vec<MascotDesign>| MascotLine {
+            id: text.into(),
+            text: text.into(),
+            voice: "speaker:vivian".into(),
+            voice_label: "Vivian".into(),
+            secs: 1.0,
+            mascots,
+        };
+        let mut m = Mascot::default();
+        m.set_custom(vec![
+            custom("a", vec![MascotDesign::Design1, MascotDesign::Design2]),
+            custom("b", vec![MascotDesign::Design2]),
+            custom("c", vec![MascotDesign::Design2]),
+        ]);
+        // Not given to Design 3: never said by it.
+        assert!((0..300).all(|_| matches!(m.next_pick(MascotDesign::Design3), Pick::Own(_))));
+        // Design 2: about half the time, each once a round, never twice running.
+        let (mut own, mut said, mut last) = (0, [0usize; 3], None);
+        for _ in 0..3000 {
+            match m.next_pick(MascotDesign::Design2) {
+                Pick::Own(_) => own += 1,
+                Pick::Custom(i) => {
+                    assert_ne!(Some(i), last, "the same twice running");
+                    last = Some(i);
+                    said[i] += 1;
+                }
+            }
+        }
+        assert!((1300..1700).contains(&own), "{own}");
+        assert!(said.iter().all(|n| (430..570).contains(n)), "{said:?}");
+        // Design 1 has only "a"; a line taken away is no longer said.
+        assert!((0..300).all(|_| m.next_pick(MascotDesign::Design1) != Pick::Custom(1)));
+        m.set_custom(vec![custom("a", vec![MascotDesign::Design1])]);
+        assert!((0..300).all(|_| matches!(m.next_pick(MascotDesign::Design2), Pick::Own(_))));
+        m.set_custom(Vec::new());
+        assert!((0..300).all(|_| matches!(m.next_pick(MascotDesign::Design1), Pick::Own(_))));
     }
 
     #[test]

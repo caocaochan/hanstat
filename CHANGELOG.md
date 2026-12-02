@@ -1,5 +1,11 @@
 # Changelog
 
+## [2026.12.02.10] - 2026-12-02
+
+### Added
+
+- **Custom mascot lines (Settings › Mascot › Custom lines).** Write a line of your own (up to 50 characters), choose any of your Azure voices or local voices (designed voices and the built-in speakers), and pick which mascots say it. The line is made once and kept. Mascots with custom lines say one of them on about half their clicks, and their own lines the rest of the time. Each line can be played again, given to other mascots, or deleted.
+
 ## [2026.12.02.09] - 2026-12-02
 
 ### Added

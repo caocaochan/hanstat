@@ -12,6 +12,7 @@ mod dicts_ui;
 pub(crate) mod epub;
 pub(crate) mod fonts;
 mod goal_sound;
+mod mascot_lines;
 pub(crate) use crate::icons;
 mod images;
 mod layout;
@@ -50,6 +51,7 @@ use std::sync::{Arc, Mutex};
 #[cfg(test)]
 pub(crate) use goal_sound::decode_clip;
 pub(crate) use goal_sound::{Voice, clip_secs, say_clip};
+pub(crate) use mascot_lines::{MascotLine, MascotLines, load as load_mascot_lines, say_file};
 #[cfg(test)]
 use popup::DictionarySession;
 pub(crate) use words::Setup as WordSetup;

@@ -868,6 +868,8 @@ struct App {
     ui_text_draft: Option<f32>,
     toast: Option<(String, f64)>,
     mascot: mascot::Mascot,
+    /// The mascot's custom lines and their window.
+    mascot_lines: reader::MascotLines,
     /// An image export being drawn: its message when done.
     image_job: Option<Receiver<String>>,
 
@@ -2018,7 +2020,12 @@ impl Default for App {
             style_weight_draft: None,
             ui_text_draft: None,
             toast: None,
-            mascot: mascot::Mascot::default(),
+            mascot: {
+                let mut m = mascot::Mascot::default();
+                m.set_custom(reader::load_mascot_lines());
+                m
+            },
+            mascot_lines: reader::MascotLines::new(reader::load_mascot_lines()),
             image_job: None,
             suggestions: None,
             suggest_rx: None,
@@ -3608,6 +3615,13 @@ impl App {
                     self.settings.mascot_pos = None;
                     changed = true;
                 }
+                if ui
+                    .button("Custom lines")
+                    .on_hover_text("Lines of your own, said by an Azure or local voice, for the mascots you choose")
+                    .clicked()
+                {
+                    self.mascot_lines.open(self.settings.mascot_design);
+                }
                 if changed && let Err(e) = self.settings.save() {
                     self.set_error("settings", e);
                 }
@@ -5070,6 +5084,9 @@ impl App {
         home: egui::Rect,
         reader: Option<mascot::InReader>,
     ) -> Option<f64> {
+        if self.mascot_lines.show(ctx, &mut self.mascot) {
+            self.mascot.set_custom(self.mascot_lines.lines().to_vec());
+        }
         if !self.settings.mascot {
             return None;
         }
