@@ -2838,7 +2838,14 @@ impl Reader {
 
         let stats_line = self.stats_line(crate::reading_stats::now());
         if let Some(line) = &stats_line {
-            let parts = Self::draw_vn_stats_line(ui, th, area, line, &small);
+            let parts = Self::draw_vn_stats_line(
+                ui,
+                th,
+                area,
+                line,
+                &small,
+                self.settings.bottom_bar.page_number,
+            );
             for (i, (r, hover, click)) in parts.into_iter().enumerate() {
                 let sense = if click {
                     egui::Sense::click()

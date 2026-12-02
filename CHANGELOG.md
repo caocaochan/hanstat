@@ -1,5 +1,11 @@
 # Changelog
 
+## [2026.12.02.13] - 2026-12-02
+
+### Fixed
+
+- **Reader: the bottom bar's chapter and book items use the room that's free.** With the page number off, the chapter and book part could only take half the page, even with nothing else on the bar, so the chapter's characters were dropped while the book's showed. It now gets the whole width when the page number is off, less the session part on the left when that's shown. With the page number on, it still stops short of it.
+
 ## [2026.12.02.12] - 2026-12-02
 
 ### Added

@@ -1082,7 +1082,9 @@ mod tests {
             scale_faces(&mut defs, scale);
             let ctx = egui::Context::default();
             ctx.set_fonts(defs);
-            let _ = ctx.run_ui(Default::default(), |_| {});
+            ctx.run_ui(Default::default(), |_| {})
+                .textures_delta
+                .clear();
             let width = |t: &str, id: FontId| {
                 ctx.fonts_mut(|f| {
                     f.layout_no_wrap(t.to_owned(), id, egui::Color32::WHITE)

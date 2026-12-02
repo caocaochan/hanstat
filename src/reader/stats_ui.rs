@@ -217,6 +217,60 @@ fn speed_source(c: &Cache, cpm: f32, by_hand: bool) -> (f64, &'static str, u8) {
     }
 }
 
+/// Gap between the line's left and right parts when nothing is between them.
+const ENDS_GAP: f32 = 24.0;
+
+/// The line's session part at the left of `span` and its chapter/book part
+/// at the right, each the longest text that fits, at height `y`. `clear`:
+/// where the folio's room starts and ends, which neither crosses; with no
+/// folio the session takes up to half and the rest is the right part's.
+fn draw_ends(
+    p: &egui::Painter,
+    th: &Theme,
+    font: &FontId,
+    line: &Line,
+    span: (f32, f32),
+    y: f32,
+    clear: Option<(f32, f32)>,
+) -> Vec<(Rect, String, bool)> {
+    let (x0, x1) = span;
+    let mut out = Vec::new();
+    let fit = |texts: &[&str], room: f32| -> Option<Arc<egui::Galley>> {
+        texts
+            .iter()
+            .filter(|s| !s.is_empty())
+            .map(|s| p.layout_no_wrap(s.to_string(), font.clone(), th.muted))
+            .find(|gal| gal.size().x <= room)
+    };
+    let left_room = match clear {
+        Some((l, _)) => l - x0,
+        None if line.right.is_some() => (x1 - x0 - ENDS_GAP) / 2.0,
+        None => x1 - x0,
+    };
+    let mut left_end = x0 - ENDS_GAP;
+    if let Some(gal) = fit(&[&line.left, &line.left_short], left_room) {
+        let pos = pos2(x0, y - gal.size().y / 2.0);
+        let r = Rect::from_min_size(pos, gal.size());
+        left_end = r.right();
+        p.galley(pos, gal, th.muted);
+        out.push((r, line.left_hover.clone(), true));
+    }
+    if let Some((texts, hover)) = &line.right {
+        let room = match clear {
+            Some((_, r)) => x1 - r,
+            None => x1 - left_end - ENDS_GAP,
+        };
+        let texts: Vec<&str> = texts.iter().map(String::as_str).collect();
+        if let Some(gal) = fit(&texts, room) {
+            let pos = pos2(x1 - gal.size().x, y - gal.size().y / 2.0);
+            let r = Rect::from_min_size(pos, gal.size());
+            p.galley(pos, gal, th.muted);
+            out.push((r, hover.clone(), false));
+        }
+    }
+    out
+}
+
 /// "<1 min", "42 min", "1 h 05 min".
 pub(crate) fn mins(secs: f64) -> String {
     let m = (secs.max(0.0) / 60.0).floor() as u64;
@@ -811,6 +865,7 @@ impl Reader {
 
     /// Draw the line under the pages; returns the clickable part (the
     /// session), the time-left part and the goal bar with their hover text.
+    /// `folio`: the page number is shown in the middle of each page.
     pub(super) fn draw_stats_line(
         ui: &egui::Ui,
         th: &Theme,
@@ -818,38 +873,22 @@ impl Reader {
         step: usize,
         line: &Line,
         font: &FontId,
+        folio: bool,
     ) -> Vec<(Rect, String, bool)> {
-        let p = ui.painter();
-        let mut out = Vec::new();
         let first = g.pages[0];
         let last = g.pages[step - 1];
         let y = first.bottom() - g.inset.y * 0.5;
-        // Half a page less the folio.
-        let room = first.width() / 2.0 - g.inset.x - 36.0;
-        let fit = |texts: &[&str]| -> Option<std::sync::Arc<egui::Galley>> {
-            texts
-                .iter()
-                .filter(|s| !s.is_empty())
-                .map(|s| p.layout_no_wrap(s.to_string(), font.clone(), th.muted))
-                .find(|gal| gal.size().x <= room)
-        };
-        if let Some(gal) = fit(&[&line.left, &line.left_short]) {
-            let pos = pos2(first.left() + g.inset.x, y - gal.size().y / 2.0);
-            let r = Rect::from_min_size(pos, gal.size());
-            p.galley(pos, gal, th.muted);
-            out.push((r, line.left_hover.clone(), true));
-        }
-        if let Some((texts, hover)) = &line.right
-            && let Some(gal) = fit(&texts.iter().map(String::as_str).collect::<Vec<_>>())
-        {
-            let pos = pos2(
-                last.right() - g.inset.x - gal.size().x,
-                y - gal.size().y / 2.0,
-            );
-            let r = Rect::from_min_size(pos, gal.size());
-            p.galley(pos, gal, th.muted);
-            out.push((r, hover.clone(), false));
-        }
+        // Clear of the folio: 36 points either side of each page's middle.
+        let clear = folio.then(|| (first.center().x - 36.0, last.center().x + 36.0));
+        let mut out = draw_ends(
+            ui.painter(),
+            th,
+            font,
+            line,
+            (first.left() + g.inset.x, last.right() - g.inset.x),
+            y,
+            clear,
+        );
         // Today's goal: a hairline along the foot of the pages, its hover
         // area the whole width and a few points taller, so it can be found.
         if let Some((f, hover)) = &line.goal {
@@ -857,7 +896,8 @@ impl Reader {
             let x1 = last.right();
             let yy = first.bottom() - 2.0;
             let r = Rect::from_min_max(pos2(x0, yy), pos2(x0 + (x1 - x0) * f, yy + 2.0));
-            p.rect_filled(r, 0.0, th.accent.gamma_multiply(0.75));
+            ui.painter()
+                .rect_filled(r, 0.0, th.accent.gamma_multiply(0.75));
             let area = Rect::from_min_max(pos2(x0, yy - 4.0), pos2(x1, first.bottom() + 2.0));
             out.push((area, hover.clone(), false));
         }
@@ -865,46 +905,34 @@ impl Reader {
     }
 
     /// Draw the session stats line cleanly along the foot of the Visual Novel
-    /// viewport (leaving center room for the slide counter).
+    /// viewport (leaving center room for the slide counter when `folio`).
     pub(super) fn draw_vn_stats_line(
         ui: &egui::Ui,
         th: &Theme,
         area: Rect,
         line: &Line,
         font: &FontId,
+        folio: bool,
     ) -> Vec<(Rect, String, bool)> {
-        let p = ui.painter();
-        let mut out = Vec::new();
         let pad_x = 24.0;
         let y = area.bottom() - 16.0;
-        let room = (area.width() / 2.0 - pad_x - 52.0).max(40.0);
-        let fit = |texts: &[&str]| -> Option<std::sync::Arc<egui::Galley>> {
-            texts
-                .iter()
-                .filter(|s| !s.is_empty())
-                .map(|s| p.layout_no_wrap(s.to_string(), font.clone(), th.muted))
-                .find(|gal| gal.size().x <= room)
-        };
-        if let Some(gal) = fit(&[&line.left, &line.left_short]) {
-            let pos = pos2(area.left() + pad_x, y - gal.size().y / 2.0);
-            let r = Rect::from_min_size(pos, gal.size());
-            p.galley(pos, gal, th.muted);
-            out.push((r, line.left_hover.clone(), true));
-        }
-        if let Some((texts, hover)) = &line.right
-            && let Some(gal) = fit(&texts.iter().map(String::as_str).collect::<Vec<_>>())
-        {
-            let pos = pos2(area.right() - pad_x - gal.size().x, y - gal.size().y / 2.0);
-            let r = Rect::from_min_size(pos, gal.size());
-            p.galley(pos, gal, th.muted);
-            out.push((r, hover.clone(), false));
-        }
+        let clear = folio.then(|| (area.center().x - 52.0, area.center().x + 52.0));
+        let mut out = draw_ends(
+            ui.painter(),
+            th,
+            font,
+            line,
+            (area.left() + pad_x, area.right() - pad_x),
+            y,
+            clear,
+        );
         if let Some((f, hover)) = &line.goal {
             let x0 = area.left();
             let x1 = area.right();
             let yy = area.bottom() - 2.0;
             let r = Rect::from_min_max(pos2(x0, yy), pos2(x0 + (x1 - x0) * f, yy + 2.0));
-            p.rect_filled(r, 0.0, th.accent.gamma_multiply(0.75));
+            ui.painter()
+                .rect_filled(r, 0.0, th.accent.gamma_multiply(0.75));
             let hit = Rect::from_min_max(pos2(x0, yy - 4.0), pos2(x1, area.bottom()));
             out.push((hit, hover.clone(), false));
         }
@@ -1370,5 +1398,78 @@ mod tests {
         assert_eq!(super::mins(3600.0 + 300.0), "1 h 05 min");
         assert_eq!(super::speed_text(300, 59.0), None);
         assert_eq!(super::speed_text(300, 60.0).as_deref(), Some("300/min"));
+    }
+
+    /// The chapter/book part takes the room that's free: all of it with no
+    /// session part and no folio (a user's bar showed only the book's part
+    /// with most of the width empty), only its half with the folio, and
+    /// what the session part leaves.
+    #[test]
+    fn line_ends_use_the_free_room() {
+        use super::{ENDS_GAP, Line, draw_ends};
+        use eframe::egui;
+        let full = "Chapter 746 / 4,912 · Book 746 / 579,375";
+        let line = |left: &str| Line {
+            left: left.to_owned(),
+            left_short: String::new(),
+            left_hover: String::new(),
+            right: Some((
+                vec![
+                    full.to_owned(),
+                    "Book 746 / 579,375".to_owned(),
+                    "Chapter 746 / 4,912".to_owned(),
+                ],
+                String::new(),
+            )),
+            goal: None,
+        };
+        let ctx = egui::Context::default();
+        let font = egui::FontId::proportional(14.0);
+        let mut shown = Vec::new();
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let th = super::super::theme::get(ui.ctx());
+            let p = ui.painter();
+            let w = |s: &str| {
+                p.layout_no_wrap(s.to_owned(), font.clone(), th.muted)
+                    .size()
+                    .x
+            };
+            let (wf, wl) = (w(full), w("12 min · 300 chars"));
+            // Wider than the full text, narrower than twice it.
+            let span = (0.0, wf * 1.5);
+            let mid = span.1 / 2.0;
+            let width =
+                |out: &[(egui::Rect, String, bool)]| out.iter().find(|o| !o.2).map(|o| o.0.width());
+            let run = |left: &str, clear| {
+                width(&draw_ends(p, &th, &font, &line(left), span, 10.0, clear))
+            };
+            shown.push((run("", None), wf));
+            shown.push((
+                run("", Some((mid - 36.0, mid + 36.0))),
+                w("Book 746 / 579,375"),
+            ));
+            // A session part narrower than the rest leaves room for the full text.
+            let roomy = (0.0, wl + ENDS_GAP + wf + 1.0);
+            shown.push((
+                width(&draw_ends(
+                    p,
+                    &th,
+                    &font,
+                    &line("12 min · 300 chars"),
+                    roomy,
+                    10.0,
+                    None,
+                )),
+                wf,
+            ));
+        });
+        out.textures_delta.clear();
+        for (i, (got, want)) in shown.into_iter().enumerate() {
+            let got = got.unwrap_or_else(|| panic!("case {i}: nothing drawn"));
+            assert!(
+                (got - want).abs() < 0.5,
+                "case {i}: {got} drawn, {want} expected"
+            );
+        }
     }
 }

@@ -2319,7 +2319,15 @@ impl Reader {
             // Clicking the session pauses or starts timing, or opens Stats when listening.
             if let Some(line) = &stats_line {
                 let small = egui::FontId::new((self.settings.size * 0.62).max(11.0), fonts::fixed(&ctx));
-                let parts = Self::draw_stats_line(ui, th, &g, step, line, &small);
+                let parts = Self::draw_stats_line(
+                    ui,
+                    th,
+                    &g,
+                    step,
+                    line,
+                    &small,
+                    self.settings.bottom_bar.page_number,
+                );
                 for (i, (r, hover, click)) in parts.into_iter().enumerate() {
                     let sense = if click {
                         egui::Sense::click()
