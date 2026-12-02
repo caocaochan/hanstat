@@ -15,6 +15,9 @@
 //! - Design 5: `spear-day.png` and `spear-night.png`, with male lines.
 //! - Design 6: `guqin-day.png` and `guqin-night.png`, with female lines.
 //! - Design 7: `archer-day.png` and `archer-night.png`, with female lines.
+//! - Design 8–11: white-haired Wang Lin (`仙逆`) variants (`wanglin-classic`,
+//!   `wanglin-ascendant`, `wanglin-demon`, `wanglin-purple`), with male lines
+//!   plus five exclusive Citrus-voiced quotes.
 
 use crate::palette;
 use crate::reader::{GoalCheer, Voice, clip_secs, say_clip};
@@ -55,6 +58,28 @@ fn sheet_bytes(design: MascotDesign, night: bool) -> &'static [u8] {
         (MascotDesign::Design6, true) => include_bytes!("../assets/mascot/guqin-night.png"),
         (MascotDesign::Design7, false) => include_bytes!("../assets/mascot/archer-day.png"),
         (MascotDesign::Design7, true) => include_bytes!("../assets/mascot/archer-night.png"),
+        (MascotDesign::Design8, false) => {
+            include_bytes!("../assets/mascot/wanglin-classic-day.png")
+        }
+        (MascotDesign::Design8, true) => {
+            include_bytes!("../assets/mascot/wanglin-classic-night.png")
+        }
+        (MascotDesign::Design9, false) => {
+            include_bytes!("../assets/mascot/wanglin-ascendant-day.png")
+        }
+        (MascotDesign::Design9, true) => {
+            include_bytes!("../assets/mascot/wanglin-ascendant-night.png")
+        }
+        (MascotDesign::Design10, false) => include_bytes!("../assets/mascot/wanglin-demon-day.png"),
+        (MascotDesign::Design10, true) => {
+            include_bytes!("../assets/mascot/wanglin-demon-night.png")
+        }
+        (MascotDesign::Design11, false) => {
+            include_bytes!("../assets/mascot/wanglin-purple-day.png")
+        }
+        (MascotDesign::Design11, true) => {
+            include_bytes!("../assets/mascot/wanglin-purple-night.png")
+        }
     }
 }
 
@@ -202,22 +227,70 @@ pub(crate) static LINES: &[(&str, &[u8])] = day_lines!("../assets/mascot/line-")
 /// What the mascot says at night only. There, every other line or so is one of these.
 pub(crate) static NIGHT_LINES: &[(&str, &[u8])] = night_lines!("../assets/mascot/line-");
 
-/// Design 2's clips, read by MascotFemale.
+/// Female voice clips, read by MascotFemale.
 static FEMALE_LINES: &[(&str, &[u8])] = day_lines!("../assets/mascot/female/line-");
 static FEMALE_NIGHT_LINES: &[(&str, &[u8])] = night_lines!("../assets/mascot/female/line-");
 
-/// Line `i` of day lines and then night lines, in `design`'s voice.
+/// Five famous quotes exclusive to the Wang Lin (`仙逆`) mascots, read by Citrus.
+pub(crate) static WANGLIN_LINES: &[(&str, &[u8])] = &[
+    (
+        "顺为凡，逆则仙，只在心中一念间。",
+        include_bytes!("../assets/mascot/wanglin/line-01.opus"),
+    ),
+    (
+        "我辈修士，何惜一战！",
+        include_bytes!("../assets/mascot/wanglin/line-02.opus"),
+    ),
+    (
+        "不要动，我带你去杀人。",
+        include_bytes!("../assets/mascot/wanglin/line-03.opus"),
+    ),
+    (
+        "三息内，还留在此地者，斩！",
+        include_bytes!("../assets/mascot/wanglin/line-04.opus"),
+    ),
+    (
+        "求的是一颗逆心，修的是一根逆骨！",
+        include_bytes!("../assets/mascot/wanglin/line-05.opus"),
+    ),
+];
+
+fn is_wanglin(design: MascotDesign) -> bool {
+    matches!(
+        design,
+        MascotDesign::Design8
+            | MascotDesign::Design9
+            | MascotDesign::Design10
+            | MascotDesign::Design11
+    )
+}
+
+/// Line `i` of day lines, night lines, and (for Wang Lin) exclusive quotes.
 fn line(design: MascotDesign, i: usize) -> (&'static str, &'static [u8]) {
     let (day, night) = match design {
         MascotDesign::Design1
         | MascotDesign::Design3
         | MascotDesign::Design4
-        | MascotDesign::Design5 => (LINES, NIGHT_LINES),
+        | MascotDesign::Design5
+        | MascotDesign::Design8
+        | MascotDesign::Design9
+        | MascotDesign::Design10
+        | MascotDesign::Design11 => (LINES, NIGHT_LINES),
         MascotDesign::Design2 | MascotDesign::Design6 | MascotDesign::Design7 => {
             (FEMALE_LINES, FEMALE_NIGHT_LINES)
         }
     };
-    day.iter().chain(night).nth(i).copied().unwrap_or(day[0])
+    let exclusive: &[(&str, &[u8])] = if is_wanglin(design) {
+        WANGLIN_LINES
+    } else {
+        &[]
+    };
+    day.iter()
+        .chain(night)
+        .chain(exclusive)
+        .nth(i)
+        .copied()
+        .unwrap_or(day[0])
 }
 
 /// He sways once every so many seconds, at this rate, and blinks between.
@@ -259,9 +332,9 @@ pub(crate) struct Mascot {
     /// Cached Frame 0 thumbnails for each design, loaded on demand for the settings picker.
     previews: Option<[egui::TextureHandle; MascotDesign::ALL.len()]>,
     speech: Option<Speech>,
-    /// Lines ([`line`]) not said yet in this round, the next one last: of
-    /// [`LINES`], and of [`NIGHT_LINES`].
-    bags: [Vec<usize>; 2],
+    /// Lines ([`line`]) not said yet in this round, the next one last:
+    /// 0 = day lines, 1 = night lines, 2 = character-exclusive lines.
+    bags: [Vec<usize>; 3],
     last: Option<usize>,
     seed: u64,
     /// While dragged: his corner from the pointer.
@@ -441,16 +514,24 @@ impl Mascot {
         self.seed
     }
 
-    /// The next line: each once, in a new order every round, never the same
-    /// twice running. At night, heads or tails, one of the night's own.
-    fn next_line(&mut self) -> usize {
-        let own = usize::from(self.night == Some(true) && (self.random() >> 33).is_multiple_of(2));
+    /// The next line for `design`: each once per bag in a new order every
+    /// round, never the same twice running. At night, heads or tails, one of
+    /// the night's own; for Wang Lin, roughly one in three is an exclusive quote.
+    fn next_line_for(&mut self, design: MascotDesign) -> usize {
+        let own = if is_wanglin(design) && (self.random() >> 33).is_multiple_of(3) {
+            2
+        } else if self.night == Some(true) && (self.random() >> 33).is_multiple_of(2) {
+            1
+        } else {
+            0
+        };
         if self.bags[own].is_empty() {
             let day = LINES.len();
-            let mut bag: Vec<usize> = if own == 1 {
-                (day..day + NIGHT_LINES.len()).collect()
-            } else {
-                (0..day).collect()
+            let night_end = day + NIGHT_LINES.len();
+            let mut bag: Vec<usize> = match own {
+                1 => (day..night_end).collect(),
+                2 => (night_end..night_end + WANGLIN_LINES.len()).collect(),
+                _ => (0..day).collect(),
             };
             for i in (1..bag.len()).rev() {
                 let j = (self.random() % (i as u64 + 1)) as usize;
@@ -467,12 +548,17 @@ impl Mascot {
         i
     }
 
+    #[cfg(test)]
+    fn next_line(&mut self) -> usize {
+        self.next_line_for(MascotDesign::Design1)
+    }
+
     /// Say a line; what was being said stops. Its seconds.
     fn say_line(&mut self, design: MascotDesign, now: f64) -> f64 {
         if let Some(v) = self.speech.take().and_then(|s| s.voice) {
             v.stop();
         }
-        let i = self.next_line();
+        let i = self.next_line_for(design);
         let (text, clip) = line(design, i);
         let secs = clip_secs(clip);
         self.speech = Some(Speech {
@@ -815,7 +901,11 @@ impl Mascot {
                 MascotDesign::Design3
                 | MascotDesign::Design4
                 | MascotDesign::Design5
-                | MascotDesign::Design7 => {
+                | MascotDesign::Design7
+                | MascotDesign::Design8
+                | MascotDesign::Design9
+                | MascotDesign::Design10
+                | MascotDesign::Design11 => {
                     glints(&painter, rect.min, px, quiet);
                 }
             }
@@ -1089,11 +1179,27 @@ mod tests {
                 assert!((0.2..1.0).contains(&peak), "{voice} {text}: peak {peak}");
             }
         }
-        let texts: std::collections::HashSet<_> =
-            LINES.iter().chain(NIGHT_LINES).map(|l| l.0).collect();
+        for (text, clip) in WANGLIN_LINES {
+            let (pcm, rate) = crate::reader::decode_clip(clip).unwrap();
+            let secs = pcm.len() as f32 / rate as f32;
+            assert!((0.3..=5.0).contains(&secs), "wanglin {text}: {secs} s");
+            let quick = clip_secs(clip);
+            assert!(
+                (quick - f64::from(secs)).abs() < 0.05,
+                "wanglin {text}: {quick}"
+            );
+            let peak = pcm.iter().fold(0f32, |m, s| m.max(s.abs()));
+            assert!((0.2..1.0).contains(&peak), "wanglin {text}: peak {peak}");
+        }
+        let texts: std::collections::HashSet<_> = LINES
+            .iter()
+            .chain(NIGHT_LINES)
+            .chain(WANGLIN_LINES)
+            .map(|l| l.0)
+            .collect();
         assert_eq!(
             texts.len(),
-            LINES.len() + NIGHT_LINES.len(),
+            LINES.len() + NIGHT_LINES.len() + WANGLIN_LINES.len(),
             "all different"
         );
         for d in [
@@ -1101,6 +1207,10 @@ mod tests {
             MascotDesign::Design3,
             MascotDesign::Design4,
             MascotDesign::Design5,
+            MascotDesign::Design8,
+            MascotDesign::Design9,
+            MascotDesign::Design10,
+            MascotDesign::Design11,
         ] {
             assert_eq!(line(d, 0), LINES[0], "{d:?}");
             assert_eq!(line(d, LINES.len()), NIGHT_LINES[0], "{d:?}");
@@ -1113,6 +1223,27 @@ mod tests {
             assert_eq!(line(d, 0), FEMALE_LINES[0], "{d:?}");
             assert_eq!(line(d, LINES.len()), FEMALE_NIGHT_LINES[0], "{d:?}");
         }
+        let wl_start = LINES.len() + NIGHT_LINES.len();
+        for d in [
+            MascotDesign::Design8,
+            MascotDesign::Design9,
+            MascotDesign::Design10,
+            MascotDesign::Design11,
+        ] {
+            assert_eq!(line(d, wl_start), WANGLIN_LINES[0], "{d:?}");
+            assert_eq!(line(d, wl_start + 4), WANGLIN_LINES[4], "{d:?}");
+        }
+        // Exclusive lines are not said by other mascots.
+        assert_eq!(line(MascotDesign::Design1, wl_start), LINES[0]);
+        let mut m = Mascot::default();
+        let mut seen_wl = std::collections::HashSet::new();
+        for _ in 0..120 {
+            let i = m.next_line_for(MascotDesign::Design8);
+            if i >= wl_start {
+                seen_wl.insert(i - wl_start);
+            }
+        }
+        assert_eq!(seen_wl.len(), WANGLIN_LINES.len());
     }
 
     #[test]

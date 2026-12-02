@@ -3430,6 +3430,45 @@ fn mascot_takes() {
     }
 }
 
+/// Takes of Wang Lin's exclusive mascot lines ([`crate::mascot::WANGLIN_LINES`])
+/// read by Citrus, using the same trimming and Opus encoding as [`mascot_takes`].
+#[test]
+#[ignore]
+fn wanglin_takes() {
+    let dir = std::path::PathBuf::from(env("CHEER_DIR").expect("set CHEER_DIR"));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut s = tts::local::LocalSettings {
+        designed: Some(env("CHEER_VOICE").expect("set CHEER_VOICE")),
+        temperature: 0.7,
+        sub_temperature: 0.8,
+        ..Default::default()
+    };
+    let n: u32 = env("CHEER_TAKES").and_then(|v| v.parse().ok()).unwrap_or(3);
+    for (i, (text, _)) in crate::mascot::WANGLIN_LINES.iter().enumerate() {
+        for take in 0..n {
+            s.seed = take;
+            let pcm = tts::local::preview(text, &s).unwrap();
+            let rate = tts::opus::RATE as usize;
+            let loud = |x: &i16| x.unsigned_abs() > 200;
+            let a = pcm.iter().position(loud).unwrap_or(0);
+            let z = pcm.iter().rposition(loud).unwrap_or(pcm.len() - 1);
+            let end = (z + rate * 120 / 1000).min(pcm.len());
+            let pcm = &pcm[a.saturating_sub(rate * 40 / 1000)..end];
+            let name = format!("wl-{:02}-{take}", i + 1);
+            write_pcm_wav(&dir.join(format!("{name}.wav")), pcm, tts::opus::RATE);
+            let ogg = tts::opus::encode(pcm).unwrap();
+            std::fs::write(dir.join(format!("{name}.opus")), &ogg).unwrap();
+            let peak = pcm.iter().map(|x| x.unsigned_abs()).max().unwrap_or(0);
+            eprintln!(
+                "{name}: {:.2} s, peak {:.3}, {} B {text}",
+                pcm.len() as f64 / rate as f64,
+                f32::from(peak) / 32768.0,
+                ogg.len()
+            );
+        }
+    }
+}
+
 /// How well local-voice chunks are cut into sentences, on real audio: the
 /// chunks of `CUT_SPINES` (comma-separated, at most `CUT_CHUNKS` each, 12 by
 /// default) are made once with the model in `HANSTAT_MODEL_DIR` and kept in

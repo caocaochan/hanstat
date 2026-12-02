@@ -1,5 +1,11 @@
 # Changelog
 
+## [2026.12.02.08] - 2026-12-02
+
+### Added
+
+- **Four white-haired Wang Lin (`仙逆`) mascots with exclusive voice lines (Settings › Mascot).** Choose from four canonical white-haired variants in the sprite picker—Black & Silver Classic (Heaven Defying Bead `天逆珠`), Ascendant White & Gold (Golden Spirit Sword), Demon Spirit Land Crimson-Black (One-Billion Soul Banner `尊魂幡`), and Purple Division Seventh Disciple (Spirit Gourd `仙葫芦`)—each with day and night (`囊萤夜读`) sheets, male voice lines, and five exclusive famous quotes from *Renegade Immortal* voiced by Citrus.
+
 ## [2026.12.02.07] - 2026-12-02
 
 ### Added
