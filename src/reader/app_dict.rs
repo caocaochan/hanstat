@@ -126,14 +126,17 @@ impl AppDict {
         } else {
             let key_held = ctx.input(|i| lookup_key.held(&i.modifiers));
             let text_focused = ctx.text_edit_focused();
+            // egui sends modifier keys as key events too (Key::ShiftLeft…):
+            // the lookup key's own press, and its auto-repeat, aren't other keys.
             let other_key = text_focused
                 || ctx.input(|i| {
                     i.pointer.any_pressed()
-                        || i.events.iter().any(|e| {
-                            matches!(
-                                e,
-                                egui::Event::Key { pressed: true, .. } | egui::Event::Text(_)
-                            )
+                        || i.events.iter().any(|e| match e {
+                            egui::Event::Key {
+                                key, pressed: true, ..
+                            } => !crate::shortcuts::is_modifier_key(*key),
+                            egui::Event::Text(_) => true,
+                            _ => false,
                         })
                 });
             if key_held && !self.prev_key_held {
@@ -950,18 +953,39 @@ mod tests {
         );
 
         // Pressing Shift again on the same spot closes the popup on release.
+        // As from winit: Shift is also a key event (ShiftLeft), repeated while held.
+        let shift_key = |pressed: bool, repeat: bool| egui::Event::Key {
+            key: Key::ShiftLeft,
+            physical_key: Some(Key::ShiftLeft),
+            pressed,
+            repeat,
+            modifiers: if pressed {
+                egui::Modifiers::SHIFT
+            } else {
+                egui::Modifiers::NONE
+            },
+        };
+        for (n, ev) in [shift_key(true, false), shift_key(true, true)]
+            .into_iter()
+            .enumerate()
+        {
+            run_step(
+                &mut dict,
+                &mut time,
+                vec![ev],
+                egui::Modifiers::SHIFT,
+                &mut label1_rect,
+                &mut label2_rect,
+            );
+            assert!(
+                dict.is_open(),
+                "held Shift (frame {n}) keeps the popup open"
+            );
+        }
         run_step(
             &mut dict,
             &mut time,
-            vec![],
-            egui::Modifiers::SHIFT,
-            &mut label1_rect,
-            &mut label2_rect,
-        );
-        run_step(
-            &mut dict,
-            &mut time,
-            vec![],
+            vec![shift_key(false, false)],
             egui::Modifiers::NONE,
             &mut label1_rect,
             &mut label2_rect,

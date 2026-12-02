@@ -81,6 +81,11 @@ use tree::Chapter;
 
 use theme::Theme;
 
+/// Wheel movement that turns a page, in points (one notch of a mouse wheel).
+const WHEEL_PAGE: f32 = 60.0;
+/// A wheel pause this long (seconds) starts the count toward a page turn again.
+const WHEEL_PAUSE: f64 = 0.4;
+
 /// Characters of text in the EPUB file `path` as the reader counts them:
 /// what its places' offsets are counted in (the reading path turns a place
 /// into a share of the file with it).
@@ -396,7 +401,10 @@ pub struct Reader {
     /// When the reading position first changed in memory without a DB flush yet.
     position_dirty_at: Option<f64>,
     prev_style: Option<(egui::Theme, Arc<egui::Style>)>,
+    /// Wheel movement toward the next page turn, in points.
     scroll: f32,
+    /// When the wheel last moved (a pause starts the count again).
+    scroll_at: f64,
     resized_at: f64,
     last_geom: Option<Geometry>,
     /// The geometry the laid-out pages were made for (kept while the
@@ -672,6 +680,7 @@ impl Reader {
             position_dirty_at: None,
             prev_style: Some((theme, prev)),
             scroll: 0.0,
+            scroll_at: 0.0,
             resized_at: 0.0,
             last_geom: None,
             drawn: None,
@@ -2484,8 +2493,9 @@ impl Reader {
                         .map(|e| match e {
                             egui::Event::MouseWheel { unit, delta, .. } => match unit {
                                 egui::MouseWheelUnit::Point => delta.y,
-                                egui::MouseWheelUnit::Line => delta.y * 40.0,
-                                egui::MouseWheelUnit::Page => delta.y * 400.0,
+                                // One wheel notch is one line: one page.
+                                egui::MouseWheelUnit::Line => delta.y * WHEEL_PAGE,
+                                egui::MouseWheelUnit::Page => delta.y * WHEEL_PAGE * 10.0,
                             },
                             _ => 0.0,
                         })
@@ -2590,8 +2600,15 @@ impl Reader {
                 open = false;
             }
             if self.settings.mouse_wheel {
-                self.scroll += wheel;
-                if self.scroll.abs() >= 60.0 {
+                if wheel != 0.0 {
+                    // After a pause, or the other way, the count starts again.
+                    if now - self.scroll_at > WHEEL_PAUSE || self.scroll * wheel < 0.0 {
+                        self.scroll = 0.0;
+                    }
+                    self.scroll_at = now;
+                    self.scroll += wheel;
+                }
+                if self.scroll.abs() >= WHEEL_PAGE {
                     if is_vn {
                         if self.scroll < 0.0 {
                             self.vn_next(now);
@@ -2606,8 +2623,6 @@ impl Reader {
                         }
                     }
                     self.scroll = 0.0;
-                } else if wheel == 0.0 {
-                    self.scroll *= 0.8;
                 }
             } else {
                 self.scroll = 0.0;
@@ -5309,9 +5324,10 @@ mod position_tests {
             open
         };
 
-        let wheel_down = egui::Event::MouseWheel {
+        // One notch of a mouse wheel, as winit reports it on Windows.
+        let notch = |y: f32| egui::Event::MouseWheel {
             unit: egui::MouseWheelUnit::Line,
-            delta: vec2(0.0, -2.0),
+            delta: vec2(0.0, y),
             phase: egui::TouchPhase::Move,
             source: egui::MouseWheelSource::Unknown,
             modifiers: egui::Modifiers::NONE,
@@ -5319,13 +5335,23 @@ mod position_tests {
 
         // Mouse wheel disabled: wheel does NOT turn page.
         r.settings.mouse_wheel = false;
-        send(&mut r, vec![wheel_down.clone()]);
+        send(&mut r, vec![notch(-1.0)]);
         assert_eq!(r.page, 0, "wheel disabled must not turn page");
 
-        // Mouse wheel enabled: wheel turns page forward.
+        // Mouse wheel enabled: each single notch turns a page.
         r.settings.mouse_wheel = true;
-        send(&mut r, vec![wheel_down]);
-        assert_eq!(r.page, 1, "wheel enabled turns page forward");
+        send(&mut r, vec![notch(-1.0)]);
+        assert_eq!(r.page, 1, "one notch down turns page forward");
+        for _ in 0..10 {
+            send(&mut r, vec![]);
+        }
+        send(&mut r, vec![notch(1.0)]);
+        assert_eq!(r.page, 0, "one notch up turns page back");
+        // A precise wheel's half notches add up to a page.
+        send(&mut r, vec![notch(-0.5)]);
+        assert_eq!(r.page, 0, "half a notch doesn't turn yet");
+        send(&mut r, vec![notch(-0.5)]);
+        assert_eq!(r.page, 1, "two half notches turn a page");
 
         // Margin clicks disabled: clicking right margin does NOT turn page.
         let g = r.drawn.unwrap();

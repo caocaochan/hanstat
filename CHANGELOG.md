@@ -1,5 +1,13 @@
 # Changelog
 
+## [2026.12.02.04] - 2026-12-02
+
+### Fixed
+
+- **Pressing the lookup key again closes the popup dictionary.** Pressing and releasing Shift (or your chosen lookup key) while the popup is open now dismisses it, as intended in 2026.12.02.02. The key's own press was counted as "another key", which kept the popup open.
+- **"Mouse wheel turns pages" works with an ordinary mouse wheel.** Each notch now turns one page (or VN slide). Previously a single notch fell short of a page turn, so the wheel seemed to do nothing unless it was spun fast. Smooth-scrolling wheels and touchpads still add up their movement to a page.
+- **Choosing a shortcut that starts with Ctrl, Shift or Alt records the whole combination.** Holding Ctrl and then pressing F now records Ctrl+F, instead of being taken as the Ctrl key on its own.
+
 ## [2026.12.02.03] - 2026-12-02
 
 ### Changed

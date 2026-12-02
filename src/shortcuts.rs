@@ -391,10 +391,27 @@ pub enum Captured {
     Refused(String),
 }
 
-/// The keys pressed while choosing them; takes every key and text event this
-/// frame so that they don't act on anything else.
-pub fn capture(ctx: &egui::Context) -> Captured {
-    let first = ctx.input_mut(|i| {
+/// Shift, Ctrl, Alt or the Windows key (either side). egui 0.37 sends these
+/// as key events of their own (`Key::ShiftLeft`…) when pressed alone.
+pub fn is_modifier_key(key: Key) -> bool {
+    matches!(
+        key,
+        Key::ShiftLeft
+            | Key::ShiftRight
+            | Key::ControlLeft
+            | Key::ControlRight
+            | Key::AltLeft
+            | Key::AltRight
+            | Key::SuperLeft
+            | Key::SuperRight
+    )
+}
+
+/// The first key pressed this frame (with its modifiers), not counting a
+/// modifier pressed on its own (Ctrl before the F of Ctrl+F); takes every key
+/// and text event so that they don't act on anything else.
+fn take_first_press(ctx: &egui::Context) -> Option<KeyboardShortcut> {
+    ctx.input_mut(|i| {
         let first = i.events.iter().find_map(|e| match e {
             Event::Key {
                 key,
@@ -402,7 +419,7 @@ pub fn capture(ctx: &egui::Context) -> Captured {
                 repeat: false,
                 modifiers,
                 ..
-            } => Some(KeyboardShortcut::new(pattern(*modifiers), *key)),
+            } if !is_modifier_key(*key) => Some(KeyboardShortcut::new(pattern(*modifiers), *key)),
             _ => None,
         });
         i.events.retain(|e| {
@@ -412,7 +429,13 @@ pub fn capture(ctx: &egui::Context) -> Captured {
             )
         });
         first
-    });
+    })
+}
+
+/// The keys pressed while choosing them; takes every key and text event this
+/// frame so that they don't act on anything else.
+pub fn capture(ctx: &egui::Context) -> Captured {
+    let first = take_first_press(ctx);
     let Some(k) = first else {
         return Captured::Waiting;
     };
@@ -428,25 +451,7 @@ pub fn capture(ctx: &egui::Context) -> Captured {
 /// Capture a key press for a reader shortcut (allows plain navigation keys
 /// such as arrows, Space, Enter, Backspace, PageUp/Down, Home/End).
 pub fn capture_reader(ctx: &egui::Context) -> Captured {
-    let first = ctx.input_mut(|i| {
-        let first = i.events.iter().find_map(|e| match e {
-            Event::Key {
-                key,
-                pressed: true,
-                repeat: false,
-                modifiers,
-                ..
-            } => Some(KeyboardShortcut::new(pattern(*modifiers), *key)),
-            _ => None,
-        });
-        i.events.retain(|e| {
-            !matches!(
-                e,
-                Event::Key { .. } | Event::Text(_) | Event::Copy | Event::Cut | Event::Paste(_)
-            )
-        });
-        first
-    });
+    let first = take_first_press(ctx);
     let Some(k) = first else {
         return Captured::Waiting;
     };
@@ -972,6 +977,58 @@ mod tests {
         assert!(consume(&mut i, k));
         assert!(i.events.is_empty());
         assert_eq!(pattern(windows_ctrl), Modifiers::COMMAND);
+    }
+
+    #[test]
+    fn capture_skips_modifiers_pressed_alone() {
+        let windows_ctrl = Modifiers {
+            ctrl: true,
+            command: true,
+            ..Modifiers::NONE
+        };
+        let key = |key, pressed, repeat| Event::Key {
+            key,
+            physical_key: Some(key),
+            pressed,
+            repeat,
+            modifiers: windows_ctrl,
+        };
+        // A fresh context for each: egui counts a key not let go as repeating.
+        let frame = |ctx: &egui::Context, events: Vec<Event>, reader: bool| {
+            let mut got = Captured::Waiting;
+            let mut out = ctx.run_ui(
+                egui::RawInput {
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    got = if reader {
+                        capture_reader(ui.ctx())
+                    } else {
+                        capture(ui.ctx())
+                    };
+                },
+            );
+            out.textures_delta.clear();
+            got
+        };
+        let ctrl_f = KeyboardShortcut::new(Modifiers::COMMAND, Key::F);
+        for reader in [false, true] {
+            let ctx = egui::Context::default();
+            // As from winit: Ctrl goes down (and repeats) before F.
+            assert!(matches!(
+                frame(&ctx, vec![key(Key::ControlLeft, true, false)], reader),
+                Captured::Waiting
+            ));
+            assert!(matches!(
+                frame(&ctx, vec![key(Key::ControlLeft, true, true)], reader),
+                Captured::Waiting
+            ));
+            assert!(
+                matches!(frame(&ctx, vec![key(Key::F, true, false)], reader), Captured::Keys(k) if k == ctrl_f),
+                "Ctrl then F is Ctrl+F (reader: {reader})"
+            );
+        }
     }
 
     #[test]
