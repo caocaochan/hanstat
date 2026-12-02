@@ -39,21 +39,3 @@ Keep these constraints in mind so your sheets pass automated checks:
 - **Settings thumbnail crop:** The mascot picker crops **Row 0, Frame 0** of the day sheet to `x = 4..65`, `y = 5..75` (`62 × 71 px`), which must also contain > 800 non-transparent pixels. Center your character comfortably inside that box, with the head in the upper middle so speech bubbles line up beside it.
 
 ## 4. Submitting your sprite sheets
-
-### Art only (no Rust needed)
-
-Open a GitHub issue or pull request with `<name>-day.png` and `<name>-night.png` attached, and let us know:
-
-1. **Voice:** built-in **male** or **female** lines.
-2. **Row 8 daytime effect:** rising **musical notes** or **sparkle glints**.
-3. **Attribution & licence:** confirm it is your own work (or state its licence / fan-art credit).
-
-### Full pull request
-
-1. Add `<name>-day.png` and `<name>-night.png` to `assets/mascot/`.
-2. Add a new variant to `MascotDesign` (plus `ALL` and `label`) in [src/settings.rs](../../src/settings.rs).
-3. Register the sheets, voice set (`line`), daytime Row 8 effect (`notes` vs `glints`), and voice-mapping test in [src/mascot.rs](../../src/mascot.rs).
-4. Verify everything passes:
-   ```sh
-   cargo test mascot
-   ```
