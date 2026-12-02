@@ -1304,13 +1304,58 @@ impl Reader {
                 .cached_chapter(self.spine, self.settings.vn.slice_opts())
                 .and_then(|vn| vn.slide_first_src(self.vn.slide)),
         };
-        self.target = Some(match src {
-            Some(src) => Target::ReflowSrc {
+        // Read aloud with the view following it: open at the sentence heard
+        // (not the page's or card's start), so the new view keeps following.
+        let spoken = (self.tts.active() && self.tts.last_visible)
+            .then(|| self.tts.at())
+            .flatten()
+            .filter(|(spine, _)| *spine == self.spine)
+            .map(|(_, r)| r.start);
+        self.target = Some(match (spoken, src) {
+            (Some(spoken), _) => {
+                self.tts.last_visible = true;
+                self.tts.last_at = None;
+                Target::Src(spoken)
+            }
+            (None, Some(src)) => Target::ReflowSrc {
                 offset: self.offset,
                 src,
             },
-            None => Target::Offset(self.offset),
+            (None, None) => Target::Offset(self.offset),
         });
+        self.vn_fit_reading_stop(spoken.or(src));
+    }
+
+    /// Fit the reading under way to the view: in Visual Novel mode with
+    /// "Speak each line and wait", stop at the end of the card holding the
+    /// sentence heard (or, before one is, character `src` of this chapter);
+    /// otherwise read on.
+    pub(super) fn vn_fit_reading_stop(&mut self, src: Option<u32>) {
+        if !self.tts.active() {
+            return;
+        }
+        if self.settings.view_mode != ViewMode::VisualNovel || !self.settings.vn.voice_on_step {
+            self.tts.set_stop_at(None);
+            return;
+        }
+        let Some((spine, src)) = self
+            .tts
+            .at()
+            .map(|(spine, r)| (spine, r.start))
+            .or(src.map(|src| (self.spine, src)))
+        else {
+            return;
+        };
+        let Some((_, vn)) = self.vn_chapter(spine) else {
+            return;
+        };
+        if let Some(end) = vn
+            .slide_of_src(src)
+            .and_then(|i| vn.slides.get(i))
+            .and_then(|s| s.text_src())
+        {
+            self.tts.set_stop_at(Some((spine, end.end)));
+        }
     }
 
     /// Keep the exact slide when VN grouping/dialogue-splitting settings change.

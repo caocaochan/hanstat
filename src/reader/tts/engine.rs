@@ -518,6 +518,10 @@ pub enum Cmd {
     Pause,
     Resume,
     Stop,
+    /// Change where the reading under way stops (as `Play`'s `stop_at`,
+    /// in chapter `spine`), or with `None` read on, without starting the
+    /// sentence heard again.
+    StopAt(Option<(usize, u32)>),
     /// Go back (negative) or forward by sentences from the one heard.
     Step(i32),
     /// The playback speed (1.0: as made).
@@ -998,6 +1002,7 @@ impl Player {
                 self.state = State::Loading;
             }
             Cmd::Step(by) => self.step_by(by),
+            Cmd::StopAt(end) => self.set_stop_at(end),
             Cmd::Playback(speed) => self.set_playback(speed),
             Cmd::Pause => {
                 if matches!(self.state, State::Loading | State::Playing) {
@@ -1126,6 +1131,78 @@ impl Player {
         self.cursor = Some(at);
         self.heard = Some(at);
         self.resume_at = Some((at, frac));
+        if self.state == State::Playing {
+            self.state = State::Loading;
+        }
+    }
+
+    /// Whether sentence `at` lies at or past the stop (if any).
+    fn past_stop(&mut self, at: (usize, usize)) -> bool {
+        let Some((end_spine, end_src)) = self.stop_at else {
+            return false;
+        };
+        at.0 != end_spine
+            || self
+                .sentences(at.0)
+                .and_then(|s| s.get(at.1).cloned())
+                .is_none_or(|r| r.start >= end_src)
+    }
+
+    /// Move the stop of the reading under way. Sentences already queued
+    /// past a new stop are taken off the device, and the one heard goes on
+    /// from where it was; lifting the stop after the last sentence before
+    /// it was queued reads on from the next.
+    fn set_stop_at(&mut self, end: Option<(usize, u32)>) {
+        if end == self.stop_at {
+            return;
+        }
+        self.stop_at = end;
+        if !matches!(self.state, State::Loading | State::Playing | State::Paused) {
+            return;
+        }
+        let Some(o) = &self.output else { return };
+        let progress = o.progress();
+        let mut queued: Vec<(usize, usize)> =
+            self.queued.values().map(|q| (q.spine, q.idx)).collect();
+        queued.sort_unstable();
+        let heard = progress
+            .and_then(|(id, _)| self.queued.get(&id))
+            .map(|q| (q.spine, q.idx));
+        if end.is_none() {
+            if self.cursor.is_none()
+                && let Some(last) = queued.last().copied().or(self.heard)
+            {
+                self.cursor = Some((last.0, last.1 + 1));
+                self.asked = None;
+            }
+            return;
+        }
+        let past: Vec<(usize, usize)> = queued
+            .iter()
+            .copied()
+            .filter(|&at| Some(at) != heard)
+            .filter(|&at| self.past_stop(at))
+            .collect();
+        if past.is_empty() {
+            return;
+        }
+        // Queued again from the sentence heard (or the first waiting).
+        let Some(from) = heard.or(queued.first().copied()) else {
+            return;
+        };
+        let frac = if heard.is_some() {
+            progress.map_or(0.0, |p| p.1)
+        } else {
+            0.0
+        };
+        let o = self.output.as_ref().unwrap();
+        o.clear();
+        self.queued.clear();
+        self.cursor = Some(from);
+        if heard.is_some() {
+            self.heard = Some(from);
+        }
+        self.resume_at = Some((from, frac));
         if self.state == State::Playing {
             self.state = State::Loading;
         }
@@ -1287,21 +1364,14 @@ impl Player {
                 Some(Some(a)) => a,
             };
             self.cursor = Some(at);
-            if let Some((end_spine, end_src)) = self.stop_at {
-                let past = at.0 != end_spine
-                    || self
-                        .sentences(at.0)
-                        .and_then(|s| s.get(at.1).cloned())
-                        .is_none_or(|r| r.start >= end_src);
-                if past {
-                    // Still prefetch the upcoming sentences into the cache so
-                    // the next VN step speaks instantaneously.
-                    if self.availability == Availability::Ready && !self.pool.workers.is_empty() {
-                        self.ask(at);
-                    }
-                    self.cursor = None;
-                    return;
+            if self.past_stop(at) {
+                // Still prefetch the upcoming sentences into the cache so
+                // the next VN step speaks instantaneously.
+                if self.availability == Availability::Ready && !self.pool.workers.is_empty() {
+                    self.ask(at);
                 }
+                self.cursor = None;
+                return;
             }
             if out.queued().is_empty() {
                 // Nothing playing: the sentence waited for is shown.

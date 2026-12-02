@@ -938,6 +938,18 @@ impl Tts {
         self.play_impl(spine, src, Some(end), s);
     }
 
+    /// Move where the reading under way stops: before the first sentence
+    /// at or past character `end` of chapter `spine`, or (`None`) nowhere,
+    /// reading on. The sentence heard plays on undisturbed.
+    pub fn set_stop_at(&mut self, stop: Option<(usize, u32)>) {
+        if !self.active() {
+            return;
+        }
+        if let Some(e) = &self.engine {
+            e.send(Cmd::StopAt(stop));
+        }
+    }
+
     /// Whether a voice or DuChinese native audio is ready to speak `spine`
     /// without opening a setup prompt.
     pub fn can_speak(&self, spine: usize, s: &TtsSettings) -> bool {

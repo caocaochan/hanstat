@@ -1,5 +1,16 @@
 # Changelog
 
+## [2026.12.02.03] - 2026-12-02
+
+### Changed
+
+- **Read aloud follows you into Visual Novel mode.** Switching from Pages to Visual Novel while reading aloud now opens the cards at the sentence being spoken and keeps following it, instead of jumping back to the page's first card.
+- **"Speak each line and wait" takes effect mid-reading.** Turning it on while read aloud is playing stops at the end of the current card; turning it off, or going back to Pages, reads on. The sentence being spoken is never restarted.
+
+### Fixed
+
+- **Keyboard shortcuts in Settings are laid out properly again.** Each reader action's keys now sit on one line. Previously they wrapped one key per line, broke inside words ("Backspac/e"), and overlapped or clipped neighbouring rows.
+
 ## [2026.12.02.02] - 2026-12-02
 
 ### Added

@@ -5402,7 +5402,11 @@ impl App {
                             let keys: Vec<_> = self.reader_shortcuts.get(a).to_vec();
                             let adding =
                                 self.shortcut_capture == Some(ShortcutTarget::Reader(a, None));
-                            ui.horizontal_wrapped(|ui| {
+                            // One row, not `horizontal_wrapped`: a Grid's middle
+                            // column only offers last frame's width, so wrapping
+                            // shrinks it to one chip per line and the row heights
+                            // never settle (overlapping, clipped chips).
+                            ui.horizontal(|ui| {
                                 if keys.is_empty() && !adding {
                                     if ui
                                         .add(

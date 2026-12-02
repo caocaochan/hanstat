@@ -3737,10 +3737,19 @@ impl Reader {
             }
             if before_mode != self.settings.view_mode {
                 self.on_view_mode_changed(before_mode);
-            } else if self.settings.view_mode == vn::ViewMode::VisualNovel
-                && before_slice_opts != self.settings.vn.slice_opts()
-            {
-                self.on_vn_slice_opts_changed(before_slice_opts);
+            } else if self.settings.view_mode == vn::ViewMode::VisualNovel {
+                if before_slice_opts != self.settings.vn.slice_opts() {
+                    self.on_vn_slice_opts_changed(before_slice_opts);
+                }
+                if before_vn.voice_on_step != self.settings.vn.voice_on_step
+                    || before_slice_opts != self.settings.vn.slice_opts()
+                {
+                    if !self.settings.vn.voice_on_step {
+                        // Reading on from here: the cards follow it again.
+                        self.tts.last_visible = true;
+                    }
+                    self.vn_fit_reading_stop(None);
+                }
             }
                 },
             );

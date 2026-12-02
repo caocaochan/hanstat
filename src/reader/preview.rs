@@ -2579,6 +2579,188 @@ fn read_aloud_turns_within_sentence() {
     r.close(&d.ctx);
 }
 
+/// Read aloud started in Pages, then VN mode turned on: the cards open at
+/// the sentence heard and follow the reading, or with "Speak each line and
+/// wait" the reading stops at the end of that card; back in Pages (or with
+/// the setting turned off) it reads on. Local voice, set up as for
+/// `read_aloud_turns_within_sentence`.
+#[test]
+#[ignore]
+fn read_aloud_into_vn_mode() {
+    use std::sync::atomic::Ordering::Relaxed;
+    use tts::PlayState;
+    let book = env("READER_EPUB").expect("set READER_EPUB");
+    tts::audio::MUTE.store(true, Relaxed);
+    assert!(tts::local::downloaded(), "CustomVoice in HANSTAT_MODEL_DIR");
+    let mut d = Driver::new();
+    let mut r = d.open(&book);
+    r.settings.tts.source = tts::Source::Local;
+    r.settings.vn.typewriter = false;
+    r.settings.vn.grouping = vn::VnGrouping::TwoSentences;
+    r.spine = env("READER_SPINE")
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(2);
+    r.target = Some(Target::Offset(0));
+    d.ready(&mut r);
+    // The first chapter from there with prose: cards of two sentences.
+    let spine = (r.spine..r.epub.spine.len())
+        .find(|&spine| {
+            let (Some(ch), Some((_, vn))) = (r.chapter(spine), r.vn_chapter(spine)) else {
+                return false;
+            };
+            let sents = tts::sentences(&ch.chars);
+            sents.len() >= 100
+                && vn
+                    .slides
+                    .iter()
+                    .filter_map(|s| s.text_src())
+                    .filter(|c| sents.iter().filter(|t| c.contains(&t.start)).count() >= 2)
+                    .count()
+                    >= 10
+        })
+        .expect("a chapter of prose");
+    eprintln!("spine {spine}");
+    r.spine = spine;
+    r.target = Some(Target::Offset(0));
+    d.ready(&mut r);
+    let ch = r.chapter(spine).unwrap();
+    let sents = tts::sentences(&ch.chars);
+    let (_, vn) = r.vn_chapter(spine).unwrap();
+    let wait =
+        |d: &mut Driver, r: &mut Reader, secs: u64, what: &str, ok: &dyn Fn(&Reader) -> bool| {
+            let t = Instant::now();
+            while !ok(r) {
+                d.frame(r, vec![]);
+                assert!(r.tts.error().is_none(), "{:?}", r.tts.error());
+                assert!(
+                    t.elapsed().as_secs() < secs,
+                    "{what}: state {:?}, at {:?}, slide {}",
+                    r.tts.state(),
+                    r.tts.at(),
+                    r.vn.slide
+                );
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+        };
+    // Pages at `near`; read from a sentence on that page that is not on the
+    // page's first card and starts a card of two sentences or more.
+    let start_on_page = |d: &mut Driver, r: &mut Reader, near: usize| -> usize {
+        r.settings.view_mode = vn::ViewMode::Pages;
+        r.target = Some(Target::Src(sents[near].start));
+        d.ready(r);
+        let l = r.layouts[&spine].clone();
+        let first_card = vn.slide_of_src(l.page_first_src(r.page).unwrap());
+        let starts_card = |i: usize| {
+            let Some(slide) = vn.slide_of_src(sents[i].start) else {
+                return false;
+            };
+            let Some(c) = vn.slides[slide].text_src() else {
+                return false;
+            };
+            Some(slide) != first_card
+                && (i == 0 || !c.contains(&sents[i - 1].start))
+                && sents.iter().filter(|t| c.contains(&t.start)).count() >= 2
+        };
+        let i = (0..sents.len())
+            .filter(|&i| l.page_of_src(sents[i].start) == Some(r.page))
+            .find(|&i| starts_card(i))
+            .unwrap_or_else(|| {
+                let cards: Vec<_> = vn.slides.iter().take(12).map(|s| s.text_src()).collect();
+                panic!(
+                    "no card to start on, page {}: cards {cards:?}, sentences {:?}",
+                    r.page,
+                    &sents[..sents.len().min(12)]
+                )
+            });
+        r.tts.play_from(spine, sents[i].start, &r.settings.tts);
+        wait(d, r, 120, "first sentence", &|r| {
+            r.tts.state() == PlayState::Playing
+                && r.tts.at().is_some_and(|a| a.1.start == sents[i].start)
+        });
+        d.idle(r, 3);
+        assert!(r.tts.last_visible, "Pages follow the reading");
+        i
+    };
+    let to_vn = |d: &mut Driver, r: &mut Reader| {
+        r.settings.view_mode = vn::ViewMode::VisualNovel;
+        r.on_view_mode_changed(vn::ViewMode::Pages);
+        wait(d, r, 10, "VN shown", &|r| {
+            r.target.is_none() && r.probe.vn_card.is_some()
+        });
+    };
+
+    // 1. Read on: the cards follow onto the next card.
+    r.settings.vn.voice_on_step = false;
+    let i = start_on_page(&mut d, &mut r, 6);
+    let first_slide = vn.slide_of_src(sents[i].start).unwrap();
+    to_vn(&mut d, &mut r);
+    assert_eq!(r.vn.slide, first_slide, "opened at the sentence heard");
+    let first_end = vn.slides[first_slide].text_src().unwrap().end;
+    wait(&mut d, &mut r, 120, "reading on past the card", &|r| {
+        r.tts.at().is_some_and(|a| a.1.start >= first_end)
+    });
+    d.idle(&mut r, 5);
+    let at = r.tts.at().unwrap().1.start;
+    assert_eq!(Some(r.vn.slide), vn.slide_of_src(at), "the cards follow");
+    assert!(r.vn.slide > first_slide);
+    // Turning "Speak each line and wait" on stops at the end of this card.
+    r.settings.vn.voice_on_step = true;
+    r.vn_fit_reading_stop(None);
+    let card = vn.slides[r.vn.slide].text_src().unwrap();
+    let slide = r.vn.slide;
+    wait(&mut d, &mut r, 120, "stop at the card's end", &|r| {
+        if let Some((_, a)) = r.tts.at() {
+            assert!(a.start < card.end, "read past the card: {a:?} vs {card:?}");
+        }
+        r.tts.state() == PlayState::Stopped
+    });
+    assert_eq!(r.vn.slide, slide);
+    r.tts.stop();
+    d.idle(&mut r, 10);
+
+    // 2. Speak each line and wait: opens at the sentence heard and stops at
+    // that card's end.
+    r.settings.vn.voice_on_step = true;
+    let i = start_on_page(&mut d, &mut r, 30);
+    let slide = vn.slide_of_src(sents[i].start).unwrap();
+    let card = vn.slides[slide].text_src().unwrap();
+    to_vn(&mut d, &mut r);
+    assert_eq!(r.vn.slide, slide, "opened at the sentence heard");
+    let mut heard = vec![];
+    let t = Instant::now();
+    while r.tts.state() != PlayState::Stopped {
+        d.frame(&mut r, vec![]);
+        if let Some((_, a)) = r.tts.at()
+            && heard.last() != Some(&a.start)
+        {
+            heard.push(a.start);
+        }
+        assert!(t.elapsed().as_secs() < 120, "never stopped: {heard:?}");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    eprintln!("card {card:?}, heard {heard:?}");
+    assert!(heard.len() >= 2, "both sentences heard: {heard:?}");
+    assert!(
+        heard.iter().all(|&s| card.contains(&s)),
+        "{heard:?} within {card:?}"
+    );
+    assert_eq!(r.vn.slide, slide, "waits on the card");
+
+    // 3. One card spoken in VN, then back to Pages: it reads on.
+    r.vn_replay_slide();
+    wait(&mut d, &mut r, 60, "replay", &|r| {
+        r.tts.state() == PlayState::Playing
+    });
+    r.settings.view_mode = vn::ViewMode::Pages;
+    r.on_view_mode_changed(vn::ViewMode::VisualNovel);
+    wait(&mut d, &mut r, 120, "reading on in Pages", &|r| {
+        r.tts.at().is_some_and(|a| a.1.start >= card.end)
+    });
+    r.tts.stop();
+    d.idle(&mut r, 20);
+    r.close(&d.ctx);
+}
+
 /// As for CustomVoice, but make and keep a real VoiceDesign sample, then
 /// switch to Base and read with the clone. Install the models using the
 /// download button first. `READER_OUT` receives the settled Design window
