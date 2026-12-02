@@ -216,6 +216,8 @@ pub struct Search {
     pub chosen: Option<usize>,
     /// The sidebar's width, as dragged.
     pub width: f32,
+    /// Stay open after going to a result (else it closes, out of the way).
+    pub keep_open: bool,
     /// Where the sidebar is on screen this frame (the pages under it take no
     /// clicks or wheel).
     pub rect: Option<egui::Rect>,
@@ -246,6 +248,7 @@ impl Search {
             chapters_n: n,
             chosen: None,
             width: width.clamp(220.0, 600.0),
+            keep_open: false,
             rect: None,
         }
     }
@@ -447,7 +450,17 @@ impl Search {
                         }
                         t
                     };
-                    ui.label(RichText::new(status).size(12.0).color(th.subtle));
+                    // The toggle on the right, the status wrapping in the room left.
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
+                        ui.checkbox(
+                            &mut self.keep_open,
+                            RichText::new("Keep open").size(12.0).color(th.subtle),
+                        )
+                        .on_hover_text("Keep the results open after going to one");
+                        ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
+                            ui.label(RichText::new(status).size(12.0).color(th.subtle));
+                        });
+                    });
                     ui.separator();
                     let row_h = crate::palette::fit(ui, 64.0);
                     let hits = &self.hits;

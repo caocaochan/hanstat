@@ -186,6 +186,9 @@ struct Settings {
     size: f32,
     /// Lines at least this many times the text size apart.
     line_spacing: f32,
+    /// Space between paragraphs in text heights, in place of the book's;
+    /// `None`: as the book sets it.
+    paragraph_spacing: Option<f32>,
     /// Page margins, as a factor of the default.
     margins: f32,
     /// Custom page width in points; `None`: automatic for the window and text size.
@@ -218,6 +221,8 @@ struct Settings {
     tts: tts::TtsSettings,
     /// The search sidebar's width.
     search_width: f32,
+    /// The search sidebar stays open after going to a result.
+    search_keep_open: bool,
     /// Last layout chosen in the quote PNG exporter.
     quote_layout: quote::QuoteLayout,
     /// Text direction chosen in the quote PNG exporter; `None` follows the reader's mode.
@@ -239,6 +244,7 @@ impl Default for Settings {
             sans_default: false,
             size: 20.0,
             line_spacing: 1.75,
+            paragraph_spacing: None,
             margins: 1.0,
             page_width: None,
             page_height: None,
@@ -255,6 +261,7 @@ impl Default for Settings {
             translation_popup_size: None,
             tts: tts::TtsSettings::default(),
             search_width: 340.0,
+            search_keep_open: false,
             quote_layout: quote::QuoteLayout::default(),
             quote_direction: None,
             quote_theme: None,
@@ -647,7 +654,8 @@ impl Reader {
         let tracker = crate::reading_stats::with(|s| {
             tracker::Tracker::new(&book_id, &epub.title, s, crate::reading_stats::now())
         });
-        let search = search::Search::new(chapters.clone(), ctx, settings.search_width);
+        let mut search = search::Search::new(chapters.clone(), ctx, settings.search_width);
+        search.keep_open = settings.search_keep_open;
         let dirty = crate::reading_stats::is_hidden_recent(&book_id);
         let chapter_names = chapter_labels(&epub, &toc_labels);
         let words = words::Words::new(chapters.clone(), chapters_built.clone(), traditional, ctx);
@@ -1132,6 +1140,10 @@ impl Reader {
             self.settings.search_width = self.search.width;
             self.dirty = true;
         }
+        if self.search.keep_open != self.settings.search_keep_open {
+            self.settings.search_keep_open = self.search.keep_open;
+            self.dirty = true;
+        }
         if self.peek.is_some() {
             self.back_bar(ctx, area, th);
         }
@@ -1149,8 +1161,11 @@ impl Reader {
         self.forward = true;
         self.go_chapter(h.spine, Target::Src(h.range.start));
         self.search_hit = Some((h.spine, h.range));
-        // Out of the way of the page; Ctrl+F or 🔍 brings it back.
-        self.search.close();
+        // Out of the way of the page, unless kept open; Ctrl+F or 🔍 brings
+        // it back.
+        if !self.search.keep_open {
+            self.search.close();
+        }
     }
 
     /// Back to where reading was.
@@ -1864,6 +1879,7 @@ impl Reader {
                 content_w: g.content.x,
                 page_h: g.content.y,
                 line_spacing: self.settings.line_spacing,
+                paragraph_spacing: self.settings.paragraph_spacing,
                 fonts,
                 serif_default: !self.settings.sans_default,
                 text: th.ink,
@@ -2162,6 +2178,19 @@ impl Reader {
                 };
                 let word = self.popup_word(src);
                 dict.point(spot, &ch.chars, lookup_key, now, &ctx, word);
+            }
+            // Off the text with the key held: auto-hide's count (the popup
+            // itself isn't under `resp`).
+            if key_held
+                && !menus_open
+                && menu_position.is_none()
+                && self.selection_anchor.is_none()
+                && let Some(h) = resp.hover_pos()
+                && hit_text(h).is_none()
+                && let Some(dict) = app_dict.popup_mut()
+                && !dict.contains(h)
+            {
+                dict.off_text(now, &ctx);
             }
             if hovered_blurred_spoiler.is_some() {
                 resp.clone().on_hover_text_at_pointer("Click to reveal this spoiler");
@@ -3351,6 +3380,7 @@ impl Reader {
                 self.settings.spread,
             );
             let before_page = (self.settings.page_width, self.settings.page_height);
+            let before_para = self.settings.paragraph_spacing;
             let before_nav = (
                 self.settings.mouse_wheel,
                 self.settings.click_margins,
@@ -3527,6 +3557,11 @@ impl Reader {
                 ui.add(egui::Slider::new(&mut self.settings.line_spacing, 1.2..=2.6).step_by(0.05).fixed_decimals(2))
                     .on_hover_text("The least distance between lines, in text heights; books that ask for more get more");
                 ui.end_row();
+                // VN cards are a sentence or two: no paragraphs to space.
+                if self.settings.view_mode != vn::ViewMode::VisualNovel {
+                    paragraph_spacing_row(ui, &mut self.settings.paragraph_spacing);
+                    ui.end_row();
+                }
                 ui.label("Margins");
                 ui.add(egui::Slider::new(&mut self.settings.margins, 0.4..=2.0).step_by(0.1).fixed_decimals(1));
                 ui.end_row();
@@ -3713,6 +3748,7 @@ impl Reader {
                 self.settings.vertical,
                 self.settings.spread,
             ) || before_page != (self.settings.page_width, self.settings.page_height)
+                || before_para != self.settings.paragraph_spacing
                 || before_nav
                     != (
                         self.settings.mouse_wheel,
@@ -3915,6 +3951,42 @@ fn format_toc(toc: &[epub::TocEntry], labels: &[String], lengths: Option<&[usize
         })
         .collect::<Vec<_>>()
         .join("\n")
+}
+
+/// Paragraph spacing: the book's own until the slider is moved; Reset goes
+/// back to it.
+fn paragraph_spacing_row(ui: &mut egui::Ui, setting: &mut Option<f32>) {
+    ui.label("Paragraph spacing");
+    let is_book = setting.is_none();
+    let mut val = setting.unwrap_or(0.0);
+    ui.horizontal(|ui| {
+        let r = ui
+            .add(
+                egui::Slider::new(&mut val, 0.0..=2.0)
+                    .step_by(0.05)
+                    .custom_formatter(move |v, _| {
+                        if is_book {
+                            "Book's".to_owned()
+                        } else {
+                            format!("{v:.2}")
+                        }
+                    })
+                    .custom_parser(|s| s.trim().parse::<f64>().ok()),
+            )
+            .on_hover_text(
+                "Space between paragraphs, in text heights, in place of what the book asks for",
+            );
+        if r.changed() {
+            *setting = Some(val);
+        }
+        if ui
+            .add_enabled(setting.is_some(), egui::Button::new("Reset"))
+            .on_hover_text("Space paragraphs as the book does")
+            .clicked()
+        {
+            *setting = None;
+        }
+    });
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -4877,6 +4949,30 @@ mod position_tests {
         r.peek_back();
         wait_ready(&ctx, &mut r, size, &mut time);
         assert_eq!((r.spine, r.page, r.offset), (1, 3, anchor_offset));
+
+        // The search sidebar closes on going to a result, unless kept open
+        // (which is saved).
+        let hit = search::Hit {
+            spine: 2,
+            range: 0..4,
+            before: String::new(),
+            text: String::new(),
+            after: String::new(),
+        };
+        r.search.show();
+        r.search_go(hit.clone());
+        assert!(!r.search.open);
+        r.peek_back();
+        wait_ready(&ctx, &mut r, size, &mut time);
+        r.search.keep_open = true;
+        r.search.show();
+        r.search_go(hit);
+        assert!(r.search.open);
+        run_frames(&ctx, &mut r, size, &mut time, 1);
+        assert!(r.settings.search_keep_open && r.search.open);
+        r.peek_back();
+        wait_ready(&ctx, &mut r, size, &mut time);
+        assert_eq!((r.spine, r.page, r.offset), (1, 3, anchor_offset));
     }
 
     #[test]
@@ -4884,6 +4980,8 @@ mod position_tests {
         let s: Settings = serde_json::from_str(r#"{"size": 22.0, "vertical": true}"#).unwrap();
         assert_eq!(s.size, 22.0);
         assert!(s.vertical);
+        assert_eq!(s.paragraph_spacing, None);
+        assert!(!s.search_keep_open);
         assert_eq!(s.view_mode, vn::ViewMode::Pages);
         assert_eq!(s.vn, vn::VnSettings::default());
         assert!(s.vn.typewriter);

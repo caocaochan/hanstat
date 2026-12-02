@@ -1,5 +1,14 @@
 # Changelog
 
+## [2026.12.02.14] - 2026-12-02
+
+### Added
+
+- **Reader: paragraph spacing (Aa › Paragraph spacing).** The space between paragraphs, from 0 to 2 text heights, in place of what the book asks for, so it can be tighter as well as looser than the book's own. Blank lines that books put between paragraphs (`<p><br/></p>`, as in most JJWXC books) fold into that space rather than adding to it. Headings, table of contents entries and pictures keep the book's spacing. **Reset** goes back to the book's. Not shown in Visual Novel mode.
+- **Popup dictionary: scan delay.** With **No key (rest on the word)**, how long the pointer rests on a word before it's looked up, in milliseconds (150 as before; 0 looks it up at once). In the popup dictionary's settings.
+- **Popup dictionary: auto-hide.** **Auto-hide the popup** closes the popup when the pointer, with the lookup key held, moves off the text (a margin, a gap between lines) and stays off it for the delay you set, in milliseconds. Moving onto the popup itself doesn't count. Off by default.
+- **Reader search: Keep open.** A **Keep open** box in the search sidebar keeps the results open after you go to one, so you can click (or press Enter) through them. It's remembered.
+
 ## [2026.12.02.13] - 2026-12-02
 
 ### Fixed

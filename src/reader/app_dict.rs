@@ -114,6 +114,11 @@ impl AppDict {
         popup.warm(ctx);
         popup.size = self.settings.popup_size.map(|[w, h]| vec2(w, h));
         popup.font_size = self.settings.font_size;
+        popup.scan_delay = f64::from(self.settings.scan_delay_ms) / 1000.0;
+        popup.auto_hide = self
+            .settings
+            .auto_hide
+            .then(|| f64::from(self.settings.hide_delay_ms) / 1000.0);
         popup.theme.clone_from(&self.settings.popup_theme);
         popup.poll();
         popup.anchor = None;
@@ -470,6 +475,7 @@ fn app_params(ctx: &egui::Context) -> Params {
         content_w: 400.0,
         page_h: 1.0e6,
         line_spacing: 1.2,
+        paragraph_spacing: None,
         fonts: fonts::Installed {
             serif: family.clone(),
             serif_bold: family.clone(),

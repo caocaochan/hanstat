@@ -418,6 +418,9 @@ impl Manager {
             settings.popup_size,
             settings.font_size,
             settings.popup_theme.clone(),
+            settings.scan_delay_ms,
+            settings.auto_hide,
+            settings.hide_delay_ms,
         );
         let mut action: Option<Action> = None;
         let weak = ui.visuals().weak_text_color();
@@ -732,6 +735,34 @@ impl Manager {
                     "Hold it with the pointer on a word; press it again to close the popup (or, with no key, rest the pointer on it)",
                 );
                 ui.end_row();
+                ui.label("Scan delay");
+                ui.add_enabled(
+                    settings.lookup_key == LookupKey::None,
+                    egui::DragValue::new(&mut settings.scan_delay_ms)
+                        .range(0..=2000)
+                        .speed(5.0)
+                        .suffix(" ms"),
+                )
+                .on_hover_text("With no key: how long the pointer rests on a word before it is looked up")
+                .on_disabled_hover_text("For looking up with no key");
+                ui.end_row();
+                ui.label("");
+                ui.horizontal(|ui| {
+                    ui.checkbox(&mut settings.auto_hide, "Auto-hide the popup")
+                        .on_hover_text(
+                            "Close the popup when the pointer, with the key held, moves off the text (not onto the popup)",
+                        );
+                    ui.add_enabled(
+                        settings.auto_hide,
+                        egui::DragValue::new(&mut settings.hide_delay_ms)
+                            .range(0..=5000)
+                            .speed(10.0)
+                            .prefix("after ")
+                            .suffix(" ms"),
+                    )
+                    .on_hover_text("How long the pointer stays off the text before the popup closes");
+                });
+                ui.end_row();
                 let lists: Vec<(String, String)> = popup
                     .dicts
                     .iter()
@@ -977,6 +1008,9 @@ impl Manager {
             settings.popup_size,
             settings.font_size,
             settings.popup_theme.clone(),
+            settings.scan_delay_ms,
+            settings.auto_hide,
+            settings.hide_delay_ms,
         );
         if after.1 != before.1 {
             popup.reload(settings.freq_sort.clone());

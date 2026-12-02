@@ -63,13 +63,16 @@ impl ScreenLookup {
         skip_layer: Option<LayerId>,
         in_reader: bool,
     ) {
-        if allow_new
-            && key_held
-            && popup.has_terms()
-            && let Some(pointer) = ctx.pointer_hover_pos()
-            && !popup.contains(pointer)
-            && let Some(hit) = find_hit(ctx, pointer, skip_layer)
-        {
+        let pointer = ctx
+            .pointer_hover_pos()
+            .filter(|&p| allow_new && key_held && popup.has_terms() && !popup.contains(p));
+        let hit = pointer.and_then(|p| find_hit(ctx, p, skip_layer));
+        // Off any text with the key held: auto-hide's count, for a popup
+        // opened from app text (the reader's pages count their own).
+        if pointer.is_some() && hit.is_none() && popup.screen_origin().is_some() {
+            popup.off_text(now, ctx);
+        }
+        if let Some(hit) = hit {
             let spot = hit.spot;
             if popup.point_screen(spot, &hit.chars, lookup_key, now, ctx) {
                 self.pending = Some(hit);

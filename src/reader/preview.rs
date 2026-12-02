@@ -9,7 +9,8 @@
 //! `READER_PAGES` is `chapter:page` pairs (spine indices, linear items only);
 //! `READER_SIZE`, `READER_W`/`READER_H` (window points), `READER_SPREAD=0`, `READER_SERIF` /
 //! `READER_SANS` (family names), `READER_SANS_DEFAULT=1`, `READER_TRAD=1` and
-//! `READER_THEME` (a theme id, e.g. `catppuccin-mocha`) change the setup.
+//! `READER_THEME` (a theme id, e.g. `catppuccin-mocha`) and `READER_PARA`
+//! (paragraph spacing in text heights) change the setup.
 
 use super::*;
 use std::time::Instant;
@@ -49,6 +50,7 @@ fn render_pages() {
         settings.spread = v != "0";
     }
     settings.vertical = env("READER_VERTICAL").is_some();
+    settings.paragraph_spacing = env("READER_PARA").and_then(|v| v.parse().ok());
     let trad = env("READER_TRAD").is_some();
     let th = &theme::THEMES[theme::index(&env("READER_THEME").unwrap_or_default())];
 
@@ -96,6 +98,7 @@ fn render_pages() {
             content_w: g.content.x,
             page_h: g.content.y,
             line_spacing: settings.line_spacing,
+            paragraph_spacing: settings.paragraph_spacing,
             fonts: installed.clone(),
             serif_default: !settings.sans_default,
             text: th.ink,
@@ -4574,6 +4577,7 @@ fn reading_han_counts() {
         content_w: g.content.x,
         page_h: g.content.y,
         line_spacing: settings.line_spacing,
+        paragraph_spacing: settings.paragraph_spacing,
         fonts: installed,
         serif_default: true,
         text: th.ink,
@@ -5165,6 +5169,7 @@ fn marks_fit_every_font() {
                 content_w: 2000.0,
                 page_h: 4000.0,
                 line_spacing,
+                paragraph_spacing: None,
                 fonts: installed.clone(),
                 serif_default: true,
                 text: Color32::BLACK,

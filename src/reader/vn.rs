@@ -1757,6 +1757,7 @@ impl Reader {
                 SINGLE_SLIDE_EXTENT
             },
             line_spacing: self.settings.line_spacing,
+            paragraph_spacing: None,
             fonts: fonts.clone(),
             serif_default: !self.settings.sans_default,
             text: th.ink,
@@ -2329,6 +2330,19 @@ impl Reader {
             if let Some(dict) = app_dict.popup_mut() {
                 dict.point(spot, &ch.chars, lookup_key, now, ctx, word);
             }
+        }
+        // Off the text with the key held: auto-hide's count (the popup
+        // itself isn't under `resp`).
+        if key_held
+            && !menus_open
+            && menu_position.is_none()
+            && self.selection_anchor.is_none()
+            && let Some(h) = resp.hover_pos()
+            && hit_text(h).is_none()
+            && let Some(dict) = app_dict.popup_mut()
+            && !dict.contains(h)
+        {
+            dict.off_text(now, ctx);
         }
         if hovered_blurred_spoiler.is_some() {
             resp.clone()

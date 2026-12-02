@@ -37,6 +37,9 @@ pub(super) struct Params {
     pub(super) page_h: f32,
     /// Lines are at least this many times their font size apart.
     pub(super) line_spacing: f32,
+    /// The space between text paragraphs, in text heights, in place of the
+    /// book's margins; `None`: as the book sets it.
+    pub(super) paragraph_spacing: Option<f32>,
     pub(super) fonts: Installed,
     pub(super) serif_default: bool,
     pub(super) text: Color32,
@@ -736,6 +739,62 @@ struct BlockFrame {
     border: [f32; 4],
     deco_slot: Option<usize>,
     spoiler: Option<u32>,
+    /// A blank paragraph under the reader's paragraph spacing: its line
+    /// isn't laid out (only its anchors are kept).
+    blank: bool,
+}
+
+/// What the reader's paragraph spacing makes of a block.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Para {
+    /// Text of its own.
+    Text,
+    /// Nothing to show but line breaks and spaces.
+    Blank,
+}
+
+/// A block the reader's paragraph spacing applies to: a plain flow block
+/// (no heading, background or border) whose own content is text, or nothing.
+/// Not a table of contents entry (all its text a link) or a lone picture:
+/// those keep the book's spacing.
+fn paragraph_kind(b: &Block, s: &Style) -> Option<Para> {
+    if !matches!(b.kind, BlockKind::Flow)
+        || b.heading
+        || s.background.is_some()
+        || s.border.iter().any(|x| x.visible())
+    {
+        return None;
+    }
+    let (mut any_inline, mut text, mut link_text, mut other) = (false, false, false, false);
+    for c in &b.children {
+        let Child::Inline(items) = c else { continue };
+        any_inline = true;
+        for i in items {
+            match i {
+                Inline::Text { text: t, link, .. } if !t.trim().is_empty() => {
+                    if link.is_some() {
+                        link_text = true;
+                    } else {
+                        text = true;
+                    }
+                }
+                Inline::Text { .. } | Inline::Break | Inline::Anchor(_) => {}
+                Inline::Image { .. } | Inline::Box { .. } | Inline::RubyStart { .. } => {
+                    other = true;
+                }
+                Inline::RubyEnd => {}
+            }
+        }
+    }
+    if !any_inline {
+        None
+    } else if text {
+        Some(Para::Text)
+    } else if link_text || other {
+        None
+    } else {
+        Some(Para::Blank)
+    }
 }
 
 /// A chapter laid out across frames using the same fonts and geometry.
@@ -784,6 +843,14 @@ impl LayoutWork {
                 Some(Child::Block(child)) => {
                     frame.next_child += 1;
                     self.stack.push(flow.start_block(child, x, width, spoiler));
+                }
+                Some(Child::Inline(items)) if frame.blank => {
+                    for i in items {
+                        if let Inline::Anchor(id) = i {
+                            flow.state.pending_anchors.push(id.clone());
+                        }
+                    }
+                    frame.next_child += 1;
                 }
                 Some(Child::Inline(items)) => {
                     flow.inline(items, block.style, x, width, frame.first_inline, spoiler);
@@ -1314,7 +1381,19 @@ impl Flow<'_, '_> {
             self.force_break();
         }
         let base = self.p.base;
-        let m = s.margin.map(|l| l.resolve(base, avail));
+        let mut m = s.margin.map(|l| l.resolve(base, avail));
+        // A paragraph: the reader's spacing after it, and none before
+        // (margins collapse, so two paragraphs are that far apart, and a
+        // heading keeps its own space). A blank one (`<p><br/></p>`, the
+        // blank line many books put between paragraphs) takes no room.
+        let para = self
+            .p
+            .paragraph_spacing
+            .and_then(|gap| Some((gap, paragraph_kind(b, &s)?)));
+        if let Some((gap, _)) = para {
+            m[0] = Some(0.0);
+            m[2] = Some(gap.max(0.0) * base);
+        }
         let pad = s.padding.map(|l| l.px(base, avail).max(0.0));
         let b_kind_rule = matches!(b.kind, BlockKind::Rule);
         let bw = s
@@ -1384,6 +1463,7 @@ impl Flow<'_, '_> {
             border: bw,
             deco_slot,
             spoiler: b.spoiler.or(parent_spoiler),
+            blank: matches!(para, Some((_, Para::Blank))),
         }
     }
 
@@ -2978,6 +3058,15 @@ mod tests {
     }
 
     fn lay_out_html_in_steps(html: &str, cols: f32, sliced: bool) -> (Chapter, ChapterLayout) {
+        lay_out_html_with(html, cols, sliced, None)
+    }
+
+    fn lay_out_html_with(
+        html: &str,
+        cols: f32,
+        sliced: bool,
+        paragraph_spacing: Option<f32>,
+    ) -> (Chapter, ChapterLayout) {
         use super::super::tree::{Source, build_doc, ua_rules};
         let ctx = eframe::egui::Context::default();
         // The bundled LXGW WenKai first: the same glyphs on every machine
@@ -3013,6 +3102,7 @@ mod tests {
             content_w: 20.0 * cols,
             page_h: 2000.0,
             line_spacing: 1.75,
+            paragraph_spacing,
             fonts: super::super::fonts::Installed {
                 serif: FontFamily::Proportional,
                 serif_bold: FontFamily::Proportional,
@@ -3059,6 +3149,87 @@ mod tests {
             ctx.fonts_mut(|f| layout(&ch, &p, f, &mut images))
         };
         (ch, l)
+    }
+
+    /// The reader's paragraph spacing takes the place of the book's margins
+    /// between paragraphs; headings keep theirs; `None` leaves the book's.
+    #[test]
+    fn paragraph_spacing_replaces_the_books() {
+        let html = r#"<html><body><h1 style="margin: 0 0 30px">标</h1>
+            <p style="margin: 2em 0">一。</p><p style="margin: 0">二。</p><p>三。</p>
+            <div>四。</div></body></html>"#;
+        let tops = |spacing: Option<f32>| -> Vec<f32> {
+            let (ch, l) = lay_out_html_with(html, 12.0, false, spacing);
+            "标一二三四"
+                .chars()
+                .map(|c| {
+                    let i = ch.chars.iter().position(|&x| x == c).unwrap() as u32;
+                    l.char_rects(0, i..i + 1)[0].top()
+                })
+                .collect()
+        };
+        let gaps = |t: Vec<f32>| -> Vec<f32> { t.windows(2).map(|w| w[1] - w[0]).collect() };
+        let line = 20.0 * 1.75;
+        let book = gaps(tops(None));
+        assert!(
+            (book[1] - (line + 40.0)).abs() < 0.5,
+            "the book's 2em: {book:?}"
+        );
+        // 0 after 二, but 三 has the default 1em before it.
+        assert!(
+            (book[2] - (line + 20.0)).abs() < 0.5,
+            "the default 1em: {book:?}"
+        );
+        let tight = gaps(tops(Some(0.0)));
+        let spaced = gaps(tops(Some(0.5)));
+        for i in 1..4 {
+            assert!((tight[i] - line).abs() < 0.5, "no space: {tight:?}");
+            assert!(
+                (spaced[i] - (line + 10.0)).abs() < 0.5,
+                "half a line: {spaced:?}"
+            );
+        }
+        // The heading's own margin stays; the paragraph's larger 2em before
+        // it, which the book's collapsed to, goes.
+        assert!((spaced[0] - tight[0]).abs() < 0.5);
+        assert!(book[0] - spaced[0] > 1.0, "{book:?} {spaced:?}");
+    }
+
+    /// Blank paragraphs (`<p><br/></p>` between paragraphs) fold into the
+    /// reader's spacing, keeping their anchors; table of contents entries
+    /// (paragraphs that are only a link) keep the book's spacing.
+    #[test]
+    fn paragraph_spacing_folds_blank_lines_and_skips_contents() {
+        let html = r##"<html><body><p style="margin: 0">一。</p><p id="gap"><br/></p>
+            <p style="margin: 0">二。</p><p style="margin: 0"><br/></p><p style="margin: 0"><br/></p>
+            <p style="margin: 0">三。</p>
+            <p style="margin: 0"><a href="#gap">甲</a></p><p style="margin: 0"><a href="#gap">乙</a></p>
+            </body></html>"##;
+        let tops = |spacing: Option<f32>| -> (Vec<f32>, Option<usize>) {
+            let (ch, l) = lay_out_html_with(html, 12.0, false, spacing);
+            let t = "一二三甲乙"
+                .chars()
+                .map(|c| {
+                    let i = ch.chars.iter().position(|&x| x == c).unwrap() as u32;
+                    l.char_rects(0, i..i + 1)[0].top()
+                })
+                .collect();
+            (t, l.page_of_anchor("gap"))
+        };
+        let gaps = |t: &[f32]| -> Vec<f32> { t.windows(2).map(|w| w[1] - w[0]).collect() };
+        let line = 20.0 * 1.75;
+        let (book, anchor) = tops(None);
+        let book = gaps(&book);
+        // The book's: a blank line (plus its 1em) and two blank lines.
+        assert!(book[0] > 2.0 * line && book[1] > 2.9 * line, "{book:?}");
+        let (spaced, spaced_anchor) = tops(Some(0.5));
+        let spaced = gaps(&spaced);
+        assert!((spaced[0] - (line + 10.0)).abs() < 0.5, "{spaced:?}");
+        assert!((spaced[1] - (line + 10.0)).abs() < 0.5, "{spaced:?}");
+        // The contents entries: no space between them, as the book has it.
+        assert!((spaced[3] - line).abs() < 0.5, "{spaced:?}");
+        assert_eq!(spaced_anchor, anchor);
+        assert!(anchor.is_some());
     }
 
     #[test]
@@ -3234,6 +3405,7 @@ mod tests {
             content_w: page_w,
             page_h: 20.0 * rows,
             line_spacing: 1.75,
+            paragraph_spacing: None,
             fonts: super::super::fonts::Installed {
                 serif: FontFamily::Proportional,
                 serif_bold: FontFamily::Proportional,

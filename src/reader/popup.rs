@@ -75,6 +75,14 @@ fn popup_theme_before() -> String {
 pub struct PopupSettings {
     /// The key held to look up the word under the pointer.
     pub lookup_key: LookupKey,
+    /// With no key: how long the pointer rests on a word before it is
+    /// looked up, in milliseconds.
+    pub scan_delay_ms: u32,
+    /// Close the popup when the pointer, with the key held, moves off the
+    /// text (onto a margin or a gap between lines) and stays off it for
+    /// [`Self::hide_delay_ms`], unless it is on the popup.
+    pub auto_hide: bool,
+    pub hide_delay_ms: u32,
     /// The frequency list whose ranks order the popup's entries (its id).
     pub freq_sort: Option<String>,
     /// Show frequency ranks in the popup.
@@ -101,6 +109,9 @@ impl Default for PopupSettings {
     fn default() -> Self {
         PopupSettings {
             lookup_key: LookupKey::Shift,
+            scan_delay_ms: DEFAULT_SCAN_DELAY_MS,
+            auto_hide: false,
+            hide_delay_ms: 0,
             freq_sort: None,
             show_freq: true,
             check_updates: true,
@@ -143,8 +154,9 @@ impl PopupSettings {
     }
 }
 
-/// How long the pointer rests on a word before a lookup with no key.
-const REST: f64 = 0.15;
+/// How long the pointer rests on a word before a lookup with no key, by
+/// default (ms).
+pub const DEFAULT_SCAN_DELAY_MS: u32 = 150;
 /// How long a frame that asked a lookup waits for its answer.
 const WAIT: Duration = Duration::from_millis(3);
 /// Popups open at once: the page's and two inside it.
@@ -321,6 +333,13 @@ pub struct Popup {
     pub last_micros: u64,
     /// With no key: the character the pointer rests on, since when.
     rest: Option<(Origin, f64)>,
+    /// With no key: how long the pointer rests before a lookup (seconds).
+    pub scan_delay: f64,
+    /// Auto-hide: `Some(delay in seconds)` closes the popup once the pointer
+    /// has been off the text that long ([`Self::off_text`]).
+    pub auto_hide: Option<f64>,
+    /// Since when, and in which frame last, the pointer was off the text.
+    off_text: Option<(f64, u64)>,
     /// Time to build and lay out the entries drawn last frame (ms).
     #[cfg(test)]
     pub last_layout_ms: f32,
@@ -661,6 +680,9 @@ impl Popup {
             #[cfg(test)]
             last_micros: 0,
             rest: None,
+            scan_delay: f64::from(DEFAULT_SCAN_DELAY_MS) / 1000.0,
+            auto_hide: None,
+            off_text: None,
             #[cfg(test)]
             last_layout_ms: 0.0,
             scroll_lines: 0,
@@ -784,6 +806,7 @@ impl Popup {
         self.levels.clear();
         self.asked = None;
         self.rest = None;
+        self.off_text = None;
         self.scroll_lines = 0;
     }
 
@@ -968,19 +991,48 @@ impl Popup {
         }
         match self.rest {
             Some((o, since)) if o == origin => {
-                if now - since < REST {
+                if now - since < self.scan_delay {
                     ctx.request_repaint_after(Duration::from_secs_f64(
-                        REST - (now - since) + 0.005,
+                        self.scan_delay - (now - since) + 0.005,
                     ));
                     return false;
                 }
                 true
             }
+            _ if self.scan_delay <= 0.0 => true,
             _ => {
                 self.rest = Some((origin, now));
-                ctx.request_repaint_after(Duration::from_secs_f64(REST + 0.005));
+                ctx.request_repaint_after(Duration::from_secs_f64(self.scan_delay + 0.005));
                 false
             }
+        }
+    }
+
+    /// The pointer, with the lookup key held, is where text could be looked
+    /// up but on none (a margin, a gap between lines), and not on a popup.
+    /// With auto-hide on, the popup closes once that has lasted its delay;
+    /// any frame in between (on text, on the popup, key let go) starts the
+    /// count again.
+    pub fn off_text(&mut self, now: f64, ctx: &egui::Context) {
+        let Some(delay) = self.auto_hide else {
+            return;
+        };
+        if !self.is_open() || self.typing(ctx) {
+            self.off_text = None;
+            return;
+        }
+        let frame = ctx.cumulative_frame_nr();
+        let since = match self.off_text {
+            Some((since, f)) if f + 1 >= frame => since,
+            _ => now,
+        };
+        self.off_text = Some((since, frame));
+        let left = delay - (now - since);
+        if left <= 0.0 {
+            self.close();
+            ctx.request_repaint();
+        } else {
+            ctx.request_repaint_after(Duration::from_secs_f64(left + 0.005));
         }
     }
 
@@ -1005,6 +1057,7 @@ impl Popup {
         if self.typing(ctx) {
             return;
         }
+        self.off_text = None;
         let origin = Origin::Page(spot);
         let word = word.filter(|w| w.contains(&spot.src) && w.end as usize <= chars.len());
         let again = word.is_some()
@@ -1045,6 +1098,7 @@ impl Popup {
         now: f64,
         ctx: &egui::Context,
     ) -> bool {
+        self.off_text = None;
         let origin = Origin::Screen(spot);
         if !self.has_terms() || self.asked_for(origin) || !self.rested(origin, key, now, ctx) {
             return false;
@@ -1301,6 +1355,7 @@ impl Popup {
         entry_params.content_w = body_w;
         entry_params.page_h = 1.0e6;
         entry_params.line_spacing = 1.42;
+        entry_params.paragraph_spacing = None;
         entry_params.vertical = false;
         // Sans-serif throughout, whatever family a dictionary names.
         entry_params.serif_default = false;
@@ -2396,6 +2451,88 @@ fn freq_badge(ui: &mut egui::Ui, text: String, size: f32, look: &Look) -> egui::
 mod tests {
     use super::*;
 
+    /// A popup with one (empty) level open, on an empty dictionaries folder.
+    fn open_popup(ctx: &egui::Context, dir: &std::path::Path) -> Popup {
+        let mut p = Popup::with_root(ctx, None, dir.to_path_buf());
+        p.levels.push(Level {
+            origin: Origin::Page(Spot { spine: 0, src: 0 }),
+            result: Arc::new(Lookup::default()),
+            anchor: None,
+            sentence: None,
+            details: HashMap::new(),
+            bars: HashSet::new(),
+            heights: HashMap::new(),
+            heights_key: (0, 0, 0),
+            rect: None,
+            raised: false,
+            fresh: true,
+            scroll_y: 0.0,
+            drawn: (Vec::new(), Rect::NOTHING),
+        });
+        p
+    }
+
+    fn next_frame(ctx: &egui::Context) {
+        ctx.run_ui(Default::default(), |_| {})
+            .textures_delta
+            .clear();
+    }
+
+    #[test]
+    fn scan_delay_is_the_setting() {
+        let ctx = egui::Context::default();
+        let dir = tempfile::tempdir().unwrap();
+        let mut p = open_popup(&ctx, dir.path());
+        let at = |src| Origin::Page(Spot { spine: 0, src });
+        p.scan_delay = 0.3;
+        assert!(!p.rested(at(1), LookupKey::None, 10.0, &ctx));
+        assert!(!p.rested(at(1), LookupKey::None, 10.25, &ctx));
+        assert!(p.rested(at(1), LookupKey::None, 10.31, &ctx));
+        // A new character starts the wait again.
+        assert!(!p.rested(at(2), LookupKey::None, 10.32, &ctx));
+        // A key held never waits; no delay never waits.
+        assert!(p.rested(at(3), LookupKey::Shift, 11.0, &ctx));
+        p.scan_delay = 0.0;
+        assert!(p.rested(at(4), LookupKey::None, 12.0, &ctx));
+    }
+
+    #[test]
+    fn auto_hide_closes_after_its_delay_off_the_text() {
+        let ctx = egui::Context::default();
+        let dir = tempfile::tempdir().unwrap();
+        let mut p = open_popup(&ctx, dir.path());
+        // Off: the popup stays.
+        for t in [0.0, 5.0] {
+            p.off_text(t, &ctx);
+            next_frame(&ctx);
+        }
+        assert!(p.is_open());
+        p.auto_hide = Some(0.5);
+        p.off_text(10.0, &ctx);
+        next_frame(&ctx);
+        p.off_text(10.4, &ctx);
+        assert!(p.is_open());
+        next_frame(&ctx);
+        p.off_text(10.51, &ctx);
+        assert!(!p.is_open(), "closed after 0.5 s off the text");
+        // A frame back on the text (no off_text call) starts the count again.
+        let mut p = open_popup(&ctx, dir.path());
+        p.auto_hide = Some(0.5);
+        p.off_text(20.0, &ctx);
+        next_frame(&ctx);
+        next_frame(&ctx);
+        p.off_text(20.6, &ctx);
+        assert!(p.is_open(), "the count started again");
+        next_frame(&ctx);
+        p.off_text(21.11, &ctx);
+        assert!(!p.is_open());
+        // A delay of 0 closes at once.
+        let mut p = open_popup(&ctx, dir.path());
+        p.auto_hide = Some(0.0);
+        p.off_text(30.0, &ctx);
+        assert!(!p.is_open());
+    }
+
     #[test]
     fn known_buttons_are_drawn() {
         // The three ✓ states on the popup's colours; pictures in
@@ -2618,6 +2755,7 @@ mod tests {
                 content_w: 320.0,
                 page_h: 1.0e6,
                 line_spacing: 1.42,
+                paragraph_spacing: None,
                 fonts: super::super::fonts::Installed {
                     serif: family.clone(),
                     serif_bold: family.clone(),
@@ -2715,6 +2853,7 @@ mod tests {
             content_w: 320.0,
             page_h: 1.0e6,
             line_spacing: 1.42,
+            paragraph_spacing: None,
             fonts: super::super::fonts::Installed {
                 serif: family.clone(),
                 serif_bold: family.clone(),
