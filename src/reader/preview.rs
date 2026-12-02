@@ -4317,7 +4317,7 @@ fn reader_duchinese_blurred_translations() {
     let mut d = Driver::new();
     let mut r = d.open(path.to_str().unwrap());
     r.settings.theme = "solarized-light".into();
-    apply_theme(&d.ctx, d.ctx.theme(), theme::index(&r.settings.theme));
+    apply_theme_by_id(&d.ctx, d.ctx.theme(), &r.settings.theme);
     d.ready(&mut r);
     d.idle(&mut r, 4);
 
@@ -4361,7 +4361,7 @@ fn reader_duchinese_blurred_translations() {
 
     // Dark theme preview with one revealed and two blurred.
     r.settings.theme = "catppuccin-mocha".into();
-    apply_theme(&d.ctx, d.ctx.theme(), theme::index(&r.settings.theme));
+    apply_theme_by_id(&d.ctx, d.ctx.theme(), &r.settings.theme);
     d.ready(&mut r);
     d.idle(&mut r, 4);
     d.snap("duchinese-mixed-dark");
@@ -4578,7 +4578,7 @@ fn word_marks() {
     let look = |d: &mut Driver, r: &mut Reader, name: &str, s: MarkSettings, theme: &str| {
         r.settings.words = s;
         r.settings.theme = theme.into();
-        apply_theme(&d.ctx, d.ctx.theme(), theme::index(theme));
+        apply_theme_by_id(&d.ctx, d.ctx.theme(), theme);
         d.idle(r, 20);
         wait(d, r);
         d.frame(r, vec![]);
@@ -4594,7 +4594,7 @@ fn word_marks() {
                 style,
                 statuses: [true; 5],
             };
-            look(&mut d, &mut r, &format!("{}-{name}", th.id), s, th.id);
+            look(&mut d, &mut r, &format!("{}-{name}", th.id), s, &th.id);
         }
     }
     r.settings.vertical = true;

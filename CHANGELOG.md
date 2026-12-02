@@ -1,5 +1,19 @@
 # Changelog
 
+## [2026.12.02.02] - 2026-12-02
+
+### Added
+
+- **Two new mascots & "Night ends at" setting (Settings › Mascot).** Choose between **Design 1** (the original flautist), **Design 2** (a pipa musician with newly recorded female voice lines), and **Design 3** (a new flautist using Design 1's voice lines). You can now set both **Night starts at** and **Night ends at** to control when the mascot switches to reading by fireflies.
+- **Custom reader themes.** Create, edit, and delete your own reader colour themes (saved in `custom_themes.json`) and use them for reader pages, the popup dictionary, and quote cards.
+- **Customisable reader keyboard shortcuts (Settings › Keyboard shortcuts).** Rebind reader navigation, lookup, and read-aloud shortcuts directly alongside app shortcuts.
+- **Reader navigation & bottom-bar controls.** Toggle mouse-wheel page turning and left/right margin clicks, pick which items appear in the reader's bottom bar (page number, session time, characters read, reading speed, chapter/book time left, and daily goal bar), and copy the table of contents as plain text.
+
+### Changed
+
+- **Collapsible Popup dictionary section in Settings (⚙).** The Popup dictionary section now collapses like Keyboard shortcuts so the rest of Settings is quicker to reach.
+- **Press lookup key again to close the popup dictionary.** Pressing and releasing the lookup key while the popup is open (without looking up another word or pressing another key) dismisses it.
+
 ## [2026.12.02.01] - 2026-12-02
 
 ### Added

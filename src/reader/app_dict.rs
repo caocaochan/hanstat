@@ -16,6 +16,15 @@ use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::Arc;
 
+/// Tracks a fresh lookup-key press started while the popup was already open:
+/// if the key is released without opening a new lookup or pressing another key,
+/// the popup closes.
+#[derive(Clone, Copy, Debug)]
+struct KeyCloseWatch {
+    popup_rev: u64,
+    other_input: bool,
+}
+
 pub(crate) struct AppDict {
     pub(crate) settings: PopupSettings,
     session: DictionarySession,
@@ -24,6 +33,8 @@ pub(crate) struct AppDict {
     screen: ScreenLookup,
     dirty: bool,
     book_title: String,
+    prev_key_held: bool,
+    key_close: Option<KeyCloseWatch>,
     #[cfg(test)]
     pub(super) persist: bool,
 }
@@ -38,6 +49,8 @@ impl AppDict {
             screen: ScreenLookup::default(),
             dirty: false,
             book_title: String::new(),
+            prev_key_held: false,
+            key_close: None,
             #[cfg(test)]
             persist: true,
         }
@@ -55,6 +68,8 @@ impl AppDict {
             screen: ScreenLookup::default(),
             dirty: false,
             book_title: String::new(),
+            prev_key_held: false,
+            key_close: None,
             persist: false,
         }
     }
@@ -98,9 +113,52 @@ impl AppDict {
         };
         popup.warm(ctx);
         popup.size = self.settings.popup_size.map(|[w, h]| vec2(w, h));
+        popup.font_size = self.settings.font_size;
         popup.theme.clone_from(&self.settings.popup_theme);
         popup.poll();
         popup.anchor = None;
+        // Pressing the lookup key (e.g. Shift) again while the popup is open
+        // closes it on release if no new lookup or other key press happened.
+        let lookup_key = self.settings.lookup_key;
+        if lookup_key == LookupKey::None {
+            self.prev_key_held = false;
+            self.key_close = None;
+        } else {
+            let key_held = ctx.input(|i| lookup_key.held(&i.modifiers));
+            let text_focused = ctx.text_edit_focused();
+            let other_key = text_focused
+                || ctx.input(|i| {
+                    i.pointer.any_pressed()
+                        || i.events.iter().any(|e| {
+                            matches!(
+                                e,
+                                egui::Event::Key { pressed: true, .. } | egui::Event::Text(_)
+                            )
+                        })
+                });
+            if key_held && !self.prev_key_held {
+                if popup.is_open() && !other_key {
+                    self.key_close = Some(KeyCloseWatch {
+                        popup_rev: popup.lookup_rev,
+                        other_input: false,
+                    });
+                } else {
+                    self.key_close = None;
+                }
+            } else if key_held {
+                if let Some(w) = &mut self.key_close {
+                    w.other_input |= other_key;
+                }
+            } else if let Some(w) = self.key_close.take()
+                && popup.is_open()
+                && !w.other_input
+                && popup.lookup_rev == w.popup_rev
+            {
+                popup.close();
+                self.screen.clear();
+            }
+            self.prev_key_held = key_held;
+        }
         if let Some(manager) = &mut self.manager {
             manager.poll(ctx, popup);
         }
@@ -774,6 +832,185 @@ mod tests {
             });
             out.textures_delta.clear();
         }
+        dict.popup
+            .as_ref()
+            .unwrap()
+            .unloader()
+            .unload(vec!["0000000000000001".into()])
+            .unwrap();
+    }
+
+    #[test]
+    fn pressing_shift_again_closes_popup_and_font_size_roundtrips() {
+        let legacy: PopupSettings = serde_json::from_str("{}").unwrap();
+        assert_eq!(legacy.font_size, None);
+        let with_font = PopupSettings {
+            font_size: Some(22.0),
+            ..PopupSettings::default()
+        };
+        let json = serde_json::to_string(&with_font).unwrap();
+        let back: PopupSettings = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.font_size, Some(22.0));
+
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("dictionaries");
+        import_mini_dict(dir.path(), &root);
+
+        let ctx = egui::Context::default();
+        crate::install_fonts(&ctx);
+        let mut dict = AppDict::with_test_root(&ctx, root);
+        dict.settings.font_size = Some(24.0);
+        let size = vec2(800.0, 600.0);
+        let mut time = 1.0;
+        let mut label1_rect = Rect::NOTHING;
+        let mut label2_rect = Rect::NOTHING;
+
+        let run_step = |dict: &mut AppDict,
+                        time: &mut f64,
+                        events: Vec<egui::Event>,
+                        modifiers: egui::Modifiers,
+                        l1: &mut Rect,
+                        l2: &mut Rect| {
+            let mut all = vec![egui::Event::ModifiersChanged(modifiers)];
+            all.extend(events);
+            let raw = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, size)),
+                events: all,
+                time: Some(*time),
+                predicted_dt: 1.0 / 60.0,
+                ..Default::default()
+            };
+            *time += 1.0 / 60.0;
+            let mut out = ctx.run_ui(raw, |ui| {
+                dict.poll(ui.ctx());
+                dict.handle_input_outside_reader(ui.ctx(), false, false);
+                egui::CentralPanel::default().show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        *l1 = ui.label(egui::RichText::new("山川秀丽").size(20.0)).rect;
+                        ui.add_space(500.0);
+                        *l2 = ui.label(egui::RichText::new("日月同辉").size(20.0)).rect;
+                    });
+                });
+                dict.finish_app_frame(ui.ctx(), true);
+            });
+            out.textures_delta.clear();
+        };
+
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while !dict.popup.as_ref().unwrap().has_terms() {
+            run_step(
+                &mut dict,
+                &mut time,
+                vec![],
+                egui::Modifiers::NONE,
+                &mut label1_rect,
+                &mut label2_rect,
+            );
+            assert!(std::time::Instant::now() < deadline);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert_eq!(dict.popup.as_ref().unwrap().font_size, Some(24.0));
+        run_step(
+            &mut dict,
+            &mut time,
+            vec![],
+            egui::Modifiers::NONE,
+            &mut label1_rect,
+            &mut label2_rect,
+        );
+
+        let p1 = pos2(label1_rect.left() + 8.0, label1_rect.center().y);
+        let p2 = pos2(label2_rect.left() + 8.0, label2_rect.center().y);
+
+        // Press Shift over "山川" -> opens popup; releasing Shift keeps it open.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while !dict.is_open() {
+            run_step(
+                &mut dict,
+                &mut time,
+                vec![egui::Event::PointerMoved(p1)],
+                egui::Modifiers::SHIFT,
+                &mut label1_rect,
+                &mut label2_rect,
+            );
+            assert!(std::time::Instant::now() < deadline);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        run_step(
+            &mut dict,
+            &mut time,
+            vec![],
+            egui::Modifiers::NONE,
+            &mut label1_rect,
+            &mut label2_rect,
+        );
+        assert!(
+            dict.is_open(),
+            "releasing Shift after opening keeps popup open"
+        );
+
+        // Pressing Shift again on the same spot closes the popup on release.
+        run_step(
+            &mut dict,
+            &mut time,
+            vec![],
+            egui::Modifiers::SHIFT,
+            &mut label1_rect,
+            &mut label2_rect,
+        );
+        run_step(
+            &mut dict,
+            &mut time,
+            vec![],
+            egui::Modifiers::NONE,
+            &mut label1_rect,
+            &mut label2_rect,
+        );
+        assert!(!dict.is_open(), "pressing Shift again closes the popup");
+
+        // Re-open on "山川", release Shift, then press Shift over "日月" -> switches word & stays open!
+        run_step(
+            &mut dict,
+            &mut time,
+            vec![egui::Event::PointerMoved(p1)],
+            egui::Modifiers::SHIFT,
+            &mut label1_rect,
+            &mut label2_rect,
+        );
+        run_step(
+            &mut dict,
+            &mut time,
+            vec![],
+            egui::Modifiers::NONE,
+            &mut label1_rect,
+            &mut label2_rect,
+        );
+        assert!(dict.is_open());
+        run_step(
+            &mut dict,
+            &mut time,
+            vec![egui::Event::PointerMoved(p2)],
+            egui::Modifiers::SHIFT,
+            &mut label1_rect,
+            &mut label2_rect,
+        );
+        run_step(
+            &mut dict,
+            &mut time,
+            vec![],
+            egui::Modifiers::NONE,
+            &mut label1_rect,
+            &mut label2_rect,
+        );
+        assert!(
+            dict.is_open(),
+            "pressing Shift on a new word keeps popup open"
+        );
+        assert_eq!(
+            dict.popup.as_ref().unwrap().levels[0].result.groups[0].headword,
+            "日月"
+        );
+
         dict.popup
             .as_ref()
             .unwrap()

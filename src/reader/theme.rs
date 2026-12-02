@@ -10,11 +10,18 @@
 //! test's context) has its own.
 
 use eframe::egui::{self, Color32, Stroke};
+use serde::{Deserialize, Serialize};
+use std::borrow::Cow;
+use std::sync::Arc;
 
+/// Prefix for user-created custom theme ids so they never collide with built-ins.
+pub(super) const CUSTOM_PREFIX: &str = "custom-";
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Theme {
     /// Saved in the reader's settings.
-    pub(super) id: &'static str,
-    pub(super) name: &'static str,
+    pub(super) id: Cow<'static, str>,
+    pub(super) name: Cow<'static, str>,
     pub(super) dark: bool,
     /// The sheet of paper.
     pub(super) page: Color32,
@@ -56,8 +63,8 @@ const fn theme(
     w: [u32; 5],
 ) -> Theme {
     Theme {
-        id,
-        name,
+        id: Cow::Borrowed(id),
+        name: Cow::Borrowed(name),
         dark,
         page: hex(c[0]),
         desk: hex(c[1]),
@@ -172,7 +179,7 @@ pub(super) static THEMES: [Theme; 16] = [
     ], [0xff6b6b, 0x6ea8fe, 0xe0b000, 0x4fb3b3, 0x7cc46f]),
 ];
 
-/// The index of the theme saved as `id` (the first, Solarized Light, if
+/// The index of the built-in theme saved as `id` (the first, Solarized Light, if
 /// none is: a theme removed in a later release, or a hand-edited file).
 pub(super) fn index(id: &str) -> usize {
     THEMES.iter().position(|t| t.id == id).unwrap_or(0)
@@ -182,14 +189,199 @@ fn key() -> egui::Id {
     egui::Id::unique("reader-theme")
 }
 
-/// The theme in use in `ctx`.
-pub(super) fn get(ctx: &egui::Context) -> &'static Theme {
-    &THEMES[ctx.data(|d| d.get_temp::<usize>(key())).unwrap_or(0) % THEMES.len()]
+fn custom_key() -> egui::Id {
+    egui::Id::unique("reader-custom-themes")
 }
 
-/// Use theme `i` in `ctx`.
-pub(super) fn set(ctx: &egui::Context, i: usize) {
-    ctx.data_mut(|d| d.insert_temp(key(), i % THEMES.len()));
+/// Serializable representation of a user-created custom theme (`custom_themes.json`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(super) struct CustomTheme {
+    pub(super) id: String,
+    pub(super) name: String,
+    pub(super) page: String,
+    pub(super) desk: String,
+    pub(super) bar: String,
+    pub(super) ink: String,
+    pub(super) text: String,
+    pub(super) subtle: String,
+    pub(super) muted: String,
+    pub(super) accent: String,
+    pub(super) yellow: String,
+    pub(super) cyan: String,
+    pub(super) red: String,
+    pub(super) orange: String,
+    pub(super) words: [String; 5],
+}
+
+pub(super) fn color_to_hex(c: Color32) -> String {
+    format!("#{:02x}{:02x}{:02x}", c.r(), c.g(), c.b())
+}
+
+pub(super) fn parse_hex(s: &str) -> Option<Color32> {
+    let s = s.trim().strip_prefix('#').unwrap_or(s.trim());
+    if s.len() != 6 || !s.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    let v = u32::from_str_radix(s, 16).ok()?;
+    Some(hex(v))
+}
+
+impl CustomTheme {
+    pub(super) fn from_theme(t: &Theme) -> Self {
+        CustomTheme {
+            id: t.id.clone().into_owned(),
+            name: t.name.clone().into_owned(),
+            page: color_to_hex(t.page),
+            desk: color_to_hex(t.desk),
+            bar: color_to_hex(t.bar),
+            ink: color_to_hex(t.ink),
+            text: color_to_hex(t.text),
+            subtle: color_to_hex(t.subtle),
+            muted: color_to_hex(t.muted),
+            accent: color_to_hex(t.accent),
+            yellow: color_to_hex(t.yellow),
+            cyan: color_to_hex(t.cyan),
+            red: color_to_hex(t.red),
+            orange: color_to_hex(t.orange),
+            words: t.words.map(color_to_hex),
+        }
+    }
+
+    pub(super) fn to_theme(&self) -> Theme {
+        let fb = &THEMES[0];
+        let c = |s: &str, def: Color32| parse_hex(s).unwrap_or(def);
+        let page = c(&self.page, fb.page);
+        let id = if self.id.starts_with(CUSTOM_PREFIX) {
+            self.id.clone()
+        } else {
+            format!("{CUSTOM_PREFIX}{}", self.id)
+        };
+        let name = if self.name.trim().is_empty() {
+            "Custom".to_owned()
+        } else {
+            self.name.clone()
+        };
+        Theme {
+            id: Cow::Owned(id),
+            name: Cow::Owned(name),
+            dark: luminance(page) < 0.2,
+            page,
+            desk: c(&self.desk, fb.desk),
+            bar: c(&self.bar, fb.bar),
+            ink: c(&self.ink, fb.ink),
+            text: c(&self.text, fb.text),
+            subtle: c(&self.subtle, fb.subtle),
+            muted: c(&self.muted, fb.muted),
+            accent: c(&self.accent, fb.accent),
+            yellow: c(&self.yellow, fb.yellow),
+            cyan: c(&self.cyan, fb.cyan),
+            red: c(&self.red, fb.red),
+            orange: c(&self.orange, fb.orange),
+            words: [
+                c(&self.words[0], fb.words[0]),
+                c(&self.words[1], fb.words[1]),
+                c(&self.words[2], fb.words[2]),
+                c(&self.words[3], fb.words[3]),
+                c(&self.words[4], fb.words[4]),
+            ],
+        }
+    }
+}
+
+fn custom_themes_path() -> std::path::PathBuf {
+    hanstat::models::app_dir().join("custom_themes.json")
+}
+
+/// All saved custom themes, cached in `ctx` (loaded from `custom_themes.json`
+/// on first use in non-test builds; empty by default in tests).
+pub(super) fn custom_themes(ctx: &egui::Context) -> Arc<Vec<Theme>> {
+    if let Some(list) = ctx.data(|d| d.get_temp::<Arc<Vec<Theme>>>(custom_key())) {
+        return list;
+    }
+    #[cfg(not(test))]
+    let loaded: Vec<Theme> = hanstat::saver::load_json::<Vec<CustomTheme>>(&custom_themes_path())
+        .unwrap_or_default()
+        .iter()
+        .map(CustomTheme::to_theme)
+        .collect();
+    #[cfg(test)]
+    let loaded: Vec<Theme> = Vec::new();
+    let list = Arc::new(loaded);
+    ctx.data_mut(|d| d.insert_temp(custom_key(), list.clone()));
+    list
+}
+
+/// Replace the custom themes cached in `ctx` and (when `persist` is true) write
+/// them to `custom_themes.json`.
+pub(super) fn save_custom_themes(
+    ctx: &egui::Context,
+    themes: Vec<Theme>,
+    persist: bool,
+) -> Result<(), String> {
+    let serialized: Vec<CustomTheme> = themes.iter().map(CustomTheme::from_theme).collect();
+    ctx.data_mut(|d| d.insert_temp(custom_key(), Arc::new(themes)));
+    if persist {
+        hanstat::saver::write(
+            &custom_themes_path(),
+            serde_json::to_vec_pretty(&serialized).unwrap(),
+        )?;
+    }
+    Ok(())
+}
+
+/// Generate a unique custom theme id from `name`.
+pub(super) fn make_custom_id(existing: &[Theme], name: &str) -> String {
+    let mut slug = String::new();
+    let mut prev_dash = false;
+    for ch in name.chars() {
+        if ch.is_ascii_alphanumeric() {
+            slug.push(ch.to_ascii_lowercase());
+            prev_dash = false;
+        } else if !slug.is_empty() && !prev_dash {
+            slug.push('-');
+            prev_dash = true;
+        }
+    }
+    let slug = slug.trim_matches('-');
+    let base = if slug.is_empty() {
+        format!("{CUSTOM_PREFIX}theme")
+    } else {
+        format!("{CUSTOM_PREFIX}{slug}")
+    };
+    if !existing.iter().any(|t| t.id == base) {
+        return base;
+    }
+    for n in 2.. {
+        let cand = format!("{base}-{n}");
+        if !existing.iter().any(|t| t.id == cand) {
+            return cand;
+        }
+    }
+    unreachable!()
+}
+
+/// Find a built-in or custom theme by `id`.
+pub(super) fn find(ctx: &egui::Context, id: &str) -> Option<Theme> {
+    if let Some(t) = THEMES.iter().find(|t| t.id == id) {
+        return Some(t.clone());
+    }
+    custom_themes(ctx).iter().find(|t| t.id == id).cloned()
+}
+
+/// Resolve `id` to a built-in or custom theme, falling back to Solarized Light.
+pub(super) fn resolve(ctx: &egui::Context, id: &str) -> Theme {
+    find(ctx, id).unwrap_or_else(|| THEMES[0].clone())
+}
+
+/// The theme in use in `ctx`.
+pub(super) fn get(ctx: &egui::Context) -> Arc<Theme> {
+    ctx.data(|d| d.get_temp::<Arc<Theme>>(key()))
+        .unwrap_or_else(|| Arc::new(THEMES[0].clone()))
+}
+
+/// Use `t` in `ctx`.
+pub(super) fn set_theme(ctx: &egui::Context, t: Theme) {
+    ctx.data_mut(|d| d.insert_temp(key(), Arc::new(t)));
 }
 
 /// `fg` laid over `bg` at `a`, as an opaque colour.
@@ -415,7 +607,7 @@ impl Theme {
 /// One theme in the chooser: a strip of its page with its name in its ink,
 /// and dots of its link, highlight and read-aloud colours.
 pub(super) fn swatch(ui: &mut egui::Ui, t: &Theme, selected: bool) -> egui::Response {
-    swatch_as(ui, t, t.name, selected)
+    swatch_as(ui, t, &t.name, selected)
 }
 
 /// [`swatch`] with another name on it.
@@ -442,11 +634,19 @@ pub(super) fn swatch_as(
             Stroke::new(1.0, mix(t.ink, t.page, 0.15))
         };
         p.rect_stroke(r, 5.0, outline, egui::StrokeKind::Inside);
-        p.text(
-            r.left_center() + egui::vec2(10.0, 0.0),
-            egui::Align2::LEFT_CENTER,
-            name,
+        let max_text_w = (r.width() - 62.0).max(20.0);
+        let mut job = egui::text::LayoutJob::simple_singleline(
+            name.to_owned(),
             egui::FontId::proportional(14.0),
+            t.ink,
+        );
+        job.wrap.max_width = max_text_w;
+        job.wrap.max_rows = 1;
+        job.wrap.break_anywhere = true;
+        let galley = ui.fonts_mut(|f| f.layout_job(job));
+        p.galley(
+            egui::pos2(r.left() + 10.0, r.center().y - galley.size().y * 0.5),
+            galley,
             t.ink,
         );
         for (k, c) in [t.accent, t.yellow, t.cyan].into_iter().enumerate() {
@@ -464,17 +664,16 @@ pub(super) fn swatch_as(
 pub(super) const THEME_COLUMN: f32 = 210.0;
 
 /// The themes to choose from, each shown in its own colours, light and dark
-/// side by side: one column of 16 would scroll (egui sizes a new popup at
-/// most 400 points tall). Returns the theme clicked (and closes the list);
-/// `items` gets each entry's rect, its theme and whether it is in full view
-/// (not scrolled away).
+/// side by side (plus a Custom section below when the user has saved any).
+/// Returns the clicked theme's id (and closes the list); `items` gets each
+/// built-in entry's rect, its index and whether it is in full view.
 pub(super) fn theme_columns(
     ui: &mut egui::Ui,
-    current: Option<usize>,
+    current_id: Option<&str>,
     #[cfg(test)] items: &mut Vec<(egui::Rect, usize, bool)>,
-) -> Option<usize> {
+) -> Option<String> {
     let muted = ui.visuals().weak_text_color();
-    let mut chosen = None;
+    let mut chosen: Option<String> = None;
     ui.horizontal_top(|ui| {
         for dark in [false, true] {
             ui.vertical(|ui| {
@@ -485,18 +684,508 @@ pub(super) fn theme_columns(
                         .color(muted),
                 );
                 for (i, t) in THEMES.iter().enumerate().filter(|(_, t)| t.dark == dark) {
-                    let r = swatch(ui, t, Some(i) == current);
+                    let r = swatch(ui, t, current_id == Some(t.id.as_ref()));
                     if r.clicked() {
-                        chosen = Some(i);
+                        chosen = Some(t.id.clone().into_owned());
                         ui.close();
                     }
                     #[cfg(test)]
                     items.push((r.rect, i, ui.clip_rect().contains_rect(r.rect)));
+                    #[cfg(not(test))]
+                    let _ = i;
                 }
             });
         }
     });
+    let custom = custom_themes(ui.ctx());
+    if !custom.is_empty() {
+        ui.add_space(6.0);
+        ui.label(egui::RichText::new("Custom").size(12.0).color(muted));
+        let col_w = THEME_COLUMN;
+        for chunk in custom.chunks(2) {
+            ui.horizontal(|ui| {
+                for t in chunk {
+                    ui.allocate_ui(egui::vec2(col_w, 30.0), |ui| {
+                        let r = swatch(ui, t, current_id == Some(t.id.as_ref()));
+                        if r.clicked() {
+                            chosen = Some(t.id.clone().into_owned());
+                            ui.close();
+                        }
+                    });
+                }
+            });
+        }
+    }
     chosen
+}
+
+/// Interactive window for creating, editing, and deleting custom reader themes.
+pub(super) struct ThemeEditor {
+    /// Existing custom theme id being edited, or `None` when creating a new one.
+    editing_id: Option<String>,
+    /// The reader's active theme id before opening the editor (restored on cancel).
+    pub(super) original_theme_id: String,
+    /// Editable name.
+    name: String,
+    /// Draft colors being edited.
+    draft: Theme,
+    /// Hex text buffers for the 12 main colors + 5 word-mark colors.
+    hex_bufs: [String; 17],
+    confirm_delete: bool,
+    error: Option<String>,
+}
+
+pub(super) enum EditorAction {
+    /// Preview the draft theme live on the reader.
+    Preview(Theme),
+    /// Save the custom theme and select it.
+    Saved(Theme),
+    /// A custom theme was deleted; if it was active, switch to the given fallback id.
+    Deleted { deleted_id: String },
+    /// Editor closed without saving: restore `original_theme_id`.
+    Cancelled,
+}
+
+impl ThemeEditor {
+    pub(super) fn new(ctx: &egui::Context, active_id: &str) -> Self {
+        let active = resolve(ctx, active_id);
+        let custom = custom_themes(ctx);
+        if let Some(existing) = custom.iter().find(|t| t.id == active_id) {
+            Self::from_existing(existing.clone(), active_id.to_owned())
+        } else {
+            Self::new_from_base(&active, active_id.to_owned())
+        }
+    }
+
+    pub(super) fn new_from_base(base: &Theme, original_theme_id: String) -> Self {
+        let mut draft = base.clone();
+        draft.id = Cow::Owned(String::new());
+        draft.name = Cow::Owned(format!("{} (Custom)", base.name));
+        let hex_bufs = Self::bufs_from(&draft);
+        ThemeEditor {
+            editing_id: None,
+            original_theme_id,
+            name: draft.name.clone().into_owned(),
+            draft,
+            hex_bufs,
+            confirm_delete: false,
+            error: None,
+        }
+    }
+
+    fn from_existing(t: Theme, original_theme_id: String) -> Self {
+        let editing_id = Some(t.id.clone().into_owned());
+        let name = t.name.clone().into_owned();
+        let hex_bufs = Self::bufs_from(&t);
+        ThemeEditor {
+            editing_id,
+            original_theme_id,
+            name,
+            draft: t,
+            hex_bufs,
+            confirm_delete: false,
+            error: None,
+        }
+    }
+
+    fn bufs_from(t: &Theme) -> [String; 17] {
+        [
+            color_to_hex(t.page),
+            color_to_hex(t.desk),
+            color_to_hex(t.bar),
+            color_to_hex(t.ink),
+            color_to_hex(t.text),
+            color_to_hex(t.subtle),
+            color_to_hex(t.muted),
+            color_to_hex(t.accent),
+            color_to_hex(t.yellow),
+            color_to_hex(t.cyan),
+            color_to_hex(t.orange),
+            color_to_hex(t.red),
+            color_to_hex(t.words[0]),
+            color_to_hex(t.words[1]),
+            color_to_hex(t.words[2]),
+            color_to_hex(t.words[3]),
+            color_to_hex(t.words[4]),
+        ]
+    }
+
+    fn color_slot_mut(&mut self, i: usize) -> &mut Color32 {
+        match i {
+            0 => &mut self.draft.page,
+            1 => &mut self.draft.desk,
+            2 => &mut self.draft.bar,
+            3 => &mut self.draft.ink,
+            4 => &mut self.draft.text,
+            5 => &mut self.draft.subtle,
+            6 => &mut self.draft.muted,
+            7 => &mut self.draft.accent,
+            8 => &mut self.draft.yellow,
+            9 => &mut self.draft.cyan,
+            10 => &mut self.draft.orange,
+            11 => &mut self.draft.red,
+            12..=16 => &mut self.draft.words[i - 12],
+            _ => unreachable!(),
+        }
+    }
+
+    fn color_row(&mut self, ui: &mut egui::Ui, idx: usize, label: &str, hover: &str) -> bool {
+        let mut changed = false;
+        ui.label(label).on_hover_text(hover);
+        ui.horizontal(|ui| {
+            let slot = self.color_slot_mut(idx);
+            let mut rgb = [slot.r(), slot.g(), slot.b()];
+            if ui.color_edit_button_srgb(&mut rgb).changed() {
+                let c = Color32::from_rgb(rgb[0], rgb[1], rgb[2]);
+                *slot = c;
+                self.hex_bufs[idx] = color_to_hex(c);
+                changed = true;
+            }
+            let r = ui.add(
+                egui::TextEdit::singleline(&mut self.hex_bufs[idx])
+                    .desired_width(76.0)
+                    .font(egui::TextStyle::Monospace),
+            );
+            if r.changed()
+                && let Some(c) = parse_hex(&self.hex_bufs[idx])
+            {
+                *self.color_slot_mut(idx) = c;
+                changed = true;
+            }
+            if r.lost_focus() {
+                let c = *self.color_slot_mut(idx);
+                self.hex_bufs[idx] = color_to_hex(c);
+            }
+        });
+        ui.end_row();
+        changed
+    }
+
+    /// Draw the Custom themes window. Returns `(keep_open, optional_action)`.
+    pub(super) fn ui(
+        &mut self,
+        ctx: &egui::Context,
+        persist: bool,
+    ) -> (bool, Option<EditorAction>) {
+        let mut open = true;
+        let mut close_win = false;
+        let mut action: Option<EditorAction> = None;
+        let mut color_changed = false;
+        let custom = custom_themes(ctx);
+        let bounds = crate::palette::popup_bounds(ctx);
+        let max_inner = crate::palette::popup_max_inner(ctx, bounds);
+        crate::palette::popup_window(ctx, "Custom themes")
+            .id(egui::Id::unique("reader-custom-theme-editor"))
+            .open(&mut open)
+            .collapsible(false)
+            .default_width(440.0_f32.min(max_inner.x))
+            .default_height((max_inner.y * 0.85).min(600.0))
+            .pivot(egui::Align2::CENTER_CENTER)
+            .default_pos(bounds.center())
+            .show(ctx, |ui| {
+                // Saved custom themes bar + "+ New" button.
+                ui.horizontal_wrapped(|ui| {
+                    ui.label("Theme");
+                    let selected_label = self
+                        .editing_id
+                        .as_deref()
+                        .and_then(|id| custom.iter().find(|t| t.id == id))
+                        .map_or("New theme", |t| t.name.as_ref());
+                    egui::ComboBox::from_id_salt("custom-theme-select")
+                        .selected_text(selected_label)
+                        .width(180.0)
+                        .show_ui(ui, |ui| {
+                            if ui
+                                .selectable_label(self.editing_id.is_none(), "+ New theme")
+                                .clicked()
+                            {
+                                let base = resolve(ctx, &self.original_theme_id);
+                                *self = Self::new_from_base(&base, self.original_theme_id.clone());
+                                color_changed = true;
+                            }
+                            if !custom.is_empty() {
+                                ui.separator();
+                            }
+                            for t in custom.iter() {
+                                let sel = self.editing_id.as_deref() == Some(t.id.as_ref());
+                                if ui.selectable_label(sel, t.name.as_ref()).clicked() {
+                                    *self = Self::from_existing(
+                                        t.clone(),
+                                        self.original_theme_id.clone(),
+                                    );
+                                    color_changed = true;
+                                }
+                            }
+                        });
+                    if ui
+                        .button("+ New")
+                        .on_hover_text(
+                            "Create a new custom theme starting from the current colours",
+                        )
+                        .clicked()
+                    {
+                        let base = self.draft.clone();
+                        *self = Self::new_from_base(&base, self.original_theme_id.clone());
+                        color_changed = true;
+                    }
+                    // Copy colours from any built-in or saved custom theme.
+                    let mut copy_from: Option<Theme> = None;
+                    egui::ComboBox::from_id_salt("custom-theme-copy-from")
+                        .selected_text("Copy from…")
+                        .width(110.0)
+                        .show_ui(ui, |ui| {
+                            for t in &THEMES {
+                                if ui.selectable_label(false, t.name.as_ref()).clicked() {
+                                    copy_from = Some(t.clone());
+                                }
+                            }
+                            if !custom.is_empty() {
+                                ui.separator();
+                                for t in custom.iter() {
+                                    if ui.selectable_label(false, t.name.as_ref()).clicked() {
+                                        copy_from = Some(t.clone());
+                                    }
+                                }
+                            }
+                        });
+                    if let Some(src) = copy_from {
+                        let keep_id = self.draft.id.clone();
+                        self.draft = src;
+                        self.draft.id = keep_id;
+                        self.draft.name = Cow::Owned(self.name.clone());
+                        self.hex_bufs = Self::bufs_from(&self.draft);
+                        color_changed = true;
+                    }
+                });
+                ui.add_space(6.0);
+
+                // Name + live preview swatch.
+                ui.horizontal(|ui| {
+                    ui.label("Name");
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.name)
+                            .desired_width(220.0)
+                            .hint_text("My theme"),
+                    );
+                    let mode_label = if self.draft.dark { "Dark" } else { "Light" };
+                    ui.label(
+                        egui::RichText::new(mode_label)
+                            .size(12.0)
+                            .color(ui.visuals().weak_text_color()),
+                    )
+                    .on_hover_text("Detected automatically from the page background brightness");
+                });
+                ui.add_space(4.0);
+                let preview_name = if self.name.trim().is_empty() {
+                    "Untitled"
+                } else {
+                    self.name.trim()
+                };
+                let _ = swatch_as(ui, &self.draft, preview_name, true);
+                ui.add_space(6.0);
+
+                let scroll_h = (ui.available_height() - 42.0).max(120.0);
+                egui::ScrollArea::vertical()
+                    .id_salt("custom-theme-colors-scroll")
+                    .max_height(scroll_h)
+                    .auto_shrink([false, true])
+                    .show(ui, |ui| {
+                        egui::Grid::new("custom-theme-main-colors")
+                            .num_columns(2)
+                            .spacing([12.0, 6.0])
+                            .show(ui, |ui| {
+                                color_changed |=
+                                    self.color_row(ui, 0, "Page", "Background of the reading page");
+                                color_changed |=
+                                    self.color_row(ui, 1, "Desk", "Background around the pages");
+                                color_changed |=
+                                    self.color_row(ui, 2, "Bar & panels", "Top bar and menus");
+                                color_changed |=
+                                    self.color_row(ui, 3, "Body text", "Main book text colour");
+                                color_changed |=
+                                    self.color_row(ui, 4, "UI text", "Titles, menus and labels");
+                                color_changed |= self.color_row(
+                                    ui,
+                                    5,
+                                    "Secondary text",
+                                    "Secondary labels and subheadings",
+                                );
+                                color_changed |= self.color_row(
+                                    ui,
+                                    6,
+                                    "Muted text",
+                                    "Running heads, page numbers and hints",
+                                );
+                                color_changed |= self.color_row(
+                                    ui,
+                                    7,
+                                    "Accent",
+                                    "Links, selections and progress bar",
+                                );
+                            });
+                        ui.add_space(6.0);
+                        egui::CollapsingHeader::new("Highlights & word marks")
+                            .id_salt("custom-theme-extra-colors")
+                            .show(ui, |ui| {
+                                egui::Grid::new("custom-theme-extra-grid")
+                                    .num_columns(2)
+                                    .spacing([12.0, 6.0])
+                                    .show(ui, |ui| {
+                                        color_changed |= self.color_row(
+                                            ui,
+                                            8,
+                                            "Lookup highlight",
+                                            "Highlight behind a looked-up word",
+                                        );
+                                        color_changed |= self.color_row(
+                                            ui,
+                                            9,
+                                            "Read aloud",
+                                            "Highlight behind the sentence read aloud",
+                                        );
+                                        color_changed |= self.color_row(
+                                            ui,
+                                            10,
+                                            "Search match",
+                                            "Highlight behind a search hit",
+                                        );
+                                        color_changed |= self.color_row(
+                                            ui,
+                                            11,
+                                            "Warning / error",
+                                            "Errors and warning indicators",
+                                        );
+                                        color_changed |= self.color_row(
+                                            ui,
+                                            12,
+                                            "Word: unknown",
+                                            "Words not in Anki / unknown",
+                                        );
+                                        color_changed |= self.color_row(
+                                            ui,
+                                            13,
+                                            "Word: new",
+                                            "New words in Anki",
+                                        );
+                                        color_changed |= self.color_row(
+                                            ui,
+                                            14,
+                                            "Word: learning",
+                                            "Words being learned in Anki",
+                                        );
+                                        color_changed |= self.color_row(
+                                            ui,
+                                            15,
+                                            "Word: young",
+                                            "Young words in Anki",
+                                        );
+                                        color_changed |= self.color_row(
+                                            ui,
+                                            16,
+                                            "Word: mature",
+                                            "Mature words in Anki",
+                                        );
+                                    });
+                            });
+                    });
+
+                if let Some(err) = &self.error {
+                    ui.colored_label(ui.visuals().error_fg_color, err);
+                }
+
+                ui.separator();
+                ui.horizontal(|ui| {
+                    let trimmed = self.name.trim();
+                    let can_save = !trimmed.is_empty();
+                    if ui
+                        .add_enabled(can_save, egui::Button::new("Save & apply"))
+                        .on_disabled_hover_text("Enter a name for the theme")
+                        .clicked()
+                    {
+                        let mut list = (*custom).clone();
+                        let id = self
+                            .editing_id
+                            .clone()
+                            .unwrap_or_else(|| make_custom_id(&list, trimmed));
+                        let mut saved = self.draft.clone();
+                        saved.id = Cow::Owned(id.clone());
+                        saved.name = Cow::Owned(trimmed.to_owned());
+                        saved.dark = luminance(saved.page) < 0.2;
+                        if let Some(slot) = list.iter_mut().find(|t| t.id == id) {
+                            *slot = saved.clone();
+                        } else {
+                            list.push(saved.clone());
+                        }
+                        match save_custom_themes(ctx, list, persist) {
+                            Ok(()) => {
+                                self.editing_id = Some(id.clone());
+                                self.original_theme_id = id;
+                                self.error = None;
+                                action = Some(EditorAction::Saved(saved));
+                                close_win = true;
+                            }
+                            Err(e) => self.error = Some(e),
+                        }
+                    }
+                    if ui.button("Cancel").clicked() {
+                        close_win = true;
+                        action = Some(EditorAction::Cancelled);
+                    }
+                    if let Some(del_id) = self.editing_id.clone() {
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if self.confirm_delete {
+                                if ui.button("Keep").clicked() {
+                                    self.confirm_delete = false;
+                                }
+                                if ui
+                                    .button(
+                                        egui::RichText::new("Confirm delete")
+                                            .color(ui.visuals().error_fg_color),
+                                    )
+                                    .clicked()
+                                {
+                                    let mut list = (*custom).clone();
+                                    list.retain(|t| t.id != del_id);
+                                    match save_custom_themes(ctx, list, persist) {
+                                        Ok(()) => {
+                                            self.confirm_delete = false;
+                                            action =
+                                                Some(EditorAction::Deleted { deleted_id: del_id });
+                                            close_win = true;
+                                        }
+                                        Err(e) => self.error = Some(e),
+                                    }
+                                }
+                            } else if ui
+                                .button(
+                                    egui::RichText::new("Delete")
+                                        .color(ui.visuals().error_fg_color),
+                                )
+                                .clicked()
+                            {
+                                self.confirm_delete = true;
+                            }
+                        });
+                    }
+                });
+            });
+
+        if close_win {
+            open = false;
+        }
+
+        if color_changed {
+            self.draft.dark = luminance(self.draft.page) < 0.2;
+            self.draft.name = Cow::Owned(self.name.clone());
+            if action.is_none() {
+                action = Some(EditorAction::Preview(self.draft.clone()));
+            }
+        }
+        if !open && action.is_none() {
+            action = Some(EditorAction::Cancelled);
+        }
+        (open, action)
+    }
 }
 
 #[cfg(test)]
@@ -506,7 +1195,7 @@ mod tests {
     #[test]
     fn ids_are_unique_and_known() {
         for (i, t) in THEMES.iter().enumerate() {
-            assert_eq!(index(t.id), i, "{} listed twice", t.id);
+            assert_eq!(index(&t.id), i, "{} listed twice", t.id);
         }
         assert_eq!(index("no-such-theme"), 0);
         assert_eq!(THEMES[0].id, "solarized-light", "the default stays first");
@@ -519,6 +1208,35 @@ mod tests {
         for t in &THEMES {
             assert_eq!(t.dark, luminance(t.page) < 0.2, "{}", t.id);
         }
+    }
+
+    #[test]
+    fn custom_theme_hex_and_roundtrip() {
+        assert_eq!(parse_hex("#fdf6e3"), Some(hex(0xfdf6e3)));
+        assert_eq!(parse_hex("002B36"), Some(hex(0x002b36)));
+        assert_eq!(parse_hex("#12345"), None);
+        assert_eq!(parse_hex("zzzzzz"), None);
+
+        let mut base = THEMES[index("catppuccin-mocha")].clone();
+        base.id = Cow::Owned("custom-midnight".into());
+        base.name = Cow::Owned("Midnight Ink".into());
+        let saved = CustomTheme::from_theme(&base);
+        let json = serde_json::to_string(&saved).unwrap();
+        let back: CustomTheme = serde_json::from_str(&json).unwrap();
+        let theme = back.to_theme();
+        assert_eq!(theme, base);
+        assert!(theme.dark);
+
+        let ctx = egui::Context::default();
+        save_custom_themes(&ctx, vec![theme.clone()], false).unwrap();
+        assert_eq!(find(&ctx, "custom-midnight").as_ref(), Some(&theme));
+        assert_eq!(resolve(&ctx, "custom-midnight"), theme);
+        assert_eq!(resolve(&ctx, "missing"), THEMES[0]);
+
+        let id1 = make_custom_id(std::slice::from_ref(&theme), "Midnight");
+        assert_eq!(id1, "custom-midnight-2");
+        let id2 = make_custom_id(std::slice::from_ref(&theme), "夜读");
+        assert_eq!(id2, "custom-theme");
     }
 
     #[test]

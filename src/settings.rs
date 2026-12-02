@@ -36,11 +36,16 @@ pub struct Settings {
     pub ui_text: f32,
     /// Show the mascot (the app's `mascot` module).
     pub mascot: bool,
-    /// He stays in the reader too, instead of only coming out for the goal.
+    /// Which mascot design is shown.
+    pub mascot_design: MascotDesign,
+    /// The mascot stays in the reader too, instead of only coming out for the goal.
     pub mascot_in_reader: bool,
-    /// When he changes for the night, in minutes after midnight
+    /// When the mascot changes for the night, in minutes after midnight
     /// ([`Settings::night_start`] keeps it in range).
     pub mascot_night: u16,
+    /// When the mascot's night ends, in minutes after midnight
+    /// ([`Settings::night_end`] keeps it in range).
+    pub mascot_night_end: u16,
     /// Where he was dragged to: shares (0 to 1) of the room the window leaves
     /// beside and above him, so that he stays in the window at any size.
     /// `None`: the lower right corner.
@@ -48,6 +53,9 @@ pub struct Settings {
     /// Keyboard shortcuts changed from their defaults, by action, as
     /// `Ctrl+Shift+K` (empty: none). Read by the app's `shortcuts` module.
     pub shortcuts: BTreeMap<String, String>,
+    /// Reader keyboard shortcuts changed from their defaults, by action id
+    /// (list of key combos like `["ArrowRight", "Space"]`; empty: none).
+    pub reader_shortcuts: BTreeMap<String, Vec<String>>,
     /// Importing DuChinese stories (the app's `duchinese` module).
     pub duchinese: DuChinese,
 }
@@ -61,6 +69,28 @@ pub enum Theme {
     System,
     Light,
     Dark,
+}
+
+/// Which mascot is shown.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum MascotDesign {
+    #[default]
+    Design1,
+    Design2,
+    Design3,
+}
+
+impl MascotDesign {
+    pub const ALL: [Self; 3] = [Self::Design1, Self::Design2, Self::Design3];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Design1 => "Design 1",
+            Self::Design2 => "Design 2",
+            Self::Design3 => "Design 3",
+        }
+    }
 }
 
 /// How DuChinese stories are imported and kept up to date.
@@ -118,10 +148,13 @@ impl Default for Settings {
             theme: Theme::System,
             ui_text: 1.0,
             mascot: true,
+            mascot_design: MascotDesign::Design1,
             mascot_in_reader: false,
             mascot_night: 18 * 60,
+            mascot_night_end: 6 * 60,
             mascot_pos: None,
             shortcuts: BTreeMap::new(),
+            reader_shortcuts: BTreeMap::new(),
             duchinese: DuChinese::default(),
         }
     }
@@ -148,6 +181,11 @@ impl Settings {
         self.mascot_night.min(DAY_MINUTES - 1)
     }
 
+    /// [`Settings::mascot_night_end`], within the day.
+    pub fn night_end(&self) -> u16 {
+        self.mascot_night_end.min(DAY_MINUTES - 1)
+    }
+
     fn path() -> PathBuf {
         crate::models::app_dir().join("settings.json")
     }
@@ -170,17 +208,29 @@ mod tests {
     #[test]
     fn theme_and_night_default_and_are_kept() {
         let old: Settings = serde_json::from_str("{}").unwrap();
-        assert_eq!((old.theme, old.night_start()), (Theme::System, 18 * 60));
+        assert_eq!(
+            (
+                old.theme,
+                old.mascot_design,
+                old.night_start(),
+                old.night_end()
+            ),
+            (Theme::System, MascotDesign::Design1, 18 * 60, 6 * 60)
+        );
         let s = Settings {
             theme: Theme::Light,
+            mascot_design: MascotDesign::Design2,
             mascot_night: 21 * 60 + 30,
+            mascot_night_end: 7 * 60 + 15,
             ..Settings::default()
         };
         let json = serde_json::to_string(&s).unwrap();
         assert!(json.contains(r#""theme":"light""#), "{json}");
+        assert!(json.contains(r#""mascot_design":"design2""#), "{json}");
         assert_eq!(serde_json::from_str::<Settings>(&json).unwrap(), s);
-        let s: Settings = serde_json::from_str(r#"{"mascot_night": 5000}"#).unwrap();
-        assert_eq!(s.night_start(), 1439);
+        let s: Settings =
+            serde_json::from_str(r#"{"mascot_night": 5000, "mascot_night_end": 9999}"#).unwrap();
+        assert_eq!((s.night_start(), s.night_end()), (1439, 1439));
     }
 
     #[test]

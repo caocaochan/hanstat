@@ -57,7 +57,7 @@ mod whats_new;
 
 use library_columns::HistCol;
 use library_stats::StatsState;
-use shortcuts::{Action, Shortcuts};
+use shortcuts::{Action, ReaderAction, ReaderShortcuts, Shortcuts};
 use style_scale::StyleScale;
 
 fn main() -> std::process::ExitCode {
@@ -172,6 +172,7 @@ fn main() -> std::process::ExitCode {
                 app.section_sort = ui.section_sort;
                 app.suggest_sort = ui.suggest_sort;
                 app.shortcuts = Shortcuts::from_saved(&app.settings.shortcuts);
+                app.reader_shortcuts = ReaderShortcuts::from_saved(&app.settings.reader_shortcuts);
                 app.models = fetch_models(&cc.egui_ctx);
                 app.updater.start(&cc.egui_ctx);
                 app.whats_new_at_start();
@@ -794,6 +795,13 @@ impl CoverStore {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ShortcutTarget {
+    App(Action),
+    /// `(action, Some(idx))` replaces binding `idx`; `(action, None)` adds a new binding.
+    Reader(ReaderAction, Option<usize>),
+}
+
 struct App {
     path: Option<PathBuf>,
     /// The segmenter choice.
@@ -953,9 +961,11 @@ struct App {
     inputs_memo: Option<(u64, Option<Arc<anki::Knowledge>>, Inputs)>,
     /// Keyboard shortcuts ([`shortcuts`]), from `settings.shortcuts`.
     shortcuts: Shortcuts,
+    /// Reader keyboard shortcuts, from `settings.reader_shortcuts`.
+    reader_shortcuts: ReaderShortcuts,
     /// The action whose new keys are being chosen in the Settings window,
     /// and what came of the last choice (keys refused, or taken from another action).
-    shortcut_capture: Option<Action>,
+    shortcut_capture: Option<ShortcutTarget>,
     shortcut_note: Option<String>,
     /// Focus the filter (or the Library's search) when it is next drawn.
     focus_filter: bool,
@@ -2037,6 +2047,7 @@ impl Default for App {
             last_inner: None,
             inputs_memo: None,
             shortcuts: Shortcuts::default(),
+            reader_shortcuts: ReaderShortcuts::default(),
             shortcut_capture: None,
             shortcut_note: None,
             focus_filter: false,
@@ -3506,21 +3517,24 @@ impl App {
                 .small(),
             );
             ui.separator();
-            ui.strong("Popup dictionary");
-            ui.label(
-                RichText::new(
-                    "Works everywhere in the app and reader: hold the lookup key over any word (or rest the pointer with no key).",
-                )
-                .weak()
-                .small(),
-            );
-            self.app_dict.settings_section_ui(ui, self.reader.is_some());
+            egui::CollapsingHeader::new(RichText::new("Popup dictionary").strong())
+                .id_salt("popup-dictionary")
+                .show(ui, |ui| {
+                    ui.label(
+                        RichText::new(
+                            "Works everywhere in the app and reader: hold the lookup key over any word (or rest the pointer with no key).",
+                        )
+                        .weak()
+                        .small(),
+                    );
+                    self.app_dict.settings_section_ui(ui, self.reader.is_some());
+                });
             ui.separator();
             ui.strong("Mascot");
             ui.horizontal(|ui| {
                 let mut changed = ui
-                    .checkbox(&mut self.settings.mascot, "Show the flautist")
-                    .on_hover_text("Click him for some encouragement; drag him where you like")
+                    .checkbox(&mut self.settings.mascot, "Show the mascot")
+                    .on_hover_text("Click for some encouragement; drag where you like")
                     .changed();
                 if changed && !self.settings.mascot {
                     self.mascot.hush();
@@ -3539,12 +3553,29 @@ impl App {
                     self.set_error("settings", e);
                 }
             });
+            ui.add_enabled_ui(self.settings.mascot, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label("Design");
+                    let mut design = self.settings.mascot_design;
+                    for d in settings::MascotDesign::ALL {
+                        ui.selectable_value(&mut design, d, d.label());
+                    }
+                    if design != self.settings.mascot_design {
+                        self.settings.mascot_design = design;
+                        self.mascot.hush();
+                        if let Err(e) = self.settings.save() {
+                            self.set_error("settings", e);
+                        }
+                        ui.ctx().request_repaint();
+                    }
+                });
+            });
             if ui
                 .add_enabled(
                     self.settings.mascot,
-                    egui::Checkbox::new(&mut self.settings.mascot_in_reader, "Keep him in the reader too"),
+                    egui::Checkbox::new(&mut self.settings.mascot_in_reader, "Keep in the reader too"),
                 )
-                .on_hover_text("Otherwise he only comes out there to celebrate when today's reading goal is met")
+                .on_hover_text("Otherwise the mascot only comes out there to celebrate when today's reading goal is met")
                 .changed()
                 && let Err(e) = self.settings.save()
             {
@@ -3562,10 +3593,28 @@ impl App {
                         .custom_parser(mascot::parse_clock);
                     if ui
                         .add(edit)
-                        .on_hover_text("He reads by fireflies from this time until 06:00. Drag, or click to type.")
+                        .on_hover_text("Night mode (reading by fireflies) starts at this time. Drag, or click to type.")
                         .changed()
                     {
                         self.settings.mascot_night = start;
+                        self.settings_unsaved = true;
+                        ui.ctx().request_repaint();
+                    }
+                    ui.add_space(12.0);
+                    ui.label("Night ends at");
+                    let mut end = self.settings.night_end();
+                    let end_edit = egui::DragValue::new(&mut end)
+                        .range(0..=settings::DAY_MINUTES - 1)
+                        .speed(1.0)
+                        .update_while_editing(false)
+                        .custom_formatter(|m, _| mascot::clock_text(m))
+                        .custom_parser(mascot::parse_clock);
+                    if ui
+                        .add(end_edit)
+                        .on_hover_text("Night mode ends at this time. Drag, or click to type.")
+                        .changed()
+                    {
+                        self.settings.mascot_night_end = end;
                         self.settings_unsaved = true;
                         ui.ctx().request_repaint();
                     }
@@ -4277,10 +4326,18 @@ impl eframe::App for App {
         }
         self.app_dict
             .set_known(self.known.merged.clone(), self.known.marked_set.clone());
+        if self.reader.is_some() && self.shortcut_capture.is_some() {
+            // While rebinding a shortcut in Settings over the reader, capture keys
+            // before the reader processes them.
+            self.capture_shortcut_if_active(&ctx);
+        }
         if let Some(r) = &mut self.reader {
             r.cpm = cpm;
             r.cpm_by_hand = by_hand;
             r.notice = notice;
+            if r.shortcuts != self.reader_shortcuts {
+                r.shortcuts = self.reader_shortcuts.clone();
+            }
             r.set_known(self.known.merged.as_ref());
             let anki_on = self.anki.settings.enabled;
             r.set_anki(
@@ -4906,8 +4963,18 @@ impl App {
         }
         let clock = reading_stats::local_secs(reading_stats::now());
         let dusk = f64::from(self.settings.night_start()) * 60.0;
+        let dawn = f64::from(self.settings.night_end()) * 60.0;
         let at = self.settings.mascot_pos;
-        let shown = self.mascot.show(ctx, home, at, reader, clock, dusk);
+        let shown = self.mascot.show(
+            ctx,
+            home,
+            at,
+            reader,
+            clock,
+            dusk,
+            dawn,
+            self.settings.mascot_design,
+        );
         if shown.moved.is_some() {
             self.settings.mascot_pos = shown.moved;
             self.settings_unsaved = true;
@@ -4999,6 +5066,59 @@ impl App {
         }
     }
 
+    /// Process active shortcut capture if the user is rebinding a key in Settings.
+    /// Returns `true` if capture handled this frame's key events.
+    fn capture_shortcut_if_active(&mut self, ctx: &egui::Context) -> bool {
+        let Some(target) = self.shortcut_capture else {
+            return false;
+        };
+        if !self.settings_window {
+            self.shortcut_capture = None;
+            return false;
+        }
+        let captured = match target {
+            ShortcutTarget::App(_) => shortcuts::capture(ctx),
+            ShortcutTarget::Reader(_, _) => shortcuts::capture_reader(ctx),
+        };
+        match captured {
+            shortcuts::Captured::Waiting => return true,
+            shortcuts::Captured::Cancel => self.shortcut_note = None,
+            shortcuts::Captured::Refused(why) => {
+                self.shortcut_note = Some(format!("{why} Choose other keys."));
+                return true;
+            }
+            shortcuts::Captured::Keys(k) => {
+                match target {
+                    ShortcutTarget::App(a) => {
+                        self.shortcut_note = self.shortcuts.set(a, Some(k)).map(|b| {
+                            format!(
+                                "{} was taken from “{}”, which now has none.",
+                                shortcuts::display(ctx, k),
+                                b.label()
+                            )
+                        });
+                    }
+                    ShortcutTarget::Reader(a, slot) => {
+                        let taken = match slot {
+                            Some(idx) => self.reader_shortcuts.replace(a, idx, k),
+                            None => self.reader_shortcuts.add(a, k),
+                        };
+                        self.shortcut_note = taken.map(|b| {
+                            format!(
+                                "{} was taken from “{}”.",
+                                shortcuts::display(ctx, k),
+                                b.label()
+                            )
+                        });
+                    }
+                }
+                self.save_shortcuts();
+            }
+        }
+        self.shortcut_capture = None;
+        true
+    }
+
     /// Keyboard shortcuts pressed this frame, before anything is drawn; or,
     /// while new keys are being chosen in the Settings window, those keys.
     fn handle_shortcuts(&mut self, ctx: &egui::Context) {
@@ -5009,31 +5129,8 @@ impl App {
                 self.window_stack.push(w);
             }
         }
-        if let Some(a) = self.shortcut_capture {
-            if !self.settings_window {
-                self.shortcut_capture = None;
-            } else {
-                match shortcuts::capture(ctx) {
-                    shortcuts::Captured::Waiting => return,
-                    shortcuts::Captured::Cancel => self.shortcut_note = None,
-                    shortcuts::Captured::Refused(why) => {
-                        self.shortcut_note = Some(format!("{why} Choose other keys."));
-                        return;
-                    }
-                    shortcuts::Captured::Keys(k) => {
-                        self.shortcut_note = self.shortcuts.set(a, Some(k)).map(|b| {
-                            format!(
-                                "{} was taken from “{}”, which now has none.",
-                                shortcuts::display(ctx, k),
-                                b.label()
-                            )
-                        });
-                        self.save_shortcuts();
-                    }
-                }
-                self.shortcut_capture = None;
-                return;
-            }
+        if self.capture_shortcut_if_active(ctx) {
+            return;
         }
         let typing = self.typing_before || ctx.text_edit_focused();
         let plain_blocked = typing || egui::Popup::is_any_open(ctx);
@@ -5044,6 +5141,7 @@ impl App {
 
     fn save_shortcuts(&mut self) {
         self.settings.shortcuts = self.shortcuts.to_saved();
+        self.settings.reader_shortcuts = self.reader_shortcuts.to_saved();
         if let Err(e) = self.settings.save() {
             self.set_error("settings", e);
         }
@@ -5286,6 +5384,155 @@ impl App {
                     .weak()
                     .small(),
                 );
+                if let Some(n) = &self.shortcut_note {
+                    ui.colored_label(palette::warn(), n);
+                }
+                ui.add_space(4.0);
+                ui.strong("Reader");
+                egui::Grid::new("reader-shortcut-grid")
+                    .num_columns(3)
+                    .spacing([12.0, 4.0])
+                    .striped(true)
+                    .show(ui, |ui| {
+                        for a in ReaderAction::ALL {
+                            let r = ui.label(a.label());
+                            if let Some(h) = a.hover() {
+                                r.on_hover_text(h);
+                            }
+                            let keys: Vec<_> = self.reader_shortcuts.get(a).to_vec();
+                            let adding =
+                                self.shortcut_capture == Some(ShortcutTarget::Reader(a, None));
+                            ui.horizontal_wrapped(|ui| {
+                                if keys.is_empty() && !adding {
+                                    if ui
+                                        .add(
+                                            egui::Button::new(RichText::new("none").weak())
+                                                .min_size(egui::vec2(72.0, 0.0)),
+                                        )
+                                        .on_hover_text("Add shortcut")
+                                        .clicked()
+                                    {
+                                        self.shortcut_capture =
+                                            Some(ShortcutTarget::Reader(a, None));
+                                        self.shortcut_note = None;
+                                    }
+                                } else {
+                                    for (idx, k) in keys.iter().enumerate() {
+                                        let capturing = self.shortcut_capture
+                                            == Some(ShortcutTarget::Reader(a, Some(idx)));
+                                        let text = if capturing {
+                                            RichText::new("Press keys…").italics()
+                                        } else {
+                                            RichText::new(shortcuts::display(&ctx, *k))
+                                        };
+                                        let btn = ui
+                                            .add(egui::Button::new(text).selected(capturing))
+                                            .on_hover_text(if capturing {
+                                                "Press the new keys; Esc keeps the old ones"
+                                            } else {
+                                                "Click to change; right-click to remove"
+                                            });
+                                        if btn.clicked() {
+                                            self.shortcut_capture = if capturing {
+                                                None
+                                            } else {
+                                                Some(ShortcutTarget::Reader(a, Some(idx)))
+                                            };
+                                            self.shortcut_note = None;
+                                        } else if btn.secondary_clicked() {
+                                            self.reader_shortcuts.remove_at(a, idx);
+                                            self.shortcut_capture = None;
+                                            self.shortcut_note = None;
+                                            self.save_shortcuts();
+                                        }
+                                    }
+                                    if adding {
+                                        if ui
+                                            .add(
+                                                egui::Button::new(
+                                                    RichText::new("Press keys…").italics(),
+                                                )
+                                                .selected(true),
+                                            )
+                                            .on_hover_text("Press keys to add; Esc cancels")
+                                            .clicked()
+                                        {
+                                            self.shortcut_capture = None;
+                                        }
+                                    } else if ui
+                                        .small_button("+")
+                                        .on_hover_text("Add another shortcut for this action")
+                                        .clicked()
+                                    {
+                                        self.shortcut_capture =
+                                            Some(ShortcutTarget::Reader(a, None));
+                                        self.shortcut_note = None;
+                                    }
+                                }
+                            });
+                            ui.horizontal(|ui| {
+                                if ui
+                                    .add_enabled(
+                                        !keys.is_empty(),
+                                        egui::Button::new(icons::glyph(ui.ctx(), X, false)).small(),
+                                    )
+                                    .on_hover_text("Clear shortcuts")
+                                    .clicked()
+                                {
+                                    self.reader_shortcuts.clear(a);
+                                    self.shortcut_capture = None;
+                                    self.shortcut_note = None;
+                                    self.save_shortcuts();
+                                }
+                                if ui
+                                    .add_enabled(
+                                        !self.reader_shortcuts.is_default(a),
+                                        egui::Button::new(icons::glyph(
+                                            ui.ctx(),
+                                            ARROW_COUNTER_CLOCKWISE,
+                                            false,
+                                        ))
+                                        .small(),
+                                    )
+                                    .on_hover_text("Back to default")
+                                    .clicked()
+                                {
+                                    let taken = self.reader_shortcuts.reset(a);
+                                    self.shortcut_note = if taken.is_empty() {
+                                        None
+                                    } else {
+                                        let names: Vec<_> =
+                                            taken.into_iter().map(ReaderAction::label).collect();
+                                        Some(format!(
+                                            "Default keys were taken from {}.",
+                                            names.join(", ")
+                                        ))
+                                    };
+                                    self.shortcut_capture = None;
+                                    self.save_shortcuts();
+                                }
+                            });
+                            ui.end_row();
+                        }
+                    });
+                let all_reader_default = ReaderAction::ALL
+                    .into_iter()
+                    .all(|a| self.reader_shortcuts.is_default(a));
+                if ui
+                    .add_enabled(
+                        !all_reader_default,
+                        egui::Button::new("Reset all reader shortcuts"),
+                    )
+                    .clicked()
+                {
+                    self.reader_shortcuts = ReaderShortcuts::default();
+                    self.shortcut_capture = None;
+                    self.shortcut_note = None;
+                    self.save_shortcuts();
+                }
+
+                ui.add_space(8.0);
+                ui.strong("App");
                 egui::Grid::new("shortcut-grid")
                     .num_columns(3)
                     .spacing([12.0, 4.0])
@@ -5296,7 +5543,7 @@ impl App {
                             if let Some(h) = a.hover() {
                                 r.on_hover_text(h);
                             }
-                            let capturing = self.shortcut_capture == Some(a);
+                            let capturing = self.shortcut_capture == Some(ShortcutTarget::App(a));
                             let text = if capturing {
                                 RichText::new("Press keys…").italics()
                             } else {
@@ -5318,7 +5565,11 @@ impl App {
                                 })
                                 .clicked()
                             {
-                                self.shortcut_capture = if capturing { None } else { Some(a) };
+                                self.shortcut_capture = if capturing {
+                                    None
+                                } else {
+                                    Some(ShortcutTarget::App(a))
+                                };
                                 self.shortcut_note = None;
                             }
                             ui.horizontal(|ui| {
@@ -5338,7 +5589,12 @@ impl App {
                                 if ui
                                     .add_enabled(
                                         !self.shortcuts.is_default(a),
-                                        egui::Button::new(icons::glyph(ui.ctx(), ARROW_COUNTER_CLOCKWISE, false)).small(),
+                                        egui::Button::new(icons::glyph(
+                                            ui.ctx(),
+                                            ARROW_COUNTER_CLOCKWISE,
+                                            false,
+                                        ))
+                                        .small(),
                                     )
                                     .on_hover_text("Back to the default")
                                     .clicked()
@@ -5357,12 +5613,9 @@ impl App {
                             ui.end_row();
                         }
                     });
-                if let Some(n) = &self.shortcut_note {
-                    ui.colored_label(palette::warn(), n);
-                }
                 let all_default = Action::ALL.into_iter().all(|a| self.shortcuts.is_default(a));
                 if ui
-                    .add_enabled(!all_default, egui::Button::new("Reset all"))
+                    .add_enabled(!all_default, egui::Button::new("Reset all app shortcuts"))
                     .clicked()
                 {
                     self.shortcuts = Shortcuts::default();

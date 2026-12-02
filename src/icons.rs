@@ -52,6 +52,7 @@ glyphs! {
     CHECK_CIRCLE = '\u{e184}', "check-circle";
     COLUMNS = '\u{e546}', "columns";
     CONFETTI = '\u{e81a}', "confetti";
+    COPY = '\u{e1ca}', "copy";
     DOTS_SIX_VERTICAL = '\u{eae2}', "dots-six-vertical";
     DOTS_THREE = '\u{e1fe}', "dots-three";
     DOWNLOAD = '\u{e20c}', "download-simple";

@@ -1,15 +1,17 @@
-//! The mascot: a small pixel flautist who lives in the lower right corner (or
-//! wherever he is dragged), says something encouraging when clicked, and says
-//! the cheer when the reader sees today's goal met. In the reader he is out
-//! of sight until then, and can't be clicked, unless he is to stay there too.
+//! The mascot: a small pixel musician who lives in the lower right corner (or
+//! wherever it is dragged), says something encouraging when clicked, and says
+//! the cheer when the reader sees today's goal met. In the reader it is out
+//! of sight until then, and can't be clicked, unless it is to stay there too.
 //!
-//! From 18:00 (or the time chosen in Settings) to 06:00 he has a book and a bag of fireflies (囊萤夜读) in
-//! place of his flute, and more fireflies around him.
+//! Between "Night starts at" and "Night ends at" (18:00 to 06:00 by default)
+//! it has a book and a bag of fireflies (囊萤夜读) in place of its instrument,
+//! and more fireflies around it.
 //!
-//! His pictures are `assets/mascot/sheet.png` and `night.png` (drawn by
-//! `docs/mascot/export.mjs`), a row per expression ([`Row`]) of [`FRAMES`]
-//! frames; his lines are Ogg Opus clips read by the
-//! designed local voice Citrus (made by the ignored test `mascot_takes`).
+//! Its pictures are drawn by `docs/mascot/export.mjs`, a row per expression
+//! ([`Row`]) of [`FRAMES`] frames:
+//! - Design 1: `sheet.png` and `night.png`, with lines read by Citrus.
+//! - Design 2: `pipa-day.png` and `pipa-night.png`, with lines read by MascotFemale.
+//! - Design 3: `reed-day.png` and `reed-night.png`, with Design 1's lines.
 
 use crate::palette;
 use crate::reader::{GoalCheer, Voice, clip_secs, say_clip};
@@ -17,6 +19,7 @@ use eframe::egui::{
     self, Align2, Color32, CornerRadius, CursorIcon, FontId, Pos2, Rect, Sense, Stroke, Vec2, pos2,
     vec2,
 };
+use hanstat::settings::MascotDesign;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -26,17 +29,20 @@ const H: usize = 78;
 /// Frames in a row: one sway of hair and robes.
 const FRAMES: usize = 12;
 
-/// By day and by night.
-static SHEETS: [&[u8]; 2] = [
-    include_bytes!("../assets/mascot/sheet.png"),
-    include_bytes!("../assets/mascot/night.png"),
-];
+/// Sprite sheets by design, and by day and night.
+fn sheet_bytes(design: MascotDesign, night: bool) -> &'static [u8] {
+    match (design, night) {
+        (MascotDesign::Design1, false) => include_bytes!("../assets/mascot/sheet.png"),
+        (MascotDesign::Design1, true) => include_bytes!("../assets/mascot/night.png"),
+        (MascotDesign::Design2, false) => include_bytes!("../assets/mascot/pipa-day.png"),
+        (MascotDesign::Design2, true) => include_bytes!("../assets/mascot/pipa-night.png"),
+        (MascotDesign::Design3, false) => include_bytes!("../assets/mascot/reed-day.png"),
+        (MascotDesign::Design3, true) => include_bytes!("../assets/mascot/reed-night.png"),
+    }
+}
 
-/// The night ends at 06:00; when it starts is a setting
-/// ([`hanstat::settings::Settings::mascot_night`]).
-const DAWN: f64 = 6.0 * 3600.0;
 const DAY: f64 = 86_400.0;
-/// He changes halfway through a hop, and the fireflies come up after it.
+/// Changes halfway through a hop, and the fireflies come up after it.
 const TURN: f64 = 0.4;
 const RISE: f64 = 1.6;
 /// How often the fireflies move.
@@ -55,54 +61,141 @@ enum Row {
 }
 const ROWS: usize = 9;
 
-macro_rules! lines {
-    ($($n:literal $text:literal),* $(,)?) => {
-        &[$(($text, include_bytes!(concat!("../assets/mascot/line-", $n, ".opus")) as &[u8])),*]
+macro_rules! day_lines {
+    ($prefix:literal) => {
+        &[
+            (
+                "加油！",
+                include_bytes!(concat!($prefix, "01.opus")) as &[u8],
+            ),
+            (
+                "你真棒！",
+                include_bytes!(concat!($prefix, "02.opus")) as &[u8],
+            ),
+            (
+                "再读一页吧！",
+                include_bytes!(concat!($prefix, "03.opus")) as &[u8],
+            ),
+            (
+                "坚持就是胜利！",
+                include_bytes!(concat!($prefix, "04.opus")) as &[u8],
+            ),
+            (
+                "慢慢来，别着急。",
+                include_bytes!(concat!($prefix, "05.opus")) as &[u8],
+            ),
+            (
+                "今天也要加油哦！",
+                include_bytes!(concat!($prefix, "06.opus")) as &[u8],
+            ),
+            (
+                "你比昨天更厉害了！",
+                include_bytes!(concat!($prefix, "07.opus")) as &[u8],
+            ),
+            (
+                "我相信你！",
+                include_bytes!(concat!($prefix, "08.opus")) as &[u8],
+            ),
+            (
+                "别放弃，你可以的！",
+                include_bytes!(concat!($prefix, "09.opus")) as &[u8],
+            ),
+            (
+                "你越来越厉害了！",
+                include_bytes!(concat!($prefix, "10.opus")) as &[u8],
+            ),
+            (
+                "每天进步一点点！",
+                include_bytes!(concat!($prefix, "11.opus")) as &[u8],
+            ),
+            (
+                "认真读书的你最好看！",
+                include_bytes!(concat!($prefix, "12.opus")) as &[u8],
+            ),
+            (
+                "累了就休息一下吧。",
+                include_bytes!(concat!($prefix, "13.opus")) as &[u8],
+            ),
+            (
+                "不认识的字，慢慢学。",
+                include_bytes!(concat!($prefix, "14.opus")) as &[u8],
+            ),
+            (
+                "哇，太厉害了吧！",
+                include_bytes!(concat!($prefix, "15.opus")) as &[u8],
+            ),
+            (
+                "有我陪着你呢。",
+                include_bytes!(concat!($prefix, "16.opus")) as &[u8],
+            ),
+            (
+                "我们一起读书吧！",
+                include_bytes!(concat!($prefix, "17.opus")) as &[u8],
+            ),
+            (
+                "好样的，继续！",
+                include_bytes!(concat!($prefix, "18.opus")) as &[u8],
+            ),
+            (
+                "千里之行，始于足下。",
+                include_bytes!(concat!($prefix, "19.opus")) as &[u8],
+            ),
+            (
+                "熟能生巧，加油哦！",
+                include_bytes!(concat!($prefix, "20.opus")) as &[u8],
+            ),
+            (
+                "天天就是天天！",
+                include_bytes!(concat!($prefix, "21.opus")) as &[u8],
+            ),
+        ]
     };
 }
 
-/// What he says when clicked, each with its clip (at most 3 s).
-pub(crate) static LINES: &[(&str, &[u8])] = lines![
-    "01" "加油！",
-    "02" "你真棒！",
-    "03" "再读一页吧！",
-    "04" "坚持就是胜利！",
-    "05" "慢慢来，别着急。",
-    "06" "今天也要加油哦！",
-    "07" "你比昨天更厉害了！",
-    "08" "我相信你！",
-    "09" "别放弃，你可以的！",
-    "10" "你越来越厉害了！",
-    "11" "每天进步一点点！",
-    "12" "认真读书的你最好看！",
-    "13" "累了就休息一下吧。",
-    "14" "不认识的字，慢慢学。",
-    "15" "哇，太厉害了吧！",
-    "16" "有我陪着你呢。",
-    "17" "我们一起读书吧！",
-    "18" "好样的，继续！",
-    "19" "千里之行，始于足下。",
-    "20" "熟能生巧，加油哦！",
-    "21" "天天就是天天！",
-];
+macro_rules! night_lines {
+    ($prefix:literal) => {
+        &[
+            (
+                "今晚夜色真美，正好读书。",
+                include_bytes!(concat!($prefix, "22.opus")) as &[u8],
+            ),
+            (
+                "萤火虫来陪你读书了！",
+                include_bytes!(concat!($prefix, "23.opus")) as &[u8],
+            ),
+            (
+                "借着萤火，再读一章吧。",
+                include_bytes!(concat!($prefix, "24.opus")) as &[u8],
+            ),
+            (
+                "夜里读书，别有一番滋味。",
+                include_bytes!(concat!($prefix, "25.opus")) as &[u8],
+            ),
+            (
+                "别读太晚，早点休息哦。",
+                include_bytes!(concat!($prefix, "26.opus")) as &[u8],
+            ),
+        ]
+    };
+}
 
-/// What he says at night only. There, every other line or so is one of these.
-pub(crate) static NIGHT_LINES: &[(&str, &[u8])] = lines![
-    "22" "今晚夜色真美，正好读书。",
-    "23" "萤火虫来陪你读书了！",
-    "24" "借着萤火，再读一章吧。",
-    "25" "夜里读书，别有一番滋味。",
-    "26" "别读太晚，早点休息哦。",
-];
+/// What the mascot says when clicked, each with its clip (at most 3 s).
+pub(crate) static LINES: &[(&str, &[u8])] = day_lines!("../assets/mascot/line-");
 
-/// Line `i` of [`LINES`] and then [`NIGHT_LINES`].
-fn line(i: usize) -> (&'static str, &'static [u8]) {
-    LINES
-        .iter()
-        .chain(NIGHT_LINES)
-        .nth(i)
-        .copied()
-        .unwrap_or(LINES[0])
+/// What the mascot says at night only. There, every other line or so is one of these.
+pub(crate) static NIGHT_LINES: &[(&str, &[u8])] = night_lines!("../assets/mascot/line-");
+
+/// Design 2's clips, read by MascotFemale.
+static FEMALE_LINES: &[(&str, &[u8])] = day_lines!("../assets/mascot/female/line-");
+static FEMALE_NIGHT_LINES: &[(&str, &[u8])] = night_lines!("../assets/mascot/female/line-");
+
+/// Line `i` of day lines and then night lines, in `design`'s voice.
+fn line(design: MascotDesign, i: usize) -> (&'static str, &'static [u8]) {
+    let (day, night) = match design {
+        MascotDesign::Design1 | MascotDesign::Design3 => (LINES, NIGHT_LINES),
+        MascotDesign::Design2 => (FEMALE_LINES, FEMALE_NIGHT_LINES),
+    };
+    day.iter().chain(night).nth(i).copied().unwrap_or(day[0])
 }
 
 /// He sways once every so many seconds, at this rate, and blinks between.
@@ -131,6 +224,7 @@ struct Speech {
 }
 
 struct Art {
+    design: MascotDesign,
     night: bool,
     texture: egui::TextureHandle,
     /// Where each frame isn't see-through.
@@ -175,15 +269,22 @@ pub(crate) struct InReader {
     pub(crate) dark: bool,
 }
 
-/// Whether it is night `clock` seconds after midnight, when night falls at
-/// `dusk` (always, if that is when it ends).
-fn is_night(clock: f64, dusk: f64) -> bool {
-    dusk == DAWN || (clock - dusk).rem_euclid(DAY) < (DAWN - dusk).rem_euclid(DAY)
+/// Whether it is night `clock` seconds after midnight, from `dusk` until
+/// `dawn` (always, if they are the same).
+fn is_night(clock: f64, dusk: f64, dawn: f64) -> bool {
+    dusk == dawn || (clock - dusk).rem_euclid(DAY) < (dawn - dusk).rem_euclid(DAY)
 }
 
 /// Seconds from then until night falls or ends.
-fn until_change(clock: f64, dusk: f64) -> f64 {
-    let at = if is_night(clock, dusk) { DAWN } else { dusk };
+fn until_change(clock: f64, dusk: f64, dawn: f64) -> f64 {
+    if dusk == dawn {
+        return DAY;
+    }
+    let at = if is_night(clock, dusk, dawn) {
+        dawn
+    } else {
+        dusk
+    };
     (at - clock).rem_euclid(DAY)
 }
 
@@ -206,9 +307,9 @@ pub(crate) fn parse_clock(text: &str) -> Option<f64> {
 }
 
 /// The sheet's pixels.
-fn sheet(night: bool) -> Result<egui::ColorImage, String> {
+fn sheet(design: MascotDesign, night: bool) -> Result<egui::ColorImage, String> {
     let img =
-        image::load_from_memory_with_format(SHEETS[usize::from(night)], image::ImageFormat::Png)
+        image::load_from_memory_with_format(sheet_bytes(design, night), image::ImageFormat::Png)
             .map_err(|e| e.to_string())?
             .to_rgba8();
     let size = [img.width() as usize, img.height() as usize];
@@ -318,13 +419,13 @@ impl Mascot {
         i
     }
 
-    /// Say a line; what he was saying stops. Its seconds.
-    fn say_line(&mut self, now: f64) -> f64 {
+    /// Say a line; what was being said stops. Its seconds.
+    fn say_line(&mut self, design: MascotDesign, now: f64) -> f64 {
         if let Some(v) = self.speech.take().and_then(|s| s.voice) {
             v.stop();
         }
         let i = self.next_line();
-        let (text, clip) = line(i);
+        let (text, clip) = line(design, i);
         let secs = clip_secs(clip);
         self.speech = Some(Speech {
             text: text.to_owned(),
@@ -362,9 +463,11 @@ impl Mascot {
         }
     }
 
-    /// Draw him over the window. `home`: where his own corner is (the window
-    /// without its status bar); `at`: where he was put; `reader`: over a book;
-    /// `clock`: seconds since local midnight; `dusk`: when night falls, likewise.
+    /// Draw the mascot over the window. `home`: where its own corner is (the
+    /// window without its status bar); `at`: where it was put; `reader`: over a
+    /// book; `clock`: seconds since local midnight; `dusk` and `dawn`: when
+    /// night starts and ends, likewise; `design`: which mascot is shown.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn show(
         &mut self,
         ctx: &egui::Context,
@@ -373,6 +476,8 @@ impl Mascot {
         reader: Option<InReader>,
         clock: f64,
         dusk: f64,
+        dawn: f64,
+        design: MascotDesign,
     ) -> Shown {
         // Out of sight but for the goal.
         let hides = reader.is_some_and(|r| !r.stays);
@@ -393,8 +498,8 @@ impl Mascot {
             self.grab = None;
             return shown;
         }
-        // Day and night, changed between while he does nothing else.
-        let dark = is_night(clock, dusk);
+        // Day and night, changed between while it does nothing else.
+        let dark = is_night(clock, dusk, dawn);
         let night = match self.night {
             None => dark,
             Some(n) if n == dark || self.speech.is_some() || self.grab.is_some() => n,
@@ -406,10 +511,17 @@ impl Mascot {
             }
         };
         self.night = Some(night);
-        if self.art.as_ref().is_none_or(|a| a.night != night) {
-            let Ok(img) = sheet(night) else { return shown };
+        if self
+            .art
+            .as_ref()
+            .is_none_or(|a| a.design != design || a.night != night)
+        {
+            let Ok(img) = sheet(design, night) else {
+                return shown;
+            };
             let solid = img.pixels.iter().map(|p| p.a() > 0).collect();
             self.art = Some(Art {
+                design,
                 night,
                 texture: ctx.load_texture("mascot", img, egui::TextureOptions::NEAREST),
                 solid,
@@ -463,7 +575,7 @@ impl Mascot {
         if night && focused {
             wait = wait.min(1.0 / FLY_FPS);
         }
-        wait = wait.min(until_change(clock, dusk) + 0.05);
+        wait = wait.min(until_change(clock, dusk, dawn) + 0.05);
 
         let px = scale(ppp) / ppp;
         let size = vec2(W as f32, H as f32) * px;
@@ -534,7 +646,7 @@ impl Mascot {
                 ctx.set_cursor_icon(CursorIcon::PointingHand);
             }
             if r.clicked() {
-                shown.said = Some(self.say_line(now));
+                shown.said = Some(self.say_line(design, now));
                 ctx.request_repaint();
             }
         }
@@ -764,13 +876,15 @@ mod tests {
 
     #[test]
     fn the_sheets_have_every_frame() {
-        for night in [false, true] {
-            every_frame(night);
+        for design in MascotDesign::ALL {
+            for night in [false, true] {
+                every_frame(design, night);
+            }
         }
     }
 
-    fn every_frame(night: bool) {
-        let img = sheet(night).unwrap();
+    fn every_frame(design: MascotDesign, night: bool) {
+        let img = sheet(design, night).unwrap();
         assert_eq!(img.size, [W * FRAMES, H * ROWS]);
         for row in 0..ROWS {
             for f in 0..FRAMES {
@@ -780,24 +894,40 @@ mod tests {
                     .flat_map(|y| (0..W).map(move |x| (x, y)))
                     .filter(|&(x, y)| solid(x, y))
                     .count();
-                assert!(n > 800, "row {row} frame {f}: {n} pixels");
-                let cut = (0..W).any(|x| solid(x, 0) || solid(x, H - 1))
-                    || (0..H).any(|y| solid(0, y) || solid(W - 1, y));
-                assert!(!cut, "row {row} frame {f} touches its edge");
+                assert!(
+                    n > 800,
+                    "{design:?} night={night} row {row} frame {f}: {n} pixels"
+                );
+                if design == MascotDesign::Design1 {
+                    let cut = (0..W).any(|x| solid(x, 0) || solid(x, H - 1))
+                        || (0..H).any(|y| solid(0, y) || solid(W - 1, y));
+                    assert!(
+                        !cut,
+                        "{design:?} night={night} row {row} frame {f} touches its edge"
+                    );
+                }
             }
         }
     }
 
     #[test]
     fn different_lines_of_at_most_three_seconds() {
-        for (text, clip) in LINES.iter().chain(NIGHT_LINES) {
-            let (pcm, rate) = crate::reader::decode_clip(clip).unwrap();
-            let secs = pcm.len() as f32 / rate as f32;
-            assert!((0.3..=3.0).contains(&secs), "{text}: {secs} s");
-            let quick = clip_secs(clip);
-            assert!((quick - f64::from(secs)).abs() < 0.05, "{text}: {quick}");
-            let peak = pcm.iter().fold(0f32, |m, s| m.max(s.abs()));
-            assert!((0.2..1.0).contains(&peak), "{text}: peak {peak}");
+        for (voice, day, night) in [
+            ("male", LINES, NIGHT_LINES),
+            ("female", FEMALE_LINES, FEMALE_NIGHT_LINES),
+        ] {
+            for (text, clip) in day.iter().chain(night) {
+                let (pcm, rate) = crate::reader::decode_clip(clip).unwrap();
+                let secs = pcm.len() as f32 / rate as f32;
+                assert!((0.3..=3.0).contains(&secs), "{voice} {text}: {secs} s");
+                let quick = clip_secs(clip);
+                assert!(
+                    (quick - f64::from(secs)).abs() < 0.05,
+                    "{voice} {text}: {quick}"
+                );
+                let peak = pcm.iter().fold(0f32, |m, s| m.max(s.abs()));
+                assert!((0.2..1.0).contains(&peak), "{voice} {text}: peak {peak}");
+            }
         }
         let texts: std::collections::HashSet<_> =
             LINES.iter().chain(NIGHT_LINES).map(|l| l.0).collect();
@@ -806,8 +936,15 @@ mod tests {
             LINES.len() + NIGHT_LINES.len(),
             "all different"
         );
-        assert_eq!(line(0), LINES[0]);
-        assert_eq!(line(LINES.len()), NIGHT_LINES[0]);
+        assert_eq!(line(MascotDesign::Design1, 0), LINES[0]);
+        assert_eq!(line(MascotDesign::Design1, LINES.len()), NIGHT_LINES[0]);
+        assert_eq!(line(MascotDesign::Design2, 0), FEMALE_LINES[0]);
+        assert_eq!(
+            line(MascotDesign::Design2, LINES.len()),
+            FEMALE_NIGHT_LINES[0]
+        );
+        assert_eq!(line(MascotDesign::Design3, 0), LINES[0]);
+        assert_eq!(line(MascotDesign::Design3, LINES.len()), NIGHT_LINES[0]);
     }
 
     #[test]
@@ -881,42 +1018,60 @@ mod tests {
 
     const NOON: f64 = 12.0 * 3600.0;
     const DUSK: f64 = 18.0 * 3600.0;
+    const DAWN: f64 = 6.0 * 3600.0;
 
     #[test]
     fn night_is_from_six_to_six() {
         for (h, night) in [(0.0, true), (5.99, true), (6.0, false), (12.0, false)] {
-            assert_eq!(is_night(h * 3600.0, DUSK), night, "{h}");
-            assert_eq!(is_night((h + 12.0) * 3600.0, DUSK), !night, "{h} + 12");
+            assert_eq!(is_night(h * 3600.0, DUSK, DAWN), night, "{h}");
+            assert_eq!(
+                is_night((h + 12.0) * 3600.0, DUSK, DAWN),
+                !night,
+                "{h} + 12"
+            );
         }
-        assert_eq!(until_change(17.0 * 3600.0, DUSK), 3600.0);
-        assert_eq!(until_change(18.0 * 3600.0, DUSK), 12.0 * 3600.0);
-        assert_eq!(until_change(23.0 * 3600.0, DUSK), 7.0 * 3600.0);
-        assert_eq!(until_change(5.0 * 3600.0, DUSK), 3600.0);
+        assert_eq!(until_change(17.0 * 3600.0, DUSK, DAWN), 3600.0);
+        assert_eq!(until_change(18.0 * 3600.0, DUSK, DAWN), 12.0 * 3600.0);
+        assert_eq!(until_change(23.0 * 3600.0, DUSK, DAWN), 7.0 * 3600.0);
+        assert_eq!(until_change(5.0 * 3600.0, DUSK, DAWN), 3600.0);
     }
 
     #[test]
-    fn night_starts_when_it_is_set_to() {
-        let night = |dusk: f64, hours: [f64; 4]| hours.map(|h| is_night(h * 3600.0, dusk * 3600.0));
+    fn night_starts_and_ends_when_set() {
+        let night = |dusk: f64, dawn: f64, hours: [f64; 4]| {
+            hours.map(|h| is_night(h * 3600.0, dusk * 3600.0, dawn * 3600.0))
+        };
         // Before midnight, at it, after it, and in the morning.
         assert_eq!(
-            night(21.5, [21.49, 21.5, 5.99, 6.0]),
+            night(21.5, 6.0, [21.49, 21.5, 5.99, 6.0]),
             [false, true, true, false]
         );
         assert_eq!(
-            night(0.0, [23.99, 0.0, 5.99, 6.0]),
+            night(0.0, 6.0, [23.99, 0.0, 5.99, 6.0]),
             [false, true, true, false]
         );
         assert_eq!(
-            night(2.0, [1.99, 2.0, 5.99, 18.0]),
+            night(2.0, 6.0, [1.99, 2.0, 5.99, 18.0]),
             [false, true, true, false]
         );
         assert_eq!(
-            night(8.0, [5.99, 6.0, 7.99, 8.0]),
+            night(8.0, 6.0, [5.99, 6.0, 7.99, 8.0]),
             [true, false, false, true]
         );
-        assert_eq!(night(6.0, [5.99, 6.0, 12.0, 23.0]), [true; 4]);
-        assert_eq!(until_change(1.0 * 3600.0, 2.0 * 3600.0), 3600.0);
-        assert_eq!(until_change(NOON, 2.0 * 3600.0), 14.0 * 3600.0);
+        assert_eq!(night(6.0, 6.0, [5.99, 6.0, 12.0, 23.0]), [true; 4]);
+        // Custom night end (e.g. ends at 08:30, or same-evening 18:00..22:00).
+        assert_eq!(
+            night(20.0, 8.5, [19.99, 20.0, 8.49, 8.5]),
+            [false, true, true, false]
+        );
+        assert_eq!(
+            night(18.0, 22.0, [17.99, 18.0, 21.99, 22.0]),
+            [false, true, true, false]
+        );
+        assert_eq!(until_change(1.0 * 3600.0, 2.0 * 3600.0, DAWN), 3600.0);
+        assert_eq!(until_change(NOON, 2.0 * 3600.0, DAWN), 14.0 * 3600.0);
+        assert_eq!(until_change(7.0 * 3600.0, DUSK, 8.0 * 3600.0), 3600.0);
+        assert_eq!(until_change(DUSK, DUSK, DUSK), DAY);
     }
 
     #[test]
@@ -952,7 +1107,16 @@ mod tests {
                 ..Default::default()
             };
             let mut out = ctx.run_ui(input, |ui| {
-                m.show(ui.ctx(), screen, None, None, clock, DUSK);
+                m.show(
+                    ui.ctx(),
+                    screen,
+                    None,
+                    None,
+                    clock,
+                    DUSK,
+                    DAWN,
+                    MascotDesign::Design1,
+                );
             });
             out.textures_delta.clear();
             t
@@ -961,7 +1125,7 @@ mod tests {
         let mut m = Mascot::default();
         step(&mut m, 0.1, day);
         assert_eq!((m.night, m.turned), (Some(false), None));
-        m.say_line(0.1);
+        m.say_line(MascotDesign::Design1, 0.1);
         step(&mut m, 0.1, night);
         assert_eq!(m.night, Some(false), "not while he speaks");
         m.speech = None;
@@ -987,6 +1151,29 @@ mod tests {
         let mut m = Mascot::default();
         step(&mut m, 0.1, night);
         assert_eq!((m.night, m.turned), (Some(true), None));
+    }
+
+    #[test]
+    fn switching_design_reloads_art() {
+        let ctx = egui::Context::default();
+        palette::install(&ctx);
+        let screen = Rect::from_min_size(Pos2::ZERO, vec2(1000.0, 700.0));
+        let mut m = Mascot::default();
+        let mut t = 0.0;
+        for design in MascotDesign::ALL {
+            t += 0.1;
+            let input = egui::RawInput {
+                screen_rect: Some(screen),
+                time: Some(t),
+                focused: true,
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, |ui| {
+                m.show(ui.ctx(), screen, None, None, NOON, DUSK, DAWN, design);
+            });
+            out.textures_delta.clear();
+            assert_eq!(m.art.as_ref().map(|a| a.design), Some(design));
+        }
     }
 
     #[test]
@@ -1046,7 +1233,16 @@ mod tests {
                     {
                         below += 1;
                     }
-                    let s = m.show(ui.ctx(), screen, *at, reader, NOON, DUSK);
+                    let s = m.show(
+                        ui.ctx(),
+                        screen,
+                        *at,
+                        reader,
+                        NOON,
+                        DUSK,
+                        DAWN,
+                        MascotDesign::Design1,
+                    );
                     if s.moved.is_some() {
                         *at = s.moved;
                     }

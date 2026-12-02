@@ -125,7 +125,7 @@ struct PreviewKey {
     date: String,
     layout: QuoteLayout,
     direction: TextDirection,
-    theme_id: &'static str,
+    theme: Theme,
     quote_font: Option<String>,
     title_font: Option<String>,
     reader_fonts_key: Option<(String, String)>,
@@ -181,11 +181,11 @@ impl QuoteDialog {
 
     /// The theme used to render and export the quote card: the user's chosen
     /// theme if set (and known), otherwise the reader's current theme.
-    pub(super) fn resolved_theme<'a>(&self, reader_th: &'a Theme) -> &'a Theme {
+    pub(super) fn resolved_theme(&self, ctx: &egui::Context, reader_th: &Theme) -> Theme {
         self.theme_id
             .as_deref()
-            .and_then(|id| theme::THEMES.iter().find(|t| t.id == id))
-            .unwrap_or(reader_th)
+            .and_then(|id| theme::find(ctx, id))
+            .unwrap_or_else(|| reader_th.clone())
     }
 
     /// Draw the export dialog. Returns `(keep_open, save_clicked)`.
@@ -258,8 +258,8 @@ impl QuoteDialog {
                         let current_override = self
                             .theme_id
                             .as_deref()
-                            .and_then(|id| theme::THEMES.iter().position(|t| t.id == id));
-                        let shown_th = current_override.map_or(reader_th, |i| &theme::THEMES[i]);
+                            .and_then(|id| theme::find(ui.ctx(), id));
+                        let shown_th = current_override.as_ref().unwrap_or(reader_th);
                         ui.horizontal_wrapped(|ui| {
                             ui.label(RichText::new("Theme").color(reader_th.subtle));
                             ui.add_space(6.0);
@@ -275,8 +275,9 @@ impl QuoteDialog {
                             );
                             sp.circle_filled(swatch_rect.center(), 3.2, shown_th.accent);
 
-                            let btn_label =
-                                current_override.map_or("Same as pages", |i| theme::THEMES[i].name);
+                            let btn_label = current_override
+                                .as_ref()
+                                .map_or("Same as pages", |t| t.name.as_ref());
                             let button = ui
                         .add(
                             egui::Button::new(btn_label)
@@ -317,38 +318,21 @@ impl QuoteDialog {
                                                 self.theme_id = None;
                                                 ui.close();
                                             }
-                                            ui.horizontal_top(|ui| {
-                                                for dark in [false, true] {
-                                                    ui.vertical(|ui| {
-                                                        ui.set_width(col_w);
-                                                        ui.label(
-                                                            RichText::new(if dark {
-                                                                "Dark"
-                                                            } else {
-                                                                "Light"
-                                                            })
-                                                            .size(12.0)
-                                                            .color(reader_th.muted),
-                                                        );
-                                                        for (i, t) in theme::THEMES
-                                                            .iter()
-                                                            .enumerate()
-                                                            .filter(|(_, t)| t.dark == dark)
-                                                        {
-                                                            let r = theme::swatch(
-                                                                ui,
-                                                                t,
-                                                                Some(i) == current_override,
-                                                            );
-                                                            if r.clicked() {
-                                                                self.theme_id =
-                                                                    Some(t.id.to_owned());
-                                                                ui.close();
-                                                            }
-                                                        }
-                                                    });
+                                            let cur_id =
+                                                current_override.as_ref().map(|t| t.id.as_ref());
+                                            #[cfg(test)]
+                                            {
+                                                let mut _items = Vec::new();
+                                                if let Some(id) =
+                                                    theme::theme_columns(ui, cur_id, &mut _items)
+                                                {
+                                                    self.theme_id = Some(id);
                                                 }
-                                            });
+                                            }
+                                            #[cfg(not(test))]
+                                            if let Some(id) = theme::theme_columns(ui, cur_id) {
+                                                self.theme_id = Some(id);
+                                            }
                                         },
                                     );
                                 });
@@ -441,7 +425,7 @@ impl QuoteDialog {
                         ui.add_space(10.0);
 
                         // Resolve after switchers so changes update the preview on this frame.
-                        let card_th = self.resolved_theme(reader_th);
+                        let card_th = self.resolved_theme(ctx, reader_th);
 
                         // Live WYSIWYG preview rendered via the same offscreen rasterizer
                         // as `export_png` into a cached texture. This lets any system font
@@ -464,7 +448,7 @@ impl QuoteDialog {
                             date: self.card.date.clone(),
                             layout: self.card.layout,
                             direction: self.card.direction,
-                            theme_id: card_th.id,
+                            theme: card_th.clone(),
                             quote_font: self.quote_font.clone(),
                             title_font: self.title_font.clone(),
                             reader_fonts_key: reader_fonts.map(|f| f.key.clone()),
@@ -484,7 +468,7 @@ impl QuoteDialog {
                             let scene = render_scene_at_scale(
                                 ctx,
                                 &self.card,
-                                card_th,
+                                &card_th,
                                 reader_fonts,
                                 sans_default,
                                 self.quote_font.as_deref(),
@@ -561,7 +545,7 @@ impl QuoteDialog {
                 ui.add_space(12.0);
                 ui.horizontal(|ui| {
                     ui.label(
-                        RichText::new(self.resolved_theme(reader_th).name)
+                        RichText::new(self.resolved_theme(ctx, reader_th).name.as_ref())
                             .size(12.0)
                             .color(reader_th.muted),
                     );
@@ -3546,18 +3530,18 @@ mod tests {
             None,
             None,
         );
-        assert_eq!(dlg.resolved_theme(reader_th).id, reader_th.id);
+        let ctx = test_ctx();
+        assert_eq!(dlg.resolved_theme(&ctx, reader_th).id, reader_th.id);
 
         // Overriding theme renders in the chosen theme independently of the reader theme.
-        dlg.theme_id = Some(mocha_th.id.to_owned());
-        assert_eq!(dlg.resolved_theme(reader_th).id, mocha_th.id);
+        dlg.theme_id = Some(mocha_th.id.clone().into_owned());
+        assert_eq!(dlg.resolved_theme(&ctx, reader_th).id, mocha_th.id);
 
         // Unknown theme id falls back safely to the reader theme.
         dlg.theme_id = Some("nonexistent-theme".to_owned());
-        assert_eq!(dlg.resolved_theme(reader_th).id, reader_th.id);
+        assert_eq!(dlg.resolved_theme(&ctx, reader_th).id, reader_th.id);
 
         // Rendering the same card in Ecru vs Catppuccin Mocha yields distinct pixels.
-        let ctx = test_ctx();
         let ecru_scene = render_scene(&ctx, &dlg.card, reader_th, None, false, None, None, None);
         let mocha_scene = render_scene(
             &ctx,

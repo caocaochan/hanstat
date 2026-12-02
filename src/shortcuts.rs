@@ -425,6 +425,448 @@ pub fn capture(ctx: &egui::Context) -> Captured {
     }
 }
 
+/// Capture a key press for a reader shortcut (allows plain navigation keys
+/// such as arrows, Space, Enter, Backspace, PageUp/Down, Home/End).
+pub fn capture_reader(ctx: &egui::Context) -> Captured {
+    let first = ctx.input_mut(|i| {
+        let first = i.events.iter().find_map(|e| match e {
+            Event::Key {
+                key,
+                pressed: true,
+                repeat: false,
+                modifiers,
+                ..
+            } => Some(KeyboardShortcut::new(pattern(*modifiers), *key)),
+            _ => None,
+        });
+        i.events.retain(|e| {
+            !matches!(
+                e,
+                Event::Key { .. } | Event::Text(_) | Event::Copy | Event::Cut | Event::Paste(_)
+            )
+        });
+        first
+    });
+    let Some(k) = first else {
+        return Captured::Waiting;
+    };
+    if k.logical_key == Key::Escape && k.modifiers.is_none() {
+        return Captured::Cancel;
+    }
+    let m = k.modifiers;
+    let plain = m.is_none();
+    if k.logical_key == Key::Tab && (plain || m == Modifiers::SHIFT) {
+        return Captured::Refused(format!(
+            "{} moves between buttons and boxes.",
+            display(ctx, k)
+        ));
+    }
+    Captured::Keys(k)
+}
+
+/// Customizable keyboard actions inside the EPUB reader.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ReaderAction {
+    NextPage,
+    PrevPage,
+    ChapterStart,
+    ChapterEnd,
+    Search,
+    PauseTiming,
+    ToggleTts,
+    NextSentence,
+    PrevSentence,
+    MarkKnown,
+    PopupScrollDown,
+    PopupScrollUp,
+    VnBacklog,
+    VnHideCard,
+    VnTranslate,
+    VnReplay,
+    ToggleSettings,
+    ToggleStats,
+    CloseReader,
+}
+
+const RN: usize = ReaderAction::ALL.len();
+
+impl ReaderAction {
+    pub const ALL: [ReaderAction; 19] = [
+        ReaderAction::NextPage,
+        ReaderAction::PrevPage,
+        ReaderAction::ChapterStart,
+        ReaderAction::ChapterEnd,
+        ReaderAction::Search,
+        ReaderAction::PauseTiming,
+        ReaderAction::ToggleTts,
+        ReaderAction::NextSentence,
+        ReaderAction::PrevSentence,
+        ReaderAction::MarkKnown,
+        ReaderAction::PopupScrollDown,
+        ReaderAction::PopupScrollUp,
+        ReaderAction::VnBacklog,
+        ReaderAction::VnHideCard,
+        ReaderAction::VnTranslate,
+        ReaderAction::VnReplay,
+        ReaderAction::ToggleSettings,
+        ReaderAction::ToggleStats,
+        ReaderAction::CloseReader,
+    ];
+
+    fn id(self) -> &'static str {
+        match self {
+            ReaderAction::NextPage => "next-page",
+            ReaderAction::PrevPage => "prev-page",
+            ReaderAction::ChapterStart => "chapter-start",
+            ReaderAction::ChapterEnd => "chapter-end",
+            ReaderAction::Search => "search",
+            ReaderAction::PauseTiming => "pause-timing",
+            ReaderAction::ToggleTts => "tts-pause",
+            ReaderAction::NextSentence => "tts-next",
+            ReaderAction::PrevSentence => "tts-prev",
+            ReaderAction::MarkKnown => "popup-mark-known",
+            ReaderAction::PopupScrollDown => "popup-scroll-down",
+            ReaderAction::PopupScrollUp => "popup-scroll-up",
+            ReaderAction::VnBacklog => "vn-backlog",
+            ReaderAction::VnHideCard => "vn-hide-card",
+            ReaderAction::VnTranslate => "vn-translate",
+            ReaderAction::VnReplay => "vn-replay",
+            ReaderAction::ToggleSettings => "toggle-settings",
+            ReaderAction::ToggleStats => "toggle-stats",
+            ReaderAction::CloseReader => "close-reader",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            ReaderAction::NextPage => "Next page / slide",
+            ReaderAction::PrevPage => "Previous page / slide",
+            ReaderAction::ChapterStart => "Start of chapter",
+            ReaderAction::ChapterEnd => "End of chapter",
+            ReaderAction::Search => "Search in book",
+            ReaderAction::PauseTiming => "Pause or resume timer",
+            ReaderAction::ToggleTts => "Read aloud: pause / resume",
+            ReaderAction::NextSentence => "Read aloud: next sentence",
+            ReaderAction::PrevSentence => "Read aloud: previous sentence",
+            ReaderAction::MarkKnown => "Popup: mark word known",
+            ReaderAction::PopupScrollDown => "Popup: scroll down",
+            ReaderAction::PopupScrollUp => "Popup: scroll up",
+            ReaderAction::VnBacklog => "Visual novel: backlog",
+            ReaderAction::VnHideCard => "Visual novel: hide / show card",
+            ReaderAction::VnTranslate => "Visual novel: translate / reveal",
+            ReaderAction::VnReplay => "Visual novel: replay audio",
+            ReaderAction::ToggleSettings => "Appearance menu (Aa)",
+            ReaderAction::ToggleStats => "Stats panel",
+            ReaderAction::CloseReader => "Close reader",
+        }
+    }
+
+    pub fn hover(self) -> Option<&'static str> {
+        Some(match self {
+            ReaderAction::NextPage => {
+                "In vertical mode, default ← and → swap automatically to match reading direction. \
+                 In Visual novel mode, Enter also advances unless bound elsewhere."
+            }
+            ReaderAction::PrevPage => {
+                "In vertical mode, default ← and → swap automatically to match reading direction."
+            }
+            ReaderAction::MarkKnown
+            | ReaderAction::PopupScrollDown
+            | ReaderAction::PopupScrollUp => "Active while the dictionary popup is open.",
+            ReaderAction::ToggleTts | ReaderAction::NextSentence | ReaderAction::PrevSentence => {
+                "Active while read aloud is playing or paused."
+            }
+            ReaderAction::CloseReader => {
+                "Esc always closes open popups, menus, selection, or search first."
+            }
+            _ => return None,
+        })
+    }
+
+    /// Actions that only fire when the dictionary popup is open have their own
+    /// conflict scope (so default ↑ / ↓ can scroll the popup without conflicting
+    /// with page turning).
+    fn popup_scope(self) -> bool {
+        matches!(
+            self,
+            ReaderAction::MarkKnown | ReaderAction::PopupScrollDown | ReaderAction::PopupScrollUp
+        )
+    }
+
+    fn default_keys(self) -> Vec<KeyboardShortcut> {
+        let none = Modifiers::NONE;
+        let ctrl = Modifiers::COMMAND;
+        let shift = Modifiers::SHIFT;
+        let k = |m, key| KeyboardShortcut::new(m, key);
+        match self {
+            ReaderAction::NextPage => vec![
+                k(none, Key::ArrowRight),
+                k(none, Key::ArrowDown),
+                k(none, Key::PageDown),
+                k(none, Key::Space),
+            ],
+            ReaderAction::PrevPage => vec![
+                k(none, Key::ArrowLeft),
+                k(none, Key::ArrowUp),
+                k(none, Key::PageUp),
+                k(none, Key::Backspace),
+                k(shift, Key::Space),
+            ],
+            ReaderAction::ChapterStart => vec![k(none, Key::Home)],
+            ReaderAction::ChapterEnd => vec![k(none, Key::End)],
+            ReaderAction::Search => vec![k(ctrl, Key::F)],
+            ReaderAction::PauseTiming => vec![k(none, Key::P)],
+            ReaderAction::ToggleTts => vec![k(none, Key::K)],
+            ReaderAction::NextSentence => vec![k(ctrl, Key::ArrowRight)],
+            ReaderAction::PrevSentence => vec![k(ctrl, Key::ArrowLeft)],
+            ReaderAction::MarkKnown => vec![k(none, Key::A)],
+            ReaderAction::PopupScrollDown => vec![k(none, Key::ArrowDown)],
+            ReaderAction::PopupScrollUp => vec![k(none, Key::ArrowUp)],
+            ReaderAction::VnBacklog => vec![k(none, Key::L)],
+            ReaderAction::VnHideCard => vec![k(none, Key::H)],
+            ReaderAction::VnTranslate => vec![k(none, Key::T)],
+            ReaderAction::VnReplay => vec![k(none, Key::R)],
+            ReaderAction::ToggleSettings => vec![],
+            ReaderAction::ToggleStats => vec![],
+            ReaderAction::CloseReader => vec![k(none, Key::Escape)],
+        }
+    }
+
+    fn index(self) -> usize {
+        ReaderAction::ALL.iter().position(|&a| a == self).unwrap()
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReaderShortcuts {
+    keys: [Vec<KeyboardShortcut>; RN],
+}
+
+impl Default for ReaderShortcuts {
+    fn default() -> Self {
+        ReaderShortcuts {
+            keys: ReaderAction::ALL.map(ReaderAction::default_keys),
+        }
+    }
+}
+
+impl ReaderShortcuts {
+    pub fn from_saved(saved: &BTreeMap<String, Vec<String>>) -> Self {
+        let mut s = ReaderShortcuts::default();
+        for a in ReaderAction::ALL {
+            if let Some(list) = saved.get(a.id()) {
+                let mut parsed = Vec::new();
+                for entry in list {
+                    if let Some(k) = parse(entry)
+                        && !parsed.contains(&k)
+                    {
+                        parsed.push(k);
+                    }
+                }
+                s.keys[a.index()] = parsed;
+            }
+        }
+        // Resolve duplicate keys within the same scope: explicitly saved wins over default.
+        let chosen = |a: ReaderAction| saved.contains_key(a.id());
+        for i in 0..RN {
+            let a = ReaderAction::ALL[i];
+            for j in i + 1..RN {
+                let b = ReaderAction::ALL[j];
+                if a.popup_scope() != b.popup_scope() {
+                    continue;
+                }
+                let shared: Vec<KeyboardShortcut> = s.keys[i]
+                    .iter()
+                    .copied()
+                    .filter(|k| s.keys[j].contains(k))
+                    .collect();
+                for k in shared {
+                    if chosen(b) && !chosen(a) {
+                        s.keys[i].retain(|x| *x != k);
+                    } else {
+                        s.keys[j].retain(|x| *x != k);
+                    }
+                }
+            }
+        }
+        s
+    }
+
+    pub fn to_saved(&self) -> BTreeMap<String, Vec<String>> {
+        ReaderAction::ALL
+            .into_iter()
+            .filter(|&a| !self.is_default(a))
+            .map(|a| {
+                (
+                    a.id().to_owned(),
+                    self.get(a).iter().copied().map(format).collect(),
+                )
+            })
+            .collect()
+    }
+
+    pub fn get(&self, a: ReaderAction) -> &[KeyboardShortcut] {
+        &self.keys[a.index()]
+    }
+
+    pub fn is_default(&self, a: ReaderAction) -> bool {
+        self.keys[a.index()] == a.default_keys()
+    }
+
+    fn steal(&mut self, for_action: ReaderAction, k: KeyboardShortcut) -> Option<ReaderAction> {
+        let scope = for_action.popup_scope();
+        for b in ReaderAction::ALL {
+            if b != for_action && b.popup_scope() == scope {
+                let list = &mut self.keys[b.index()];
+                let before = list.len();
+                list.retain(|x| *x != k);
+                if list.len() != before {
+                    return Some(b);
+                }
+            }
+        }
+        None
+    }
+
+    /// Add `k` to `a`, stealing it from any conflicting action in the same scope.
+    pub fn add(&mut self, a: ReaderAction, k: KeyboardShortcut) -> Option<ReaderAction> {
+        let taken = self.steal(a, k);
+        let list = &mut self.keys[a.index()];
+        if !list.contains(&k) {
+            list.push(k);
+        }
+        taken
+    }
+
+    /// Replace binding `idx` of `a` with `k`, stealing from any conflicting action.
+    pub fn replace(
+        &mut self,
+        a: ReaderAction,
+        idx: usize,
+        k: KeyboardShortcut,
+    ) -> Option<ReaderAction> {
+        let taken = self.steal(a, k);
+        let list = &mut self.keys[a.index()];
+        if idx < list.len() {
+            list[idx] = k;
+            // Deduplicate while keeping order.
+            let mut seen = Vec::with_capacity(list.len());
+            list.retain(|x| {
+                if seen.contains(x) {
+                    false
+                } else {
+                    seen.push(*x);
+                    true
+                }
+            });
+        } else if !list.contains(&k) {
+            list.push(k);
+        }
+        taken
+    }
+
+    pub fn remove_at(&mut self, a: ReaderAction, idx: usize) {
+        let list = &mut self.keys[a.index()];
+        if idx < list.len() {
+            list.remove(idx);
+        }
+    }
+
+    pub fn clear(&mut self, a: ReaderAction) {
+        self.keys[a.index()].clear();
+    }
+
+    pub fn reset(&mut self, a: ReaderAction) -> Vec<ReaderAction> {
+        let defaults = a.default_keys();
+        let mut taken = Vec::new();
+        for &k in &defaults {
+            if let Some(b) = self.steal(a, k)
+                && !taken.contains(&b)
+            {
+                taken.push(b);
+            }
+        }
+        self.keys[a.index()] = defaults;
+        taken
+    }
+
+    /// First key combo for `a`, formatted for tooltips and button labels.
+    pub fn text(&self, ctx: &egui::Context, a: ReaderAction) -> Option<String> {
+        self.get(a).first().copied().map(|k| display(ctx, k))
+    }
+
+    /// `text` with " (keys)" after it, for a button's hover text.
+    pub fn hint(&self, ctx: &egui::Context, a: ReaderAction, text: &str) -> String {
+        match self.text(ctx, a) {
+            Some(k) => format!("{text} ({k})"),
+            None => text.to_owned(),
+        }
+    }
+
+    /// Take a press of any key bound to `a` this frame.
+    pub fn consume(&self, ctx: &egui::Context, a: ReaderAction) -> bool {
+        let keys = self.get(a);
+        if keys.is_empty() {
+            return false;
+        }
+        ctx.input_mut(|i| {
+            let mut hit = false;
+            for &k in keys {
+                hit |= consume(i, k);
+            }
+            hit
+        })
+    }
+
+    /// Whether any non-popup reader action has bound `k`.
+    fn has_reader_binding(&self, k: KeyboardShortcut) -> bool {
+        ReaderAction::ALL
+            .into_iter()
+            .filter(|a| !a.popup_scope())
+            .any(|a| self.get(a).contains(&k))
+    }
+
+    /// Consume page/slide forward & backward keys, swapping default ←/→ in vertical
+    /// mode and accepting Enter in VN mode when Enter is not bound elsewhere.
+    pub fn consume_page_turn(
+        &self,
+        ctx: &egui::Context,
+        vertical: bool,
+        is_vn: bool,
+    ) -> (bool, bool) {
+        let swap_lr = vertical
+            && self.is_default(ReaderAction::NextPage)
+            && self.is_default(ReaderAction::PrevPage);
+        let map_key = |k: KeyboardShortcut| -> KeyboardShortcut {
+            if swap_lr && k.modifiers.is_none() {
+                match k.logical_key {
+                    Key::ArrowRight => KeyboardShortcut::new(Modifiers::NONE, Key::ArrowLeft),
+                    Key::ArrowLeft => KeyboardShortcut::new(Modifiers::NONE, Key::ArrowRight),
+                    _ => k,
+                }
+            } else {
+                k
+            }
+        };
+        let enter_vn =
+            is_vn && !self.has_reader_binding(KeyboardShortcut::new(Modifiers::NONE, Key::Enter));
+        ctx.input_mut(|i| {
+            let mut fwd = false;
+            for &k in self.get(ReaderAction::NextPage) {
+                fwd |= consume(i, map_key(k));
+            }
+            if enter_vn {
+                fwd |= consume(i, KeyboardShortcut::new(Modifiers::NONE, Key::Enter));
+            }
+            let mut back = false;
+            for &k in self.get(ReaderAction::PrevPage) {
+                back |= consume(i, map_key(k));
+            }
+            (fwd, back)
+        })
+    }
+}
+
 /// Why these keys can't be a shortcut, if they can't.
 fn reserved(k: KeyboardShortcut) -> Option<&'static str> {
     let m = k.modifiers;
@@ -530,5 +972,35 @@ mod tests {
         assert!(consume(&mut i, k));
         assert!(i.events.is_empty());
         assert_eq!(pattern(windows_ctrl), Modifiers::COMMAND);
+    }
+
+    #[test]
+    fn reader_shortcuts_round_trip_and_conflict_scopes() {
+        let mut rs = ReaderShortcuts::default();
+        let j = KeyboardShortcut::new(Modifiers::NONE, Key::J);
+        let p = KeyboardShortcut::new(Modifiers::NONE, Key::P);
+        // Adding P to NextPage steals it from PauseTiming (same reader scope).
+        assert_eq!(
+            rs.add(ReaderAction::NextPage, p),
+            Some(ReaderAction::PauseTiming)
+        );
+        assert!(rs.get(ReaderAction::PauseTiming).is_empty());
+        // Adding J to NextPage adds cleanly without stealing.
+        assert_eq!(rs.add(ReaderAction::NextPage, j), None);
+        // PopupScrollDown uses ArrowDown (popup scope), which doesn't steal from NextPage.
+        let down = KeyboardShortcut::new(Modifiers::NONE, Key::ArrowDown);
+        assert!(rs.get(ReaderAction::NextPage).contains(&down));
+        assert!(rs.get(ReaderAction::PopupScrollDown).contains(&down));
+        assert_eq!(
+            rs.replace(ReaderAction::MarkKnown, 0, down),
+            Some(ReaderAction::PopupScrollDown)
+        );
+        assert!(rs.get(ReaderAction::NextPage).contains(&down));
+
+        let saved = rs.to_saved();
+        let back = ReaderShortcuts::from_saved(&saved);
+        for a in ReaderAction::ALL {
+            assert_eq!(back.get(a), rs.get(a), "{a:?}");
+        }
     }
 }

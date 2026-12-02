@@ -113,6 +113,40 @@ struct Position {
     offset: usize,
 }
 
+/// Which items are shown in the reader's bottom bar / margin.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub(super) struct BottomBarSettings {
+    /// Page / slide number (e.g. `3 / 12`).
+    pub(super) page_number: bool,
+    /// Session reading time (and paused/listening state).
+    pub(super) session_time: bool,
+    /// Session Chinese characters read.
+    pub(super) session_chars: bool,
+    /// Session reading speed (`300/min`).
+    pub(super) session_speed: bool,
+    /// Estimated time left in the current chapter.
+    pub(super) chapter_time_left: bool,
+    /// Estimated time left in the book.
+    pub(super) book_time_left: bool,
+    /// Daily reading goal hairline along the foot of the pages.
+    pub(super) goal_bar: bool,
+}
+
+impl Default for BottomBarSettings {
+    fn default() -> Self {
+        BottomBarSettings {
+            page_number: true,
+            session_time: true,
+            session_chars: true,
+            session_speed: true,
+            chapter_time_left: true,
+            book_time_left: true,
+            goal_bar: true,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 struct Settings {
@@ -142,6 +176,12 @@ struct Settings {
     /// The menu bar shows only with the pointer at the top of the window,
     /// over the pages, which are laid out as if it weren't there.
     autohide_bar: bool,
+    /// Use the mouse wheel to turn pages / slides.
+    mouse_wheel: bool,
+    /// Click the left/right margins beside the pages to turn back/forward.
+    click_margins: bool,
+    /// Which items appear in the bottom bar under the pages.
+    bottom_bar: BottomBarSettings,
     /// The colour theme's id.
     theme: String,
     /// Words marked on the pages: unknown ones, or all by Anki status.
@@ -183,7 +223,10 @@ impl Default for Settings {
             view_mode: vn::ViewMode::Pages,
             vn: vn::VnSettings::default(),
             autohide_bar: false,
-            theme: theme::THEMES[0].id.to_owned(),
+            mouse_wheel: true,
+            click_margins: true,
+            bottom_bar: BottomBarSettings::default(),
+            theme: theme::THEMES[0].id.clone().into_owned(),
             words: words::MarkSettings::default(),
             positions: HashMap::new(),
             translation_popup_size: None,
@@ -405,6 +448,8 @@ pub struct Reader {
     text_menu: Option<TextMenu>,
     /// The "Export quote" PNG dialog, when open.
     quote_export: Option<quote::QuoteDialog>,
+    /// The "Custom themes" editor window, when open.
+    theme_editor: Option<theme::ThemeEditor>,
     /// Reading stats: the tracker, the Stats panel and what they show.
     tracker: tracker::Tracker,
     stats_open: bool,
@@ -436,6 +481,8 @@ pub struct Reader {
     revealed_spoilers: HashSet<(usize, u32)>,
     /// Visual Novel mode state (slide index, caches, reveal timer, backlog).
     vn: vn::VnState,
+    /// Customizable reader keyboard shortcuts, synced from the app each frame.
+    pub shortcuts: crate::shortcuts::ReaderShortcuts,
 }
 
 impl Drop for Reader {
@@ -568,7 +615,7 @@ impl Reader {
         // The reader's colours for every widget and popup while it is open.
         let theme = ctx.theme();
         let prev = ctx.style_of(theme);
-        apply_theme(ctx, theme, theme::index(&settings.theme));
+        apply_theme_by_id(ctx, theme, &settings.theme);
         let tracker = crate::reading_stats::with(|s| {
             tracker::Tracker::new(&book_id, &epub.title, s, crate::reading_stats::now())
         });
@@ -585,6 +632,7 @@ impl Reader {
             page_area: None,
             revealed_spoilers: HashSet::new(),
             vn: vn::VnState::default(),
+            shortcuts: crate::shortcuts::ReaderShortcuts::default(),
             tracker,
             stats_open: false,
             stats: stats_ui::Cache::default(),
@@ -653,6 +701,7 @@ impl Reader {
             selection: None,
             text_menu: None,
             quote_export: None,
+            theme_editor: None,
         })
     }
 
@@ -1518,6 +1567,7 @@ impl Reader {
         }
         self.font_atlas_epoch = Some(atlas_epoch);
         let th = theme::get(&ctx);
+        let th: &Theme = &th;
         self.sync_chapter_totals();
         self.images.next_frame();
         self.images.poll(&ctx);
@@ -1581,12 +1631,18 @@ impl Reader {
             || *app_settings_open
             || app_dict.cards_setup_open()
             || self.quote_export.is_some()
+            || self.theme_editor.is_some()
             || self.vn.backlog_open
             || self.error.is_some();
         // A search result shown isn't reading: its time doesn't count.
         self.stats_frame(&ctx, menus_open);
-        // Ctrl+F, wherever the keys are (the search box too).
-        if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, Key::F)) {
+        // Search shortcut (default Ctrl+F), wherever the keys are (the search box too).
+        if !*app_settings_open
+            && self.theme_editor.is_none()
+            && self
+                .shortcuts
+                .consume(&ctx, crate::shortcuts::ReaderAction::Search)
+        {
             self.search.show();
         }
         self.search.poll(now, &ctx);
@@ -1621,6 +1677,9 @@ impl Reader {
                 self.tts.close_design_window();
             } else if self.tts.local_window_open() && !self.tts.panel_open {
                 self.tts.close_local_window();
+            } else if let Some(ed) = self.theme_editor.take() {
+                let egui_theme = self.prev_style.as_ref().map_or(ctx.theme(), |p| p.0);
+                apply_theme_by_id(&ctx, egui_theme, &ed.original_theme_id);
             } else if self.quote_export.is_some() {
                 self.quote_export = None;
             } else if self.vn.backlog_open {
@@ -1654,14 +1713,36 @@ impl Reader {
         if self.stats_open
             && !child_popup
             && !ctx.text_edit_focused()
-            && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::P))
+            && self
+                .shortcuts
+                .consume(&ctx, crate::shortcuts::ReaderAction::PauseTiming)
         {
             self.stats_toggle();
+        }
+        if self.stats_open
+            && !child_popup
+            && !ctx.text_edit_focused()
+            && self
+                .shortcuts
+                .consume(&ctx, crate::shortcuts::ReaderAction::ToggleStats)
+        {
+            self.stats_open = false;
+        }
+        if self.settings_open
+            && !child_popup
+            && !ctx.text_edit_focused()
+            && self
+                .shortcuts
+                .consume(&ctx, crate::shortcuts::ReaderAction::ToggleSettings)
+        {
+            self.settings_open = false;
         }
         if self.vn.backlog_open
             && !child_popup
             && !ctx.text_edit_focused()
-            && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::L))
+            && self
+                .shortcuts
+                .consume(&ctx, crate::shortcuts::ReaderAction::VnBacklog)
         {
             self.vn.backlog_open = false;
         }
@@ -2206,23 +2287,25 @@ impl Reader {
                     let rect = egui::Align2::CENTER_CENTER.anchor_size(at, galley.size());
                     painter_free(ui).galley(rect.min, galley, th.muted);
                 }
-                let folio = painter_free(ui).text(
-                    pos2(page_rect.center().x, page_rect.bottom() - g.inset.y * 0.5),
-                    egui::Align2::CENTER_CENTER,
-                    format!("{} / {}", idx + 1, l.pages.len()),
-                    small,
-                    th.muted,
-                );
-                ui.interact(
-                    folio.expand(3.0),
-                    egui::Id::unique(("reader-folio", side)),
-                    egui::Sense::hover(),
-                )
-                .on_hover_text(format!(
-                    "Page {} of {} in this chapter (pages change with the window, page size, text size and margins)",
-                    idx + 1,
-                    l.pages.len()
-                ));
+                if self.settings.bottom_bar.page_number {
+                    let folio = painter_free(ui).text(
+                        pos2(page_rect.center().x, page_rect.bottom() - g.inset.y * 0.5),
+                        egui::Align2::CENTER_CENTER,
+                        format!("{} / {}", idx + 1, l.pages.len()),
+                        small,
+                        th.muted,
+                    );
+                    ui.interact(
+                        folio.expand(3.0),
+                        egui::Id::unique(("reader-folio", side)),
+                        egui::Sense::hover(),
+                    )
+                    .on_hover_text(format!(
+                        "Page {} of {} in this chapter (pages change with the window, page size, text size and margins)",
+                        idx + 1,
+                        l.pages.len()
+                    ));
+                }
             }
             // Clicking the session pauses or starts timing, or opens Stats when listening.
             if let Some(line) = &stats_line {
@@ -2276,7 +2359,7 @@ impl Reader {
                         self.peek_keep();
                         self.tts.play_from(self.spine, src, &self.settings.tts);
                     }
-                } else {
+                } else if self.settings.click_margins {
                     // Only a click beside the pages turns them: left of them
                     // back, right of them forward. On a page, above, below or
                     // in the gutter it does nothing.
@@ -2328,34 +2411,32 @@ impl Reader {
             && self.selection_anchor.is_none()
             && !esc_for_popup
         {
-            // With the popup open, ↑ and ↓ scroll it.
+            use crate::shortcuts::ReaderAction as RA;
+            // With the popup open, scroll keys scroll it and mark-known toggles the first entry.
             if let Some(dict) = app_dict.popup_mut()
                 && dict.is_open()
             {
-                let (down, up) = ctx.input_mut(|i| {
-                    (
-                        i.consume_key(egui::Modifiers::NONE, Key::ArrowDown),
-                        i.consume_key(egui::Modifiers::NONE, Key::ArrowUp),
-                    )
-                });
+                let down = self.shortcuts.consume(&ctx, RA::PopupScrollDown);
+                let up = self.shortcuts.consume(&ctx, RA::PopupScrollUp);
                 dict.scroll_lines += down as i32 - up as i32;
-                // A: the first entry's word known (or not).
-                if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::A)) {
+                if self.shortcuts.consume(&ctx, RA::MarkKnown) {
                     dict.toggle_first_known();
                 }
             }
-            if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::P)) {
+            if self.shortcuts.consume(&ctx, RA::PauseTiming) {
                 self.stats_toggle();
             }
+            if self.shortcuts.consume(&ctx, RA::ToggleSettings) {
+                self.settings_open = !self.settings_open;
+            }
+            if self.shortcuts.consume(&ctx, RA::ToggleStats) {
+                self.stats_open = !self.stats_open;
+            }
             if is_vn {
-                let (backlog, hide, translate, replay) = ctx.input_mut(|i| {
-                    (
-                        i.consume_key(egui::Modifiers::NONE, Key::L),
-                        i.consume_key(egui::Modifiers::NONE, Key::H),
-                        i.consume_key(egui::Modifiers::NONE, Key::T),
-                        i.consume_key(egui::Modifiers::NONE, Key::R),
-                    )
-                });
+                let backlog = self.shortcuts.consume(&ctx, RA::VnBacklog);
+                let hide = self.shortcuts.consume(&ctx, RA::VnHideCard);
+                let translate = self.shortcuts.consume(&ctx, RA::VnTranslate);
+                let replay = self.shortcuts.consume(&ctx, RA::VnReplay);
                 if backlog {
                     app_dict.close();
                     self.translator.close();
@@ -2375,16 +2456,11 @@ impl Reader {
                     self.vn_replay_slide();
                 }
             }
-            // Read aloud: Ctrl+← → by sentences, K pauses (as video players do;
-            // Ctrl+Space switches Chinese input methods).
+            // Read aloud: prev/next sentence, pause/resume.
             if self.tts.active() {
-                let (back, fwd, pause) = ctx.input_mut(|i| {
-                    (
-                        i.consume_key(egui::Modifiers::COMMAND, Key::ArrowLeft),
-                        i.consume_key(egui::Modifiers::COMMAND, Key::ArrowRight),
-                        i.consume_key(egui::Modifiers::NONE, Key::K),
-                    )
-                });
+                let back = self.shortcuts.consume(&ctx, RA::PrevSentence);
+                let fwd = self.shortcuts.consume(&ctx, RA::NextSentence);
+                let pause = self.shortcuts.consume(&ctx, RA::ToggleTts);
                 if back {
                     self.tts.step(-1);
                 }
@@ -2395,26 +2471,13 @@ impl Reader {
                     self.tts.toggle_pause();
                 }
             }
-            let (fwd_arrow, back_arrow) = if self.settings.vertical {
-                (Key::ArrowLeft, Key::ArrowRight)
-            } else {
-                (Key::ArrowRight, Key::ArrowLeft)
-            };
-            let (fwd, back, home, end, esc, wheel) = ctx.input_mut(|i| {
-                let fwd = [fwd_arrow, Key::ArrowDown, Key::PageDown, Key::Space]
-                    .iter()
-                    .any(|k| i.consume_key(egui::Modifiers::NONE, *k))
-                    || (is_vn && i.consume_key(egui::Modifiers::NONE, Key::Enter));
-                let back = [back_arrow, Key::ArrowUp, Key::PageUp, Key::Backspace]
-                    .iter()
-                    .any(|k| i.consume_key(egui::Modifiers::NONE, *k))
-                    || i.consume_key(egui::Modifiers::SHIFT, Key::Space);
-                (
-                    fwd,
-                    back,
-                    i.consume_key(egui::Modifiers::NONE, Key::Home),
-                    i.consume_key(egui::Modifiers::NONE, Key::End),
-                    i.consume_key(egui::Modifiers::NONE, Key::Escape),
+            let (fwd, back) = self
+                .shortcuts
+                .consume_page_turn(&ctx, self.settings.vertical, is_vn);
+            let home = self.shortcuts.consume(&ctx, RA::ChapterStart);
+            let end = self.shortcuts.consume(&ctx, RA::ChapterEnd);
+            let raw_wheel = if self.settings.mouse_wheel {
+                ctx.input(|i| {
                     i.raw
                         .events
                         .iter()
@@ -2426,16 +2489,18 @@ impl Reader {
                             },
                             _ => 0.0,
                         })
-                        .sum::<f32>(),
-                )
-            });
+                        .sum::<f32>()
+                })
+            } else {
+                0.0
+            };
             let over_search = ctx
                 .pointer_hover_pos()
                 .is_some_and(|p| self.search.rect.is_some_and(|r| r.contains(p)));
             let wheel = if over_dict || over_search || (is_vn && self.vn.wheel_consumed) {
                 0.0
             } else {
-                wheel
+                raw_wheel
             };
             if fwd || back || home || end || wheel != 0.0 {
                 app_dict.close();
@@ -2483,37 +2548,69 @@ impl Reader {
                     self.sync_position(true);
                 }
             }
-            if esc && is_vn && self.vn.card_hidden {
-                self.vn.card_hidden = false;
-            } else if esc && self.selection.take().is_some() {
-                self.selection_anchor = None;
-            } else if esc && self.search.open {
-                // Esc with the sidebar shown closes it, not the book.
-                self.search.close();
-            } else if esc && self.peek.is_some() {
-                // Esc on a search result: back to reading, not out of the book.
-                self.peek_back();
-            } else if esc {
+            // Esc always dismisses card-hide / selection / search / peek first;
+            // otherwise the configured CloseReader shortcut (default Esc) closes the book.
+            let esc_plain = ctx.input(|i| {
+                i.events.iter().any(|e| {
+                    matches!(
+                        e,
+                        egui::Event::Key {
+                            key: Key::Escape,
+                            pressed: true,
+                            modifiers,
+                            ..
+                        } if modifiers.is_none()
+                    )
+                })
+            });
+            let handled_esc = if esc_plain {
+                if is_vn && self.vn.card_hidden {
+                    self.vn.card_hidden = false;
+                    true
+                } else if self.selection.take().is_some() {
+                    self.selection_anchor = None;
+                    true
+                } else if self.search.open {
+                    // Esc with the sidebar shown closes it, not the book.
+                    self.search.close();
+                    true
+                } else if self.peek.is_some() {
+                    // Esc on a search result: back to reading, not out of the book.
+                    self.peek_back();
+                    true
+                } else {
+                    false
+                }
+            } else {
+                false
+            };
+            if handled_esc {
+                ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Escape));
+            } else if self.shortcuts.consume(&ctx, RA::CloseReader) {
                 open = false;
             }
-            self.scroll += wheel;
-            if self.scroll.abs() >= 60.0 {
-                if is_vn {
-                    if self.scroll < 0.0 {
-                        self.vn_next(now);
-                    } else {
-                        self.vn_prev(now);
+            if self.settings.mouse_wheel {
+                self.scroll += wheel;
+                if self.scroll.abs() >= 60.0 {
+                    if is_vn {
+                        if self.scroll < 0.0 {
+                            self.vn_next(now);
+                        } else {
+                            self.vn_prev(now);
+                        }
+                    } else if let Some(g) = geom_for_keys {
+                        if self.scroll < 0.0 {
+                            self.next(&g);
+                        } else {
+                            self.prev(&g);
+                        }
                     }
-                } else if let Some(g) = geom_for_keys {
-                    if self.scroll < 0.0 {
-                        self.next(&g);
-                    } else {
-                        self.prev(&g);
-                    }
+                    self.scroll = 0.0;
+                } else if wheel == 0.0 {
+                    self.scroll *= 0.8;
                 }
+            } else {
                 self.scroll = 0.0;
-            } else if wheel == 0.0 {
-                self.scroll *= 0.8;
             }
         }
         self.search_frame(&ctx, th);
@@ -2573,12 +2670,12 @@ impl Reader {
                     .add_filter("PNG", &["png"])
                     .save_file()
             {
-                let export_th = dlg.resolved_theme(th);
+                let export_th = dlg.resolved_theme(&ctx, th);
                 let fams = fonts::families();
                 match quote::export_png(
                     &ctx,
                     &dlg.card,
-                    export_th,
+                    &export_th,
                     self.fonts.as_ref(),
                     self.settings.sans_default,
                     dlg.quote_font.as_deref(),
@@ -2595,6 +2692,38 @@ impl Reader {
             }
             if keep_open {
                 self.quote_export = Some(dlg);
+            }
+        }
+        if let Some(mut ed) = self.theme_editor.take() {
+            let (keep_open, action) = ed.ui(&ctx, self.should_persist());
+            let egui_theme = self.prev_style.as_ref().map_or(ctx.theme(), |p| p.0);
+            match action {
+                Some(theme::EditorAction::Preview(draft)) => {
+                    apply_theme(&ctx, egui_theme, draft);
+                }
+                Some(theme::EditorAction::Saved(saved)) => {
+                    self.settings.theme = saved.id.clone().into_owned();
+                    apply_theme(&ctx, egui_theme, saved);
+                    self.dirty = true;
+                    self.show_status(&ctx, "Custom theme saved");
+                }
+                Some(theme::EditorAction::Deleted { deleted_id }) => {
+                    if self.settings.theme == deleted_id {
+                        self.settings.theme = theme::THEMES[0].id.clone().into_owned();
+                        apply_theme_by_id(&ctx, egui_theme, &self.settings.theme);
+                        self.dirty = true;
+                    } else {
+                        apply_theme_by_id(&ctx, egui_theme, &self.settings.theme);
+                    }
+                    self.show_status(&ctx, "Custom theme deleted");
+                }
+                Some(theme::EditorAction::Cancelled) => {
+                    apply_theme_by_id(&ctx, egui_theme, &ed.original_theme_id);
+                }
+                None => {}
+            }
+            if keep_open {
+                self.theme_editor = Some(ed);
             }
         }
         if self.dirty && !ctx.input(|i| i.pointer.any_down()) {
@@ -2719,7 +2848,11 @@ impl Reader {
                     ui,
                     RichText::new(format!("{} Back", icons::CARET_LEFT)).size(15.0),
                 ))
-                .on_hover_text("Back to the statistics (Esc)")
+                .on_hover_text(self.shortcuts.hint(
+                    ui.ctx(),
+                    crate::shortcuts::ReaderAction::CloseReader,
+                    "Back to the statistics",
+                ))
                 .clicked()
             {
                 open = false;
@@ -2746,12 +2879,16 @@ impl Reader {
                 {
                     *app_settings_open = !*app_settings_open;
                 }
-                self.settings_menu(ui);
+                self.settings_menu(ui, app_settings_open);
                 self.stats_menu(ui);
                 self.contents_menu(ui);
                 if ui
                     .button(icons::glyph(ui.ctx(), icons::MAGNIFYING_GLASS, false))
-                    .on_hover_text("Search in this book (Ctrl+F)")
+                    .on_hover_text(self.shortcuts.hint(
+                        ui.ctx(),
+                        crate::shortcuts::ReaderAction::Search,
+                        "Search in this book",
+                    ))
                     .clicked()
                 {
                     self.search.show();
@@ -2952,6 +3089,7 @@ impl Reader {
             return;
         }
         let mut go = None;
+        let mut copy_toc = false;
         let scroll = !self.contents_shown;
         #[cfg(test)]
         {
@@ -3049,6 +3187,29 @@ impl Reader {
                     .min_size(min_s)
                     .max_size(max)
                     .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            let count_label = if toc.len() == 1 {
+                                "1 entry".to_owned()
+                            } else {
+                                format!("{} entries", crate::fmt_int(toc.len() as u64))
+                            };
+                            ui.label(RichText::new(count_label).size(12.0).color(muted));
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    if ui
+                                        .button(icons::text(ui.ctx(), icons::COPY, "Copy", 13.0))
+                                        .on_hover_text(
+                                            "Copy the table of contents to the clipboard",
+                                        )
+                                        .clicked()
+                                    {
+                                        copy_toc = true;
+                                    }
+                                },
+                            );
+                        });
+                        ui.separator();
                         let visible_max_h = ui.available_height();
                         let mut scroll_area = egui::ScrollArea::both()
                             .id_salt("reader-contents-scroll")
@@ -3114,6 +3275,11 @@ impl Reader {
             self.probe.toc_item = toc_item;
         }
         self.contents_shown = menu.inner.is_some();
+        if copy_toc {
+            let text = format_toc(&self.epub.toc, &self.toc_labels);
+            ui.ctx().copy_text(text);
+            self.show_status(ui.ctx(), "Table of contents copied");
+        }
         if let Some(i) = go {
             let e = self.epub.toc[i].clone();
             self.forward = true;
@@ -3130,7 +3296,7 @@ impl Reader {
         }
     }
 
-    fn settings_menu(&mut self, ui: &mut egui::Ui) {
+    fn settings_menu(&mut self, ui: &mut egui::Ui, app_settings_open: &mut bool) {
         // The panel's open state is kept here, not in egui's memory: egui
         // keeps one open popup per window, so opening a font list (a popup)
         // would close a popup panel. It ignores clicks and closes with its
@@ -3153,6 +3319,7 @@ impl Reader {
         }
         let mut changed = false;
         let mut open = self.settings_open;
+        let mut close_menu = false;
         egui::Popup::menu(&button)
             .id(egui::Id::unique("reader-settings"))
             .open_bool(&mut open)
@@ -3179,6 +3346,11 @@ impl Reader {
                 self.settings.autohide_bar,
             );
             let before_page = (self.settings.page_width, self.settings.page_height);
+            let before_nav = (
+                self.settings.mouse_wheel,
+                self.settings.click_margins,
+                self.settings.bottom_bar,
+            );
             let before_words = self.settings.words.clone();
             let before_mode = self.settings.view_mode;
             let before_vn = self.settings.vn.clone();
@@ -3186,47 +3358,89 @@ impl Reader {
             let fams = fonts::families();
             egui::Grid::new("reader-settings").num_columns(2).spacing([12.0, 8.0]).show(ui, |ui| {
                 ui.label("Theme");
-                let current = theme::index(&self.settings.theme);
-                let mut chosen = None;
+                let current_th = theme::resolve(ui.ctx(), &self.settings.theme);
+                let mut chosen: Option<String> = None;
+                let mut open_editor: Option<bool> = None; // Some(true) = new, Some(false) = edit/customize
                 #[cfg(test)]
                 let mut items = Vec::new();
-                let button = ui.add(
-                    egui::Button::new(theme::THEMES[current].name)
-                        .right_text(icons::glyph(ui.ctx(), icons::CARET_DOWN, false))
-                        .min_size(vec2(220.0, 0.0)),
-                );
-                egui::Popup::menu(&button)
-                    .id(egui::Id::unique("reader-theme-list"))
-                    .show(|ui| {
-                        let max = crate::palette::dropdown_max_size(ui.ctx(), 72.0);
-                        let w = 2.0 * theme::THEME_COLUMN + ui.spacing().item_spacing.x + 12.0;
-                        crate::palette::resizable_scroll_popup(
-                            ui,
-                            "reader-theme-list-box",
-                            vec2(w, 460.0),
-                            vec2(220.0, 140.0),
-                            max,
-                            |ui| {
-                                #[cfg(test)]
-                                {
-                                    chosen = theme::theme_columns(ui, Some(current), &mut items);
-                                }
-                                #[cfg(not(test))]
-                                {
-                                    chosen = theme::theme_columns(ui, Some(current));
-                                }
-                            },
-                        );
-                    });
+                let mut theme_btn_rect = None;
+                ui.horizontal(|ui| {
+                    let button = ui.add(
+                        egui::Button::new(current_th.name.as_ref())
+                            .right_text(icons::glyph(ui.ctx(), icons::CARET_DOWN, false))
+                            .min_size(vec2(170.0, 0.0)),
+                    );
+                    theme_btn_rect = Some(button.rect);
+                    egui::Popup::menu(&button)
+                        .id(egui::Id::unique("reader-theme-list"))
+                        .show(|ui| {
+                            let max = crate::palette::dropdown_max_size(ui.ctx(), 72.0);
+                            let w =
+                                2.0 * theme::THEME_COLUMN + ui.spacing().item_spacing.x + 12.0;
+                            crate::palette::resizable_scroll_popup(
+                                ui,
+                                "reader-theme-list-box",
+                                vec2(w, 460.0),
+                                vec2(220.0, 140.0),
+                                max,
+                                |ui| {
+                                    #[cfg(test)]
+                                    {
+                                        chosen = theme::theme_columns(
+                                            ui,
+                                            Some(current_th.id.as_ref()),
+                                            &mut items,
+                                        );
+                                    }
+                                    #[cfg(not(test))]
+                                    {
+                                        chosen = theme::theme_columns(
+                                            ui,
+                                            Some(current_th.id.as_ref()),
+                                        );
+                                    }
+                                    ui.add_space(6.0);
+                                    ui.separator();
+                                    if ui
+                                        .button("+ New custom theme…")
+                                        .on_hover_text(
+                                            "Create and save a custom theme starting from the current one",
+                                        )
+                                        .clicked()
+                                    {
+                                        open_editor = Some(true);
+                                        ui.close();
+                                    }
+                                },
+                            );
+                        });
+                    if ui
+                        .button(icons::text(ui.ctx(), icons::PENCIL, "Custom…", 13.0))
+                        .on_hover_text("Create, edit, or delete custom themes")
+                        .clicked()
+                    {
+                        open_editor = Some(false);
+                    }
+                });
                 #[cfg(test)]
                 {
-                    self.probe.theme_box = Some(button.rect);
+                    self.probe.theme_box = theme_btn_rect;
                     self.probe.theme_items = items;
                 }
-                if let Some(i) = chosen {
-                    self.settings.theme = theme::THEMES[i].id.to_owned();
+                #[cfg(not(test))]
+                let _ = theme_btn_rect;
+                if let Some(id) = chosen {
+                    self.settings.theme = id;
                     let egui_theme = self.prev_style.as_ref().map_or(ui.ctx().theme(), |p| p.0);
-                    apply_theme(ui.ctx(), egui_theme, i);
+                    apply_theme_by_id(ui.ctx(), egui_theme, &self.settings.theme);
+                }
+                if let Some(force_new) = open_editor {
+                    self.theme_editor = Some(if force_new {
+                        theme::ThemeEditor::new_from_base(&current_th, self.settings.theme.clone())
+                    } else {
+                        theme::ThemeEditor::new(ui.ctx(), &self.settings.theme)
+                    });
+                    close_menu = true;
                 }
                 ui.end_row();
                 let menu_marks = self.word_marks_menu(ui);
@@ -3401,6 +3615,90 @@ impl Reader {
                 ui.checkbox(&mut self.settings.autohide_bar, "Hide until the pointer is at the top")
                     .on_hover_text("The bar then shows over the pages, which stay where they are");
                 ui.end_row();
+                ui.label("Page turning");
+                ui.vertical(|ui| {
+                    ui.checkbox(&mut self.settings.mouse_wheel, "Mouse wheel turns pages")
+                        .on_hover_text("Scroll up/down to go back or forward a page (or VN slide)");
+                    ui.add_enabled(
+                        self.settings.view_mode == vn::ViewMode::Pages,
+                        egui::Checkbox::new(
+                            &mut self.settings.click_margins,
+                            "Click margins to turn pages",
+                        ),
+                    )
+                    .on_hover_text("Click to the left or right of the pages to go back or forward")
+                    .on_disabled_hover_text("Visual novel mode has its own Click to advance option above");
+                });
+                ui.end_row();
+                ui.label("Bottom bar");
+                let bb = &mut self.settings.bottom_bar;
+                let before_bb_stats = (
+                    bb.session_time,
+                    bb.session_chars,
+                    bb.session_speed,
+                    bb.chapter_time_left,
+                    bb.book_time_left,
+                    bb.goal_bar,
+                );
+                egui::Grid::new("reader-bottom-bar-grid")
+                    .num_columns(2)
+                    .spacing([12.0, 4.0])
+                    .show(ui, |ui| {
+                        ui.checkbox(&mut bb.page_number, "Page number")
+                            .on_hover_text("Show current page / slide number");
+                        ui.checkbox(&mut bb.goal_bar, "Daily goal bar")
+                            .on_hover_text("Progress hairline along the foot of the pages");
+                        ui.end_row();
+                        ui.checkbox(&mut bb.session_time, "Session time")
+                            .on_hover_text("Time read (or listening / paused status) in this session");
+                        ui.checkbox(&mut bb.chapter_time_left, "Chapter time left")
+                            .on_hover_text("Estimated time left in the current chapter");
+                        ui.end_row();
+                        ui.checkbox(&mut bb.session_chars, "Session chars")
+                            .on_hover_text("Chinese characters read in this session");
+                        ui.checkbox(&mut bb.book_time_left, "Book time left")
+                            .on_hover_text("Estimated time left in the entire book");
+                        ui.end_row();
+                        ui.checkbox(&mut bb.session_speed, "Reading speed")
+                            .on_hover_text("Characters per minute in this session");
+                        ui.label("");
+                        ui.end_row();
+                    });
+                let after_bb_stats = (
+                    bb.session_time,
+                    bb.session_chars,
+                    bb.session_speed,
+                    bb.chapter_time_left,
+                    bb.book_time_left,
+                    bb.goal_bar,
+                );
+                // If user turns on a stats item while the legacy stats master switch was off,
+                // turn the master switch back on so the item appears immediately.
+                if after_bb_stats != before_bb_stats
+                    && (after_bb_stats.0
+                        || after_bb_stats.1
+                        || after_bb_stats.2
+                        || after_bb_stats.3
+                        || after_bb_stats.4
+                        || after_bb_stats.5)
+                    && !self.stats.settings.live_line
+                {
+                    crate::reading_stats::update_meta(|s| s.settings.live_line = true);
+                    if self.should_persist() {
+                        let _ = crate::reading_stats::save();
+                    }
+                }
+                ui.end_row();
+                ui.label("Shortcuts");
+                if ui
+                    .button("Customize keyboard shortcuts…")
+                    .on_hover_text("Opens Settings (⚙) → Keyboard shortcuts")
+                    .clicked()
+                {
+                    *app_settings_open = true;
+                    close_menu = true;
+                }
+                ui.end_row();
             });
             if (
                 before.0.as_str(),
@@ -3425,6 +3723,12 @@ impl Reader {
                 self.settings.spread,
                 self.settings.autohide_bar,
             ) || before_page != (self.settings.page_width, self.settings.page_height)
+                || before_nav
+                    != (
+                        self.settings.mouse_wheel,
+                        self.settings.click_margins,
+                        self.settings.bottom_bar,
+                    )
                 || before_words != self.settings.words
                 || before_mode != self.settings.view_mode
                 || before_vn != self.settings.vn
@@ -3441,7 +3745,7 @@ impl Reader {
                 },
             );
         });
-        self.settings_open = open;
+        self.settings_open = open && !close_menu;
         if changed {
             self.dirty = true;
         }
@@ -3593,6 +3897,15 @@ fn toc_labels(toc: &[epub::TocEntry]) -> Vec<String> {
             format!("{}. {}", counters[e.depth], e.label)
         })
         .collect()
+}
+
+/// Format the table of contents as plain text with indentation by depth.
+fn format_toc(toc: &[epub::TocEntry], labels: &[String]) -> String {
+    toc.iter()
+        .zip(labels)
+        .map(|(e, label)| format!("{}{}", "  ".repeat(e.depth), label.trim()))
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -4025,13 +4338,20 @@ fn draw_page(ui: &egui::Ui, th: &Theme, r: Rect, side: usize, spread: bool) {
     }
 }
 
-/// Use theme `i` in `ctx`: its colours for the reader's bar, menus and
+/// Use `t` in `ctx`: its colours for the reader's bar, menus and
 /// popups (in egui's `theme` style, the one in use).
-fn apply_theme(ctx: &egui::Context, egui_theme: egui::Theme, i: usize) {
-    theme::set(ctx, i);
+fn apply_theme(ctx: &egui::Context, egui_theme: egui::Theme, t: Theme) {
+    let visuals = t.visuals();
+    theme::set_theme(ctx, t);
     let mut style = (*ctx.style_of(egui_theme)).clone();
-    style.visuals = theme::get(ctx).visuals();
+    style.visuals = visuals;
     ctx.set_style_of(egui_theme, style);
+}
+
+/// Resolve theme `id` (built-in or custom) and apply it in `ctx`.
+fn apply_theme_by_id(ctx: &egui::Context, egui_theme: egui::Theme, id: &str) {
+    let t = theme::resolve(ctx, id);
+    apply_theme(ctx, egui_theme, t);
 }
 
 #[cfg(test)]
@@ -4809,21 +5129,19 @@ mod position_tests {
         };
 
         // Start on a light theme (Ecru) so slide 0's galleys are cached in the light atlas.
-        let ecru = theme::index("ecru");
-        let mocha = theme::index("catppuccin-mocha");
         let egui_theme = r.prev_style.as_ref().map_or(ctx.theme(), |p| p.0);
-        r.settings.theme = theme::THEMES[ecru].id.to_owned();
-        apply_theme(&ctx, egui_theme, ecru);
+        r.settings.theme = "ecru".to_owned();
+        apply_theme_by_id(&ctx, egui_theme, "ecru");
         wait_vn(&mut r, &mut time);
         run_frames(&ctx, &mut r, size, &mut time, 2);
 
         // Switch light -> dark (wipes font atlas), then back dark -> light (wipes again).
-        r.settings.theme = theme::THEMES[mocha].id.to_owned();
-        apply_theme(&ctx, egui_theme, mocha);
+        r.settings.theme = "catppuccin-mocha".to_owned();
+        apply_theme_by_id(&ctx, egui_theme, "catppuccin-mocha");
         run_frames(&ctx, &mut r, size, &mut time, 3);
 
-        r.settings.theme = theme::THEMES[ecru].id.to_owned();
-        apply_theme(&ctx, egui_theme, ecru);
+        r.settings.theme = "ecru".to_owned();
+        apply_theme_by_id(&ctx, egui_theme, "ecru");
 
         // Paint extra UI text right before the reader on the first light frame so any
         // stale UVs from the first Ecru atlas cannot accidentally line up with the new one.
@@ -4907,5 +5225,182 @@ mod position_tests {
                 );
             }
         });
+    }
+
+    #[test]
+    fn mouse_wheel_margin_click_custom_shortcuts_bottom_bar_and_toc_format() {
+        // 1. Settings backwards compatibility & BottomBarSettings defaults.
+        let legacy: Settings = serde_json::from_str("{}").unwrap();
+        assert!(legacy.mouse_wheel);
+        assert!(legacy.click_margins);
+        assert_eq!(legacy.bottom_bar, BottomBarSettings::default());
+        assert!(legacy.bottom_bar.page_number);
+        assert!(legacy.bottom_bar.book_time_left);
+
+        // 2. TOC plain-text formatting respects indentation depth.
+        let toc = vec![
+            epub::TocEntry {
+                label: "第一卷".into(),
+                spine: 0,
+                fragment: None,
+                depth: 0,
+            },
+            epub::TocEntry {
+                label: "第一章 启程".into(),
+                spine: 0,
+                fragment: None,
+                depth: 1,
+            },
+            epub::TocEntry {
+                label: "第一节".into(),
+                spine: 1,
+                fragment: None,
+                depth: 2,
+            },
+        ];
+        let labels = toc_labels(&toc);
+        assert_eq!(
+            format_toc(&toc, &labels),
+            "第一卷\n  第一章 启程\n    第一节"
+        );
+
+        // 3. Mouse wheel, margin clicks, custom reader shortcuts, and bottom bar toggles.
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("book.epub");
+        write_test_epub(&path);
+        let ctx = egui::Context::default();
+        crate::install_fonts(&ctx);
+        let size = vec2(1200.0, 800.0);
+        let mut time = 1.0;
+        let mut r = open_test_reader(&ctx, &path, "improvements-test");
+        wait_ready(&ctx, &mut r, size, &mut time);
+        assert_eq!(r.page, 0);
+
+        let mut dict = AppDict::new();
+        dict.persist = false;
+        let mut app_settings_open = false;
+
+        let mut send = |r: &mut Reader, events: Vec<egui::Event>| -> bool {
+            time += 1.0 / 60.0;
+            let mut open = true;
+            let mut out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, size)),
+                    time: Some(time),
+                    predicted_dt: 1.0 / 60.0,
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    open = r.ui(ui, &mut dict, &mut app_settings_open);
+                    r.finish_dict(ui.ctx(), &mut dict);
+                },
+            );
+            out.textures_delta.clear();
+            open
+        };
+
+        let wheel_down = egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Line,
+            delta: vec2(0.0, -2.0),
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Unknown,
+            modifiers: egui::Modifiers::NONE,
+        };
+
+        // Mouse wheel disabled: wheel does NOT turn page.
+        r.settings.mouse_wheel = false;
+        send(&mut r, vec![wheel_down.clone()]);
+        assert_eq!(r.page, 0, "wheel disabled must not turn page");
+
+        // Mouse wheel enabled: wheel turns page forward.
+        r.settings.mouse_wheel = true;
+        send(&mut r, vec![wheel_down]);
+        assert_eq!(r.page, 1, "wheel enabled turns page forward");
+
+        // Margin clicks disabled: clicking right margin does NOT turn page.
+        let g = r.drawn.unwrap();
+        let right_margin = pos2(g.pages[0].right() + 20.0, g.pages[0].center().y);
+        let click_at = |p: Pos2| {
+            vec![
+                egui::Event::PointerMoved(p),
+                egui::Event::PointerButton {
+                    pos: p,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+                egui::Event::PointerButton {
+                    pos: p,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ]
+        };
+        r.settings.click_margins = false;
+        send(&mut r, click_at(right_margin));
+        assert_eq!(r.page, 1, "margin click disabled must not turn page");
+
+        // Margin clicks enabled: clicking right margin turns page forward.
+        r.settings.click_margins = true;
+        send(&mut r, click_at(right_margin));
+        assert_eq!(r.page, 2, "margin click enabled turns page forward");
+
+        // Custom keyboard shortcut: bind J to NextPage, Q to CloseReader.
+        r.shortcuts.clear(crate::shortcuts::ReaderAction::NextPage);
+        r.shortcuts.add(
+            crate::shortcuts::ReaderAction::NextPage,
+            egui::KeyboardShortcut::new(egui::Modifiers::NONE, Key::J),
+        );
+        r.shortcuts.replace(
+            crate::shortcuts::ReaderAction::CloseReader,
+            0,
+            egui::KeyboardShortcut::new(egui::Modifiers::NONE, Key::Q),
+        );
+        let press = |k: Key| {
+            vec![egui::Event::Key {
+                key: k,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }]
+        };
+        // Unbound ArrowRight no longer turns page.
+        assert!(send(&mut r, press(Key::ArrowRight)));
+        assert_eq!(r.page, 2);
+        // Custom J turns page forward.
+        assert!(send(&mut r, press(Key::J)));
+        assert_eq!(r.page, 3);
+        // Esc no longer closes reader since CloseReader is Q.
+        assert!(send(&mut r, press(Key::Escape)));
+
+        // Bottom bar customization: hiding book_time_left hides "Book ...", keeping "Chapter ...".
+        let now_ts = crate::reading_stats::now();
+        r.settings.bottom_bar = BottomBarSettings::default();
+        let full_line = r.stats_line(now_ts).expect("stats line shown by default");
+        assert!(!full_line.left.is_empty());
+        let right_full = full_line.right.as_ref().expect("time left shown");
+        assert!(right_full.0.contains("Chapter"));
+
+        r.settings.bottom_bar.book_time_left = false;
+        let no_book = r.stats_line(now_ts).unwrap();
+        let right_ch = no_book.right.as_ref().unwrap();
+        assert!(right_ch.0.contains("Chapter"));
+        assert!(!right_ch.0.contains("Book"));
+
+        r.settings.bottom_bar.chapter_time_left = false;
+        let no_time_left = r.stats_line(now_ts).unwrap();
+        assert!(no_time_left.right.is_none());
+
+        r.settings.bottom_bar.session_time = false;
+        r.settings.bottom_bar.session_chars = false;
+        r.settings.bottom_bar.session_speed = false;
+        r.settings.bottom_bar.goal_bar = false;
+        assert!(r.stats_line(now_ts).is_none());
+
+        // Custom CloseReader (Q) closes reader.
+        assert!(!send(&mut r, press(Key::Q)));
     }
 }

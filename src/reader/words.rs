@@ -146,7 +146,8 @@ struct PageMesh {
     page: usize,
     off: Vec2,
     ppp: f32,
-    theme: &'static str,
+    theme_words: [egui::Color32; 5],
+    theme_dark: bool,
     generation: u64,
     /// Made with every block it needs; else made again as blocks arrive.
     complete: bool,
@@ -356,7 +357,8 @@ impl Words {
             .find(|p| p.page == page && Arc::ptr_eq(&p.layout, l))
             && p.off == off
             && p.ppp == ppp
-            && p.theme == th.id
+            && p.theme_words == th.words
+            && p.theme_dark == th.dark
             && p.generation == self.generation
             && (p.complete || p.seq == seq)
         {
@@ -384,7 +386,8 @@ impl Words {
             page,
             off,
             ppp,
-            theme: th.id,
+            theme_words: th.words,
+            theme_dark: th.dark,
             generation: self.generation,
             complete,
             seq,

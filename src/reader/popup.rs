@@ -86,6 +86,8 @@ pub struct PopupSettings {
     /// The popup's size as dragged by its corner (width, height of its
     /// entries' area); `None`: the default.
     pub popup_size: Option<[f32; 2]>,
+    /// Custom font size in points for the dictionary popup; `None`: automatic.
+    pub font_size: Option<f32>,
     /// The dictionary popup's theme: [`SAME_AS_PAGES`] or a theme's id.
     /// Settings saved before there was a choice keep the popup as it was,
     /// Catppuccin Mocha.
@@ -104,6 +106,7 @@ impl Default for PopupSettings {
             check_updates: true,
             auto_install: false,
             popup_size: None,
+            font_size: None,
             popup_theme: SAME_AS_PAGES.to_owned(),
             anki: super::anki::CardSettings::default(),
         }
@@ -323,6 +326,10 @@ pub struct Popup {
     /// The popup's size (its entries' area: width, height), as dragged by
     /// its corner; `None`: the default. Kept in the reader's settings.
     pub size: Option<Vec2>,
+    /// Custom font size in points; `None`: automatic.
+    pub font_size: Option<f32>,
+    /// Incremented whenever a lookup opens or replaces a popup level.
+    pub(super) lookup_rev: u64,
     /// The size was dragged this frame (to save).
     pub size_changed: bool,
     /// The popups' areas exist in egui (see [`Popup::warm`]).
@@ -384,28 +391,29 @@ pub const SAME_AS_PAGES: &str = "pages";
 /// The fallback theme when `choice` is [`SAME_AS_PAGES`]: the reader's page
 /// theme while the reader is open, or Catppuccin Mocha / Latte to match the
 /// main app's dark or light mode outside the reader.
-pub fn default_theme(ctx: &egui::Context, in_reader: bool) -> &'static Theme {
+pub fn default_theme(ctx: &egui::Context, in_reader: bool) -> Theme {
     if in_reader {
-        theme::get(ctx)
+        (*theme::get(ctx)).clone()
     } else if crate::palette::dark() {
-        &theme::THEMES[theme::index("catppuccin-mocha")]
+        theme::THEMES[theme::index("catppuccin-mocha")].clone()
     } else {
-        &theme::THEMES[theme::index("catppuccin-latte")]
+        theme::THEMES[theme::index("catppuccin-latte")].clone()
     }
 }
 
 /// The theme the popup is drawn in: the one saved as `choice`, or the
 /// matching app/reader theme (for [`SAME_AS_PAGES`], or a theme removed since).
-pub fn popup_theme_for(ctx: &egui::Context, choice: &str, in_reader: bool) -> &'static Theme {
-    theme::THEMES
-        .iter()
-        .find(|t| t.id == choice)
-        .unwrap_or_else(|| default_theme(ctx, in_reader))
+pub fn popup_theme_for(ctx: &egui::Context, choice: &str, in_reader: bool) -> Theme {
+    if choice == SAME_AS_PAGES {
+        default_theme(ctx, in_reader)
+    } else {
+        theme::find(ctx, choice).unwrap_or_else(|| default_theme(ctx, in_reader))
+    }
 }
 
 /// The theme the popup is drawn in inside the reader.
 #[cfg(test)]
-pub fn popup_theme(ctx: &egui::Context, choice: &str) -> &'static Theme {
+pub fn popup_theme(ctx: &egui::Context, choice: &str) -> Theme {
     popup_theme_for(ctx, choice, true)
 }
 
@@ -415,9 +423,9 @@ pub fn popup_theme(ctx: &egui::Context, choice: &str) -> &'static Theme {
 /// so the Catppuccin themes get their own surfaces). Its text and accents are
 /// the theme's, unchanged; the themes have no green, so an added card's ✔ is
 /// their cyan (the closest hue they have).
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub struct Look {
-    pub theme: &'static Theme,
+    pub dark: bool,
     /// The popup.
     pub base: Color32,
     /// Behind scroll bars.
@@ -451,14 +459,15 @@ pub struct Look {
     /// A card added.
     pub green: Color32,
     pub red: Color32,
+    pub orange: Color32,
 }
 
 impl Look {
-    pub fn of(t: &'static Theme) -> Look {
+    pub fn of(t: &Theme) -> Look {
         let surface = |a| theme::mix(t.text, t.page, a);
         let dark = t.dark;
         Look {
-            theme: t,
+            dark,
             base: t.page,
             crust: t.desk,
             mantle: t.bar,
@@ -478,12 +487,13 @@ impl Look {
             teal: t.cyan,
             green: t.cyan,
             red: t.red,
+            orange: t.orange,
         }
     }
 
     /// egui's widgets in the popup (scroll bars, the bars that open and close).
     fn visuals(&self) -> egui::Visuals {
-        let mut v = if self.theme.dark {
+        let mut v = if self.dark {
             egui::Visuals::dark()
         } else {
             egui::Visuals::light()
@@ -514,7 +524,7 @@ impl Look {
     fn child_mark(&self) -> Color32 {
         // As the page marks the word looked up: a little stronger on light.
         self.yellow
-            .gamma_multiply(if self.theme.dark { 0.3 } else { 0.38 })
+            .gamma_multiply(if self.dark { 0.3 } else { 0.38 })
     }
 }
 
@@ -629,6 +639,8 @@ impl Popup {
             last_layout_ms: 0.0,
             scroll_lines: 0,
             size: None,
+            font_size: None,
+            lookup_rev: 0,
             size_changed: false,
             warmed: false,
             theme: SAME_AS_PAGES.to_owned(),
@@ -778,6 +790,7 @@ impl Popup {
                     #[cfg(test)]
                     drawn: (Vec::new(), Rect::NOTHING),
                 });
+                self.lookup_rev = self.lookup_rev.wrapping_add(1);
             }
         }
     }
@@ -993,12 +1006,17 @@ impl Popup {
         now: f64,
         in_reader: bool,
     ) {
-        let look = Look::of(popup_theme_for(ctx, &self.theme, in_reader));
+        let popup_th = popup_theme_for(ctx, &self.theme, in_reader);
+        let look = Look::of(&popup_th);
         self.renderer.set_look(&look);
         self.renderer.images.next_frame();
         self.renderer.images.poll(ctx);
         let screen = crate::palette::popup_bounds(ctx);
-        let size = (params.base * 0.84).max(14.0);
+        let size = self
+            .font_size
+            .filter(|s| s.is_finite())
+            .map(|s| s.clamp(10.0, 36.0))
+            .unwrap_or_else(|| (params.base * 0.84).max(14.0));
         // The entries' area: as dragged, or the default; within the window.
         let want = self.size.unwrap_or(vec2(
             size * DEFAULT_CHARS - FRAME_H,
@@ -1037,7 +1055,8 @@ impl Popup {
             // A word looked up in this popup: its child popup replaces any
             // above it, and is drawn in this frame (the loop goes on to it).
             if let Some((text, origin, anchor)) = self.draw_level(
-                ctx, level, anchor, w, content_h, size, params, show_freq, key_held, &look,
+                ctx, level, anchor, w, content_h, size, params, show_freq, key_held, &popup_th,
+                &look,
             ) {
                 let link = matches!(origin, Origin::Link(_));
                 if !self.asked_for(origin) && (link || self.rested(origin, key, now, ctx)) {
@@ -1076,6 +1095,7 @@ impl Popup {
         params: &Params,
         show_freq: bool,
         key_held: bool,
+        popup_th: &Theme,
         look: &Look,
     ) -> Option<(String, Origin, Rect)> {
         let screen = crate::palette::popup_bounds(ctx);
@@ -1143,7 +1163,7 @@ impl Popup {
         entry_params.link = theme::readable(look.link, look.base, 4.2);
         entry_params.rule = look.border;
         entry_params.page = look.base;
-        entry_params.dark = look.theme.dark;
+        entry_params.dark = look.dark;
         entry_params.popup = Some(super::layout::PopupColors {
             surface: look.surface0,
             border: look.border,
@@ -1217,7 +1237,7 @@ impl Popup {
                         offset: [0, 6],
                         blur: 24,
                         spread: 0,
-                        color: Color32::from_black_alpha(if look.theme.dark { 105 } else { 45 }),
+                        color: Color32::from_black_alpha(if look.dark { 105 } else { 45 }),
                     })
                     .inner_margin(egui::Margin::symmetric(FRAME_PAD_X, FRAME_PAD_Y))
                     .show(ui, |ui| {
@@ -1401,7 +1421,7 @@ impl Popup {
                                     for item in &e.layout.items {
                                         super::paint_item(
                                             &mut renderer.images,
-                                            look.theme,
+                                            popup_th,
                                             &painter,
                                             item,
                                             off,
@@ -1748,7 +1768,7 @@ fn known_button(
     shortcut: bool,
     look: &Look,
 ) -> bool {
-    let dark = look.theme.dark;
+    let dark = look.dark;
     let (accent, filled, enabled, tip, name) = match state {
         KnownButton::Unknown => (None, false, true, "Mark as known".to_owned(), "Mark known"),
         KnownButton::Marked => (
@@ -1852,7 +1872,7 @@ fn card_button(
         Check,
         Ellipsis,
     }
-    let dark = look.theme.dark;
+    let dark = look.dark;
     let (glyph, tint, enabled, tip, click): (
         Glyph,
         Option<Color32>,
@@ -1998,7 +2018,7 @@ fn freq_badge_parts(
 ) -> egui::Response {
     let pad = vec2(FREQ_PAD_X, FREQ_PAD_Y);
     let line = (ui.max_rect().width() - 2.0 * pad.x).max(size);
-    let dark = look.theme.dark;
+    let dark = look.dark;
     let bg = theme::mix(look.teal, look.base, if dark { 0.11 } else { 0.085 });
     let bd = theme::mix(look.teal, look.base, if dark { 0.24 } else { 0.20 });
     let name_fg = theme::readable(look.subtle, bg, 4.2);
@@ -2288,7 +2308,7 @@ mod tests {
                 link: look.link,
                 rule: look.border,
                 page: look.base,
-                dark: look.theme.dark,
+                dark: look.dark,
                 vertical: false,
                 popup: Some(super::super::layout::PopupColors {
                     surface: look.surface0,
@@ -2385,7 +2405,7 @@ mod tests {
             link: look.link,
             rule: look.border,
             page: look.base,
-            dark: look.theme.dark,
+            dark: look.dark,
             vertical: false,
             popup: Some(super::super::layout::PopupColors {
                 surface: look.surface0,

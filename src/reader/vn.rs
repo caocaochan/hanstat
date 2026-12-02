@@ -2773,23 +2773,25 @@ impl Reader {
 
         // 6. Slide counter & session stats line at foot of viewport.
         let small = egui::FontId::new((base * 0.62).max(11.0), fonts::fixed(ctx));
-        let folio = painter_free(ui).text(
-            pos2(area.center().x, area.bottom() - 16.0),
-            egui::Align2::CENTER_CENTER,
-            format!("{} / {}", slide_idx + 1, vn.slides.len()),
-            small.clone(),
-            th.muted,
-        );
-        ui.interact(
-            folio.expand(4.0),
-            egui::Id::unique("reader-vn-folio"),
-            egui::Sense::hover(),
-        )
-        .on_hover_text(format!(
-            "Line {} of {} in this chapter",
-            slide_idx + 1,
-            vn.slides.len()
-        ));
+        if self.settings.bottom_bar.page_number {
+            let folio = painter_free(ui).text(
+                pos2(area.center().x, area.bottom() - 16.0),
+                egui::Align2::CENTER_CENTER,
+                format!("{} / {}", slide_idx + 1, vn.slides.len()),
+                small.clone(),
+                th.muted,
+            );
+            ui.interact(
+                folio.expand(4.0),
+                egui::Id::unique("reader-vn-folio"),
+                egui::Sense::hover(),
+            )
+            .on_hover_text(format!(
+                "Line {} of {} in this chapter",
+                slide_idx + 1,
+                vn.slides.len()
+            ));
+        }
 
         let stats_line = self.stats_line(crate::reading_stats::now());
         if let Some(line) = &stats_line {

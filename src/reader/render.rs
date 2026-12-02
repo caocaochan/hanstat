@@ -25,7 +25,7 @@ use std::sync::{Arc, Mutex};
 /// light and dark themes alike.
 fn popup_sheet(look: &Look) -> String {
     let hex = |c: egui::Color32| format!("#{:02x}{:02x}{:02x}", c.r(), c.g(), c.b());
-    let dark = look.theme.dark;
+    let dark = look.dark;
     let bg = look.base;
     let mix = super::theme::mix;
     let on_bg = |c: egui::Color32| super::theme::readable(c, bg, 4.2);
@@ -44,19 +44,19 @@ fn popup_sheet(look: &Look) -> String {
     let trad_bd = hex(mix(look.red, bg, if dark { 0.28 } else { 0.22 }));
     let trad_fg = hex(super::theme::readable(look.red, trad_bg_c, 4.2));
 
-    let var_bg_c = mix(look.theme.orange, bg, if dark { 0.14 } else { 0.10 });
+    let var_bg_c = mix(look.orange, bg, if dark { 0.14 } else { 0.10 });
     let var_bg = hex(var_bg_c);
-    let var_bd = hex(mix(look.theme.orange, bg, if dark { 0.28 } else { 0.22 }));
-    let var_fg = hex(super::theme::readable(look.theme.orange, var_bg_c, 4.2));
+    let var_bd = hex(mix(look.orange, bg, if dark { 0.28 } else { 0.22 }));
+    let var_fg = hex(super::theme::readable(look.orange, var_bg_c, 4.2));
 
     let pos_bg_c = mix(look.text, bg, if dark { 0.10 } else { 0.08 });
     let pos_bg = hex(pos_bg_c);
     let pos_bd = hex(mix(look.text, bg, if dark { 0.20 } else { 0.16 }));
     let pos_fg = hex(super::theme::readable(look.subtle, pos_bg_c, 4.2));
 
-    let num_bg_c = mix(look.theme.orange, bg, if dark { 0.20 } else { 0.14 });
+    let num_bg_c = mix(look.orange, bg, if dark { 0.20 } else { 0.14 });
     let num_bg = hex(num_bg_c);
-    let num_fg = hex(super::theme::readable(look.theme.orange, num_bg_c, 4.2));
+    let num_fg = hex(super::theme::readable(look.orange, num_bg_c, 4.2));
 
     let ex_fg = hex(on_bg(mix(look.teal, look.subtle, 0.42)));
     let ex_badge_bg_c = mix(look.teal, bg, if dark { 0.15 } else { 0.11 });
@@ -273,8 +273,8 @@ pub struct Renderer {
     pub images: Images,
     /// Each dictionary's folder, for its images.
     dirs: Arc<Mutex<HashMap<String, PathBuf>>>,
-    /// The theme `ua` and the entries kept are in.
-    theme: &'static str,
+    /// The look `ua` and the entries kept are in.
+    look: Option<Look>,
 }
 
 impl Renderer {
@@ -297,7 +297,7 @@ impl Renderer {
             tick: 0,
             images,
             dirs,
-            theme: "",
+            look: None,
         };
         r.set_look(&Look::of(&super::theme::THEMES[0]));
         r
@@ -307,17 +307,17 @@ impl Renderer {
     /// out again (their colours are in their layout), greyscale images
     /// light on a dark popup.
     pub fn set_look(&mut self, look: &Look) {
-        if self.theme == look.theme.id {
+        if self.look.as_ref() == Some(look) {
             return;
         }
-        self.theme = look.theme.id;
+        self.look = Some(*look);
         self.ua = Arc::new(tree::rules(&format!(
             "{}\n{}",
             super::style::UA_SHEET,
             popup_sheet(look)
         )));
         self.cache.clear();
-        self.images.set_invert_grey(look.theme.dark);
+        self.images.set_invert_grey(look.dark);
     }
 
     /// The dictionaries changed: their sheets, images and folders are read again.

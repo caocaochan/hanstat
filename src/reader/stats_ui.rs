@@ -17,7 +17,7 @@ use std::sync::Arc;
 pub(super) struct Cache {
     rev: u64,
     today: i32,
-    settings: rs::TrackerSettings,
+    pub(super) settings: rs::TrackerSettings,
     /// Every book's reading today, as saved (the running stretch not in it).
     today_day: Day,
     goal: Option<Goal>,
@@ -72,6 +72,7 @@ struct LineKey {
     book_han: Option<u64>,
     before: Option<(usize, u64)>,
     goal: Option<(u32, u64, bool, u64, u64, bool, u32)>,
+    bottom_bar: super::BottomBarSettings,
 }
 
 /// What a goal's "met" is about: the day, the goal, whether listening counts.
@@ -258,7 +259,10 @@ impl Reader {
         rs::edit(|s| self.tracker.frame(s, f));
         self.stats_after(now);
         // Frames for the line's minutes and its idle pause.
-        if self.tracker.running() && (self.stats.settings.live_line || self.stats_open) {
+        let bb = self.settings.bottom_bar;
+        let line_needs_ticks =
+            self.stats.settings.live_line && (bb.session_time || bb.session_speed || bb.goal_bar);
+        if self.tracker.running() && (line_needs_ticks || self.stats_open) {
             let (r, l) = self.tracker.open_secs(now);
             let shown = if self.tracker.listening() {
                 self.tracker.totals.listen_secs + l
@@ -540,7 +544,14 @@ impl Reader {
     /// The line under the pages, unless hidden.
     pub(super) fn stats_line(&mut self, now: f64) -> Option<Arc<Line>> {
         self.stats_refresh(now);
-        if !self.stats.settings.live_line {
+        let bb = self.settings.bottom_bar;
+        let any_stats = bb.session_time
+            || bb.session_chars
+            || bb.session_speed
+            || bb.chapter_time_left
+            || bb.book_time_left
+            || bb.goal_bar;
+        if !self.stats.settings.live_line || !any_stats {
             return None;
         }
         let t = &self.tracker;
@@ -591,6 +602,7 @@ impl Reader {
                     (g.progress(&d) * 2000.0).round() as u32,
                 )
             }),
+            bottom_bar: bb,
         };
         if let Some((cached_key, line)) = &self.stats.line_cache
             && *cached_key == key
@@ -603,18 +615,33 @@ impl Reader {
             State::Running => None,
             State::Paused(p) => Some(p.label().to_owned()),
         };
-        if let Some(s) = &state {
-            parts.push(s.clone());
-        }
-        parts.push(mins(time));
-        parts.push(crate::plural(n, "char"));
-        if !listening && let Some(sp) = speed_text(chars, read) {
-            parts.push(sp);
+        let show_left = bb.session_time || bb.session_chars || bb.session_speed;
+        if show_left {
+            if let Some(s) = &state {
+                parts.push(s.clone());
+            }
+            if bb.session_time {
+                parts.push(mins(time));
+            }
+            if bb.session_chars {
+                parts.push(crate::plural(n, "char"));
+            }
+            if bb.session_speed
+                && !listening
+                && let Some(sp) = speed_text(chars, read)
+            {
+                parts.push(sp);
+            }
         }
         let left = parts.join(" · ");
-        let left_short = match &state {
-            Some(s) => s.clone(),
-            None => mins(time),
+        let left_short = if !show_left {
+            String::new()
+        } else if let Some(s) = &state {
+            s.clone()
+        } else if bb.session_time {
+            mins(time)
+        } else {
+            parts.first().cloned().unwrap_or_default()
         };
         let how = "Chinese characters paged past: paging back takes them off again, and jumps (contents, links) don't count.";
         let action = match t.state() {
@@ -658,34 +685,52 @@ impl Reader {
             )
         };
         // Time left, at the best speed known.
-        let right = base_place.map(|p| {
-            let chapter = p.chapter_han.saturating_sub(p.han) as f64 / right_speed * 60.0;
-            let book = match (self.stats.book_han, self.stats.before) {
-                (Some(total), Some((spine, before))) if spine == p.spine => {
-                    Some(total.saturating_sub(before + p.han as u64) as f64 / right_speed * 60.0)
-                }
-                _ => None,
-            };
-            let full = match book {
-                Some(b) => format!("Chapter {} · Book {}", mins(chapter), mins(b)),
-                None => format!("Chapter {}", mins(chapter)),
-            };
-            let short = match book {
-                Some(b) => format!("Book {}", mins(b)),
-                None => format!("Chapter {}", mins(chapter)),
-            };
-            let hover = format!(
-                "Time left to the end of the chapter and of the book, at {:.0} characters a minute ({right_source}).",
-                right_speed
-            );
-            (full, short, hover)
-        });
-        let goal = goal_day.map(|(g, d)| {
-            (
-                g.progress(&d),
-                goal_hover(&g, &d, self.stats.settings.goal_listening),
-            )
-        });
+        let right = (bb.chapter_time_left || bb.book_time_left)
+            .then(|| {
+                base_place.and_then(|p| {
+                    let chapter = p.chapter_han.saturating_sub(p.han) as f64 / right_speed * 60.0;
+                    let book = match (self.stats.book_han, self.stats.before) {
+                        (Some(total), Some((spine, before))) if spine == p.spine => Some(
+                            total.saturating_sub(before + p.han as u64) as f64 / right_speed * 60.0,
+                        ),
+                        _ => None,
+                    };
+                    let ch_text = bb
+                        .chapter_time_left
+                        .then(|| format!("Chapter {}", mins(chapter)));
+                    let bk_text = bb
+                        .book_time_left
+                        .then(|| book.map(|b| format!("Book {}", mins(b))))
+                        .flatten();
+                    let (full, short, what) = match (ch_text, bk_text) {
+                        (Some(c), Some(b)) => (
+                            format!("{c} · {b}"),
+                            b,
+                            "to the end of the chapter and of the book",
+                        ),
+                        (Some(c), None) => (c.clone(), c, "to the end of the chapter"),
+                        (None, Some(b)) => (b.clone(), b, "to the end of the book"),
+                        (None, None) => return None,
+                    };
+                    let hover = format!(
+                        "Time left {what}, at {:.0} characters a minute ({right_source}).",
+                        right_speed
+                    );
+                    Some((full, short, hover))
+                })
+            })
+            .flatten();
+        let goal = bb
+            .goal_bar
+            .then(|| {
+                goal_day.map(|(g, d)| {
+                    (
+                        g.progress(&d),
+                        goal_hover(&g, &d, self.stats.settings.goal_listening),
+                    )
+                })
+            })
+            .flatten();
         let line = Arc::new(Line {
             left,
             left_short,
@@ -717,6 +762,7 @@ impl Reader {
         let fit = |a: &str, b: &str| -> Option<std::sync::Arc<egui::Galley>> {
             [a, b]
                 .into_iter()
+                .filter(|s| !s.is_empty())
                 .map(|s| p.layout_no_wrap(s.to_owned(), font.clone(), th.muted))
                 .find(|gal| gal.size().x <= room)
         };
@@ -768,6 +814,7 @@ impl Reader {
         let fit = |a: &str, b: &str| -> Option<std::sync::Arc<egui::Galley>> {
             [a, b]
                 .into_iter()
+                .filter(|s| !s.is_empty())
                 .map(|s| p.layout_no_wrap(s.to_owned(), font.clone(), th.muted))
                 .find(|gal| gal.size().x <= room)
         };
@@ -847,7 +894,7 @@ impl Reader {
         let Some((rev, sum, book)) = self.stats.summary.take() else {
             return;
         };
-        self.stats_panel_body(ui, th, now, open, &sum, book.as_ref());
+        self.stats_panel_body(ui, &th, now, open, &sum, book.as_ref());
         self.stats.summary.get_or_insert((rev, sum, book));
     }
 
@@ -1122,7 +1169,28 @@ impl Reader {
                         );
                         ui.end_row();
                         ui.label("Under the pages");
-                        ui.checkbox(&mut set.live_line, "Show session, time left and daily goal bar");
+                        ui.vertical(|ui| {
+                            ui.checkbox(
+                                &mut set.live_line,
+                                "Show session, time left and daily goal bar",
+                            );
+                            if set.live_line {
+                                let before_bb = self.settings.bottom_bar;
+                                let bb = &mut self.settings.bottom_bar;
+                                ui.horizontal_wrapped(|ui| {
+                                    ui.checkbox(&mut bb.session_time, "Session time");
+                                    ui.checkbox(&mut bb.session_chars, "Chars");
+                                    ui.checkbox(&mut bb.session_speed, "Speed");
+                                    ui.checkbox(&mut bb.chapter_time_left, "Chapter left");
+                                    ui.checkbox(&mut bb.book_time_left, "Book left");
+                                    ui.checkbox(&mut bb.goal_bar, "Goal bar");
+                                    ui.checkbox(&mut bb.page_number, "Page number");
+                                });
+                                if self.settings.bottom_bar != before_bb {
+                                    self.dirty = true;
+                                }
+                            }
+                        });
                         ui.end_row();
                         ui.label("Daily goal");
                         ui.horizontal(|ui| {

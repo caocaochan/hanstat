@@ -461,10 +461,10 @@ impl Translator {
         if self.active.is_none() {
             return;
         }
-        let th: &'static Theme = if popup_theme_id == popup::SAME_AS_PAGES {
-            theme::get(ctx)
+        let th = if popup_theme_id == popup::SAME_AS_PAGES {
+            (*theme::get(ctx)).clone()
         } else {
-            &theme::THEMES[theme::index(popup_theme_id)]
+            theme::resolve(ctx, popup_theme_id)
         };
         let screen = crate::palette::popup_bounds(ctx).shrink(4.0);
         let size = (base_size * 0.82).clamp(13.0, 17.0);
@@ -601,7 +601,7 @@ impl Translator {
                         .min_scrolled_height(1.0)
                         .max_height(ui.available_height().max(1.0))
                         .show(ui, |ui| {
-                            start_clicked = active.body(ui, th, size);
+                            start_clicked = active.body(ui, &th, size);
                         });
                 });
                 let rect = frame.response.rect;

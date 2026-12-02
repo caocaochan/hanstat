@@ -416,6 +416,7 @@ impl Manager {
             settings.check_updates,
             settings.auto_install,
             settings.popup_size,
+            settings.font_size,
             settings.popup_theme.clone(),
         );
         let mut action: Option<Action> = None;
@@ -728,7 +729,7 @@ impl Manager {
                 })
                 .response
                 .on_hover_text(
-                    "Hold it with the pointer on a word (or, with no key, rest the pointer on it)",
+                    "Hold it with the pointer on a word; press it again to close the popup (or, with no key, rest the pointer on it)",
                 );
                 ui.end_row();
                 let lists: Vec<(String, String)> = popup
@@ -764,14 +765,17 @@ impl Manager {
                 // Popup theme: match the active app/reader theme, or pick one of its own.
                 ui.label("Popup theme");
                 let fallback = popup::default_theme(ui.ctx(), in_reader);
-                let current = theme::THEMES
-                    .iter()
-                    .position(|t| t.id == settings.popup_theme);
-                let mut chosen: Option<&'static str> = None;
+                let current_th = (settings.popup_theme != popup::SAME_AS_PAGES)
+                    .then(|| theme::find(ui.ctx(), &settings.popup_theme))
+                    .flatten();
+                let current_id = current_th.as_ref().map(|t| t.id.as_ref());
+                let mut chosen: Option<String> = None;
                 let button = ui
                     .add(
                         egui::Button::new(
-                            current.map_or("Match app / reader", |i| theme::THEMES[i].name),
+                            current_th
+                                .as_ref()
+                                .map_or("Match app / reader", |t| t.name.as_ref()),
                         )
                         .right_text(super::icons::glyph(
                             ui.ctx(),
@@ -797,35 +801,74 @@ impl Manager {
                                     .allocate_ui(vec2(w, 30.0), |ui| {
                                         theme::swatch_as(
                                             ui,
-                                            fallback,
+                                            &fallback,
                                             "Match app / reader",
-                                            current.is_none(),
+                                            current_th.is_none(),
                                         )
                                     })
                                     .inner;
                                 if r.clicked() {
-                                    chosen = Some(popup::SAME_AS_PAGES);
+                                    chosen = Some(popup::SAME_AS_PAGES.to_owned());
                                     ui.close();
                                 }
                                 #[cfg(test)]
                                 {
                                     let mut _items = Vec::new();
-                                    if let Some(i) =
-                                        theme::theme_columns(ui, current, &mut _items)
+                                    if let Some(id) =
+                                        theme::theme_columns(ui, current_id, &mut _items)
                                     {
-                                        chosen = Some(theme::THEMES[i].id);
+                                        chosen = Some(id);
                                     }
                                 }
                                 #[cfg(not(test))]
-                                if let Some(i) = theme::theme_columns(ui, current) {
-                                    chosen = Some(theme::THEMES[i].id);
+                                if let Some(id) = theme::theme_columns(ui, current_id) {
+                                    chosen = Some(id);
                                 }
                             },
                         );
                     });
                 if let Some(id) = chosen {
-                    settings.popup_theme = id.to_owned();
+                    settings.popup_theme = id;
                 }
+                ui.end_row();
+                ui.label("Popup font size");
+                let is_auto = settings.font_size.is_none();
+                let mut font_val = settings.font_size.unwrap_or(17.0).clamp(10.0, 36.0).round();
+                ui.horizontal(|ui| {
+                    let r = ui
+                        .add(
+                            egui::Slider::new(&mut font_val, 10.0..=36.0)
+                                .step_by(1.0)
+                                .custom_formatter(move |v, _| {
+                                    if is_auto {
+                                        "Auto".to_owned()
+                                    } else {
+                                        format!("{v:.0} pt")
+                                    }
+                                })
+                                .custom_parser(|s| {
+                                    s.trim()
+                                        .strip_suffix("pt")
+                                        .unwrap_or(s)
+                                        .trim()
+                                        .parse::<f64>()
+                                        .ok()
+                                }),
+                        )
+                        .on_hover_text(
+                            "Font size inside the dictionary popup (Auto scales with the page / UI text size)",
+                        );
+                    if r.changed() {
+                        settings.font_size = Some(font_val);
+                    }
+                    if ui
+                        .add_enabled(settings.font_size.is_some(), egui::Button::new("Reset"))
+                        .on_hover_text("Use automatic font size")
+                        .clicked()
+                    {
+                        settings.font_size = None;
+                    }
+                });
                 ui.end_row();
                 ui.label("Popup size");
                 ui.horizontal(|ui| {
@@ -932,6 +975,7 @@ impl Manager {
             settings.check_updates,
             settings.auto_install,
             settings.popup_size,
+            settings.font_size,
             settings.popup_theme.clone(),
         );
         if after.1 != before.1 {
