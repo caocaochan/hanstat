@@ -244,7 +244,8 @@ struct Key {
     content: u64,
     width: u32,
     size: u32,
-    fonts: (String, String),
+    ppp: u32,
+    fonts: (egui::FontFamily, egui::FontFamily, bool),
     open: Vec<u32>,
 }
 
@@ -266,6 +267,8 @@ pub struct Renderer {
     ua: Arc<RuleSet>,
     sheets: HashMap<String, Arc<RuleSet>>,
     cache: HashMap<Key, (u64, Arc<Entry>)>,
+    /// Font-atlas epoch the cached `Arc<Galley>` UV rectangles belong to.
+    atlas_epoch: u64,
     tick: u64,
     pub images: Images,
     /// Each dictionary's folder, for its images.
@@ -290,6 +293,7 @@ impl Renderer {
             ua: Arc::new(RuleSet::default()),
             sheets: HashMap::new(),
             cache: HashMap::new(),
+            atlas_epoch: 0,
             tick: 0,
             images,
             dirs,
@@ -340,13 +344,23 @@ impl Renderer {
     ) -> Arc<Entry> {
         #[cfg(test)]
         let t = std::time::Instant::now();
+        let epoch = super::fonts::atlas_epoch(ctx);
+        if self.atlas_epoch != epoch {
+            self.cache.clear();
+            self.atlas_epoch = epoch;
+        }
         let mut open_v: Vec<u32> = open.iter().copied().collect();
         open_v.sort_unstable();
         let key = Key {
             content: content_hash(&dict.id, glossaries),
             width: params.content_w.to_bits(),
             size: params.base.to_bits(),
-            fonts: params.fonts.key.clone(),
+            ppp: ctx.pixels_per_point().to_bits(),
+            fonts: (
+                params.fonts.sans.clone(),
+                params.fonts.sans_bold.clone(),
+                params.fonts.sans_faux_bold,
+            ),
             open: open_v,
         };
         if let Some((used, entry)) = self.cache.get_mut(&key) {

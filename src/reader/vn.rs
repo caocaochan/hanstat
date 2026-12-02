@@ -1049,6 +1049,8 @@ impl RevealState {
 pub(super) struct VnState {
     chapters: HashMap<usize, Arc<VnChapter>>,
     layouts: HashMap<SlideLayoutKey, (u64, SlideLayout)>,
+    /// Font-atlas epoch the cached slide layouts belong to.
+    atlas_epoch: u64,
     tick: u64,
     pub(super) slide: usize,
     pub(super) reveal: RevealState,
@@ -1122,6 +1124,11 @@ impl VnState {
         images: &mut Images,
     ) -> Option<SlideLayout> {
         let src = slide.text_src()?;
+        let epoch = super::fonts::atlas_epoch(ctx);
+        if self.atlas_epoch != epoch {
+            self.layouts.clear();
+            self.atlas_epoch = epoch;
+        }
         let key = SlideLayoutKey {
             spine,
             slide: slide_idx,

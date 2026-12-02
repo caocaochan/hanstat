@@ -895,6 +895,179 @@ fn definitions_at(
     (defs, installed)
 }
 
+// ---------------------------------------------------------------------------
+// Font-atlas reset tracking
+
+fn atlas_epoch_key() -> egui::Id {
+    egui::Id::unique("hanstat-font-atlas-epoch")
+}
+
+/// Zero-glyph sentinel job kept warm in `epaint`'s per-viewport `GalleyCache`.
+///
+/// `epaint` clears `galley_caches` on every atlas reset (`TextOptions` change,
+/// over 80 % fill auto-clear) and replaces `Fonts` (with an empty `GalleyCache`) on
+/// `ctx.set_fonts` / `ctx.add_font`. Comparing `Arc::ptr_eq` against the
+/// previous sentinel detects every reset without allocating any atlas pixels.
+fn sentinel_job() -> egui::text::LayoutJob {
+    egui::text::LayoutJob {
+        wrap: egui::text::TextWrapping {
+            max_rows: 0,
+            ..Default::default()
+        },
+        ..Default::default()
+    }
+}
+
+#[derive(Clone)]
+struct AtlasEpochState {
+    epoch: u64,
+    sentinels: HashMap<egui::ViewportId, Arc<egui::Galley>>,
+    options: egui::epaint::TextOptions,
+    ppp_bits: u32,
+    size: [usize; 2],
+    fill_ratio: f32,
+}
+
+impl AtlasEpochState {
+    fn stamp_reset(
+        &self,
+        options: egui::epaint::TextOptions,
+        ppp_bits: u32,
+        size: [usize; 2],
+        fill_ratio: f32,
+    ) -> bool {
+        options != self.options
+            || ppp_bits != self.ppp_bits
+            || size[0] != self.size[0]
+            || size[1] < self.size[1]
+            || fill_ratio < self.fill_ratio
+            || fill_ratio >= 1.0
+    }
+}
+
+struct AtlasEpochPlugin;
+
+impl egui::Plugin for AtlasEpochPlugin {
+    fn debug_name(&self) -> &'static str {
+        "hanstat-font-atlas-epoch"
+    }
+
+    fn on_begin_pass(&mut self, ui: &mut egui::Ui) {
+        let _ = atlas_epoch_read(ui.ctx());
+    }
+
+    fn on_end_pass(&mut self, ui: &mut egui::Ui) {
+        let _ = atlas_epoch(ui.ctx());
+    }
+}
+
+/// Register the per-pass font-atlas reset tracker on `ctx` (idempotent).
+pub(crate) fn install_atlas_tracker(ctx: &egui::Context) {
+    ctx.add_plugin(AtlasEpochPlugin);
+}
+
+/// Current font-atlas epoch without laying out any text (so early-pass
+/// `ctx.set_fonts` can still apply immediately in the same pass).
+///
+/// Increments whenever `epaint`'s font atlas resets, rebuilds, overflows, or
+/// changes `pixels_per_point` or `TextOptions`.
+pub(super) fn atlas_epoch_read(ctx: &egui::Context) -> u64 {
+    if ctx.data(|d| {
+        d.get_temp::<Option<AtlasEpochState>>(atlas_epoch_key())
+            .is_none()
+    }) {
+        install_atlas_tracker(ctx);
+    }
+    let (cached, options, size, fill_ratio) = ctx.fonts(|f| {
+        (
+            f.num_galleys_in_cache(),
+            *f.options(),
+            f.font_image_size(),
+            f.font_atlas_fill_ratio(),
+        )
+    });
+    let ppp_bits = ctx.pixels_per_point().to_bits();
+    let vp = ctx.viewport_id();
+    ctx.data_mut(|d| {
+        let key = atlas_epoch_key();
+        if let Some(state) = d.get_temp_mut_or_default::<Option<AtlasEpochState>>(key) {
+            let had_sentinel = state.sentinels.contains_key(&vp);
+            let reset = (had_sentinel && cached == 0)
+                || state.stamp_reset(options, ppp_bits, size, fill_ratio);
+            if reset {
+                state.epoch += 1;
+                state.sentinels.clear();
+            }
+            state.options = options;
+            state.ppp_bits = ppp_bits;
+            state.size = size;
+            state.fill_ratio = fill_ratio;
+            state.epoch
+        } else {
+            let state = AtlasEpochState {
+                epoch: 1,
+                sentinels: HashMap::new(),
+                options,
+                ppp_bits,
+                size,
+                fill_ratio,
+            };
+            d.insert_temp(key, Some(state));
+            1
+        }
+    })
+}
+
+/// Current font-atlas epoch, probing and refreshing the sentinel in `epaint`'s
+/// `GalleyCache` to catch mid-pass font replacements as well as pass-boundary
+/// resets and atlas overflows.
+pub(super) fn atlas_epoch(ctx: &egui::Context) -> u64 {
+    if ctx.data(|d| {
+        d.get_temp::<Option<AtlasEpochState>>(atlas_epoch_key())
+            .is_none()
+    }) {
+        install_atlas_tracker(ctx);
+    }
+    let fresh = ctx.fonts_mut(|f| f.layout_job(sentinel_job()));
+    let (options, size, fill_ratio) =
+        ctx.fonts(|f| (*f.options(), f.font_image_size(), f.font_atlas_fill_ratio()));
+    let ppp_bits = ctx.pixels_per_point().to_bits();
+    let vp = ctx.viewport_id();
+    ctx.data_mut(|d| {
+        let key = atlas_epoch_key();
+        if let Some(state) = d.get_temp_mut_or_default::<Option<AtlasEpochState>>(key) {
+            let sentinel_evicted = state
+                .sentinels
+                .get(&vp)
+                .is_some_and(|prev| !Arc::ptr_eq(prev, &fresh));
+            let reset = sentinel_evicted || state.stamp_reset(options, ppp_bits, size, fill_ratio);
+            if reset {
+                state.epoch += 1;
+                state.sentinels.clear();
+            }
+            state.sentinels.insert(vp, fresh);
+            state.options = options;
+            state.ppp_bits = ppp_bits;
+            state.size = size;
+            state.fill_ratio = fill_ratio;
+            state.epoch
+        } else {
+            let mut sentinels = HashMap::new();
+            sentinels.insert(vp, fresh);
+            let state = AtlasEpochState {
+                epoch: 1,
+                sentinels,
+                options,
+                ppp_bits,
+                size,
+                fill_ratio,
+            };
+            d.insert_temp(key, Some(state));
+            1
+        }
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::{FIXED, FontFamily, definitions_at, scale_faces};

@@ -229,6 +229,7 @@ pub(crate) fn text_min_width(ctx: &egui::Context, width: f32, max: f32) -> f32 {
 
 /// The window's style on both themes.
 pub(crate) fn install(ctx: &egui::Context) {
+    crate::reader::fonts::install_atlas_tracker(ctx);
     for (theme, f) in [(Theme::Dark, &MOCHA), (Theme::Light, &LATTE)] {
         ctx.style_mut_of(theme, |s| style(s, f, theme == Theme::Dark));
     }

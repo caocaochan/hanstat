@@ -1,5 +1,11 @@
 # Changelog
 
+## [2026.12.02.00] - 2026-12-02
+
+### Fixed
+
+- **Popup dictionary definitions no longer turn garbled or blank after font-atlas resets.** Cached popup glossary layouts kept glyph texture coordinates from before egui's font atlas rebuilt (when switching between light and dark themes, opening or closing a book, changing UI text scale or reader fonts, moving between monitors with different DPI, or after long reading sessions when the glyph atlas auto-cleared past 80%). A per-pass font-atlas epoch tracker now invalidates cached popup, reader, and visual novel layouts whenever the atlas resets or overflows, even while the popup is closed.
+
 ## [2026.12.01.13] - 2026-12-01
 
 ### Added

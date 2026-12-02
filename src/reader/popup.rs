@@ -211,8 +211,8 @@ pub struct Level {
     /// Heights of the parts laid out so far (the rest are estimated until
     /// they scroll into view).
     heights: HashMap<(usize, usize), f32>,
-    /// `(content_w.to_bits(), size.to_bits())` that `heights` were measured for.
-    heights_key: (u32, u32),
+    /// `(content_w.to_bits(), size.to_bits(), atlas_epoch)` that `heights` were measured for.
+    heights_key: (u32, u32, u64),
     /// Where it was drawn.
     pub rect: Option<Rect>,
     /// Put above the other popups (once, when it first shows).
@@ -769,7 +769,7 @@ impl Popup {
                     details: HashMap::new(),
                     bars: HashSet::new(),
                     heights: HashMap::new(),
-                    heights_key: (0, 0),
+                    heights_key: (0, 0, 0),
                     rect: None,
                     raised: false,
                     fresh: true,
@@ -1148,7 +1148,11 @@ impl Popup {
             surface: look.surface0,
             border: look.border,
         });
-        let hkey = (body_w.to_bits(), size.to_bits());
+        let hkey = (
+            body_w.to_bits(),
+            size.to_bits(),
+            super::fonts::atlas_epoch(ctx),
+        );
         if self.levels[level].heights_key != hkey {
             self.levels[level].heights.clear();
             self.levels[level].heights_key = hkey;
@@ -2314,5 +2318,297 @@ mod tests {
             }
             assert!(saw_fill && saw_frame, "{id}: expected chip fill and frame");
         }
+    }
+
+    fn entry_galleys(entry: &super::super::render::Entry) -> Vec<Arc<egui::Galley>> {
+        let mut out = Vec::new();
+        for item in &entry.layout.items {
+            if let super::super::layout::Item::Text { galley, faux, .. } = item {
+                out.push(galley.clone());
+                if let Some((fg, _)) = faux {
+                    out.push(fg.clone());
+                }
+            }
+        }
+        out
+    }
+
+    fn assert_entry_uvs_fresh(ctx: &egui::Context, entry: &super::super::render::Entry, why: &str) {
+        let galleys = entry_galleys(entry);
+        assert!(!galleys.is_empty(), "{why}: expected text galleys in entry");
+        let uvs = |g: &egui::Galley| {
+            g.rows
+                .iter()
+                .flat_map(|row| row.glyphs.iter().map(|gl| gl.uv_rect))
+                .collect::<Vec<_>>()
+        };
+        ctx.fonts_mut(|f| {
+            for g in &galleys {
+                let fresh = f.layout_job((*g.job).clone());
+                assert_eq!(
+                    uvs(g),
+                    uvs(&fresh),
+                    "{why}: cached popup galley {:?} has stale atlas UVs",
+                    g.text()
+                );
+            }
+        });
+    }
+
+    fn test_popup_params(ctx: &egui::Context, look: &Look) -> Params {
+        let family = super::super::fonts::fixed(ctx);
+        Params {
+            base: 16.0,
+            content_w: 320.0,
+            page_h: 1.0e6,
+            line_spacing: 1.42,
+            fonts: super::super::fonts::Installed {
+                serif: family.clone(),
+                serif_bold: family.clone(),
+                sans: family.clone(),
+                sans_bold: family,
+                serif_faux_bold: true,
+                sans_faux_bold: true,
+                serif_vert: Default::default(),
+                sans_vert: Default::default(),
+                key: Default::default(),
+            },
+            serif_default: false,
+            text: look.ink,
+            link: look.link,
+            rule: look.border,
+            page: look.base,
+            dark: look.theme.dark,
+            vertical: false,
+            popup: Some(super::super::layout::PopupColors {
+                surface: look.surface0,
+                border: look.border,
+            }),
+        }
+    }
+
+    fn test_cedict_entry() -> (DictInfo, Vec<hanstat::dict::lookup::Gloss>) {
+        let dict = DictInfo {
+            id: "cc-cedict".into(),
+            title: "CC-CEDICT [2026-11-28]".into(),
+            dir: std::path::PathBuf::new(),
+            styles: String::new(),
+            collapsed: false,
+            has_freq: false,
+        };
+        let glossaries = vec![
+            hanstat::dict::lookup::Gloss {
+                def_tags: String::new(),
+                term_tags: String::new(),
+                json: Ok(r#"["founder (of a craft, religious sect etc)"]"#.into()),
+            },
+            hanstat::dict::lookup::Gloss {
+                def_tags: String::new(),
+                term_tags: String::new(),
+                json: Ok(r#"["ancestor","forefather","surname Zu"]"#.into()),
+            },
+        ];
+        (dict, glossaries)
+    }
+
+    #[test]
+    fn popup_renderer_caches_across_steady_frames_and_invalidates_on_atlas_resets() {
+        let ctx = egui::Context::default();
+        crate::install_fonts(&ctx);
+        let (dict, glossaries) = test_cedict_entry();
+        let look = Look::of(&theme::THEMES[theme::index("catppuccin-mocha")]);
+        let mut renderer = Renderer::new();
+        renderer.set_look(&look);
+        let open = HashSet::new();
+
+        let run_raw = |max_side: Option<usize>, ppp: f32| {
+            let mut raw = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(800.0, 600.0))),
+                max_texture_side: max_side,
+                ..Default::default()
+            };
+            raw.viewports
+                .entry(egui::ViewportId::ROOT)
+                .or_default()
+                .native_pixels_per_point = Some(ppp);
+            raw
+        };
+
+        // 1. Steady frames reuse the cached Entry (no spurious invalidations).
+        ctx.set_theme(egui::ThemePreference::Dark);
+        let mut first = None;
+        let mut second = None;
+        for slot in [&mut first, &mut second] {
+            let mut out = ctx.run_ui(run_raw(Some(2048), 1.0), |ui| {
+                let params = test_popup_params(ui.ctx(), &look);
+                *slot = Some(renderer.part(ui.ctx(), &dict, &glossaries, &open, &params));
+            });
+            out.textures_delta.clear();
+        }
+        assert!(
+            Arc::ptr_eq(first.as_ref().unwrap(), second.as_ref().unwrap()),
+            "steady frames should hit Renderer::cache"
+        );
+
+        // 2. Switching app/reader theme Dark -> Light while popup theme stays fixed
+        //    ("catppuccin-mocha") resets egui's font atlas via TextOptions.
+        ctx.set_theme(egui::ThemePreference::Light);
+        let mut out = ctx.run_ui(run_raw(Some(2048), 1.0), |ui| {
+            // Shift glyph packing offsets before laying out the popup entry.
+            let _ = ui.painter().layout_no_wrap(
+                "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ!?@#$%^&*()".to_owned(),
+                egui::FontId::proportional(22.0),
+                Color32::BLACK,
+            );
+            let params = test_popup_params(ui.ctx(), &look);
+            let e = renderer.part(ui.ctx(), &dict, &glossaries, &open, &params);
+            assert_entry_uvs_fresh(ui.ctx(), &e, "fixed popup theme after Dark -> Light");
+        });
+        out.textures_delta.clear();
+
+        // 3. Round-trip theme switch Light -> Dark -> Light while the popup is CLOSED,
+        //    refilling the new atlas past the old fill ratio before reopening.
+        let mut before_close_fill = 0.0f32;
+        let mut out = ctx.run_ui(run_raw(Some(2048), 1.0), |ui| {
+            let params = test_popup_params(ui.ctx(), &look);
+            let _ = renderer.part(ui.ctx(), &dict, &glossaries, &open, &params);
+            before_close_fill = ui.ctx().fonts(|f| f.font_atlas_fill_ratio());
+        });
+        out.textures_delta.clear();
+
+        ctx.set_theme(egui::ThemePreference::Dark);
+        ctx.run_ui(run_raw(Some(2048), 1.0), |_| {})
+            .textures_delta
+            .clear();
+        ctx.set_theme(egui::ThemePreference::Light);
+        let mut out = ctx.run_ui(run_raw(Some(2048), 1.0), |ui| {
+            for sz in [12.0, 15.0, 18.0, 22.0, 26.0, 30.0] {
+                let _ = ui.painter().layout_no_wrap(
+                    "祖师天地玄黄宇宙洪荒日月盈昃辰宿列张0123456789abcdef".to_owned(),
+                    egui::FontId::proportional(sz),
+                    Color32::BLACK,
+                );
+            }
+            assert!(
+                ui.ctx().fonts(|f| f.font_atlas_fill_ratio()) >= before_close_fill,
+                "expected refilled atlas to exceed previous fill ratio"
+            );
+            let params = test_popup_params(ui.ctx(), &look);
+            let e = renderer.part(ui.ctx(), &dict, &glossaries, &open, &params);
+            assert_entry_uvs_fresh(
+                ui.ctx(),
+                &e,
+                "popup reopened after closed Light -> Dark -> Light round-trip",
+            );
+        });
+        out.textures_delta.clear();
+
+        // 4. Calling ctx.set_fonts (e.g. opening a book or changing text scale)
+        //    recreates Fonts with a fresh empty atlas.
+        let (defs, _installed) = super::super::fonts::definitions(&[], "", "", 99);
+        ctx.set_fonts(defs);
+        let mut out = ctx.run_ui(run_raw(Some(2048), 1.0), |ui| {
+            let _ = ui.painter().layout_no_wrap(
+                "QWERTYUIOPASDFGHJKLZXCVBNM9876543210".to_owned(),
+                egui::FontId::proportional(24.0),
+                Color32::BLACK,
+            );
+            let params = test_popup_params(ui.ctx(), &look);
+            let e = renderer.part(ui.ctx(), &dict, &glossaries, &open, &params);
+            assert_entry_uvs_fresh(ui.ctx(), &e, "after ctx.set_fonts rebuild");
+        });
+        out.textures_delta.clear();
+
+        // 5. DPI / pixels_per_point change (moving window to another monitor).
+        let mut out = ctx.run_ui(run_raw(Some(2048), 2.0), |ui| {
+            let params = test_popup_params(ui.ctx(), &look);
+            let e = renderer.part(ui.ctx(), &dict, &glossaries, &open, &params);
+            assert_entry_uvs_fresh(ui.ctx(), &e, "after pixels_per_point 1.0 -> 2.0");
+            for g in entry_galleys(&e) {
+                assert_eq!(g.pixels_per_point, 2.0);
+            }
+        });
+        out.textures_delta.clear();
+    }
+
+    #[test]
+    fn popup_renderer_invalidates_after_atlas_80_percent_autoclear_while_closed() {
+        let ctx = egui::Context::default();
+        crate::install_fonts(&ctx);
+        let (dict, glossaries) = test_cedict_entry();
+        let look = Look::of(&theme::THEMES[theme::index("catppuccin-mocha")]);
+        let mut renderer = Renderer::new();
+        renderer.set_look(&look);
+        let open = HashSet::new();
+        let raw = || egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(800.0, 600.0))),
+            max_texture_side: Some(1024),
+            ..Default::default()
+        };
+
+        // Cache popup entry while atlas is nearly empty.
+        let mut initial_fill = 0.0f32;
+        ctx.run_ui(raw(), |ui| {
+            let params = test_popup_params(ui.ctx(), &look);
+            let e = renderer.part(ui.ctx(), &dict, &glossaries, &open, &params);
+            assert_entry_uvs_fresh(ui.ctx(), &e, "initial popup entry");
+            initial_fill = ui.ctx().fonts(|f| f.font_atlas_fill_ratio());
+        })
+        .textures_delta
+        .clear();
+
+        // Keep popup closed and fill the 1024x1024 atlas past 80% so epaint auto-clears it.
+        let sample = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789!@#$%^&*()_+-=[]{}|;:',.<>?/~`";
+        let mut cleared = false;
+        let mut prev_fill = initial_fill;
+        for step in 0..40 {
+            let mut cur_fill = 0.0f32;
+            ctx.run_ui(raw(), |ui| {
+                let start_fill = ui.ctx().fonts(|f| f.font_atlas_fill_ratio());
+                if start_fill < prev_fill {
+                    cleared = true;
+                }
+                if !cleared {
+                    for k in 0..6 {
+                        let sz = 28.0 + (step * 6 + k) as f32 * 2.5;
+                        let _ = ui.painter().layout_no_wrap(
+                            sample.to_owned(),
+                            egui::FontId::proportional(sz),
+                            Color32::WHITE,
+                        );
+                    }
+                } else {
+                    // Refill the fresh atlas past `initial_fill` with different glyphs first.
+                    for sz in [14.0, 18.0, 22.0, 26.0, 30.0] {
+                        let _ = ui.painter().layout_no_wrap(
+                            "9876543210ZYXWVUTSRQPONMLKJIHGFEDCBA".to_owned(),
+                            egui::FontId::proportional(sz),
+                            Color32::WHITE,
+                        );
+                    }
+                }
+                cur_fill = ui.ctx().fonts(|f| f.font_atlas_fill_ratio());
+            })
+            .textures_delta
+            .clear();
+            prev_fill = cur_fill;
+            if cleared {
+                break;
+            }
+        }
+        assert!(cleared, "expected epaint atlas to auto-clear past 80% fill");
+        assert!(
+            prev_fill >= initial_fill,
+            "expected refilled atlas ({prev_fill}) >= initial fill ({initial_fill})"
+        );
+
+        // Reopen the popup and verify cached galleys were invalidated despite higher fill_ratio.
+        ctx.run_ui(raw(), |ui| {
+            let params = test_popup_params(ui.ctx(), &look);
+            let e = renderer.part(ui.ctx(), &dict, &glossaries, &open, &params);
+            assert_entry_uvs_fresh(ui.ctx(), &e, "after >80% atlas auto-clear while closed");
+        })
+        .textures_delta
+        .clear();
     }
 }

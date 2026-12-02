@@ -314,38 +314,6 @@ struct TextMenu {
     sentence: Option<(u32, u32)>,
 }
 
-/// Snapshot of egui's font atlas used to detect resets (light ↔ dark
-/// `TextOptions` changes, `ctx.set_fonts`, >80% atlas auto-clear, or DPI
-/// changes) that invalidate cached `Arc<Galley>` UV rectangles.
-#[derive(Clone, Copy)]
-struct FontAtlasStamp {
-    options: egui::epaint::TextOptions,
-    size: [usize; 2],
-    fill_ratio: f32,
-    ppp_bits: u32,
-}
-
-impl FontAtlasStamp {
-    fn current(ctx: &egui::Context) -> Self {
-        let (options, size, fill_ratio) =
-            ctx.fonts(|f| (*f.options(), f.font_image_size(), f.font_atlas_fill_ratio()));
-        Self {
-            options,
-            size,
-            fill_ratio,
-            ppp_bits: ctx.pixels_per_point().to_bits(),
-        }
-    }
-
-    fn reset_since(&self, prev: &Self) -> bool {
-        self.options != prev.options
-            || self.ppp_bits != prev.ppp_bits
-            || self.size[0] != prev.size[0]
-            || self.size[1] < prev.size[1]
-            || self.fill_ratio < prev.fill_ratio
-    }
-}
-
 pub struct Reader {
     epub: Arc<Epub>,
     book_id: String,
@@ -367,7 +335,7 @@ pub struct Reader {
     layouts: HashMap<usize, Arc<ChapterLayout>>,
     layout_work: Option<(usize, layout::LayoutWork)>,
     params: Option<Params>,
-    font_atlas: Option<FontAtlasStamp>,
+    font_atlas_epoch: Option<u64>,
     images: images::Images,
     fonts: Option<fonts::Installed>,
     spine: usize,
@@ -641,7 +609,7 @@ impl Reader {
             layouts: HashMap::new(),
             layout_work: None,
             params: None,
-            font_atlas: None,
+            font_atlas_epoch: None,
             fonts: None,
             spine,
             page: 0,
@@ -1541,15 +1509,14 @@ impl Reader {
         let ctx = ui.ctx().clone();
         let now = ctx.input(|i| i.time);
         self.now = now;
-        let atlas_now = FontAtlasStamp::current(&ctx);
+        let atlas_epoch = fonts::atlas_epoch_read(&ctx);
         if self
-            .font_atlas
-            .as_ref()
-            .is_some_and(|prev| atlas_now.reset_since(prev))
+            .font_atlas_epoch
+            .is_some_and(|prev| prev != atlas_epoch)
         {
             self.invalidate_layouts();
         }
-        self.font_atlas = Some(atlas_now);
+        self.font_atlas_epoch = Some(atlas_epoch);
         let th = theme::get(&ctx);
         self.sync_chapter_totals();
         self.images.next_frame();
@@ -1796,6 +1763,14 @@ impl Reader {
                 centered_note(ui, area, "Loading fonts…");
                 return;
             };
+            let atlas_epoch = fonts::atlas_epoch(&ctx);
+            if self
+                .font_atlas_epoch
+                .is_some_and(|prev| prev != atlas_epoch)
+            {
+                self.invalidate_layouts();
+            }
+            self.font_atlas_epoch = Some(atlas_epoch);
             let params = Params {
                 base: self.settings.size,
                 content_w: g.content.x,
@@ -2685,7 +2660,7 @@ impl Reader {
                 let _ = self.layout(&ctx, next, deadline);
             }
         }
-        self.font_atlas = Some(FontAtlasStamp::current(&ctx));
+        self.font_atlas_epoch = Some(fonts::atlas_epoch(&ctx));
         open
     }
 
