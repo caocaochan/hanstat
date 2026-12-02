@@ -2,7 +2,13 @@
 
 ## [2026.12.02.04] - 2026-12-02
 
+### Changed
+
+- **Vertical sync is on by default (Settings › System).** The window now draws at most one frame per screen refresh. Before, hover animations drew thousands of frames a second, which could make some graphics cards whine on every hover. The new **Vertical sync (vsync)** checkbox turns it off again, which may make dragging the window smoother on Windows. A change applies after a restart, and **Restart now** appears next to it.
+
 ### Fixed
+
+- **Settings › System shows with Writing style off.** The version, graphics details, **Copy info** and **Open data folder** were only shown when Writing style was on.
 
 - **Pressing the lookup key again closes the popup dictionary.** Pressing and releasing Shift (or your chosen lookup key) while the popup is open now dismisses it, as intended in 2026.12.02.02. The key's own press was counted as "another key", which kept the popup open.
 - **"Mouse wheel turns pages" works with an ordinary mouse wheel.** Each notch now turns one page (or VN slide). Previously a single notch fell short of a page turn, so the wheel seemed to do nothing unless it was spun fast. Smooth-scrolling wheels and touchpads still add up their movement to a page.

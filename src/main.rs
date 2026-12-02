@@ -107,9 +107,12 @@ fn main() -> std::process::ExitCode {
         .expect("bundled icon is a valid PNG");
     // History, profiles and known words are written in the background.
     hanstat::saver::defer();
-    let outcome = startup::run_with_fallback(|attempt, prior_failures, started| {
+    // The Settings window's vsync choice; a change applies after a restart.
+    let vsync = Settings::load().vsync;
+    let outcome = startup::run_with_fallback(vsync, |attempt, prior_failures, started| {
         let mut paths = paths.clone();
         let fallback_name = attempt.fallback_name.map(str::to_owned);
+        let attempt_vsync = attempt.vsync;
         let prior = prior_failures.to_vec();
         let options = eframe::NativeOptions {
             viewport: egui::ViewportBuilder::default()
@@ -122,9 +125,10 @@ fn main() -> std::process::ExitCode {
                 .with_app_id("io.github.caocaochan.hanstat")
                 // Same image as the exe's icon resource (build.rs, assets/icon.ico).
                 .with_icon(icon.clone()),
-            // Default attempt drops vsync so dragging the window doesn't stutter
-            // on Windows' modal WM_MOVE loop; fallback attempts switch backends,
-            // relax device limits, and fall back to software rendering if needed.
+            // The default attempt waits for vsync unless turned off in Settings
+            // (off: smoother window dragging in Windows' modal WM_MOVE loop, but
+            // uncapped redraws can make a GPU whine); fallback attempts switch
+            // backends, relax device limits, and fall back to software rendering.
             wgpu_options: attempt.to_wgpu_configuration(),
             // Centred on the primary monitor, then sized on the first frame.
             centered: true,
@@ -145,6 +149,7 @@ fn main() -> std::process::ExitCode {
                         &rs.adapter.get_info(),
                         fallback_name,
                         prior,
+                        attempt_vsync,
                     );
                 }
                 cc.egui_ctx.set_theme(theme_preference(app.settings.theme));
@@ -3818,153 +3823,177 @@ impl App {
                     .small(),
                 );
             }
-            if !self.style_on() {
-                return;
-            }
-            let hover = format!(
-                "The weight works on the model's own rating (1 plain – 9 near classical Chinese, shown with {INFO} on a book's \
-                 Difficulty tile), not on the percentage, which only compares the books of your Library. A book rated a point \
-                 above typical ({:.2}) counts as this many points less of its running words known, for its difficulty and in the \
-                 reading path (whose target rises by as much); one rated below typical, as more. \
-                 0 shows the rating without counting it. Not measured: {} is a judgment.",
-                style::TYPICAL,
-                style::DEFAULT_WEIGHT
-            );
-            ui.horizontal_wrapped(|ui| {
-                ui.label("Weight").on_hover_text(icons::rich(ui, hover.as_str()));
-                let mut weight = self.style_weight_draft.unwrap_or(self.settings.style_weight);
-                if ui
-                    .add(
-                        egui::DragValue::new(&mut weight)
-                            .range(0.0..=10.0)
-                            .speed(0.05)
-                            .max_decimals(1)
-                            .suffix(" % known per point of the model's rating"),
-                    )
-                    .on_hover_text(icons::rich(ui, hover.as_str()))
-                    .changed()
-                {
-                    self.style_weight_draft = Some(weight);
-                    ui.ctx().request_repaint();
-                }
-            });
-            ui.separator();
-            let books = &self.history.entries;
-            let rated = books.iter().filter(|e| self.style.store.get(&e.id).is_some()).count();
-            ui.label(format!("Books rated: {} of {}", fmt_int(rated as u64), fmt_int(books.len() as u64)));
-            if let Some(place) = self.style.rater.as_ref().and_then(|r| r.placement()) {
-                ui.label(RichText::new(format!("The model runs with {place}.")).weak())
-                    .on_hover_text(
-                        "llama.cpp puts as many of the model's layers on the graphics card as its free memory holds, \
-                         keeping 1 GB for 夜读's window and the desktop, and runs the rest on the CPU. \
-                         More on the card is faster; the ratings are the same either way.",
-                    );
-            }
-            if let Some(style::Phase::WaitingForMemory(why)) =
-                self.style.rater.as_ref().map(|r| r.phase())
-            {
-                ui.colored_label(
-                    palette::warn(),
-                    format!("Waiting for free memory: {why}. Closing other programs helps."),
+            // Only with Writing style on; the System section below shows either way.
+            if self.style_on() {
+                let hover = format!(
+                    "The weight works on the model's own rating (1 plain – 9 near classical Chinese, shown with {INFO} on a book's \
+                     Difficulty tile), not on the percentage, which only compares the books of your Library. A book rated a point \
+                     above typical ({:.2}) counts as this many points less of its running words known, for its difficulty and in the \
+                     reading path (whose target rises by as much); one rated below typical, as more. \
+                     0 shows the rating without counting it. Not measured: {} is a judgment.",
+                    style::TYPICAL,
+                    style::DEFAULT_WEIGHT
                 );
-            }
-            if let Some(mode) = self
-                .style
-                .rater
-                .as_ref()
-                .map(|r| r.mode())
-                .filter(|&m| m != style::Mode::Gpu)
-            {
-                ui.label(
-                    RichText::new(format!(
-                        "llama.cpp runs {}: it crashed with faster settings on this computer.",
-                        mode.describe()
-                    ))
-                    .weak(),
-                )
-                .on_hover_text(
-                    "Kept until llama.cpp is updated. The log has the crash. \
-                     Seen with AMD's Vulkan driver on an RX 7600 XT.",
-                );
-            }
-            let skipped: Vec<String> = books
-                .iter()
-                .filter_map(|e| self.style.skipped.get(&e.id).map(|w| format!("{}: {w}", e.title)))
-                .collect();
-            if !skipped.is_empty() {
-                ui.label(RichText::new(format!("{} could not be rated.", plural(skipped.len() as u64, "book"))).weak())
-                    .on_hover_text(skipped.join("\n"));
-            }
-            let phase = self.style.rater.as_ref().map(|r| r.phase());
-            let failed = matches!(
-                phase,
-                Some(style::Phase::Failed(_) | style::Phase::Paused(_))
-            );
-            if let Some(style::Phase::Failed(e) | style::Phase::Paused(e)) = &phase {
-                ui.colored_label(palette::warn(), e);
-            }
-            let unrated = books.len() - rated;
-            // Busy: the books without a rating are already waiting their turn.
-            // (Downloading or starting counts too: stopping then would wait for it.)
-            let busy = !failed
-                && self.style.rater.as_ref().is_some_and(|r| {
-                    r.pending() > 0 || !matches!(phase, Some(style::Phase::Idle))
-                });
-            let mut again = false;
-            ui.horizontal(|ui| {
-                again = ui
-                    .add_enabled(
-                        unrated > 0 && !busy,
-                        egui::Button::new(if unrated == 0 {
-                            "Rate unrated books".to_owned()
-                        } else {
-                            format!("Rate {} without a rating", plural(unrated as u64, "book"))
-                        }),
-                    )
-                    .on_hover_text(
-                        "Start the rater afresh, with a new log, and try every book in the Library \
-                         that has no rating yet, those that failed included.",
-                    )
-                    .on_disabled_hover_text(if books.is_empty() {
-                        "Add a book to the Library first."
-                    } else if busy {
-                        "Still rating: the books without a rating are waiting their turn."
-                    } else {
-                        "Every book in the Library is rated."
-                    })
-                    .clicked();
-                let log = style::Log::path();
-                let log_id = egui::Id::unique("settings_style_log_exists");
-                let log_exists = match ui.ctx().data(|d| d.get_temp::<(f64, bool)>(log_id)) {
-                    Some((t, v)) if now_t - t < 2.0 => v,
-                    _ => {
-                        let v = log.is_file();
-                        ui.ctx().data_mut(|d| d.insert_temp(log_id, (now_t, v)));
-                        v
+                ui.horizontal_wrapped(|ui| {
+                    ui.label("Weight").on_hover_text(icons::rich(ui, hover.as_str()));
+                    let mut weight = self.style_weight_draft.unwrap_or(self.settings.style_weight);
+                    if ui
+                        .add(
+                            egui::DragValue::new(&mut weight)
+                                .range(0.0..=10.0)
+                                .speed(0.05)
+                                .max_decimals(1)
+                                .suffix(" % known per point of the model's rating"),
+                        )
+                        .on_hover_text(icons::rich(ui, hover.as_str()))
+                        .changed()
+                    {
+                        self.style_weight_draft = Some(weight);
+                        ui.ctx().request_repaint();
                     }
-                };
-                if log_exists
-                    && ui
-                        .button("Open the log")
-                        .on_hover_text(format!(
-                            "What the rater did in its last run, and why a book failed: {}",
-                            log.display()
-                        ))
-                        .clicked()
-                    && let Err(e) = open_with_system(&log)
-                {
-                    self.style.error = Some(e);
+                });
+                ui.separator();
+                let books = &self.history.entries;
+                let rated = books.iter().filter(|e| self.style.store.get(&e.id).is_some()).count();
+                ui.label(format!("Books rated: {} of {}", fmt_int(rated as u64), fmt_int(books.len() as u64)));
+                if let Some(place) = self.style.rater.as_ref().and_then(|r| r.placement()) {
+                    ui.label(RichText::new(format!("The model runs with {place}.")).weak())
+                        .on_hover_text(
+                            "llama.cpp puts as many of the model's layers on the graphics card as its free memory holds, \
+                             keeping 1 GB for 夜读's window and the desktop, and runs the rest on the CPU. \
+                             More on the card is faster; the ratings are the same either way.",
+                        );
                 }
-            });
-            if again {
-                self.style.stop();
-                self.style.error = None;
-            }
-            if let Some(e) = &self.style.error {
-                ui.colored_label(palette::warn(), e);
+                if let Some(style::Phase::WaitingForMemory(why)) =
+                    self.style.rater.as_ref().map(|r| r.phase())
+                {
+                    ui.colored_label(
+                        palette::warn(),
+                        format!("Waiting for free memory: {why}. Closing other programs helps."),
+                    );
+                }
+                if let Some(mode) = self
+                    .style
+                    .rater
+                    .as_ref()
+                    .map(|r| r.mode())
+                    .filter(|&m| m != style::Mode::Gpu)
+                {
+                    ui.label(
+                        RichText::new(format!(
+                            "llama.cpp runs {}: it crashed with faster settings on this computer.",
+                            mode.describe()
+                        ))
+                        .weak(),
+                    )
+                    .on_hover_text(
+                        "Kept until llama.cpp is updated. The log has the crash. \
+                         Seen with AMD's Vulkan driver on an RX 7600 XT.",
+                    );
+                }
+                let skipped: Vec<String> = books
+                    .iter()
+                    .filter_map(|e| self.style.skipped.get(&e.id).map(|w| format!("{}: {w}", e.title)))
+                    .collect();
+                if !skipped.is_empty() {
+                    ui.label(RichText::new(format!("{} could not be rated.", plural(skipped.len() as u64, "book"))).weak())
+                        .on_hover_text(skipped.join("\n"));
+                }
+                let phase = self.style.rater.as_ref().map(|r| r.phase());
+                let failed = matches!(
+                    phase,
+                    Some(style::Phase::Failed(_) | style::Phase::Paused(_))
+                );
+                if let Some(style::Phase::Failed(e) | style::Phase::Paused(e)) = &phase {
+                    ui.colored_label(palette::warn(), e);
+                }
+                let unrated = books.len() - rated;
+                // Busy: the books without a rating are already waiting their turn.
+                // (Downloading or starting counts too: stopping then would wait for it.)
+                let busy = !failed
+                    && self.style.rater.as_ref().is_some_and(|r| {
+                        r.pending() > 0 || !matches!(phase, Some(style::Phase::Idle))
+                    });
+                let mut again = false;
+                ui.horizontal(|ui| {
+                    again = ui
+                        .add_enabled(
+                            unrated > 0 && !busy,
+                            egui::Button::new(if unrated == 0 {
+                                "Rate unrated books".to_owned()
+                            } else {
+                                format!("Rate {} without a rating", plural(unrated as u64, "book"))
+                            }),
+                        )
+                        .on_hover_text(
+                            "Start the rater afresh, with a new log, and try every book in the Library \
+                             that has no rating yet, those that failed included.",
+                        )
+                        .on_disabled_hover_text(if books.is_empty() {
+                            "Add a book to the Library first."
+                        } else if busy {
+                            "Still rating: the books without a rating are waiting their turn."
+                        } else {
+                            "Every book in the Library is rated."
+                        })
+                        .clicked();
+                    let log = style::Log::path();
+                    let log_id = egui::Id::unique("settings_style_log_exists");
+                    let log_exists = match ui.ctx().data(|d| d.get_temp::<(f64, bool)>(log_id)) {
+                        Some((t, v)) if now_t - t < 2.0 => v,
+                        _ => {
+                            let v = log.is_file();
+                            ui.ctx().data_mut(|d| d.insert_temp(log_id, (now_t, v)));
+                            v
+                        }
+                    };
+                    if log_exists
+                        && ui
+                            .button("Open the log")
+                            .on_hover_text(format!(
+                                "What the rater did in its last run, and why a book failed: {}",
+                                log.display()
+                            ))
+                            .clicked()
+                        && let Err(e) = open_with_system(&log)
+                    {
+                        self.style.error = Some(e);
+                    }
+                });
+                if again {
+                    self.style.stop();
+                    self.style.error = None;
+                }
+                if let Some(e) = &self.style.error {
+                    ui.colored_label(palette::warn(), e);
+                }
             }
             ui.separator();
             ui.strong("System");
+            if ui
+                .checkbox(&mut self.settings.vsync, "Vertical sync (vsync)")
+                .on_hover_text(
+                    "Draw at most one frame per screen refresh. Off, animations draw as fast as the \
+                     GPU can, which can make it whine, but dragging the window may be smoother \
+                     on Windows. Applies after a restart.",
+                )
+                .changed()
+                && let Err(e) = self.settings.save()
+            {
+                self.set_error("settings", e);
+            }
+            // The running renderer differs (a fallback always waits for vsync).
+            if !self.graphics.backend.is_empty()
+                && self.graphics.fallback.is_none()
+                && self.settings.vsync != self.graphics.vsync
+            {
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("Applies after a restart.").weak());
+                    if ui.button("Restart now").clicked() {
+                        self.restart(ctx);
+                    }
+                });
+            }
             egui::Grid::new("settings_system")
                 .num_columns(2)
                 .spacing([12.0, 4.0])

@@ -58,6 +58,10 @@ pub struct Settings {
     pub reader_shortcuts: BTreeMap<String, Vec<String>>,
     /// Importing DuChinese stories (the app's `duchinese` module).
     pub duchinese: DuChinese,
+    /// Wait for the screen's refresh before showing a frame. Off, a burst of
+    /// redraws (a hover animation) runs at thousands of frames a second, which
+    /// can make a GPU whine. Read at startup only (the app's `startup` module).
+    pub vsync: bool,
 }
 
 /// The window's colours.
@@ -156,6 +160,7 @@ impl Default for Settings {
             shortcuts: BTreeMap::new(),
             reader_shortcuts: BTreeMap::new(),
             duchinese: DuChinese::default(),
+            vsync: true,
         }
     }
 }
@@ -244,6 +249,19 @@ mod tests {
             };
             assert_eq!(s.text_scale(), got);
         }
+    }
+
+    #[test]
+    fn vsync_defaults_on_and_round_trips() {
+        let old: Settings = serde_json::from_str("{}").unwrap();
+        assert!(old.vsync);
+        let s = Settings {
+            vsync: false,
+            ..Settings::default()
+        };
+        let json = serde_json::to_string(&s).unwrap();
+        assert!(json.contains(r#""vsync":false"#), "{json}");
+        assert_eq!(serde_json::from_str::<Settings>(&json).unwrap(), s);
     }
 
     #[test]

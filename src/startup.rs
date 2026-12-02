@@ -74,6 +74,8 @@ pub(crate) struct GraphicsInfo {
     pub fallback: Option<String>,
     /// Failure messages from earlier attempts when a fallback succeeded.
     pub prior_failures: Vec<String>,
+    /// The running attempt waits for vsync ([`GpuAttempt::vsync`]).
+    pub vsync: bool,
 }
 
 impl GraphicsInfo {
@@ -81,6 +83,7 @@ impl GraphicsInfo {
         info: &wgpu::AdapterInfo,
         fallback: Option<String>,
         prior_failures: Vec<String>,
+        vsync: bool,
     ) -> Self {
         Self {
             backend: backend_label(info.backend).to_owned(),
@@ -89,6 +92,7 @@ impl GraphicsInfo {
             driver: format_driver(&info.driver, &info.driver_info),
             fallback,
             prior_failures,
+            vsync,
         }
     }
 
@@ -115,6 +119,9 @@ impl GraphicsInfo {
         }
         if !self.driver.is_empty() {
             lines.push(format!("Driver: {}", self.driver));
+        }
+        if !self.backend.is_empty() {
+            lines.push(format!("Vsync: {}", if self.vsync { "on" } else { "off" }));
         }
         if !self.prior_failures.is_empty() {
             lines.push(format!(
@@ -331,13 +338,16 @@ impl GpuAttempt {
 ///
 /// If the user explicitly set `WGPU_BACKEND`, only the default attempt (which
 /// honours that environment variable) is tried.
-pub(crate) fn gpu_attempts(has_backend_override: bool) -> Vec<GpuAttempt> {
+///
+/// `vsync` (the Settings window's choice) applies to the default attempt;
+/// fallbacks always wait for vsync.
+pub(crate) fn gpu_attempts(has_backend_override: bool, vsync: bool) -> Vec<GpuAttempt> {
     let mut attempts = vec![GpuAttempt {
         fallback_name: None,
         backends: None,
         power_preference: None,
         software_only: false,
-        vsync: false,
+        vsync,
         relaxed_limits: false,
     }];
     if has_backend_override {
@@ -473,11 +483,11 @@ pub(crate) enum RunOutcome {
 /// Run `eframe::run_native` across the configured graphics attempts, retrying
 /// with fallback backends if graphics initialization fails before the app
 /// creator runs.
-pub(crate) fn run_with_fallback<F>(run_attempt: F) -> RunOutcome
+pub(crate) fn run_with_fallback<F>(vsync: bool, run_attempt: F) -> RunOutcome
 where
     F: FnMut(&GpuAttempt, &[String], Arc<AtomicBool>) -> eframe::Result,
 {
-    let attempts = gpu_attempts(std::env::var_os("WGPU_BACKEND").is_some());
+    let attempts = gpu_attempts(std::env::var_os("WGPU_BACKEND").is_some(), vsync);
     run_with_attempts(&attempts, run_attempt)
 }
 
@@ -678,15 +688,20 @@ mod tests {
 
     #[test]
     fn gpu_attempts_respect_override() {
-        let overridden = gpu_attempts(true);
+        let overridden = gpu_attempts(true, true);
         assert_eq!(overridden.len(), 1);
         assert_eq!(overridden[0].fallback_name, None);
-        assert!(!overridden[0].vsync);
+        assert!(overridden[0].vsync);
+        assert!(!gpu_attempts(true, false)[0].vsync);
 
-        let default = gpu_attempts(false);
+        let default = gpu_attempts(false, true);
         assert!(default.len() >= 2);
         assert_eq!(default[0].fallback_name, None);
-        assert!(!default[0].vsync);
+        assert!(default[0].vsync);
+        // Vsync off by choice: the default attempt only.
+        let no_vsync = gpu_attempts(false, false);
+        assert!(!no_vsync[0].vsync);
+        assert!(no_vsync[1..].iter().all(|fb| fb.vsync));
         for fb in &default[1..] {
             assert!(fb.fallback_name.is_some());
             assert!(fb.vsync);
@@ -721,9 +736,11 @@ mod tests {
             driver: String::new(),
             fallback: Some("Software renderer".into()),
             prior_failures: vec!["default: WGPU error: no adapter".into()],
+            vsync: true,
         };
         let s = info.summary();
         assert!(s.contains("夜读 "), "{s}");
+        assert!(s.contains("Vsync: on"), "{s}");
         assert!(
             s.contains("Backend: DirectX 12 (fallback: Software renderer)"),
             "{s}"
@@ -775,7 +792,7 @@ mod tests {
 
     #[test]
     fn fallback_retries_on_wgpu_error_and_stops_on_success() {
-        let attempts = gpu_attempts(false);
+        let attempts = gpu_attempts(false, true);
         let mut seen = Vec::new();
         let outcome = run_with_attempts(&attempts, |attempt, prior, started| {
             seen.push((attempt.label(), prior.len()));
@@ -795,7 +812,7 @@ mod tests {
 
     #[test]
     fn fallback_retries_on_pre_startup_panic() {
-        let attempts = gpu_attempts(false);
+        let attempts = gpu_attempts(false, true);
         let mut seen_prior = Vec::new();
         let outcome = run_with_attempts(&attempts, |_attempt, prior, started| {
             seen_prior.push(prior.to_vec());
@@ -813,7 +830,7 @@ mod tests {
 
     #[test]
     fn fallback_does_not_retry_after_app_started() {
-        let attempts = gpu_attempts(false);
+        let attempts = gpu_attempts(false, true);
         let mut calls = 0;
         let outcome = run_with_attempts(&attempts, |_attempt, _prior, started| {
             calls += 1;
@@ -826,7 +843,7 @@ mod tests {
 
     #[test]
     fn fallback_does_not_retry_app_creation_error() {
-        let attempts = gpu_attempts(false);
+        let attempts = gpu_attempts(false, true);
         let mut calls = 0;
         let outcome = run_with_attempts(&attempts, |_attempt, _prior, started| {
             calls += 1;
