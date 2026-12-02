@@ -55,6 +55,7 @@ const NOT_ANALYSIS: &[&str] = &[
     "src/png_report.rs",
     "src/raster.rs",
     "src/read_books.rs",
+    "src/read_words.rs",
     "src/style.rs",
     "src/style_scale.rs",
     // Versioned by `seg_llm::method()` in the cache key, so prompt/parser

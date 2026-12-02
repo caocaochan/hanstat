@@ -282,6 +282,21 @@ pub struct Source {
     pub sentence: Option<Arc<Sentence>>,
     /// On the page: where the word was found (for native DuChinese sentence audio).
     pub spot: Option<Spot>,
+    /// For a word no dictionary has: what the user typed for it.
+    pub typed: Option<Typed>,
+}
+
+/// The reading and definition the user typed in the popup for a word no
+/// dictionary has (either may be empty).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Typed {
+    pub reading: String,
+    pub definition: String,
+}
+
+/// Typed text for a field: escaped, its lines kept.
+fn typed_html(s: &str) -> String {
+    esc(s.trim()).replace("\r\n", "\n").replace('\n', "<br>")
 }
 
 /// Words are told apart by headword and reading (hashed: looking one up
@@ -308,6 +323,8 @@ pub fn key_of(g: &Group) -> Key {
 /// What the book and dictionaries say, for filling templates.
 struct Fill<'a> {
     g: &'a Group,
+    /// What the user typed, for a word no dictionary has.
+    typed: Option<&'a Typed>,
     sentence: Option<&'a Sentence>,
     titles: &'a [String],
     book: &'a str,
@@ -420,6 +437,12 @@ impl Fill<'_> {
     fn marker(&self, m: &str) -> Option<String> {
         Some(match m {
             "expression" => esc(&self.g.headword),
+            "reading" if self.g.is_unlisted() => {
+                self.typed.map_or(String::new(), |t| typed_html(&t.reading))
+            }
+            "glossary" | "glossary-first" | "main-definition" if self.g.is_unlisted() => self
+                .typed
+                .map_or(String::new(), |t| typed_html(&t.definition)),
             "reading" if self.g.reading != self.g.headword => esc(&self.g.reading),
             "reading" => String::new(),
             "glossary" => self.glossary(false),
@@ -520,6 +543,7 @@ fn note(
     let g = src.lookup.groups.get(src.group)?;
     let f = Fill {
         g,
+        typed: src.typed.as_ref(),
         sentence: src.sentence.as_deref(),
         titles,
         book,
@@ -538,6 +562,12 @@ fn note(
         tags: cfg.tags.split_whitespace().map(str::to_owned).collect(),
         check_all_models: cfg.check_all_models,
     })
+}
+
+/// The fields of `src`'s note as the settings would fill them (no audio).
+#[cfg(test)]
+pub fn note_fields(cfg: &CardSettings, src: &Source, book: &str) -> Vec<(String, String)> {
+    note(cfg, src, &[], book, false, &Audio::default()).map_or_else(Vec::new, |n| n.fields)
 }
 
 /// Where a word stands with Anki.
@@ -655,6 +685,7 @@ fn worker(rx: Receiver<Job>, tx: Sender<Answer>, repaint: Arc<dyn Fn() + Send + 
                             group,
                             sentence: sentence.clone(),
                             spot: None,
+                            typed: None,
                         };
                         if let Some(n) = note(&cfg, &s, &titles, &book, true, &Audio::default()) {
                             keys.push(key_of(&lookup.groups[group]));
@@ -856,6 +887,9 @@ pub struct Cards {
     /// The words being added, by key, and those added since last asked.
     adding: HashMap<Key, String>,
     added: Vec<String>,
+    /// The last card asked to be added (tests).
+    #[cfg(test)]
+    pub last_add: Option<Source>,
 }
 
 impl Cards {
@@ -881,6 +915,8 @@ impl Cards {
             du_audio: None,
             adding: HashMap::new(),
             added: Vec::new(),
+            #[cfg(test)]
+            last_add: None,
         }
     }
 
@@ -945,6 +981,10 @@ impl Cards {
         };
         self.statuses.insert(key_of(g), Status::Adding);
         self.adding.insert(key_of(g), g.headword.to_string());
+        #[cfg(test)]
+        {
+            self.last_add = Some(src.clone());
+        }
         let _ = self.jobs.send(Job::Add {
             cfg: self.cfg.clone(),
             generation: self.generation,
@@ -1326,6 +1366,38 @@ mod tests {
         }
     }
 
+    /// A word no dictionary has: what the user typed fills the reading and
+    /// definitions, escaped and with its lines; nothing typed, empty.
+    #[test]
+    fn typed_word_templates() {
+        let g = Group::unlisted("林黛玉");
+        let sentence = Sentence {
+            text: "林黛玉笑了。".chars().collect(),
+            at: 0,
+        };
+        let typed = Typed {
+            reading: " Lín Dàiyù ".into(),
+            definition: "Lin Daiyu <heroine>\r\nof Dream".into(),
+        };
+        let f = Fill {
+            g: &g,
+            typed: Some(&typed),
+            sentence: Some(&sentence),
+            titles: &[],
+            book: "红楼梦",
+            audio: &Audio::default(),
+        };
+        assert_eq!(f.apply("{expression}|{reading}"), "林黛玉|Lín Dàiyù");
+        let def = "Lin Daiyu &lt;heroine&gt;<br>of Dream";
+        for m in ["{main-definition}", "{glossary}", "{glossary-first}"] {
+            assert_eq!(f.apply(m), def, "{m}");
+        }
+        assert_eq!(f.apply("{sentence}"), "<b>林黛玉</b>笑了。");
+        assert_eq!(f.apply("[{frequencies}]"), "[]");
+        let f = Fill { typed: None, ..f };
+        assert_eq!(f.apply("[{reading}|{main-definition}|{glossary}]"), "[||]");
+    }
+
     #[test]
     fn templates() {
         let g = group();
@@ -1340,6 +1412,7 @@ mod tests {
         ];
         let f = Fill {
             g: &g,
+            typed: None,
             sentence: Some(&sentence),
             titles: &titles,
             book: "通往夏天的隧道",
@@ -1543,6 +1616,7 @@ mod tests {
                 spine,
                 src: src_idx,
             }),
+            typed: None,
         }
     }
 

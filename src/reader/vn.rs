@@ -2329,8 +2329,9 @@ impl Reader {
                 spine: self.spine,
                 src,
             };
+            let word = self.popup_word(src);
             if let Some(dict) = app_dict.popup_mut() {
-                dict.point(spot, &ch.chars, lookup_key, now, ctx);
+                dict.point(spot, &ch.chars, lookup_key, now, ctx, word);
             }
         }
         if hovered_blurred_spoiler.is_some() {
@@ -2343,19 +2344,20 @@ impl Reader {
         let highlight = app_dict.popup_mut().and_then(|d| d.highlight(self.spine));
         let translated = self.translator.highlight(self.spine);
         let marked = self.words.frame(&self.settings.words);
-        if marked {
-            let mut first = u32::MAX;
-            let mut end = 0u32;
-            for s in &surfaces {
-                let r = s.layout.page_src(0);
-                if !r.is_empty() {
-                    first = first.min(r.start);
-                    end = end.max(r.end);
-                }
+        let mut first = u32::MAX;
+        let mut end = 0u32;
+        for s in &surfaces {
+            let r = s.layout.page_src(0);
+            if !r.is_empty() {
+                first = first.min(r.start);
+                end = end.max(r.end);
             }
-            if first < end {
+        }
+        if first < end {
+            if marked {
                 self.words.want(self.spine, first..end);
             }
+            self.want_popup_words(app_dict, first..end);
         }
         let ppp = ctx.pixels_per_point();
         let hl_pad = if vertical {

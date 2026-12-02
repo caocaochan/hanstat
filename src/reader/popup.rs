@@ -12,14 +12,14 @@
 //! open). Words in the popup can be looked up the same way, or by clicking a
 //! cross-reference: a child popup opens beside them, up to [`MAX_LEVELS`].
 
-use super::anki::{Cards, Sentence, Source, Status};
+use super::anki::{Cards, Sentence, Source, Status, Typed};
 use super::layout::Params;
 use super::render::Renderer;
 use super::theme::{self, Theme};
 use super::tree::LinkTarget;
 use eframe::egui::{self, Color32, Pos2, Rect, RichText, Sense, Vec2, pos2, vec2};
 use hanstat::dict::lookup::{DictInfo, Lookup};
-use hanstat::dict::service::{Reply, Service};
+use hanstat::dict::service::{BookWord, Reply, Service};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
@@ -197,6 +197,9 @@ struct Asked {
     anchor: Option<Rect>,
     /// On the page: the sentence it is in (for Anki cards).
     sentence: Option<Arc<Sentence>>,
+    /// On the page: where the book's word around it starts, if the
+    /// segmenter had cut it (asked with it, see [`BookWord`]).
+    word_start: Option<u32>,
 }
 
 /// One popup.
@@ -347,6 +350,15 @@ pub struct Popup {
     marked_here: HashMap<String, bool>,
     /// Words marked (true) or unmarked here, for the app to save.
     pub known_toggles: Vec<(String, bool)>,
+    /// The reading and definition typed for words no dictionary has, by
+    /// word (kept while the app runs).
+    pub typed: HashMap<String, Typed>,
+    /// Their text boxes drawn last frame: while one has the keyboard, the
+    /// lookup key (Shift for a capital) looks nothing up on the page.
+    typed_ids: Vec<egui::Id>,
+    /// Where those boxes were drawn last frame (reading, definition).
+    #[cfg(test)]
+    pub typed_rects: Vec<Rect>,
 }
 
 /// The text a lookup reads from `src`: up to `max` characters, stopping at a
@@ -541,8 +553,16 @@ enum KnownButton {
     Unknown,
     /// Marked known by the user (a click unmarks it).
     Marked,
-    /// Known from Anki or a word list: shown, not changed here.
+    /// Known from Anki or a word list (a level, a list, a book read). A click
+    /// marks a word list's word not known; Anki's can't be changed here.
     From(KnownStatus),
+}
+
+impl KnownButton {
+    /// Whether a click does anything: not on a word Anki knows.
+    fn clickable(self) -> bool {
+        !matches!(self, KnownButton::From(s) if s != KnownStatus::Listed)
+    }
 }
 
 type KnownStatus = hanstat::anki::Status;
@@ -648,6 +668,10 @@ impl Popup {
             marked: Arc::new(HashSet::new()),
             marked_here: HashMap::new(),
             known_toggles: Vec::new(),
+            typed: HashMap::new(),
+            typed_ids: Vec::new(),
+            #[cfg(test)]
+            typed_rects: Vec::new(),
         }
     }
 
@@ -671,11 +695,11 @@ impl Popup {
 
     /// Mark `word` known (or unmark it): shown at once, saved by the app.
     fn toggle_known(&mut self, word: String) {
-        let on = match self.known_state(&word) {
-            KnownButton::Unknown => true,
-            KnownButton::Marked => false,
-            KnownButton::From(_) => return,
-        };
+        let state = self.known_state(&word);
+        if !state.clickable() {
+            return;
+        }
+        let on = state == KnownButton::Unknown;
         self.marked_here.insert(word.clone(), on);
         self.known_toggles.push((word, on));
     }
@@ -748,7 +772,12 @@ impl Popup {
                 // meanwhile is answered from the new list: it stays.
                 self.levels.clear();
             }
-            Reply::Lookup { id, result, micros } => {
+            Reply::Lookup {
+                id,
+                result,
+                micros,
+                unlisted,
+            } => {
                 #[cfg(test)]
                 {
                     self.last_micros = micros;
@@ -771,13 +800,29 @@ impl Popup {
                     return;
                 }
                 self.levels.truncate(level);
+                // The book's word no dictionary has, from its first character
+                // (the pointer may be inside it): its entries, highlight and
+                // sentence start there.
+                let (origin, sentence) = match (a.origin, a.word_start) {
+                    (Origin::Page(s), Some(start)) if unlisted && start < s.src => {
+                        let back = (s.src - start) as usize;
+                        let sentence = a.sentence.as_ref().map(|x| {
+                            Arc::new(Sentence {
+                                text: x.text.clone(),
+                                at: x.at.saturating_sub(back),
+                            })
+                        });
+                        (Origin::Page(Spot { src: start, ..s }), sentence)
+                    }
+                    _ => (a.origin, a.sentence.clone()),
+                };
                 // A channel send: Anki is asked on the cards' thread.
-                self.cards.check(level, &result, a.sentence.as_ref());
+                self.cards.check(level, &result, sentence.as_ref());
                 self.levels.push(Level {
-                    origin: a.origin,
+                    origin,
                     result,
                     anchor: a.anchor,
-                    sentence: a.sentence.clone(),
+                    sentence,
                     details: HashMap::new(),
                     bars: HashSet::new(),
                     heights: HashMap::new(),
@@ -824,12 +869,32 @@ impl Popup {
         anchor: Option<Rect>,
         sentence: Option<Arc<Sentence>>,
     ) {
-        let id = self.service.lock().unwrap().worker.lookup(text);
+        self.ask_word(text, origin, anchor, sentence, None);
+    }
+
+    /// [`Popup::ask`], with the book's word around the pointer: `(where it
+    /// starts, the text from there and its length)`.
+    fn ask_word(
+        &mut self,
+        text: String,
+        origin: Origin,
+        anchor: Option<Rect>,
+        sentence: Option<Arc<Sentence>>,
+        word: Option<(u32, BookWord)>,
+    ) {
+        let word_start = word.as_ref().map(|w| w.0);
+        let id = self
+            .service
+            .lock()
+            .unwrap()
+            .worker
+            .lookup_word(text, word.map(|w| w.1));
         self.asked = Some(Asked {
             id,
             origin,
             anchor,
             sentence,
+            word_start,
         });
         let deadline = std::time::Instant::now() + WAIT;
         while let Some(left) = deadline.checked_duration_since(std::time::Instant::now()) {
@@ -873,7 +938,10 @@ impl Popup {
     }
 
     /// The pointer is on `spot` of the page with the lookup key held (`chars`
-    /// its chapter's text). Asks a lookup when the text there is new.
+    /// its chapter's text; `word`: the characters of the word there, as the
+    /// book's segmenter cut it, if it has). Asks a lookup when the text there
+    /// is new, or when the word was cut since. If no dictionary has the word,
+    /// the popup shows it from its first character, as an entry of its own.
     pub fn point(
         &mut self,
         spot: Spot,
@@ -881,9 +949,22 @@ impl Popup {
         key: LookupKey,
         now: f64,
         ctx: &egui::Context,
+        word: Option<std::ops::Range<u32>>,
     ) {
+        if self.typing(ctx) {
+            return;
+        }
         let origin = Origin::Page(spot);
-        if !self.has_terms() || self.asked_for(origin) || !self.rested(origin, key, now, ctx) {
+        let word = word.filter(|w| w.contains(&spot.src) && w.end as usize <= chars.len());
+        let again = word.is_some()
+            && self
+                .asked
+                .as_ref()
+                .is_some_and(|a| a.origin == origin && a.word_start.is_none());
+        if !self.has_terms()
+            || (self.asked_for(origin) && !again)
+            || !self.rested(origin, key, now, ctx)
+        {
             return;
         }
         let text = scan_text(chars, spot.src as usize, self.scan_len);
@@ -894,7 +975,12 @@ impl Popup {
                 .then(|| super::anki::sentence_around(chars, spot.src as usize))
                 .flatten()
                 .map(Arc::new);
-            self.ask(text, origin, None, sentence);
+            let word = word.map(|w| {
+                let len = (w.end - w.start) as usize;
+                let text = scan_text(chars, w.start as usize, self.scan_len.max(len));
+                (w.start, BookWord { text, len })
+            });
+            self.ask_word(text, origin, None, sentence, word);
         }
     }
 
@@ -922,6 +1008,14 @@ impl Popup {
             return true;
         }
         false
+    }
+
+    /// A popup's reading or definition box has the keyboard.
+    pub fn typing(&self, ctx: &egui::Context) -> bool {
+        !self.typed_ids.is_empty()
+            && ctx
+                .memory(|m| m.focused())
+                .is_some_and(|f| self.typed_ids.contains(&f))
     }
 
     /// If the root popup came from a screen text lookup, its spot and matched
@@ -1040,6 +1134,9 @@ impl Popup {
         }
         #[cfg(test)]
         let t = std::time::Instant::now();
+        self.typed_ids.clear();
+        #[cfg(test)]
+        self.typed_rects.clear();
         let mut level = 0;
         while level < self.levels.len() {
             let anchor = if level == 0 {
@@ -1219,6 +1316,10 @@ impl Popup {
         #[cfg(test)]
         let mut drawn = (Vec::new(), Rect::NOTHING);
         let renderer = &mut self.renderer;
+        let typed = &mut self.typed;
+        let typed_ids = &mut self.typed_ids;
+        #[cfg(test)]
+        let typed_rects = &mut self.typed_rects;
         let lvl = &self.levels[level];
         let area = egui::Area::new(popup_id(level))
             .order(egui::Order::Foreground)
@@ -1323,6 +1424,21 @@ impl Popup {
                                 #[cfg(test)]
                                 drawn.0.extend(_button);
                                 ui.add_space(10.0);
+                                if g.is_unlisted() {
+                                    let word = book_word(&result, g);
+                                    let id = egui::Id::unique(("popup-typed", level, &word));
+                                    typed_ids.extend([id.with("reading"), id.with("definition")]);
+                                    let _rects = typed_fields(
+                                        ui,
+                                        typed.entry(word).or_default(),
+                                        id,
+                                        content_w,
+                                        size,
+                                        look,
+                                    );
+                                    #[cfg(test)]
+                                    typed_rects.extend(_rects);
+                                }
                                 let mut prev_open = false;
                                 for (pi, p) in g.parts.iter().enumerate() {
                                     let Some(dict) = dicts.get(p.dict) else {
@@ -1506,11 +1622,17 @@ impl Popup {
                     Origin::Page(s) => Some(s),
                     _ => None,
                 };
+                let typed = result
+                    .groups
+                    .get(group)
+                    .filter(|g| g.is_unlisted())
+                    .and_then(|g| self.typed.get(&book_word(&result, g)).cloned());
                 self.cards.add(Source {
                     lookup: result.clone(),
                     group,
                     sentence: self.levels[level].sentence.clone(),
                     spot,
+                    typed,
                 });
             }
             Some(CardClick::Browse(id)) => self.cards.browse(id),
@@ -1677,6 +1799,50 @@ fn estimate(gl: &[hanstat::dict::lookup::Gloss], width: f32, size: f32) -> f32 {
     (chars / per_line).ceil().max(1.0) * size * 1.45 + gl.len() as f32 * size * 0.6
 }
 
+/// The entry of a word no dictionary has: a line saying so, and boxes for
+/// its reading and definition (for its Anki card; either may stay empty).
+/// Returns where the boxes are.
+fn typed_fields(
+    ui: &mut egui::Ui,
+    t: &mut Typed,
+    id: egui::Id,
+    width: f32,
+    size: f32,
+    look: &Look,
+) -> [Rect; 2] {
+    let quiet = theme::readable(look.subtle, look.base, 4.2);
+    let small = size * 0.82;
+    ui.label(
+        RichText::new("Not in your dictionaries")
+            .size(small)
+            .color(quiet),
+    );
+    let field = |ui: &mut egui::Ui, name: &str, text: &mut String, rows: usize| {
+        ui.add_space(10.0);
+        let label = ui.label(RichText::new(name).size(small).color(quiet));
+        ui.add_space(4.0);
+        let edit = if rows > 1 {
+            egui::TextEdit::multiline(text).desired_rows(rows)
+        } else {
+            egui::TextEdit::singleline(text)
+        };
+        ui.add(
+            edit.id(id.with(name.to_ascii_lowercase()))
+                .hint_text(RichText::new("Optional").size(size).color(look.faint))
+                .font(egui::FontId::proportional(size))
+                .text_color(look.text)
+                .desired_width(width)
+                .margin(vec2(8.0, 5.0)),
+        )
+        .labelled_by(label.id)
+        .rect
+    };
+    [
+        field(ui, "Reading", &mut t.reading, 1),
+        field(ui, "Definition", &mut t.definition, 3),
+    ]
+}
+
 /// A group's headword, reading, frequency ranks, and its known / Anki action
 /// buttons at the right.
 #[allow(clippy::too_many_arguments)]
@@ -1759,7 +1925,8 @@ fn header(
 
 /// An entry's ✓ button: outlined while the word isn't known (a click marks
 /// it), filled in the theme's green/teal once marked (a click unmarks it),
-/// filled in the link colour when Anki or a word list knows it (not clickable).
+/// filled in the link colour when Anki or a word list knows it (a click marks
+/// a word list's word not known; Anki's isn't clickable).
 fn known_button(
     ui: &mut egui::Ui,
     rect: Rect,
@@ -1769,11 +1936,11 @@ fn known_button(
     look: &Look,
 ) -> bool {
     let dark = look.dark;
-    let (accent, filled, enabled, tip, name) = match state {
-        KnownButton::Unknown => (None, false, true, "Mark as known".to_owned(), "Mark known"),
+    let enabled = state.clickable();
+    let (accent, filled, tip, name) = match state {
+        KnownButton::Unknown => (None, false, "Mark as known".to_owned(), "Mark known"),
         KnownButton::Marked => (
             Some(look.green),
-            true,
             true,
             "Marked known by you. Click to unmark it".to_owned(),
             "Known",
@@ -1781,8 +1948,11 @@ fn known_button(
         KnownButton::From(s) => (
             Some(look.link),
             true,
-            false,
-            format!("Known: {}", from_label(s)),
+            if enabled {
+                format!("Known: {}. Click to mark it not known", from_label(s))
+            } else {
+                format!("Known: {}", from_label(s))
+            },
             "Known",
         ),
     };
@@ -2159,6 +2329,12 @@ mod tests {
         assert_eq!(st(&here, "书包"), KnownButton::Marked);
         assert_eq!(st(&here, "老师"), KnownButton::Unknown);
         assert_eq!(known_of(&here, &marked, None, "学校"), KnownButton::Unknown);
+        // A word list's word can be marked not known; Anki's can't.
+        use hanstat::anki::Status;
+        assert!(KnownButton::From(Status::Listed).clickable());
+        assert!(!KnownButton::From(Status::Young).clickable());
+        assert!(!KnownButton::From(Status::Mature).clickable());
+        assert!(KnownButton::Unknown.clickable() && KnownButton::Marked.clickable());
     }
 
     #[test]

@@ -277,6 +277,38 @@ fn import_and_look_up() {
     assert_eq!(r.matched(), 1);
     // Nothing there.
     assert_eq!(e.lookup("。").groups.len(), 0);
+    // A word of the book no dictionary has: an entry of its own, among the
+    // others longest first.
+    let r = e.lookup_unlisted("说话人很好", 3).unwrap();
+    let heads: Vec<(&str, usize, bool)> = r
+        .groups
+        .iter()
+        .map(|g| (g.headword.as_str(), g.matched, g.is_unlisted()))
+        .collect();
+    assert_eq!(
+        heads,
+        [
+            ("说话人", 3, true),
+            ("说话", 2, false),
+            ("说", 1, false),
+            ("说", 1, false)
+        ]
+    );
+    assert_eq!(r.matched(), 3);
+    // None for a word a dictionary has whole, as written or folded.
+    assert!(e.lookup_unlisted("说话间很好", 3).is_none());
+    assert!(e.lookup_unlisted("說話了", 2).is_none());
+    assert!(e.lookup_unlisted("長", 1).is_none());
+    // Longer than the scan: the text runs to the word's end.
+    let r = e.lookup_unlisted("说话间很好的人", 6).unwrap();
+    assert_eq!((r.text.as_str(), r.matched()), ("说话间很好的", 6));
+    assert_eq!(r.groups[1].headword, "说话间");
+    // Nothing else there: the word alone. Too short a text: nothing.
+    let r = e.lookup_unlisted("黛玉笑", 2).unwrap();
+    assert_eq!(r.groups.len(), 1);
+    assert_eq!(r.groups[0].headword, "黛玉");
+    assert!(e.lookup_unlisted("黛", 2).is_none());
+    assert!(e.lookup_unlisted("黛", 0).is_none());
     // The cache gives the same result back.
     let a = e.lookup("说话间很好");
     let b = e.lookup("说话间很好");

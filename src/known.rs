@@ -367,6 +367,19 @@ pub struct Settings {
     /// date by the window as books are marked and unmarked.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub across: Vec<String>,
+    /// Words taken back from the books read (marked not known in a book's
+    /// "Words from reading" tab): no book read makes them known, neither by
+    /// the words it took nor [`across_books`], until they are restored. A
+    /// word marked with +, in a list, a level or Anki still counts as known.
+    /// Kept apart from the marks so marking a book read again, or another
+    /// book, doesn't bring them back.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub taken_back: Vec<String>,
+    /// Words marked not known with the popup's ✓: no list, level, book read
+    /// or + mark makes them known until they are marked known again. Anki
+    /// still does (the popup can't change Anki).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub unknown: Vec<String>,
 }
 
 impl Settings {
@@ -497,8 +510,102 @@ impl Settings {
         }
     }
 
-    /// Every word marked known (may repeat).
-    pub fn words(&self) -> impl Iterator<Item = &str> {
+    /// Whether `w` is taken back from the books read ([`Self::taken_back`]).
+    /// `fold`: Traditional and Simplified spellings count as one word.
+    pub fn is_taken_back(&self, w: &str, fold: bool) -> bool {
+        if self.taken_back.is_empty() {
+            return false;
+        }
+        let k = anki::fold(w, fold);
+        self.taken_back.iter().any(|t| anki::fold(t, fold) == k)
+    }
+
+    /// Take `words` back from the books read (`back`), or restore them;
+    /// how many changed.
+    pub fn set_taken_back<'a>(
+        &mut self,
+        words: impl IntoIterator<Item = &'a str>,
+        back: bool,
+        fold: bool,
+    ) -> usize {
+        let mut n = 0;
+        for w in words {
+            if back {
+                if !self.is_taken_back(w, fold) {
+                    self.taken_back.push(w.to_owned());
+                    n += 1;
+                }
+            } else {
+                let k = anki::fold(w, fold);
+                let before = self.taken_back.len();
+                self.taken_back.retain(|t| anki::fold(t, fold) != k);
+                n += (self.taken_back.len() != before) as usize;
+            }
+        }
+        n
+    }
+
+    /// Whether `w` is marked not known ([`Self::unknown`]). `fold`: as
+    /// [`Self::is_taken_back`].
+    pub fn is_unknown(&self, w: &str, fold: bool) -> bool {
+        if self.unknown.is_empty() {
+            return false;
+        }
+        let k = anki::fold(w, fold);
+        self.unknown.iter().any(|t| anki::fold(t, fold) == k)
+    }
+
+    /// Mark `w` not known (`on`), or drop that mark; false if nothing changed.
+    pub fn set_unknown(&mut self, w: &str, on: bool, fold: bool) -> bool {
+        if on {
+            if self.is_unknown(w, fold) {
+                return false;
+            }
+            self.unknown.push(w.to_owned());
+            true
+        } else {
+            let k = anki::fold(w, fold);
+            let before = self.unknown.len();
+            self.unknown.retain(|t| anki::fold(t, fold) != k);
+            self.unknown.len() != before
+        }
+    }
+
+    /// Whether these settings (not Anki) make `w` known.
+    pub fn knows(&self, w: &str, fold: bool) -> bool {
+        let k = anki::fold(w, fold);
+        self.words(fold).any(|x| anki::fold(x, fold) == k)
+    }
+
+    /// The popup's ✓ (`on`: known). Known: the not-known mark goes, and the
+    /// word is marked with + unless a list, level or book read already knows
+    /// it. Not known: the + mark goes, and if a list, level or book read
+    /// still knows it, it is marked not known. False if nothing changed.
+    pub fn set_known_by_hand(&mut self, w: &str, on: bool, fold: bool) -> bool {
+        if on {
+            let mut changed = self.set_unknown(w, false, fold);
+            if !self.knows(w, fold) {
+                changed |= self.set_marked(w, true);
+            }
+            changed
+        } else {
+            let mut changed = self.set_marked(w, false);
+            if self.knows(w, fold) {
+                changed |= self.set_unknown(w, true, fold);
+            }
+            changed
+        }
+    }
+
+    /// Every word marked known (may repeat), less those taken back from the
+    /// books read and those marked not known. `fold`: as [`Self::is_taken_back`].
+    pub fn words(&self, fold: bool) -> impl Iterator<Item = &str> {
+        let back: HashSet<String> = self
+            .taken_back
+            .iter()
+            .map(|w| anki::fold(w, fold))
+            .collect();
+        let unknown: HashSet<String> = self.unknown.iter().map(|w| anki::fold(w, fold)).collect();
         let levels = HSK
             .iter()
             .filter(|(b, _)| self.levels.contains(b))
@@ -528,9 +635,12 @@ impl Settings {
             .chain(
                 self.read
                     .iter()
-                    .flat_map(|b| b.words.iter().map(String::as_str)),
+                    .flat_map(|b| b.words.iter())
+                    .chain(self.across.iter())
+                    .map(String::as_str)
+                    .filter(move |w| back.is_empty() || !back.contains(&anki::fold(w, fold))),
             )
-            .chain(self.across.iter().map(String::as_str))
+            .filter(move |w| unknown.is_empty() || !unknown.contains(&anki::fold(w, fold)))
     }
 
     /// The words given to the segmenter: the imported lists' (not the levels,
@@ -593,7 +703,7 @@ impl Settings {
             Some(b) => b.clone(),
             None => Knowledge::empty(fold),
         };
-        k.add_listed(self.words(), self.label());
+        k.add_listed(self.words(fold), self.label());
         Some(k)
     }
 }
@@ -1062,6 +1172,98 @@ mod tests {
             words: vec!["学习".into()],
             ..Default::default()
         });
+        let back: Settings = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
+        assert_eq!(back, s);
+    }
+
+    #[test]
+    fn words_taken_back_from_books_read_are_not_known_from_them() {
+        let mut s = Settings::default();
+        s.set_marked("我们", true);
+        s.set_read(ReadBook {
+            id: "a".into(),
+            words: vec!["我们".into(), "學習".into(), "他们".into()],
+            ..Default::default()
+        });
+        s.set_read(ReadBook {
+            id: "b".into(),
+            words: vec!["他们".into()],
+            ..Default::default()
+        });
+        s.across = vec!["朋友".into()];
+        // Taken back in its Simplified spelling: the Traditional one goes too.
+        assert_eq!(
+            s.set_taken_back(["学习", "他们", "朋友", "我们"], true, true),
+            4
+        );
+        assert_eq!(s.set_taken_back(["學習"], true, true), 0);
+        assert!(s.is_taken_back("學習", true) && !s.is_taken_back("學習", false));
+        let k = s.apply(None, true).unwrap();
+        assert!(!k.word("学习").is_known());
+        // Gone from every book read and from the words across books…
+        assert!(!k.word("他们").is_known() && !k.word("朋友").is_known());
+        // …but a word marked with + stays known.
+        assert!(k.word("我们").is_known());
+        // Marking a book read again doesn't bring them back.
+        s.set_read(ReadBook {
+            id: "a".into(),
+            words: vec!["学习".into()],
+            ..Default::default()
+        });
+        assert!(!s.apply(None, true).unwrap().word("学习").is_known());
+        // Restored by either spelling.
+        assert_eq!(s.set_taken_back(["學習", "他们"], false, true), 2);
+        let k = s.apply(None, true).unwrap();
+        assert!(k.word("学习").is_known() && k.word("他们").is_known());
+        assert!(!k.word("朋友").is_known());
+        let back: Settings = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
+        assert_eq!(back, s);
+        // Old files have none.
+        let old: Settings = serde_json::from_str(r#"{"marked":["你"]}"#).unwrap();
+        assert!(old.taken_back.is_empty());
+    }
+
+    #[test]
+    fn popup_unmarks_list_and_book_words_but_not_anki() {
+        let mut s = Settings::default();
+        s.set_band(1, true);
+        let listed = hsk_words(1).next().unwrap().to_owned();
+        s.set_read(ReadBook {
+            id: "a".into(),
+            words: vec!["學習".into()],
+            ..Default::default()
+        });
+        s.set_marked("跑步", true);
+        let mut anki = Knowledge::empty(true);
+        anki.add_listed([listed.as_str()], "x".into());
+        let anki_only = Knowledge::empty(true);
+        // A level's word, a book's word (by its other spelling) and a + mark.
+        assert!(s.set_known_by_hand(&listed, false, true));
+        assert!(s.set_known_by_hand("学习", false, true));
+        assert!(s.set_known_by_hand("跑步", false, true));
+        assert!(
+            !s.is_marked("跑步") && !s.is_unknown("跑步", true),
+            "a + mark just goes"
+        );
+        assert!(
+            !s.set_known_by_hand("学习", false, true),
+            "already not known"
+        );
+        let k = s.apply(Some(&anki_only), true).unwrap();
+        assert!(
+            ![listed.as_str(), "學習", "跑步"]
+                .iter()
+                .any(|w| k.word(w).is_known())
+        );
+        // Anki is untouched: what the popup can't unmark.
+        assert!(s.apply(Some(&anki), true).unwrap().word(&listed).is_known());
+        // Known again: from the level as before (no + mark), or by a + mark.
+        assert!(s.set_known_by_hand(&listed, true, true));
+        assert!(!s.is_marked(&listed) && !s.is_unknown(&listed, true));
+        assert!(s.set_known_by_hand("跑步", true, true) && s.is_marked("跑步"));
+        let k = s.apply(None, true).unwrap();
+        assert!(k.word(&listed).is_known() && k.word("跑步").is_known());
+        assert!(!k.word("学习").is_known());
         let back: Settings = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
         assert_eq!(back, s);
     }

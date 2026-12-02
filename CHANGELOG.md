@@ -1,5 +1,18 @@
 # Changelog
 
+## [2026.12.02.05] - 2026-12-02
+
+### Added
+
+- **Words from reading tab (Ctrl+7).** A new book tab lists the words that marking books read counts as known: **This book** (its words, most frequent first, with how often each appears in it) or **All books read** (the newest book's first), with the books that took each word and what else makes it known (a + mark, a level or list, Anki). Search them, and **Take back** any you don't really know: they stop counting as known from books read, even when you mark another book read later. **Show taken back** lists them again with an arrow to restore each one.
+- **Popup entries for words no dictionary has.** When the book's word under the pointer (a name such as 林黛玉, or a word like 桌肚) isn't in any of your dictionaries, the popup shows it as an entry of its own, marked "Not in your dictionaries", above the shorter words it contains. It has the ✓ and Anki + buttons, and optional **Reading** and **Definition** boxes whose text goes into the card's reading and definition fields. Books cut with CKIP are cut with LTP for this.
+
+### Changed
+
+- **The popup's ✓ can mark a word-list word not known.** A word known from HSK, TOCFL, an imported list or a book marked read now shows a clickable ✓: clicking it marks the word not known everywhere (coverage, highlights, the Library). Only words Anki knows stay locked. Settings › Known words lists them under **Marked not known**, where you can make any count as known again.
+- **Copying the table of contents includes each entry's length.** Each line has the entry's length (Chinese characters, letters and digits) after a tab, as the menu shows it, so it pastes into a spreadsheet as two columns.
+- **Lower input latency with vsync.** The window now queues one frame instead of two, so clicks and key presses show up a frame sooner.
+
 ## [2026.12.02.04] - 2026-12-02
 
 ### Changed

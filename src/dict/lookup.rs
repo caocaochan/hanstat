@@ -72,6 +72,26 @@ impl Lookup {
     }
 }
 
+impl Group {
+    /// A word of the book no dictionary has (as the book's segmenter cut
+    /// it): the word alone, with no entries.
+    pub fn unlisted(word: &str) -> Group {
+        Group {
+            headword: word.to_owned(),
+            reading: String::new(),
+            matched: word.chars().count(),
+            folded: false,
+            freqs: Vec::new(),
+            parts: Vec::new(),
+        }
+    }
+
+    /// No dictionary has it ([`Group::unlisted`]).
+    pub fn is_unlisted(&self) -> bool {
+        self.parts.is_empty()
+    }
+}
+
 /// A reading as grouping compares it: no spaces or apostrophes, lower case.
 fn reading_key(r: &str) -> String {
     r.chars()
@@ -184,6 +204,32 @@ impl Engine {
         }
         self.cache.push((text, r.clone()));
         r
+    }
+
+    /// Look up `text`, whose first `len` characters are a word of the book
+    /// (as its segmenter cut it), if no dictionary has that word whole: the
+    /// entries for `text` with the word as one of its own, with no
+    /// definitions ([`Group::unlisted`]), among them longest first.
+    /// `None`: a dictionary has it.
+    pub fn lookup_unlisted(&mut self, text: &str, len: usize) -> Option<Arc<Lookup>> {
+        let word: String = text.chars().take(len).collect();
+        if len == 0 || word.chars().count() < len {
+            return None;
+        }
+        if len <= self.longest && self.lookup(&word).groups.iter().any(|g| g.matched == len) {
+            return None;
+        }
+        let mut l = (*self.lookup(text)).clone();
+        if l.text.chars().count() < len {
+            l.text = word.clone();
+        }
+        let at = l
+            .groups
+            .iter()
+            .position(|g| g.matched < len)
+            .unwrap_or(l.groups.len());
+        l.groups.insert(at, Group::unlisted(&word));
+        Some(Arc::new(l))
     }
 
     fn lookup_uncached(&mut self, chars: &[char]) -> Lookup {

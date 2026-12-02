@@ -21,6 +21,7 @@ pub enum Action {
     Sections,
     Suggestions,
     Notes,
+    ReadWords,
     NextTab,
     PrevTab,
     KnownWords,
@@ -34,7 +35,7 @@ pub enum Action {
 const N: usize = Action::ALL.len();
 
 impl Action {
-    pub const ALL: [Action; 18] = [
+    pub const ALL: [Action; 19] = [
         Action::Open,
         Action::Home,
         Action::Library,
@@ -45,6 +46,7 @@ impl Action {
         Action::Sections,
         Action::Suggestions,
         Action::Notes,
+        Action::ReadWords,
         Action::NextTab,
         Action::PrevTab,
         Action::KnownWords,
@@ -68,6 +70,7 @@ impl Action {
             Action::Sections => "tab-sections",
             Action::Suggestions => "tab-suggestions",
             Action::Notes => "tab-notes",
+            Action::ReadWords => "tab-reading",
             Action::NextTab => "tab-next",
             Action::PrevTab => "tab-previous",
             Action::KnownWords => "known-words",
@@ -91,6 +94,7 @@ impl Action {
             Action::Sections => "Sections tab",
             Action::Suggestions => "Suggested words tab",
             Action::Notes => "Notes & method tab",
+            Action::ReadWords => "Words from reading tab",
             Action::NextTab => "Next tab",
             Action::PrevTab => "Previous tab",
             Action::KnownWords => "Known words window",
@@ -106,7 +110,7 @@ impl Action {
     pub fn hover(self) -> Option<&'static str> {
         Some(match self {
             Action::Filter => {
-                "In the Characters and Words tabs, their filter; in the other tabs, the Words tab's. \
+                "In the Characters, Words and Words from reading tabs, their filter or search; in the other tabs, the Words tab's. \
                  In the Library (or with no book open), its search."
             }
             Action::NextTab | Action::PrevTab => {
@@ -125,7 +129,8 @@ impl Action {
             | Action::Words
             | Action::Sections
             | Action::Suggestions
-            | Action::Notes => "Also leaves the Library for the open book.",
+            | Action::Notes
+            | Action::ReadWords => "Also leaves the Library for the open book.",
             _ => return None,
         })
     }
@@ -143,6 +148,7 @@ impl Action {
             Action::Sections => (ctrl, Key::Num4),
             Action::Suggestions => (ctrl, Key::Num5),
             Action::Notes => (ctrl, Key::Num6),
+            Action::ReadWords => (ctrl, Key::Num7),
             Action::NextTab => (ctrl, Key::PageDown),
             Action::PrevTab => (ctrl, Key::PageUp),
             Action::KnownWords => (ctrl, Key::K),

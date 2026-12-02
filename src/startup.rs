@@ -311,7 +311,10 @@ impl GpuAttempt {
             } else {
                 wgpu::PresentMode::AutoNoVsync
             },
-            ..SurfaceConfig::HIGH_THROUGHPUT
+            // One queued frame, not HIGH_THROUGHPUT's two: with vsync each
+            // queued frame waits a whole refresh, so two made input feel ~2
+            // frames late. egui-wgpu still raises it to 2 while resizing.
+            ..SurfaceConfig::LOW_LATENCY
         };
         let mut create_new = WgpuSetupCreateNew::without_display_handle();
         if let Some(backends) = self.backends {
@@ -712,6 +715,28 @@ mod tests {
             let names: Vec<_> = default.iter().filter_map(|a| a.fallback_name).collect();
             assert_eq!(names, ["DirectX 12", "OpenGL", "Software renderer"]);
             assert!(default.last().unwrap().software_only);
+        }
+    }
+
+    #[test]
+    fn surface_queues_one_frame_with_and_without_vsync() {
+        for attempt in gpu_attempts(false, true)
+            .iter()
+            .chain(&gpu_attempts(false, false))
+        {
+            let surface = attempt.to_wgpu_configuration().surface;
+            assert_eq!(
+                surface.desired_maximum_frame_latency,
+                Some(1),
+                "{}",
+                attempt.label()
+            );
+            let want = if attempt.vsync {
+                wgpu::PresentMode::AutoVsync
+            } else {
+                wgpu::PresentMode::AutoNoVsync
+            };
+            assert_eq!(surface.present_mode, want, "{}", attempt.label());
         }
     }
 

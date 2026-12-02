@@ -47,6 +47,7 @@ mod png_report;
 mod portal;
 mod raster;
 mod read_books;
+mod read_words;
 mod reader;
 mod reading_stats;
 mod secret;
@@ -77,6 +78,7 @@ fn main() -> std::process::ExitCode {
                 Some("words") => Tab::Words,
                 Some("sections") => Tab::Sections,
                 Some("notes") => Tab::Notes,
+                Some("reading") => Tab::ReadWords,
                 Some("suggestions") => Tab::Suggestions,
                 Some("library" | "history") => {
                     history_tab = Some(HistTab::Books);
@@ -462,6 +464,7 @@ enum Tab {
     Sections,
     Suggestions,
     Notes,
+    ReadWords,
 }
 
 impl Tab {
@@ -474,6 +477,7 @@ impl Tab {
             Tab::Sections => "sections",
             Tab::Suggestions => "suggestions",
             Tab::Notes => "notes",
+            Tab::ReadWords => "reading",
         }
     }
 }
@@ -920,6 +924,8 @@ struct App {
     auto: AutoRefresh,
     /// The Mark read window, while open.
     read_dialog: Option<read_books::ReadDialog>,
+    /// The book's Words from reading tab.
+    read_words: read_words::State,
     /// The words the books read teach together.
     across: read_books::Across,
     /// Library Stats › Reading.
@@ -1045,13 +1051,14 @@ impl Win {
 }
 
 /// The book's tabs, in order.
-const TABS: [(Tab, &str); 6] = [
+const TABS: [(Tab, &str); 7] = [
     (Tab::Overview, "Overview"),
     (Tab::Characters, "Characters"),
     (Tab::Words, "Words"),
     (Tab::Sections, "Sections"),
     (Tab::Suggestions, "Suggested words"),
     (Tab::Notes, "Notes & method"),
+    (Tab::ReadWords, "Words from reading"),
 ];
 
 impl Tab {
@@ -1064,6 +1071,7 @@ impl Tab {
             Tab::Sections => Action::Sections,
             Tab::Suggestions => Action::Suggestions,
             Tab::Notes => Action::Notes,
+            Tab::ReadWords => Action::ReadWords,
         }
     }
 }
@@ -2029,6 +2037,7 @@ impl Default for App {
             style: StyleState::load(),
             auto: AutoRefresh::default(),
             read_dialog: None,
+            read_words: Default::default(),
             across: Default::default(),
             reading_view: Default::default(),
             columns: library_books::ColumnsState::default(),
@@ -4396,10 +4405,11 @@ impl eframe::App for App {
                 // Marked in the popup: saved, and coverage brought up to date
                 // (the marks on the pages too, next frame).
                 ctx.request_repaint();
+                let fold = self.anki.settings.match_across_scripts;
                 self.edit_known(&ctx, |k| {
                     let mut changed = false;
                     for (w, on) in &toggles {
-                        changed |= k.set_marked(w, *on);
+                        changed |= k.set_known_by_hand(w, *on, fold);
                     }
                     changed
                 });
@@ -4894,6 +4904,7 @@ impl eframe::App for App {
                     Tab::Sections => self.sections(ui),
                     Tab::Suggestions => self.suggestions_tab(ui, &ctx),
                     Tab::Notes => self.notes(ui),
+                    Tab::ReadWords => self.read_words_tab(ui),
                 }
             });
 
@@ -4939,10 +4950,11 @@ impl eframe::App for App {
         let toggles = self.app_dict.take_known_toggles();
         if !toggles.is_empty() {
             ctx.request_repaint();
+            let fold = self.anki.settings.match_across_scripts;
             self.edit_known(&ctx, |k| {
                 let mut changed = false;
                 for (w, on) in &toggles {
-                    changed |= k.set_marked(w, *on);
+                    changed |= k.set_known_by_hand(w, *on, fold);
                 }
                 changed
             });
@@ -5187,7 +5199,7 @@ impl App {
                         self.history_tab = HistTab::Books;
                     }
                     self.show_history = true;
-                } else if !matches!(self.tab, Tab::Characters | Tab::Words) {
+                } else if !matches!(self.tab, Tab::Characters | Tab::Words | Tab::ReadWords) {
                     self.switch_tab(Tab::Words, ctx);
                 }
                 self.focus_filter = true;
@@ -5216,7 +5228,8 @@ impl App {
             | Action::Words
             | Action::Sections
             | Action::Suggestions
-            | Action::Notes => {
+            | Action::Notes
+            | Action::ReadWords => {
                 if let Some(&(t, _)) = TABS.iter().find(|(t, _)| t.action() == a)
                     && self.report.is_some()
                 {
@@ -5965,9 +5978,55 @@ impl App {
                         changed |= k.settings.set_marked(&w, false);
                     }
                 }
+                if !k.settings.unknown.is_empty() {
+                    ui.add_space(6.0);
+                    ui.horizontal(|ui| {
+                        ui.strong(format!("Marked not known ({})", fmt_int(k.settings.unknown.len() as u64)));
+                        let button = ui
+                            .small_button("Clear all")
+                            .on_hover_text("Let word lists, levels and books read make them known again");
+                        if palette::confirm_action(&button, "Make every word marked not known count as known again where a list, level or book read has it?", "Clear all") {
+                            k.settings.unknown.clear();
+                            changed = true;
+                        }
+                    });
+                    ui.label(
+                        RichText::new("Unmarked with the popup's ✓ although a word list, level or book read has them.")
+                            .weak()
+                            .small(),
+                    );
+                    let mut restore = None;
+                    egui::ScrollArea::vertical()
+                        .id_salt("known-unknown")
+                        .max_height(140.0)
+                        .show(ui, |ui| {
+                            ui.horizontal_wrapped(|ui| {
+                                for (i, w) in k.settings.unknown.iter().enumerate().rev() {
+                                    if ui
+                                        .small_button(icons::rich(ui, format!("{w} {X}")))
+                                        .on_hover_text("Count it as known again")
+                                        .clicked()
+                                    {
+                                        restore = Some(i);
+                                    }
+                                }
+                            });
+                        });
+                    if let Some(i) = restore {
+                        k.settings.unknown.remove(i);
+                        changed = true;
+                    }
+                }
 
                 ui.separator();
                 ui.strong(format!("Books read ({})", fmt_int(k.settings.read.len() as u64)));
+                if !k.settings.read.is_empty() {
+                    ui.label(
+                        RichText::new("A book's Words from reading tab lists the words books read count as known; mark any not known there.")
+                            .weak()
+                            .small(),
+                    );
+                }
                 if k.settings.read.is_empty() {
                     ui.label(icons::rich(
                         ui,
@@ -7108,7 +7167,7 @@ impl App {
                     toggle = Some((w.clone(), false));
                 } else if let Some(st) = status.map(|s| s[i]).filter(|s| s.is_known()) {
                     let from = if st == Status::Listed {
-                        "a ticked level or word list"
+                        "a ticked level, a word list or a book read"
                     } else {
                         "Anki"
                     };

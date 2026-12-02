@@ -11,11 +11,29 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
+/// The word of the book around the pointer, as its segmenter cut it.
+pub struct BookWord {
+    /// The text from the word's first character (as [`Service::lookup`]
+    /// takes it).
+    pub text: String,
+    /// Its characters.
+    pub len: usize,
+}
+
 enum Request {
-    Lookup { id: u64, text: String },
-    Reload { freq_sort: Option<String> },
+    Lookup {
+        id: u64,
+        text: String,
+        word: Option<BookWord>,
+    },
+    Reload {
+        freq_sort: Option<String>,
+    },
     Refresh,
-    Unload { ids: Vec<String>, done: Sender<()> },
+    Unload {
+        ids: Vec<String>,
+        done: Sender<()>,
+    },
 }
 
 #[derive(Clone)]
@@ -24,6 +42,9 @@ pub enum Reply {
         id: u64,
         result: Arc<Lookup>,
         micros: u64,
+        /// No dictionary has the [`BookWord`] asked with it: `result` is
+        /// the lookup of its text, with the word as an entry of its own.
+        unlisted: bool,
     },
     /// The dictionaries now loaded (after start, a reload or an unload).
     Loaded {
@@ -66,10 +87,17 @@ impl Service {
 
     /// Ask for a lookup; its reply carries the returned id.
     pub fn lookup(&mut self, text: String) -> u64 {
+        self.lookup_word(text, None)
+    }
+
+    /// Ask for a lookup of `text`, or of `word` if no dictionary has it
+    /// (see [`Engine::lookup_unlisted`]); its reply carries the returned id.
+    pub fn lookup_word(&mut self, text: String, word: Option<BookWord>) -> u64 {
         self.next_id += 1;
         let _ = self.tx.send(Request::Lookup {
             id: self.next_id,
             text,
+            word,
         });
         self.next_id
     }
@@ -173,16 +201,21 @@ fn worker(
             .rposition(|r| matches!(r, Request::Lookup { .. }));
         for (i, r) in batch.into_iter().enumerate() {
             let reply = match r {
-                Request::Lookup { id, text } => {
+                Request::Lookup { id, text, word } => {
                     if Some(i) != newest {
                         continue;
                     }
                     let t = std::time::Instant::now();
-                    let result = engine.lookup(&text);
+                    let unlisted = word.and_then(|w| engine.lookup_unlisted(&w.text, w.len));
+                    let (result, unlisted) = match unlisted {
+                        Some(r) => (r, true),
+                        None => (engine.lookup(&text), false),
+                    };
                     Reply::Lookup {
                         id,
                         result,
                         micros: t.elapsed().as_micros() as u64,
+                        unlisted,
                     }
                 }
                 Request::Reload { .. } | Request::Refresh => {

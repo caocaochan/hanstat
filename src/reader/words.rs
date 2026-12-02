@@ -113,6 +113,10 @@ struct Block {
     words: Vec<(Box<str>, bool)>,
 }
 
+/// A [`Words::word_around`] asked: spine, character, blocks seq and
+/// generation then.
+type WordAsked = (usize, u32, u64, u64);
+
 /// The page shown: the chapter and the range of its characters.
 #[derive(Clone, Debug, PartialEq)]
 struct Want {
@@ -128,6 +132,8 @@ struct State {
     stop: bool,
     blocks: BTreeMap<(usize, u32), Arc<Block>>,
     error: Option<String>,
+    /// The segmenter the thread cuts with, once loaded.
+    kind: Option<SegmenterKind>,
 }
 
 #[derive(Default)]
@@ -177,6 +183,11 @@ pub(super) struct Words {
     asked: Option<Want>,
     pages: Vec<PageMesh>,
     frame: u64,
+    /// Cut with LTP where the book was cut with CKIP (the popup's words:
+    /// CKIP is too slow to cut while the reader points).
+    no_ckip: bool,
+    /// The last [`Words::word_around`] asked, and its answer.
+    last_word: std::cell::Cell<Option<(WordAsked, Option<Range<u32>>)>>,
     #[cfg(test)]
     pub(super) built_meshes: usize,
 }
@@ -212,9 +223,100 @@ impl Words {
             asked: None,
             pages: Vec::new(),
             frame: 0,
+            no_ckip: false,
+            last_word: std::cell::Cell::new(None),
             #[cfg(test)]
             built_meshes: 0,
         }
+    }
+
+    /// Words for the popup: never cut with CKIP (LTP instead).
+    pub(super) fn without_ckip(mut self) -> Words {
+        self.no_ckip = true;
+        self
+    }
+
+    /// The app hasn't said yet how to segment the book.
+    pub(super) fn needs_setup(&self) -> bool {
+        self.setup.is_none()
+    }
+
+    /// Start cutting words (once the app has said how), marks or not: for
+    /// the popup. `true` once the thread runs.
+    pub(super) fn run(&mut self) -> bool {
+        self.start();
+        self.started
+    }
+
+    fn start(&mut self) {
+        if self.started {
+            return;
+        }
+        let Some(setup) = self.setup.clone() else {
+            return;
+        };
+        self.started = true;
+        let (shared, chapters, trad, ctx, no_ckip) = (
+            self.shared.clone(),
+            self.chapters.clone(),
+            self.traditional,
+            self.ctx.clone(),
+            self.no_ckip,
+        );
+        let spawned = std::thread::Builder::new()
+            .name("reader-words".into())
+            .spawn(move || work(&shared, &chapters, &setup, trad, no_ckip, &ctx));
+        if let Err(e) = spawned {
+            self.shared.state.lock().unwrap().error = Some(e.to_string());
+        }
+    }
+
+    /// The word of the book at character `src` of chapter `spine`, as the
+    /// marks cut it (the user's words the segmenter split joined): its
+    /// characters. `None` off a word, or until its block is cut.
+    pub(super) fn word_around(&self, spine: usize, src: u32) -> Option<Range<u32>> {
+        let key = (
+            spine,
+            src,
+            self.shared.seq.load(Ordering::Acquire),
+            self.generation,
+        );
+        if let Some((k, r)) = self.last_word.take()
+            && k == key
+        {
+            self.last_word.set(Some((k, r.clone())));
+            return r;
+        }
+        let r = self.find_word(spine, src);
+        self.last_word.set(Some((key, r.clone())));
+        r
+    }
+
+    fn find_word(&self, spine: usize, src: u32) -> Option<Range<u32>> {
+        let b = {
+            let st = self.shared.state.lock().unwrap();
+            st.blocks
+                .range((spine, 0)..=(spine, src))
+                .next_back()
+                .map(|(_, b)| b.clone())?
+        };
+        if !b.range.contains(&src) {
+            return None;
+        }
+        let mut joined = String::new();
+        let mut i = 0;
+        while let Some(t) = b.tokens.get(i) {
+            if t.start > src {
+                return None;
+            }
+            let (n, _) = self.word_at(&b, i, &mut joined);
+            let end = b.tokens[i + n - 1].end;
+            if src < end {
+                return Some(t.start..end);
+            }
+            i += n;
+        }
+        None
     }
 
     /// Marks are on, and the app hasn't said yet how to segment the book.
@@ -275,6 +377,12 @@ impl Words {
         }
     }
 
+    /// The segmenter the thread cuts with, once loaded (tests).
+    #[cfg(test)]
+    pub(super) fn segmenter(&self) -> Option<SegmenterKind> {
+        self.shared.state.lock().unwrap().kind
+    }
+
     /// Why words can't be marked, if so.
     pub(super) fn error(&self) -> Option<String> {
         if !self.started {
@@ -302,23 +410,7 @@ impl Words {
             }
             return false;
         }
-        if !self.started
-            && let Some(setup) = self.setup.clone()
-        {
-            self.started = true;
-            let (shared, chapters, trad, ctx) = (
-                self.shared.clone(),
-                self.chapters.clone(),
-                self.traditional,
-                self.ctx.clone(),
-            );
-            let spawned = std::thread::Builder::new()
-                .name("reader-words".into())
-                .spawn(move || work(&shared, &chapters, &setup, trad, &ctx));
-            if let Err(e) = spawned {
-                self.shared.state.lock().unwrap().error = Some(e.to_string());
-            }
-        }
+        self.start();
         self.frame += 1;
         true
     }
@@ -615,6 +707,7 @@ fn work(
     chapters: &Chapters,
     setup: &Setup,
     traditional: bool,
+    no_ckip: bool,
     ctx: &egui::Context,
 ) {
     let mut engine: Option<Engine> = None;
@@ -661,8 +754,11 @@ fn work(
             continue;
         };
         if engine.is_none() {
-            match Engine::new(setup, traditional) {
-                Ok(e) => engine = Some(e),
+            match Engine::new(setup, traditional, no_ckip) {
+                Ok(e) => {
+                    shared.state.lock().unwrap().kind = Some(e.seg.kind);
+                    engine = Some(e);
+                }
                 Err(e) => {
                     shared.state.lock().unwrap().error = Some(e);
                     ctx.request_repaint();
@@ -725,6 +821,19 @@ fn jobs(
     out
 }
 
+/// The segmenter the book was analysed with (its label; `None`: no word
+/// data), as it is for text in `variant`; `no_ckip`: LTP for CKIP.
+fn segmenter_kind(label: Option<&str>, variant: Variant, no_ckip: bool) -> SegmenterKind {
+    let kind = label
+        .map_or(SegmenterKind::Auto, crate::segmenter_by_label)
+        .resolve(variant);
+    if no_ckip && kind == SegmenterKind::Ckip {
+        SegmenterKind::Ltp
+    } else {
+        kind
+    }
+}
+
 /// The book's segmenter and what it needs to cut as the analysis did.
 struct Engine {
     seg: Segmenter,
@@ -736,11 +845,9 @@ struct Engine {
 }
 
 impl Engine {
-    fn new(setup: &Setup, traditional: bool) -> Result<Engine, String> {
+    /// `no_ckip`: LTP where the book was cut with CKIP.
+    fn new(setup: &Setup, traditional: bool, no_ckip: bool) -> Result<Engine, String> {
         let profile = Profile::load(&setup.profile);
-        let kind = profile.as_ref().map_or(SegmenterKind::Auto, |p| {
-            crate::segmenter_by_label(&p.segmenter)
-        });
         let variant = match profile.as_ref().map(|p| p.variant.as_str()) {
             Some("Simplified") => Variant::Simplified,
             Some("Traditional") => Variant::Traditional,
@@ -749,6 +856,11 @@ impl Engine {
             None if traditional => Variant::Traditional,
             None => Variant::Simplified,
         };
+        let kind = segmenter_kind(
+            profile.as_ref().map(|p| p.segmenter.as_str()),
+            variant,
+            no_ckip,
+        );
         let mut nd = chars::NormStats::default();
         let mut normal = |v: &[String]| -> Vec<String> {
             v.iter()
@@ -1120,6 +1232,66 @@ mod tests {
     }
 
     #[test]
+    fn the_word_around_a_character() {
+        let b = block(&[
+            ("林黛玉", true),
+            ("想", false),
+            ("到", false),
+            ("了", false),
+        ]);
+        let mut w = words(Mode::Off);
+        w.shared.state.lock().unwrap().blocks.insert((3, 0), b);
+        assert_eq!(w.word_around(3, 0), Some(0..3));
+        assert_eq!(w.word_around(3, 2), Some(0..3));
+        assert_eq!(w.word_around(3, 3), Some(3..4));
+        assert_eq!(w.word_around(3, 6), None);
+        assert_eq!(w.word_around(4, 0), None);
+        // The user's words the segmenter split are one, marks on or off.
+        w.set_known(Some(&knowledge(&[("想到", Status::Young)])));
+        assert_eq!(w.word_around(3, 4), Some(3..5));
+        assert_eq!(w.word_around(3, 5), Some(5..6));
+        // A block cut since is seen.
+        w.shared
+            .state
+            .lock()
+            .unwrap()
+            .blocks
+            .insert((4, 0), block(&[("宝玉", true)]));
+        w.shared.seq.fetch_add(1, Ordering::Release);
+        assert_eq!(w.word_around(4, 1), Some(0..2));
+    }
+
+    #[test]
+    fn the_popup_never_cuts_with_ckip() {
+        use SegmenterKind as K;
+        let ckip = K::Ckip.label();
+        let auto = K::Auto.label();
+        assert_eq!(
+            segmenter_kind(Some(ckip), Variant::Simplified, false),
+            K::Ckip
+        );
+        assert_eq!(
+            segmenter_kind(Some(ckip), Variant::Simplified, true),
+            K::Ltp
+        );
+        assert_eq!(
+            segmenter_kind(Some(auto), Variant::Traditional, false),
+            K::Ckip
+        );
+        assert_eq!(
+            segmenter_kind(Some(auto), Variant::Traditional, true),
+            K::Ltp
+        );
+        assert_eq!(segmenter_kind(None, Variant::Traditional, true), K::Ltp);
+        assert_eq!(segmenter_kind(None, Variant::Simplified, false), K::Ltp);
+        let jieba = K::Jieba.label();
+        assert_eq!(
+            segmenter_kind(Some(jieba), Variant::Traditional, true),
+            K::Jieba
+        );
+    }
+
+    #[test]
     fn the_users_words_join_split_tokens() {
         let b = block(&[("想", false), ("到", false), ("了", false)]);
         let mut w = words(Mode::Unknown);
@@ -1208,7 +1380,7 @@ mod tests {
             ..Default::default()
         };
         let t = Instant::now();
-        let e = Engine::new(&setup, false).unwrap();
+        let e = Engine::new(&setup, false, false).unwrap();
         eprintln!("engine: {:?}", t.elapsed());
         let mut sheets = super::super::tree::SheetCache::default();
         let mut got: HashMap<String, u32> = HashMap::new();

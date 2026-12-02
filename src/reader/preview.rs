@@ -1777,6 +1777,304 @@ fn popup_chinese_dicts() {
     r.close(&d.ctx);
 }
 
+/// A popup's entries: (headword, no dictionary has it).
+type Heads = Vec<(String, bool)>;
+
+/// The popup's entries.
+fn popup_heads(p: &popup::Popup) -> Heads {
+    p.levels.first().map_or_else(Vec::new, |l| {
+        l.result
+            .groups
+            .iter()
+            .map(|g| (g.headword.clone(), g.is_unlisted()))
+            .collect()
+    })
+}
+
+/// Words no dictionary has: the book's segmenter (jieba here: no model to
+/// download) cuts the name 林黛玉 as one word. Pointed at anywhere in it, the
+/// popup shows it from its first character as an entry of its own, above
+/// the dictionary's 林, with boxes for a reading and a definition that go
+/// into its Anki card (and ✓ marks it known); while a box has the keyboard,
+/// Shift looks nothing up. A word a dictionary has shows as before. One PNG
+/// in `READER_OUT`.
+#[test]
+#[ignore = "opens the reader with the system fonts and dictionary settings"]
+fn unlisted_words() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    let book = dir.join("names.epub");
+    write_zip(
+        &book,
+        &[
+            (
+                "META-INF/container.xml",
+                r#"<container><rootfiles><rootfile full-path="book.opf"/></rootfiles></container>"#,
+            ),
+            (
+                "book.opf",
+                r#"<package><metadata><title>Names</title></metadata><manifest><item id="a" href="first.xhtml" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="a"/></spine></package>"#,
+            ),
+            (
+                "first.xhtml",
+                r#"<html><meta charset="utf-8"><body><p>林黛玉笑道：山川日月都好。</p><p>宝钗看着林黛玉。</p></body></html>"#,
+            ),
+        ],
+    );
+    let profile = dir.join("profile.json.gz");
+    let p = hanstat::profile::Profile {
+        format: hanstat::profile::FORMAT,
+        id: "ui-test".into(),
+        variant: "Simplified".into(),
+        segmenter: hanstat::segment::SegmenterKind::Jieba.label().into(),
+        words: Vec::new(),
+        names: vec!["林黛玉".into()],
+        chars: None,
+    };
+    let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+    serde_json::to_writer(&mut gz, &p).unwrap();
+    std::fs::write(&profile, gz.finish().unwrap()).unwrap();
+
+    let mut d = Driver::new();
+    let mut r = d.open(book.to_str().unwrap());
+    r.settings = Settings::default();
+    r.go_chapter(0, Target::Offset(0));
+    d.ready(&mut r);
+    let root = dir.join("dictionaries");
+    import_test_dict(
+        dir,
+        &root,
+        "0000000000000001",
+        &[
+            (
+                "index.json",
+                r#"{"title":"Test","revision":"1","format":3}"#,
+            ),
+            (
+                "term_bank_1.json",
+                r#"[["林","lín","","",1,["forest"],1,""],["笑","xiào","","",1,["to laugh"],2,""],["山川","shānchuān","","",1,["mountains and rivers"],3,""]]"#,
+            ),
+        ],
+    );
+    d.dict.popup = Some(popup::Popup::with_root(&d.ctx, None, root));
+    // Anki against nothing (a closed port): nothing is written anywhere.
+    d.dict.settings.anki = anki::CardSettings {
+        url: "http://127.0.0.1:9".into(),
+        deck: "Test".into(),
+        model: "Basic".into(),
+        fields: vec![
+            ("Front".into(), "{expression}".into()),
+            ("Reading".into(), "{reading}".into()),
+            ("Back".into(), "{main-definition}".into()),
+            (
+                "Sentence".into(),
+                "{cloze-prefix}<b>{cloze-body}</b>{cloze-suffix}".into(),
+            ),
+        ],
+        ..Default::default()
+    };
+    let anki_cfg = d.dict.settings.anki.clone();
+    d.popup_mut().sync_cards(&anki_cfg);
+    let since = Instant::now();
+    while !d.popup().has_terms() {
+        d.frame(&mut r, vec![]);
+        assert!(since.elapsed().as_secs() < 10, "no dictionary");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    // The popup is in use: the app is asked for the book's word data.
+    d.frame(&mut r, vec![]);
+    assert!(r.wants_word_setup());
+    r.set_word_setup(words::Setup {
+        profile,
+        ..Default::default()
+    });
+    d.frame(&mut r, vec![]);
+    assert!(!r.wants_word_setup());
+
+    let shift = egui::Modifiers::SHIFT;
+    let point = |d: &mut Driver, r: &mut Reader, src: u32, ok: &dyn Fn(&Heads) -> bool| {
+        let at = displayed_char(r, src).center();
+        let since = Instant::now();
+        loop {
+            d.frame_with(r, vec![egui::Event::PointerMoved(at)], shift);
+            let heads = popup_heads(d.popup());
+            if ok(&heads) {
+                return heads;
+            }
+            assert!(
+                since.elapsed().as_secs() < 60,
+                "pointing at {src}: {heads:?}, words error {:?}",
+                r.popup_words.error()
+            );
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    };
+    // 山川 is in the dictionary: as before.
+    let heads = point(&mut d, &mut r, 6, &|h| {
+        h.first().is_some_and(|g| g.0 == "山川")
+    });
+    assert!(heads.iter().all(|g| !g.1), "{heads:?}");
+    // 黛, inside 林黛玉: the name from its first character, then 林.
+    let heads = point(&mut d, &mut r, 1, &|h| h.first().is_some_and(|g| g.1));
+    assert_eq!(
+        heads,
+        [("林黛玉".to_owned(), true), ("林".to_owned(), false)]
+    );
+    assert_eq!(d.popup().highlight(0), Some((0, 3)));
+
+    // A reading and a definition typed in its boxes.
+    d.idle(&mut r, 3);
+    let boxes = d.popup().typed_rects.clone();
+    assert_eq!(boxes.len(), 2, "the reading and definition boxes");
+    for (b, text) in boxes.iter().zip(["Lín Dàiyù", "Lin Daiyu, the heroine"]) {
+        d.click(&mut r, b.center());
+        d.frame(&mut r, vec![egui::Event::Text(text.into())]);
+    }
+    assert_eq!(
+        d.popup().typed.get("林黛玉"),
+        Some(&anki::Typed {
+            reading: "Lín Dàiyù".into(),
+            definition: "Lin Daiyu, the heroine".into(),
+        })
+    );
+    // Shift (a capital) while typing looks nothing up on the page.
+    let mountains = displayed_char(&r, 6).center();
+    for _ in 0..5 {
+        d.frame_with(&mut r, vec![egui::Event::PointerMoved(mountains)], shift);
+    }
+    assert_eq!(popup_heads(d.popup())[0].0, "林黛玉");
+    d.frame(&mut r, vec![egui::Event::Text("!".into())]);
+    assert_eq!(
+        d.popup().typed["林黛玉"].definition,
+        "Lin Daiyu, the heroine!"
+    );
+    d.idle(&mut r, 2);
+    d.snap("unlisted-word");
+
+    // Its + makes the card from the name and what was typed.
+    let g = d.popup().levels[0].result.groups[0].clone();
+    d.popup_mut().cards.set_status(&g, anki::Status::CanAdd);
+    d.idle(&mut r, 2);
+    let plus = d.popup().levels[0].drawn.0[0].center();
+    d.frame(&mut r, vec![egui::Event::PointerMoved(plus)]);
+    d.click(&mut r, plus);
+    let src = d.popup().cards.last_add.clone().expect("+ asked to add");
+    assert_eq!(
+        anki::note_fields(&anki_cfg, &src, "Names"),
+        [
+            ("Front".to_owned(), "林黛玉".to_owned()),
+            ("Reading".to_owned(), "Lín Dàiyù".to_owned()),
+            ("Back".to_owned(), "Lin Daiyu, the heroine!".to_owned()),
+            (
+                "Sentence".to_owned(),
+                "<b>林黛玉</b>笑道：山川日月都好。".to_owned()
+            ),
+        ]
+    );
+    assert_eq!(src.spot.map(|s| s.src), Some(0));
+    // ✓ marks the name known.
+    d.popup_mut().toggle_first_known();
+    assert_eq!(
+        d.popup_mut().take_known_toggles(),
+        [("林黛玉".to_owned(), true)]
+    );
+    r.close(&d.ctx);
+}
+
+/// Words no dictionary has, in a real book: every word of the first page of
+/// chapter `READER_SPINE` pointed at in turn (`READER_EPUB`, its word data
+/// `READER_PROFILE`, the dictionaries in `READER_DICT_ROOT`, opened read
+/// only). Prints the words shown as entries of their own and the slowest
+/// lookup frame; the popup's segmenter is never CKIP. PNGs of the first
+/// three in `READER_OUT`.
+#[test]
+#[ignore]
+fn unlisted_words_real() {
+    let book = env("READER_EPUB").expect("set READER_EPUB");
+    let profile = std::path::PathBuf::from(env("READER_PROFILE").expect("set READER_PROFILE"));
+    let root = std::path::PathBuf::from(env("READER_DICT_ROOT").expect("set READER_DICT_ROOT"));
+    let mut d = Driver::new();
+    d.size = vec2(1400.0, 900.0);
+    let mut r = d.open(&book);
+    r.settings = Settings::default();
+    let spine = env("READER_SPINE")
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(5);
+    r.go_chapter(spine, Target::Offset(0));
+    d.ready(&mut r);
+    d.dict.popup = Some(popup::Popup::with_root(&d.ctx, None, root));
+    let since = Instant::now();
+    while !d.popup().has_terms() {
+        d.frame(&mut r, vec![]);
+        assert!(since.elapsed().as_secs() < 30, "no dictionary");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    d.frame(&mut r, vec![]);
+    assert!(r.wants_word_setup());
+    r.set_word_setup(words::Setup {
+        profile,
+        ..Default::default()
+    });
+    let page = r.layouts[&r.spine].page_src(r.probe.sides[0].0);
+    let t = Instant::now();
+    while !(page.start..page.end).any(|s| r.popup_word(s).is_some()) {
+        d.frame(&mut r, vec![]);
+        assert!(
+            r.popup_words.error().is_none(),
+            "{:?}",
+            r.popup_words.error()
+        );
+        assert!(t.elapsed().as_secs() < 120, "the page was never cut");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    let kind = r.popup_words.segmenter();
+    eprintln!("page cut after {:?} with {kind:?}", t.elapsed());
+    assert_ne!(kind, Some(hanstat::segment::SegmenterKind::Ckip));
+    let ch = r.chapter(r.spine).unwrap();
+    let shift = egui::Modifiers::SHIFT;
+    let (mut unlisted, mut listed, mut worst) = (Vec::new(), 0, std::time::Duration::ZERO);
+    let mut src = page.start;
+    while src < page.end {
+        let Some(w) = r.popup_word(src) else {
+            src += 1;
+            continue;
+        };
+        let word: String = ch.chars[w.start as usize..w.end as usize].iter().collect();
+        // The word's last character: from inside it, as a reader may point.
+        let at = displayed_char(&r, w.end - 1).center();
+        d.popup_mut().close();
+        let t = Instant::now();
+        d.frame_with(&mut r, vec![egui::Event::PointerMoved(at)], shift);
+        worst = worst.max(t.elapsed());
+        let first = d
+            .popup()
+            .levels
+            .first()
+            .and_then(|l| l.result.groups.first());
+        match first {
+            Some(g) if g.is_unlisted() => {
+                assert_eq!(g.headword, word);
+                assert_eq!(
+                    d.popup().highlight(r.spine),
+                    Some((w.start, word.chars().count()))
+                );
+                if unlisted.len() < 3 {
+                    d.idle(&mut r, 2);
+                    d.snap(&format!("unlisted-real-{}", unlisted.len()));
+                }
+                unlisted.push(word);
+            }
+            _ => listed += 1,
+        }
+        src = w.end;
+    }
+    eprintln!(
+        "{} words in no dictionary, {listed} in one; slowest lookup frame {worst:?}: {unlisted:?}",
+        unlisted.len()
+    );
+    r.close(&d.ctx);
+}
+
 /// Popups of words picked by hand, to look at: `READER_WORDS` (comma-
 /// separated) are shown over the first page, all dictionaries open, one PNG
 /// each in `READER_OUT`.

@@ -474,6 +474,11 @@ pub struct Reader {
     notice_clicked: bool,
     /// The words marked on the pages.
     words: words::Words,
+    /// The book's words as the popup offers those no dictionary has: cut as
+    /// the marks are, but never with CKIP (LTP instead).
+    popup_words: words::Words,
+    /// The popup has dictionaries: its words are wanted.
+    popup_words_wanted: bool,
     /// Ctrl+F: the search sidebar and its results.
     search: search::Search,
     /// A search result is shown: where reading was. Until Back (or "Keep
@@ -631,8 +636,13 @@ impl Reader {
         let dirty = crate::reading_stats::is_hidden_recent(&book_id);
         let chapter_names = chapter_labels(&epub, &toc_labels);
         let words = words::Words::new(chapters.clone(), chapters_built.clone(), traditional, ctx);
+        let popup_words =
+            words::Words::new(chapters.clone(), chapters_built.clone(), traditional, ctx)
+                .without_ckip();
         Ok(Reader {
             words,
+            popup_words,
+            popup_words_wanted: false,
             search,
             peek: None,
             search_hit: None,
@@ -1241,22 +1251,45 @@ impl Reader {
     /// The app's known words (for marking words on the pages), each frame.
     pub fn set_known(&mut self, known: Option<&Arc<hanstat::anki::Knowledge>>) {
         self.words.set_known(known);
+        self.popup_words.set_known(known);
     }
 
     /// The words in Anki alone, each frame (`None`: not used), for the marks
     /// on the pages; `pending`: the collection is still being read.
     pub fn set_anki(&mut self, anki: Option<&Arc<hanstat::anki::Knowledge>>, pending: bool) {
         self.words.set_anki(anki, pending);
+        self.popup_words.set_anki(anki, pending);
     }
 
-    /// Words are to be marked and the app hasn't given the book's word data
-    /// yet ([`Self::set_word_setup`]).
+    /// The app hasn't given the book's word data yet
+    /// ([`Self::set_word_setup`]): for the marks, and for the popup's words
+    /// no dictionary has.
     pub fn wants_word_setup(&self) -> bool {
         self.words.wants_setup(self.settings.words.mode)
+            || (self.popup_words_wanted && self.popup_words.needs_setup())
     }
 
     pub fn set_word_setup(&mut self, s: WordSetup) {
+        self.popup_words.set_setup(s.clone());
         self.words.set_setup(s);
+    }
+
+    /// The popup is in use: its words are cut around `range` of the
+    /// chapter shown (the pages, or the lines, shown).
+    fn want_popup_words(&mut self, app_dict: &mut AppDict, range: std::ops::Range<u32>) {
+        if !app_dict.popup_mut().is_some_and(|d| d.has_terms()) || range.is_empty() {
+            return;
+        }
+        self.popup_words_wanted = true;
+        if self.popup_words.run() {
+            self.popup_words.want(self.spine, range);
+        }
+    }
+
+    /// The book's word around character `src` of the chapter shown, as the
+    /// popup's words cut it.
+    fn popup_word(&self, src: u32) -> Option<std::ops::Range<u32>> {
+        self.popup_words.word_around(self.spine, src)
     }
 
     /// Information needed by [`AppDict::finish_frame`] after the reader (and
@@ -1590,6 +1623,7 @@ impl Reader {
         if let Some(dict) = app_dict.popup_mut() {
             for w in dict.cards.take_added() {
                 self.words.add_new(&w);
+                self.popup_words.add_new(&w);
             }
         }
         self.translator.poll();
@@ -2167,7 +2201,8 @@ impl Reader {
                     spine: self.spine,
                     src,
                 };
-                dict.point(spot, &ch.chars, lookup_key, now, &ctx);
+                let word = self.popup_word(src);
+                dict.point(spot, &ch.chars, lookup_key, now, &ctx, word);
             }
             if hovered_blurred_spoiler.is_some() {
                 resp.clone().on_hover_text_at_pointer("Click to reveal this spoiler");
@@ -2184,15 +2219,21 @@ impl Reader {
                 .frame(&self.settings.words)
                 .then(|| self.chapter(self.spine))
                 .flatten();
-            if marked.is_some() {
+            let shown_src = {
                 let mut shown = sides
                     .iter()
                     .map(|s| l.page_src(s.0))
                     .filter(|r| !r.is_empty());
-                if let Some(first) = shown.next() {
+                shown.next().map(|first| {
                     let end = shown.next_back().map_or(first.end, |r| r.end);
-                    self.words.want(self.spine, first.start..end);
+                    first.start..end
+                })
+            };
+            if let Some(r) = shown_src {
+                if marked.is_some() {
+                    self.words.want(self.spine, r.clone());
                 }
+                self.want_popup_words(app_dict, r);
             }
             for side in 0..step {
                 let page_rect = g.pages[side];
@@ -3291,9 +3332,18 @@ impl Reader {
         }
         self.contents_shown = menu.inner.is_some();
         if copy_toc {
-            let text = format_toc(&self.epub.toc, &self.toc_labels);
+            // Lengths are counted once every chapter is laid out.
+            let lengths = self.toc_lengths();
+            let text = format_toc(&self.epub.toc, &self.toc_labels, lengths.as_deref());
             ui.ctx().copy_text(text);
-            self.show_status(ui.ctx(), "Table of contents copied");
+            self.show_status(
+                ui.ctx(),
+                if lengths.is_some() {
+                    "Table of contents copied with lengths"
+                } else {
+                    "Table of contents copied (lengths are still being counted)"
+                },
+            );
         }
         if let Some(i) = go {
             let e = self.epub.toc[i].clone();
@@ -3924,10 +3974,20 @@ fn toc_labels(toc: &[epub::TocEntry]) -> Vec<String> {
 }
 
 /// Format the table of contents as plain text with indentation by depth.
-fn format_toc(toc: &[epub::TocEntry], labels: &[String]) -> String {
+/// The table of contents as text: one entry a line, indented two spaces a
+/// level, then a tab and its length as the menu shows it (once known).
+fn format_toc(toc: &[epub::TocEntry], labels: &[String], lengths: Option<&[usize]>) -> String {
     toc.iter()
         .zip(labels)
-        .map(|(e, label)| format!("{}{}", "  ".repeat(e.depth), label.trim()))
+        .enumerate()
+        .map(|(i, (e, label))| {
+            let mut line = format!("{}{}", "  ".repeat(e.depth), label.trim());
+            if let Some(n) = lengths.and_then(|l| l.get(i)) {
+                line.push('\t');
+                line.push_str(&crate::fmt_int(*n as u64));
+            }
+            line
+        })
         .collect::<Vec<_>>()
         .join("\n")
 }
@@ -5284,8 +5344,12 @@ mod position_tests {
         ];
         let labels = toc_labels(&toc);
         assert_eq!(
-            format_toc(&toc, &labels),
+            format_toc(&toc, &labels, None),
             "第一卷\n  第一章 启程\n    第一节"
+        );
+        assert_eq!(
+            format_toc(&toc, &labels, Some(&[0, 12345, 800])),
+            "第一卷\t0\n  第一章 启程\t12,345\n    第一节\t800"
         );
 
         // 3. Mouse wheel, margin clicks, custom reader shortcuts, and bottom bar toggles.
