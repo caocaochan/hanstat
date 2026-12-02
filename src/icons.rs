@@ -53,6 +53,7 @@ glyphs! {
     COLUMNS = '\u{e546}', "columns";
     CONFETTI = '\u{e81a}', "confetti";
     COPY = '\u{e1ca}', "copy";
+    COPY_SIMPLE = '\u{e1cc}', "copy-simple";
     DOTS_SIX_VERTICAL = '\u{eae2}', "dots-six-vertical";
     DOTS_THREE = '\u{e1fe}', "dots-three";
     DOWNLOAD = '\u{e20c}', "download-simple";
@@ -70,6 +71,7 @@ glyphs! {
     LIST = '\u{e2f0}', "list";
     LIST_CHECKS = '\u{eadc}', "list-checks";
     MAGNIFYING_GLASS = '\u{e30c}', "magnifying-glass";
+    MINUS = '\u{e32a}', "minus";
     MOON = '\u{e330}', "moon";
     PAUSE = '\u{e39e}', "pause";
     PAUSE_CIRCLE = '\u{e3a0}', "pause-circle";
@@ -77,6 +79,7 @@ glyphs! {
     PLAY = '\u{e3d0}', "play";
     SKIP_BACK = '\u{e5a4}', "skip-back";
     SKIP_FORWARD = '\u{e5a6}', "skip-forward";
+    SQUARE = '\u{e45e}', "square";
     STAR = '\u{e46a}', "star";
     STOP = '\u{e46c}', "stop";
     SUN = '\u{e472}', "sun";

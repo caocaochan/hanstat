@@ -1711,11 +1711,7 @@ impl Reader {
         let vertical = self.settings.vertical;
         let base = self.settings.size;
         let footer_h = 34.0;
-        let top_pad = if self.settings.autohide_bar {
-            22.0
-        } else {
-            14.0
-        };
+        let top_pad = 14.0;
         let stage = Rect::from_min_max(
             pos2(area.left(), area.top() + top_pad),
             pos2(

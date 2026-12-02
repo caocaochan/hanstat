@@ -1,5 +1,15 @@
 # Changelog
 
+## [2026.12.02.12] - 2026-12-02
+
+### Changed
+
+- **The toolbar is the title bar (Windows).** The window's own title bar is gone: minimise, maximise/restore and close now sit at the right end of the toolbar, after Import and Export, and of the Reader's menu bar. Drag an empty part of either bar to move the window (Snap and Win+arrow keys work as before), double-click it to maximise or restore, and drag the window's edges or corners to resize it. Win+Z opens Snap layouts and Alt+Space the window menu. macOS and Linux keep the system's title bar.
+
+### Removed
+
+- **Reader: Menu bar: Hide until the pointer is at the top.** The menu bar now holds the window's buttons, so it is always shown.
+
 ## [2026.12.02.11] - 2026-12-02
 
 ### Added

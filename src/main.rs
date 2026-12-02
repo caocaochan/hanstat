@@ -55,6 +55,7 @@ mod shortcuts;
 mod startup;
 mod style_scale;
 mod whats_new;
+mod window_frame;
 
 use library_columns::HistCol;
 use library_stats::StatsState;
@@ -123,6 +124,8 @@ fn main() -> std::process::ExitCode {
                 .with_inner_size([1180.0, 800.0])
                 .with_min_inner_size([760.0, 520.0])
                 .with_drag_and_drop(true)
+                // On Windows the toolbar is the title bar (`window_frame`).
+                .with_decorations(!window_frame::custom())
                 // The Wayland app_id (ignored elsewhere), matching the Flatpak's
                 // .desktop file so the desktop shows its name and icon.
                 .with_app_id("io.github.caocaochan.hanstat")
@@ -4336,6 +4339,7 @@ impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         self.frame_pacer.pace(&ctx, frame);
+        window_frame::resize_edges(&ctx);
         match ctx.cumulative_frame_nr() {
             0 => ctx.request_repaint(),
             1 => self.app_dict.ensure_init(&ctx),
@@ -4595,12 +4599,18 @@ impl eframe::App for App {
         }
 
         let on_home = self.on_home();
-        egui::Panel::top("toolbar").frame(palette::bar(true)).show(ui, |ui| {
+        let toolbar = palette::bar(true);
+        egui::Panel::top("toolbar").frame(toolbar).show(ui, |ui| {
+            window_frame::title_bar(ui, toolbar.inner_margin.sum() * 0.5);
             palette::compact(ui);
             // 💾 Export at the right; the rest fills the space left of it, on
             // more lines when it doesn't fit on one (as in the status bar).
             let row = egui::vec2(ui.available_width(), ui.spacing().interact_size.y);
             ui.allocate_ui_with_layout(row, egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if window_frame::custom() {
+                    window_frame::buttons(ui, toolbar.inner_margin.sum() * 0.5);
+                    ui.separator();
+                }
                 if self.report.is_some() || !self.history.entries.is_empty() {
                     let mut image = None;
                     ui.menu_button(icons::rich(ui, format!("{EXPORT} Export")), |ui| {

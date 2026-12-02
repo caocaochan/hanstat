@@ -180,9 +180,6 @@ struct Settings {
     view_mode: vn::ViewMode,
     /// Visual Novel reading mode settings.
     vn: vn::VnSettings,
-    /// The menu bar shows only with the pointer at the top of the window,
-    /// over the pages, which are laid out as if it weren't there.
-    autohide_bar: bool,
     /// Use the mouse wheel to turn pages / slides.
     mouse_wheel: bool,
     /// Click the left/right margins beside the pages to turn back/forward.
@@ -229,7 +226,6 @@ impl Default for Settings {
             vertical: false,
             view_mode: vn::ViewMode::Pages,
             vn: vn::VnSettings::default(),
-            autohide_bar: false,
             mouse_wheel: true,
             click_margins: true,
             bottom_bar: BottomBarSettings::default(),
@@ -430,12 +426,6 @@ pub struct Reader {
     error: Option<String>,
     status_message: Option<(&'static str, f64)>,
     text_was_focused: bool,
-    /// The hidden menu bar ([`Settings::autohide_bar`]): its height when
-    /// last drawn, the time it shows until, and the notice it last showed
-    /// for.
-    bar_h: f32,
-    bar_until: f64,
-    bar_notice: Option<String>,
     /// The time of this frame, and of the last page turn.
     now: f64,
     turned_at: f64,
@@ -505,6 +495,9 @@ impl Drop for Reader {
         self.stop.store(true, Ordering::Relaxed);
     }
 }
+
+/// The inner margin of the menu bar's frame.
+const BAR_MARGIN: egui::Margin = egui::Margin::symmetric(10, 6);
 
 impl Reader {
     pub fn open(
@@ -708,9 +701,6 @@ impl Reader {
             error: None,
             status_message: None,
             text_was_focused: false,
-            bar_h: 40.0,
-            bar_until: 0.0,
-            bar_notice: None,
             now: 0.0,
             turned_at: 0.0,
             translator: translate::Translator::default(),
@@ -1112,14 +1102,6 @@ impl Reader {
     /// The search sidebar and, while a result is shown, the Back bar.
     fn search_frame(&mut self, ctx: &egui::Context, th: &Theme) {
         let Some(area) = self.page_area else { return };
-        // A hidden menu bar comes out when the pointer is in the strip it
-        // covers (and a little below): the sidebar and the Back bar start
-        // under it, or reaching for them would bring the bar over them.
-        let area = if self.settings.autohide_bar {
-            area.with_min_y((area.top() + self.bar_h + 12.0).min(area.bottom() - 100.0))
-        } else {
-            area
-        };
         let w = self.search.width;
         if let Some(search::Action::Go(h)) =
             self.search.ui(ctx, area, th, &self.chapter_names, self.now)
@@ -1189,19 +1171,10 @@ impl Reader {
             .filter(|l| !l.is_empty())
             .cloned();
         let (mut back, mut keep, mut find) = (false, false, false);
-        // Leave the footer visible when the top bar is hidden.
-        let footer = self
-            .drawn
-            .or(self.last_geom)
-            .filter(|_| self.settings.autohide_bar)
-            .map(|g| g.pages[0].bottom() - g.inset.y * 0.5 - 32.0);
-        let (pivot, at) = match footer {
-            Some(y) => (egui::Align2::CENTER_CENTER, pos2(area.center().x, y)),
-            None => (
-                egui::Align2::CENTER_TOP,
-                pos2(area.center().x, area.top() + 8.0),
-            ),
-        };
+        let (pivot, at) = (
+            egui::Align2::CENTER_TOP,
+            pos2(area.center().x, area.top() + 8.0),
+        );
         let shown = egui::Area::new(egui::Id::unique("reader-back-bar"))
             .order(egui::Order::Middle)
             .pivot(pivot)
@@ -1621,7 +1594,6 @@ impl Reader {
         self.sync_chapter_totals();
         self.images.next_frame();
         self.images.poll(&ctx);
-        let mut open = true;
         app_dict.ensure_init(&ctx);
         app_dict.set_book(&self.epub.title);
         app_dict.poll(&ctx);
@@ -1800,11 +1772,8 @@ impl Reader {
         let lookup_key = app_dict.settings.lookup_key;
         let key_held = ctx.input(|i| lookup_key.held(&i.modifiers));
         let mut geom_for_keys: Option<Geometry> = self.last_geom;
-        let mut play_page = false;
 
-        let bar_frame = egui::Frame::new()
-            .fill(th.bar)
-            .inner_margin(egui::Margin::symmetric(10, 6));
+        let bar_frame = egui::Frame::new().fill(th.bar).inner_margin(BAR_MARGIN);
         #[cfg(test)]
         {
             self.probe.aa = None;
@@ -1812,55 +1781,17 @@ impl Reader {
             self.probe.back_bar = None;
             self.probe.vn_btn = None;
         }
-        if self.settings.autohide_bar {
-            // Over the pages, so they stay where they are whether it shows
-            // or not. The bar's panels and windows keep it shown (the
-            // read-aloud windows are drawn from it); the text menu and VN
-            // backlog don't.
-            let screen = ui.max_rect();
-            let bar_menus = menus_open
-                && (!(text_menu_open || self.vn.backlog_open)
-                    || self.settings_open
-                    || self.stats_open
-                    || self.tts.panel_open
-                    || self.tts.local_window_open()
-                    || self.tts.design_window_open()
-                    || *app_settings_open
-                    || app_dict.cards_setup_open());
-            let shown = self.bar_wanted(&ctx, screen, bar_menus);
-            let t = ctx.animate_bool_with_time(egui::Id::unique("reader-bar-shown"), shown, 0.12);
-            if t > 0.0 {
-                let r = egui::Area::new(egui::Id::unique("reader-bar-overlay"))
-                    .order(egui::Order::Middle)
-                    .fixed_pos(screen.min)
-                    .constrain(false)
-                    .interactable(shown)
-                    .show(&ctx, |ui| {
-                        ui.multiply_opacity(t);
-                        bar_frame
-                            .show(ui, |ui| {
-                                ui.set_width(screen.width() - bar_frame.inner_margin.sum().x);
-                                self.bar(ui, th, app_dict, app_settings_open)
-                            })
-                            .inner
-                    });
-                self.bar_h = r.response.rect.height();
-                #[cfg(test)]
-                {
-                    self.probe.bar = Some(r.response.rect);
-                }
-                (open, play_page) = r.inner;
-            }
-        } else {
-            let r = egui::Panel::top("reader-bar")
-                .frame(bar_frame)
-                .show(ui, |ui| self.bar(ui, th, app_dict, app_settings_open));
-            #[cfg(test)]
-            {
-                self.probe.bar = Some(r.response.rect);
-            }
-            (open, play_page) = r.inner;
+        let r = egui::Panel::top("reader-bar")
+            .frame(bar_frame)
+            .show(ui, |ui| {
+                crate::window_frame::title_bar(ui, bar_frame.inner_margin.sum() * 0.5);
+                self.bar(ui, th, app_dict, app_settings_open)
+            });
+        #[cfg(test)]
+        {
+            self.probe.bar = Some(r.response.rect);
         }
+        let (mut open, play_page) = r.inner;
 
         self.page_layer = None;
         self.allow_screen_lookup = !text_input_busy && self.selection_anchor.is_none();
@@ -2865,39 +2796,6 @@ impl Reader {
         open
     }
 
-    /// Show the hidden menu bar ([`Settings::autohide_bar`]) this frame:
-    /// with the pointer where it is (not while a button is held, so a
-    /// selection dragged up doesn't bring it out), while `menus` (its panels)
-    /// are open, and for a while after either, or after a new notice.
-    fn bar_wanted(&mut self, ctx: &egui::Context, screen: Rect, menus: bool) -> bool {
-        const LINGER: f64 = 0.5;
-        let now = self.now;
-        let shown = now < self.bar_until;
-        match &self.notice {
-            Some(n) if self.bar_notice.as_deref() != Some(n.text.as_str()) => {
-                self.bar_notice = Some(n.text.clone());
-                self.bar_until = self.bar_until.max(now + 4.0);
-            }
-            Some(_) => {}
-            None => self.bar_notice = None,
-        }
-        let (pointer, down) = ctx.input(|i| (i.pointer.hover_pos(), i.pointer.any_down()));
-        // Once out, a little below it too, so it doesn't flicker at its edge.
-        let reach = self.bar_h + if shown { 8.0 } else { 0.0 };
-        let at_top = pointer.is_some_and(|p| screen.contains(p) && p.y < screen.top() + reach);
-        if menus || (at_top && (shown || !down)) {
-            self.bar_until = self.bar_until.max(now + LINGER);
-        }
-        if now < self.bar_until {
-            ctx.request_repaint_after(std::time::Duration::from_secs_f64(
-                self.bar_until - now + 0.01,
-            ));
-            true
-        } else {
-            false
-        }
-    }
-
     /// The menu bar's contents: whether the reader stays open, and whether
     /// to read the page aloud.
     fn bar(
@@ -2925,6 +2823,10 @@ impl Reader {
                 open = false;
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if crate::window_frame::custom() {
+                    crate::window_frame::buttons(ui, BAR_MARGIN.sum() * 0.5);
+                    ui.separator();
+                }
                 let mut gear_tip =
                     format!("Settings & popup dictionary\n{}", app_dict.lookup_hint());
                 let n = app_dict.updates_count();
@@ -3419,7 +3321,6 @@ impl Reader {
                 self.settings.margins,
                 self.settings.vertical,
                 self.settings.spread,
-                self.settings.autohide_bar,
             );
             let before_page = (self.settings.page_width, self.settings.page_height);
             let before_nav = (
@@ -3687,10 +3588,6 @@ impl Reader {
                 if self.settings.view_mode == vn::ViewMode::VisualNovel {
                     self.vn_settings_menu(ui);
                 }
-                ui.label("Menu bar");
-                ui.checkbox(&mut self.settings.autohide_bar, "Hide until the pointer is at the top")
-                    .on_hover_text("The bar then shows over the pages, which stay where they are");
-                ui.end_row();
                 ui.label("Page turning");
                 ui.vertical(|ui| {
                     ui.checkbox(&mut self.settings.mouse_wheel, "Mouse wheel turns pages")
@@ -3786,7 +3683,6 @@ impl Reader {
                 before.6,
                 before.7,
                 before.8,
-                before.9,
             ) != (
                 self.settings.theme.as_str(),
                 self.settings.serif.as_deref(),
@@ -3797,7 +3693,6 @@ impl Reader {
                 self.settings.margins,
                 self.settings.vertical,
                 self.settings.spread,
-                self.settings.autohide_bar,
             ) || before_page != (self.settings.page_width, self.settings.page_height)
                 || before_nav
                     != (
