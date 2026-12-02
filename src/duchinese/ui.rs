@@ -278,6 +278,19 @@ impl DuState {
         let r = self.records.by_path(path)?;
         Some((r.progress(), r.new_chapters(now)))
     }
+
+    /// Bumped whenever the imported books' records change.
+    pub fn records_gen(&self) -> u64 {
+        self.records_gen
+    }
+
+    /// The book at `path` is a DuChinese import that `out` keeps off the
+    /// reading path.
+    pub fn off_path(&self, path: &std::path::Path, out: hanstat::plan::DuChineseOut) -> bool {
+        self.records
+            .by_path(path)
+            .is_some_and(|r| out.leaves_out(r.course.article.is_some()))
+    }
 }
 
 impl App {

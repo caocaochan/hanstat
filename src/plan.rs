@@ -107,6 +107,30 @@ pub enum Objective {
     Peak,
 }
 
+/// Which DuChinese imports the reading path leaves out.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum DuChineseOut {
+    /// Every import is on the path.
+    Nothing,
+    /// Standalone articles are left out; stories and courses stay.
+    #[default]
+    Articles,
+    /// Every DuChinese import is left out.
+    All,
+}
+
+impl DuChineseOut {
+    /// Whether an import (an article, or else a series) is left out.
+    pub fn leaves_out(self, article: bool) -> bool {
+        match self {
+            DuChineseOut::Nothing => false,
+            DuChineseOut::Articles => article,
+            DuChineseOut::All => true,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Params {
     pub study: Study,
@@ -165,6 +189,8 @@ pub struct Settings {
     pub keep_series: bool,
     /// History ids of the books left out of the path.
     pub left_out: Vec<String>,
+    /// DuChinese imports kept off the path altogether.
+    pub duchinese_out: DuChineseOut,
     /// The reading order set by hand (History ids), under the key
     /// [`MANUAL_KEY`] (files from builds that also read Korean and Japanese
     /// books kept one per language); without one the planner orders the books.
@@ -189,6 +215,7 @@ impl Default for Settings {
             read_min_count: 10,
             keep_series: false,
             left_out: Vec::new(),
+            duchinese_out: DuChineseOut::Articles,
             manual: HashMap::new(),
         }
     }
@@ -2155,6 +2182,23 @@ pub fn width_for(lib: &Library, books: &[usize], budget: f64) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn duchinese_out_rule_and_old_files() {
+        use DuChineseOut::*;
+        assert!(!Nothing.leaves_out(true) && !Nothing.leaves_out(false));
+        assert!(Articles.leaves_out(true) && !Articles.leaves_out(false));
+        assert!(All.leaves_out(true) && All.leaves_out(false));
+        // A plan.json from before the setting: articles kept off.
+        let old: Settings = serde_json::from_str(r#"{"mode":"read"}"#).unwrap();
+        assert_eq!(old.duchinese_out, Articles);
+        let s = Settings {
+            duchinese_out: All,
+            ..Settings::default()
+        };
+        let back: Settings = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
+        assert_eq!(back.duchinese_out, All);
+    }
     use std::collections::HashMap;
 
     fn profile(id: &str, words: &[(&str, u32)], names: &[&str]) -> (String, Profile) {

@@ -1339,6 +1339,9 @@ struct PlanState {
     /// History ids of the books with a profile but no word positions beside
     /// it, and what they were listed for.
     no_positions: Option<((u64, usize), HashSet<String>)>,
+    /// History ids of the DuChinese imports kept off the path, and what they
+    /// were listed for (records, profiles, History length, the setting).
+    du_out: Option<(DuOutKey, HashSet<String>)>,
     /// The library last built, what from, and the files read for it.
     lib: Option<PlanLib>,
     /// What `result`, or the running job, was computed from.
@@ -1348,6 +1351,10 @@ struct PlanState {
     /// When the last plan was started (`egui` time).
     started: f64,
 }
+
+/// What [`PlanState::du_out`] was listed for: the DuChinese records'
+/// generation, `profiles_version`, the History's length and the setting.
+type DuOutKey = (u64, u64, usize, plan::DuChineseOut);
 
 /// A plan being made in the background.
 struct PlanJob {
@@ -3809,6 +3816,34 @@ impl App {
             {
                 self.reset_stats = true;
             }
+            ui.separator();
+            ui.strong("Reading path");
+            ui.horizontal_wrapped(|ui| {
+                ui.label("Keep off the path from DuChinese:");
+                let out = &mut self.plan.settings.duchinese_out;
+                let mut changed = false;
+                for (v, label, hover) in [
+                    (plan::DuChineseOut::Nothing, "Nothing", "Every DuChinese import is on the path"),
+                    (
+                        plan::DuChineseOut::Articles,
+                        "Articles",
+                        "Single articles stay off the path; stories and courses are on it",
+                    ),
+                    (plan::DuChineseOut::All, "Everything", "No DuChinese import is on the path"),
+                ] {
+                    changed |= ui.radio_value(out, v, label).on_hover_text(hover).changed();
+                }
+                if changed && let Err(e) = self.plan.settings.save() {
+                    self.plan.error = Some(e);
+                }
+            });
+            ui.label(
+                RichText::new(
+                    "Books kept off stay in the Library and its Stats, and can still be opened and marked read.",
+                )
+                .weak()
+                .small(),
+            );
             ui.separator();
             self.shortcuts_ui(ui);
             ui.separator();
@@ -8525,6 +8560,35 @@ impl App {
         ids
     }
 
+    /// History ids of the DuChinese imports the reading path leaves out
+    /// ([`plan::Settings::duchinese_out`]).
+    fn plan_du_out(&mut self) -> HashSet<String> {
+        let out = self.plan.settings.duchinese_out;
+        let key = (
+            self.du.records_gen(),
+            self.profiles_version,
+            self.history.entries.len(),
+            out,
+        );
+        if let Some((k, ids)) = &self.plan.du_out
+            && *k == key
+        {
+            return ids.clone();
+        }
+        let ids: HashSet<String> = if out == plan::DuChineseOut::Nothing {
+            HashSet::new()
+        } else {
+            self.history
+                .entries
+                .iter()
+                .filter(|e| self.du.off_path(&e.path, out))
+                .map(|e| e.id.clone())
+                .collect()
+        };
+        self.plan.du_out = Some((key, ids.clone()));
+        ids
+    }
+
     /// History ids of the books with a profile but no [`profile::Positions`]
     /// file beside it (analysed before they were kept).
     fn plan_no_positions(&mut self) -> HashSet<String> {
@@ -9761,13 +9825,17 @@ impl App {
             ));
         }
 
-        let have = self.plan_have();
+        // DuChinese imports kept off the path are not in it at all: not
+        // planned, not listed as left out or as missing word data.
+        let du_out = self.plan_du_out();
+        let mut have = self.plan_have();
+        have.retain(|id| !du_out.contains(id));
         let have_set: HashSet<&str> = have.iter().map(String::as_str).collect();
         let missing: Vec<(String, PathBuf)> = self
             .history
             .entries
             .iter()
-            .filter(|e| !have_set.contains(e.id.as_str()))
+            .filter(|e| !have_set.contains(e.id.as_str()) && !du_out.contains(&e.id))
             .map(|e| (e.title.clone(), e.path.clone()))
             .collect();
         let lib = self.lib_key(have.clone());
@@ -10529,11 +10597,13 @@ impl App {
                 save_settings = false;
                 let have = self.plan_have();
                 let no_positions = self.plan_no_positions();
+                let du_out = self.plan_du_out();
                 let todo: Vec<BatchItem> = self
                     .history
                     .entries
                     .iter()
                     .filter(|e| !have.contains(&e.id) || no_positions.contains(&e.id))
+                    .filter(|e| !du_out.contains(&e.id))
                     .filter(|e| e.path.is_file())
                     .map(Self::library_item)
                     .collect();

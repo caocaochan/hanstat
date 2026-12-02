@@ -1,5 +1,11 @@
 # Changelog
 
+## [2026.12.02.09] - 2026-12-02
+
+### Added
+
+- **Keep DuChinese imports off the reading path (Settings › Reading path).** Choose what to keep off the path from DuChinese: **Nothing**, **Articles** or **Everything**. The default is Articles: single articles stay off the path, while stories and courses stay on it. Books kept off are not planned, listed as left out or reanalysed for the path. They stay in the Library and its Stats, and can still be opened and marked read.
+
 ## [2026.12.02.08] - 2026-12-02
 
 ### Added
