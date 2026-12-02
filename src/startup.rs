@@ -1,6 +1,7 @@
 //! Startup resilience, crash logging, native Windows error dialogs, and
 //! system/graphics diagnostics for the Settings window.
 
+use eframe::egui;
 use eframe::egui_wgpu::{SurfaceConfig, WgpuConfiguration, WgpuSetup, WgpuSetupCreateNew};
 use eframe::wgpu;
 use std::cell::{Cell, RefCell};
@@ -9,6 +10,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
+use std::time::{Duration, Instant};
 
 /// Maximum size of `crash.log` before older entries are trimmed on append.
 const MAX_CRASH_LOG_BYTES: u64 = 256 * 1024;
@@ -296,6 +298,7 @@ pub(crate) struct GpuAttempt {
     pub power_preference: Option<wgpu::PowerPreference>,
     pub software_only: bool,
     pub vsync: bool,
+    pub present_mode: wgpu::PresentMode,
     pub relaxed_limits: bool,
 }
 
@@ -304,13 +307,16 @@ impl GpuAttempt {
         self.fallback_name.unwrap_or("default")
     }
 
+    /// True when the swapchain uses non-blocking tear-free presentation
+    /// (`Mailbox`) and the app paces animations/pointer motion to the display's
+    /// refresh rate in software (Windows DX12 with vsync on).
+    pub(crate) fn paces_frames(&self) -> bool {
+        self.vsync && self.present_mode == wgpu::PresentMode::Mailbox
+    }
+
     pub(crate) fn to_wgpu_configuration(&self) -> WgpuConfiguration {
         let surface = SurfaceConfig {
-            present_mode: if self.vsync {
-                wgpu::PresentMode::AutoVsync
-            } else {
-                wgpu::PresentMode::AutoNoVsync
-            },
+            present_mode: self.present_mode,
             // One queued frame, not HIGH_THROUGHPUT's two: with vsync each
             // queued frame waits a whole refresh, so two made input feel ~2
             // frames late. egui-wgpu still raises it to 2 while resizing.
@@ -344,29 +350,81 @@ impl GpuAttempt {
 ///
 /// `vsync` (the Settings window's choice) applies to the default attempt;
 /// fallbacks always wait for vsync.
+///
+/// On Windows, the default attempt uses DirectX 12 instead of wgpu's default
+/// Vulkan pick: NVIDIA's Windows Vulkan driver layers `VkSwapchainKHR` onto an
+/// internal DXGI swapchain that queues 3–4+ frames even with
+/// `desired_maximum_frame_latency = 1`. With vsync on, DX12 uses tear-free
+/// `PresentMode::Mailbox` (`Present(0, 0)`) paired with [`FramePacer`] so
+/// scrolling stays under 1 frame of latency, dragging the window never blocks
+/// `WM_MOVE`, and hover/scroll animations stay paced to the monitor's refresh
+/// rate without coil whine.
 pub(crate) fn gpu_attempts(has_backend_override: bool, vsync: bool) -> Vec<GpuAttempt> {
-    let mut attempts = vec![GpuAttempt {
+    if has_backend_override {
+        return vec![GpuAttempt {
+            fallback_name: None,
+            backends: None,
+            power_preference: None,
+            software_only: false,
+            vsync,
+            present_mode: if vsync {
+                wgpu::PresentMode::AutoVsync
+            } else {
+                wgpu::PresentMode::AutoNoVsync
+            },
+            relaxed_limits: false,
+        }];
+    }
+    #[cfg(windows)]
+    let default = GpuAttempt {
+        fallback_name: None,
+        backends: Some(wgpu::Backends::DX12),
+        power_preference: None,
+        software_only: false,
+        vsync,
+        present_mode: if vsync {
+            wgpu::PresentMode::Mailbox
+        } else {
+            wgpu::PresentMode::AutoNoVsync
+        },
+        relaxed_limits: false,
+    };
+    #[cfg(not(windows))]
+    let default = GpuAttempt {
         fallback_name: None,
         backends: None,
         power_preference: None,
         software_only: false,
         vsync,
+        present_mode: if vsync {
+            wgpu::PresentMode::AutoVsync
+        } else {
+            wgpu::PresentMode::AutoNoVsync
+        },
         relaxed_limits: false,
-    }];
-    if has_backend_override {
-        return attempts;
-    }
+    };
+    let mut attempts = vec![default];
     #[cfg(windows)]
     {
-        // Try DirectX 12 on the low-power adapter (avoids broken Vulkan layers
-        // and hybrid discrete GPU issues), then OpenGL, then Windows' built-in
-        // software renderer (WARP / Microsoft Basic Render Driver).
+        // Fall back to low-power DirectX 12 with relaxed limits (handles
+        // hybrid/discrete GPU issues), then Vulkan, OpenGL, and Windows'
+        // built-in software renderer (WARP / Microsoft Basic Render Driver).
         attempts.push(GpuAttempt {
-            fallback_name: Some("DirectX 12"),
+            fallback_name: Some("DirectX 12 (compatibility)"),
             backends: Some(wgpu::Backends::DX12),
             power_preference: Some(wgpu::PowerPreference::LowPower),
             software_only: false,
             vsync: true,
+            present_mode: wgpu::PresentMode::AutoVsync,
+            relaxed_limits: true,
+        });
+        attempts.push(GpuAttempt {
+            fallback_name: Some("Vulkan"),
+            backends: Some(wgpu::Backends::VULKAN),
+            power_preference: Some(wgpu::PowerPreference::LowPower),
+            software_only: false,
+            vsync: true,
+            present_mode: wgpu::PresentMode::AutoVsync,
             relaxed_limits: true,
         });
         attempts.push(GpuAttempt {
@@ -375,6 +433,7 @@ pub(crate) fn gpu_attempts(has_backend_override: bool, vsync: bool) -> Vec<GpuAt
             power_preference: Some(wgpu::PowerPreference::LowPower),
             software_only: false,
             vsync: true,
+            present_mode: wgpu::PresentMode::AutoVsync,
             relaxed_limits: true,
         });
         attempts.push(GpuAttempt {
@@ -383,6 +442,7 @@ pub(crate) fn gpu_attempts(has_backend_override: bool, vsync: bool) -> Vec<GpuAt
             power_preference: Some(wgpu::PowerPreference::LowPower),
             software_only: true,
             vsync: true,
+            present_mode: wgpu::PresentMode::AutoVsync,
             relaxed_limits: true,
         });
     }
@@ -394,6 +454,7 @@ pub(crate) fn gpu_attempts(has_backend_override: bool, vsync: bool) -> Vec<GpuAt
             power_preference: Some(wgpu::PowerPreference::LowPower),
             software_only: false,
             vsync: true,
+            present_mode: wgpu::PresentMode::AutoVsync,
             relaxed_limits: true,
         });
         attempts.push(GpuAttempt {
@@ -402,6 +463,7 @@ pub(crate) fn gpu_attempts(has_backend_override: bool, vsync: bool) -> Vec<GpuAt
             power_preference: Some(wgpu::PowerPreference::LowPower),
             software_only: true,
             vsync: true,
+            present_mode: wgpu::PresentMode::AutoVsync,
             relaxed_limits: true,
         });
     }
@@ -413,6 +475,7 @@ pub(crate) fn gpu_attempts(has_backend_override: bool, vsync: bool) -> Vec<GpuAt
             power_preference: Some(wgpu::PowerPreference::LowPower),
             software_only: false,
             vsync: true,
+            present_mode: wgpu::PresentMode::AutoVsync,
             relaxed_limits: true,
         });
     }
@@ -682,6 +745,275 @@ fn show_error_dialog(title: &str, message: &str) {
     }
 }
 
+/// Default refresh interval when the OS doesn't report one (60 Hz).
+const DEFAULT_REFRESH_INTERVAL: Duration = Duration::from_nanos(16_666_667);
+/// Minimum interval for continuous pointer-motion pacing (240 Hz cap).
+const MIN_POINTER_INTERVAL: Duration = Duration::from_nanos(4_166_667);
+/// How often to re-query the current monitor's refresh rate while stationary.
+const REFRESH_RECHECK_INTERVAL: Duration = Duration::from_secs(2);
+
+/// Classification of what triggered a frame, used by [`FramePacer`] when
+/// running with non-blocking `PresentMode::Mailbox`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum FrameKind {
+    /// Window move/resize or discrete user input (clicks, wheel notches, keys):
+    /// present immediately so response lands on the very next vblank.
+    Immediate,
+    /// Pure pointer motion (hovering / dragging a scrollbar): pace to 2×
+    /// monitor refresh (capped at 240 Hz) so latency stays <0.5 frame while
+    /// preventing 1,000 Hz mice from causing GPU coil whine.
+    PointerMotion,
+    /// Pure animation / scroll-smoothing / repaint frame with no input: pace to
+    /// the monitor's refresh rate (e.g. 60 Hz / 144 Hz).
+    Animation,
+}
+
+fn classify_frame(geometry_changed: bool, events: &[egui::Event]) -> FrameKind {
+    if geometry_changed {
+        return FrameKind::Immediate;
+    }
+    if events.is_empty() {
+        return FrameKind::Animation;
+    }
+    let only_pointer_motion = events
+        .iter()
+        .all(|e| matches!(e, egui::Event::PointerMoved(_) | egui::Event::MouseMoved(_)));
+    if only_pointer_motion {
+        FrameKind::PointerMotion
+    } else {
+        FrameKind::Immediate
+    }
+}
+
+fn refresh_interval_from_millihertz(mhz: Option<u32>) -> Duration {
+    match mhz {
+        // Guard against bogus driver values (< 30 Hz or > 500 Hz).
+        Some(hz) if (30_000..=500_000).contains(&hz) => {
+            Duration::from_nanos(1_000_000_000_000u64 / hz as u64)
+        }
+        _ => DEFAULT_REFRESH_INTERVAL,
+    }
+}
+
+fn target_interval(kind: FrameKind, refresh_interval: Duration) -> Duration {
+    match kind {
+        FrameKind::Immediate => Duration::ZERO,
+        FrameKind::PointerMotion => (refresh_interval / 2)
+            .max(MIN_POINTER_INTERVAL)
+            .min(refresh_interval),
+        FrameKind::Animation => refresh_interval,
+    }
+}
+
+/// Software frame pacer for non-blocking `PresentMode::Mailbox` on Windows.
+///
+/// With `Mailbox`, `IDXGISwapChain3::Present(0, 0)` is tear-free via DWM and
+/// never stalls `WM_MOVE` or builds a multi-frame FIFO queue, but continuous
+/// egui animations (`animate_bool`, `WheelState::Smoothing`) would otherwise
+/// render at 1,000+ FPS and trigger GPU coil whine. This paces animation and
+/// pointer-motion frames with a Windows high-resolution waitable timer that
+/// wakes immediately if fresh input arrives.
+pub(crate) struct FramePacer {
+    enabled: bool,
+    last_frame: Option<Instant>,
+    last_geometry: Option<(Option<egui::Rect>, Option<egui::Rect>)>,
+    refresh_interval: Duration,
+    refresh_checked: Option<Instant>,
+    #[cfg(windows)]
+    timer: Option<WaitableTimer>,
+}
+
+impl Default for FramePacer {
+    fn default() -> Self {
+        Self::new(false)
+    }
+}
+
+impl FramePacer {
+    pub(crate) fn new(enabled: bool) -> Self {
+        Self {
+            enabled,
+            last_frame: None,
+            last_geometry: None,
+            refresh_interval: DEFAULT_REFRESH_INTERVAL,
+            refresh_checked: None,
+            #[cfg(windows)]
+            timer: if enabled { WaitableTimer::new() } else { None },
+        }
+    }
+
+    pub(crate) fn pace(&mut self, ctx: &egui::Context, frame: &eframe::Frame) {
+        if !self.enabled {
+            return;
+        }
+        let now = Instant::now();
+        let (geometry, kind) = ctx.input(|i| {
+            let vp = i.viewport();
+            let geom = (vp.outer_rect, vp.inner_rect);
+            let moved_or_resized = self.last_geometry.is_some_and(|prev| prev != geom);
+            (geom, classify_frame(moved_or_resized, &i.events))
+        });
+        let moved_or_resized = self.last_geometry.is_some_and(|prev| prev != geometry);
+        self.last_geometry = Some(geometry);
+
+        // Refresh the monitor's Hz when first run, after moving windows
+        // (possible cross-monitor drag), or periodically.
+        let need_refresh = moved_or_resized
+            || self
+                .refresh_checked
+                .is_none_or(|t| now.saturating_duration_since(t) >= REFRESH_RECHECK_INTERVAL);
+        if need_refresh {
+            let mhz = frame
+                .winit_window()
+                .and_then(|w| w.current_monitor())
+                .and_then(|m| m.refresh_rate_millihertz());
+            self.refresh_interval = refresh_interval_from_millihertz(mhz);
+            self.refresh_checked = Some(now);
+        }
+
+        let interval = target_interval(kind, self.refresh_interval);
+        if interval.is_zero() {
+            self.last_frame = Some(now);
+            return;
+        }
+        let Some(prev) = self.last_frame else {
+            self.last_frame = Some(now);
+            return;
+        };
+        let deadline = prev + interval;
+        let Some(remaining) = deadline.checked_duration_since(now) else {
+            self.last_frame = Some(now);
+            return;
+        };
+        if remaining < Duration::from_micros(500) {
+            self.last_frame = Some(now);
+            return;
+        }
+
+        let woke_on_timer = self.wait(remaining, kind);
+        let after = Instant::now();
+        // Anchor to `deadline` when woken cleanly by the timer so small OS
+        // timer overshoots (~0.3 ms) don't drift steady-state FPS below Hz.
+        if woke_on_timer
+            && after >= deadline
+            && after.saturating_duration_since(deadline) < Duration::from_millis(4)
+        {
+            self.last_frame = Some(deadline);
+        } else {
+            self.last_frame = Some(after);
+        }
+    }
+
+    #[cfg(windows)]
+    fn wait(&self, remaining: Duration, kind: FrameKind) -> bool {
+        // Wake immediately on key presses or mouse clicks/wheel (and on mouse
+        // movement too when we're only pacing an idle animation frame).
+        const QS_KEY: u32 = 0x0001;
+        const QS_MOUSEMOVE: u32 = 0x0002;
+        const QS_MOUSEBUTTON: u32 = 0x0004;
+        let wake_mask = match kind {
+            FrameKind::Animation => QS_KEY | QS_MOUSEMOVE | QS_MOUSEBUTTON,
+            FrameKind::PointerMotion => QS_KEY | QS_MOUSEBUTTON,
+            FrameKind::Immediate => return false,
+        };
+        if let Some(timer) = &self.timer {
+            timer.wait_or_input(remaining, wake_mask)
+        } else {
+            std::thread::sleep(remaining);
+            true
+        }
+    }
+
+    #[cfg(not(windows))]
+    fn wait(&self, remaining: Duration, _kind: FrameKind) -> bool {
+        std::thread::sleep(remaining);
+        true
+    }
+}
+
+#[cfg(windows)]
+struct WaitableTimer {
+    handle: windows_sys::Win32::Foundation::HANDLE,
+}
+
+#[cfg(windows)]
+impl WaitableTimer {
+    fn new() -> Option<Self> {
+        use windows_sys::Win32::System::Threading::{
+            CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, CreateWaitableTimerExW,
+            SYNCHRONIZATION_SYNCHRONIZE, TIMER_MODIFY_STATE,
+        };
+        let access = TIMER_MODIFY_STATE | SYNCHRONIZATION_SYNCHRONIZE;
+        // High-resolution timers (Windows 10 1803+) give ~0.5 ms sleep
+        // precision without altering the global system timer period.
+        // Fall back to a standard waitable timer on older Windows builds.
+        let handle = unsafe {
+            let h = CreateWaitableTimerExW(
+                std::ptr::null(),
+                std::ptr::null(),
+                CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
+                access,
+            );
+            if h.is_null() {
+                CreateWaitableTimerExW(std::ptr::null(), std::ptr::null(), 0, access)
+            } else {
+                h
+            }
+        };
+        if handle.is_null() {
+            None
+        } else {
+            Some(Self { handle })
+        }
+    }
+
+    /// Wait up to `duration` for the timer, waking early if matching UI input
+    /// is available in the thread's message queue. Returns `true` if the timer
+    /// expired, `false` if woken early by input or on error.
+    fn wait_or_input(&self, duration: Duration, wake_mask: u32) -> bool {
+        use windows_sys::Win32::Foundation::{HANDLE, WAIT_OBJECT_0};
+        use windows_sys::Win32::System::Threading::{INFINITE, SetWaitableTimer};
+        #[link(name = "user32")]
+        unsafe extern "system" {
+            fn MsgWaitForMultipleObjectsEx(
+                n_count: u32,
+                p_handles: *const HANDLE,
+                dw_milliseconds: u32,
+                dw_wake_mask: u32,
+                dw_flags: u32,
+            ) -> u32;
+        }
+        const MWMO_INPUTAVAILABLE: u32 = 0x0004;
+        // Relative due time in 100-nanosecond intervals (negative = relative).
+        let due_100ns = -((duration.as_nanos() / 100).clamp(1, i64::MAX as u128) as i64);
+        let ok = unsafe { SetWaitableTimer(self.handle, &due_100ns, 0, None, std::ptr::null(), 0) };
+        if ok == 0 {
+            return false;
+        }
+        let handles = [self.handle];
+        let res = unsafe {
+            MsgWaitForMultipleObjectsEx(
+                1,
+                handles.as_ptr(),
+                INFINITE,
+                wake_mask,
+                MWMO_INPUTAVAILABLE,
+            )
+        };
+        res == WAIT_OBJECT_0
+    }
+}
+
+#[cfg(windows)]
+impl Drop for WaitableTimer {
+    fn drop(&mut self) {
+        // SAFETY: `self.handle` is a valid non-null handle owned by `Self`.
+        unsafe {
+            windows_sys::Win32::Foundation::CloseHandle(self.handle);
+        }
+    }
+}
+
 #[cfg(not(windows))]
 fn show_error_dialog(_title: &str, _message: &str) {}
 
@@ -712,8 +1044,26 @@ mod tests {
         }
         #[cfg(windows)]
         {
+            assert_eq!(default[0].backends, Some(wgpu::Backends::DX12));
+            assert_eq!(default[0].present_mode, wgpu::PresentMode::Mailbox);
+            assert!(default[0].paces_frames());
+            assert_eq!(no_vsync[0].backends, Some(wgpu::Backends::DX12));
+            assert_eq!(no_vsync[0].present_mode, wgpu::PresentMode::AutoNoVsync);
+            assert!(!no_vsync[0].paces_frames());
+            assert_eq!(overridden[0].backends, None);
+            assert_eq!(overridden[0].present_mode, wgpu::PresentMode::AutoVsync);
+            assert!(!overridden[0].paces_frames());
+
             let names: Vec<_> = default.iter().filter_map(|a| a.fallback_name).collect();
-            assert_eq!(names, ["DirectX 12", "OpenGL", "Software renderer"]);
+            assert_eq!(
+                names,
+                [
+                    "DirectX 12 (compatibility)",
+                    "Vulkan",
+                    "OpenGL",
+                    "Software renderer",
+                ]
+            );
             assert!(default.last().unwrap().software_only);
         }
     }
@@ -723,6 +1073,8 @@ mod tests {
         for attempt in gpu_attempts(false, true)
             .iter()
             .chain(&gpu_attempts(false, false))
+            .chain(&gpu_attempts(true, true))
+            .chain(&gpu_attempts(true, false))
         {
             let surface = attempt.to_wgpu_configuration().surface;
             assert_eq!(
@@ -731,13 +1083,127 @@ mod tests {
                 "{}",
                 attempt.label()
             );
-            let want = if attempt.vsync {
-                wgpu::PresentMode::AutoVsync
-            } else {
-                wgpu::PresentMode::AutoNoVsync
-            };
-            assert_eq!(surface.present_mode, want, "{}", attempt.label());
+            assert_eq!(
+                surface.present_mode,
+                attempt.present_mode,
+                "{}",
+                attempt.label()
+            );
+            if !attempt.vsync {
+                assert_eq!(surface.present_mode, wgpu::PresentMode::AutoNoVsync);
+                assert!(!attempt.paces_frames());
+            } else if attempt.fallback_name.is_some() {
+                assert_eq!(surface.present_mode, wgpu::PresentMode::AutoVsync);
+                assert!(!attempt.paces_frames());
+            }
         }
+    }
+
+    #[test]
+    fn frame_pacer_classifies_events_and_intervals() {
+        use egui::{Event, Key, Modifiers, MouseWheelUnit, PointerButton, Pos2, Vec2};
+
+        assert_eq!(classify_frame(true, &[]), FrameKind::Immediate);
+        assert_eq!(classify_frame(false, &[]), FrameKind::Animation);
+        assert_eq!(
+            classify_frame(false, &[Event::PointerMoved(Pos2::new(10.0, 20.0))]),
+            FrameKind::PointerMotion
+        );
+        assert_eq!(
+            classify_frame(
+                false,
+                &[
+                    Event::PointerMoved(Pos2::new(10.0, 20.0)),
+                    Event::MouseMoved(Vec2::new(1.0, 0.0)),
+                ]
+            ),
+            FrameKind::PointerMotion
+        );
+        assert_eq!(
+            classify_frame(
+                false,
+                &[
+                    Event::PointerMoved(Pos2::new(10.0, 20.0)),
+                    Event::PointerButton {
+                        pos: Pos2::new(10.0, 20.0),
+                        button: PointerButton::Primary,
+                        pressed: true,
+                        modifiers: Modifiers::NONE,
+                    },
+                ]
+            ),
+            FrameKind::Immediate
+        );
+        assert_eq!(
+            classify_frame(
+                false,
+                &[Event::MouseWheel {
+                    unit: MouseWheelUnit::Line,
+                    delta: Vec2::new(0.0, -3.0),
+                    phase: egui::TouchPhase::Move,
+                    source: egui::MouseWheelSource::Unknown,
+                    modifiers: Modifiers::NONE,
+                }]
+            ),
+            FrameKind::Immediate
+        );
+        assert_eq!(
+            classify_frame(
+                false,
+                &[Event::Key {
+                    key: Key::PageDown,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: Modifiers::NONE,
+                }]
+            ),
+            FrameKind::Immediate
+        );
+
+        let hz60 = refresh_interval_from_millihertz(Some(60_000));
+        assert!((hz60.as_secs_f64() - 1.0 / 60.0).abs() < 1e-6);
+        assert_eq!(
+            refresh_interval_from_millihertz(None),
+            DEFAULT_REFRESH_INTERVAL
+        );
+        assert_eq!(
+            refresh_interval_from_millihertz(Some(0)),
+            DEFAULT_REFRESH_INTERVAL
+        );
+        assert_eq!(
+            refresh_interval_from_millihertz(Some(1_000_000)),
+            DEFAULT_REFRESH_INTERVAL
+        );
+
+        assert_eq!(target_interval(FrameKind::Immediate, hz60), Duration::ZERO);
+        assert_eq!(target_interval(FrameKind::Animation, hz60), hz60);
+        // 60 Hz -> 120 Hz pointer motion pacing (~8.33 ms).
+        let ptr60 = target_interval(FrameKind::PointerMotion, hz60);
+        assert!((ptr60.as_secs_f64() - 1.0 / 120.0).abs() < 1e-5);
+        // 144 Hz -> capped at 240 Hz (~4.17 ms), never faster.
+        let hz144 = refresh_interval_from_millihertz(Some(144_000));
+        assert_eq!(
+            target_interval(FrameKind::PointerMotion, hz144),
+            MIN_POINTER_INTERVAL
+        );
+        // 360 Hz -> never slower than the display's own refresh rate.
+        let hz360 = refresh_interval_from_millihertz(Some(360_000));
+        assert_eq!(target_interval(FrameKind::PointerMotion, hz360), hz360);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_waitable_timer_sleeps_with_high_resolution() {
+        let timer = WaitableTimer::new().expect("high-res waitable timer available");
+        let start = Instant::now();
+        // Mask 0 so queued thread messages can't wake this unit test early.
+        assert!(timer.wait_or_input(Duration::from_millis(8), 0));
+        let elapsed = start.elapsed();
+        assert!(
+            elapsed >= Duration::from_millis(6) && elapsed < Duration::from_millis(30),
+            "unexpected timer wait: {elapsed:?}"
+        );
     }
 
     #[test]

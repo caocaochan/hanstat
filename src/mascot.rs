@@ -7,11 +7,14 @@
 //! it has a book and a bag of fireflies (囊萤夜读) in place of its instrument,
 //! and more fireflies around it.
 //!
-//! Its pictures are drawn by `docs/mascot/export.mjs`, a row per expression
-//! ([`Row`]) of [`FRAMES`] frames:
-//! - Design 1: `sheet.png` and `night.png`, with lines read by Citrus.
-//! - Design 2: `pipa-day.png` and `pipa-night.png`, with lines read by MascotFemale.
-//! - Design 3: `reed-day.png` and `reed-night.png`, with Design 1's lines.
+//! Its pictures are a row per expression ([`Row`]) of [`FRAMES`] frames:
+//! - Design 1: `sheet.png` and `night.png`, with male lines (Citrus).
+//! - Design 2: `konghou-day.png` and `konghou-night.png`, with female lines (MascotFemale).
+//! - Design 3: `jian-day.png` and `jian-night.png`, with male lines.
+//! - Design 4: `fan-day.png` and `fan-night.png`, with male lines.
+//! - Design 5: `spear-day.png` and `spear-night.png`, with male lines.
+//! - Design 6: `guqin-day.png` and `guqin-night.png`, with female lines.
+//! - Design 7: `archer-day.png` and `archer-night.png`, with female lines.
 
 use crate::palette;
 use crate::reader::{GoalCheer, Voice, clip_secs, say_clip};
@@ -29,15 +32,29 @@ const H: usize = 78;
 /// Frames in a row: one sway of hair and robes.
 const FRAMES: usize = 12;
 
+/// Cropped bounds of Frame 0 used for the compact settings thumbnail picker.
+const THUMB_X: usize = 4;
+const THUMB_Y: usize = 5;
+const THUMB_W: usize = 62;
+const THUMB_H: usize = 71;
+
 /// Sprite sheets by design, and by day and night.
 fn sheet_bytes(design: MascotDesign, night: bool) -> &'static [u8] {
     match (design, night) {
         (MascotDesign::Design1, false) => include_bytes!("../assets/mascot/sheet.png"),
         (MascotDesign::Design1, true) => include_bytes!("../assets/mascot/night.png"),
-        (MascotDesign::Design2, false) => include_bytes!("../assets/mascot/pipa-day.png"),
-        (MascotDesign::Design2, true) => include_bytes!("../assets/mascot/pipa-night.png"),
-        (MascotDesign::Design3, false) => include_bytes!("../assets/mascot/reed-day.png"),
-        (MascotDesign::Design3, true) => include_bytes!("../assets/mascot/reed-night.png"),
+        (MascotDesign::Design2, false) => include_bytes!("../assets/mascot/konghou-day.png"),
+        (MascotDesign::Design2, true) => include_bytes!("../assets/mascot/konghou-night.png"),
+        (MascotDesign::Design3, false) => include_bytes!("../assets/mascot/jian-day.png"),
+        (MascotDesign::Design3, true) => include_bytes!("../assets/mascot/jian-night.png"),
+        (MascotDesign::Design4, false) => include_bytes!("../assets/mascot/fan-day.png"),
+        (MascotDesign::Design4, true) => include_bytes!("../assets/mascot/fan-night.png"),
+        (MascotDesign::Design5, false) => include_bytes!("../assets/mascot/spear-day.png"),
+        (MascotDesign::Design5, true) => include_bytes!("../assets/mascot/spear-night.png"),
+        (MascotDesign::Design6, false) => include_bytes!("../assets/mascot/guqin-day.png"),
+        (MascotDesign::Design6, true) => include_bytes!("../assets/mascot/guqin-night.png"),
+        (MascotDesign::Design7, false) => include_bytes!("../assets/mascot/archer-day.png"),
+        (MascotDesign::Design7, true) => include_bytes!("../assets/mascot/archer-night.png"),
     }
 }
 
@@ -192,8 +209,13 @@ static FEMALE_NIGHT_LINES: &[(&str, &[u8])] = night_lines!("../assets/mascot/fem
 /// Line `i` of day lines and then night lines, in `design`'s voice.
 fn line(design: MascotDesign, i: usize) -> (&'static str, &'static [u8]) {
     let (day, night) = match design {
-        MascotDesign::Design1 | MascotDesign::Design3 => (LINES, NIGHT_LINES),
-        MascotDesign::Design2 => (FEMALE_LINES, FEMALE_NIGHT_LINES),
+        MascotDesign::Design1
+        | MascotDesign::Design3
+        | MascotDesign::Design4
+        | MascotDesign::Design5 => (LINES, NIGHT_LINES),
+        MascotDesign::Design2 | MascotDesign::Design6 | MascotDesign::Design7 => {
+            (FEMALE_LINES, FEMALE_NIGHT_LINES)
+        }
     };
     day.iter().chain(night).nth(i).copied().unwrap_or(day[0])
 }
@@ -234,6 +256,8 @@ struct Art {
 #[derive(Default)]
 pub(crate) struct Mascot {
     art: Option<Art>,
+    /// Cached Frame 0 thumbnails for each design, loaded on demand for the settings picker.
+    previews: Option<[egui::TextureHandle; MascotDesign::ALL.len()]>,
     speech: Option<Speech>,
     /// Lines ([`line`]) not said yet in this round, the next one last: of
     /// [`LINES`], and of [`NIGHT_LINES`].
@@ -316,9 +340,33 @@ fn sheet(design: MascotDesign, night: bool) -> Result<egui::ColorImage, String> 
     Ok(egui::ColorImage::from_rgba_unmultiplied(size, img.as_raw()))
 }
 
+/// Frame 0 cropped neatly for the settings picker thumbnail.
+fn preview_image(design: MascotDesign) -> Result<egui::ColorImage, String> {
+    let img =
+        image::load_from_memory_with_format(sheet_bytes(design, false), image::ImageFormat::Png)
+            .map_err(|e| e.to_string())?
+            .to_rgba8();
+    let mut raw = Vec::with_capacity(THUMB_W * THUMB_H * 4);
+    for y in THUMB_Y..THUMB_Y + THUMB_H {
+        for x in THUMB_X..THUMB_X + THUMB_W {
+            raw.extend_from_slice(&img.get_pixel(x as u32, y as u32).0);
+        }
+    }
+    Ok(egui::ColorImage::from_rgba_unmultiplied(
+        [THUMB_W, THUMB_H],
+        &raw,
+    ))
+}
+
 /// Physical pixels per sprite pixel: whole, so that they all look the same.
 fn scale(pixels_per_point: f32) -> f32 {
     (2.0 * pixels_per_point).round().max(1.0)
+}
+
+/// Physical pixels per sprite pixel for the compact settings thumbnail: whole
+/// so every sprite pixel stays crisp and undistorted on every DPI.
+fn thumb_scale(pixels_per_point: f32) -> f32 {
+    (0.9 * pixels_per_point).round().max(1.0)
 }
 
 /// His top left corner: `at` of the free room, or the lower right corner of
@@ -449,6 +497,93 @@ impl Mascot {
             cheer: true,
         });
         self.quiet_since = Some(now);
+    }
+
+    /// Clickable sprite thumbnails for picking which mascot is shown in the
+    /// settings menu. Returns `true` when the choice changed.
+    pub(crate) fn picker(&mut self, ui: &mut egui::Ui, selected: &mut MascotDesign) -> bool {
+        let previews = self.previews.get_or_insert_with(|| {
+            let ctx = ui.ctx();
+            MascotDesign::ALL.map(|d| {
+                let img = preview_image(d).unwrap_or_else(|_| {
+                    egui::ColorImage::filled([THUMB_W, THUMB_H], Color32::TRANSPARENT)
+                });
+                ctx.load_texture(
+                    format!("mascot-thumb-{}", d.label()),
+                    img,
+                    egui::TextureOptions::NEAREST,
+                )
+            })
+        });
+
+        let ppp = ui.ctx().pixels_per_point();
+        let px = thumb_scale(ppp) / ppp;
+        let sprite_size = vec2(THUMB_W as f32, THUMB_H as f32) * px;
+        let pad = vec2(4.0, 4.0);
+        let tile_size = sprite_size + pad * 2.0;
+        let enabled = ui.is_enabled();
+        let f = palette::cat();
+        let snap = |v: f32| (v * ppp).round() / ppp;
+        let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
+        let tint = if enabled {
+            Color32::WHITE
+        } else {
+            Color32::from_white_alpha(120)
+        };
+
+        let mut changed = false;
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
+            for (i, d) in MascotDesign::ALL.into_iter().enumerate() {
+                let is_selected = *selected == d;
+                let (rect, response) = ui.allocate_exact_size(tile_size, Sense::click());
+                response.widget_info(|| {
+                    egui::WidgetInfo::selected(
+                        egui::Role::RadioButton,
+                        enabled,
+                        is_selected,
+                        d.label(),
+                    )
+                });
+                if response.hovered() && enabled {
+                    ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                }
+                if response.clicked() && !is_selected {
+                    *selected = d;
+                    changed = true;
+                }
+
+                let fill = if is_selected {
+                    Color32::from_rgba_unmultiplied(f.mauve.r(), f.mauve.g(), f.mauve.b(), 36)
+                } else if response.hovered() && enabled {
+                    f.surface0
+                } else {
+                    Color32::TRANSPARENT
+                };
+                let stroke = if is_selected {
+                    Stroke::new(1.5, f.mauve)
+                } else if response.hovered() && enabled {
+                    Stroke::new(1.0, f.surface2)
+                } else {
+                    Stroke::new(1.0, f.surface1)
+                };
+                let p = ui.painter();
+                p.rect(
+                    rect,
+                    CornerRadius::same(8),
+                    fill,
+                    stroke,
+                    egui::StrokeKind::Inside,
+                );
+                let img_min = pos2(
+                    snap(rect.center().x - sprite_size.x * 0.5),
+                    snap(rect.center().y - sprite_size.y * 0.5),
+                );
+                let img_rect = Rect::from_min_size(img_min, sprite_size);
+                p.image(previews[i].id(), img_rect, uv, tint);
+            }
+        });
+        changed
     }
 
     /// Stop talking: he is out of sight. (The goal's sound is the reader's.)
@@ -673,7 +808,17 @@ impl Mascot {
         let [fill, edge, ink, accent] =
             reader.map_or([f.base, f.surface2, f.text, f.mauve], |r| r.colors);
         if row == Row::Flute as usize && !night {
-            notes(&painter, rect.min, px, quiet, accent);
+            match design {
+                MascotDesign::Design1 | MascotDesign::Design2 | MascotDesign::Design6 => {
+                    notes(&painter, rect.min, px, quiet, accent);
+                }
+                MascotDesign::Design3
+                | MascotDesign::Design4
+                | MascotDesign::Design5
+                | MascotDesign::Design7 => {
+                    glints(&painter, rect.min, px, quiet);
+                }
+            }
         }
         if let Some(s) = &self.speech {
             if s.cheer && !night {
@@ -840,7 +985,7 @@ fn fireflies(
     }
 }
 
-/// Notes rising from the flute.
+/// Notes rising from the instrument.
 fn notes(painter: &egui::Painter, o: Pos2, px: f32, t: f64, color: Color32) {
     const NOTE: [&str; 5] = ["..xx.", "..x.x", "..x..", "xxx..", "xxx.."];
     for n in 0..3 {
@@ -848,6 +993,23 @@ fn notes(painter: &egui::Painter, o: Pos2, px: f32, t: f64, color: Color32) {
         if q < 0.86 {
             let x = 8.0 - q * 5.0 + (q * 9.0 + n as f32).sin() * 2.0;
             stamp(painter, o, px, (x, 36.0 - q * 32.0), &NOTE, color);
+        }
+    }
+}
+
+/// Crisp celadon-and-gold sword glints rising during sword meditation.
+fn glints(painter: &egui::Painter, o: Pos2, px: f32, t: f64) {
+    const SMALL: [&str; 3] = [".x.", "xxx", ".x."];
+    const TINY: [&str; 1] = ["x"];
+    let f = palette::cat();
+    let colors = [f.teal, f.sapphire, f.yellow];
+    for n in 0..4 {
+        let q = (t * 0.32 + n as f64 / 4.0).fract() as f32;
+        if q < 0.86 {
+            let x = 14.0 + (n as f32) * 12.0 + (q * 7.0 + n as f32).sin() * 3.0;
+            let y = 55.0 - q * 24.0;
+            let rows: &[&str] = if q > 0.18 && q < 0.65 { &SMALL } else { &TINY };
+            stamp(painter, o, px, (x, y), rows, colors[n % colors.len()]);
         }
     }
 }
@@ -898,14 +1060,12 @@ mod tests {
                     n > 800,
                     "{design:?} night={night} row {row} frame {f}: {n} pixels"
                 );
-                if design == MascotDesign::Design1 {
-                    let cut = (0..W).any(|x| solid(x, 0) || solid(x, H - 1))
-                        || (0..H).any(|y| solid(0, y) || solid(W - 1, y));
-                    assert!(
-                        !cut,
-                        "{design:?} night={night} row {row} frame {f} touches its edge"
-                    );
-                }
+                let cut = (0..W).any(|x| solid(x, 0) || solid(x, H - 1))
+                    || (0..H).any(|y| solid(0, y) || solid(W - 1, y));
+                assert!(
+                    !cut,
+                    "{design:?} night={night} row {row} frame {f} touches its edge"
+                );
             }
         }
     }
@@ -936,15 +1096,23 @@ mod tests {
             LINES.len() + NIGHT_LINES.len(),
             "all different"
         );
-        assert_eq!(line(MascotDesign::Design1, 0), LINES[0]);
-        assert_eq!(line(MascotDesign::Design1, LINES.len()), NIGHT_LINES[0]);
-        assert_eq!(line(MascotDesign::Design2, 0), FEMALE_LINES[0]);
-        assert_eq!(
-            line(MascotDesign::Design2, LINES.len()),
-            FEMALE_NIGHT_LINES[0]
-        );
-        assert_eq!(line(MascotDesign::Design3, 0), LINES[0]);
-        assert_eq!(line(MascotDesign::Design3, LINES.len()), NIGHT_LINES[0]);
+        for d in [
+            MascotDesign::Design1,
+            MascotDesign::Design3,
+            MascotDesign::Design4,
+            MascotDesign::Design5,
+        ] {
+            assert_eq!(line(d, 0), LINES[0], "{d:?}");
+            assert_eq!(line(d, LINES.len()), NIGHT_LINES[0], "{d:?}");
+        }
+        for d in [
+            MascotDesign::Design2,
+            MascotDesign::Design6,
+            MascotDesign::Design7,
+        ] {
+            assert_eq!(line(d, 0), FEMALE_LINES[0], "{d:?}");
+            assert_eq!(line(d, LINES.len()), FEMALE_NIGHT_LINES[0], "{d:?}");
+        }
     }
 
     #[test]
@@ -1174,6 +1342,54 @@ mod tests {
             out.textures_delta.clear();
             assert_eq!(m.art.as_ref().map(|a| a.design), Some(design));
         }
+    }
+
+    #[test]
+    fn picker_renders_thumbnails_and_switches_design() {
+        for d in MascotDesign::ALL {
+            let img = preview_image(d).unwrap();
+            assert_eq!(img.size, [THUMB_W, THUMB_H]);
+            assert!(img.pixels.iter().filter(|p| p.a() > 0).count() > 800);
+        }
+        let ctx = egui::Context::default();
+        palette::install(&ctx);
+        let screen = Rect::from_min_size(Pos2::ZERO, vec2(680.0, 200.0));
+        let mut m = Mascot::default();
+        let mut selected = MascotDesign::Design1;
+        let step = |m: &mut Mascot, selected: &mut MascotDesign, events| {
+            let mut changed = false;
+            let mut out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(screen),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    changed = m.picker(ui, selected);
+                },
+            );
+            out.textures_delta.clear();
+            changed
+        };
+        assert!(!step(&mut m, &mut selected, vec![]));
+        assert!(m.previews.is_some());
+        let click = |m: &mut Mascot, selected: &mut MascotDesign, pos| {
+            let btn = |pressed| egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            step(m, selected, vec![egui::Event::PointerMoved(pos), btn(true)]);
+            step(m, selected, vec![btn(false)])
+        };
+        // Each tile at ppp=1.0 is 70x79 with 6px spacing (stride 76px).
+        assert!(click(&mut m, &mut selected, pos2(115.0, 40.0)));
+        assert_eq!(selected, MascotDesign::Design2);
+        assert!(click(&mut m, &mut selected, pos2(190.0, 40.0)));
+        assert_eq!(selected, MascotDesign::Design3);
+        assert!(click(&mut m, &mut selected, pos2(495.0, 40.0)));
+        assert_eq!(selected, MascotDesign::Design7);
     }
 
     #[test]

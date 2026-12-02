@@ -1,5 +1,18 @@
 # Changelog
 
+## [2026.12.02.07] - 2026-12-02
+
+### Added
+
+- **Six new ancient Chinese mascots (Settings › Mascot).** Replaces Designs 2 and 3 and expands the roster to seven mascots with matching male and female voice lines, plus day and night (`囊萤夜读`) sprite sheets:
+  - **Male**: the original flautist, Cloud-Jade Swordsman (*Jian*), Bamboo-Ink Scholar (folding fan), and Crimson-Gold Vanguard (red-tasseled spear).
+  - **Female**: Dunhuang Lotus Harpist (*Konghou*), Moonlight Plum *Guqin* Maiden, and Autumn-Maple Palace Archer (recurve bow).
+
+### Changed
+
+- **Visual mascot picker in Settings.** Settings › Mascot now shows crisp clickable character sprites instead of "Design 1" / "Design 2" text buttons.
+- **Smoother Windows vsync with lower latency (Settings › System).** On Windows, the default renderer now uses DirectX 12 with tear-free `Mailbox` presentation and software refresh-rate frame pacing, keeping scrolling responsive, window dragging smooth, and hover animations free of GPU coil whine.
+
 ## [2026.12.02.06] - 2026-12-02
 
 ### Added

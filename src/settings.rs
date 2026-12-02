@@ -83,16 +83,32 @@ pub enum MascotDesign {
     Design1,
     Design2,
     Design3,
+    Design4,
+    Design5,
+    Design6,
+    Design7,
 }
 
 impl MascotDesign {
-    pub const ALL: [Self; 3] = [Self::Design1, Self::Design2, Self::Design3];
+    pub const ALL: [Self; 7] = [
+        Self::Design1,
+        Self::Design2,
+        Self::Design3,
+        Self::Design4,
+        Self::Design5,
+        Self::Design6,
+        Self::Design7,
+    ];
 
     pub fn label(self) -> &'static str {
         match self {
             Self::Design1 => "Design 1",
             Self::Design2 => "Design 2",
             Self::Design3 => "Design 3",
+            Self::Design4 => "Design 4",
+            Self::Design5 => "Design 5",
+            Self::Design6 => "Design 6",
+            Self::Design7 => "Design 7",
         }
     }
 }

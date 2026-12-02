@@ -115,6 +115,7 @@ fn main() -> std::process::ExitCode {
         let mut paths = paths.clone();
         let fallback_name = attempt.fallback_name.map(str::to_owned);
         let attempt_vsync = attempt.vsync;
+        let pace_frames = attempt.paces_frames();
         let prior = prior_failures.to_vec();
         let options = eframe::NativeOptions {
             viewport: egui::ViewportBuilder::default()
@@ -145,7 +146,10 @@ fn main() -> std::process::ExitCode {
                 startup::mark_app_started(&started);
                 install_fonts(&cc.egui_ctx);
                 let saved: Option<UiState> = cc.storage.and_then(|s| eframe::get_value(s, UI_KEY));
-                let mut app = App::default();
+                let mut app = App {
+                    frame_pacer: startup::FramePacer::new(pace_frames),
+                    ..Default::default()
+                };
                 if let Some(rs) = &cc.wgpu_render_state {
                     app.graphics = startup::GraphicsInfo::from_adapter_info(
                         &rs.adapter.get_info(),
@@ -944,6 +948,8 @@ struct App {
     settings_window: bool,
     /// Graphics backend, adapter and driver chosen at startup (shown in Settings).
     graphics: startup::GraphicsInfo,
+    /// Software refresh-rate pacer when using non-blocking `Mailbox` vsync on Windows.
+    frame_pacer: startup::FramePacer,
     /// The "Reset all reading stats" confirmation is open.
     reset_stats: bool,
     /// Files being checked for Library title matches, or waiting for the user
@@ -2051,6 +2057,7 @@ impl Default for App {
             removed: None,
             settings_window: false,
             graphics: startup::GraphicsInfo::default(),
+            frame_pacer: startup::FramePacer::default(),
             reset_stats: false,
             pending_open: None,
             char_sort: (CharCol::Rank, false),
@@ -3599,21 +3606,15 @@ impl App {
                 }
             });
             ui.add_enabled_ui(self.settings.mascot, |ui| {
-                ui.horizontal(|ui| {
-                    ui.label("Design");
-                    let mut design = self.settings.mascot_design;
-                    for d in settings::MascotDesign::ALL {
-                        ui.selectable_value(&mut design, d, d.label());
+                let mut design = self.settings.mascot_design;
+                if self.mascot.picker(ui, &mut design) {
+                    self.settings.mascot_design = design;
+                    self.mascot.hush();
+                    if let Err(e) = self.settings.save() {
+                        self.set_error("settings", e);
                     }
-                    if design != self.settings.mascot_design {
-                        self.settings.mascot_design = design;
-                        self.mascot.hush();
-                        if let Err(e) = self.settings.save() {
-                            self.set_error("settings", e);
-                        }
-                        ui.ctx().request_repaint();
-                    }
-                });
+                    ui.ctx().request_repaint();
+                }
             });
             if ui
                 .add_enabled(
@@ -4013,9 +4014,9 @@ impl App {
             if ui
                 .checkbox(&mut self.settings.vsync, "Vertical sync (vsync)")
                 .on_hover_text(
-                    "Draw at most one frame per screen refresh. Off, animations draw as fast as the \
-                     GPU can, which can make it whine, but dragging the window may be smoother \
-                     on Windows. Applies after a restart.",
+                    "Pace redraws to the screen refresh rate without tearing. Off, animations \
+                     draw as fast as the GPU can, which can make it whine. Applies after a \
+                     restart.",
                 )
                 .changed()
                 && let Err(e) = self.settings.save()
@@ -4250,8 +4251,9 @@ impl eframe::App for App {
         hanstat::llm::shutdown();
     }
 
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        self.frame_pacer.pace(&ctx, frame);
         match ctx.cumulative_frame_nr() {
             0 => ctx.request_repaint(),
             1 => self.app_dict.ensure_init(&ctx),
