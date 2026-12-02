@@ -9,12 +9,15 @@
 //! plays native audio seamlessly.
 
 use super::audio;
+use super::engine::Chapters;
+use super::opus;
 use crate::duchinese::data::{Crd, timing};
 use crate::duchinese::store::{self, Records};
 use crate::reader::tree::Chapter;
 use std::collections::HashMap;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 
 /// A sentence in [`Chapter::chars`] paired with its start time in the chapter's
 /// native DuChinese recording.
@@ -242,6 +245,212 @@ impl DecodedChapter {
             .get(idx)
             .map(|r| self.samples[r.clone()].to_vec())
             .unwrap_or_default()
+    }
+
+    /// PCM samples spanning sentences `first..=last` (inclusive).
+    pub fn slice_span(&self, first: usize, last: usize) -> &[f32] {
+        let (Some(a), Some(b)) = (self.cuts.get(first), self.cuts.get(last)) else {
+            return &[];
+        };
+        if a.start <= b.end && b.end <= self.samples.len() {
+            &self.samples[a.start..b.end]
+        } else {
+            &[]
+        }
+    }
+}
+
+/// Locate the timed sentence(s) covering character `src` (and, when a long
+/// sentence was split across multiple timed clauses, all contiguous clauses
+/// overlapping `sentence_range`).
+pub fn sentence_span(
+    timed: &[TimedSentence],
+    src: u32,
+    sentence_range: Option<Range<u32>>,
+) -> Option<(usize, usize)> {
+    let idx = timed
+        .iter()
+        .position(|t| t.range.start <= src && src < t.range.end)?;
+    let (mut first, mut last) = (idx, idx);
+    if let Some(sr) = sentence_range {
+        while first > 0
+            && timed[first - 1].range.start < sr.end
+            && sr.start < timed[first - 1].range.end
+        {
+            first -= 1;
+        }
+        while last + 1 < timed.len()
+            && timed[last + 1].range.start < sr.end
+            && sr.start < timed[last + 1].range.end
+        {
+            last += 1;
+        }
+    }
+    Some((first, last))
+}
+
+/// Keep up to 80 ms before the first voiced sample and 100 ms after the last
+/// (about -46 dBFS); if silent throughout, keep as-is.
+fn trim_silence(pcm: &[f32], rate: u32) -> &[f32] {
+    const SILENCE: f32 = 0.005;
+    let Some(first) = pcm.iter().position(|s| s.abs() > SILENCE) else {
+        return pcm;
+    };
+    let Some(last) = pcm.iter().rposition(|s| s.abs() > SILENCE) else {
+        return pcm;
+    };
+    let pad_lead = (rate as usize * 80) / 1000;
+    let pad_tail = (rate as usize * 100) / 1000;
+    let a = first.saturating_sub(pad_lead);
+    let b = (last + 1 + pad_tail).min(pcm.len());
+    &pcm[a..b]
+}
+
+/// Trim long leading/trailing silence, resample to 24 kHz, and encode as Ogg
+/// Opus for Anki media.
+pub fn encode_clip(pcm: &[f32], rate: u32) -> Result<Vec<u8>, String> {
+    if pcm.is_empty() || rate == 0 {
+        return Err("Empty DuChinese audio clip".into());
+    }
+    let trimmed = trim_silence(pcm, rate);
+    let resampled = audio::resample(trimmed, rate, opus::RATE);
+    let i16_pcm: Vec<i16> = resampled
+        .iter()
+        .map(|&s| (s.clamp(-1.0, 1.0) * 32767.0).round() as i16)
+        .collect();
+    opus::encode(&i16_pcm)
+}
+
+/// A temporary encoded DuChinese sentence clip ready for Anki's
+/// `storeMediaFile`. Dropping it removes the temporary file.
+pub struct CardClip {
+    pub media_name: String,
+    pub path: tempfile::TempPath,
+}
+
+struct CachedChapter {
+    spine: usize,
+    crd_path: PathBuf,
+    audio_path: PathBuf,
+    timed: Vec<TimedSentence>,
+    decoded: DecodedChapter,
+}
+
+/// Extracts native DuChinese sentence audio clips for Anki cards.
+pub struct CardAudio {
+    du: Arc<DuBook>,
+    chapters: Chapters,
+    cache: Mutex<Option<CachedChapter>>,
+}
+
+impl CardAudio {
+    pub fn new(du: Arc<DuBook>, chapters: Chapters) -> CardAudio {
+        CardAudio {
+            du,
+            chapters,
+            cache: Mutex::new(None),
+        }
+    }
+
+    #[cfg(test)]
+    pub fn for_test_decoded(
+        cache_root: PathBuf,
+        spine: usize,
+        timed: Vec<TimedSentence>,
+        decoded: DecodedChapter,
+    ) -> CardAudio {
+        let crd_path = store::crd_path(&cache_root, "test", "c0");
+        let audio_path = store::audio_path(&cache_root, "test", "a0");
+        store::write_cached(&crd_path, b"{}").unwrap();
+        store::write_cached(&audio_path, b"mp3").unwrap();
+        let mut lessons = vec![None; spine + 1];
+        lessons[spine] = Some("test".to_owned());
+        let mut hashes = HashMap::new();
+        hashes.insert("test".to_owned(), ("c0".to_owned(), "a0".to_owned()));
+        let du = Arc::new(DuBook::for_test(cache_root, lessons, hashes, false));
+        CardAudio {
+            du,
+            chapters: Arc::new(Mutex::new(Vec::new())),
+            cache: Mutex::new(Some(CachedChapter {
+                spine,
+                crd_path,
+                audio_path,
+                timed,
+                decoded,
+            })),
+        }
+    }
+
+    /// Extract the native DuChinese audio clip for the sentence containing
+    /// character `src` of chapter `spine`. Returns `Ok(None)` when this chapter
+    /// has no downloaded DuChinese audio or `src` is not inside a spoken
+    /// sentence (e.g. a synthetic heading or translation).
+    pub fn clip(
+        &self,
+        spine: usize,
+        src: u32,
+        sentence_range: Option<Range<u32>>,
+    ) -> Result<Option<CardClip>, String> {
+        let Some((crd_path, audio_path)) = self.du.chapter_files(spine) else {
+            return Ok(None);
+        };
+        let (pcm, rate) = {
+            let mut cache = self.cache.lock().unwrap();
+            let hit = cache.as_ref().is_some_and(|c| {
+                c.spine == spine && c.crd_path == crd_path && c.audio_path == audio_path
+            });
+            if !hit {
+                let Some(ch) = self.chapters.lock().unwrap().get(spine).cloned().flatten() else {
+                    return Ok(None);
+                };
+                let crd_bytes = std::fs::read(&crd_path)
+                    .map_err(|e| format!("Cannot read DuChinese timing: {e}"))?;
+                let crd = Crd::parse(&crd_bytes)?;
+                let Some(timed) = align_chapter(&ch, &crd, self.du.traditional) else {
+                    return Ok(None);
+                };
+                let decoded = DecodedChapter::load(&audio_path, &timed)?;
+                *cache = Some(CachedChapter {
+                    spine,
+                    crd_path,
+                    audio_path,
+                    timed,
+                    decoded,
+                });
+            }
+            let c = cache.as_ref().unwrap();
+            let Some((first, last)) = sentence_span(&c.timed, src, sentence_range) else {
+                return Ok(None);
+            };
+            let pcm = c.decoded.slice_span(first, last).to_vec();
+            if pcm.is_empty() {
+                return Ok(None);
+            }
+            (pcm, c.decoded.rate)
+        };
+        let bytes = encode_clip(&pcm, rate)?;
+        let hash = hanstat::dict::xxh64::xxh64(&bytes, 0);
+        let media_name = format!("hanstat_du_{hash:016x}.{}", super::OPUS);
+        let tmp_dir = self.du.cache_root.join("tmp");
+        let path = (|| -> std::io::Result<tempfile::TempPath> {
+            use std::io::Write;
+            let mut file = if std::fs::create_dir_all(&tmp_dir).is_ok() {
+                tempfile::Builder::new()
+                    .prefix("card-")
+                    .suffix(".opus")
+                    .tempfile_in(&tmp_dir)?
+            } else {
+                tempfile::Builder::new()
+                    .prefix("hanstat_du_")
+                    .suffix(".opus")
+                    .tempfile()?
+            };
+            file.write_all(&bytes)?;
+            file.flush()?;
+            Ok(file.into_temp_path())
+        })()
+        .map_err(|e| format!("The audio can't be saved: {e}"))?;
+        Ok(Some(CardClip { media_name, path }))
     }
 }
 
@@ -494,5 +703,97 @@ mod tests {
         assert_eq!(book.chapter_files(1), Some((crd1, aud1)));
         assert_eq!(book.chapter_files(2), None);
         assert_eq!(book.coverage(), (2, 3));
+    }
+
+    #[test]
+    fn sentence_span_matches_single_and_split_clauses() {
+        let timed = vec![
+            TimedSentence {
+                range: 5..12,
+                start_secs: 0.5,
+            },
+            TimedSentence {
+                range: 12..25,
+                start_secs: 2.0,
+            },
+            TimedSentence {
+                range: 25..35,
+                start_secs: 4.0,
+            },
+        ];
+        // Synthetic heading before range 5..12 has no timed sentence.
+        assert_eq!(sentence_span(&timed, 2, Some(0..4)), None);
+        // Single sentence match.
+        assert_eq!(sentence_span(&timed, 7, Some(5..12)), Some((0, 0)));
+        // Long sentence split into two timed clauses merges both.
+        assert_eq!(sentence_span(&timed, 15, Some(12..35)), Some((1, 2)));
+        assert_eq!(sentence_span(&timed, 30, Some(12..35)), Some((1, 2)));
+    }
+
+    #[test]
+    fn trim_silence_and_encode_clip_produce_valid_opus() {
+        let rate = 24_000u32;
+        let mut pcm = vec![0.0f32; rate as usize * 3];
+        // 0.5 s of 440 Hz tone from 1.0 s to 1.5 s (1.0 s leading, 1.5 s trailing silence).
+        let tone_start = rate as usize;
+        let tone_end = rate as usize * 3 / 2;
+        for (offset, sample) in pcm[tone_start..tone_end].iter_mut().enumerate() {
+            let t = (tone_start + offset) as f32 / rate as f32;
+            *sample = (t * 440.0 * std::f32::consts::TAU).sin() * 0.4;
+        }
+        let trimmed = trim_silence(&pcm, rate);
+        // Expected length: 80 ms + 500 ms + 100 ms = 680 ms.
+        let want = (rate as usize * 680) / 1000;
+        assert!(
+            trimmed.len().abs_diff(want) <= 2,
+            "trimmed len {} vs expected {}",
+            trimmed.len(),
+            want
+        );
+        let ogg = encode_clip(&pcm, rate).unwrap();
+        assert_eq!(&ogg[..4], b"OggS");
+        let (decoded, out_rate) = opus::decode(ogg).unwrap();
+        assert_eq!(out_rate, opus::RATE);
+        assert_eq!(decoded.len(), trimmed.len());
+    }
+
+    #[test]
+    fn card_audio_extracts_sentence_clip_and_cleans_up_temp_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let rate = 24_000u32;
+        let mut pcm = vec![0.0f32; rate as usize * 2];
+        for (i, s) in pcm.iter_mut().enumerate() {
+            let t = i as f32 / rate as f32;
+            *s = (t * 330.0 * std::f32::consts::TAU).sin() * 0.3;
+        }
+        let sents = vec![
+            TimedSentence {
+                range: 5..12,
+                start_secs: 0.1,
+            },
+            TimedSentence {
+                range: 12..20,
+                start_secs: 1.0,
+            },
+        ];
+        let dec = DecodedChapter::from_pcm(pcm, rate, &sents);
+        let audio = CardAudio::for_test_decoded(dir.path().to_path_buf(), 0, sents, dec);
+
+        // Chapter without audio -> None.
+        assert!(audio.clip(1, 5, Some(5..12)).unwrap().is_none());
+        // Synthetic heading outside timed ranges -> None.
+        assert!(audio.clip(0, 1, Some(0..4)).unwrap().is_none());
+
+        // Spoken sentence -> deterministic Ogg Opus clip, removed on drop.
+        let clip1 = audio.clip(0, 7, Some(5..12)).unwrap().unwrap();
+        let clip2 = audio.clip(0, 9, Some(5..12)).unwrap().unwrap();
+        assert!(clip1.media_name.starts_with("hanstat_du_"));
+        assert!(clip1.media_name.ends_with(".opus"));
+        assert_eq!(clip1.media_name, clip2.media_name);
+        let path = clip1.path.to_path_buf();
+        let bytes = std::fs::read(&path).unwrap();
+        assert_eq!(&bytes[..4], b"OggS");
+        drop(clip1);
+        assert!(!path.exists(), "temporary clip file removed on drop");
     }
 }

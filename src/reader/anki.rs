@@ -9,7 +9,9 @@
 //! entries are checked there (duplicates) while the popup shows at once; the
 //! buttons follow a frame or so later.
 
+use super::popup::Spot;
 use super::tts::CardVoice;
+use super::tts::duchinese::CardAudio as DuCardAudio;
 use hanstat::anki_connect::{self, CanAdd, Client, Note};
 use hanstat::dict::lookup::{DictInfo, Group, Lookup};
 use serde::{Deserialize, Serialize};
@@ -110,7 +112,7 @@ pub const MARKERS: &[(&str, &str)] = &[
     ),
     (
         "{sentence-audio}",
-        "The sentence, said by the read-aloud voice (empty with none set up)",
+        "The sentence, from downloaded DuChinese audio or the read-aloud voice (empty with none set up)",
     ),
     ("{screenshot}", "Empty: 夜读 takes no screenshots"),
     (
@@ -278,6 +280,8 @@ pub struct Source {
     pub group: usize,
     /// On the page: its sentence (none for words looked up in a popup).
     pub sentence: Option<Arc<Sentence>>,
+    /// On the page: where the word was found (for native DuChinese sentence audio).
+    pub spot: Option<Spot>,
 }
 
 /// Words are told apart by headword and reading (hashed: looking one up
@@ -579,6 +583,8 @@ enum Job {
         book: Arc<str>,
         /// Who says the word and the sentence (`None`: no voice set up).
         voice: Option<Arc<CardVoice>>,
+        /// Native DuChinese chapter audio for sentences, when downloaded.
+        du_audio: Option<Arc<DuCardAudio>>,
     },
     Browse {
         cfg: Arc<CardSettings>,
@@ -648,6 +654,7 @@ fn worker(rx: Receiver<Job>, tx: Sender<Answer>, repaint: Arc<dyn Fn() + Send + 
                             lookup: lookup.clone(),
                             group,
                             sentence: sentence.clone(),
+                            spot: None,
                         };
                         if let Some(n) = note(&cfg, &s, &titles, &book, true, &Audio::default()) {
                             keys.push(key_of(&lookup.groups[group]));
@@ -683,6 +690,7 @@ fn worker(rx: Receiver<Job>, tx: Sender<Answer>, repaint: Arc<dyn Fn() + Send + 
                     titles,
                     book,
                     voice,
+                    du_audio,
                 } => {
                     // On a thread of its own: making audio can take seconds
                     // (the local voice may have to load), and the popup's
@@ -692,7 +700,15 @@ fn worker(rx: Receiver<Job>, tx: Sender<Answer>, repaint: Arc<dyn Fn() + Send + 
                         .name("anki-add".into())
                         .spawn(move || {
                             let client = Client::new(&cfg.url, Some(&cfg.key));
-                            let a = add_note(&client, &cfg, &src, &titles, &book, voice.as_deref());
+                            let a = add_note(
+                                &client,
+                                &cfg,
+                                &src,
+                                &titles,
+                                &book,
+                                voice.as_deref(),
+                                du_audio.as_deref(),
+                            );
                             if let Some((k, st)) = a {
                                 let _ = tx.send(Answer::AddResult(generation, k, st));
                                 repaint();
@@ -735,6 +751,7 @@ fn add_note(
     titles: &[String],
     book: &str,
     voice: Option<&CardVoice>,
+    du_audio: Option<&DuCardAudio>,
 ) -> Option<(Key, Status)> {
     let g = src.lookup.groups.get(src.group)?;
     let k = key_of(g);
@@ -746,7 +763,7 @@ fn add_note(
         .as_ref()
         .map(|s| s.text.iter().collect())
         .unwrap_or_default();
-    let mut sound = |text: &str, what: &str| -> String {
+    let sound = |text: &str, what: &str, missing: &mut Vec<String>| -> String {
         let Some(v) = voice else {
             return String::new();
         };
@@ -762,13 +779,48 @@ fn add_note(
         }
     };
     if want_word {
-        audio.word = sound(&g.headword, "The word's audio");
+        audio.word = sound(&g.headword, "The word's audio", &mut missing);
     }
-    if want_sentence && !sentence.trim().is_empty() {
-        audio.sentence = sound(&sentence, "The sentence's audio");
+    let has_sentence = !sentence.trim().is_empty();
+    let mut du_failed = false;
+    if want_sentence && has_sentence {
+        if let (Some(du), Some(spot)) = (du_audio, src.spot) {
+            let sent_range = src.sentence.as_ref().map(|s| {
+                let start = spot.src.saturating_sub(s.at as u32);
+                start..start.saturating_add(s.text.len() as u32)
+            });
+            match du.clip(spot.spine, spot.src, sent_range) {
+                Ok(Some(clip)) => match client.store_media(&clip.media_name, clip.path.as_ref()) {
+                    Ok(name) => audio.sentence = format!("[sound:{name}]"),
+                    Err(e) => {
+                        missing.push(format!("The sentence's audio: {e}"));
+                        du_failed = true;
+                    }
+                },
+                Ok(None) => {}
+                Err(e) => {
+                    missing.push(format!("The sentence's audio: {e}"));
+                    du_failed = true;
+                }
+            }
+        }
+        if audio.sentence.is_empty() && !du_failed {
+            audio.sentence = sound(&sentence, "The sentence's audio", &mut missing);
+        }
     }
-    if voice.is_none() && (want_word || want_sentence) {
-        missing.push("No read-aloud voice is set up (Read aloud), so the note has no audio".into());
+    if voice.is_none() {
+        let missed_word = want_word;
+        let missed_sentence =
+            want_sentence && has_sentence && audio.sentence.is_empty() && !du_failed;
+        if missed_word && !missed_sentence && !audio.sentence.is_empty() {
+            missing.push(
+                "No read-aloud voice is set up (Read aloud), so the note has no word audio".into(),
+            );
+        } else if missed_word || missed_sentence {
+            missing.push(
+                "No read-aloud voice is set up (Read aloud), so the note has no audio".into(),
+            );
+        }
     }
     let n = note(cfg, src, titles, book, false, &audio)?;
     let st = match client.add_note(&n) {
@@ -799,6 +851,8 @@ pub struct Cards {
     pub browse_error: Option<String>,
     /// Who says cards' audio: read aloud's voice, set by the reader.
     pub voice: Option<Arc<CardVoice>>,
+    /// Native DuChinese sentence audio for the open book, when downloaded.
+    pub du_audio: Option<Arc<DuCardAudio>>,
     /// The words being added, by key, and those added since last asked.
     adding: HashMap<Key, String>,
     added: Vec<String>,
@@ -824,6 +878,7 @@ impl Cards {
             fields_of: None,
             browse_error: None,
             voice: None,
+            du_audio: None,
             adding: HashMap::new(),
             added: Vec::new(),
         }
@@ -897,6 +952,7 @@ impl Cards {
             titles: self.titles.clone(),
             book: self.book.clone(),
             voice: self.voice.clone(),
+            du_audio: self.du_audio.clone(),
         });
     }
 
@@ -904,6 +960,11 @@ impl Cards {
     pub fn wants_audio(&self) -> bool {
         let (w, s) = wants_audio(&self.cfg);
         w || s
+    }
+
+    /// The fields' templates ask for word audio (`{audio}`).
+    pub fn wants_word_audio(&self) -> bool {
+        wants_audio(&self.cfg).0
     }
 
     pub fn browse(&mut self, id: i64) {
@@ -1386,5 +1447,276 @@ mod tests {
         assert_eq!(default_template("Front", true), "{expression}");
         assert_eq!(default_template("Notes", true), "{expression}");
         assert_eq!(default_template("Notes", false), "");
+    }
+
+    type RecordedReq = (serde_json::Value, Option<Vec<u8>>);
+
+    /// Minimal AnkiConnect stand-in on a local port recording `storeMediaFile`
+    /// and `addNote` requests.
+    fn mock_anki_server(
+        expected_reqs: usize,
+    ) -> (String, std::thread::JoinHandle<Vec<RecordedReq>>) {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let handle = std::thread::spawn(move || {
+            let mut seen = Vec::new();
+            for _ in 0..expected_reqs {
+                let (mut sock, _) = listener.accept().unwrap();
+                let mut req = Vec::new();
+                let mut buf = [0u8; 4096];
+                loop {
+                    let n = sock.read(&mut buf).unwrap();
+                    if n == 0 {
+                        break;
+                    }
+                    req.extend_from_slice(&buf[..n]);
+                    let text = String::from_utf8_lossy(&req);
+                    if let Some(h) = text.find("\r\n\r\n") {
+                        let len: usize = text
+                            .lines()
+                            .find_map(|l| {
+                                l.to_ascii_lowercase()
+                                    .strip_prefix("content-length:")
+                                    .map(|v| v.trim().parse().unwrap())
+                            })
+                            .unwrap_or(0);
+                        if req.len() >= h + 4 + len {
+                            break;
+                        }
+                    }
+                }
+                let text = String::from_utf8(req).unwrap();
+                let body: serde_json::Value =
+                    serde_json::from_str(&text[text.find("\r\n\r\n").unwrap() + 4..]).unwrap();
+                let action = body["action"].as_str().unwrap_or("");
+                let (resp_body, file_bytes) = if action == "storeMediaFile" {
+                    let filename = body["params"]["filename"].as_str().unwrap();
+                    let path = body["params"]["path"].as_str().unwrap();
+                    let bytes = std::fs::read(path).unwrap();
+                    (
+                        serde_json::json!({"result": filename, "error": null}).to_string(),
+                        Some(bytes),
+                    )
+                } else {
+                    (r#"{"result": 42, "error": null}"#.to_owned(), None)
+                };
+                write!(
+                    sock,
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{resp_body}",
+                    resp_body.len()
+                )
+                .unwrap();
+                seen.push((body, file_bytes));
+            }
+            seen
+        });
+        (format!("http://127.0.0.1:{port}"), handle)
+    }
+
+    fn test_du_audio(dir: &std::path::Path) -> DuCardAudio {
+        use super::super::tts::duchinese::{DecodedChapter, TimedSentence};
+        let rate = 24_000u32;
+        let pcm: Vec<f32> = (0..rate as usize)
+            .map(|i| (i as f32 / rate as f32 * 440.0 * std::f32::consts::TAU).sin() * 0.3)
+            .collect();
+        let sents = vec![TimedSentence {
+            range: 0..10,
+            start_secs: 0.1,
+        }];
+        let dec = DecodedChapter::from_pcm(pcm, rate, &sents);
+        DuCardAudio::for_test_decoded(dir.to_path_buf(), 0, sents, dec)
+    }
+
+    fn test_source(spine: usize, src_idx: u32) -> Source {
+        Source {
+            lookup: Arc::new(Lookup {
+                text: "养精蓄锐".into(),
+                groups: vec![group()],
+            }),
+            group: 0,
+            sentence: Some(Arc::new(Sentence {
+                text: "为了明天而养精蓄锐。".chars().collect(),
+                at: 5,
+            })),
+            spot: Some(Spot {
+                spine,
+                src: src_idx,
+            }),
+        }
+    }
+
+    #[test]
+    fn add_note_uses_duchinese_sentence_audio_without_tts_voice() {
+        let dir = tempfile::tempdir().unwrap();
+        let du = test_du_audio(dir.path());
+        let (url, server) = mock_anki_server(2);
+        let client = Client::new(&url, None);
+        let cfg = CardSettings {
+            url,
+            deck: "中文".into(),
+            model: "Lapis Chinese".into(),
+            fields: vec![
+                ("Expression".into(), "{expression}".into()),
+                ("SentenceAudio".into(), "{sentence-audio}".into()),
+            ],
+            ..CardSettings::default()
+        };
+        let src = test_source(0, 5);
+        let (_, st) =
+            add_note(&client, &cfg, &src, &[], "DuChinese Story", None, Some(&du)).unwrap();
+        assert_eq!(st, Status::Added(42));
+        let reqs = server.join().unwrap();
+        assert_eq!(reqs.len(), 2);
+        assert_eq!(reqs[0].0["action"], "storeMediaFile");
+        let stored_name = reqs[0].0["params"]["filename"].as_str().unwrap();
+        assert!(stored_name.starts_with("hanstat_du_"));
+        assert!(stored_name.ends_with(".opus"));
+        assert_eq!(&reqs[0].1.as_ref().unwrap()[..4], b"OggS");
+        assert_eq!(reqs[1].0["action"], "addNote");
+        assert_eq!(
+            reqs[1].0["params"]["note"]["fields"]["SentenceAudio"],
+            format!("[sound:{stored_name}]")
+        );
+    }
+
+    #[test]
+    fn add_note_uses_duchinese_sentence_audio_and_reports_only_missing_word_audio() {
+        let dir = tempfile::tempdir().unwrap();
+        let du = test_du_audio(dir.path());
+        let (url, server) = mock_anki_server(2);
+        let client = Client::new(&url, None);
+        let cfg = CardSettings {
+            url,
+            deck: "中文".into(),
+            model: "Lapis Chinese".into(),
+            fields: vec![
+                ("Expression".into(), "{expression}".into()),
+                ("ExpressionAudio".into(), "{audio}".into()),
+                ("SentenceAudio".into(), "{sentence-audio}".into()),
+            ],
+            ..CardSettings::default()
+        };
+        let src = test_source(0, 5);
+        let (_, st) =
+            add_note(&client, &cfg, &src, &[], "DuChinese Story", None, Some(&du)).unwrap();
+        match st {
+            Status::AddedWithout(42, msg) => {
+                assert!(msg.contains("no word audio"), "unexpected msg: {msg}");
+            }
+            other => panic!("expected AddedWithout, got {other:?}"),
+        }
+        let reqs = server.join().unwrap();
+        assert_eq!(reqs[0].0["action"], "storeMediaFile");
+        let stored_name = reqs[0].0["params"]["filename"].as_str().unwrap();
+        assert_eq!(reqs[1].0["params"]["note"]["fields"]["ExpressionAudio"], "");
+        assert_eq!(
+            reqs[1].0["params"]["note"]["fields"]["SentenceAudio"],
+            format!("[sound:{stored_name}]")
+        );
+    }
+
+    #[test]
+    fn add_note_falls_back_when_duchinese_chapter_has_no_audio() {
+        let dir = tempfile::tempdir().unwrap();
+        let du = test_du_audio(dir.path());
+        let (url, server) = mock_anki_server(1);
+        let client = Client::new(&url, None);
+        let cfg = CardSettings {
+            url,
+            deck: "中文".into(),
+            model: "Lapis Chinese".into(),
+            fields: vec![
+                ("Expression".into(), "{expression}".into()),
+                ("SentenceAudio".into(), "{sentence-audio}".into()),
+            ],
+            ..CardSettings::default()
+        };
+        // Spine 1 has no downloaded DuChinese audio; with no TTS voice, note
+        // has no sentence audio and reports missing read-aloud voice.
+        let src = test_source(1, 5);
+        let (_, st) =
+            add_note(&client, &cfg, &src, &[], "DuChinese Story", None, Some(&du)).unwrap();
+        match st {
+            Status::AddedWithout(42, msg) => {
+                assert!(msg.contains("no audio"), "unexpected msg: {msg}");
+            }
+            other => panic!("expected AddedWithout, got {other:?}"),
+        }
+        let reqs = server.join().unwrap();
+        assert_eq!(reqs.len(), 1);
+        assert_eq!(reqs[0].0["action"], "addNote");
+        assert_eq!(reqs[0].0["params"]["note"]["fields"]["SentenceAudio"], "");
+    }
+
+    #[test]
+    fn add_note_prefers_duchinese_over_tts_for_sentence_and_falls_back_per_chapter() {
+        let dir = tempfile::tempdir().unwrap();
+        let du = test_du_audio(dir.path());
+        let voice = CardVoice::for_test(dir.path().join("tts-clips"));
+        voice.seed_test_clip("养精蓄锐", b"word-mp3");
+        voice.seed_test_clip("为了明天而养精蓄锐。", b"tts-sentence-mp3");
+
+        // Chapter 0 has DuChinese audio: word uses TTS, sentence uses DuChinese.
+        let (url, server) = mock_anki_server(3);
+        let client = Client::new(&url, None);
+        let cfg = CardSettings {
+            url,
+            deck: "中文".into(),
+            model: "Lapis Chinese".into(),
+            fields: vec![
+                ("Expression".into(), "{expression}".into()),
+                ("ExpressionAudio".into(), "{audio}".into()),
+                ("SentenceAudio".into(), "{sentence-audio}".into()),
+            ],
+            ..CardSettings::default()
+        };
+        let src0 = test_source(0, 5);
+        let (_, st0) = add_note(
+            &client,
+            &cfg,
+            &src0,
+            &[],
+            "DuChinese Story",
+            Some(&voice),
+            Some(&du),
+        )
+        .unwrap();
+        assert_eq!(st0, Status::Added(42));
+        let reqs0 = server.join().unwrap();
+        assert_eq!(reqs0.len(), 3);
+        assert_eq!(reqs0[0].1.as_deref(), Some(b"word-mp3".as_slice()));
+        let sent_name0 = reqs0[1].0["params"]["filename"].as_str().unwrap();
+        assert!(sent_name0.starts_with("hanstat_du_"));
+        assert_eq!(&reqs0[1].1.as_ref().unwrap()[..4], b"OggS");
+        assert_eq!(
+            reqs0[2].0["params"]["note"]["fields"]["SentenceAudio"],
+            format!("[sound:{sent_name0}]")
+        );
+
+        // Chapter 1 has no DuChinese audio: both word and sentence use TTS.
+        let (url, server) = mock_anki_server(3);
+        let client = Client::new(&url, None);
+        let cfg1 = CardSettings { url, ..cfg };
+        let src1 = test_source(1, 5);
+        let (_, st1) = add_note(
+            &client,
+            &cfg1,
+            &src1,
+            &[],
+            "DuChinese Story",
+            Some(&voice),
+            Some(&du),
+        )
+        .unwrap();
+        assert_eq!(st1, Status::Added(42));
+        let reqs1 = server.join().unwrap();
+        assert_eq!(reqs1.len(), 3);
+        assert_eq!(reqs1[0].1.as_deref(), Some(b"word-mp3".as_slice()));
+        assert_eq!(reqs1[1].1.as_deref(), Some(b"tts-sentence-mp3".as_slice()));
+        let sent_name1 = reqs1[1].0["params"]["filename"].as_str().unwrap();
+        assert!(sent_name1.starts_with("hanstat_"));
+        assert!(!sent_name1.starts_with("hanstat_du_"));
+        assert!(sent_name1.ends_with(".mp3"));
     }
 }

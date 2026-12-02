@@ -1481,11 +1481,18 @@ impl Popup {
             self.size_changed = true;
         }
         match card_click {
-            Some(CardClick::Add(group)) => self.cards.add(Source {
-                lookup: result.clone(),
-                group,
-                sentence: self.levels[level].sentence.clone(),
-            }),
+            Some(CardClick::Add(group)) => {
+                let spot = match self.levels[level].origin {
+                    Origin::Page(s) => Some(s),
+                    _ => None,
+                };
+                self.cards.add(Source {
+                    lookup: result.clone(),
+                    group,
+                    sentence: self.levels[level].sentence.clone(),
+                    spot,
+                });
+            }
             Some(CardClick::Browse(id)) => self.cards.browse(id),
             Some(CardClick::Setup) => self.cards.open_setup(),
             None => {}

@@ -261,6 +261,29 @@ impl CardVoice {
             self.speech.ext()
         )
     }
+
+    #[cfg(test)]
+    pub fn for_test(dir: PathBuf) -> CardVoice {
+        CardVoice {
+            speech: Speech {
+                voice: "test-voice".into(),
+                rate: 0,
+                local: None,
+            },
+            azure: None,
+            dir,
+        }
+    }
+
+    #[cfg(test)]
+    pub fn seed_test_clip(&self, text: &str, bytes: &[u8]) {
+        std::fs::create_dir_all(&self.dir).unwrap();
+        std::fs::write(
+            clip_path(&self.dir, self.speech.key(text), self.speech.ext()),
+            bytes,
+        )
+        .unwrap();
+    }
 }
 
 fn persist_clip(file: tempfile::NamedTempFile, path: &Path) -> std::io::Result<()> {
@@ -587,6 +610,9 @@ pub struct Tts {
     /// Anki cards' audio, made as read aloud reads now (kept while that
     /// stays the same).
     card_voice: Option<(Speech, Option<AzureClient>, Arc<CardVoice>)>,
+    /// Native DuChinese sentence audio for Anki cards (created lazily if this
+    /// book has downloaded DuChinese audio).
+    card_du: Option<Arc<duchinese::CardAudio>>,
     /// The dictionary popup was open last frame, and paused the reading.
     popup_open: bool,
     paused_by_popup: bool,
@@ -644,6 +670,7 @@ impl Tts {
             sent_playback: None,
             playback_dragging: false,
             card_voice: None,
+            card_du: None,
             popup_open: false,
             paused_by_popup: false,
             paused_until: None,
@@ -657,8 +684,27 @@ impl Tts {
         self
     }
 
-    fn du_active_at(&self, spine: usize, s: &TtsSettings) -> bool {
+    pub fn du_active_at(&self, spine: usize, s: &TtsSettings) -> bool {
         s.prefer_duchinese_audio && self.du.as_ref().is_some_and(|d| d.chapter_has_audio(spine))
+    }
+
+    /// Native DuChinese sentence audio for Anki cards, when this book has
+    /// downloaded DuChinese audio and the user has not disabled it in Read aloud.
+    pub fn card_du_audio(&mut self, s: &TtsSettings) -> Option<Arc<duchinese::CardAudio>> {
+        if !s.prefer_duchinese_audio {
+            return None;
+        }
+        let du = self.du.as_ref()?;
+        if self.du_coverage.is_none_or(|(have, _)| have == 0) {
+            return None;
+        }
+        Some(
+            self.card_du
+                .get_or_insert_with(|| {
+                    Arc::new(duchinese::CardAudio::new(du.clone(), self.chapters.clone()))
+                })
+                .clone(),
+        )
     }
 
     fn speech(&self, s: &TtsSettings) -> Speech {
@@ -1388,7 +1434,8 @@ impl Tts {
                     ui.checkbox(&mut s.prefer_duchinese_audio, label)
                         .on_hover_text(
                             "Play DuChinese's downloaded native narration synced to the text \
-                             instead of TTS. Chapters without downloaded audio fall back to TTS.",
+                             instead of TTS, and use it for Anki card sentence audio. \
+                             Chapters without downloaded audio fall back to TTS.",
                         );
                     if self.du_active_at(spine, s) {
                         ui.label(

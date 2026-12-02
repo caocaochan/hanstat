@@ -1536,19 +1536,24 @@ impl Reader {
         self.translator.poll();
         self.translator.anchor = None;
         self.tts.poll(&self.settings.tts);
-        // Anki cards' audio is said by read aloud's voice: the key is looked
-        // for once cards with audio are set up, the voice handed over while
-        // the popup is open (its + sends it with the note to make).
+        // Anki cards' audio is said by read aloud's voice (with downloaded
+        // DuChinese native audio used for sentences when available): the key
+        // is looked for once cards with audio are set up, and the voice handed
+        // over while the popup is open (its + sends it with the note to make).
         if let Some(dict) = app_dict.popup_mut()
             && dict.cards.shown()
             && dict.cards.cfg.ready()
             && dict.cards.wants_audio()
         {
-            if self.settings.tts.source == tts::Source::Azure {
+            if self.settings.tts.source == tts::Source::Azure
+                && (dict.cards.wants_word_audio()
+                    || !self.tts.du_active_at(self.spine, &self.settings.tts))
+            {
                 self.tts.prepare_key();
             }
             if dict.is_open() {
                 dict.cards.voice = self.tts.card_voice(&self.settings.tts);
+                dict.cards.du_audio = self.tts.card_du_audio(&self.settings.tts);
             }
         }
         // Dictionaries dropped on the reader are imported.

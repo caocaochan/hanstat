@@ -1483,7 +1483,7 @@ impl App {
                                             if audio_count.is_some_and(|(have, total)| total > 0 && have < total)
                                                 && ui
                                                     .small_button("Audio")
-                                                    .on_hover_text("Download DuChinese's native narration for each chapter; the reader plays it synced to the text instead of TTS")
+                                                    .on_hover_text("Download DuChinese's native narration for each chapter; the reader plays it synced to the text and uses it for Anki card sentence audio instead of TTS")
                                                     .clicked()
                                             {
                                                 get_audio = Some(r.clone());
@@ -1617,7 +1617,7 @@ impl App {
                         .changed();
                     settings_changed |= ui
                         .checkbox(&mut s.audio, "Audio")
-                        .on_hover_text("Download DuChinese's native narration for each chapter; the reader plays it synced to the text instead of TTS. For new imports")
+                        .on_hover_text("Download DuChinese's native narration for each chapter; the reader plays it synced to the text and uses it for Anki card sentence audio instead of TTS. For new imports")
                         .changed();
                     settings_changed |= ui
                         .checkbox(&mut s.auto_update, "Add new chapters on their own")

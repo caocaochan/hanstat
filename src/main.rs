@@ -4345,6 +4345,7 @@ impl eframe::App for App {
                     r.close(&ctx);
                 }
                 self.app_dict.close();
+                self.app_dict.clear_du_audio();
                 ctx.set_theme(theme_preference(self.settings.theme));
                 ctx.request_repaint();
             }

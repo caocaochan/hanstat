@@ -1,5 +1,11 @@
 # Changelog
 
+## [2026.12.02.01] - 2026-12-02
+
+### Added
+
+- **DuChinese native audio for Anki card sentences.** When you opt to download DuChinese audio for a story (or import a portable book with DuChinese audio), creating an Anki card from a page uses the aligned native DuChinese sentence clip for `{sentence-audio}` instead of TTS—even if no Azure or local read-aloud voice is set up. Chapters without downloaded audio, non-spoken headings, and books with **Use DuChinese audio** unchecked fall back to your read-aloud voice as before.
+
 ## [2026.12.02.00] - 2026-12-02
 
 ### Fixed

@@ -146,6 +146,13 @@ impl AppDict {
     pub(crate) fn clear_voice(&mut self) {
         if let Some(popup) = &mut self.popup {
             popup.cards.voice = None;
+            popup.cards.du_audio = None;
+        }
+    }
+
+    pub(crate) fn clear_du_audio(&mut self) {
+        if let Some(popup) = &mut self.popup {
+            popup.cards.du_audio = None;
         }
     }
 
