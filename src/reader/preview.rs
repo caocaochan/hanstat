@@ -51,6 +51,8 @@ fn render_pages() {
     }
     settings.vertical = env("READER_VERTICAL").is_some();
     settings.paragraph_spacing = env("READER_PARA").and_then(|v| v.parse().ok());
+    settings.squeeze_punct = env("READER_NO_SQUEEZE").is_none();
+    settings.latin_gap = env("READER_NO_LATIN_GAP").is_none();
     let trad = env("READER_TRAD").is_some();
     let th = &theme::THEMES[theme::index(&env("READER_THEME").unwrap_or_default())];
 
@@ -70,8 +72,9 @@ fn render_pages() {
     eprintln!("font scan: {:?}, {} families", t.elapsed(), fams.len());
     let serif = env("READER_SERIF").unwrap_or_else(|| fonts::default_choice(&fams, true, trad));
     let sans = env("READER_SANS").unwrap_or_else(|| fonts::default_choice(&fams, false, trad));
-    eprintln!("serif {serif:?}, sans {sans:?}");
-    let (defs, installed) = fonts::definitions(&fams, &serif, &sans, 1);
+    let kai = env("READER_KAI").unwrap_or_else(|| fonts::default_kai(&fams, trad));
+    eprintln!("serif {serif:?}, sans {sans:?}, kai {kai:?}");
+    let (defs, installed) = fonts::definitions(&fams, &serif, &sans, &kai, 1);
 
     let t = Instant::now();
     let epub = Arc::new(Epub::open(Path::new(&book)).unwrap());
@@ -99,6 +102,8 @@ fn render_pages() {
             page_h: g.content.y,
             line_spacing: settings.line_spacing,
             paragraph_spacing: settings.paragraph_spacing,
+            squeeze_punct: settings.squeeze_punct,
+            latin_gap: settings.latin_gap,
             fonts: installed.clone(),
             serif_default: !settings.sans_default,
             text: th.ink,
@@ -4993,7 +4998,7 @@ fn reading_han_counts() {
     };
     let serif = fonts::default_choice(&fams, true, false);
     let sans = fonts::default_choice(&fams, false, false);
-    let (defs, installed) = fonts::definitions(&fams, &serif, &sans, 1);
+    let (defs, installed) = fonts::definitions(&fams, &serif, &sans, "", 1);
     ctx.set_fonts(defs);
     let _ = ctx.run_ui(Default::default(), |_| {});
     let settings = Settings::default();
@@ -5008,6 +5013,8 @@ fn reading_han_counts() {
         page_h: g.content.y,
         line_spacing: settings.line_spacing,
         paragraph_spacing: settings.paragraph_spacing,
+        squeeze_punct: settings.squeeze_punct,
+        latin_gap: settings.latin_gap,
         fonts: installed,
         serif_default: true,
         text: th.ink,
@@ -5582,7 +5589,7 @@ fn marks_fit_every_font() {
             continue;
         }
         let (defs, installed) =
-            fonts::definitions(&fams, &fam.name, &fam.name, generation as u64 + 1);
+            fonts::definitions(&fams, &fam.name, &fam.name, "", generation as u64 + 1);
         let ctx = egui::Context::default();
         ctx.set_fonts(defs);
         ctx.run_ui(Default::default(), |_| {})
@@ -5600,6 +5607,8 @@ fn marks_fit_every_font() {
                 page_h: 4000.0,
                 line_spacing,
                 paragraph_spacing: None,
+                squeeze_punct: true,
+                latin_gap: true,
                 fonts: installed.clone(),
                 serif_default: true,
                 text: Color32::BLACK,

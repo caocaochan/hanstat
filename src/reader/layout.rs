@@ -40,6 +40,12 @@ pub(super) struct Params {
     /// The space between text paragraphs, in text heights, in place of the
     /// book's margins; `None`: as the book sets it.
     pub(super) paragraph_spacing: Option<f32>,
+    /// Punctuation marks side by side share room (。」 takes one and a half
+    /// characters), and a line may end in a squeezed mark instead of pushing
+    /// a character down to the next line.
+    pub(super) squeeze_punct: bool,
+    /// A quarter em between Chinese and Latin letters or digits.
+    pub(super) latin_gap: bool,
     pub(super) fonts: Installed,
     pub(super) serif_default: bool,
     pub(super) text: Color32,
@@ -104,6 +110,24 @@ struct Unit {
     han: u32,
     /// DuChinese translation block id, when this line is blurred until clicked.
     spoiler: Option<u32>,
+    /// The paragraph a line of text belongs to (0: not a line of text).
+    para: u32,
+    /// The paragraph's first line.
+    para_first: bool,
+    /// The paragraph's last line.
+    para_last: bool,
+    /// Part of a heading: kept on the page of what follows it.
+    heading: bool,
+    /// A line of body text, on the line grid.
+    body: bool,
+}
+
+/// What [`Flow::push_unit`] needs to know about a line of text.
+#[derive(Clone, Copy)]
+struct LineMeta {
+    para: u32,
+    first: bool,
+    body: bool,
 }
 
 pub(super) struct Page {
@@ -683,13 +707,43 @@ struct Atom {
     w: f32,
     /// Space before it (ruby longer than its base).
     lead: f32,
+    /// Space before it between Chinese and Latin text; none at a line's start.
+    space: f32,
+    /// Room taken off the blank half before / after a punctuation mark's
+    /// glyph (squeezed punctuation).
+    sq_l: f32,
+    sq_r: f32,
+    /// Vertical text: the first character of a run set side by side in one
+    /// cell (tate-chu-yoko) holds the run's length; the rest [`TCY_REST`].
+    tcy: u8,
     /// Index in [`Chapter::chars`]; [`NO_SRC`] for images and breaks.
     src: u32,
     /// How the glyph is oriented in vertical mode.
     vert: VertGlyph,
 }
 
+impl Atom {
+    /// The room it takes along the line; `line_start`: it begins the line,
+    /// where no Chinese–Latin space is added.
+    fn advance(&self, line_start: bool) -> f32 {
+        self.lead + if line_start { 0.0 } else { self.space } + self.w - self.sq_l - self.sq_r
+    }
+}
+
 const NO_SRC: u32 = u32::MAX;
+/// A character set side by side with the one before it ([`Atom::tcy`]).
+const TCY_REST: u8 = u8::MAX;
+
+/// Punctuation whose glyph sits in one half of its cell, the other half
+/// blank: opening marks (glyph on the right) and closing ones (on the left).
+/// Whether a font really draws them so is measured ([`Flow::punct_class`]):
+/// Traditional fonts centre 。，、.
+const OPEN_PUNCT: &str = "「『（《【〔〈‘“［｛〖〘";
+const CLOSE_PUNCT: &str = "」』）》】〕〉’”］｝〗〙。，、；：．！？";
+
+/// How a punctuation mark may be squeezed: `(opening, room)`, `room` being
+/// its blank part that can go.
+type PunctClass = Option<(bool, f32)>;
 
 struct Flow<'a, 'f> {
     p: &'a Params,
@@ -724,6 +778,21 @@ struct FlowState {
     hits: Hits,
     /// The inline boxes of the paragraph being laid out.
     boxes: Vec<InBox>,
+    /// Punctuation squeeze classes cached per chapter.
+    punct: HashMap<(char, StyleId), PunctClass>,
+    /// Paragraphs laid out so far.
+    para: u32,
+    /// The line about to be pushed.
+    meta: Option<LineMeta>,
+    /// Headings the flow is in.
+    heading_depth: u32,
+    /// The body text's line pitch: lines of it after a heading, picture or
+    /// rule go back on a grid of this pitch, so facing pages line up.
+    grid: Option<f32>,
+    /// The last unit was not a line of body text.
+    offgrid: bool,
+    /// The bottom of the last unit.
+    last_bottom: f32,
 }
 
 struct BlockFrame {
@@ -821,6 +890,7 @@ impl LayoutWork {
             state: &mut self.state,
         };
         if self.stack.is_empty() {
+            flow.state.grid = flow.grid_pitch();
             let inline_len = if p.vertical { p.page_h } else { p.content_w };
             self.stack
                 .push(flow.start_block(&ch.root, 0.0, inline_len, None));
@@ -890,21 +960,27 @@ fn finish(mut f: FlowState, page_block: f32, vertical: bool, content_w: f32) -> 
         f.anchors.entry(a).or_insert(last);
     }
     // Pages.
+    let units = &f.units;
     let mut pages = Vec::new();
     let mut cur: Option<(f32, usize)> = None;
-    for (i, u) in f.units.iter().enumerate() {
+    for (i, u) in units.iter().enumerate() {
         if let Some((y0, first)) = cur
             && (u.break_before || u.bottom - y0 > page_block + 0.5)
         {
+            let k = if u.break_before {
+                i
+            } else {
+                keep_together(units, first, i, page_block, f.grid)
+            };
             pages.push(Page {
                 y0,
-                units: first..i,
+                units: first..k,
                 center: false,
             });
-            cur = None;
+            cur = Some((page_top(units, k, page_block, f.grid), k));
         }
         if cur.is_none() {
-            cur = Some((u.top, i));
+            cur = Some((page_top(units, i, page_block, f.grid), i));
         }
     }
     if let Some((y0, first)) = cur {
@@ -931,6 +1007,61 @@ fn finish(mut f: FlowState, page_block: f32, vertical: bool, content_w: f32) -> 
         vertical,
         content_w,
     }
+}
+
+/// Where to end a page that unit `i` overflows (it starts at `first`): a
+/// paragraph's last line doesn't go alone to the next page, nor its first
+/// line stay alone at the bottom (CLREQ 7.1.2), and headings go with what
+/// follows them (7.1.3). Never leaves the page empty, nor moves more than
+/// fits the next one.
+fn keep_together(
+    units: &[Unit],
+    first: usize,
+    i: usize,
+    page_block: f32,
+    grid: Option<f32>,
+) -> usize {
+    let mut k = i;
+    let u = &units[k];
+    if u.para != 0 && u.para_last && !u.para_first && k > first + 1 && units[k - 1].para == u.para {
+        k -= 1;
+    }
+    let p = &units[k - 1];
+    if p.para != 0 && p.para_first && !p.para_last && k > first + 1 && units[k].para == p.para {
+        k -= 1;
+    }
+    while k > first + 1 && units[k - 1].heading {
+        k -= 1;
+    }
+    if k < i && units[i].bottom - page_top(units, k, page_block, grid) > page_block + 0.5 {
+        return i;
+    }
+    k
+}
+
+/// The flow position a page starting at unit `k` begins at: the unit's
+/// top, or above it so the page's first line of body text sits on the line
+/// grid (a heading at the top of a page then starts where it would among
+/// lines of text, and facing pages line up).
+fn page_top(units: &[Unit], k: usize, page_block: f32, grid: Option<f32>) -> f32 {
+    let top = units[k].top;
+    let Some(g) = grid.filter(|_| !units[k].body) else {
+        return top;
+    };
+    for v in &units[k..] {
+        if v.bottom - top > page_block {
+            break;
+        }
+        if v.body {
+            let d = (v.top - top).rem_euclid(g);
+            return if d < 0.5 || g - d < 0.5 {
+                top
+            } else {
+                top - (g - d)
+            };
+        }
+    }
+    top
 }
 
 /// Characters that may not start a line.
@@ -1026,13 +1157,50 @@ pub(super) fn vert_glyph(c: char, has_vert: impl Fn(char) -> bool) -> VertGlyph 
     }
 }
 
+/// Chinese (or kana) in italics is set upright in kai: slanted Chinese is
+/// not a Chinese convention. Curly quotes keep the Latin slant.
+fn kai_italic(s: &Style, c: char) -> bool {
+    s.italic
+        && hanstat::chars::is_wide(c)
+        && !matches!(c, '\u{2018}'..='\u{201F}' | '\u{2026}' | '\u{2014}')
+}
+
+/// A Chinese character or kana, for the space between Chinese and Latin.
+fn ideograph(c: char) -> bool {
+    hanstat::chars::is_han(c) || matches!(c, '\u{3040}'..='\u{30FF}')
+}
+
+/// A Latin (or other alphabetic) letter or digit, not full-width.
+fn latin_alnum(c: char) -> bool {
+    c.is_alphanumeric() && !hanstat::chars::is_wide(c)
+}
+
+/// In vertical text, a character of a run set sideways (or side by side in
+/// one cell): anything not upright in vertical text, such as Latin letters,
+/// digits and ASCII punctuation (CSS `text-orientation: mixed`).
+fn sideways_in_vertical(c: char) -> bool {
+    !is_upright_vertical(c) && !c.is_whitespace() && !matches!(c, '\u{FFFC}' | '\n')
+}
+
+/// Whether justification may widen the gap between `a` and `b`: around
+/// Chinese, after a space and beside pictures, never inside a Latin word or
+/// number (CLREQ 6.2.3).
+fn gap_opens(a: &Atom, b: &Atom) -> bool {
+    a.kind != AKind::Char
+        || b.kind != AKind::Char
+        || a.ch == ' '
+        || (b.tcy != TCY_REST && (a.tcy != 0 || b.tcy != 0))
+        || cjk(a.ch)
+        || cjk(b.ch)
+}
+
 pub(super) fn cjk(c: char) -> bool {
     hanstat::chars::is_wide(c)
         || matches!(c, '\u{3000}'..='\u{303F}' | '\u{FF00}'..='\u{FFEF}' | '\u{2014}' | '\u{2026}' | '“' | '”' | '‘' | '’')
 }
 
 fn break_ok(a: &Atom, b: &Atom, ws_wraps: bool) -> bool {
-    if !ws_wraps {
+    if !ws_wraps || b.tcy == TCY_REST {
         return false;
     }
     if a.ruby.is_some() && a.ruby == b.ruby {
@@ -1084,6 +1252,80 @@ impl Flow<'_, '_> {
         self.state.margin_neg = 0.0;
     }
 
+    /// Justification: the room added after each atom, and the shift of the
+    /// whole line (centred or end-aligned). Chinese lines are justified even
+    /// when the book says `start`, as Chinese books set them, but only by a
+    /// little: a line left short by a long Latin word stays ragged.
+    fn spread(
+        &self,
+        atoms: &[Atom],
+        align: Align,
+        justify_ok: bool,
+        natural: f32,
+        avail: f32,
+    ) -> (Vec<f32>, f32) {
+        let n = atoms.len();
+        let mut gaps = vec![0.0; n];
+        let room = avail - natural;
+        let limit = match align {
+            Align::Justify => Some(1.5),
+            Align::Start if atoms.iter().any(|a| cjk(a.ch)) => Some(0.25),
+            _ => None,
+        };
+        if let Some(limit) = limit
+            && justify_ok
+            && n > 1
+            && room > 0.0
+        {
+            let open: Vec<usize> = (0..n - 1)
+                .filter(|&i| gap_opens(&atoms[i], &atoms[i + 1]))
+                .collect();
+            if !open.is_empty() {
+                let each = room / open.len() as f32;
+                if each < limit * self.p.base {
+                    for i in open {
+                        gaps[i] = each;
+                    }
+                }
+            }
+        }
+        let shift = match align {
+            Align::Center => (room / 2.0).max(0.0),
+            Align::End => room.max(0.0),
+            _ => 0.0,
+        };
+        (gaps, shift)
+    }
+
+    /// Draw `text` side by side in one character cell of a vertical column
+    /// (centre `cx`, cell from `y`), narrowed to fit the cell.
+    fn tate_chu_yoko(&mut self, text: &str, st: StyleId, cx: f32, y: f32) {
+        let s = self.ch.styles[st as usize].clone();
+        let fp = self.font_px(&s);
+        let base_fmt = self.vert_format(&s, 0.0);
+        let lay = |fonts: &mut FontsView<'_>, size: f32| {
+            let mut job = LayoutJob::default();
+            let mut fmt = base_fmt.clone();
+            fmt.font_id.size = size;
+            fmt.extra_letter_spacing = 0.0;
+            job.append(text, 0.0, fmt);
+            job.wrap.max_width = f32::INFINITY;
+            fonts.layout_job(job)
+        };
+        let mut g = lay(self.fonts, fp);
+        if g.size().x > fp {
+            g = lay(self.fonts, fp * fp / g.size().x);
+        }
+        // Centre the galley's text height in the cell, as upright glyphs are.
+        let pos = pos2(cx - g.size().x * 0.5, y + (fp - g.size().y) * 0.5);
+        self.state.items.push(Item::Text {
+            pos,
+            galley: g,
+            angle: 0.0,
+            faux: None,
+        });
+    }
+
     #[expect(clippy::too_many_arguments)]
     fn push_unit(
         &mut self,
@@ -1099,6 +1341,10 @@ impl Flow<'_, '_> {
         for a in std::mem::take(&mut self.state.pending_anchors) {
             self.state.anchors.entry(a).or_insert(i);
         }
+        let meta = self.state.meta.take();
+        let body = meta.is_some_and(|m| m.body);
+        self.state.offgrid = !body;
+        self.state.last_bottom = bottom;
         self.state.units.push(Unit {
             top,
             bottom,
@@ -1108,6 +1354,11 @@ impl Flow<'_, '_> {
             text: self.state.text,
             han: self.state.han,
             spoiler,
+            para: meta.map_or(0, |m| m.para),
+            para_first: meta.is_some_and(|m| m.first),
+            para_last: false,
+            heading: self.state.heading_depth > 0,
+            body,
         });
         self.state.text += chars;
         self.state.han += han;
@@ -1115,14 +1366,26 @@ impl Flow<'_, '_> {
 
     fn is_serif(&self, s: &Style) -> bool {
         match s.family {
-            Family::Serif => true,
+            Family::Serif | Family::Kai => true,
             Family::Sans => false,
             Family::Default => self.p.serif_default,
         }
     }
 
     fn family(&self, s: &Style) -> (FontFamily, bool) {
+        self.family_of(s, false)
+    }
+
+    /// The family for `s`; `kai`: Chinese in italics, set in kai.
+    fn family_of(&self, s: &Style, kai: bool) -> (FontFamily, bool) {
         let f = &self.p.fonts;
+        if kai || s.family == Family::Kai {
+            return if s.bold {
+                (f.kai_bold.clone(), f.kai_faux_bold)
+            } else {
+                (f.kai.clone(), false)
+            };
+        }
         match (self.is_serif(s), s.bold) {
             (true, false) => (f.serif.clone(), false),
             (true, true) => (f.serif_bold.clone(), f.serif_faux_bold),
@@ -1131,27 +1394,37 @@ impl Flow<'_, '_> {
         }
     }
 
-    fn has_vert(&self, s: &Style, ch: char) -> bool {
-        if self.is_serif(s) {
-            self.p.fonts.serif_vert
+    fn vert_forms(&self, s: &Style, kai: bool) -> super::fonts::VertForms {
+        let f = &self.p.fonts;
+        if kai || s.family == Family::Kai {
+            f.kai_vert
+        } else if self.is_serif(s) {
+            f.serif_vert
         } else {
-            self.p.fonts.sans_vert
+            f.sans_vert
         }
-        .has(ch)
+    }
+
+    fn has_vert(&self, s: &Style, ch: char) -> bool {
+        self.vert_forms(s, kai_italic(s, ch)).has(ch)
     }
 
     /// Format for vertical glyphs and sideways runs: tight natural height
     /// (no horizontal line-height leading) and no horizontal underlines.
     fn vert_format(&self, s: &Style, extra: f32) -> TextFormat {
+        self.vert_format_of(s, extra, false)
+    }
+
+    fn vert_format_of(&self, s: &Style, extra: f32, kai: bool) -> TextFormat {
         let fp = self.font_px(s);
-        let (family, _) = self.family(s);
+        let (family, _) = self.family_of(s, kai);
         let color = self.color(s);
         TextFormat {
             font_id: FontId::new(fp, family),
             extra_letter_spacing: s.letter_spacing * self.p.base + extra,
             line_height: None,
             color,
-            italics: s.italic,
+            italics: s.italic && !kai,
             underline: Stroke::NONE,
             strikethrough: Stroke::NONE,
             valign: match s.valign {
@@ -1167,14 +1440,15 @@ impl Flow<'_, '_> {
             return cached.clone();
         }
         let s = self.ch.styles[st as usize].clone();
+        let kai = kai_italic(&s, ch);
         let mut job = LayoutJob::default();
-        let mut fmt = self.vert_format(&s, 0.0);
+        let mut fmt = self.vert_format_of(&s, 0.0, kai);
         fmt.extra_letter_spacing = 0.0;
         let mut buf = [0u8; 4];
         job.append(ch.encode_utf8(&mut buf), 0.0, fmt);
         job.wrap.max_width = f32::INFINITY;
         let g = self.fonts.layout_job(job);
-        let faux = (s.bold && self.family(&s).1)
+        let faux = (s.bold && self.family_of(&s, kai).1)
             .then(|| (g.clone(), vec2((self.font_px(&s) * 0.035).max(0.5), 0.0)));
         let entry = (g, faux);
         self.state.vert_cache.insert((ch, st), entry.clone());
@@ -1192,7 +1466,139 @@ impl Flow<'_, '_> {
             (None, Some(f)) => f * fp,
             (None, None) => 1.3 * fp,
         };
-        css.max(fp * self.p.line_spacing)
+        // The reader's spacing is for text of its size and smaller. Larger
+        // type (headings) gets that room or 1.2 of its own size: 1.75 of a
+        // heading's size would set its lines far apart.
+        let least = if fp <= self.p.base {
+            fp * self.p.line_spacing
+        } else {
+            (self.p.base * self.p.line_spacing).max(fp * 1.2)
+        };
+        css.max(least)
+    }
+
+    /// A line in style `bs` is body text, on the line grid.
+    fn is_body(&self, bs: &Style) -> bool {
+        self.state.heading_depth == 0
+            && self
+                .state
+                .grid
+                .is_some_and(|g| (self.line_px(bs) - g).abs() < 0.5)
+    }
+
+    /// The pitch of the chapter's body text: the line pitch of the block
+    /// style holding most of its text outside headings. `None` in popups.
+    fn grid_pitch(&self) -> Option<f32> {
+        fn walk(b: &Block, counts: &mut HashMap<StyleId, usize>) {
+            for c in &b.children {
+                match c {
+                    Child::Block(x) if !x.heading => walk(x, counts),
+                    Child::Block(_) => {}
+                    Child::Inline(items) => {
+                        let n: usize = items
+                            .iter()
+                            .map(|i| match i {
+                                Inline::Text { text, .. } => text.chars().count(),
+                                _ => 0,
+                            })
+                            .sum();
+                        *counts.entry(b.style).or_default() += n;
+                    }
+                }
+            }
+        }
+        if self.p.popup.is_some() {
+            return None;
+        }
+        let mut counts = HashMap::new();
+        walk(&self.ch.root, &mut counts);
+        let (&st, &n) = counts
+            .iter()
+            .max_by_key(|(st, n)| (**n, std::cmp::Reverse(**st)))?;
+        (n > 0).then(|| self.line_px(self.style(st)))
+    }
+
+    /// Keep lines of body text on the line grid (行取り): after something
+    /// else (a heading, picture, rule or other-sized text), down to the next
+    /// grid line; after a book's margin of half a line or more, the margin
+    /// rounded to whole lines. Smaller margins, and the reader's own
+    /// paragraph spacing, stay as they are.
+    fn snap_to_grid(&mut self) {
+        let (Some(g), true) = (self.state.grid, self.state.meta.is_some_and(|m| m.body)) else {
+            return;
+        };
+        if self.state.offgrid {
+            let k = (self.state.y / g - 1e-3).ceil();
+            self.state.y = self.state.y.max(k * g);
+        } else if self.p.paragraph_spacing.is_none() {
+            let gap = self.state.y - self.state.last_bottom;
+            if gap >= g * 0.5 - 0.01 {
+                self.state.y = self.state.last_bottom + (gap / g).round().max(1.0) * g;
+            }
+        }
+    }
+
+    /// Whether and by how much the punctuation mark `a` can be squeezed, as
+    /// the font draws it: the glyph's ink must sit in one half of its cell.
+    fn punct_class(&mut self, a: &Atom) -> PunctClass {
+        if a.kind != AKind::Char || a.ruby.is_some() || a.tcy != 0 {
+            return None;
+        }
+        let open = OPEN_PUNCT.contains(a.ch);
+        if !open && !CLOSE_PUNCT.contains(a.ch) {
+            return None;
+        }
+        if let Some(c) = self.state.punct.get(&(a.ch, a.style)) {
+            return *c;
+        }
+        let s = self.style(a.style).clone();
+        let fp = self.font_px(&s);
+        let cell = a.w - s.letter_spacing * self.p.base;
+        // The ink's extent along the line, from the cell's start.
+        let ink = if self.p.vertical {
+            match a.vert {
+                VertGlyph::Upright { ch, dx, dy } if dx == 0.0 && dy == 0.0 => {
+                    let (g, _) = self.vert_galley(ch, a.style);
+                    g.rows.first().and_then(|r| {
+                        let gl = r.glyphs.first()?;
+                        let top =
+                            (fp - g.size().y) * 0.5 + r.pos.y + gl.pos.y + gl.uv_rect.offset.y;
+                        (!gl.uv_rect.is_nothing()).then_some((top, top + gl.uv_rect.size.y))
+                    })
+                }
+                _ => None,
+            }
+        } else {
+            let mut job = LayoutJob::default();
+            let mut buf = [0u8; 4];
+            let mut fmt = self.format_of(&s, 0.0, kai_italic(&s, a.ch));
+            fmt.extra_letter_spacing = 0.0;
+            job.append(a.ch.encode_utf8(&mut buf), 0.0, fmt);
+            job.wrap.max_width = f32::INFINITY;
+            let g = self.fonts.layout_job(job);
+            g.rows.first().and_then(|r| {
+                let gl = r.glyphs.first()?;
+                let l = gl.uv_rect.offset.x;
+                (!gl.uv_rect.is_nothing()).then_some((l, l + gl.uv_rect.size.x))
+            })
+        };
+        let class = ink
+            .and_then(|(lo, hi)| {
+                if cell < fp * 0.8 {
+                    return None;
+                }
+                let half = cell * 0.5;
+                if open && lo >= cell * 0.42 {
+                    Some((true, lo.min(half)))
+                } else if !open && hi <= cell * 0.58 {
+                    Some((false, (cell - hi).min(half)))
+                } else {
+                    None
+                }
+            })
+            .filter(|(_, room)| *room > fp * 0.2);
+        self.state.punct.insert((a.ch, a.style), class);
+        class
     }
 
     fn color(&self, s: &Style) -> Color32 {
@@ -1329,8 +1735,13 @@ impl Flow<'_, '_> {
     }
 
     fn format(&self, s: &Style, extra: f32) -> TextFormat {
+        self.format_of(s, extra, false)
+    }
+
+    /// `kai`: Chinese in italics, set upright in kai rather than slanted.
+    fn format_of(&self, s: &Style, extra: f32, kai: bool) -> TextFormat {
         let fp = self.font_px(s);
-        let (family, _) = self.family(s);
+        let (family, _) = self.family_of(s, kai);
         let color = self.color(s);
         let deco = Stroke::new((fp / 16.0).max(0.8), color);
         TextFormat {
@@ -1338,7 +1749,7 @@ impl Flow<'_, '_> {
             extra_letter_spacing: s.letter_spacing * self.p.base + extra,
             line_height: Some(self.line_px(s)),
             color,
-            italics: s.italic,
+            italics: s.italic && !kai,
             underline: if s.underline { deco } else { Stroke::NONE },
             strikethrough: if s.strike { deco } else { Stroke::NONE },
             valign: match s.valign {
@@ -1379,6 +1790,9 @@ impl Flow<'_, '_> {
         }
         if s.break_before {
             self.force_break();
+        }
+        if b.heading {
+            self.state.heading_depth += 1;
         }
         let base = self.p.base;
         let mut m = s.margin.map(|l| l.resolve(base, avail));
@@ -1469,6 +1883,9 @@ impl Flow<'_, '_> {
 
     fn end_block(&mut self, b: &Block, frame: BlockFrame) {
         let s = self.style(b.style).clone();
+        if b.heading {
+            self.state.heading_depth = self.state.heading_depth.saturating_sub(1);
+        }
         let BlockFrame {
             left,
             total,
@@ -1957,15 +2374,16 @@ impl Flow<'_, '_> {
                     let s = &ch.styles[*style as usize];
                     let fp = self.font_px(s);
                     let fid = FontId::new(fp, self.family(s).0);
+                    let fid_kai = FontId::new(fp, self.family_of(s, true).0);
                     let ls = s.letter_spacing * self.p.base;
-                    let vert_forms = if self.is_serif(s) {
-                        self.p.fonts.serif_vert
-                    } else {
-                        self.p.fonts.sans_vert
-                    };
+                    let vert_forms = self.vert_forms(s, false);
+                    let vert_forms_kai = self.vert_forms(s, true);
                     let widths = &mut self.state.widths;
                     let fonts = &mut *self.fonts;
                     for (k, c) in text.chars().enumerate() {
+                        let kai = kai_italic(s, c);
+                        let fid = if kai { &fid_kai } else { &fid };
+                        let vert_forms = if kai { vert_forms_kai } else { vert_forms };
                         let (w, vert) = if vertical {
                             let vg = vert_glyph(c, |vc| vert_forms.has(vc));
                             let adv = match vg {
@@ -1973,13 +2391,13 @@ impl Flow<'_, '_> {
                                 VertGlyph::Upright { .. } => fp + ls,
                                 VertGlyph::Sideways(gc) => *widths
                                     .entry((gc, *style))
-                                    .or_insert_with(|| fonts.glyph_width(&fid, gc) + ls),
+                                    .or_insert_with(|| fonts.glyph_width(fid, gc) + ls),
                             };
                             (adv, vg)
                         } else {
                             let adv = *widths
                                 .entry((c, *style))
-                                .or_insert_with(|| fonts.glyph_width(&fid, c) + ls);
+                                .or_insert_with(|| fonts.glyph_width(fid, c) + ls);
                             (
                                 adv,
                                 VertGlyph::Upright {
@@ -1997,6 +2415,10 @@ impl Flow<'_, '_> {
                             ruby: ruby_open,
                             w,
                             lead: 0.0,
+                            space: 0.0,
+                            sq_l: 0.0,
+                            sq_r: 0.0,
+                            tcy: 0,
                             src: src + k as u32,
                             vert,
                         });
@@ -2014,6 +2436,10 @@ impl Flow<'_, '_> {
                         ruby: ruby_open,
                         w: if vertical { size.y } else { size.x },
                         lead: 0.0,
+                        space: 0.0,
+                        sq_l: 0.0,
+                        sq_r: 0.0,
+                        tcy: 0,
                         src: NO_SRC,
                         vert: VertGlyph::Upright {
                             ch: '\u{FFFC}',
@@ -2030,6 +2456,10 @@ impl Flow<'_, '_> {
                     ruby: None,
                     w: 0.0,
                     lead: 0.0,
+                    space: 0.0,
+                    sq_l: 0.0,
+                    sq_r: 0.0,
+                    tcy: 0,
                     src: NO_SRC,
                     vert: VertGlyph::Upright {
                         ch: '\n',
@@ -2107,6 +2537,10 @@ impl Flow<'_, '_> {
                         ruby: ruby_open,
                         w: outer + trail,
                         lead,
+                        space: 0.0,
+                        sq_l: 0.0,
+                        sq_r: 0.0,
+                        tcy: 0,
                         src: NO_SRC,
                         vert: VertGlyph::Upright {
                             ch: '\u{FFFC}',
@@ -2119,6 +2553,45 @@ impl Flow<'_, '_> {
         }
         if let Some(r) = ruby_open {
             rubies[r].end = atoms.len();
+        }
+        if vertical {
+            self.vertical_latin(&mut atoms);
+        }
+        // Punctuation side by side shares room (CLREQ 6.3.2.2): a closing
+        // mark gives up its blank half, or else the opening mark after it.
+        let classes: Vec<PunctClass> = if self.p.squeeze_punct {
+            atoms.iter().map(|a| self.punct_class(a)).collect()
+        } else {
+            vec![None; atoms.len()]
+        };
+        for i in 1..atoms.len() {
+            let (Some(ca), Some(cb)) = (classes[i - 1], classes[i]) else {
+                continue;
+            };
+            if !ca.0 && atoms[i - 1].sq_r == 0.0 {
+                atoms[i - 1].sq_r = ca.1;
+            } else if cb.0 && atoms[i].sq_l == 0.0 {
+                atoms[i].sq_l = cb.1;
+            }
+        }
+        // A quarter em between Chinese and Latin letters or digits (CLREQ
+        // 6.3.3); dropped at a line's start.
+        if self.p.latin_gap {
+            for i in 1..atoms.len() {
+                let (a, b) = (&atoms[i - 1], &atoms[i]);
+                if a.kind == AKind::Char
+                    && b.kind == AKind::Char
+                    && a.tcy == 0
+                    && b.tcy == 0
+                    && ((ideograph(a.ch) && latin_alnum(b.ch))
+                        || (latin_alnum(a.ch) && ideograph(b.ch)))
+                {
+                    let fp = self
+                        .font_px(self.style(a.style))
+                        .max(self.font_px(self.style(b.style)));
+                    atoms[i].space = fp * 0.25;
+                }
+            }
         }
         // A ruby longer than its base spreads the base.
         for r in &rubies {
@@ -2144,6 +2617,19 @@ impl Flow<'_, '_> {
         } else {
             0.0
         };
+        let can_break = |a: &Atom, b: &Atom| {
+            break_ok(
+                a,
+                b,
+                wraps && ch.styles[b.style as usize].white_space.wraps(),
+            )
+        };
+        // Lines of this block are justified ([`Flow::spread`]).
+        let justified = bs.align == Align::Justify
+            || (bs.align == Align::Start && atoms.iter().any(|a| cjk(a.ch)));
+        self.state.para += 1;
+        let para = self.state.para;
+        let body = self.is_body(&bs);
         // Lines (or vertical columns).
         let n = atoms.len();
         let mut start = 0;
@@ -2156,6 +2642,8 @@ impl Flow<'_, '_> {
             let mut end = n;
             let mut next = n;
             let mut forced = false;
+            // Squeezing the marks of the line makes this much room.
+            let mut push_in: Option<f32> = None;
             let mut i = start;
             while i < n {
                 let a = &atoms[i];
@@ -2165,32 +2653,70 @@ impl Flow<'_, '_> {
                     forced = true;
                     break;
                 }
-                if i > start
-                    && break_ok(
-                        &atoms[i - 1],
-                        a,
-                        wraps && self.style(a.style).white_space.wraps(),
-                    )
-                {
+                if i > start && can_break(&atoms[i - 1], a) {
                     last_ok = Some(i);
                 }
+                let adv = a.advance(i == start);
                 if a.ch == ' ' {
-                    x += a.w;
+                    x += adv;
                     i += 1;
                     continue;
                 }
-                if x + a.lead + a.w > avail + 0.01 && i > start {
+                if x + adv > avail + 0.01 && i > start {
+                    // A mark that may not start a line: squeeze it in
+                    // rather than push a character down (CLREQ 6.2.2).
+                    if last_ok != Some(i)
+                        && let Some((e, need)) =
+                            push_in_end(&atoms, &classes, start, i, x, avail, &can_break)
+                    {
+                        end = e;
+                        next = e;
+                        push_in = Some(need);
+                        break;
+                    }
                     let b = last_ok.unwrap_or(i);
                     end = b;
                     next = b;
                     break;
                 }
-                x += a.lead + a.w;
+                x += adv;
                 i += 1;
             }
             if i >= n && !forced {
                 end = n;
                 next = n;
+            }
+            // No lone character on a paragraph's last line (孤字, CLREQ
+            // 7.1.2): one more goes down with it.
+            if justified && !forced && next < n && end > start + 4 {
+                let rest_end = atoms[next..]
+                    .iter()
+                    .position(|a| a.kind == AKind::Break)
+                    .map_or(n, |p| next + p);
+                let rest = &atoms[next..rest_end];
+                let real = rest
+                    .iter()
+                    .filter(|a| {
+                        a.kind == AKind::Char
+                            && (hanstat::chars::is_han(a.ch) || a.ch.is_alphanumeric())
+                    })
+                    .count();
+                let rest_w: f32 = rest
+                    .iter()
+                    .enumerate()
+                    .map(|(k, a)| a.advance(k == 0))
+                    .sum();
+                if real == 1
+                    && rest_end == n
+                    && rest_w <= w
+                    && let Some(b) = (start + 2..end)
+                        .rev()
+                        .find(|&b| can_break(&atoms[b - 1], &atoms[b]))
+                {
+                    end = b;
+                    next = b;
+                    push_in = None;
+                }
             }
             let last_line = next >= n;
             // Anchors of this line.
@@ -2203,9 +2729,34 @@ impl Flow<'_, '_> {
             }
             let line_indent = if line_no == 0 { indent } else { 0.0 };
             let justify_ok = !(last_line || forced);
+            // The line's marks give up room: the last one first.
+            let squeezed: Option<Vec<Atom>> = push_in.map(|mut need| {
+                let mut line = atoms[start..end].to_vec();
+                for k in (0..line.len()).rev() {
+                    if need <= 0.0 {
+                        break;
+                    }
+                    let Some((open, room)) = classes[start + k] else {
+                        continue;
+                    };
+                    let a = &mut line[k];
+                    let side = if open { &mut a.sq_l } else { &mut a.sq_r };
+                    if *side == 0.0 {
+                        *side = room.min(need);
+                        need -= *side;
+                    }
+                }
+                line
+            });
+            let line_atoms: &[Atom] = squeezed.as_deref().unwrap_or(&atoms[start..end]);
+            self.state.meta = Some(LineMeta {
+                para,
+                first: line_no == 0,
+                body,
+            });
             if vertical {
                 self.vertical_line(
-                    &atoms[start..end],
+                    line_atoms,
                     &imgs,
                     &rubies,
                     start,
@@ -2218,7 +2769,7 @@ impl Flow<'_, '_> {
                 );
             } else {
                 self.line(
-                    &atoms[start..end],
+                    line_atoms,
                     &imgs,
                     &rubies,
                     start,
@@ -2234,8 +2785,73 @@ impl Flow<'_, '_> {
             start = next;
             line_no += 1;
         }
+        if let Some(u) = self.state.units.last_mut()
+            && u.para == para
+        {
+            u.para_last = true;
+        }
         for (_, id) in anchor_iter {
             self.state.pending_anchors.push(id);
+        }
+    }
+
+    /// Vertical text: runs of Latin letters, digits and ASCII punctuation
+    /// are set sideways; one or two letters or digits alone, and short runs
+    /// the book marks `text-combine-upright`, side by side in one cell.
+    fn vertical_latin(&mut self, atoms: &mut [Atom]) {
+        let mut i = 0;
+        while i < atoms.len() {
+            if atoms[i].kind != AKind::Char || !sideways_in_vertical(atoms[i].ch) {
+                i += 1;
+                continue;
+            }
+            let combine = self.style(atoms[i].style).combine;
+            let mut j = i + 1;
+            while j < atoms.len() {
+                let b = &atoms[j];
+                let joins = b.kind == AKind::Char
+                    && b.ruby == atoms[i].ruby
+                    && self.style(b.style).combine == combine
+                    && (sideways_in_vertical(b.ch)
+                        || (b.ch == ' '
+                            && !combine
+                            && atoms.get(j + 1).is_some_and(|c| {
+                                c.kind == AKind::Char && sideways_in_vertical(c.ch)
+                            })));
+                if !joins {
+                    break;
+                }
+                j += 1;
+            }
+            let run = j - i;
+            let tcy = if combine {
+                run <= 4
+            } else {
+                run <= 2 && atoms[i..j].iter().all(|a| a.ch.is_ascii_alphanumeric())
+            };
+            if tcy {
+                let s = self.style(atoms[i].style);
+                let cell = self.font_px(s) + s.letter_spacing * self.p.base;
+                atoms[i].tcy = run as u8;
+                atoms[i].w = cell;
+                atoms[i].vert = VertGlyph::Upright {
+                    ch: atoms[i].ch,
+                    dx: 0.0,
+                    dy: 0.0,
+                };
+                for a in &mut atoms[i + 1..j] {
+                    a.tcy = TCY_REST;
+                    a.w = 0.0;
+                }
+            } else {
+                for a in &mut atoms[i..j] {
+                    let s = self.style(a.style).clone();
+                    let fid = FontId::new(self.font_px(&s), self.family(&s).0);
+                    a.vert = VertGlyph::Sideways(a.ch);
+                    a.w = self.fonts.glyph_width(&fid, a.ch) + s.letter_spacing * self.p.base;
+                }
+            }
+            i = j;
         }
     }
 
@@ -2260,42 +2876,17 @@ impl Flow<'_, '_> {
             len -= 1;
         }
         let atoms = &atoms[..len];
-        let natural: f32 = atoms.iter().map(|a| a.lead + a.w).sum();
+        let natural: f32 = atoms
+            .iter()
+            .enumerate()
+            .map(|(i, a)| a.advance(i == 0))
+            .sum();
         let avail = w - indent;
-        let mut extra_all = 0.0;
-        let mut extra_space = 0.0;
-        let mut shift = 0.0;
-        match bs.align {
-            Align::Justify if justify_ok && atoms.len() > 1 && natural < avail => {
-                let spaces = atoms.iter().filter(|a| a.ch == ' ').count();
-                let has_cjk = atoms.iter().any(|a| cjk(a.ch));
-                let gap = avail - natural;
-                if !has_cjk && spaces > 0 {
-                    extra_space = gap / spaces as f32;
-                } else if gap / ((atoms.len() - 1) as f32) < self.p.base * 1.5 {
-                    extra_all = gap / (atoms.len() - 1) as f32;
-                }
-            }
-            Align::Center => shift = ((avail - natural) / 2.0).max(0.0),
-            Align::End => shift = (avail - natural).max(0.0),
-            _ => {}
-        }
+        let (gaps, shift) = self.spread(atoms, bs.align, justify_ok, natural, avail);
         // Positions.
-        let mut xs = Vec::with_capacity(atoms.len());
-        let mut x = x0 + indent + shift;
-        for (i, a) in atoms.iter().enumerate() {
-            x += a.lead;
-            xs.push(x);
-            x += a.w;
-            if i + 1 < atoms.len() {
-                x += extra_all;
-                if a.ch == ' ' {
-                    x += extra_space;
-                }
-            }
-        }
-        // Segments: runs of text between images, ruby bases, subscripts and
-        // (when the spaces take the justification) spaces.
+        let xs = positions(atoms, &gaps, x0 + indent + shift);
+        // Segments: runs of text laid out as one galley, between images,
+        // ruby bases, subscripts and places where the spacing changes.
         let is_sub = |st: StyleId| self.ch.styles[st as usize].valign == VAlign::Sub;
         let mut segs: Vec<(usize, usize)> = Vec::new();
         let mut i = 0;
@@ -2311,9 +2902,8 @@ impl Flow<'_, '_> {
             while j < atoms.len()
                 && atoms[j].kind == AKind::Char
                 && atoms[j].ruby == a.ruby
-                && atoms[j].lead == 0.0
                 && is_sub(atoms[j].style) == a_sub
-                && !(extra_space > 0.0 && atoms[j - 1].ch == ' ')
+                && joins(atoms, &gaps, i, j)
             {
                 j += 1;
             }
@@ -2375,20 +2965,21 @@ impl Flow<'_, '_> {
                 });
                 continue;
             }
-            let extra = extra_all;
+            let extra = gaps[a];
             let mut job = LayoutJob::default();
             let mut faux_job: Option<LayoutJob> = None;
             let mut k = a;
             while k < z {
                 let st = atoms[k].style;
+                let s = self.ch.styles[st as usize].clone();
+                let kai = kai_italic(&s, atoms[k].ch);
                 let mut e = k + 1;
-                while e < z && atoms[e].style == st {
+                while e < z && atoms[e].style == st && kai_italic(&s, atoms[e].ch) == kai {
                     e += 1;
                 }
                 let text: String = atoms[k..e].iter().map(|x| x.ch).collect();
-                let s = self.ch.styles[st as usize].clone();
-                let fmt = self.format(&s, extra);
-                let faux = s.bold && self.family(&s).1;
+                let fmt = self.format_of(&s, extra, kai);
+                let faux = s.bold && self.family_of(&s, kai).1;
                 if faux && faux_job.is_none() {
                     // The runs so far, invisible.
                     let mut fj = job.clone();
@@ -2451,6 +3042,7 @@ impl Flow<'_, '_> {
         }
         // Emit.
         self.flush_margin();
+        self.snap_to_grid();
         let top = self.state.y;
         let baseline_y = top + above;
         let first_item = self.state.items.len();
@@ -2549,8 +3141,8 @@ impl Flow<'_, '_> {
         let start = self.state.hits.x.len() as u32;
         for (i, a) in atoms.iter().enumerate() {
             if a.kind == AKind::Char && a.src != NO_SRC {
-                self.state.hits.x.push(xs[i]);
-                self.state.hits.w.push(a.w);
+                self.state.hits.x.push(xs[i] + a.sq_l);
+                self.state.hits.w.push(a.w - a.sq_l - a.sq_r);
                 self.state.hits.src.push(a.src);
                 self.state.hits.em.push(ems[i]);
                 self.state.hits.mid.push(mids[i]);
@@ -2603,40 +3195,15 @@ impl Flow<'_, '_> {
             len -= 1;
         }
         let atoms = &atoms[..len];
-        let natural: f32 = atoms.iter().map(|a| a.lead + a.w).sum();
+        let natural: f32 = atoms
+            .iter()
+            .enumerate()
+            .map(|(i, a)| a.advance(i == 0))
+            .sum();
         let avail = h - indent;
-        let mut extra_all = 0.0;
-        let mut extra_space = 0.0;
-        let mut shift = 0.0;
-        match bs.align {
-            Align::Justify if justify_ok && atoms.len() > 1 && natural < avail => {
-                let spaces = atoms.iter().filter(|a| a.ch == ' ').count();
-                let has_cjk = atoms.iter().any(|a| cjk(a.ch));
-                let gap = avail - natural;
-                if !has_cjk && spaces > 0 {
-                    extra_space = gap / spaces as f32;
-                } else if gap / ((atoms.len() - 1) as f32) < self.p.base * 1.5 {
-                    extra_all = gap / (atoms.len() - 1) as f32;
-                }
-            }
-            Align::Center => shift = ((avail - natural) / 2.0).max(0.0),
-            Align::End => shift = (avail - natural).max(0.0),
-            _ => {}
-        }
+        let (gaps, shift) = self.spread(atoms, bs.align, justify_ok, natural, avail);
         // Inline (top-to-bottom) positions.
-        let mut ys = Vec::with_capacity(atoms.len());
-        let mut y = y0 + indent + shift;
-        for (i, a) in atoms.iter().enumerate() {
-            y += a.lead;
-            ys.push(y);
-            y += a.w;
-            if i + 1 < atoms.len() {
-                y += extra_all;
-                if a.ch == ' ' {
-                    y += extra_space;
-                }
-            }
-        }
+        let ys = positions(atoms, &gaps, y0 + indent + shift);
         // Column width around its vertical centerline: `right_half` is toward
         // block-start (+x), `left_half` toward block-end (-x).
         let body_fp = self.font_px(bs);
@@ -2673,6 +3240,7 @@ impl Flow<'_, '_> {
             }
         }
         self.flush_margin();
+        self.snap_to_grid();
         let b_start = self.state.y;
         let b_center = b_start + right_half;
         let b_end = b_center + left_half;
@@ -2694,6 +3262,15 @@ impl Flow<'_, '_> {
                 continue;
             }
             if a.kind != AKind::Char {
+                i += 1;
+                continue;
+            }
+            if a.tcy != 0 {
+                if a.tcy != TCY_REST {
+                    let z = (i + a.tcy as usize).min(atoms.len());
+                    let text: String = atoms[i..z].iter().map(|x| x.ch).collect();
+                    self.tate_chu_yoko(&text, a.style, cx, ys[i]);
+                }
                 i += 1;
                 continue;
             }
@@ -2752,10 +3329,10 @@ impl Flow<'_, '_> {
                     let mut j = i + 1;
                     while j < atoms.len()
                         && atoms[j].kind == AKind::Char
+                        && atoms[j].tcy == 0
                         && matches!(atoms[j].vert, VertGlyph::Sideways(_))
                         && atoms[j].ruby == a.ruby
-                        && atoms[j].lead == 0.0
-                        && !(extra_space > 0.0 && atoms[j - 1].ch == ' ')
+                        && joins(atoms, &gaps, i, j)
                     {
                         j += 1;
                     }
@@ -2776,7 +3353,7 @@ impl Flow<'_, '_> {
                             })
                             .collect();
                         let s = self.ch.styles[st as usize].clone();
-                        let fmt = self.vert_format(&s, extra_all);
+                        let fmt = self.vert_format(&s, gaps[i]);
                         let faux = s.bold && self.family(&s).1;
                         if faux && faux_job.is_none() {
                             let mut fj = job.clone();
@@ -2893,8 +3470,8 @@ impl Flow<'_, '_> {
         let start = self.state.hits.x.len() as u32;
         for (i, a) in atoms.iter().enumerate() {
             if a.kind == AKind::Char && a.src != NO_SRC {
-                self.state.hits.x.push(ys[i]);
-                self.state.hits.w.push(a.w);
+                self.state.hits.x.push(ys[i] + a.sq_l);
+                self.state.hits.w.push(a.w - a.sq_l - a.sq_r);
                 self.state.hits.src.push(a.src);
                 let fp = self.font_px(self.style(a.style));
                 self.state.hits.em.push(fp);
@@ -2937,6 +3514,68 @@ pub(super) fn baseline(g: &Galley) -> f32 {
                 .map(|gl| gl.pos.y + r.pos.y)
         })
         .unwrap_or(g.size().y * 0.8)
+}
+
+/// Where each atom of a line starts along it, from `x`: squeezed marks
+/// move into their blank halves, and the Chinese–Latin space is dropped at
+/// the line's start.
+fn positions(atoms: &[Atom], gaps: &[f32], mut x: f32) -> Vec<f32> {
+    let mut xs = Vec::with_capacity(atoms.len());
+    for (i, a) in atoms.iter().enumerate() {
+        x += a.lead - a.sq_l + if i == 0 { 0.0 } else { a.space };
+        xs.push(x);
+        x += a.w - a.sq_r + gaps[i];
+    }
+    xs
+}
+
+/// Atom `j` can join the galley that starts at atom `i` (laid out with
+/// letter spacing `gaps[i]`): it sits where the galley's own advances put it.
+fn joins(atoms: &[Atom], gaps: &[f32], i: usize, j: usize) -> bool {
+    let (a, b) = (&atoms[j - 1], &atoms[j]);
+    b.lead == 0.0 && b.space == 0.0 && b.sq_l == 0.0 && a.sq_r == 0.0 && gaps[j - 1] == gaps[i]
+}
+
+/// Push-in: the line from `start` overflows at `i`, where no break is
+/// allowed. If `i` and what must stay with it are marks that may not start
+/// a line, and squeezing the line's marks makes room for them, the end of
+/// the line and the room needed.
+fn push_in_end(
+    atoms: &[Atom],
+    classes: &[PunctClass],
+    start: usize,
+    i: usize,
+    x: f32,
+    avail: f32,
+    can_break: &impl Fn(&Atom, &Atom) -> bool,
+) -> Option<(usize, f32)> {
+    let mut e = i;
+    let mut width = x;
+    while e < atoms.len() && e - i < 3 {
+        let a = &atoms[e];
+        if a.kind != AKind::Char
+            || !NO_START.contains(a.ch)
+            || (e > i && can_break(&atoms[e - 1], a))
+        {
+            break;
+        }
+        width += a.advance(false);
+        e += 1;
+    }
+    let ends =
+        e == atoms.len() || atoms[e].kind == AKind::Break || can_break(&atoms[e - 1], &atoms[e]);
+    if e == i || !ends {
+        return None;
+    }
+    let need = width - avail;
+    let room: f32 = (start..e)
+        .filter_map(|k| {
+            let (open, room) = classes[k]?;
+            let used = if open { atoms[k].sq_l } else { atoms[k].sq_r };
+            (used == 0.0).then_some(room)
+        })
+        .sum();
+    (need <= room + 0.01).then_some((e, need))
 }
 
 fn word_weight(slice: &[Atom]) -> f32 {
@@ -3103,15 +3742,21 @@ mod tests {
             page_h: 2000.0,
             line_spacing: 1.75,
             paragraph_spacing,
+            squeeze_punct: true,
+            latin_gap: true,
             fonts: super::super::fonts::Installed {
                 serif: FontFamily::Proportional,
                 serif_bold: FontFamily::Proportional,
                 sans: FontFamily::Proportional,
                 sans_bold: FontFamily::Proportional,
+                kai: FontFamily::Proportional,
+                kai_bold: FontFamily::Proportional,
+                kai_faux_bold: true,
                 serif_faux_bold: true,
                 sans_faux_bold: true,
                 serif_vert: super::super::fonts::VertForms::from_font(crate::png_report::WENKAI, 0),
                 sans_vert: super::super::fonts::VertForms::from_font(crate::png_report::WENKAI, 0),
+                kai_vert: super::super::fonts::VertForms::from_font(crate::png_report::WENKAI, 0),
                 key: Default::default(),
             },
             serif_default: true,
@@ -3171,13 +3816,15 @@ mod tests {
         let gaps = |t: Vec<f32>| -> Vec<f32> { t.windows(2).map(|w| w[1] - w[0]).collect() };
         let line = 20.0 * 1.75;
         let book = gaps(tops(None));
+        // The book's margins of half a line or more round to whole lines
+        // (the line grid): its 2em (40 px) to one line of 35.
         assert!(
-            (book[1] - (line + 40.0)).abs() < 0.5,
+            (book[1] - (line + 35.0)).abs() < 0.5,
             "the book's 2em: {book:?}"
         );
-        // 0 after 二, but 三 has the default 1em before it.
+        // 0 after 二, but 三 has the default 1em (20 px) before it: a line.
         assert!(
-            (book[2] - (line + 20.0)).abs() < 0.5,
+            (book[2] - (line + 35.0)).abs() < 0.5,
             "the default 1em: {book:?}"
         );
         let tight = gaps(tops(Some(0.0)));
@@ -3190,9 +3837,12 @@ mod tests {
             );
         }
         // The heading's own margin stays; the paragraph's larger 2em before
-        // it, which the book's collapsed to, goes.
+        // it, which the book's collapsed to, goes. The text after the
+        // heading then goes down to the line grid, so both may end up on
+        // the same grid line.
         assert!((spaced[0] - tight[0]).abs() < 0.5);
-        assert!(book[0] - spaced[0] > 1.0, "{book:?} {spaced:?}");
+        assert!(book[0] >= spaced[0] - 0.5, "{book:?} {spaced:?}");
+        assert!((book[0] / line).fract() < 0.01, "on the grid: {book:?}");
     }
 
     /// Blank paragraphs (`<p><br/></p>` between paragraphs) fold into the
@@ -3327,6 +3977,10 @@ mod tests {
             ruby: None,
             w: 1.0,
             lead: 0.0,
+            space: 0.0,
+            sq_l: 0.0,
+            sq_r: 0.0,
+            tcy: 0,
             src: 0,
             vert: VertGlyph::Upright {
                 ch,
@@ -3406,15 +4060,21 @@ mod tests {
             page_h: 20.0 * rows,
             line_spacing: 1.75,
             paragraph_spacing: None,
+            squeeze_punct: true,
+            latin_gap: true,
             fonts: super::super::fonts::Installed {
                 serif: FontFamily::Proportional,
                 serif_bold: FontFamily::Proportional,
                 sans: FontFamily::Proportional,
                 sans_bold: FontFamily::Proportional,
+                kai: FontFamily::Proportional,
+                kai_bold: FontFamily::Proportional,
+                kai_faux_bold: true,
                 serif_faux_bold: true,
                 sans_faux_bold: true,
                 serif_vert: vert,
                 sans_vert: vert,
+                kai_vert: vert,
                 key: Default::default(),
             },
             serif_default: true,
@@ -3607,6 +4267,11 @@ mod tests {
             text,
             han: 0,
             spoiler: None,
+            para: 0,
+            para_first: false,
+            para_last: false,
+            heading: false,
+            body: false,
         };
         let make = |pages: &[(usize, bool)], text_total: usize| ChapterLayout {
             items: Vec::new(),
@@ -3652,5 +4317,295 @@ mod tests {
         let trailing = make(&[(0, false), (300, true), (300, true)], 300);
         assert_eq!(trailing.page_of_offset(0), 0);
         assert_eq!(trailing.page_of_offset(300), 1);
+    }
+
+    /// Lays out `html` horizontally in WenKai (a Simplified font: 。，、 sit
+    /// in the left half of their cells), `cols` characters wide and
+    /// `rows` lines of 35 px tall; the kai family is a family of its own.
+    fn lay_out_wk(
+        html: &str,
+        cols: f32,
+        rows: f32,
+        tweak: impl FnOnce(&mut Params),
+    ) -> (Chapter, ChapterLayout) {
+        use super::super::tree::{Source, build_doc, ua_rules};
+        let ctx = eframe::egui::Context::default();
+        let mut defs = eframe::egui::FontDefinitions::default();
+        defs.font_data.insert(
+            "wenkai".into(),
+            Arc::new(eframe::egui::FontData::from_static(
+                crate::png_report::WENKAI,
+            )),
+        );
+        defs.families
+            .entry(FontFamily::Proportional)
+            .or_default()
+            .insert(0, "wenkai".into());
+        let kai = FontFamily::Name("test-kai".into());
+        defs.families.insert(kai.clone(), vec!["wenkai".into()]);
+        ctx.set_fonts(defs);
+        ctx.run_ui(Default::default(), |_| {})
+            .textures_delta
+            .clear();
+        let doc = scraper::Html::parse_document(html);
+        let ch = build_doc(
+            &doc,
+            &ua_rules(),
+            &Default::default(),
+            Source::Epub {
+                base: String::new(),
+                path: String::new(),
+                duchinese: false,
+            },
+        );
+        let vert = super::super::fonts::VertForms::from_font(crate::png_report::WENKAI, 0);
+        let mut p = Params {
+            base: 20.0,
+            content_w: 20.0 * cols,
+            page_h: 35.0 * rows,
+            line_spacing: 1.75,
+            paragraph_spacing: None,
+            squeeze_punct: true,
+            latin_gap: true,
+            fonts: super::super::fonts::Installed {
+                serif: FontFamily::Proportional,
+                serif_bold: FontFamily::Proportional,
+                sans: FontFamily::Proportional,
+                sans_bold: FontFamily::Proportional,
+                kai: kai.clone(),
+                kai_bold: kai,
+                kai_faux_bold: true,
+                serif_faux_bold: true,
+                sans_faux_bold: true,
+                serif_vert: vert,
+                sans_vert: vert,
+                kai_vert: vert,
+                key: Default::default(),
+            },
+            serif_default: true,
+            text: Color32::BLACK,
+            link: Color32::BLUE,
+            rule: Color32::GRAY,
+            page: Color32::WHITE,
+            dark: false,
+            vertical: false,
+            popup: None,
+        };
+        tweak(&mut p);
+        let mut images = Images::with_source("test", Arc::new(|_: &str| None));
+        let l = ctx.fonts_mut(|f| layout(&ch, &p, f, &mut images));
+        (ch, l)
+    }
+
+    /// The hit rectangle of the `nth` occurrence of `c`.
+    fn rect_of(ch: &Chapter, l: &ChapterLayout, c: char, nth: usize) -> Rect {
+        let i = ch
+            .chars
+            .iter()
+            .enumerate()
+            .filter(|(_, x)| **x == c)
+            .nth(nth)
+            .unwrap()
+            .0 as u32;
+        let page = l.page_of_src(i).unwrap();
+        l.char_rects(page, i..i + 1)[0]
+    }
+
+    fn page_of(ch: &Chapter, l: &ChapterLayout, c: char) -> usize {
+        let i = ch.chars.iter().position(|x| *x == c).unwrap() as u32;
+        l.page_of_src(i).unwrap()
+    }
+
+    #[test]
+    fn punctuation_side_by_side_is_squeezed() {
+        let html = "<p>一二。」三四</p>";
+        let (ch, l) = lay_out_wk(html, 20.0, 10.0, |_| {});
+        let (a, b) = (rect_of(&ch, &l, '。', 0), rect_of(&ch, &l, '」', 0));
+        assert!((b.left() - a.left() - 10.0).abs() < 0.5, "{a:?} {b:?}");
+        let (ch, l) = lay_out_wk(html, 20.0, 10.0, |p| p.squeeze_punct = false);
+        let (a, b) = (rect_of(&ch, &l, '。', 0), rect_of(&ch, &l, '」', 0));
+        assert!((b.left() - a.left() - 20.0).abs() < 0.5, "{a:?} {b:?}");
+        // An opening mark after an opening mark gives up its blank half.
+        let (ch, l) = lay_out_wk("<p>一「『二</p>", 20.0, 10.0, |_| {});
+        let (a, b) = (rect_of(&ch, &l, '「', 0), rect_of(&ch, &l, '『', 0));
+        assert!((b.right() - a.right() - 10.0).abs() < 0.5, "{a:?} {b:?}");
+        assert!((rect_of(&ch, &l, '二', 0).left() - b.right()).abs() < 0.5);
+    }
+
+    #[test]
+    fn a_line_end_mark_is_pushed_in() {
+        // Five columns: 。 doesn't fit after 一二，三四, but squeezing ， and
+        // 。 makes room, so 四 doesn't go down to the next line.
+        let html = "<p>一二，三四。五六七</p>";
+        let (ch, l) = lay_out_wk(html, 5.0, 10.0, |_| {});
+        let top = |c| rect_of(&ch, &l, c, 0).top();
+        assert_eq!(top('一'), top('。'));
+        assert!(top('五') > top('四'));
+        let (ch, l) = lay_out_wk(html, 5.0, 10.0, |p| p.squeeze_punct = false);
+        let top = |c| rect_of(&ch, &l, c, 0).top();
+        assert!(top('四') > top('一'), "pushed out without squeezing");
+    }
+
+    #[test]
+    fn justification_stays_out_of_latin_words() {
+        let html =
+            r#"<p style="text-align: justify">中文abcd中文中文中文中文中文中文中文中文中文</p>"#;
+        let (ch, l) = lay_out_wk(html, 10.0, 10.0, |_| {});
+        let (a, b, c) = (
+            rect_of(&ch, &l, 'a', 0),
+            rect_of(&ch, &l, 'b', 0),
+            rect_of(&ch, &l, 'c', 0),
+        );
+        assert!((b.left() - a.right()).abs() < 0.01, "{a:?} {b:?}");
+        assert!((c.left() - b.right()).abs() < 0.01, "{b:?} {c:?}");
+        let (z, w) = (rect_of(&ch, &l, '中', 0), rect_of(&ch, &l, '文', 0));
+        assert!(
+            w.left() - z.right() > 0.1,
+            "the line is justified between Chinese: {z:?} {w:?}"
+        );
+    }
+
+    #[test]
+    fn a_quarter_em_between_chinese_and_latin() {
+        let html = "<p>中abc文</p>";
+        let (ch, l) = lay_out_wk(html, 20.0, 10.0, |_| {});
+        let gap = |ch: &Chapter, l: &ChapterLayout| {
+            (
+                rect_of(ch, l, 'a', 0).left() - rect_of(ch, l, '中', 0).right(),
+                rect_of(ch, l, '文', 0).left() - rect_of(ch, l, 'c', 0).right(),
+            )
+        };
+        let (g1, g2) = gap(&ch, &l);
+        assert!(
+            (g1 - 5.0).abs() < 0.01 && (g2 - 5.0).abs() < 0.01,
+            "{g1} {g2}"
+        );
+        let (ch, l) = lay_out_wk(html, 20.0, 10.0, |p| p.latin_gap = false);
+        let (g1, g2) = gap(&ch, &l);
+        assert!(g1.abs() < 0.01 && g2.abs() < 0.01, "{g1} {g2}");
+        // None at a line's start.
+        let (ch, l) = lay_out_wk("<p>一二三四五abc</p>", 5.0, 10.0, |_| {});
+        assert!(rect_of(&ch, &l, 'a', 0).left().abs() < 0.01);
+    }
+
+    #[test]
+    fn no_lone_character_on_a_last_line() {
+        let (ch, l) = lay_out_wk("<p>一二三四五六七八九十甲</p>", 5.0, 10.0, |_| {});
+        let top = |c| rect_of(&ch, &l, c, 0).top();
+        assert_eq!(top('十'), top('甲'), "十 went down with 甲");
+        assert!(top('九') < top('十'));
+    }
+
+    #[test]
+    fn pages_keep_paragraph_ends_and_headings_together() {
+        let p = |t: &str| format!(r#"<p style="margin: 0">{t}</p>"#);
+        // Orphan: 丙's first line alone at the bottom goes to the next page.
+        let html = format!(
+            "<body>{}{}</body>",
+            p("甲甲甲甲甲乙乙"),
+            p("丙丙丙丙丙丁丁丁丁丁戊")
+        );
+        let (ch, l) = lay_out_wk(&html, 5.0, 3.0, |_| {});
+        assert_eq!(page_of(&ch, &l, '丙'), 1, "first line kept with the next");
+        // Widow: 丙's last line doesn't go alone to the next page.
+        let html = format!(
+            "<body>{}{}</body>",
+            p("甲甲"),
+            p("丙丙丙丙丙乙乙乙乙乙丁丁丁丁丁戊戊")
+        );
+        let (ch, l) = lay_out_wk(&html, 5.0, 4.0, |_| {});
+        assert_eq!(page_of(&ch, &l, '丁'), 1, "a line goes with the last");
+        assert_eq!(page_of(&ch, &l, '乙'), 0);
+        // A paragraph of three lines then goes whole, rather than leave its
+        // first line alone.
+        let html = format!(
+            "<body>{}{}</body>",
+            p("甲甲"),
+            p("丙丙丙丙丙丁丁丁丁丁戊戊")
+        );
+        let (ch, l) = lay_out_wk(&html, 5.0, 3.0, |_| {});
+        assert_eq!(page_of(&ch, &l, '丙'), 1);
+        // A heading at the bottom of a page goes with the text after it.
+        let html = format!(
+            r#"<body>{}<h2 style="font-size: 1em; margin: 0">题</h2>{}</body>"#,
+            p("甲甲甲甲甲乙乙"),
+            p("丙丙丙丙丙丁丁")
+        );
+        let (ch, l) = lay_out_wk(&html, 5.0, 3.0, |_| {});
+        assert_eq!(page_of(&ch, &l, '题'), 1);
+        assert_eq!(page_of(&ch, &l, '乙'), 0);
+    }
+
+    #[test]
+    fn headings_are_not_spaced_like_body_text() {
+        let html = r#"<h1 style="margin: 0">一二三四五六七八九十</h1>"#;
+        let (ch, l) = lay_out_wk(html, 5.0, 20.0, |_| {});
+        let pitch = rect_of(&ch, &l, '四', 0).top() - rect_of(&ch, &l, '一', 0).top();
+        // 2em type: its normal 1.3 of 40 px, not 1.75 of it.
+        assert!((pitch - 52.0).abs() < 0.5, "{pitch}");
+    }
+
+    #[test]
+    fn body_text_after_a_heading_is_back_on_the_grid() {
+        let html = r#"<body><h1>题</h1><p style="margin: 0">一二三</p><p style="margin: 0">四五</p></body>"#;
+        let (ch, l) = lay_out_wk(html, 10.0, 20.0, |_| {});
+        let a = rect_of(&ch, &l, '一', 0);
+        let b = rect_of(&ch, &l, '四', 0);
+        let lines = l.hits.lines.iter().map(|x| x.top).collect::<Vec<_>>();
+        assert!((b.top() - a.top() - 35.0).abs() < 0.5);
+        let body_top = lines[1];
+        assert!((body_top / 35.0).fract() < 0.01, "{lines:?}");
+    }
+
+    #[test]
+    fn chinese_in_italics_is_set_in_kai() {
+        let (_, l) = lay_out_wk("<p><em>中a</em></p>", 20.0, 10.0, |_| {});
+        let mut seen = (false, false);
+        for item in &l.items {
+            let Item::Text { galley, .. } = item else {
+                continue;
+            };
+            for sec in &galley.job.sections {
+                let text = &galley.job.text[sec.byte_range.start.0..sec.byte_range.end.0];
+                if text.contains('中') {
+                    assert_eq!(
+                        sec.format.font_id.family,
+                        FontFamily::Name("test-kai".into())
+                    );
+                    assert!(!sec.format.italics);
+                    seen.0 = true;
+                }
+                if text.contains('a') {
+                    assert_eq!(sec.format.font_id.family, FontFamily::Proportional);
+                    assert!(sec.format.italics);
+                    seen.1 = true;
+                }
+            }
+        }
+        assert_eq!(seen, (true, true));
+    }
+
+    #[test]
+    fn vertical_digits_side_by_side_and_latin_sideways() {
+        let html = r#"<p>第12章abc<span style="-webkit-text-combine: horizontal">123</span>完</p>"#;
+        let (ch, l) = lay_out_vertical(html, 30.0, 400.0, false);
+        let r = |c: char, n: usize| {
+            let i = ch
+                .chars
+                .iter()
+                .enumerate()
+                .filter(|(_, x)| **x == c)
+                .nth(n)
+                .unwrap()
+                .0 as u32;
+            l.char_rects(0, i..i + 1)[0]
+        };
+        // 12 in one cell: 章 right below it.
+        assert!((r('章', 0).top() - r('1', 0).top() - 20.0).abs() < 0.5);
+        assert!(r('2', 0).height() < 0.01);
+        // abc sideways: each narrower than a cell.
+        assert!(r('b', 0).height() < 15.0);
+        // The marked 123 in one cell too.
+        assert!((r('完', 0).top() - r('1', 1).top() - 20.0).abs() < 0.5);
     }
 }

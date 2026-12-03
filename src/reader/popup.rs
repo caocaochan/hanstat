@@ -3410,7 +3410,12 @@ mod tests {
                 page_h: 1.0e6,
                 line_spacing: 1.42,
                 paragraph_spacing: None,
+                squeeze_punct: true,
+                latin_gap: true,
                 fonts: super::super::fonts::Installed {
+                    kai: family.clone(),
+                    kai_bold: family.clone(),
+                    kai_faux_bold: true,
                     serif: family.clone(),
                     serif_bold: family.clone(),
                     sans: family.clone(),
@@ -3419,6 +3424,7 @@ mod tests {
                     sans_faux_bold: true,
                     serif_vert: Default::default(),
                     sans_vert: Default::default(),
+                    kai_vert: Default::default(),
                     key: Default::default(),
                 },
                 serif_default: false,
@@ -3508,7 +3514,12 @@ mod tests {
             page_h: 1.0e6,
             line_spacing: 1.42,
             paragraph_spacing: None,
+            squeeze_punct: true,
+            latin_gap: true,
             fonts: super::super::fonts::Installed {
+                kai: family.clone(),
+                kai_bold: family.clone(),
+                kai_faux_bold: true,
                 serif: family.clone(),
                 serif_bold: family.clone(),
                 sans: family.clone(),
@@ -3517,6 +3528,7 @@ mod tests {
                 sans_faux_bold: true,
                 serif_vert: Default::default(),
                 sans_vert: Default::default(),
+                kai_vert: Default::default(),
                 key: Default::default(),
             },
             serif_default: false,
@@ -3651,7 +3663,7 @@ mod tests {
 
         // 4. Calling ctx.set_fonts (e.g. opening a book or changing text scale)
         //    recreates Fonts with a fresh empty atlas.
-        let (defs, _installed) = super::super::fonts::definitions(&[], "", "", 99);
+        let (defs, _installed) = super::super::fonts::definitions(&[], "", "", "", 99);
         ctx.set_fonts(defs);
         let mut out = ctx.run_ui(run_raw(Some(2048), 1.0), |ui| {
             let _ = ui.painter().layout_no_wrap(

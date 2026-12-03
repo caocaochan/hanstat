@@ -128,7 +128,7 @@ struct PreviewKey {
     theme: Theme,
     quote_font: Option<String>,
     title_font: Option<String>,
-    reader_fonts_key: Option<(String, String)>,
+    reader_fonts_key: Option<(String, String, String)>,
     sans_default: bool,
     raster_scale_bits: u32,
     fonts_scanned: bool,
@@ -3563,7 +3563,7 @@ mod tests {
     #[test]
     fn opening_quote_dialog_preserves_cached_page_glyph_uvs() {
         let ctx = egui::Context::default();
-        let (defs, installed) = fonts::definitions(&[], "", "", 1);
+        let (defs, installed) = fonts::definitions(&[], "", "", "", 1);
         ctx.set_fonts(defs);
 
         // First frame activates the font atlas and lays out a cached reader galley.

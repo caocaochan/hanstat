@@ -184,6 +184,9 @@ struct Settings {
     /// Chosen families; `None`: the default for the book's script.
     serif: Option<String>,
     sans: Option<String>,
+    /// Kai (楷) face, for the book's kai and fangsong text and Chinese in
+    /// italics; `None`: the default.
+    kai: Option<String>,
     /// Text whose style names no family is set in sans-serif.
     sans_default: bool,
     /// Text size in points.
@@ -193,6 +196,13 @@ struct Settings {
     /// Space between paragraphs in text heights, in place of the book's;
     /// `None`: as the book sets it.
     paragraph_spacing: Option<f32>,
+    /// Punctuation marks side by side (。」, ，「) take one and a half
+    /// characters' room instead of two, and a line can end in a squeezed
+    /// mark rather than push a character down.
+    squeeze_punct: bool,
+    /// A quarter of a character's room between Chinese and Latin letters or
+    /// digits.
+    latin_gap: bool,
     /// Page margins, as a factor of the default.
     margins: f32,
     /// Custom page width in points; `None`: automatic for the window and text size.
@@ -245,10 +255,13 @@ impl Default for Settings {
         Settings {
             serif: None,
             sans: None,
+            kai: None,
             sans_default: false,
             size: 20.0,
             line_spacing: 1.75,
             paragraph_spacing: None,
+            squeeze_punct: true,
+            latin_gap: true,
             margins: 1.0,
             page_width: None,
             page_height: None,
@@ -287,6 +300,14 @@ impl Settings {
     fn save(&self) -> Result<(), String> {
         hanstat::saver::write(&Self::path(), serde_json::to_vec_pretty(self).unwrap())
     }
+}
+
+/// The font boxes of the settings panel.
+#[derive(Clone, Copy, PartialEq)]
+enum FontSlot {
+    Serif,
+    Sans,
+    Kai,
 }
 
 /// Drop legacy places in `reader.json` when resetting the reader's saved places.
@@ -1028,12 +1049,17 @@ impl Reader {
             .sans
             .clone()
             .unwrap_or_else(|| fonts::default_choice(&fams, false, self.traditional));
+        let kai = self
+            .settings
+            .kai
+            .clone()
+            .unwrap_or_else(|| fonts::default_kai(&fams, self.traditional));
         if self
             .fonts
             .as_ref()
-            .is_none_or(|f| f.key != (serif.clone(), sans.clone()))
+            .is_none_or(|f| f.key != (serif.clone(), sans.clone(), kai.clone()))
         {
-            self.fonts = Some(fonts::install(ctx, &fams, &serif, &sans));
+            self.fonts = Some(fonts::install(ctx, &fams, &serif, &sans, &kai));
             self.invalidate_layouts();
         }
         let f = self.fonts.clone()?;
@@ -1893,6 +1919,8 @@ impl Reader {
                 page_h: g.content.y,
                 line_spacing: self.settings.line_spacing,
                 paragraph_spacing: self.settings.paragraph_spacing,
+                squeeze_punct: self.settings.squeeze_punct,
+                latin_gap: self.settings.latin_gap,
                 fonts,
                 serif_default: !self.settings.sans_default,
                 text: th.ink,
@@ -3341,6 +3369,7 @@ impl Reader {
                 self.settings.theme.clone(),
                 self.settings.serif.clone(),
                 self.settings.sans.clone(),
+                (self.settings.kai.clone(), self.settings.squeeze_punct, self.settings.latin_gap),
                 self.settings.sans_default,
                 self.settings.size,
                 self.settings.line_spacing,
@@ -3449,19 +3478,34 @@ impl Reader {
                 }
                 #[cfg(not(test))]
                 let _ = menu_marks;
-                for serif in [true, false] {
-                    ui.label(if serif { "Serif" } else { "Sans-serif" });
-                    let current = if serif { self.settings.serif.clone() } else { self.settings.sans.clone() };
+                for slot in [FontSlot::Serif, FontSlot::Sans, FontSlot::Kai] {
+                    let serif = slot == FontSlot::Serif;
+                    let label = ui.label(match slot {
+                        FontSlot::Serif => "Serif",
+                        FontSlot::Sans => "Sans-serif",
+                        FontSlot::Kai => "Kai",
+                    });
+                    if slot == FontSlot::Kai {
+                        label.on_hover_text("For the book's kai (楷) and fangsong (仿宋) text, and for Chinese in italics");
+                    }
+                    let current = match slot {
+                        FontSlot::Serif => self.settings.serif.clone(),
+                        FontSlot::Sans => self.settings.sans.clone(),
+                        FontSlot::Kai => self.settings.kai.clone(),
+                    };
                     let shown = current.clone().unwrap_or_else(|| {
                         fams.as_ref()
-                            .map(|f| fonts::default_choice(f, serif, self.traditional))
+                            .map(|f| match slot {
+                                FontSlot::Kai => fonts::default_kai(f, self.traditional),
+                                _ => fonts::default_choice(f, serif, self.traditional),
+                            })
                             .filter(|s| !s.is_empty())
                             .unwrap_or_else(|| "App font".into())
                     });
                     let mut chosen = current.clone();
                     #[cfg(test)]
                     let mut item = None;
-                    let combo = egui::ComboBox::from_id_salt(("reader-font", serif))
+                    let combo = egui::ComboBox::from_id_salt(("reader-font", slot as u8))
                         .selected_text(&shown)
                         .width(220.0)
                         .height(420.0)
@@ -3498,10 +3542,10 @@ impl Reader {
                     #[cfg(not(test))]
                     let _ = combo;
                     if chosen != current {
-                        if serif {
-                            self.settings.serif = chosen;
-                        } else {
-                            self.settings.sans = chosen;
+                        match slot {
+                            FontSlot::Serif => self.settings.serif = chosen,
+                            FontSlot::Sans => self.settings.sans = chosen,
+                            FontSlot::Kai => self.settings.kai = chosen,
                         }
                     }
                     ui.end_row();
@@ -3513,6 +3557,14 @@ impl Reader {
                 })
                 .response
                 .on_hover_text("For text whose book doesn't name a font");
+                ui.end_row();
+                ui.label("Punctuation");
+                ui.checkbox(&mut self.settings.squeeze_punct, "Squeeze marks side by side")
+                    .on_hover_text("。」 and ，「 take one and a half characters' room instead of two, as most mainland and Hong Kong books set them");
+                ui.end_row();
+                ui.label("Mixed text");
+                ui.checkbox(&mut self.settings.latin_gap, "Space around Latin and digits")
+                    .on_hover_text("A quarter of a character's room between Chinese and Latin letters or digits");
                 ui.end_row();
                 ui.label("Size");
                 ui.add(egui::Slider::new(&mut self.settings.size, 12.0..=40.0).step_by(1.0).suffix(" pt"));
@@ -3631,16 +3683,18 @@ impl Reader {
                 before.0.as_str(),
                 before.1.as_deref(),
                 before.2.as_deref(),
-                before.3,
+                (before.3.0.as_deref(), before.3.1, before.3.2),
                 before.4,
                 before.5,
                 before.6,
                 before.7,
                 before.8,
+                before.9,
             ) != (
                 self.settings.theme.as_str(),
                 self.settings.serif.as_deref(),
                 self.settings.sans.as_deref(),
+                (self.settings.kai.as_deref(), self.settings.squeeze_punct, self.settings.latin_gap),
                 self.settings.sans_default,
                 self.settings.size,
                 self.settings.line_spacing,

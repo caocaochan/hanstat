@@ -1,5 +1,21 @@
 # Changelog
 
+## [2026.12.03.07] - 2026-12-03
+
+### Added
+
+- **Reader: punctuation shares room.** Marks side by side, such as 。」 or ：“, now take one and a half characters' room instead of two, as most mainland and Hong Kong books set them. When a closing mark doesn't fit at the end of a line, the line's marks are squeezed to make room for it instead of pushing the character before it down to the next line. Fonts that centre 。，、 (most Traditional fonts) squeeze only brackets. **Squeeze marks side by side** in the Aa panel turns this off.
+- **Reader: space around Latin and digits.** A quarter of a character's room now separates Chinese from Latin letters or digits, as in "用 iPhone 拍". It is never added at the start of a line, nor where the book already has a space. **Space around Latin and digits** in the Aa panel turns this off.
+- **Reader: a kai font.** Text the book sets in kai (楷) or fangsong (仿宋), often letters, quotations and epigraphs, now shows in a kai font instead of the serif one. Chinese in italics shows upright in kai too, rather than slanted. Choose the font under **Kai** in the Aa panel. By default it is LXGW WenKai (WenKai TC or Kaiti TC for Traditional books when installed).
+- **Vertical text: digits side by side.** One or two digits or letters among Chinese, such as 第12章, now sit side by side in one character's space, and so do the short runs a book marks for this. Longer Latin words and numbers are turned on their side, as in printed vertical books, instead of stacked one letter under another.
+
+### Changed
+
+- **Reader: justified Chinese lines.** Justified lines are now spread only between Chinese characters, after spaces and beside pictures, never inside a Latin word or number. Chinese paragraphs the book leaves unjustified are now justified too, by a little, so line ends stay even.
+- **Reader: lines line up across facing pages.** After a heading or picture, the text goes back to the same line positions, and the book's larger gaps between paragraphs round to whole lines, so lines on facing pages line up. Gaps you set with **Paragraph spacing** stay exactly as set.
+- **Reader: better page breaks.** A paragraph's last line no longer starts a page alone, and its first line no longer ends a page alone: a line moves with it. A heading at the bottom of a page moves to the next page with the text it heads. A paragraph's last line never holds a single character: the character before it moves down too.
+- **Reader: tighter headings.** **Line spacing** now applies to text of the reader's size and smaller. Larger headings keep their own, tighter spacing instead of 1.75 times their size.
+
 ## [2026.12.03.06] - 2026-12-03
 
 ### Fixed

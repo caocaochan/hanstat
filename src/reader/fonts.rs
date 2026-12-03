@@ -605,11 +605,33 @@ pub(super) struct Installed {
     /// The family has no bold face: bold is drawn twice, a little apart.
     pub(super) serif_faux_bold: bool,
     pub(super) sans_faux_bold: bool,
+    /// Kai (楷): books' kai and fangsong text, and Chinese in italics.
+    pub(super) kai: FontFamily,
+    pub(super) kai_bold: FontFamily,
+    pub(super) kai_faux_bold: bool,
     /// Vertical presentation forms present in each primary face.
     pub(super) serif_vert: VertForms,
     pub(super) sans_vert: VertForms,
-    /// The two choices this was made for.
-    pub(super) key: (String, String),
+    pub(super) kai_vert: VertForms,
+    /// The choices this was made for: serif, sans-serif, kai.
+    pub(super) key: (String, String, String),
+}
+
+/// The default kai face: WenKai TC or Kaiti TC for Traditional books when
+/// installed (the bundled WenKai has Simplified forms), else the bundled
+/// LXGW WenKai. Never DFKai-SB (標楷體, `kaiu.ttf`): its glyphs are put
+/// together by TrueType hinting, which egui doesn't run, and come out
+/// broken.
+pub(super) fn default_kai(fams: &[FamilyInfo], traditional: bool) -> String {
+    let wanted: &[&str] = if traditional {
+        &["LXGW WenKai TC", "Kaiti TC"]
+    } else {
+        &[]
+    };
+    wanted
+        .iter()
+        .find(|w| fams.iter().any(|f| f.name.eq_ignore_ascii_case(w)))
+        .map_or_else(|| BUNDLED.to_owned(), |w| w.to_string())
 }
 
 /// Default choices, by what the system has.
@@ -763,17 +785,19 @@ pub(super) fn install(
     fams: &[FamilyInfo],
     serif: &str,
     sans: &str,
+    kai: &str,
 ) -> Installed {
     if let Some(prev) = ctx.data(|d| d.get_temp::<Installed>(installed_key()))
         && prev.key.0 == serif
         && prev.key.1 == sans
+        && prev.key.2 == kai
         && ctx.fonts(|v| v.definitions().families.contains_key(&prev.serif))
     {
         return prev;
     }
     static GEN: AtomicU64 = AtomicU64::new(0);
     let generation = GEN.fetch_add(1, Ordering::Relaxed) + 1;
-    let (defs, installed) = definitions(fams, serif, sans, generation);
+    let (defs, installed) = definitions(fams, serif, sans, kai, generation);
     ctx.set_fonts(defs);
     ctx.data_mut(|d| d.insert_temp(installed_key(), installed.clone()));
     installed
@@ -784,11 +808,12 @@ pub(super) fn definitions(
     fams: &[FamilyInfo],
     serif: &str,
     sans: &str,
+    kai: &str,
     generation: u64,
 ) -> (FontDefinitions, Installed) {
     let base = BASE.get().cloned().unwrap_or_default();
     let scale = f32::from_bits(TEXT_SCALE.load(Ordering::Relaxed));
-    definitions_at(base, scale, fams, serif, sans, generation)
+    definitions_at(base, scale, fams, serif, sans, kai, generation)
 }
 
 /// [`definitions`], from the app's fonts with the interface's text at `scale`.
@@ -798,6 +823,7 @@ fn definitions_at(
     fams: &[FamilyInfo],
     serif: &str,
     sans: &str,
+    kai: &str,
     generation: u64,
 ) -> (FontDefinitions, Installed) {
     let fallback: Vec<String> = defs
@@ -881,6 +907,7 @@ fn definitions_at(
     };
     let (serif_f, serif_b, serif_faux, serif_vert) = add("serif", serif);
     let (sans_f, sans_b, sans_faux, sans_vert) = add("sans", sans);
+    let (kai_f, kai_b, kai_faux, kai_vert) = add("kai", if kai.is_empty() { BUNDLED } else { kai });
     let installed = Installed {
         serif: serif_f,
         serif_bold: serif_b,
@@ -888,9 +915,13 @@ fn definitions_at(
         sans_bold: sans_b,
         serif_faux_bold: serif_faux,
         sans_faux_bold: sans_faux,
+        kai: kai_f,
+        kai_bold: kai_b,
+        kai_faux_bold: kai_faux,
         serif_vert,
         sans_vert,
-        key: (serif.to_owned(), sans.to_owned()),
+        kai_vert,
+        key: (serif.to_owned(), sans.to_owned(), kai.to_owned()),
     };
     (defs, installed)
 }
@@ -1111,7 +1142,7 @@ mod tests {
     #[test]
     fn reader_families_are_not_scaled() {
         let base = FontDefinitions::default();
-        let (defs, installed) = definitions_at(base.clone(), 1.5, &[], "", "", 0);
+        let (defs, installed) = definitions_at(base.clone(), 1.5, &[], "", "", "", 0);
         let ui = &defs.families[&FontFamily::Proportional];
         let fixed = &defs.families[&FontFamily::Name(FIXED.into())];
         assert_eq!(ui.len(), fixed.len());

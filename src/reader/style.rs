@@ -44,6 +44,9 @@ pub(super) enum Family {
     Default,
     Serif,
     Sans,
+    /// Kai (楷) or FangSong (仿宋): the calligraphic faces books use for
+    /// letters, quotations and epigraphs.
+    Kai,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -166,6 +169,9 @@ pub(super) struct Style {
     pub(super) hidden: bool,
     pub(super) writing: Writing,
     pub(super) list_style: ListStyle,
+    /// `text-combine-upright` (tate-chu-yoko): in vertical text, a short
+    /// run of digits or letters set side by side in one character's cell.
+    pub(super) combine: bool,
     // Not inherited (text-decoration propagates to inline descendants).
     pub(super) underline: bool,
     pub(super) strike: bool,
@@ -211,6 +217,7 @@ impl Default for Style {
             hidden: false,
             writing: Writing::Horizontal,
             list_style: ListStyle::Disc,
+            combine: false,
             underline: false,
             strike: false,
             display: Display::Inline,
@@ -252,6 +259,7 @@ impl Style {
             hidden: self.hidden,
             writing: self.writing,
             list_style: self.list_style,
+            combine: self.combine,
             underline: self.underline,
             strike: self.strike,
             opacity: self.opacity,
@@ -458,6 +466,16 @@ fn set(style: &mut Style, parent: &Style, name: &str, value: &str, em: f32, rem:
             style.letter_spacing = match len(&lower) {
                 Some(Len::Base(b)) => b,
                 _ => 0.0,
+            }
+        }
+        "text-combine-upright"
+        | "-webkit-text-combine"
+        | "-epub-text-combine"
+        | "-epub-text-combine-horizontal" => {
+            style.combine = match lower.split_whitespace().next() {
+                Some("all" | "horizontal" | "digits") => true,
+                Some("none") => false,
+                _ => style.combine,
             }
         }
         "white-space" => {
@@ -893,6 +911,11 @@ fn family(v: &str) -> Option<Family> {
         if n == "monospace" || n.starts_with("sans-serif") {
             return Some(Family::Sans);
         }
+        // Before the others: "STKaiti", "FangSong" would match "song".
+        const KAI: &[&str] = &["kai", "楷", "fangsong", "仿宋", "fang song"];
+        if KAI.iter().any(|k| n.contains(k)) {
+            return Some(Family::Kai);
+        }
         const SANS: &[&str] = &[
             "sans",
             "gothic",
@@ -912,8 +935,7 @@ fn family(v: &str) -> Option<Family> {
             "等线",
         ];
         const SERIF: &[&str] = &[
-            "serif", "ming", "明", "song", "宋", "mincho", "kai", "楷", "fangsong", "仿宋",
-            "times", "georgia", "cursive", "fantasy",
+            "serif", "ming", "明", "song", "宋", "mincho", "times", "georgia", "cursive", "fantasy",
         ];
         if SANS.iter().any(|k| n.contains(k)) {
             return Some(Family::Sans);
@@ -1196,6 +1218,9 @@ mod tests {
         assert_eq!(family("微软雅黑, sans-serif"), Some(Family::Sans));
         assert_eq!(family("serif-ja-v, serif-ja, serif"), Some(Family::Serif));
         assert_eq!(family("MOEJ"), None);
+        assert_eq!(family("\"STKaiti\", 楷体, serif"), Some(Family::Kai));
+        assert_eq!(family("FangSong, 仿宋"), Some(Family::Kai));
+        assert_eq!(family("DFKai-SB"), Some(Family::Kai));
     }
 
     #[test]
