@@ -1070,7 +1070,9 @@ mod tests {
         ] {
             let ctx = egui::Context::default();
             ctx.set_os(os);
-            ctx.run_ui(Default::default(), |_| {}).textures_delta.clear();
+            ctx.run_ui(Default::default(), |_| {})
+                .textures_delta
+                .clear();
             reader_hints_on(&ctx);
         }
     }
@@ -1087,15 +1089,15 @@ mod tests {
             ReaderAction::VnReplay,
         ] {
             keys.clear(action);
-            assert_eq!(keys.hint(&ctx, action, "Action"), "Action");
+            assert_eq!(keys.hint(ctx, action, "Action"), "Action");
             keys.add(action, key);
-            assert_eq!(keys.hint(&ctx, action, "Action"), "Action (J)");
+            assert_eq!(keys.hint(ctx, action, "Action"), "Action (J)");
             if matches!(action, ReaderAction::NextPage | ReaderAction::PrevPage) {
                 let next = action == ReaderAction::NextPage;
-                assert!(keys.page_hint(&ctx, next).ends_with("(J)"));
+                assert!(keys.page_hint(ctx, next).ends_with("(J)"));
                 keys.clear(action);
                 assert_eq!(
-                    keys.page_hint(&ctx, next),
+                    keys.page_hint(ctx, next),
                     if next { "Next" } else { "Previous" }
                 );
             }
