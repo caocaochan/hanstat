@@ -1062,7 +1062,20 @@ mod tests {
 
     #[test]
     fn reader_hints_follow_reassignments_and_unbound_actions() {
-        let ctx = egui::Context::default();
+        // Both display paths on every runner: a Mac's goes through egui's
+        // format_shortcut, which needs the fonts one frame loads.
+        for os in [
+            egui::os::OperatingSystem::Windows,
+            egui::os::OperatingSystem::Mac,
+        ] {
+            let ctx = egui::Context::default();
+            ctx.set_os(os);
+            ctx.run_ui(Default::default(), |_| {}).textures_delta.clear();
+            reader_hints_on(&ctx);
+        }
+    }
+
+    fn reader_hints_on(ctx: &egui::Context) {
         let mut keys = ReaderShortcuts::default();
         let key = KeyboardShortcut::new(Modifiers::NONE, Key::J);
         for action in [
