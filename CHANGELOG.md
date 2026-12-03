@@ -1,5 +1,11 @@
 # Changelog
 
+## [2026.12.03.08] - 2026-12-03
+
+### Fixed
+
+- **Reader: chapter lengths in the contents menu match the bottom bar.** The contents menu counted letters and digits as well as Chinese characters, so a chapter's length there could be a few dozen more than the bottom bar's chapter total, and the lengths added up to more than the book's. It now counts Chinese characters only, as the bottom bar and reading stats do. **Copy** copies the same numbers.
+
 ## [2026.12.03.07] - 2026-12-03
 
 ### Added

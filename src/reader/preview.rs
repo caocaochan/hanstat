@@ -958,6 +958,16 @@ fn contents_clicks() {
     let lengths = r
         .toc_lengths()
         .expect("lengths once every chapter is built");
+    // Lengths are in Chinese characters: they add up to the book's total
+    // in the bottom bar.
+    let han_total: u64 = r
+        .chapters
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|c| c.as_ref().map_or(0, |c| c.han_len as u64))
+        .sum();
+    assert_eq!(lengths.iter().map(|&n| n as u64).sum::<u64>(), han_total);
     eprintln!(
         "entries 1-8: {:?}",
         (0..8.min(lengths.len()))

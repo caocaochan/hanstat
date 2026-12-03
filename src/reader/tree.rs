@@ -102,8 +102,10 @@ pub struct Chapter {
     /// Chinese characters ([`hanstat::chars::is_han`]) in [`Chapter::chars`]:
     /// what reading stats count.
     pub han_len: u32,
-    /// Element ids and the characters of text before them.
-    pub anchors: Vec<(String, usize)>,
+    /// Element ids, the characters of text before them and the Chinese
+    /// characters before them (the units of [`Chapter::text_len`] and
+    /// [`Chapter::han_len`]).
+    pub anchors: Vec<(String, usize, u32)>,
     /// The text in layout order, `'\0'` between blocks and at line breaks:
     /// what a dictionary lookup reads from the character under the pointer.
     pub chars: Vec<char>,
@@ -251,6 +253,7 @@ pub fn build_doc(doc: &scraper::Html, ua: &RuleSet, author: &RuleSet, source: So
         spoilers: 0,
         summary: None,
         text_len: 0,
+        han_seen: 0,
         anchors: Vec::new(),
         cands: Vec::new(),
         root_font: 1.0,
@@ -355,7 +358,9 @@ struct Builder<'a> {
     /// A `<summary>` about to be built: its marker and toggle link.
     summary: Option<(String, u32)>,
     text_len: usize,
-    anchors: Vec<(String, usize)>,
+    /// Chinese characters in the text so far (for the anchors).
+    han_seen: u32,
+    anchors: Vec<(String, usize, u32)>,
     cands: Vec<u32>,
     root_font: f32,
 }
@@ -496,6 +501,12 @@ fn wide(c: char) -> bool {
 }
 
 impl Builder<'_> {
+    /// Adds text node `t`, `n` characters of text once laid out, to the counts.
+    fn count(&mut self, t: &str, n: usize) {
+        self.text_len += n;
+        self.han_seen += t.chars().filter(|&c| hanstat::chars::is_han(c)).count() as u32;
+    }
+
     fn push(&mut self, s: Style) -> StyleId {
         // Consecutive equal styles share an entry (siblings mostly repeat).
         if let Some(i) = self.styles.iter().rev().take(8).position(|x| *x == s) {
@@ -586,7 +597,7 @@ impl Builder<'_> {
     fn block(&mut self, el: &scraper::ElementRef, style: Style) -> Block {
         let id = el.value().id().map(str::to_owned);
         if let Some(id) = &id {
-            self.anchors.push((id.clone(), self.text_len));
+            self.anchors.push((id.clone(), self.text_len, self.han_seen));
         }
         let list = style.display == Display::ListItem;
         let marker_style = style.list_style;
@@ -679,7 +690,7 @@ impl Builder<'_> {
             match node.value() {
                 scraper::Node::Text(t) => {
                     let n = run.text(t, sid, style.white_space, link);
-                    self.text_len += n;
+                    self.count(t, n);
                 }
                 scraper::Node::Element(_) => {
                     let Some(c) = scraper::ElementRef::wrap(node) else {
@@ -795,7 +806,8 @@ impl Builder<'_> {
                 for node in el.children() {
                     match node.value() {
                         scraper::Node::Text(t) => {
-                            self.text_len += run.text(t, sid, style.white_space, link);
+                            let n = run.text(t, sid, style.white_space, link);
+                            self.count(t, n);
                         }
                         scraper::Node::Element(e) if !matches!(e.name(), "rt" | "rp" | "rtc") => {
                             if let Some(c) = scraper::ElementRef::wrap(node) {
@@ -864,7 +876,7 @@ impl Builder<'_> {
             block.children.push(Child::Block(child));
         } else {
             if let Some(id) = el.value().id() {
-                self.anchors.push((id.to_owned(), self.text_len));
+                self.anchors.push((id.to_owned(), self.text_len, self.han_seen));
                 run.items.push(Inline::Anchor(id.to_owned()));
             }
             let link = self.link(el).or(link);
@@ -919,7 +931,8 @@ impl Builder<'_> {
                 }
                 _ if !is_open => {}
                 scraper::Node::Text(t) => {
-                    self.text_len += inner.text(t, sid, style.white_space, None);
+                    let n = inner.text(t, sid, style.white_space, None);
+                    self.count(t, n);
                 }
                 scraper::Node::Element(_) => {
                     if let Some(c) = scraper::ElementRef::wrap(node) {
@@ -1058,6 +1071,33 @@ mod tests {
             },
         );
         assert_eq!(boxes(&book), 0);
+    }
+
+    /// Anchors carry the Chinese characters before them, in the unit of
+    /// `han_len` (what the contents menu and the bottom bar count): letters,
+    /// digits, punctuation and ruby annotations left out.
+    #[test]
+    fn anchors_count_chinese_characters() {
+        let doc = scraper::Html::parse_document(
+            r#"<html><body><h1 id="a">第一章 MP3</h1><p>他说：<span id="b">你好</span>2024年</p><p id="c"><ruby>汉<rt>hàn</rt></ruby>字。</p></body></html>"#,
+        );
+        let ch = build_doc(
+            &doc,
+            &ua_rules(),
+            &RuleSet::default(),
+            Source::Epub {
+                base: String::new(),
+                path: String::new(),
+                duchinese: false,
+            },
+        );
+        let han = |id: &str| ch.anchors.iter().find(|a| a.0 == id).map(|a| a.2);
+        assert_eq!(han("a"), Some(0));
+        assert_eq!(han("b"), Some(5));
+        assert_eq!(han("c"), Some(8));
+        assert_eq!(ch.han_len, 10);
+        // Letters and digits still count toward the text length.
+        assert_eq!(ch.text_len, 17);
     }
 
     #[test]

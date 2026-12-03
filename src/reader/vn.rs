@@ -275,7 +275,7 @@ impl VnChapter {
         };
 
         // Ensure every chapter anchor from `ch.anchors` is also resolvable.
-        for (id, off) in &ch.anchors {
+        for (id, off, _) in &ch.anchors {
             if !out.anchors.contains_key(id) && !out.slides.is_empty() {
                 let idx = out.slide_of_offset(*off);
                 out.anchors.insert(id.clone(), idx);

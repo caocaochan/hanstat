@@ -1472,15 +1472,16 @@ impl Reader {
         let mut total = 0usize;
         for ch in c.iter() {
             before.push(total);
-            total += ch.as_ref()?.text_len;
+            total += ch.as_ref()?.han_len as usize;
         }
+        // In Chinese characters, as the bottom bar and reading stats count.
         let at = |e: &epub::TocEntry| -> usize {
             let ch = c[e.spine].as_ref().unwrap();
             let within = e
                 .fragment
                 .as_ref()
-                .and_then(|f| ch.anchors.iter().find(|(id, _)| id == f))
-                .map_or(0, |(_, n)| *n);
+                .and_then(|f| ch.anchors.iter().find(|(id, ..)| id == f))
+                .map_or(0, |(_, _, n)| (*n).min(ch.han_len) as usize);
             before[e.spine] + within
         };
         let starts: Vec<usize> = self.epub.toc.iter().map(at).collect();
@@ -3274,7 +3275,7 @@ impl Reader {
                                     },
                                 );
                                 let r = ui.selectable_label(current == Some(i), job).on_hover_text(
-                                    "Its length: Chinese characters, letters and digits",
+                                    "Its length in Chinese characters",
                                 );
                                 #[cfg(test)]
                                 if i == 5 {
