@@ -1,5 +1,11 @@
 # Changelog
 
+## [2026.12.03.00] - 2026-12-03
+
+### Fixed
+
+- **Popup dictionary: one update-check message.** Clicking **Check for updates** again added another "Every dictionary is up to date." each time, and after an update was installed the old "1 update available." stayed under the new result. The settings now show a single line that follows the dictionaries' state, so it says "up to date" as soon as the update is in.
+
 ## [2026.12.02.14] - 2026-12-02
 
 ### Added

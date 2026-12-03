@@ -34,10 +34,37 @@ pub struct Manager {
     want_default: bool,
     pending_auto_check: Option<bool>,
     confirm_delete: Option<String>,
-    /// What the last finished jobs or checks said.
+    /// What the last finished jobs said.
     notes: Vec<(bool, String)>,
+    /// An update check has finished: its result is shown, worked out from
+    /// the rows each frame (one line, current after updates install).
+    checked: bool,
     /// Install the updates the running check finds.
     install_found: bool,
+}
+
+/// What the rows' last check results add up to: (none failed, text).
+fn check_summary(rows: &Rows) -> (bool, String) {
+    let results = || {
+        rows.iter()
+            .filter_map(|(e, _)| e.check.as_ref().map(|c| &c.result))
+    };
+    let n = results()
+        .filter(|r| matches!(r, CheckResult::Available { .. }))
+        .count();
+    let failed = results()
+        .filter(|r| matches!(r, CheckResult::Failed(_)))
+        .count();
+    let s = if n == 1 { "" } else { "s" };
+    (
+        failed == 0,
+        match (n, failed) {
+            (0, 0) => "Every dictionary is up to date.".into(),
+            (0, f) => format!("No updates found; {f} could not be checked."),
+            (n, 0) => format!("{n} update{s} available."),
+            (n, f) => format!("{n} update{s} available; {f} could not be checked."),
+        },
+    )
 }
 
 fn fmt_size(b: u64) -> String {
@@ -82,6 +109,7 @@ impl Manager {
             pending_auto_check: None,
             confirm_delete: None,
             notes: Vec::new(),
+            checked: false,
             install_found: false,
         }
     }
@@ -90,10 +118,15 @@ impl Manager {
         self.rows = manage::list(&self.root);
     }
 
-    /// What finished jobs and checks said: (ok, text).
+    /// What finished jobs said: (ok, text).
     #[cfg(test)]
     pub(super) fn notes(&self) -> &[(bool, String)] {
         &self.notes
+    }
+
+    /// The update check's line: (ok, text), once a check has finished.
+    fn check_note(&self) -> Option<(bool, String)> {
+        (self.checked && self.checking.is_none()).then(|| check_summary(&self.rows))
     }
 
     /// The dictionaries listed: (id, title).
@@ -314,29 +347,8 @@ impl Manager {
             && let Ok(n) = rx.try_recv()
         {
             self.checking = None;
+            self.checked = true;
             self.refresh();
-            let failed = self
-                .rows
-                .iter()
-                .filter(|(e, _)| {
-                    matches!(
-                        e.check.as_ref().map(|c| &c.result),
-                        Some(CheckResult::Failed(_))
-                    )
-                })
-                .count();
-            self.notes.push((
-                failed == 0,
-                match (n, failed) {
-                    (0, 0) => "Every dictionary is up to date.".into(),
-                    (0, f) => format!("No updates found; {f} could not be checked."),
-                    (n, 0) => format!("{n} update{} available.", if n == 1 { "" } else { "s" }),
-                    (n, f) => format!(
-                        "{n} update{} available; {f} could not be checked.",
-                        if n == 1 { "" } else { "s" }
-                    ),
-                },
-            ));
             if self.install_found && n > 0 {
                 self.update_all();
             }
@@ -713,6 +725,9 @@ impl Manager {
                 }
             });
         }
+        if let Some((ok, n)) = self.check_note() {
+            ui.label(RichText::new(n).color(if ok { weak } else { err_color }));
+        }
         for (ok, n) in self.notes.iter().rev().take(4) {
             ui.label(RichText::new(n).color(if *ok { weak } else { err_color }));
         }
@@ -1030,4 +1045,48 @@ enum Action {
     AskDelete(String),
     KeepIt,
     Delete(String),
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use hanstat::dict::format::Check;
+
+    fn row(r: Option<CheckResult>) -> (Entry, Option<Meta>) {
+        (
+            Entry {
+                id: "d".into(),
+                enabled: true,
+                check: r.map(|result| Check { result }),
+                collapsed: false,
+            },
+            None,
+        )
+    }
+
+    /// One line from the rows: an installed update (its check cleared)
+    /// turns "1 update available" into "up to date", with nothing stacked.
+    #[test]
+    fn check_summary_follows_rows() {
+        let avail = || {
+            Some(CheckResult::Available {
+                revision: "2".into(),
+                download_url: String::new(),
+            })
+        };
+        let mut rows = vec![row(Some(CheckResult::UpToDate)), row(avail())];
+        assert_eq!(check_summary(&rows), (true, "1 update available.".into()));
+        rows[1] = row(None);
+        assert_eq!(
+            check_summary(&rows),
+            (true, "Every dictionary is up to date.".into())
+        );
+        rows.push(row(Some(CheckResult::Failed("x".into()))));
+        rows.push(row(avail()));
+        rows.push(row(avail()));
+        assert_eq!(
+            check_summary(&rows),
+            (false, "2 updates available; 1 could not be checked.".into())
+        );
+    }
 }
