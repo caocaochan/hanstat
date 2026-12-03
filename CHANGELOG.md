@@ -1,5 +1,11 @@
 # Changelog
 
+## [2026.12.03.11] - 2026-12-03
+
+### Fixed
+
+- **Home button labels.** Text on large buttons such as **Continue reading** now sits slightly lower to line up with the icon.
+
 ## [2026.12.03.10] - 2026-12-03
 
 ### Added

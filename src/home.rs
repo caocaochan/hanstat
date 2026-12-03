@@ -633,15 +633,9 @@ fn secondary(ui: &mut Ui, text: &str) -> egui::Response {
     .on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
-/// A button whose label is centred on its letters, with a leading icon
-/// centred on the same line. egui centres the font's line box, and Segoe UI
-/// keeps room above its capitals for accents, so the letters sat about 2 pt
-/// below the middle and an icon beside them looked high. Here the line is
-/// the point halfway between the middle of the capitals and the middle of
-/// the lowercase, measured on the font's own "H" and "x"; the label's text
-/// and its icon (by its ink) are both centred on it. egui lays out and sizes
-/// the button with the label in transparent ink, and the label is painted
-/// over it.
+/// Centre the capital height and the leading icon in the button. Measuring
+/// "H" keeps the baseline stable across labels with different descenders.
+/// egui sizes the button with a transparent label, then we paint over it.
 fn centred_button(ui: &mut Ui, job: egui::text::LayoutJob, radius: u8) -> egui::Response {
     let section =
         |s: &egui::text::LayoutSection| &job.text[s.byte_range.start.0..s.byte_range.end.0];
@@ -671,15 +665,12 @@ fn centred_button(ui: &mut Ui, job: egui::text::LayoutJob, radius: u8) -> egui::
     let width = icon.as_ref().map_or(0.0, |g| g.size().x) + rest.size().x;
     let mut x = snap(resp.rect.center().x - width / 2.0);
     let mid = resp.rect.center().y;
-    // Where the line runs in the text galley: above the baseline by half of
-    // the mean of the cap and x heights.
     let line = rest_font.and_then(|font| {
-        // A glyph's ink top is `uv_rect.offset.y` from its baseline.
-        let hx = painter.layout_no_wrap("Hx".to_owned(), font, color);
-        let [h, x] = [0, 1].map(|i| hx.rows.first()?.glyphs.get(i).map(|g| -g.uv_rect.offset.y));
+        let cap = painter.layout_no_wrap("H".to_owned(), font, color);
+        let height = -cap.rows.first()?.glyphs.first()?.uv_rect.offset.y;
         let first = rest.rows.first()?;
         let base = first.pos.y + first.glyphs.first()?.pos.y;
-        Some(base - (h? + x?) / 4.0)
+        Some(base - height / 2.0)
     });
     if let Some(g) = icon {
         let (top, bottom) = ink_rows(&g).unwrap_or((0.0, g.size().y));
@@ -2382,9 +2373,7 @@ mod tests {
         }
     }
 
-    /// The large buttons centre their letters, not the font's line box: the
-    /// middle of the capitals and of the lowercase average out at the
-    /// button's middle, and the leading icon (filled) is centred there too.
+    /// The capital height and the filled icon each centre on the button.
     #[test]
     fn large_buttons_centre_letters_and_icon() {
         let ctx = egui::Context::default();
@@ -2444,14 +2433,13 @@ mod tests {
             let top = t.pos.y + row.pos.y + g.pos.y + g.uv_rect.offset.y;
             (top, top + g.uv_rect.size.y, t.pos.y + row.pos.y + g.pos.y)
         };
-        for (rect, text, cap, low) in [
-            (rects[0], "Continue reading", 'C', 'n'),
-            (rects[1], "Overview", 'O', 'v'),
+        for (rect, text, cap) in [
+            (rects[0], "Continue reading", 'C'),
+            (rects[1], "Overview", 'O'),
         ] {
             let t = find(text);
             let (cap_top, _, base) = ink(t, cap);
-            let (low_top, _, _) = ink(t, low);
-            let line = ((cap_top + base) / 2.0 + (low_top + base) / 2.0) / 2.0;
+            let line = (cap_top + base) / 2.0;
             let mid = rect.center().y;
             assert!(
                 (line - mid).abs() <= 0.75,
@@ -2465,7 +2453,7 @@ mod tests {
                 );
                 let (top, bottom, _) = ink(icon, PLAY);
                 let centre = (top + bottom) / 2.0;
-                assert!((centre - line).abs() <= 0.75, "icon {centre}, line {line}");
+                assert!((centre - mid).abs() <= 0.75, "icon {centre}, middle {mid}");
                 assert!(icon.pos.x < t.pos.x, "icon before the text");
             }
         }
