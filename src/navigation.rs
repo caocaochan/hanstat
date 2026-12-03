@@ -47,6 +47,7 @@ pub(crate) enum Vocabulary {
     Lists,
     Manual,
     Learned,
+    LookedUp,
     Names,
     Matching,
 }
@@ -59,6 +60,7 @@ impl Vocabulary {
         (Self::Lists, "Imported lists"),
         (Self::Manual, "Manually marked words"),
         (Self::Learned, "Words learned from reading"),
+        (Self::LookedUp, "Looked up"),
         (Self::Names, "Names & terms"),
         (Self::Matching, "Matching rules"),
     ];

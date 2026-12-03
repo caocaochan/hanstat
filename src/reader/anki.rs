@@ -1335,6 +1335,7 @@ mod tests {
             reading: "yǎng jīng xù ruì".into(),
             matched: 4,
             gap: 0,
+            picked: None,
             folded: false,
             freqs: vec![
                 FreqBadge {

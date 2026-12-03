@@ -2188,6 +2188,163 @@ fn split_words() {
     r.close(&d.ctx);
 }
 
+/// The popup's header: levels, the books' counts, tone colours and how
+/// often a word was looked up; doubled and A-not-A forms; a lookup shown a
+/// second counts. Hermetic like [`split_words`]. PNGs in `READER_OUT`.
+#[test]
+#[ignore = "opens the reader with the system fonts and dictionary settings"]
+fn popup_header_info() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    let book = dir.join("header.epub");
+    write_zip(
+        &book,
+        &[
+            (
+                "META-INF/container.xml",
+                r#"<container><rootfiles><rootfile full-path="book.opf"/></rootfiles></container>"#,
+            ),
+            (
+                "book.opf",
+                r#"<package><metadata><title>Header</title></metadata><manifest><item id="a" href="first.xhtml" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="a"/></spine></package>"#,
+            ),
+            (
+                "first.xhtml",
+                r#"<html><meta charset="utf-8"><body><p>他高高兴兴地走了。</p><p>你喜不喜欢这本书？</p></body></html>"#,
+            ),
+        ],
+    );
+    let profile = dir.join("profile.json.gz");
+    let p = hanstat::profile::Profile {
+        format: hanstat::profile::FORMAT,
+        id: "ui-test".into(),
+        variant: "Simplified".into(),
+        segmenter: hanstat::segment::SegmenterKind::Jieba.label().into(),
+        words: Vec::new(),
+        names: Vec::new(),
+        chars: None,
+    };
+    let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+    serde_json::to_writer(&mut gz, &p).unwrap();
+    std::fs::write(&profile, gz.finish().unwrap()).unwrap();
+
+    let mut d = Driver::new();
+    let mut r = d.open(book.to_str().unwrap());
+    r.settings = Settings::default();
+    r.go_chapter(0, Target::Offset(0));
+    d.ready(&mut r);
+    let root = dir.join("dictionaries");
+    import_test_dict(
+        dir,
+        &root,
+        "0000000000000001",
+        &[
+            (
+                "index.json",
+                r#"{"title":"Test","revision":"1","format":3}"#,
+            ),
+            (
+                "term_bank_1.json",
+                r#"[["高兴","gāoxìng","","",1,["happy"],1,""],["高","gāo","","",1,["high"],2,""],["喜欢","xǐhuan","","",1,["to like"],3,""],["喜","xǐ","","",1,["to be fond of"],4,""]]"#,
+            ),
+        ],
+    );
+    d.dict.popup = Some(popup::Popup::with_root(&d.ctx, None, root));
+    let since = Instant::now();
+    while !d.popup().has_terms() {
+        d.frame(&mut r, vec![]);
+        assert!(since.elapsed().as_secs() < 10, "no dictionary");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    d.frame(&mut r, vec![]);
+    r.set_word_setup(words::Setup {
+        profile,
+        ..Default::default()
+    });
+    // The Library uses 高兴 in two books, this one twice; TOCFL is in use.
+    let mut lib = super::word_info::WordCounts::default();
+    lib.add(&[("高兴".into(), 30)]);
+    lib.add(&[("高興".into(), 2)]);
+    let mut this = super::word_info::WordCounts::default();
+    this.add(&[("高兴".into(), 2)]);
+    d.dict.set_word_info(
+        vec![
+            hanstat::known::LevelList::Hsk,
+            hanstat::known::LevelList::Tocfl,
+        ],
+        Some(Arc::new(lib)),
+        Some(Arc::new(this)),
+    );
+    // Looked up three times before.
+    crate::reading_stats::looked_up("高兴", "ui-test", 1_000_000);
+    crate::reading_stats::looked_up("高兴", "ui-test", 1_000_000 + 7200);
+    crate::reading_stats::looked_up("高兴", "ui-test", 1_000_000 + 14400);
+    d.frame(&mut r, vec![]);
+
+    let chars = r.chapter(0).unwrap().chars.clone();
+    let at = |s: &str| -> u32 {
+        let w: Vec<char> = s.chars().collect();
+        chars
+            .windows(w.len())
+            .position(|x| x == w.as_slice())
+            .unwrap() as u32
+    };
+    let shift = egui::Modifiers::SHIFT;
+    let point = |d: &mut Driver, r: &mut Reader, src: u32, first: &str| {
+        let at = displayed_char(r, src).center();
+        let since = Instant::now();
+        loop {
+            d.frame_with(r, vec![egui::Event::PointerMoved(at)], shift);
+            let heads = popup_heads(d.popup());
+            if heads.first().is_some_and(|g| g.0 == first) {
+                return heads;
+            }
+            assert!(
+                since.elapsed().as_secs() < 60,
+                "pointing at {src}: {heads:?}, words error {:?}",
+                r.popup_words.error()
+            );
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    };
+
+    // 高 of 高高兴兴: 高兴 first, the whole form highlighted.
+    let gao = at("高高兴兴");
+    let heads = point(&mut d, &mut r, gao, "高兴");
+    assert_eq!(heads[0].0, "高兴", "{heads:?}");
+    let s = d.popup().highlight_spans(0);
+    assert_eq!((s.len(), s[0].clone()), (1, gao..gao + 4));
+    // (Waiting for the words to be cut ran the test clock: drop what that
+    // counted.)
+    d.dict.take_looked_up();
+    // Shown a second: counted once as 高兴.
+    d.idle(&mut r, 70);
+    d.snap("header-doubled");
+    assert_eq!(d.dict.take_looked_up(), ["高兴"]);
+    d.idle(&mut r, 70);
+    assert!(d.dict.take_looked_up().is_empty());
+
+    // 喜 of 喜不喜欢: 喜欢.
+    d.popup_mut().close();
+    let xi = at("喜不喜欢");
+    let heads = point(&mut d, &mut r, xi, "喜欢");
+    assert_eq!(heads[0].0, "喜欢", "{heads:?}");
+    d.idle(&mut r, 3);
+    d.snap("header-a-not-a");
+    // The word in tone colours too, then the word alone.
+    d.dict.settings.tone_colors_word = true;
+    d.idle(&mut r, 3);
+    d.snap("header-both-tones");
+    d.dict.settings.tone_colors = false;
+    d.idle(&mut r, 3);
+    d.snap("header-word-tones");
+    // Tone colours off: plain reading and word.
+    d.dict.settings.tone_colors_word = false;
+    d.idle(&mut r, 3);
+    d.snap("header-plain");
+    r.close(&d.ctx);
+}
+
 /// Words no dictionary has, in a real book: every word of the first page of
 /// chapter `READER_SPINE` pointed at in turn (`READER_EPUB`, its word data
 /// `READER_PROFILE`, the dictionaries in `READER_DICT_ROOT`, opened read

@@ -334,6 +334,26 @@ fn import_and_look_up() {
         r.groups[0].headword
     );
     assert_eq!(r.groups[0].book_word(&r.text), "說話");
+    // An A-not-A form: the word's entry first, the whole form highlighted,
+    // the word itself what is marked known; no name button.
+    let r = e.lookup("说不说话");
+    let r = e.with_split(r, "说不说话", &[1, 2, 4]);
+    let g = &r.groups[0];
+    assert_eq!(
+        (g.headword.as_str(), g.matched, g.picked),
+        ("说话", 4, Some([2, 3]))
+    );
+    assert_eq!(g.book_word(&r.text), "说话");
+    let s = g.spans();
+    assert_eq!((s.len(), s[0].clone()), (1, 0..4));
+    assert!(!g.is_whole() && r.groups[1].is_whole());
+    // Cut whole by the book's segmenter, so an unlisted word of four: the
+    // doubled word goes instead of it.
+    let r = e.lookup_unlisted("说不说话", 4).unwrap();
+    assert!(r.groups[0].is_unlisted());
+    let r = e.with_split(r, "说不说话", &[4]);
+    assert_eq!(r.groups[0].headword, "说话");
+    assert!(r.groups.iter().all(|g| !g.is_unlisted()));
     // Not where the words were cut otherwise (了话 one word), nor with none.
     let plain = e.lookup("说了话");
     assert!(std::sync::Arc::ptr_eq(

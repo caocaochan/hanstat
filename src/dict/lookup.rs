@@ -57,6 +57,9 @@ pub struct Group {
     /// A word written apart ([`super::split`]): the characters between its
     /// first character and the rest (说了梦话: 1). 0: written whole.
     pub gap: usize,
+    /// A word in a doubled or A-not-A form ([`super::split::doubled`]):
+    /// where its two characters are in the form (高高兴兴: 0 and 2).
+    pub picked: Option<[u8; 2]>,
     /// Matched only once Traditional characters were folded to Simplified.
     pub folded: bool,
     pub freqs: Vec<FreqBadge>,
@@ -85,6 +88,7 @@ impl Group {
             reading: String::new(),
             matched: word.chars().count(),
             gap: 0,
+            picked: None,
             folded: false,
             freqs: Vec::new(),
             parts: Vec::new(),
@@ -100,6 +104,10 @@ impl Group {
     /// known): a split word without its gap (说了梦话 → 说梦话).
     pub fn book_word(&self, text: &str) -> String {
         let mut w: String = text.chars().take(self.matched).collect();
+        if let Some(p) = self.picked {
+            let c: Vec<char> = w.chars().collect();
+            return p.iter().filter_map(|&i| c.get(i as usize)).collect();
+        }
         if self.gap > 0 {
             w = w
                 .chars()
@@ -122,6 +130,11 @@ impl Group {
             out.push(self.gap + 1..self.matched);
         }
         out
+    }
+
+    /// Written whole, as the dictionary has it: not apart, not doubled.
+    pub fn is_whole(&self) -> bool {
+        self.gap == 0 && self.picked.is_none()
     }
 }
 
@@ -267,8 +280,9 @@ impl Engine {
 
     /// `result`, the lookup of `text`, with the listed words written apart
     /// from its first character ([`super::split`]) as entries of their own,
-    /// first (they cover the most text). `ends`: where the book's words end,
-    /// in characters from `text`'s start.
+    /// first (they cover the most text), and the word of a doubled or
+    /// A-not-A form (高高兴兴: 高兴) after any entry for the whole form.
+    /// `ends`: where the book's words end, in characters from `text`'s start.
     pub fn with_split(&mut self, result: Arc<Lookup>, text: &str, ends: &[usize]) -> Arc<Lookup> {
         let chars: Vec<char> = text.chars().take(super::split::SCAN).collect();
         let found = super::split::find(&chars, ends);
@@ -289,13 +303,37 @@ impl Engine {
                 split.push(g);
             }
         }
-        if split.is_empty() {
+        // A doubled form (高高兴兴, 喜不喜欢): its word, after any entry for
+        // the whole form.
+        let mut doubled: Vec<Group> = Vec::new();
+        if let Some(d) = super::split::doubled(&chars, ends) {
+            let l = self.lookup(&d.word);
+            for g in l.groups.iter().filter(|g| g.matched == 2) {
+                let mut g = g.clone();
+                g.matched = super::split::DOUBLED;
+                g.picked = Some(d.picked);
+                doubled.push(g);
+            }
+        }
+        if split.is_empty() && doubled.is_empty() {
             return result;
         }
         let mut l = (*result).clone();
         if l.text.chars().count() < chars.len() {
             l.text = chars.iter().collect();
         }
+        // The form as an unlisted word of the book (高高兴兴 cut whole) is
+        // what its doubled word explains: that goes instead.
+        if !doubled.is_empty() {
+            l.groups
+                .retain(|g| !(g.is_unlisted() && g.matched == super::split::DOUBLED));
+        }
+        let at = l
+            .groups
+            .iter()
+            .take_while(|g| g.matched >= super::split::DOUBLED)
+            .count();
+        l.groups.splice(at..at, doubled);
         l.groups.splice(0..0, split);
         l.groups.truncate(MAX_GROUPS);
         Arc::new(l)
@@ -353,6 +391,7 @@ impl Engine {
                     reading: r.reading.to_owned(),
                     matched: len,
                     gap: 0,
+                    picked: None,
                     folded: is_fold,
                     freqs: Vec::new(),
                     parts: Vec::new(),

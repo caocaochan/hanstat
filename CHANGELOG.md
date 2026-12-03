@@ -1,5 +1,19 @@
 # Changelog
 
+## [2026.12.03.04] - 2026-12-03
+
+### Added
+
+- **Popup dictionary: levels and counts under the headword.** The popup shows the word's level in each graded list you use (the HSK and TOCFL lists you've chosen levels from under Vocabulary, or HSK 3.0 if none), such as **HSK 1** or **TOCFL Novice 2**. Hover a level for the list's full name. Next to the levels it shows how often the word occurs, such as "12× in this book · 1,340× in 25 books", counting Simplified and Traditional forms together. **Show how often the word occurs** in the popup settings turns this off.
+- **Popup dictionary: lookup history.** Every popup shown for at least a second counts as a lookup of its first word. From the second lookup, the header says "Looked up N×", in orange from the third time if you don't know the word yet. Hover it for the first and last dates. **Show how often you looked it up** in the popup settings hides this; lookups are still recorded either way.
+- **Vocabulary › Looked up.** A new page lists the words you've looked up, with how often, when last, and in which book. You can set the minimum number of lookups, hide known words, search, mark a word known, or forget its lookups.
+- **Popup dictionary: tone colours.** The headword's pinyin is coloured by tone in the popup theme's red, orange, green and blue for tones 1–4. **Colour the word by tone** colours the Chinese characters the same way. Each setting works on its own, so you can colour the pinyin, the word, both or neither.
+- **Popup dictionary: doubled and A-not-A forms.** Hold Shift over 高高兴兴 or 喜不喜欢, and the popup shows 高兴 or 喜欢 first, with the whole form highlighted on the page.
+
+### Changed
+
+- Every book is analysed again once, in the background, after this update. No counts change.
+
 ## [2026.12.03.03] - 2026-12-03
 
 ### Fixed

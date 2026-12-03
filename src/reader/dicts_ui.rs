@@ -433,6 +433,12 @@ impl Manager {
             settings.scan_delay_ms,
             settings.auto_hide,
             settings.hide_delay_ms,
+            (
+                settings.tone_colors,
+                settings.tone_colors_word,
+                settings.show_lookups,
+                settings.show_counts,
+            ),
         );
         let mut action: Option<Action> = None;
         let weak = ui.visuals().weak_text_color();
@@ -808,6 +814,24 @@ impl Manager {
                 ui.label("");
                 ui.checkbox(&mut settings.show_freq, "Show frequency ranks");
                 ui.end_row();
+                ui.label("");
+                ui.checkbox(&mut settings.tone_colors, "Colour pinyin by tone")
+                    .on_hover_text(
+                        "The headword's reading in the popup theme's red, orange, green and blue for tones 1–4.",
+                    );
+                ui.end_row();
+                ui.label("");
+                ui.checkbox(&mut settings.tone_colors_word, "Colour the word by tone")
+                    .on_hover_text("Each character of the headword in its syllable's tone colour, with or without the pinyin's.");
+                ui.end_row();
+                ui.label("");
+                ui.checkbox(&mut settings.show_counts, "Show how often the word occurs")
+                    .on_hover_text("How many times this book and your Library use the word, under the headword.");
+                ui.end_row();
+                ui.label("");
+                ui.checkbox(&mut settings.show_lookups, "Show how often you looked it up")
+                    .on_hover_text("\"Looked up N×\" under the headword. Lookups are still recorded for Vocabulary › Looked up.");
+                ui.end_row();
                 // Popup theme: match the active app/reader theme, or pick one of its own.
                 ui.label("Popup theme");
                 let fallback = popup::default_theme(ui.ctx(), in_reader);
@@ -1026,6 +1050,12 @@ impl Manager {
             settings.scan_delay_ms,
             settings.auto_hide,
             settings.hide_delay_ms,
+            (
+                settings.tone_colors,
+                settings.tone_colors_word,
+                settings.show_lookups,
+                settings.show_counts,
+            ),
         );
         if after.1 != before.1 {
             popup.reload(settings.freq_sort.clone());

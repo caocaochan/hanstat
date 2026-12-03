@@ -44,6 +44,7 @@ mod mascot;
 mod navigation;
 mod palette;
 mod png_report;
+mod popup_info;
 mod portal;
 mod raster;
 mod read_books;
@@ -938,6 +939,8 @@ struct App {
     profile_writes: Arc<Mutex<()>>,
     /// Bumped whenever a profile is written or removed: the reading path reloads.
     profiles_version: u64,
+    /// The popup header's word counts, and the Looked up page.
+    popup_info: popup_info::PopupInfo,
     batch: Option<Batch>,
     /// The Settings window's settings.
     settings: Settings,
@@ -2083,6 +2086,7 @@ impl Default for App {
             profile_jobs: HashMap::new(),
             profile_writes: Default::default(),
             profiles_version: 0,
+            popup_info: popup_info::PopupInfo::default(),
             batch: None,
             settings: Settings::load(),
             style: StyleState::load(),
@@ -4569,6 +4573,7 @@ impl eframe::App for App {
         self.app_dict
             .set_known(self.known.merged.clone(), self.known.marked_set.clone());
         self.app_dict.set_forced(self.forced_set.clone());
+        self.popup_word_info(&ctx);
         if self.reader.is_some() && self.shortcut_capture.is_some() {
             // While rebinding a shortcut in Settings over the reader, capture keys
             // before the reader processes them.
@@ -4614,6 +4619,9 @@ impl eframe::App for App {
             self.app_dict.cards_window(&ctx);
             if let Some(r) = &self.reader {
                 r.finish_dict(&ctx, &mut self.app_dict);
+            }
+            if let Some(id) = self.reader.as_ref().map(|r| r.book_id().to_owned()) {
+                self.count_lookups(&id);
             }
             if let Some(err) = self.app_dict.save_if_dirty(&ctx) {
                 self.set_error("dictionary", err);
@@ -5838,6 +5846,10 @@ impl App {
                     self.read_words_tab(ui);
                     return;
                 }
+                if page == Vocabulary::LookedUp {
+                    self.looked_up_page(ui, ctx);
+                    return;
+                }
                 egui::ScrollArea::both()
                     .id_salt(page)
                     .auto_shrink(false)
@@ -5887,7 +5899,7 @@ impl App {
                 self.names_page(ui, ctx);
                 false
             }
-            Vocabulary::Learned | Vocabulary::Anki => {
+            Vocabulary::Learned | Vocabulary::Anki | Vocabulary::LookedUp => {
                 unreachable!("these pages manage their own scrolling")
             }
         }

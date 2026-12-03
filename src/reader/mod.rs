@@ -17,6 +17,7 @@ pub(crate) use crate::icons;
 mod images;
 mod layout;
 mod markup;
+mod pinyin;
 mod popup;
 mod preferences;
 #[cfg(test)]
@@ -34,6 +35,7 @@ mod tree;
 pub(crate) use preferences::Preferences;
 mod tts;
 mod vn;
+pub(crate) mod word_info;
 mod words;
 pub(crate) use app_dict::AppDict;
 pub(crate) use stats_ui::mins as stats_mins;

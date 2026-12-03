@@ -163,6 +163,95 @@ static HSK: LazyLock<Vec<(u8, &'static str)>> = LazyLock::new(|| parse_levels(HS
 static HSK2021: LazyLock<Vec<(u8, &'static str)>> = LazyLock::new(|| parse_levels(HSK2021_TSV));
 static HSK2: LazyLock<Vec<(u8, &'static str)>> = LazyLock::new(|| parse_levels(HSK2_TSV));
 static TOCFL: LazyLock<Vec<(u8, &'static str)>> = LazyLock::new(|| parse_levels(TOCFL_TSV));
+/// One of the bundled graded lists, for showing a word's level (the
+/// dictionary popup).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum LevelList {
+    /// HSK 3.0, 2025 syllabus.
+    Hsk,
+    /// HSK 3.0, 2021 standard.
+    Hsk2021,
+    /// HSK 2.0 (2012).
+    Hsk2,
+    Tocfl,
+}
+
+/// Folded word → lowest level, per list.
+type LevelMap = std::collections::HashMap<String, u8>;
+
+fn level_map(list: &[(u8, &'static str)]) -> LevelMap {
+    let mut m = LevelMap::with_capacity(list.len());
+    for &(level, w) in list {
+        let e = m.entry(crate::script::fold_t2s(w)).or_insert(level);
+        *e = (*e).min(level);
+    }
+    m
+}
+
+static LEVEL_MAPS: LazyLock<[LevelMap; 4]> = LazyLock::new(|| {
+    [
+        level_map(&HSK),
+        level_map(&HSK2021),
+        level_map(&HSK2),
+        level_map(&TOCFL),
+    ]
+});
+
+impl LevelList {
+    pub const ALL: [LevelList; 4] = [
+        LevelList::Hsk,
+        LevelList::Hsk2021,
+        LevelList::Hsk2,
+        LevelList::Tocfl,
+    ];
+
+    /// The level `word` is introduced at, matched in Simplified (a
+    /// Traditional word finds its Simplified entry and back).
+    pub fn level(self, word: &str) -> Option<u8> {
+        LEVEL_MAPS[self as usize]
+            .get(&crate::script::fold_t2s(word))
+            .copied()
+    }
+
+    /// The list's short name and the level, apart: ("HSK", "7–9"),
+    /// ("HSK 2021", "4"), ("HSK 2.0", "4"), ("TOCFL", "Level 1").
+    pub fn parts(self, level: u8) -> (&'static str, String) {
+        let band = || {
+            if level == 7 {
+                "7–9".to_owned()
+            } else {
+                level.to_string()
+            }
+        };
+        match self {
+            LevelList::Hsk => ("HSK", band()),
+            LevelList::Hsk2021 => ("HSK 2021", band()),
+            LevelList::Hsk2 => ("HSK 2.0", level.to_string()),
+            LevelList::Tocfl => ("TOCFL", tocfl_level_name(level).to_owned()),
+        }
+    }
+
+    /// "HSK 4", "HSK 7–9", "HSK 4 (2021)", "HSK 2.0 4", "TOCFL Novice 1".
+    pub fn label(self, level: u8) -> String {
+        match self {
+            LevelList::Hsk => band_label(level),
+            LevelList::Hsk2021 => format!("{} (2021)", band_label(level)),
+            LevelList::Hsk2 => format!("HSK 2.0 {level}"),
+            LevelList::Tocfl => format!("TOCFL {}", tocfl_level_name(level)),
+        }
+    }
+
+    /// The list's full name.
+    pub fn name(self) -> &'static str {
+        match self {
+            LevelList::Hsk => "HSK 3.0 vocabulary (2025 syllabus)",
+            LevelList::Hsk2021 => "HSK 3.0 vocabulary (2021 standard)",
+            LevelList::Hsk2 => "HSK 2.0 vocabulary (2012)",
+            LevelList::Tocfl => "TOCFL vocabulary (2024)",
+        }
+    }
+}
+
 /// "HSK 3", "HSK 7–9".
 pub fn band_label(band: u8) -> String {
     match band {
@@ -445,6 +534,25 @@ impl Settings {
         let n = self.read.len();
         self.read.retain(|b| b.id != id);
         self.read.len() != n
+    }
+
+    /// The graded lists in use: each with a level ticked, in
+    /// [`LevelList::ALL`]'s order; HSK 3.0 (2025) when none is.
+    pub fn level_lists(&self) -> Vec<LevelList> {
+        let used: Vec<LevelList> = LevelList::ALL
+            .into_iter()
+            .filter(|l| match l {
+                LevelList::Hsk => !self.levels.is_empty(),
+                LevelList::Hsk2021 => !self.hsk2021.is_empty(),
+                LevelList::Hsk2 => !self.hsk2.is_empty(),
+                LevelList::Tocfl => !self.tocfl.is_empty(),
+            })
+            .collect();
+        if used.is_empty() {
+            vec![LevelList::Hsk]
+        } else {
+            used
+        }
     }
 
     pub fn hsk2021_on(&self, band: u8) -> bool {
@@ -935,6 +1043,34 @@ mod tests {
         assert!(back.levels.is_empty());
         assert_eq!(hsk2_label(&[1, 2, 3, 4, 5, 6]), "HSK 2.0 1–6");
         assert_eq!(hsk2_label(&[3]), "HSK 2.0 3");
+    }
+
+    #[test]
+    fn level_lists_give_a_words_level_in_either_script() {
+        assert_eq!(LevelList::Hsk.level("说话"), Some(1));
+        assert_eq!(LevelList::Hsk2.level("说话"), Some(2));
+        assert_eq!(
+            LevelList::Hsk.level("說話"),
+            Some(1),
+            "Traditional finds it"
+        );
+        assert_eq!(
+            LevelList::Tocfl.level("高兴"),
+            Some(3),
+            "Simplified finds 高興"
+        );
+        assert_eq!(LevelList::Tocfl.level("喜歡"), Some(1));
+        assert_eq!(LevelList::Hsk.level("说梦话"), None);
+        assert_eq!(LevelList::Tocfl.label(3), "TOCFL Level 1");
+        assert_eq!(LevelList::Hsk.label(7), "HSK 7–9");
+        assert_eq!(LevelList::Hsk2021.label(4), "HSK 4 (2021)");
+        // Only the lists ticked; HSK 3.0 (2025) when none is.
+        let mut s = Settings::default();
+        assert_eq!(s.level_lists(), [LevelList::Hsk]);
+        s.set_tocfl(2, true);
+        assert_eq!(s.level_lists(), [LevelList::Tocfl]);
+        s.set_band(1, true);
+        assert_eq!(s.level_lists(), [LevelList::Hsk, LevelList::Tocfl]);
     }
 
     #[test]

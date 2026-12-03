@@ -87,6 +87,14 @@ pub struct PopupSettings {
     pub freq_sort: Option<String>,
     /// Show frequency ranks in the popup.
     pub show_freq: bool,
+    /// Colour the headword's pinyin by tone.
+    pub tone_colors: bool,
+    /// Colour the headword's characters by tone (either, both or neither).
+    pub tone_colors_word: bool,
+    /// Show how many times you looked the word up in the popup header.
+    pub show_lookups: bool,
+    /// Show how often the word occurs in this book and the Library.
+    pub show_counts: bool,
     /// Look for dictionary updates once a day.
     pub check_updates: bool,
     /// Install dictionary updates found, without asking.
@@ -114,6 +122,10 @@ impl Default for PopupSettings {
             hide_delay_ms: 0,
             freq_sort: None,
             show_freq: true,
+            tone_colors: true,
+            tone_colors_word: false,
+            show_lookups: true,
+            show_counts: true,
             check_updates: true,
             auto_install: false,
             popup_size: None,
@@ -384,6 +396,24 @@ pub struct Popup {
     /// Where those boxes were drawn last frame (reading, definition).
     #[cfg(test)]
     pub typed_rects: Vec<Rect>,
+    /// Colour the headword's pinyin by tone, and its characters too (the
+    /// settings).
+    pub tone_colors: bool,
+    pub tone_colors_word: bool,
+    /// Show the lookup count and the book/Library counts (the settings).
+    pub show_lookups: bool,
+    pub show_counts: bool,
+    /// The graded lists whose levels the header shows (the ones in use).
+    pub level_lists: Vec<hanstat::known::LevelList>,
+    /// How often the Library's books, and the open one, use each word.
+    pub lib_counts: Option<Arc<super::word_info::WordCounts>>,
+    pub book_counts: Option<Arc<super::word_info::WordCounts>>,
+    /// Words looked up on the page (the first entry's, as the book wrote
+    /// it), for the reader to count ([`crate::reading_stats::looked_up`]).
+    pub looked_up: Vec<String>,
+    /// The page lookup shown now: its [`Self::lookup_rev`], since when, and
+    /// whether it was counted (once shown [`DWELL`] seconds).
+    dwell: Option<(u64, f64, bool)>,
 }
 
 /// The text a lookup reads from `src`: up to `max` characters, stopping at a
@@ -497,6 +527,9 @@ pub struct Look {
     pub green: Color32,
     pub red: Color32,
     pub orange: Color32,
+    /// Pinyin tones 1–4 and neutral: the theme's red, orange, green and
+    /// blue (as its word marks have them) and its secondary text.
+    pub tones: [Color32; 5],
 }
 
 impl Look {
@@ -525,6 +558,7 @@ impl Look {
             green: t.cyan,
             red: t.red,
             orange: t.orange,
+            tones: [t.words[0], t.orange, t.words[4], t.words[1], t.subtle],
         }
     }
 
@@ -703,6 +737,15 @@ impl Popup {
             typed_ids: Vec::new(),
             #[cfg(test)]
             typed_rects: Vec::new(),
+            tone_colors: true,
+            tone_colors_word: false,
+            show_lookups: true,
+            show_counts: true,
+            level_lists: vec![hanstat::known::LevelList::Hsk],
+            lib_counts: None,
+            book_counts: None,
+            looked_up: Vec::new(),
+            dwell: None,
         }
     }
 
@@ -784,7 +827,7 @@ impl Popup {
             return;
         };
         let w = book_word(&l.result, g);
-        if !w.is_empty() && g.gap == 0 {
+        if !w.is_empty() && g.is_whole() {
             self.toggle_forced(w);
         }
     }
@@ -1235,6 +1278,7 @@ impl Popup {
         now: f64,
         reader_keys: Option<&crate::shortcuts::ReaderShortcuts>,
     ) {
+        self.note_dwell(ctx, now);
         let popup_th = popup_theme_for(ctx, &self.theme, reader_keys.is_some());
         // Screen lookups use the app's fixed A/N bindings, even over reader panels.
         let keys = match reader_keys {
@@ -1442,7 +1486,12 @@ impl Popup {
         let forced_states: Vec<Option<bool>> = result
             .groups
             .iter()
-            .map(|g| (g.gap == 0).then(|| self.is_forced(&book_word(&result, g))))
+            .map(|g| g.is_whole().then(|| self.is_forced(&book_word(&result, g))))
+            .collect();
+        let infos: Vec<HeaderInfo> = result
+            .groups
+            .iter()
+            .map(|g| self.header_info(g, &book_word(&result, g)))
             .collect();
         let dicts = &self.dicts;
         let cards = &self.cards;
@@ -1563,6 +1612,7 @@ impl Popup {
                                     known_states[gi],
                                     forced_states[gi],
                                     (topmost && gi == 0).then_some(keys),
+                                    &infos[gi],
                                     look,
                                 );
                                 let _button = h.card_rect;
@@ -2015,6 +2065,172 @@ enum PopupKeys<'a> {
     Reader(&'a crate::shortcuts::ReaderShortcuts),
 }
 
+/// What a group's header says besides the dictionaries.
+#[derive(Default)]
+struct HeaderInfo {
+    /// Its levels in the lists in use: (list, level) as the pill shows them,
+    /// and the list's full name.
+    levels: Vec<(&'static str, String, &'static str)>,
+    /// How often the books use it ([`super::word_info::counts_line`]).
+    counts: Option<String>,
+    /// Looked up more than once.
+    looked_up: Option<crate::reading_stats::LookedUp>,
+    /// The reading's syllables and tones, to colour.
+    tones: Option<Vec<(std::ops::Range<usize>, u8)>>,
+    /// Colour the reading, and the headword's characters, by [`Self::tones`].
+    reading_tones: bool,
+    word_tones: bool,
+}
+
+/// How long a page lookup is shown before it counts as looked up (s).
+const DWELL: f64 = 1.0;
+
+/// `word`'s Han characters in their syllables' tone colours, in order (the
+/// neutral tone, and anything not Han, in the headword's own colour).
+fn word_job(
+    font: egui::FontId,
+    word: &str,
+    tones: &[(std::ops::Range<usize>, u8)],
+    look: &Look,
+) -> egui::text::LayoutJob {
+    let mut job = egui::text::LayoutJob::default();
+    let mut syllables = tones.iter().map(|t| t.1);
+    let mut buf = [0u8; 4];
+    for c in word.chars() {
+        let color = if hanstat::chars::is_han(c) {
+            match syllables.next() {
+                Some(t @ 1..=4) => look.tones[t as usize - 1],
+                _ => look.text,
+            }
+        } else {
+            look.text
+        };
+        let mut f = egui::TextFormat::simple(font.clone(), color);
+        f.valign = egui::Align::Center;
+        job.append(c.encode_utf8(&mut buf), 0.0, f);
+    }
+    job
+}
+
+/// `reading` with each syllable in its tone's colour ([`Look::tones`]; the
+/// neutral tone and what lies between syllables in `plain`).
+fn tone_job(
+    font: egui::FontId,
+    reading: &str,
+    tones: &[(std::ops::Range<usize>, u8)],
+    plain: Color32,
+    look: &Look,
+) -> egui::text::LayoutJob {
+    let mut job = egui::text::LayoutJob::default();
+    let mut at = 0;
+    let add = |job: &mut egui::text::LayoutJob, text: &str, color| {
+        if !text.is_empty() {
+            // Centred, as a plain label is (egui's text_valign).
+            let mut f = egui::TextFormat::simple(font.clone(), color);
+            f.valign = egui::Align::Center;
+            job.append(text, 0.0, f);
+        }
+    };
+    for (r, t) in tones {
+        add(&mut job, &reading[at..r.start], plain);
+        let color = match t {
+            1..=4 => look.tones[*t as usize - 1],
+            _ => plain,
+        };
+        add(&mut job, &reading[r.clone()], color);
+        at = r.end;
+    }
+    add(&mut job, &reading[at..], plain);
+    job
+}
+
+impl Popup {
+    /// A page lookup shown [`DWELL`] seconds counts as looked up: its first
+    /// entry's word goes to [`Self::looked_up`] (passing over words on the
+    /// way to another doesn't count).
+    fn note_dwell(&mut self, ctx: &egui::Context, now: f64) {
+        let Some(l) = self
+            .levels
+            .first()
+            .filter(|l| matches!(l.origin, Origin::Page(_)))
+        else {
+            self.dwell = None;
+            return;
+        };
+        let Some(g) = l.result.groups.first() else {
+            self.dwell = None;
+            return;
+        };
+        let id = Arc::as_ptr(&l.result) as usize as u64;
+        match self.dwell {
+            Some((i, _, true)) if i == id => {}
+            Some((i, since, false)) if i == id => {
+                if now - since >= DWELL {
+                    let w = book_word(&l.result, g);
+                    self.looked_up.push(w);
+                    self.dwell = Some((id, since, true));
+                } else {
+                    ctx.request_repaint_after(Duration::from_secs_f64(DWELL - (now - since)));
+                }
+            }
+            _ => {
+                self.dwell = Some((id, now, false));
+                ctx.request_repaint_after(Duration::from_secs_f64(DWELL));
+            }
+        }
+    }
+
+    /// The words looked up on the page since last asked.
+    pub fn take_looked_up(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.looked_up)
+    }
+
+    fn header_info(&self, g: &hanstat::dict::lookup::Group, book_word: &str) -> HeaderInfo {
+        let head = g.headword.as_str();
+        let levels = self
+            .level_lists
+            .iter()
+            .filter_map(|l| {
+                l.level(head).map(|n| {
+                    let (list, level) = l.parts(n);
+                    (list, level, l.name())
+                })
+            })
+            .collect();
+        let count =
+            |c: &Option<Arc<super::word_info::WordCounts>>| c.as_ref().and_then(|c| c.get(head));
+        let counts = self
+            .show_counts
+            .then(|| {
+                super::word_info::counts_line(
+                    count(&self.book_counts).map(|c| c.0),
+                    count(&self.lib_counts),
+                )
+            })
+            .flatten();
+        let looked_up = (self.show_lookups && !book_word.is_empty())
+            .then(|| crate::reading_stats::lookup_of(book_word))
+            .flatten()
+            .filter(|l| l.count >= 2);
+        let tones = ((self.tone_colors || self.tone_colors_word)
+            && !g.reading.is_empty()
+            && g.reading != g.headword)
+            .then(|| {
+                let n = head.chars().filter(|&c| hanstat::chars::is_han(c)).count();
+                super::pinyin::tones(&g.reading, n)
+            })
+            .flatten();
+        HeaderInfo {
+            levels,
+            counts,
+            looked_up,
+            tones,
+            reading_tones: self.tone_colors,
+            word_tones: self.tone_colors_word,
+        }
+    }
+}
+
 /// A group's headword, reading, frequency ranks, and its name / known /
 /// Anki action buttons at the right.
 #[allow(clippy::too_many_arguments)]
@@ -2029,6 +2245,7 @@ fn header(
     known: KnownButton,
     forced: Option<bool>,
     shortcut: Option<PopupKeys<'_>>,
+    info: &HeaderInfo,
     look: &Look,
 ) -> HeaderClicks {
     let top = ui.cursor().min;
@@ -2042,13 +2259,31 @@ fn header(
         egui::Layout::left_to_right(egui::Align::Max).with_main_wrap(true),
         |ui| {
             ui.spacing_mut().item_spacing = vec2(10.0, 2.0);
-            ui.label(crate::palette::bold_text(&g.headword, size * 1.68).color(look.text));
+            match info.tones.as_ref().filter(|_| info.word_tones) {
+                Some(tones) => {
+                    let font = crate::palette::bold(size * 1.68);
+                    ui.label(word_job(font, &g.headword, tones, look));
+                }
+                None => {
+                    ui.label(crate::palette::bold_text(&g.headword, size * 1.68).color(look.text));
+                }
+            }
             if g.reading != g.headword && !g.reading.is_empty() {
-                ui.add(egui::Label::new(
-                    RichText::new(&g.reading)
-                        .size(size * 1.06)
-                        .color(theme::readable(look.subtle, look.base, 4.2)),
-                ));
+                let plain = theme::readable(look.subtle, look.base, 4.2);
+                match info.tones.as_ref().filter(|_| info.reading_tones) {
+                    Some(tones) => {
+                        let font = egui::FontId::new(
+                            size * 1.06,
+                            egui::TextStyle::Body.resolve(ui.style()).family,
+                        );
+                        ui.label(tone_job(font, &g.reading, tones, plain, look));
+                    }
+                    None => {
+                        ui.add(egui::Label::new(
+                            RichText::new(&g.reading).size(size * 1.06).color(plain),
+                        ));
+                    }
+                }
             }
         },
     );
@@ -2070,6 +2305,43 @@ fn header(
         Some(card) => (card_button(ui, card_rect, gi, card, look), Some(card_rect)),
         None => (None, None),
     };
+    if !info.levels.is_empty() || info.counts.is_some() || info.looked_up.is_some() {
+        ui.add_space(7.0);
+        ui.allocate_ui_with_layout(
+            vec2(full, 1.0),
+            egui::Layout::left_to_right(egui::Align::Center).with_main_wrap(true),
+            |ui| {
+                ui.spacing_mut().item_spacing = vec2(8.0, 5.0);
+                for (list, level, name) in &info.levels {
+                    pill(ui, list, level, false, size, look.link, look).on_hover_text(*name);
+                }
+                let small = (size * FREQ_FONT_SCALE).max(11.0);
+                let subtle = theme::readable(look.subtle, look.base, 4.2);
+                if let Some(c) = &info.counts {
+                    ui.label(RichText::new(c).size(small).color(subtle))
+                        .on_hover_text("As the Library's word counts have it");
+                }
+                if let Some(l) = &info.looked_up {
+                    let flagged = l.count >= 3 && matches!(known, KnownButton::Unknown);
+                    let color = if flagged {
+                        theme::readable(look.orange, look.base, 4.2)
+                    } else {
+                        subtle
+                    };
+                    ui.label(
+                        RichText::new(format!("Looked up {}×", l.count))
+                            .size(small)
+                            .color(color),
+                    )
+                    .on_hover_text(format!(
+                        "First looked up on {}, last on {}. Each popup shown for a second counts.",
+                        crate::reading_stats::date_of(l.first),
+                        crate::reading_stats::date_of(l.last)
+                    ));
+                }
+            },
+        );
+    }
     if show_freq && !g.freqs.is_empty() {
         ui.add_space(7.0);
         ui.allocate_ui_with_layout(
@@ -2439,13 +2711,27 @@ fn freq_badge_parts(
     size: f32,
     look: &Look,
 ) -> egui::Response {
+    pill(ui, name, rank, folded, size, look.teal, look)
+}
+
+/// A rounded pill: `name` in the secondary text, `rank` bold, tinted with
+/// `hue` (frequency ranks: teal; levels: the accent).
+fn pill(
+    ui: &mut egui::Ui,
+    name: &str,
+    rank: &str,
+    folded: bool,
+    size: f32,
+    hue: Color32,
+    look: &Look,
+) -> egui::Response {
     let pad = vec2(FREQ_PAD_X, FREQ_PAD_Y);
     let line = (ui.max_rect().width() - 2.0 * pad.x).max(size);
     let dark = look.dark;
-    let bg = theme::mix(look.teal, look.base, if dark { 0.11 } else { 0.085 });
-    let bd = theme::mix(look.teal, look.base, if dark { 0.24 } else { 0.20 });
+    let bg = theme::mix(hue, look.base, if dark { 0.11 } else { 0.085 });
+    let bd = theme::mix(hue, look.base, if dark { 0.24 } else { 0.20 });
     let name_fg = theme::readable(look.subtle, bg, 4.2);
-    let rank_fg = theme::readable(look.teal, bg, 4.4);
+    let rank_fg = theme::readable(hue, bg, 4.4);
     let font_size = (size * FREQ_FONT_SCALE).max(11.0);
     let regular = egui::FontId::new(font_size, super::fonts::fixed(ui.ctx()));
     let bold = crate::palette::bold(font_size);
@@ -2524,6 +2810,162 @@ mod tests {
         ctx.run_ui(Default::default(), |_| {})
             .textures_delta
             .clear();
+    }
+
+    fn group(head: &str, reading: &str) -> hanstat::dict::lookup::Group {
+        let mut g = hanstat::dict::lookup::Group::unlisted(head);
+        g.reading = reading.to_owned();
+        g
+    }
+
+    #[test]
+    fn the_header_shows_levels_counts_and_tones() {
+        let ctx = egui::Context::default();
+        let dir = tempfile::tempdir().unwrap();
+        let mut p = open_popup(&ctx, dir.path());
+        let mut lib = super::super::word_info::WordCounts::default();
+        lib.add(&[("说话".into(), 40)]);
+        lib.add(&[("說話".into(), 2)]);
+        let mut book = super::super::word_info::WordCounts::default();
+        book.add(&[("說話".into(), 2)]);
+        p.lib_counts = Some(Arc::new(lib));
+        p.book_counts = Some(Arc::new(book));
+        p.level_lists = vec![
+            hanstat::known::LevelList::Hsk,
+            hanstat::known::LevelList::Tocfl,
+        ];
+        let i = p.header_info(&group("說話", "shuōhuà"), "說話");
+        let levels: Vec<(&str, &str)> = i.levels.iter().map(|l| (l.0, l.1.as_str())).collect();
+        assert_eq!(levels, [("HSK", "1"), ("TOCFL", "Novice 2")]);
+        assert_eq!(
+            i.counts.as_deref(),
+            Some("2× in this book · 42× in 2 books")
+        );
+        let tones: Vec<u8> = i.tones.unwrap().into_iter().map(|t| t.1).collect();
+        assert_eq!(tones, [1, 4]);
+        // Pinyin, word, both or neither, each on its own setting.
+        let on = |p: &Popup| {
+            let i = p.header_info(&group("说话", "shuōhuà"), "说话");
+            (i.tones.is_some(), i.reading_tones, i.word_tones)
+        };
+        assert_eq!(on(&p), (true, true, false));
+        p.tone_colors_word = true;
+        assert_eq!(on(&p), (true, true, true));
+        p.tone_colors = false;
+        assert_eq!(on(&p), (true, false, true));
+        p.tone_colors_word = false;
+        assert!(!on(&p).0);
+        // No reading: plain.
+        p.tone_colors = true;
+        assert!(
+            p.header_info(&group("说话", "说话"), "说话")
+                .tones
+                .is_none()
+        );
+        // Nothing known of it: nothing said.
+        let i = p.header_info(&group("黛玉", ""), "黛玉");
+        assert!(i.levels.is_empty() && i.counts.is_none() && i.looked_up.is_none());
+        // Counts and lookups each hidden by their own setting.
+        for t in [1, 2] {
+            crate::reading_stats::looked_up("嘟囔", "ui-test", 1_700_000_000 + t);
+        }
+        let shown = |p: &Popup| {
+            let i = p.header_info(&group("說話", "shuōhuà"), "嘟囔");
+            (i.counts.is_some(), i.looked_up.is_some())
+        };
+        assert_eq!(shown(&p), (true, true));
+        p.show_counts = false;
+        assert_eq!(shown(&p), (false, true));
+        p.show_lookups = false;
+        assert_eq!(shown(&p), (false, false));
+        p.show_counts = true;
+        assert_eq!(shown(&p), (true, false));
+    }
+
+    #[test]
+    fn tones_take_the_themes_colours() {
+        let look = Look::of(&theme::THEMES[theme::index("catppuccin-mocha")]);
+        let t = &theme::THEMES[theme::index("catppuccin-mocha")];
+        let plain = Color32::GRAY;
+        let reading = "xǐ huan";
+        let tones = super::super::pinyin::tones(reading, 2).unwrap();
+        let job = tone_job(egui::FontId::default(), reading, &tones, plain, &look);
+        let parts: Vec<(&str, Color32)> = job
+            .sections
+            .iter()
+            .map(|s| {
+                (
+                    &job.text[s.byte_range.start.0..s.byte_range.end.0],
+                    s.format.color,
+                )
+            })
+            .collect();
+        // Tone 3, then the space and the neutral tone plain (one section).
+        assert_eq!(parts, [("xǐ", look.tones[2]), (" huan", plain)]);
+        // Tone 1–4: red, orange, green, blue as the theme has them.
+        assert_eq!(
+            look.tones[..4],
+            [t.words[0], t.orange, t.words[4], t.words[1]]
+        );
+    }
+
+    #[test]
+    fn the_word_takes_its_syllables_tones() {
+        let look = Look::of(&theme::THEMES[theme::index("catppuccin-mocha")]);
+        let tones = super::super::pinyin::tones("yīdiǎnr", 3).unwrap();
+        // 一点儿 with a non-Han mark between: it keeps the headword colour and
+        // doesn't use up a syllable.
+        let job = word_job(egui::FontId::default(), "一·点儿", &tones, &look);
+        let parts: Vec<(&str, Color32)> = job
+            .sections
+            .iter()
+            .map(|s| {
+                (
+                    &job.text[s.byte_range.start.0..s.byte_range.end.0],
+                    s.format.color,
+                )
+            })
+            .collect();
+        assert_eq!(
+            parts,
+            [
+                ("一", look.tones[0]),
+                ("·", look.text),
+                ("点", look.tones[2]),
+                ("儿", look.text),
+            ]
+        );
+        assert!(
+            job.sections
+                .iter()
+                .all(|s| s.format.valign == egui::Align::Center)
+        );
+    }
+
+    #[test]
+    fn a_page_lookup_counts_once_shown_a_second() {
+        let ctx = egui::Context::default();
+        let dir = tempfile::tempdir().unwrap();
+        let mut p = open_popup(&ctx, dir.path());
+        p.levels[0].result = Arc::new(Lookup {
+            text: "说话".into(),
+            groups: vec![group("说话", "shuōhuà")],
+        });
+        p.note_dwell(&ctx, 10.0);
+        p.note_dwell(&ctx, 10.5);
+        assert!(p.take_looked_up().is_empty(), "not yet");
+        p.note_dwell(&ctx, 11.0);
+        assert_eq!(p.take_looked_up(), ["说话"]);
+        p.note_dwell(&ctx, 15.0);
+        assert!(p.take_looked_up().is_empty(), "once per showing");
+        // Another lookup starts again.
+        p.levels[0].result = Arc::new(Lookup {
+            text: "话".into(),
+            groups: vec![group("话", "huà")],
+        });
+        p.note_dwell(&ctx, 16.0);
+        p.note_dwell(&ctx, 17.5);
+        assert_eq!(p.take_looked_up(), ["话"]);
     }
 
     #[test]

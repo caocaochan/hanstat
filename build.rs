@@ -84,6 +84,9 @@ const NOT_ANALYSIS: &[&str] = &[
     "src/secret.rs",
     "src/startup.rs",
     "src/window_frame.rs",
+    "src/navigation.rs",
+    "src/navigation",
+    "src/popup_info.rs",
 ];
 
 /// Bundled data that is not read by the analysis: licences and the

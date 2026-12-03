@@ -120,6 +120,10 @@ impl AppDict {
             .auto_hide
             .then(|| f64::from(self.settings.hide_delay_ms) / 1000.0);
         popup.theme.clone_from(&self.settings.popup_theme);
+        popup.tone_colors = self.settings.tone_colors;
+        popup.tone_colors_word = self.settings.tone_colors_word;
+        popup.show_lookups = self.settings.show_lookups;
+        popup.show_counts = self.settings.show_counts;
         popup.poll();
         popup.anchor = None;
         // Pressing the lookup key (e.g. Shift) again while the popup is open
@@ -191,6 +195,35 @@ impl AppDict {
         if let Some(popup) = &mut self.popup {
             popup.set_known(known, marked);
         }
+    }
+
+    /// What the popup's header says of a word, each frame: the graded lists
+    /// in use, and the word counts of the Library and of the open book.
+    pub(crate) fn set_word_info(
+        &mut self,
+        level_lists: Vec<hanstat::known::LevelList>,
+        library: Option<Arc<super::word_info::WordCounts>>,
+        book: Option<Arc<super::word_info::WordCounts>>,
+    ) {
+        if let Some(popup) = &mut self.popup {
+            if popup.level_lists != level_lists {
+                popup.level_lists = level_lists;
+            }
+            popup.lib_counts = library;
+            popup.book_counts = book;
+        }
+    }
+
+    /// Dictionaries with terms are loaded.
+    pub(crate) fn has_terms(&self) -> bool {
+        self.popup.as_ref().is_some_and(Popup::has_terms)
+    }
+
+    /// Words looked up on the reader's pages since last asked.
+    pub(crate) fn take_looked_up(&mut self) -> Vec<String> {
+        self.popup
+            .as_mut()
+            .map_or_else(Vec::new, Popup::take_looked_up)
     }
 
     pub(crate) fn take_known_toggles(&mut self) -> Vec<(String, bool)> {

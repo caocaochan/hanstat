@@ -203,6 +203,20 @@ pub struct LeftAt {
     pub saved: u64,
 }
 
+/// A word looked up in the reader's dictionary popup: each time its popup
+/// was shown for a second counts ([`looked_up`]).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct LookedUp {
+    /// As the book wrote it, the last time.
+    pub word: String,
+    pub count: u32,
+    /// Unix time.
+    pub first: u64,
+    pub last: u64,
+    /// The reader's book id, the last time.
+    pub book: String,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ReadingStats {
@@ -217,6 +231,10 @@ pub struct ReadingStats {
     /// Books hidden from Home's recently read list; kept with their place and
     /// stats until opened again in the reader.
     pub hidden_recent: BTreeSet<String>,
+    /// Words looked up in the reader, by the word folded to Simplified.
+    /// Only in the database (not in the old JSON file).
+    #[serde(skip)]
+    pub lookups: BTreeMap<String, LookedUp>,
 }
 
 impl ReadingStats {
@@ -430,6 +448,9 @@ struct Store {
     places_dirty: BTreeSet<String>,
     /// Places of books whose id changed ([`rekey`]): deleted.
     places_removed: BTreeSet<String>,
+    /// Lookups changed and removed, by key.
+    lookups_dirty: BTreeSet<String>,
+    lookups_removed: BTreeSet<String>,
     /// Why the database couldn't be read; nothing is saved then. `bool`:
     /// said once.
     broken: Option<(String, bool)>,
@@ -448,6 +469,8 @@ impl Store {
             meta_dirty: false,
             places_dirty: BTreeSet::new(),
             places_removed: BTreeSet::new(),
+            lookups_dirty: BTreeSet::new(),
+            lookups_removed: BTreeSet::new(),
             broken: None,
             speed: None,
         }
@@ -701,6 +724,54 @@ pub fn measured_now() -> Option<f64> {
     v
 }
 
+/// `word` (as the book wrote it) was looked up in book `book` at `now`
+/// (Unix time), its popup shown for a second ([`crate::reader`] decides):
+/// counted. False for an empty word.
+pub fn looked_up(word: &str, book: &str, now: u64) -> bool {
+    let key = hanstat::script::fold_t2s(word);
+    if key.is_empty() {
+        return false;
+    }
+    let mut s = store();
+    let e = s.stats.lookups.entry(key.clone()).or_default();
+    if e.count == 0 {
+        e.first = now;
+    }
+    e.count += 1;
+    e.last = now;
+    e.word = word.to_owned();
+    e.book = book.to_owned();
+    s.lookups_removed.remove(&key);
+    s.lookups_dirty.insert(key);
+    s.revision += 1;
+    true
+}
+
+/// How often `word` was looked up, in either script.
+pub fn lookup_of(word: &str) -> Option<LookedUp> {
+    store()
+        .stats
+        .lookups
+        .get(&hanstat::script::fold_t2s(word))
+        .cloned()
+}
+
+/// Every word looked up.
+pub fn lookups() -> Vec<LookedUp> {
+    store().stats.lookups.values().cloned().collect()
+}
+
+/// Forget a word's lookups.
+pub fn forget_lookup(word: &str) {
+    let key = hanstat::script::fold_t2s(word);
+    let mut s = store();
+    if s.stats.lookups.remove(&key).is_some() {
+        s.lookups_dirty.remove(&key);
+        s.lookups_removed.insert(key);
+        s.revision += 1;
+    }
+}
+
 /// Changes with every change to the stats.
 pub fn revision() -> u64 {
     store().revision
@@ -720,7 +791,9 @@ pub fn save() -> Result<(), String> {
             && s.removed.is_empty()
             && !s.meta_dirty
             && s.places_dirty.is_empty()
-            && s.places_removed.is_empty())
+            && s.places_removed.is_empty()
+            && s.lookups_dirty.is_empty()
+            && s.lookups_removed.is_empty())
     {
         return writer::take_error().map_or(Ok(()), Err);
     }
@@ -743,6 +816,11 @@ pub fn save() -> Result<(), String> {
             .filter_map(|id| s.stats.places.get(&id).map(|p| (id, *p)))
             .collect(),
         places_removed: std::mem::take(&mut s.places_removed).into_iter().collect(),
+        lookups: std::mem::take(&mut s.lookups_dirty)
+            .into_iter()
+            .filter_map(|k| s.stats.lookups.get(&k).cloned().map(|l| (k, l)))
+            .collect(),
+        lookups_removed: std::mem::take(&mut s.lookups_removed).into_iter().collect(),
     };
     drop(s);
     writer::queue(path(), batch);
@@ -762,7 +840,7 @@ pub fn flush() {
 /// The database: one row per book, per book and day, per session and per
 /// goal change, and the settings as JSON (new fields need no migration).
 mod db {
-    use super::{BookStats, Day, Goal, LeftAt, ReadingStats, Session, TrackerSettings};
+    use super::{BookStats, Day, Goal, LeftAt, LookedUp, ReadingStats, Session, TrackerSettings};
     use rusqlite::{Connection, params};
     use std::collections::BTreeSet;
     use std::path::Path;
@@ -776,6 +854,8 @@ mod db {
         pub meta: Option<(TrackerSettings, Vec<Goal>, BTreeSet<String>)>,
         pub places: Vec<(String, LeftAt)>,
         pub places_removed: Vec<String>,
+        pub lookups: Vec<(String, LookedUp)>,
+        pub lookups_removed: Vec<String>,
     }
 
     pub fn open(path: &Path) -> Result<Connection, String> {
@@ -817,6 +897,10 @@ mod db {
              CREATE TABLE IF NOT EXISTS places (
                  book TEXT PRIMARY KEY, spine INTEGER NOT NULL, offset INTEGER NOT NULL,
                  saved INTEGER NOT NULL);
+             CREATE TABLE IF NOT EXISTS lookups (
+                 key TEXT PRIMARY KEY, word TEXT NOT NULL, count INTEGER NOT NULL,
+                 first INTEGER NOT NULL, last INTEGER NOT NULL, book TEXT NOT NULL)
+                 WITHOUT ROWID;
              COMMIT;",
         )
         .map_err(|e| e.to_string())?;
@@ -948,6 +1032,25 @@ mod db {
             .map_err(e)?
             .collect::<Result<_, _>>()
             .map_err(e)?;
+        let mut q = c
+            .prepare("SELECT key, word, count, first, last, book FROM lookups")
+            .map_err(e)?;
+        s.lookups = q
+            .query_map([], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    LookedUp {
+                        word: r.get(1)?,
+                        count: r.get::<_, i64>(2)? as u32,
+                        first: r.get::<_, i64>(3)? as u64,
+                        last: r.get::<_, i64>(4)? as u64,
+                        book: r.get(5)?,
+                    },
+                ))
+            })
+            .map_err(e)?
+            .collect::<Result<_, _>>()
+            .map_err(e)?;
         Ok(s)
     }
 
@@ -1026,6 +1129,16 @@ mod db {
             t.execute(
                 "INSERT OR REPLACE INTO places (book, spine, offset, saved) VALUES (?1, ?2, ?3, ?4)",
                 params![id, p.spine, p.offset as i64, p.saved as i64],
+            )?;
+        }
+        for k in &b.lookups_removed {
+            t.execute("DELETE FROM lookups WHERE key = ?1", [k])?;
+        }
+        for (k, l) in &b.lookups {
+            t.execute(
+                "INSERT OR REPLACE INTO lookups (key, word, count, first, last, book)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                params![k, l.word, l.count, l.first as i64, l.last as i64, l.book],
             )?;
         }
         if let Some((settings, goals, hidden_recent)) = &b.meta {
@@ -1312,6 +1425,11 @@ fn split_with(a: f64, b: f64, start_hour: u32, off: &dyn Fn(i64) -> i64) -> Vec<
 pub fn date(day: i32) -> String {
     let (y, m, d) = civil(day as i64);
     format!("{y}-{m:02}-{d:02}")
+}
+
+/// The local calendar date of Unix time `t`: 2026-12-03.
+pub fn date_of(t: u64) -> String {
+    date(local_day(t as f64, 0))
 }
 
 /// "Mon 23 Nov 2026".
@@ -1610,6 +1728,8 @@ mod tests {
             meta: Some((s.settings.clone(), s.goals.clone(), s.hidden_recent.clone())),
             places: s.places.clone().into_iter().collect(),
             places_removed: vec![],
+            lookups: vec![],
+            lookups_removed: vec![],
         }
     }
 
@@ -1631,6 +1751,8 @@ mod tests {
             meta: None,
             places: vec![],
             places_removed: vec![],
+            lookups: vec![],
+            lookups_removed: vec![],
         };
         db::write(&mut c, &one).unwrap();
         assert_eq!(db::read(&c).unwrap(), s);
@@ -1641,6 +1763,8 @@ mod tests {
             meta: None,
             places: vec![],
             places_removed: vec![],
+            lookups: vec![],
+            lookups_removed: vec![],
         };
         db::write(&mut c, &gone).unwrap();
         s.books.remove("lib-1");
@@ -1686,6 +1810,8 @@ mod tests {
             meta: None,
             places: vec![("lib-9".into(), at)],
             places_removed: vec!["lib-1".into()],
+            lookups: vec![],
+            lookups_removed: vec![],
         };
         db::write(&mut c, &moved).unwrap();
         assert_eq!(db::read(&c).unwrap(), s);
@@ -1730,6 +1856,8 @@ mod tests {
             meta: None,
             places: vec![],
             places_removed: vec![],
+            lookups: vec![],
+            lookups_removed: vec![],
         };
         db::write(&mut c, &removed).unwrap();
         let after = db::read(&c).unwrap();
@@ -1737,6 +1865,51 @@ mod tests {
         assert_eq!(after.places, kept.places);
         assert_eq!(after.goals, kept.goals);
         assert_eq!(db::read(&db::open(&a).unwrap()).unwrap(), kept);
+    }
+
+    #[test]
+    fn every_lookup_counts_in_either_script() {
+        // Words of their own: the store is shared with other tests.
+        let t = 1_800_000_000;
+        assert!(looked_up("鬱悶測試", "book-a", t));
+        assert!(
+            looked_up("郁闷测试", "book-a", t + 60),
+            "a minute later too"
+        );
+        assert!(looked_up("郁闷测试", "book-b", t + 61));
+        assert!(!looked_up("", "book-b", t + 62));
+        let l = lookup_of("鬱悶測試").unwrap();
+        assert_eq!(
+            (l.word.as_str(), l.count, l.first, l.last, l.book.as_str()),
+            ("郁闷测试", 3, t, t + 61, "book-b")
+        );
+        assert!(lookups().iter().any(|l| l.word == "郁闷测试"));
+        forget_lookup("郁闷测试");
+        assert!(lookup_of("郁闷测试").is_none());
+    }
+
+    #[test]
+    fn lookups_round_trip_through_the_database() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("stats.sqlite");
+        let mut c = db::open(&p).unwrap();
+        let l = LookedUp {
+            word: "說話".into(),
+            count: 3,
+            first: 10,
+            last: 20,
+            book: "lib-1".into(),
+        };
+        let mut b = batch_all(&ReadingStats::default());
+        b.lookups = vec![("说话".into(), l.clone())];
+        db::write(&mut c, &b).unwrap();
+        let read = db::read(&db::open(&p).unwrap()).unwrap();
+        assert_eq!(read.lookups.get("说话"), Some(&l));
+        let mut gone = batch_all(&ReadingStats::default());
+        gone.meta = None;
+        gone.lookups_removed = vec!["说话".into()];
+        db::write(&mut c, &gone).unwrap();
+        assert!(db::read(&c).unwrap().lookups.is_empty());
     }
 
     #[test]
@@ -1754,6 +1927,8 @@ mod tests {
                 meta: None,
                 places: vec![],
                 places_removed: vec![],
+                lookups: vec![],
+                lookups_removed: vec![],
             },
         );
         writer::flush();

@@ -112,6 +112,42 @@ pub struct Found {
     pub span: usize,
 }
 
+/// A two-character word in a reduplicated or A-not-A form, starting at the
+/// text's first character: 高高兴兴 (高兴), 喜不喜欢 (喜欢), 知没知道 (知道).
+/// Always 4 characters long.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Doubled {
+    /// The word as the book wrote it (高兴).
+    pub word: String,
+    /// Where its two characters are in the form (高高兴兴: 0 and 2).
+    pub picked: [u8; 2],
+}
+
+/// The form's length.
+pub const DOUBLED: usize = 4;
+
+/// The two-character word in the form `text` starts with (AABB, A不AB or
+/// A没AB), if any, and if the form ends where a word of the book does
+/// (`ends`, as for [`find`]). Whether it is a word is the dictionaries' to
+/// say.
+pub fn doubled(text: &[char], ends: &[usize]) -> Option<Doubled> {
+    let t = text.get(..DOUBLED)?;
+    if !t.iter().all(|&c| crate::chars::is_han(c)) || !ends.contains(&DOUBLED) {
+        return None;
+    }
+    let picked = if t[0] == t[1] && t[2] == t[3] && t[0] != t[2] {
+        [0, 2]
+    } else if matches!(t[1], '不' | '没' | '沒') && t[2] == t[0] && t[3] != t[0] {
+        [2, 3]
+    } else {
+        return None;
+    };
+    Some(Doubled {
+        word: picked.iter().map(|&i| t[i as usize]).collect(),
+        picked,
+    })
+}
+
 /// The listed words written apart that start at `text`'s first character,
 /// nearest first (then longer first). `ends`: where the book's words end,
 /// in characters from `text`'s start.
@@ -294,5 +330,24 @@ mod tests {
         assert!(words("吃 了 早饭").is_empty(), "吃早饭 is not listed");
         assert!(words("了 说 梦话").is_empty());
         assert!(words("说").is_empty());
+    }
+
+    fn doubled_of(text: &str) -> Option<(String, [u8; 2])> {
+        let (c, e) = cut(text);
+        doubled(&c, &e).map(|d| (d.word, d.picked))
+    }
+
+    #[test]
+    fn doubled_and_a_not_a_forms() {
+        assert_eq!(doubled_of("高高兴兴 地"), Some(("高兴".into(), [0, 2])));
+        assert_eq!(doubled_of("干干净净"), Some(("干净".into(), [0, 2])));
+        assert_eq!(doubled_of("喜 不 喜欢 吗"), Some(("喜欢".into(), [2, 3])));
+        assert_eq!(doubled_of("知 沒 知道"), Some(("知道".into(), [2, 3])));
+        // Not ending on a word's end: 是不是 + 真的.
+        assert_eq!(doubled_of("是不是 真的"), None);
+        assert_eq!(doubled_of("妈妈 妈妈"), None, "AAAA");
+        assert_eq!(doubled_of("去 不 去"), None, "too short");
+        assert_eq!(doubled_of("好好 学习"), None);
+        assert_eq!(doubled_of("好 不 好 ，"), None);
     }
 }
