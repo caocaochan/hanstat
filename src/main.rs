@@ -903,8 +903,6 @@ struct App {
     updater: Updater,
     /// Saved analysis results; `None` when turned off (`HANSTAT_NO_CACHE`).
     cache: Option<Cache>,
-    /// Entries and bytes in `cache`, for the Notes tab (read when a book is analysed).
-    cache_usage: (usize, u64),
 
     /// Books analysed before (history.json).
     history: History,
@@ -2066,7 +2064,6 @@ impl Default for App {
             models: None,
             updater: Updater::default(),
             cache: Cache::open(),
-            cache_usage: (0, 0),
             history: History::default(),
             history_error: None,
             moves: None,
@@ -4349,7 +4346,6 @@ impl App {
                     if !same_book {
                         self.cpm = None;
                     }
-                    self.cache_usage = self.cache.as_ref().map_or((0, 0), Cache::usage);
                     self.book = Some(l.book);
                     self.prep = Some(l.prep);
                     // The old report is not this book's.
@@ -8287,8 +8283,21 @@ impl App {
         match &self.cache {
             Some(cache) => {
                 ui.label("• A saved analysis is used only if the text, the segmenter and its model, your names and known words and 夜读's analysis code are all unchanged. Including or excluding sections, Anki and vocabulary levels never need a new analysis.");
+                // Read on view (every 2 s while shown), not kept: analyses are
+                // saved after a book loads and by the CLI or other windows too.
+                let uid = egui::Id::unique("storage_cache_usage");
+                let ((n, bytes), (text_n, text_bytes)) = match ui
+                    .ctx()
+                    .data(|d| d.get_temp::<(f64, (usize, u64), (usize, u64))>(uid))
+                {
+                    Some((t, a, b)) if now_t - t < 2.0 => (a, b),
+                    _ => {
+                        let v = (cache.usage(), hanstat::book_cache::usage(cache));
+                        ui.ctx().data_mut(|d| d.insert_temp(uid, (now_t, v.0, v.1)));
+                        v
+                    }
+                };
                 ui.horizontal_wrapped(|ui| {
-                            let (n, bytes) = self.cache_usage;
                             ui.label(format!(
                                 "• {} saved ({:.1} MB of at most {:.0} MB; the ones unused the longest are deleted first)",
                                 fmt_int(n as u64),
@@ -8296,12 +8305,21 @@ impl App {
                                 hanstat::cache::MAX_BYTES as f64 / 1e6
                             ));
                             let button = ui
-                                .add_enabled(n > 0, egui::Button::new("Clear analysis cache…").small())
+                                .add_enabled(
+                                    n > 0 || text_n > 0,
+                                    egui::Button::new("Clear analysis cache…").small(),
+                                )
                                 .on_hover_text("Books are analysed again the next time they are opened.");
                             if palette::confirm_action(&button, "Delete all saved analyses?", "Delete all") {
                                 clear_cache = true;
                             }
                         });
+                ui.label(format!(
+                    "• Text taken out of {} EPUB files for quicker opening: {:.1} MB of at most {:.0} MB (cleared with the analyses)",
+                    fmt_int(text_n as u64),
+                    text_bytes as f64 / 1e6,
+                    hanstat::book_cache::MAX_BYTES as f64 / 1e6
+                ));
                 ui.label(RichText::new(format!("   Folder: {}", cache.dir().display())).weak());
             }
             None => {
@@ -8312,7 +8330,11 @@ impl App {
             if let Err(e) = cache.clear().and(hanstat::book_cache::clear(&cache)) {
                 self.set_error("cache", e);
             }
-            self.cache_usage = cache.usage();
+            ui.ctx().data_mut(|d| {
+                d.remove_temp::<(f64, (usize, u64), (usize, u64))>(egui::Id::unique(
+                    "storage_cache_usage",
+                ))
+            });
         }
     }
 }

@@ -9,7 +9,8 @@ use std::fs::{self, File};
 use std::io::{self, BufWriter, Read, Write};
 use std::path::Path;
 
-const MAX_BYTES: u64 = 128 * 1024 * 1024;
+/// The `epub-text` folder is trimmed to this size after each new entry.
+pub const MAX_BYTES: u64 = 128 * 1024 * 1024;
 const VERSION: &str = "1";
 
 #[derive(Deserialize)]
@@ -157,6 +158,17 @@ fn trim(dir: &Path) {
             break;
         }
     }
+}
+
+/// Entries and bytes of saved EPUB text.
+pub fn usage(cache: &Cache) -> (usize, u64) {
+    fs::read_dir(cache.dir().join("epub-text"))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|e| e.path().extension().is_some_and(|ext| ext == "zst"))
+        .filter_map(|e| e.metadata().ok())
+        .fold((0, 0), |(n, b), m| (n + 1, b + m.len()))
 }
 
 pub fn clear(cache: &Cache) -> Result<(), String> {
