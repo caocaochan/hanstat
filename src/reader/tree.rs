@@ -795,7 +795,7 @@ impl Builder<'_> {
                     let rt_style = {
                         let mut s = style.inherit();
                         s.font = style.font * 0.5;
-                        s.bold = false;
+                        s.weight = 400;
                         self.push(s)
                     };
                     run.atomic(Inline::RubyStart {

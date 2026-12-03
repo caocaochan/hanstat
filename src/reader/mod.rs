@@ -189,6 +189,8 @@ struct Settings {
     kai: Option<String>,
     /// Text whose style names no family is set in sans-serif.
     sans_default: bool,
+    /// Normal body weight, remembered independently for each chosen family.
+    body_weights: std::collections::BTreeMap<String, u16>,
     /// Text size in points.
     size: f32,
     /// Lines at least this many times the text size apart.
@@ -257,6 +259,7 @@ impl Default for Settings {
             sans: None,
             kai: None,
             sans_default: false,
+            body_weights: Default::default(),
             size: 20.0,
             line_spacing: 1.75,
             paragraph_spacing: None,
@@ -1062,7 +1065,13 @@ impl Reader {
             self.fonts = Some(fonts::install(ctx, &fams, &serif, &sans, &kai));
             self.invalidate_layouts();
         }
-        let f = self.fonts.clone()?;
+        let mut f = self.fonts.clone()?;
+        let body = if self.settings.sans_default {
+            &sans
+        } else {
+            &serif
+        };
+        f.body_weight = self.settings.body_weights.get(body).copied();
         let active = ctx.fonts(|v| v.definitions().families.contains_key(&f.serif));
         if !active {
             ctx.request_repaint();
@@ -3487,7 +3496,7 @@ impl Reader {
                         FontSlot::Kai => "Kai",
                     });
                     if slot == FontSlot::Kai {
-                        label.on_hover_text("For the book's kai (楷) and fangsong (仿宋) text, and for Chinese in italics");
+                        label.on_hover_text("For Kai (楷), Fangsong (仿宋), and Chinese emphasis when the selected font lacks italics");
                     }
                     let current = match slot {
                         FontSlot::Serif => self.settings.serif.clone(),
@@ -3559,6 +3568,40 @@ impl Reader {
                 .response
                 .on_hover_text("For text whose book doesn't name a font");
                 ui.end_row();
+                if let Some(fams) = fams.as_ref() {
+                    let serif = !self.settings.sans_default;
+                    let name = if serif { &self.settings.serif } else { &self.settings.sans }
+                        .clone().unwrap_or_else(|| fonts::default_choice(fams, serif, self.traditional));
+                    if let Some(family) = fams.iter().find(|f| f.name.eq_ignore_ascii_case(&name)) {
+                        let weights = family.weights();
+                        if weights.len() > 1 {
+                            ui.label("Body weight").on_hover_text(format!("Normal text in {name}. Bold and other book weights are preserved."));
+                            let old = self.settings.body_weights.get(&name).copied();
+                            let mut value = old;
+                            ui.horizontal(|ui| {
+                                if weights.len() > 20 {
+                                    let mut w = old.unwrap_or(400);
+                                    if ui.add(egui::Slider::new(&mut w, weights[0]..=weights[weights.len()-1])).changed() {
+                                        value = weights.iter().copied().min_by_key(|x| x.abs_diff(w));
+                                    }
+                                } else {
+                                    egui::ComboBox::from_id_salt("body-weight")
+                                        .selected_text(old.map_or_else(|| "Auto".into(), |w|w.to_string()))
+                                        .show_ui(ui, |ui| {
+                                            for w in weights { ui.selectable_value(&mut value,Some(w),w.to_string()); }
+                                        });
+                                }
+                                if ui.add_enabled(old.is_some(), egui::Button::new("Reset")).clicked() { value = None; }
+                            });
+                            if value != old {
+                                if let Some(w) = value { self.settings.body_weights.insert(name,w); }
+                                else { self.settings.body_weights.remove(&name); }
+                                changed = true;
+                            }
+                            ui.end_row();
+                        }
+                    }
+                }
                 ui.label("Punctuation");
                 ui.checkbox(&mut self.settings.squeeze_punct, "Squeeze marks side by side")
                     .on_hover_text("。」 and ，「 take one and a half characters' room instead of two, as most mainland and Hong Kong books set them");

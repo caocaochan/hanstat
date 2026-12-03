@@ -1,5 +1,20 @@
 # Changelog
 
+## [2026.12.03.10] - 2026-12-03
+
+### Added
+
+- **Reader body weight.** Open **Aa → Body weight** to adjust the thickness of normal text. Choose an installed weight or use the slider for variable fonts. The reader remembers your choice for each family. The control appears when the family offers multiple weights.
+
+### Changed
+
+- **More even spacing.** The reader considers line breaks across the paragraph, tightens punctuation and Chinese–Latin spacing where needed, and limits how far characters can spread apart. Paired marks such as …… and —— stay together in horizontal and vertical text.
+- **Font weights and italics.** The reader honours numeric EPUB weights and uses real italic faces for Chinese and Latin when available. Chinese characters missing from the italic face fall back to Kai.
+
+### Fixed
+
+- **Text selection and dictionary lookup.** Line breaks and hit areas now use the widths of shaped text, including kerning, ligatures and combining marks.
+
 ## [2026.12.03.09] - 2026-12-03
 
 ### Changed

@@ -245,7 +245,7 @@ struct Key {
     width: u32,
     size: u32,
     ppp: u32,
-    fonts: (egui::FontFamily, egui::FontFamily, bool),
+    fonts: egui::FontFamily,
     open: Vec<u32>,
 }
 
@@ -376,11 +376,7 @@ impl Renderer {
             width: params.content_w.to_bits(),
             size: params.base.to_bits(),
             ppp: ctx.pixels_per_point().to_bits(),
-            fonts: (
-                params.fonts.sans.clone(),
-                params.fonts.sans_bold.clone(),
-                params.fonts.sans_faux_bold,
-            ),
+            fonts: params.fonts.sans.clone(),
             open: open_v,
         };
         if let Some((used, entry)) = self.cache.get_mut(&key) {

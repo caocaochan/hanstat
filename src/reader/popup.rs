@@ -1504,8 +1504,6 @@ impl Popup {
         // Sans-serif throughout, whatever family a dictionary names.
         entry_params.serif_default = false;
         entry_params.fonts.serif = entry_params.fonts.sans.clone();
-        entry_params.fonts.serif_bold = entry_params.fonts.sans_bold.clone();
-        entry_params.fonts.serif_faux_bold = entry_params.fonts.sans_faux_bold;
         entry_params.text = look.ink;
         entry_params.link = theme::readable(look.link, look.base, 4.2);
         entry_params.rule = look.border;
@@ -3414,17 +3412,13 @@ mod tests {
                 latin_gap: true,
                 fonts: super::super::fonts::Installed {
                     kai: family.clone(),
-                    kai_bold: family.clone(),
-                    kai_faux_bold: true,
                     serif: family.clone(),
-                    serif_bold: family.clone(),
                     sans: family.clone(),
-                    sans_bold: family.clone(),
-                    serif_faux_bold: true,
-                    sans_faux_bold: true,
                     serif_vert: Default::default(),
                     sans_vert: Default::default(),
                     kai_vert: Default::default(),
+                    variants: Default::default(),
+                    body_weight: None,
                     key: Default::default(),
                 },
                 serif_default: false,
@@ -3518,17 +3512,13 @@ mod tests {
             latin_gap: true,
             fonts: super::super::fonts::Installed {
                 kai: family.clone(),
-                kai_bold: family.clone(),
-                kai_faux_bold: true,
                 serif: family.clone(),
-                serif_bold: family.clone(),
                 sans: family.clone(),
-                sans_bold: family,
-                serif_faux_bold: true,
-                sans_faux_bold: true,
                 serif_vert: Default::default(),
                 sans_vert: Default::default(),
                 kai_vert: Default::default(),
+                variants: Default::default(),
+                body_weight: None,
                 key: Default::default(),
             },
             serif_default: false,

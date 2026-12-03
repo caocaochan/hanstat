@@ -21,6 +21,7 @@ struct Face {
     index: u32,
     weight: u16,
     italic: bool,
+    axis: Option<(u16, u16)>,
 }
 
 #[derive(Clone, Debug)]
@@ -45,12 +46,25 @@ impl FamilyInfo {
         self.faces
             .iter()
             .filter(|f| !f.italic)
-            .min_by_key(|f| (f.weight as i32 - weight as i32).abs())
+            .min_by_key(|f| {
+                f.axis
+                    .map_or(f.weight, |(lo, hi)| weight.clamp(lo, hi))
+                    .abs_diff(weight)
+            })
             .or(self.faces.first())
     }
 
-    fn has_bold(&self) -> bool {
-        self.faces.iter().any(|f| !f.italic && f.weight >= 600)
+    pub(super) fn weights(&self) -> Vec<u16> {
+        let mut weights = Vec::new();
+        for f in self.faces.iter().filter(|f| !f.italic) {
+            weights.push(f.weight);
+            if let Some((lo, hi)) = f.axis {
+                weights.extend(lo..=hi);
+            }
+        }
+        weights.sort_unstable();
+        weights.dedup();
+        weights
     }
 }
 
@@ -154,6 +168,7 @@ fn scan() -> Vec<FamilyInfo> {
             index: 0,
             weight: 500,
             italic: false,
+            axis: None,
         }],
     });
     out.sort_by_key(|f| f.name.to_lowercase());
@@ -222,6 +237,7 @@ fn read_faces(path: &Path) -> Option<Vec<(Names, Face)>> {
                     index: index as u32,
                     weight: x.1,
                     italic: x.2,
+                    axis: x.3,
                 },
             ));
         }
@@ -229,7 +245,26 @@ fn read_faces(path: &Path) -> Option<Vec<(Names, Face)>> {
     Some(out)
 }
 
-fn read_face(f: &mut File, off: u64) -> Option<(Names, u16, bool)> {
+// OpenType fvar: axis records contain signed 16.16 design coordinates.
+fn weight_axis(t: &[u8]) -> Option<(u16, u16)> {
+    let start = be16(t, 4)? as usize;
+    let stride = be16(t, 10)? as usize;
+    if stride < 20 {
+        return None;
+    }
+    for i in 0..be16(t, 8)? as usize {
+        let at = start + i * stride;
+        if t.get(at..at + 4)? == b"wght" {
+            let lo = be16(t, at + 4)?;
+            let hi = be16(t, at + 12)?;
+            return (lo < hi && hi <= 1000).then_some((lo.max(1), hi));
+        }
+    }
+    None
+}
+
+type FaceInfo = (Names, u16, bool, Option<(u16, u16)>);
+fn read_face(f: &mut File, off: u64) -> Option<FaceInfo> {
     let dir = read_at(f, off, 12)?;
     let n = be16(&dir, 4)? as usize;
     let recs = read_at(f, off + 12, n * 16)?;
@@ -239,7 +274,10 @@ fn read_face(f: &mut File, off: u64) -> Option<(Names, u16, bool)> {
         tables.insert(&r[0..4], (be32(r, 8)? as u64, be32(r, 12)? as usize));
     }
     // Outlines egui can draw.
-    if !tables.contains_key(&b"glyf"[..]) && !tables.contains_key(&b"CFF "[..]) {
+    if !tables.contains_key(&b"glyf"[..])
+        && !tables.contains_key(&b"CFF "[..])
+        && !tables.contains_key(&b"CFF2"[..])
+    {
         return None;
     }
     let (weight, italic) = match tables.get(&b"OS/2"[..]) {
@@ -276,7 +314,10 @@ fn read_face(f: &mut File, off: u64) -> Option<(Names, u16, bool)> {
     if names.0.starts_with('@') || names.0.starts_with('.') {
         return None;
     }
-    Some((names, weight, italic))
+    let axis = tables
+        .get(&b"fvar"[..])
+        .and_then(|&(o, l)| weight_axis(&read_at(f, o, l.min(65536))?));
+    Some((names, weight, italic, axis))
 }
 
 fn cmap_has(cmap: &[u8], c: u32) -> bool {
@@ -543,32 +584,28 @@ const VERT_FORMS: &[char] = &[
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) struct VertForms(u32);
 
-impl VertForms {
-    /// Read vertical-form coverage from raw TTF/OTF/TTC font bytes.
-    pub(super) fn from_font(font: &[u8], index: u32) -> VertForms {
-        let face_off = if font.get(0..4) == Some(b"ttcf") {
-            let n = be32(font, 8).unwrap_or(0);
-            if index >= n {
-                return VertForms(0);
-            }
-            be32(font, 12 + index as usize * 4).unwrap_or(0) as usize
-        } else {
-            0
-        };
-        let Some(n) = be16(font, face_off + 4) else {
-            return VertForms(0);
-        };
-        let mut cmap = None;
-        for i in 0..n as usize {
-            let r = face_off + 12 + i * 16;
-            if font.get(r..r + 4) == Some(b"cmap") {
-                if let (Some(o), Some(l)) = (be32(font, r + 8), be32(font, r + 12)) {
-                    cmap = font.get(o as usize..o as usize + l as usize);
-                }
-                break;
-            }
+fn face_cmap(font: &[u8], index: u32) -> Option<&[u8]> {
+    let off = if font.get(..4)? == b"ttcf" {
+        if index >= be32(font, 8)? {
+            return None;
         }
-        let Some(cmap) = cmap else {
+        be32(font, 12 + index as usize * 4)? as usize
+    } else {
+        0
+    };
+    for i in 0..be16(font, off + 4)? as usize {
+        let r = off + 12 + i * 16;
+        if font.get(r..r + 4)? == b"cmap" {
+            let start = be32(font, r + 8)? as usize;
+            return font.get(start..start.checked_add(be32(font, r + 12)? as usize)?);
+        }
+    }
+    None
+}
+
+impl VertForms {
+    pub(super) fn from_font(font: &[u8], index: u32) -> VertForms {
+        let Some(cmap) = face_cmap(font, index) else {
             return VertForms(0);
         };
         let mut mask = 0u32;
@@ -594,21 +631,14 @@ pub(super) fn wenkai_vert() -> VertForms {
     *VERT.get_or_init(|| VertForms::from_font(crate::png_report::WENKAI, 0))
 }
 
-/// What the reader's text uses: an egui family for each of serif and
-/// sans-serif, regular and bold.
+/// Installed reader families and their available faces.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct Installed {
     pub(super) serif: FontFamily,
-    pub(super) serif_bold: FontFamily,
     pub(super) sans: FontFamily,
-    pub(super) sans_bold: FontFamily,
-    /// The family has no bold face: bold is drawn twice, a little apart.
-    pub(super) serif_faux_bold: bool,
-    pub(super) sans_faux_bold: bool,
-    /// Kai (楷): books' kai and fangsong text, and Chinese in italics.
     pub(super) kai: FontFamily,
-    pub(super) kai_bold: FontFamily,
-    pub(super) kai_faux_bold: bool,
+    pub(super) variants: Arc<HashMap<FontFamily, Vec<Variant>>>,
+    pub(super) body_weight: Option<u16>,
     /// Vertical presentation forms present in each primary face.
     pub(super) serif_vert: VertForms,
     pub(super) sans_vert: VertForms,
@@ -617,11 +647,71 @@ pub(super) struct Installed {
     pub(super) key: (String, String, String),
 }
 
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct Variant {
+    family: FontFamily,
+    italic_cmap: Option<Arc<[u8]>>,
+    ital_axis: bool,
+    weight: u16,
+    axis: Option<(u16, u16)>,
+    italic: bool,
+}
+
+pub(super) struct Selection {
+    pub family: FontFamily,
+    pub coords: egui::epaint::text::VariationCoords,
+    pub slant: bool,
+    italic_cmap: Option<Arc<[u8]>>,
+    pub faux: bool,
+}
+
+impl Selection {
+    pub(super) fn real_italic(&self, c: char) -> bool {
+        self.italic_cmap
+            .as_ref()
+            .is_some_and(|map| cmap_has(map, c as u32))
+    }
+}
+
+impl Installed {
+    pub(super) fn select(&self, family: &FontFamily, weight: u16, italic: bool) -> Selection {
+        let best = self.variants.get(family).and_then(|faces| {
+            faces.iter().min_by_key(|f| {
+                let w = f.axis.map_or(f.weight, |(lo, hi)| weight.clamp(lo, hi));
+                (
+                    !f.ital_axis && f.italic != italic,
+                    w < 600 && weight >= 600,
+                    w.abs_diff(weight),
+                    f.axis.is_none(),
+                )
+            })
+        });
+        let mut coords = egui::epaint::text::VariationCoords::default();
+        let mut actual = 400;
+        if let Some(f) = best {
+            actual = f.weight;
+            if f.ital_axis {
+                coords.push("ital", if italic { 1.0 } else { 0.0 });
+            }
+            if let Some((lo, hi)) = f.axis {
+                actual = weight.clamp(lo, hi);
+                coords.push("wght", actual as f32);
+            }
+        }
+        Selection {
+            family: best.map_or_else(|| family.clone(), |f| f.family.clone()),
+            coords,
+            italic_cmap: best.and_then(|f| f.italic_cmap.clone()),
+            slant: italic && !best.is_some_and(|f| f.italic || f.ital_axis),
+            faux: weight >= 600 && actual < 600,
+        }
+    }
+}
+
 /// The default kai face: WenKai TC or Kaiti TC for Traditional books when
 /// installed (the bundled WenKai has Simplified forms), else the bundled
-/// LXGW WenKai. Never DFKai-SB (標楷體, `kaiu.ttf`): its glyphs are put
-/// together by TrueType hinting, which egui doesn't run, and come out
-/// broken.
+/// LXGW WenKai. Avoid DFKai-SB as an automatic fallback because its
+/// stroke placement is sensitive to the rasterizer's hinting behavior.
 pub(super) fn default_kai(fams: &[FamilyInfo], traditional: bool) -> String {
     let wanted: &[&str] = if traditional {
         &["LXGW WenKai TC", "Kaiti TC"]
@@ -862,62 +952,64 @@ fn definitions_at(
             }
         }
     };
-    let mut add = |slot: &str, choice: &str| -> (FontFamily, FontFamily, bool, VertForms) {
-        let regular_name = format!("rd{generation}-{slot}");
-        let bold_name = format!("rd{generation}-{slot}-b");
-        let fam = fams.iter().find(|f| f.name.eq_ignore_ascii_case(choice));
-        let mut reg_list = Vec::new();
-        let mut bold_list = Vec::new();
-        let mut faux = true;
+    let mut variants = HashMap::new();
+    let mut add = |slot: &str, choice: &str| {
+        let name = format!("rd{generation}-{slot}");
+        let base = FontFamily::Name(name.clone().into());
         let mut vert = fallback_vert;
-        if let Some(fam) = fam {
-            if let Some(face) = fam.face(400)
-                && let Some(b) = load_blob(face)
-            {
-                vert = if face.path.is_none() {
-                    fallback_vert
-                } else {
-                    VertForms::from_font(b.as_ref().as_ref(), face.index)
+        let mut faces = Vec::new();
+        if let Some(fam) = fams.iter().find(|f| f.name.eq_ignore_ascii_case(choice)) {
+            let regular = fam.face(400);
+            for (i, face) in fam.faces.iter().enumerate() {
+                let Some(blob) = load_blob(face) else {
+                    continue;
                 };
-                let key = format!("{regular_name}-r");
-                defs.font_data
-                    .insert(key.clone(), Arc::new(FontData::from_blob(b, face.index)));
-                reg_list.push(key.clone());
-                bold_list.push(key);
-            }
-            if fam.has_bold()
-                && let Some(face) = fam.face(700)
-                && let Some(b) = load_blob(face)
-            {
-                let key = format!("{regular_name}-b");
-                defs.font_data
-                    .insert(key.clone(), Arc::new(FontData::from_blob(b, face.index)));
-                bold_list.insert(0, key);
-                bold_list.truncate(1);
-                faux = false;
+                let key = format!("{name}-{i}");
+                let family = if regular.is_some_and(|r| std::ptr::eq(r, face)) {
+                    vert = VertForms::from_font(blob.as_ref().as_ref(), face.index);
+                    base.clone()
+                } else {
+                    FontFamily::Name(key.clone().into())
+                };
+                let data = FontData::from_blob(blob, face.index);
+                let ital_axis = data
+                    .variation_axes()
+                    .iter()
+                    .any(|a| a.tag.to_be_bytes() == *b"ital" && a.range.max >= 1.0);
+                let italic_cmap = if face.italic || ital_axis {
+                    face_cmap(data.as_ref(), face.index).map(Arc::from)
+                } else {
+                    None
+                };
+                defs.font_data.insert(key.clone(), Arc::new(data));
+                let mut list = vec![key];
+                list.extend(fallback.iter().cloned());
+                defs.families.insert(family.clone(), list);
+                faces.push(Variant {
+                    family,
+                    italic_cmap,
+                    ital_axis,
+                    weight: face.weight,
+                    axis: face.axis,
+                    italic: face.italic,
+                });
             }
         }
-        reg_list.extend(fallback.iter().cloned());
-        bold_list.extend(fallback.iter().cloned());
-        let r = FontFamily::Name(regular_name.into());
-        let b = FontFamily::Name(bold_name.into());
-        defs.families.insert(r.clone(), reg_list);
-        defs.families.insert(b.clone(), bold_list);
-        (r, b, faux, vert)
+        defs.families
+            .entry(base.clone())
+            .or_insert_with(|| fallback.clone());
+        variants.insert(base.clone(), faces);
+        (base, vert)
     };
-    let (serif_f, serif_b, serif_faux, serif_vert) = add("serif", serif);
-    let (sans_f, sans_b, sans_faux, sans_vert) = add("sans", sans);
-    let (kai_f, kai_b, kai_faux, kai_vert) = add("kai", if kai.is_empty() { BUNDLED } else { kai });
+    let (serif_f, serif_vert) = add("serif", serif);
+    let (sans_f, sans_vert) = add("sans", sans);
+    let (kai_f, kai_vert) = add("kai", if kai.is_empty() { BUNDLED } else { kai });
     let installed = Installed {
         serif: serif_f,
-        serif_bold: serif_b,
         sans: sans_f,
-        sans_bold: sans_b,
-        serif_faux_bold: serif_faux,
-        sans_faux_bold: sans_faux,
         kai: kai_f,
-        kai_bold: kai_b,
-        kai_faux_bold: kai_faux,
+        variants: Arc::new(variants),
+        body_weight: None,
         serif_vert,
         sans_vert,
         kai_vert,
@@ -1104,6 +1196,37 @@ mod tests {
     use super::{FIXED, FontFamily, definitions_at, scale_faces};
     use eframe::egui::{self, FontDefinitions, FontId};
 
+    #[test]
+    fn real_faces_and_variable_coordinates() {
+        let (_, mut fonts) = definitions_at(FontDefinitions::default(), 1.0, &[], "", "", "", 0);
+        let family = fonts.serif.clone();
+        let italic = FontFamily::Name("italic".into());
+        let cmap = super::face_cmap(crate::png_report::WENKAI, 0).unwrap();
+        let upright = super::Variant {
+            family: family.clone(),
+            weight: 400,
+            axis: Some((200, 900)),
+            italic: false,
+            ital_axis: false,
+            italic_cmap: None,
+        };
+        let face = super::Variant {
+            family: italic.clone(),
+            italic: true,
+            italic_cmap: Some(cmap.into()),
+            ..upright.clone()
+        };
+        std::sync::Arc::make_mut(&mut fonts.variants).insert(family.clone(), vec![upright, face]);
+        let f = fonts.select(&family, 450, true);
+        assert_eq!(f.family, italic);
+        assert!(f.real_italic('中') && !f.real_italic('\u{10ffff}') && !f.slant);
+        assert_eq!(f.coords.as_ref()[0].1, 450.0);
+        let bold = fonts.select(&family, 950, false);
+        assert_eq!(bold.family, family);
+        assert_eq!(bold.coords.as_ref()[0].1, 900.0);
+        assert!(!bold.faux);
+    }
+
     /// Every size grows alike, and the icons stay as they are.
     #[test]
     fn text_scale_keeps_proportions_and_icons() {
@@ -1169,7 +1292,7 @@ mod tests {
             "{:?}",
             fams.iter().map(|f| &f.name).collect::<Vec<_>>()
         );
-        assert!(yahei.unwrap().has_bold());
+        assert!(yahei.unwrap().weights().iter().any(|&w| w >= 600));
         assert!(fams.iter().all(|f| f.name != "Arial"));
     }
 

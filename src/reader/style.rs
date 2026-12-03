@@ -153,7 +153,7 @@ pub(super) struct Style {
     /// Font size in base units.
     pub(super) font: f32,
     pub(super) family: Family,
-    pub(super) bold: bool,
+    pub(super) weight: u16,
     pub(super) italic: bool,
     /// `None`: the theme's text colour.
     pub(super) color: Option<Color32>,
@@ -205,7 +205,7 @@ impl Default for Style {
         Style {
             font: 1.0,
             family: Family::Default,
-            bold: false,
+            weight: 400,
             italic: false,
             color: None,
             line_height: None,
@@ -247,7 +247,7 @@ impl Style {
         Style {
             font: self.font,
             family: self.family,
-            bold: self.bold,
+            weight: self.weight,
             italic: self.italic,
             color: self.color,
             line_height: self.line_height,
@@ -344,6 +344,7 @@ pub(super) fn apply(
             && let Some(f) = d
                 .value
                 .split_whitespace()
+                .filter(|t| t.parse::<f32>().is_err())
                 .find_map(|t| font_size(t.split('/').next().unwrap_or(t), parent.font, root_font))
         {
             style.font = f;
@@ -437,9 +438,9 @@ fn set(style: &mut Style, parent: &Style, name: &str, value: &str, em: f32, rem:
                 style.family = f;
             }
         }
-        "font-weight" => style.bold = weight_bold(&lower, parent.bold),
+        "font-weight" => style.weight = font_weight(&lower, parent.weight),
         "font-style" => style.italic = matches!(lower.as_str(), "italic" | "oblique"),
-        "font" => font_shorthand(style, v),
+        "font" => font_shorthand(style, v, parent.weight),
         "color" => {
             if let Some(c) =
                 color_mix(&lower, style.color.or(parent.color)).or_else(|| color(&lower))
@@ -733,7 +734,7 @@ fn set(style: &mut Style, parent: &Style, name: &str, value: &str, em: f32, rem:
 fn inherit_one(style: &mut Style, parent: &Style, name: &str) {
     match name {
         "color" => style.color = parent.color,
-        "font-weight" => style.bold = parent.bold,
+        "font-weight" => style.weight = parent.weight,
         "font-style" => style.italic = parent.italic,
         "font-family" => style.family = parent.family,
         "text-align" => style.align = parent.align,
@@ -840,24 +841,39 @@ fn border_part(b: &mut Border, what: &str, t: &str, em: f32, rem: f32, current: 
     }
 }
 
-fn weight_bold(v: &str, parent: bool) -> bool {
+fn font_weight(v: &str, parent: u16) -> u16 {
     match v {
-        "bold" | "bolder" => true,
-        "normal" | "lighter" => false,
-        _ => v.parse::<f32>().map(|n| n >= 600.0).unwrap_or(parent),
+        "normal" => 400,
+        "bold" => 700,
+        "bolder" => match parent {
+            1..=349 => 400,
+            350..=549 => 700,
+            _ => parent.max(900),
+        },
+        "lighter" => match parent {
+            1..=549 => parent.min(100),
+            550..=749 => 400,
+            _ => 700,
+        },
+        _ => v
+            .parse::<f32>()
+            .ok()
+            .filter(|n| (1.0..=1000.0).contains(n))
+            .map_or(parent, |n| n.round() as u16),
     }
 }
 
-fn font_shorthand(style: &mut Style, v: &str) {
+fn font_shorthand(style: &mut Style, v: &str, parent: u16) {
     let lower = v.to_ascii_lowercase();
     let mut tokens = lower.split_whitespace().peekable();
-    style.bold = false;
+    style.weight = 400;
     style.italic = false;
     while let Some(t) = tokens.peek() {
         match *t {
             "italic" | "oblique" => style.italic = true,
-            "bold" | "bolder" | "600" | "700" | "800" | "900" => style.bold = true,
-            "normal" | "small-caps" | "lighter" | "100" | "200" | "300" | "400" | "500" => {}
+            "normal" | "small-caps" => {}
+            "bold" | "bolder" | "lighter" => style.weight = font_weight(t, parent),
+            _ if t.parse::<f32>().is_ok() => style.weight = font_weight(t, parent),
             _ => break,
         }
         tokens.next();
@@ -1175,6 +1191,24 @@ mod tests {
             value: v.into(),
             important: false,
         }
+    }
+
+    #[test]
+    fn numeric_weights_survive_shorthand_and_inheritance() {
+        let parent = Style::default();
+        let mut s = parent.inherit();
+        apply(
+            &mut s,
+            &parent,
+            1.0,
+            &[&decl("font", "italic 450 20px/1.5 serif")],
+            false,
+        );
+        assert_eq!((s.weight, s.font, s.italic), (450, 1.25, true));
+        assert_eq!(s.inherit().weight, 450);
+        assert_eq!(font_weight("bolder", 450), 700);
+        assert_eq!(font_weight("lighter", 700), 400);
+        assert_eq!(font_weight("850", 400), 850);
     }
 
     #[test]
