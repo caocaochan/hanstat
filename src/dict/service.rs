@@ -135,10 +135,6 @@ impl Service {
     pub fn try_recv(&self) -> Option<Reply> {
         self.rx.try_recv().ok()
     }
-
-    pub fn recv_timeout(&self, d: Duration) -> Option<Reply> {
-        self.rx.recv_timeout(d).ok()
-    }
 }
 
 #[derive(Clone)]
@@ -201,7 +197,16 @@ fn worker(
         scan_len: e.scan_len(),
         errors,
     };
+    // The prefetch stops when this thread does (the dictionaries dropped).
+    struct StopPrefetch;
+    impl Drop for StopPrefetch {
+        fn drop(&mut self) {
+            stop_prefetch();
+        }
+    }
+    let _stop = StopPrefetch;
     let (mut engine, errors) = Engine::load(&root, freq_sort.as_deref());
+    prefetch(&engine);
     if tx.send(loaded(&engine, errors)).is_err() {
         return;
     }
@@ -252,12 +257,16 @@ fn worker(
                         freq_sort = wanted;
                     }
                     // Drop the old maps before opening the files again.
+                    stop_prefetch();
                     drop(std::mem::replace(&mut engine, Engine::empty()));
                     let (e, errors) = Engine::load(&root, freq_sort.as_deref());
                     engine = e;
+                    prefetch(&engine);
                     loaded(&engine, errors)
                 }
                 Request::Unload { ids, done } => {
+                    // No file of theirs open here once they are unloaded.
+                    stop_prefetch();
                     engine.unload(&ids);
                     let _ = done.send(());
                     loaded(&engine, Vec::new())
@@ -269,4 +278,80 @@ fn worker(
             wake();
         }
     }
+}
+
+/// Which prefetch may go on (a newer one, or none, stops the others).
+static PREFETCH: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+/// Held while the prefetch has a file open.
+static PREFETCH_FILE: Mutex<()> = Mutex::new(());
+
+/// Read the headword and frequency indexes of every dictionary once, on a
+/// thread of background priority, so the OS has them cached: a lookup
+/// binary-searches them, and with them on disk only, the first lookups
+/// after a start took 7 ms (up to 48 ms) instead of 0.1 ms. Nothing is
+/// kept in memory here; the pages go to the OS file cache, where the
+/// lookup's mapped views find them.
+fn prefetch(engine: &Engine) {
+    use std::sync::atomic::Ordering;
+    let files: Vec<PathBuf> = engine
+        .dicts
+        .iter()
+        .flat_map(|d| {
+            [
+                d.dir.join(super::format::KEYS),
+                d.dir.join(super::format::FREQ_IDX),
+            ]
+        })
+        .collect();
+    let mine = PREFETCH.fetch_add(1, Ordering::AcqRel) + 1;
+    let _ = std::thread::Builder::new()
+        .name("dict-prefetch".into())
+        .spawn(move || {
+            use std::io::{Read, Seek, SeekFrom};
+            background_priority();
+            let mut buf = vec![0u8; 1 << 20];
+            for path in files {
+                let mut at = 0u64;
+                loop {
+                    // Opened for each piece, so no file stays open while a
+                    // dictionary is unloaded to be replaced or deleted.
+                    let _open = PREFETCH_FILE.lock().unwrap_or_else(|e| e.into_inner());
+                    if PREFETCH.load(Ordering::Acquire) != mine {
+                        return;
+                    }
+                    let Ok(mut f) = std::fs::File::open(&path) else {
+                        break;
+                    };
+                    let n = f
+                        .seek(SeekFrom::Start(at))
+                        .and_then(|_| f.read(&mut buf))
+                        .unwrap_or(0);
+                    if n == 0 {
+                        break;
+                    }
+                    at += n as u64;
+                }
+            }
+        });
+}
+
+/// This thread's CPU and I/O priority lowered (Windows).
+#[cfg(windows)]
+fn background_priority() {
+    use windows_sys::Win32::System::Threading::{
+        GetCurrentThread, SetThreadPriority, THREAD_MODE_BACKGROUND_BEGIN,
+    };
+    // SAFETY: the pseudo-handle of the calling thread, always valid.
+    unsafe {
+        SetThreadPriority(GetCurrentThread(), THREAD_MODE_BACKGROUND_BEGIN);
+    }
+}
+
+#[cfg(not(windows))]
+fn background_priority() {}
+
+/// Stop any prefetch, and wait until it has no file open.
+fn stop_prefetch() {
+    PREFETCH.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+    drop(PREFETCH_FILE.lock().unwrap_or_else(|e| e.into_inner()));
 }

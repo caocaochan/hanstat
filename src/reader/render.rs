@@ -275,6 +275,8 @@ pub struct Renderer {
     dirs: Arc<Mutex<HashMap<String, PathBuf>>>,
     /// The look `ua` and the entries kept are in.
     look: Option<Look>,
+    /// Entries built so far (not found kept).
+    pub builds: u64,
 }
 
 impl Renderer {
@@ -298,6 +300,7 @@ impl Renderer {
             images,
             dirs,
             look: None,
+            builds: 0,
         };
         r.set_look(&Look::of(&super::theme::THEMES[0]));
         r
@@ -334,6 +337,7 @@ impl Renderer {
 
     /// `glossaries` of `dict` laid out at `params.content_w`, with the
     /// `<details>` numbered in `open` toggled.
+    #[cfg(test)]
     pub fn part(
         &mut self,
         ctx: &egui::Context,
@@ -342,6 +346,22 @@ impl Renderer {
         open: &HashSet<u32>,
         params: &Params,
     ) -> Arc<Entry> {
+        self.part_if(ctx, dict, glossaries, open, params, true)
+            .expect("built when asked to")
+    }
+
+    /// [`Renderer::part`], but built only if `build`; otherwise only the
+    /// one kept from before, if any (building one costs about a
+    /// millisecond, most of it in laying out its text).
+    pub fn part_if(
+        &mut self,
+        ctx: &egui::Context,
+        dict: &DictInfo,
+        glossaries: &[Gloss],
+        open: &HashSet<u32>,
+        params: &Params,
+        build: bool,
+    ) -> Option<Arc<Entry>> {
         #[cfg(test)]
         let t = std::time::Instant::now();
         let epoch = super::fonts::atlas_epoch(ctx);
@@ -366,7 +386,10 @@ impl Renderer {
         if let Some((used, entry)) = self.cache.get_mut(&key) {
             self.tick += 1;
             *used = self.tick;
-            return entry.clone();
+            return Some(entry.clone());
+        }
+        if !build {
+            return None;
         }
         #[cfg(test)]
         STAGES[4].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -436,7 +459,8 @@ impl Renderer {
             self.cache.remove(&oldest);
         }
         self.tick += 1;
+        self.builds += 1;
         self.cache.insert(key, (self.tick, e.clone()));
-        e
+        Some(e)
     }
 }

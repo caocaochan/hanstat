@@ -171,6 +171,9 @@ impl PopupSettings {
 pub const DEFAULT_SCAN_DELAY_MS: u32 = 150;
 /// How long a frame that asked a lookup waits for its answer.
 const WAIT: Duration = Duration::from_millis(3);
+/// How long a frame may spend building popup entries (at least one is
+/// built each frame).
+const BUILD_BUDGET: Duration = Duration::from_millis(4);
 /// Popups open at once: the page's and two inside it.
 pub const MAX_LEVELS: usize = 3;
 /// The popup's height by default, in lines of its text.
@@ -417,6 +420,12 @@ pub struct Popup {
     /// The page lookup shown now: its [`Self::lookup_rev`], since when, and
     /// whether it was counted (once shown [`DWELL`] seconds).
     dwell: Option<(u64, f64, bool)>,
+    /// Entries are built (about a millisecond each) until this time in a
+    /// frame, and at least one a frame; the rest keep their estimated room
+    /// and are built in the frames after.
+    build_until: std::time::Instant,
+    /// Entries built so far this frame.
+    built: usize,
 }
 
 /// The text a lookup reads from `src`: up to `max` characters, stopping at a
@@ -728,6 +737,8 @@ impl Popup {
             lookup_rev: 0,
             size_changed: false,
             warmed: false,
+            build_until: std::time::Instant::now(),
+            built: 0,
             theme: SAME_AS_PAGES.to_owned(),
             known: None,
             marked: Arc::new(HashSet::new()),
@@ -1018,11 +1029,17 @@ impl Popup {
             sentence,
             word_start,
         });
+        // Polled, not `recv_timeout`: a timed wait on Windows lasts a whole
+        // timer tick (~15.6 ms) when the answer is slower than `WAIT`.
         let deadline = std::time::Instant::now() + WAIT;
-        while let Some(left) = deadline.checked_duration_since(std::time::Instant::now()) {
-            let reply = self.service.lock().unwrap().worker.recv_timeout(left);
+        loop {
+            let reply = self.service.lock().unwrap().worker.try_recv();
             let Some(r) = reply else {
-                break;
+                if std::time::Instant::now() >= deadline {
+                    break;
+                }
+                std::thread::yield_now();
+                continue;
             };
             let answered = matches!(&r, Reply::Lookup { id: got, .. } if *got == id);
             self.take(r);
@@ -1334,6 +1351,8 @@ impl Popup {
         }
         #[cfg(test)]
         let t = std::time::Instant::now();
+        self.build_until = std::time::Instant::now() + BUILD_BUDGET;
+        self.built = 0;
         self.typed_ids.clear();
         #[cfg(test)]
         self.typed_rects.clear();
@@ -1559,6 +1578,9 @@ impl Popup {
         #[cfg(test)]
         let mut drawn = (Vec::new(), Rect::NOTHING);
         let renderer = &mut self.renderer;
+        let build_until = self.build_until;
+        let mut built = self.built;
+        let mut deferred = false;
         let typed = &mut self.typed;
         let typed_ids = &mut self.typed_ids;
         #[cfg(test)]
@@ -1741,13 +1763,30 @@ impl Popup {
                                     }
                                     let empty = HashSet::new();
                                     let opened = lvl.details.get(&(gi, pi)).unwrap_or(&empty);
-                                    let e = renderer.part(
+                                    let build =
+                                        built == 0 || std::time::Instant::now() < build_until;
+                                    let builds = renderer.builds;
+                                    let Some(e) = renderer.part_if(
                                         ui.ctx(),
                                         dict,
                                         &p.glossaries,
                                         opened,
                                         &entry_params,
-                                    );
+                                        build,
+                                    ) else {
+                                        // Over this frame's budget: its room
+                                        // for now, built in the next frame.
+                                        let h = lvl.heights.get(&(gi, pi)).copied().unwrap_or_else(
+                                            || estimate(&p.glossaries, body_w, size),
+                                        );
+                                        ui.allocate_exact_size(
+                                            vec2(content_w, h.max(1.0)),
+                                            Sense::hover(),
+                                        );
+                                        deferred = true;
+                                        continue;
+                                    };
+                                    built += (renderer.builds - builds) as usize;
                                     if lvl.heights.get(&(gi, pi)) != Some(&e.height) {
                                         heights.push(((gi, pi), e.height));
                                     }
@@ -1860,6 +1899,10 @@ impl Popup {
                     look.subtle,
                 );
             });
+        self.built = built;
+        if deferred {
+            ctx.request_repaint();
+        }
         if let Some(d) = resize {
             let cur = vec2(inner_w + (level as f32 * 24.0).min(width * 0.3), max_h);
             let screen = crate::palette::popup_bounds(ctx);

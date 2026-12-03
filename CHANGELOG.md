@@ -1,5 +1,14 @@
 # Changelog
 
+## [2026.12.03.06] - 2026-12-03
+
+### Fixed
+
+- **Popup dictionary: quicker to show a new word.** With many dictionaries, the popup laid out every visible entry in the frame it opened, which could take 20 ms or more and make the reader stutter. It now lays out entries for at most 4 ms a frame: the first ones show at once and the rest fill in over the next frame or two. With 22 dictionaries, the slowest frames dropped from 24 ms to 14 ms.
+- **Popup dictionary: no 16 ms stall on a slow lookup.** On Windows, a lookup that took longer than 3 ms held the reader for a whole system timer tick (about 16 ms). It now waits 3 ms at most.
+- **Popup dictionary: first lookups after starting.** The dictionaries' word indexes are now read ahead in the background, at low priority, once the dictionaries load, so the first lookups after starting the app should wait less on the disk.
+- **Fewer redraws with the popup open.** While the popup or a reader menu stayed open, the reader redrew the window 20 times a second. It now redraws only when something changes.
+
 ## [2026.12.03.05] - 2026-12-03
 
 ### Fixed

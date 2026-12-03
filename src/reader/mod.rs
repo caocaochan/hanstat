@@ -2855,11 +2855,12 @@ impl Reader {
             let deadline = frame_start + Duration::from_millis(6);
             if wait > 0.0 {
                 ctx.request_repaint_after(Duration::from_secs_f64(wait));
-            } else if menus_open
-                || app_dict.is_open()
-                || ctx.input(|i| !i.events.is_empty())
-                || Instant::now() >= deadline
-            {
+            } else if menus_open || app_dict.is_open() {
+                // Not now, and no frames asked for: whatever closes them
+                // (a click, a key, auto-hide) draws a frame, which asks
+                // again (polling here drew 20 frames a second while the
+                // popup stayed open).
+            } else if ctx.input(|i| !i.events.is_empty()) || Instant::now() >= deadline {
                 ctx.request_repaint_after(Duration::from_millis(50));
             } else {
                 let _ = self.layout(&ctx, next, deadline);
