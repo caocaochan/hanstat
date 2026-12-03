@@ -752,6 +752,7 @@ pub(super) fn slice_chapter(ch: &Chapter, range: Range<u32>) -> Chapter {
         id: None,
         spoiler: None,
         heading: false,
+        paragraph: false,
     });
     Chapter {
         styles,
@@ -778,6 +779,7 @@ pub(super) fn slice_spoilers(ch: &Chapter, spoiler_ids: &[u32]) -> Chapter {
         id: None,
         spoiler: None,
         heading: false,
+        paragraph: false,
     });
     Chapter {
         styles,
@@ -799,7 +801,7 @@ fn vn_styles(orig: &[super::style::Style]) -> Vec<super::style::Style> {
     orig.iter()
         .map(|s| {
             let mut s = s.clone();
-            s.indent = Len::Base(0.0);
+            s.indent = Some(Len::Base(0.0));
             s.margin = [
                 clamp_vn_margin(s.margin[0]),
                 Len::Base(0.0),
@@ -853,6 +855,7 @@ fn prune_block_for_range(block: &Block, range: &Range<u32>) -> Option<Block> {
         id: None,
         spoiler: None,
         heading: block.heading,
+        paragraph: block.paragraph,
     })
 }
 
@@ -972,6 +975,7 @@ fn prune_block_for_spoilers(block: &Block, spoiler_ids: &[u32]) -> Option<Block>
         id: None,
         spoiler: None,
         heading: false,
+        paragraph: false,
     })
 }
 
@@ -1775,6 +1779,7 @@ impl Reader {
             vertical,
             popup: None,
             ko_breaks: self.settings.ko_breaks,
+            ko_indent: Default::default(),
         };
         // Keep `self.params` populated so the dictionary popup can render glossaries!
         self.params = Some(Params {

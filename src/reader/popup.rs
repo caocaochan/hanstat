@@ -19,7 +19,7 @@ use super::theme::{self, Theme};
 use super::tree::LinkTarget;
 use eframe::egui::{self, Color32, Pos2, Rect, RichText, Sense, Vec2, pos2, vec2};
 use hanstat::dict::hangul;
-use hanstat::dict::lookup::{DictInfo, Lookup};
+use hanstat::dict::lookup::{DictInfo, Group, Lookup};
 use hanstat::dict::service::{BookWord, Reply, Service, WordEnds};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
@@ -629,7 +629,9 @@ impl Look {
 /// An entry's Anki button, as drawn.
 enum CardButton<'a> {
     /// No deck or note type yet: it opens the setup.
-    Setup,
+    Setup {
+        korean: bool,
+    },
     Status(Option<&'a Status>),
 }
 
@@ -1018,7 +1020,21 @@ impl Popup {
     /// The Anki card settings as now; if they changed, the open popups'
     /// words are checked again.
     pub fn sync_cards(&mut self, s: &super::anki::CardSettings) {
+        let korean_ready = s.enabled && s.ready(true);
+        let korean_was_ready = self.cards.shown() && self.cards.cfg.ready(true);
         if self.cards.set_settings(s) {
+            if korean_ready
+                && !korean_was_ready
+                && self.levels.first().is_some_and(|level| {
+                    matches!(level.origin, Origin::Page(_) | Origin::Screen(_))
+                        && level.sentence.is_none()
+                        && level.result.groups.first().is_some_and(Group::is_korean)
+                })
+            {
+                // Look up the word again so the first card has its sentence.
+                self.close();
+                return;
+            }
             for (i, l) in self.levels.iter().enumerate() {
                 self.cards.check(i, &l.result, l.sentence.as_ref());
             }
@@ -1198,8 +1214,12 @@ impl Popup {
         if !text.is_empty() {
             // The sentence only if cards are made (a scan of a few hundred
             // characters at most).
-            let sentence = (self.cards.shown() && self.cards.cfg.ready())
-                .then(|| super::anki::sentence_around(chars, spot.src as usize))
+            let korean = chars
+                .get(spot.src as usize)
+                .copied()
+                .is_some_and(hangul::is_hangul);
+            let sentence = (self.cards.shown() && self.cards.cfg.ready(korean))
+                .then(|| super::anki::sentence_around(chars, spot.src as usize, korean))
                 .flatten()
                 .map(Arc::new);
             let ends = word.as_ref().map(|w| w.ends.clone());
@@ -1235,8 +1255,12 @@ impl Popup {
         }
         let text = scan_text(chars, spot.char_index, scan);
         if !text.is_empty() {
-            let sentence = (self.cards.shown() && self.cards.cfg.ready())
-                .then(|| super::anki::sentence_around(chars, spot.char_index))
+            let korean = chars
+                .get(spot.char_index)
+                .copied()
+                .is_some_and(hangul::is_hangul);
+            let sentence = (self.cards.shown() && self.cards.cfg.ready(korean))
+                .then(|| super::anki::sentence_around(chars, spot.char_index, korean))
                 .flatten()
                 .map(Arc::new);
             self.ask(text, origin, None, sentence);
@@ -1603,7 +1627,6 @@ impl Popup {
             .collect();
         let dicts = &self.dicts;
         let cards = &self.cards;
-        let card_ready = cards.cfg.ready();
         let mut toggle_bar = None;
         let mut toggle_details = None;
         let mut heights: Vec<((usize, usize), f32)> = Vec::new();
@@ -1697,10 +1720,11 @@ impl Popup {
                                     ui.add_space(12.0);
                                 }
                                 let card = cards.shown().then(|| {
-                                    if card_ready {
+                                    let korean = g.is_korean();
+                                    if cards.cfg.ready(korean) {
                                         CardButton::Status(cards.status(g))
                                     } else {
-                                        CardButton::Setup
+                                        CardButton::Setup { korean }
                                     }
                                 });
                                 if let Some(CardButton::Status(Some(Status::Failed(error)))) = &card
@@ -2746,11 +2770,16 @@ fn card_button(
         String,
         Option<CardClick>,
     ) = match card {
-        CardButton::Setup => (
+        CardButton::Setup { korean } => (
             Glyph::Plus,
             None,
             true,
-            "Add to Anki: choose a deck, note type and fields first".into(),
+            if korean {
+                "Choose a Korean deck and check the note type and fields"
+            } else {
+                "Add to Anki: choose a deck, note type and fields first"
+            }
+            .into(),
             Some(CardClick::Setup),
         ),
         CardButton::Status(None | Some(Status::Checking)) => (
@@ -3536,6 +3565,7 @@ mod tests {
                 dark: look.dark,
                 vertical: false,
                 ko_breaks: super::super::layout::KoBreaks::Auto,
+                ko_indent: Default::default(),
                 popup: Some(super::super::layout::PopupColors {
                     surface: look.surface0,
                     border: look.border,
@@ -3637,6 +3667,7 @@ mod tests {
             dark: look.dark,
             vertical: false,
             ko_breaks: super::super::layout::KoBreaks::Auto,
+            ko_indent: Default::default(),
             popup: Some(super::super::layout::PopupColors {
                 surface: look.surface0,
                 border: look.border,

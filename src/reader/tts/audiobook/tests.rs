@@ -22,7 +22,7 @@ fn chapter(spine: usize, title: &str, text: &str) -> Chapter {
     Chapter {
         spine,
         title: title.to_owned(),
-        sentences: chapter_sentences(&text.chars().collect::<Vec<_>>(), &[]),
+        sentences: chapter_sentences(&text.chars().collect::<Vec<_>>(), &[], false),
     }
 }
 
@@ -153,8 +153,9 @@ fn dialog_expands_when_chapters_load_and_the_save_button_is_visible() {
 
 fn chapter_list_form() -> Form {
     let settings = TtsSettings::default();
-    let speech = settings.speech(Source::Azure, false);
+    let speech = settings.speech(Source::Azure, VoiceSlot::Simplified);
     Form {
+        voice_slot: VoiceSlot::Simplified,
         book: Arc::new(Book {
             title: "Book".into(),
             cover: None,
@@ -199,7 +200,7 @@ fn chapter_list_reopens_at_the_top_and_keeps_scroll_during_selection() {
         let mut result = 0.0;
         ctx.run_ui(input(), |ui| {
             let id = ui.make_persistent_id(egui::IdSalt::new(CHAPTER_SCROLL));
-            form.show(ui, false);
+            form.show(ui);
             result = egui::scroll_area::State::load(&ctx, id)
                 .unwrap()
                 .clamped_offset()
@@ -235,8 +236,8 @@ fn chapter_list_reopens_at_the_top_and_keeps_scroll_during_selection() {
 fn prefers_complete_chapters_then_cached_sentences_then_the_reader_voice() {
     let temp = tempfile::tempdir().unwrap();
     let settings = TtsSettings::default();
-    let azure = settings.speech(Source::Azure, false);
-    let local = settings.speech(Source::Local, false);
+    let azure = settings.speech(Source::Azure, VoiceSlot::Simplified);
+    let local = settings.speech(Source::Local, VoiceSlot::Simplified);
     let book = Book {
         title: "測試".into(),
         cover: None,
@@ -273,7 +274,7 @@ fn prefers_complete_chapters_then_cached_sentences_then_the_reader_voice() {
 #[test]
 fn synthesis_failure_leaves_saved_work_available_to_a_retry() {
     let temp = tempfile::tempdir().unwrap();
-    let speech = TtsSettings::default().speech(Source::Azure, false);
+    let speech = TtsSettings::default().speech(Source::Azure, VoiceSlot::Simplified);
     let texts = ["已生成。", "待生成。"];
     let path = |text: &str| clip_path(temp.path(), speech.key(text), MP3);
     fs::write(path(texts[0]), b"existing clip").unwrap();
@@ -309,7 +310,7 @@ fn synthesis_failure_leaves_saved_work_available_to_a_retry() {
 #[ignore = "requires FFmpeg with AAC and libopus and ffprobe on PATH"]
 fn exports_nonconsecutive_cached_chapters_in_both_formats() {
     let temp = tempfile::tempdir().unwrap();
-    let speech = TtsSettings::default().speech(Source::Local, false);
+    let speech = TtsSettings::default().speech(Source::Local, VoiceSlot::Simplified);
     let chapter1 = "第一章 #=;\\";
     let chapter3 = "第三章";
     for (text, count) in [
@@ -415,7 +416,7 @@ fn exports_nonconsecutive_cached_chapters_in_both_formats() {
 #[ignore = "requires FFmpeg with libopus and ffprobe on PATH"]
 fn multi_hour_opus_keeps_chapters_and_subtitles_on_one_timeline() {
     let temp = tempfile::tempdir().unwrap();
-    let speech = TtsSettings::default().speech(Source::Local, false);
+    let speech = TtsSettings::default().speech(Source::Local, VoiceSlot::Simplified);
     let sentence = "長音訊測試。";
     let clip = opus::encode(&vec![0; 60 * opus::RATE as usize]).unwrap();
     fs::write(clip_path(temp.path(), speech.key(sentence), OPUS), clip).unwrap();
@@ -483,7 +484,7 @@ fn multi_hour_opus_keeps_chapters_and_subtitles_on_one_timeline() {
 fn reader_plays_the_cached_sentence_before_requesting_setup() {
     use crate::reader::tts::audio::MUTE;
     let temp = tempfile::tempdir().unwrap();
-    let speech = TtsSettings::default().speech(Source::Local, false);
+    let speech = TtsSettings::default().speech(Source::Local, VoiceSlot::Simplified);
     let clip = opus::encode(&vec![0; opus::RATE as usize]).unwrap();
     fs::write(clip_path(temp.path(), speech.key("已生成。"), OPUS), clip).unwrap();
     let document = scraper::Html::parse_document("<p>已生成。待生成。</p>");
@@ -498,7 +499,7 @@ fn reader_plays_the_cached_sentence_before_requesting_setup() {
             korean: false,
         },
     );
-    let sentences = crate::reader::tts::sentences(&chapter.chars);
+    let sentences = crate::reader::tts::sentences(&chapter.chars, chapter.korean);
     let chapters = Arc::new(Mutex::new(vec![Some(Arc::new(chapter))]));
     MUTE.store(true, Relaxed);
     let engine = Engine::start(
@@ -544,7 +545,7 @@ fn local_synthesis_fills_the_same_cache_the_exporter_reads() {
     );
     let mut settings = TtsSettings::default();
     settings.local.parallel = 1;
-    let speech = settings.speech(Source::Local, false);
+    let speech = settings.speech(Source::Local, VoiceSlot::Simplified);
     let text = "今天的天气很不错。";
     let chapter = chapter(0, "試聽", text);
     let batch = Arc::new(Batch::default());

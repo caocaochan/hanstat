@@ -29,6 +29,8 @@ pub struct CardSettings {
     pub url: String,
     pub key: String,
     pub deck: String,
+    /// The Korean profile shares the note type and templates with Chinese.
+    pub korean_deck: String,
     /// The note type.
     pub model: String,
     /// Its fields in order, each with its template.
@@ -50,6 +52,7 @@ impl Default for CardSettings {
             url: anki_connect::DEFAULT_URL.to_owned(),
             key: String::new(),
             deck: String::new(),
+            korean_deck: String::new(),
             model: String::new(),
             fields: Vec::new(),
             tags: "hanstat".to_owned(),
@@ -75,9 +78,18 @@ impl CardSettings {
         true
     }
 
+    fn deck(&self, korean: bool) -> &str {
+        if korean {
+            &self.korean_deck
+        } else {
+            &self.deck
+        }
+    }
+
     /// A deck and note type are chosen, and the first field has a template.
-    pub fn ready(&self) -> bool {
-        !self.deck.is_empty()
+    pub fn ready(&self, korean: bool) -> bool {
+        !self.deck(korean).is_empty()
+            && (!korean || self.korean_deck != self.deck)
             && !self.model.is_empty()
             && self
                 .fields
@@ -89,7 +101,7 @@ impl CardSettings {
 /// The markers a field's template can hold, with what they become.
 pub const MARKERS: &[(&str, &str)] = &[
     ("{expression}", "The word, as the dictionary writes it"),
-    ("{reading}", "Its reading (pinyin)"),
+    ("{reading}", "Pinyin for Chinese, IPA for Korean"),
     ("{main-definition}", "The first dictionary's definitions"),
     ("{glossary}", "Every dictionary's definitions"),
     (
@@ -191,6 +203,27 @@ pub(super) fn closer(c: char) -> bool {
     )
 }
 
+/// End of a punctuation run, including closing quotes. Korean Western
+/// punctuation requires a space or block boundary after the run.
+pub(super) fn sentence_end(chars: &[char], at: usize, korean: bool) -> Option<usize> {
+    let c = chars[at];
+    let western = korean && matches!(c, '.' | '?' | '!');
+    if !ends(c) && !western {
+        return None;
+    }
+    let end = at
+        + 1
+        + chars[at + 1..]
+            .iter()
+            .take_while(|&&c| ends(c) || closer(c) || (korean && c == '.'))
+            .count();
+    (!western
+        || chars
+            .get(end)
+            .is_none_or(|c| c.is_whitespace() || *c == '\0'))
+    .then_some(end)
+}
+
 fn pair(open: char) -> Option<char> {
     Some(match open {
         '「' => '」',
@@ -210,7 +243,7 @@ fn pair(open: char) -> Option<char> {
 const SIDE: usize = 150;
 
 /// The sentence around `src` in a chapter's characters (blocks end at `\0`).
-pub fn sentence_around(chars: &[char], src: usize) -> Option<Sentence> {
+pub fn sentence_around(chars: &[char], src: usize, korean: bool) -> Option<Sentence> {
     if src >= chars.len() {
         return None;
     }
@@ -218,7 +251,13 @@ pub fn sentence_around(chars: &[char], src: usize) -> Option<Sentence> {
     let mut start = src;
     while start > 0 && src - start < SIDE {
         let c = chars[start - 1];
-        if block(c) || ends(c) {
+        if block(c)
+            || if korean {
+                sentence_end(chars, start - 1, true).is_some_and(|end| end <= src)
+            } else {
+                ends(c)
+            }
+        {
             break;
         }
         start -= 1;
@@ -233,13 +272,11 @@ pub fn sentence_around(chars: &[char], src: usize) -> Option<Sentence> {
         if block(c) {
             break;
         }
-        end += 1;
-        if ends(c) {
-            while end < chars.len() && (ends(chars[end]) || closer(chars[end])) {
-                end += 1;
-            }
+        if let Some(boundary) = sentence_end(chars, end, korean) {
+            end = boundary;
             break;
         }
+        end += 1;
     }
     let mut text = chars[start..end].to_vec();
     let mut at = src - start;
@@ -301,7 +338,7 @@ fn typed_html(s: &str) -> String {
 
 /// Words are told apart by headword and reading (hashed: looking one up
 /// while drawing allocates nothing).
-pub type Key = u64;
+pub type Key = (bool, u64);
 
 pub fn key_of(g: &Group) -> Key {
     let (h, r) = (g.headword.as_bytes(), g.reading.as_bytes());
@@ -317,7 +354,7 @@ pub fn key_of(g: &Group) -> Key {
     b[..h.len()].copy_from_slice(h);
     b[h.len()] = 0;
     b[h.len() + 1..].copy_from_slice(r);
-    hanstat::dict::xxh64::xxh64(b, 0)
+    (g.is_korean(), hanstat::dict::xxh64::xxh64(b, 0))
 }
 
 /// What the book and dictionaries say, for filling templates.
@@ -443,6 +480,7 @@ impl Fill<'_> {
             "glossary" | "glossary-first" | "main-definition" if self.g.is_unlisted() => self
                 .typed
                 .map_or(String::new(), |t| typed_html(&t.definition)),
+            "reading" if self.g.is_korean() => esc(&self.g.pron.join(" ")),
             "reading" if self.g.reading != self.g.headword => esc(&self.g.reading),
             "reading" => String::new(),
             "glossary" => self.glossary(false),
@@ -551,7 +589,7 @@ fn note(
     };
     let n = if first_only { 1 } else { cfg.fields.len() };
     Some(Note {
-        deck: cfg.deck.clone(),
+        deck: cfg.deck(g.is_korean()).to_owned(),
         model: cfg.model.clone(),
         fields: cfg
             .fields
@@ -680,6 +718,9 @@ fn worker(rx: Receiver<Job>, tx: Sender<Answer>, repaint: Arc<dyn Fn() + Send + 
                     let mut keys = Vec::new();
                     let mut notes = Vec::new();
                     for group in 0..lookup.groups.len() {
+                        if !cfg.ready(lookup.groups[group].is_korean()) {
+                            continue;
+                        }
                         let s = Source {
                             lookup: lookup.clone(),
                             group,
@@ -958,10 +999,14 @@ impl Cards {
     /// Check the entries of popup `level` (a channel send; Anki answers on
     /// the worker).
     pub fn check(&mut self, level: usize, lookup: &Arc<Lookup>, sentence: Option<&Arc<Sentence>>) {
-        if !self.cfg.enabled || !self.cfg.ready() {
+        if !self.cfg.enabled || !lookup.groups.iter().any(|g| self.cfg.ready(g.is_korean())) {
             return;
         }
-        for g in &lookup.groups {
+        for g in lookup
+            .groups
+            .iter()
+            .filter(|g| self.cfg.ready(g.is_korean()))
+        {
             self.statuses.entry(key_of(g)).or_insert(Status::Checking);
         }
         let _ = self.jobs.send(Job::Check {
@@ -979,8 +1024,12 @@ impl Cards {
         let Some(g) = src.lookup.groups.get(src.group) else {
             return;
         };
-        self.statuses.insert(key_of(g), Status::Adding);
-        self.adding.insert(key_of(g), g.headword.to_string());
+        let key = key_of(g);
+        if !self.cfg.enabled || !self.cfg.ready(key.0) || self.adding.contains_key(&key) {
+            return;
+        }
+        self.statuses.insert(key, Status::Adding);
+        self.adding.insert(key, g.headword.to_string());
         #[cfg(test)]
         {
             self.last_add = Some(src.clone());
@@ -1051,6 +1100,7 @@ impl Cards {
                 }
                 Answer::AddResult(generation, k, s) => {
                     if let Some(w) = self.adding.remove(&k)
+                        && !k.0
                         && matches!(s, Status::Added(_) | Status::AddedWithout(..))
                     {
                         self.added.push(w);
@@ -1141,8 +1191,11 @@ impl Cards {
                 ui.add_space(4.0);
                 let lists = self.lists.as_ref().and_then(|l| l.as_ref().ok());
                 egui::Grid::new("anki-cards").num_columns(2).spacing([12.0, 6.0]).show(ui, |ui| {
-                    ui.label("Deck");
+                    ui.label("Chinese deck");
                     choose(ui, "anki-deck", &mut s.deck, lists.map(|l| &l.decks[..]));
+                    ui.end_row();
+                    ui.label("Korean deck");
+                    choose(ui, "anki-korean-deck", &mut s.korean_deck, lists.map(|l| &l.decks[..]));
                     ui.end_row();
                     ui.label("Note type");
                     let m = s.model.clone();
@@ -1163,6 +1216,9 @@ impl Cards {
                         );
                     ui.end_row();
                 });
+                if !s.korean_deck.is_empty() && s.korean_deck == s.deck {
+                    ui.label(RichText::new("Choose a separate deck for Korean cards.").color(red));
+                }
                 ui.add_space(6.0);
                 ui.label(RichText::new("Fields").strong());
                 match &self.fields_of {
@@ -1238,13 +1294,14 @@ impl Cards {
                 s.model = m.clone();
                 picked_model = true;
             }
-            if s.deck.is_empty() && !l.decks.is_empty() {
-                s.deck = l
+            if s.deck.is_empty()
+                && let Some(deck) = l
                     .decks
                     .iter()
-                    .find(|d| *d != "Default")
-                    .unwrap_or(&l.decks[0])
-                    .clone();
+                    .filter(|d| **d != s.korean_deck)
+                    .min_by_key(|d| *d == "Default")
+            {
+                s.deck.clone_from(deck);
             }
         }
         if picked_model {
@@ -1300,7 +1357,7 @@ mod tests {
         let c: Vec<char> = text.chars().collect();
         let w: Vec<char> = word.chars().collect();
         let src = (0..c.len()).find(|&i| c[i..].starts_with(&w)).unwrap();
-        let s = sentence_around(&c, src).unwrap();
+        let s = sentence_around(&c, src, false).unwrap();
         let t: String = s.text.iter().collect();
         let at: String = s.text[s.at..].iter().take(w.len()).collect();
         (t, at)
@@ -1622,6 +1679,56 @@ mod tests {
             }),
             typed: None,
         }
+    }
+
+    #[test]
+    fn korean_card_sends_ipa_and_book_context_to_the_configured_deck() {
+        let (url, server) = mock_anki_server(1);
+        let mut cfg = CardSettings {
+            url,
+            deck: "Chinese".into(),
+            model: "Shared".into(),
+            fields: vec![
+                ("Expression".into(), "{expression}".into()),
+                ("Reading".into(), "{reading}".into()),
+                ("Sentence".into(), "{sentence}".into()),
+                ("Source".into(), "{document-title}".into()),
+            ],
+            ..Default::default()
+        };
+        assert!(cfg.ready(false));
+        assert!(!cfg.ready(true));
+        cfg.korean_deck.clone_from(&cfg.deck);
+        assert!(!cfg.ready(true));
+        cfg.korean_deck = "Korean".into();
+        assert!(cfg.ready(true));
+        let mut g = group();
+        g.headword = "국물".into();
+        g.reading = "국물".into();
+        g.pron = vec!["[궁물]".into()];
+        g.matched = 2;
+        let chars: Vec<_> = "“들어와!” 국물부터 마셔. 아직 따뜻해.".chars().collect();
+        let at = chars.iter().position(|&c| c == '국').unwrap();
+        let src = Source {
+            lookup: Arc::new(Lookup {
+                text: "국물부터".into(),
+                groups: vec![g],
+            }),
+            group: 0,
+            sentence: sentence_around(&chars, at, true).map(Arc::new),
+            spot: None,
+            typed: None,
+        };
+        let client = Client::new(&cfg.url, None);
+        let (_, status) = add_note(&client, &cfg, &src, &[], "소설", None, None).unwrap();
+        assert!(matches!(status, Status::Added(42)));
+        let requests = server.join().unwrap();
+        let note = &requests[0].0["params"]["note"];
+        assert_eq!(note["deckName"], "Korean");
+        assert_eq!(note["modelName"], "Shared");
+        assert_eq!(note["fields"]["Reading"], "[궁물]");
+        assert_eq!(note["fields"]["Sentence"], "<b>국물</b>부터 마셔.");
+        assert_eq!(note["fields"]["Source"], "소설");
     }
 
     #[test]

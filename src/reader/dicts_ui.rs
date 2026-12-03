@@ -1055,8 +1055,12 @@ impl Manager {
                     ui.label(
                         RichText::new(if !c.enabled {
                             "Off".to_owned()
-                        } else if c.ready() {
+                        } else if c.ready(false) && c.ready(true) {
+                            format!("{} → {} / {}", c.model, c.deck, c.korean_deck)
+                        } else if c.ready(false) {
                             format!("{} → {}", c.model, c.deck)
+                        } else if c.ready(true) {
+                            format!("{} → {} (Korean)", c.model, c.korean_deck)
                         } else {
                             "Not set up".to_owned()
                         })

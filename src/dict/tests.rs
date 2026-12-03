@@ -445,7 +445,17 @@ fn korean_lookup() {
             ko_term("아름답다", "adj", "beautiful"),
             ko_term("학생", "n", "student"),
             ko_term("이다", "ida", "to be"),
+            ko_term("이다", "v", "to carry on one's head"),
+            ko_term("이", "pn", "this"),
             ko_term("살다", "v", "to live"),
+            ko_term("짓다", "v", "to build"),
+            ko_term("예쁘다", "adj", "pretty"),
+            ko_term("맛이 없다", "adj", "tasteless"),
+            ko_term("시간", "n", "time"),
+            ko_term("시가", "n", "market price"),
+            ko_term("친구", "n", "friend"),
+            ko_term("알다", "v", "to know"),
+            ko_term("아마", "", "probably"),
             // A noun headword that looks like a verb: never deinflected to.
             ko_term("가는", "n", "fine (adnominal noun)"),
         ]
@@ -493,7 +503,7 @@ fn korean_lookup() {
     assert!(!e.dicts[2].korean);
     // Chinese: unchanged by the Korean dictionaries.
     assert_eq!(e.scan_len(), 3);
-    assert_eq!(e.ko_scan_len(), 4 + 6);
+    assert_eq!(e.ko_scan_len(), 5 + 6);
     let heads = |e: &mut Engine, t: &str| -> Vec<(String, usize, usize)> {
         e.lookup(t)
             .groups
@@ -526,6 +536,33 @@ fn korean_lookup() {
     assert_eq!(heads(&mut e, "아름다웠던")[0].0, "아름답다");
     // 사는 → 살다 (ㄹ drops).
     assert_eq!(heads(&mut e, "사는")[0].0, "살다");
+    assert_eq!(heads(&mut e, "지으세요")[0].0, "짓다");
+    let future = heads(&mut e, "먹었을 거야");
+    assert_eq!((&*future[0].0, future[0].1), ("먹다", 6));
+    assert_eq!(heads(&mut e, "맛이 없으니까")[0].0, "맛이 없다");
+    assert!(
+        heads(&mut e, "예쁜다")
+            .iter()
+            .all(|(word, matched, _)| word != "예쁘다" || *matched < 3)
+    );
+    let topic = e.lookup("이는");
+    let homograph = topic.groups.iter().find(|g| g.headword == "이다").unwrap();
+    assert_eq!(homograph.matched, 2);
+    let glosses = &homograph.parts[0].glossaries;
+    assert_eq!(glosses.len(), 1);
+    assert!(glosses[0].json.as_deref().unwrap().contains("to carry"));
+    let time = heads(&mut e, "시간이");
+    assert_eq!(time[0].0, "시간");
+    assert!(time.iter().all(|(word, _, _)| word != "시가"));
+    assert_eq!(heads(&mut e, "친군")[0].0, "친구");
+    assert!(
+        heads(&mut e, "아마")
+            .iter()
+            .all(|(word, matched, _)| word != "알다" || *matched < 2)
+    );
+    let ink = heads(&mut e, "먹");
+    assert_eq!(ink[0].0, "먹");
+    assert!(ink.iter().any(|(word, _, _)| word == "먹다"));
     // A Korean headword's frequencies are not Chinese lists'.
     assert!(e.freqs("먹다", "").is_empty());
     std::fs::remove_dir_all(&root).ok();

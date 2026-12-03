@@ -13,7 +13,7 @@
 //! breadth first, so candidates needing fewer rules come first.
 
 use super::hangul;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::OnceLock;
 
 /// Surface classes and dictionary forms, as bit flags.
@@ -48,6 +48,37 @@ pub mod class {
 }
 use class::*;
 
+const PREDICATE: u32 = V | A | I;
+/// A present -는 ending on a lexically exceptional adjective.
+const NEUN_ADJECTIVE: u32 = 1 << 12;
+/// The negative copula is listed as an adjective.
+const NEGATIVE_COPULA: u32 = 1 << 13;
+/// A stem with a past or prospective prefinal can take different endings.
+const TENSED: u32 = 1 << 14;
+const STEM: u32 = PREDICATE | NEUN_ADJECTIVE | NEGATIVE_COPULA | TENSED;
+const COPULA: u32 = I | NEGATIVE_COPULA;
+
+#[derive(Clone, Copy)]
+enum Stems {
+    Keep(u32),
+    /// Once the outer form has been checked, undo a prefinal or auxiliary
+    /// that changes the kinds of stems the rest of the path can accept.
+    Unwrap {
+        outer: u32,
+        inner: u32,
+    },
+}
+
+impl Stems {
+    fn apply(self, allowed: u32) -> u32 {
+        match self {
+            Self::Keep(stems) => allowed & stems,
+            Self::Unwrap { outer, inner } if allowed & outer != 0 => inner,
+            Self::Unwrap { .. } => 0,
+        }
+    }
+}
+
 /// A noun loses a contracted 는/를 (얘긴 → 얘기) only if this many
 /// syllables remain: shorter nouns collide with too many other words
 /// (measured on the dictionaries, see the tests).
@@ -67,7 +98,7 @@ enum Guard {
     Consonant,
     /// Ends in a vowel or ㄹ.
     VowelOrL,
-    /// Ends in ㅏ, ㅓ or ㅑ.
+    /// Ends in ㅏ, ㅓ, ㅑ or ㅕ.
     AEo,
 }
 
@@ -80,6 +111,8 @@ struct Rule {
     /// Syllables the result must keep, at least.
     min_syllables: usize,
     label: &'static str,
+    stems: Stems,
+    fallback: bool,
 }
 
 struct Rules {
@@ -99,6 +132,16 @@ pub struct Candidate {
     /// outermost first (먹었어요: -아/어요, -았/었-; 추워: -아/어, ㅂ irregular).
     /// Regular contractions and drops (봐, 써, 사는) are not listed.
     pub trace: Vec<&'static str>,
+    pub(crate) kind: CandidateKind,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum CandidateKind {
+    Normal,
+    /// Only show this reading when the full source lacks an exact headword.
+    Ambiguous,
+    /// Only show a bare stem at the end of a word in the source.
+    BareStem,
 }
 
 impl Candidate {
@@ -157,20 +200,27 @@ const DIRECT: &[&str] = &[
     "던바", "던들", "데", "데요",
     "드라", "드라도", "드니", "드군", "드냐", "드라면",
     // Exclamations.
-    "군", "군요", "구나", "구먼", "구만", "구려",
+    "군", "군요", "구나", "구먼", "구만", "구려", "구료", "구면",
     // -자.
     "자", "자고", "자마자", "자면", "자니까", "자며", "자면서", "자느니", "자꾸나", "자구",
-    // 이다 and 아니다 only.
+];
+
+/// 이다 and 아니다 only.
+#[rustfmt::skip]
+const COPULAR: &[&str] = &[
     "야", "라서", "라도", "라야", "라야만", "로구나", "로군", "로다", "로되", "로세", "로라",
     "로고", "로구먼", "올시다", "올습니다", "언정", "언마는", "언만", "러니", "러니라",
-    "러라", "러이다", "런가", "런들", "로서니",
+    "러라", "러이다", "런가", "런들", "로서니", "랍시고", "로고나", "로구려", "로구료",
+    "로구만", "로구면", "러니이까", "러니이다", "러이까", "요", "에요",
 ];
 
 /// Endings after a consonant stem only (먹습니다, 먹소).
 #[rustfmt::skip]
 const AFTER_CONSONANT: &[&str] = &[
-    "습니다", "습니까", "습디다", "습디까", "습죠", "습지요", "습네",
+    "습니다", "습니까", "습디다", "습디까", "습죠", "습지요", "습네", "습딘다", "습늰다",
     "소", "소이다", "소다", "쇠다", "소이까",
+    "사옵디다", "사옵디까", "사오리까", "사오리다", "사오리이까", "사오리이다", "사오이다",
+    "사와", "사외다",
 ];
 
 /// Endings whose ㄴ, ㅂ or ㅅ drops a stem's ㄹ (사네, 산다, 사는, 삽니다).
@@ -180,7 +230,8 @@ const DROP_L: &[&str] = &[
     // -는-, -느-.
     "는", "는데", "는데요", "는지", "는가", "는군", "는군요", "는구나", "는구먼", "는구만",
     "는구려", "는걸", "는감", "는고", "는바", "는지라", "는지고", "는뎁쇼", "는도다",
-    "느냐", "느냐고", "느라", "느라고", "느니", "느니라", "느니만큼", "느니만치",
+    "는구료", "는구면", "는과니", "는궈니",
+    "느냐", "느냐고", "느뇨", "느라", "느라고", "느니", "느니라", "느니만큼", "느니만치",
     // -ㄴ/는다 and the quoting endings built on it (verbs).
     "는다", "는대", "는대요", "ㄴ다", "ㄴ대", "ㄴ대요",
     "ㄴ다고", "는다고", "ㄴ다면", "는다면", "ㄴ다니", "는다니", "ㄴ다는", "는다는",
@@ -191,25 +242,26 @@ const DROP_L: &[&str] = &[
     // Literary.
     "노라", "노라면", "노라고", "노라니", "노라니까", "노니", "누나", "누먼", "누만",
     // -(스)ㅂ- after a vowel or ㄹ stem.
-    "ㅂ니다", "ㅂ니까", "ㅂ디다", "ㅂ디까", "ㅂ죠", "ㅂ지요", "ㅂ네",
+    "ㅂ니다", "ㅂ니까", "ㅂ디다", "ㅂ디까", "ㅂ죠", "ㅂ지요", "ㅂ네", "ㅂ딘다", "ㅂ늰다",
 ];
 
 /// Endings of the 으 class: 으 after a consonant stem (먹으면, 가면, 살면).
 #[rustfmt::skip]
 const WITH_EU: &[&str] = &[
     "면", "면서", "며", "므로",
-    "니까", "니깐", "니까는", "니", "니라", "니만큼", "니만치", "나", "나마", "냐", "냐고",
-    "락", "러", "랴",
+    "니까", "니깐", "니까는", "니까느루", "니", "니라", "니만큼", "니만치", "나", "나마",
+    "냐", "냐고", "뇨", "락", "러", "랴",
     "려", "려고", "려면", "려나", "려니", "려니와", "렴", "려무나", "려마", "련", "려거든",
     "려든", "련만", "련마는", "렵니다", "렵니까", "렷다",
     "리라", "리까", "리니", "리니라", "리로다", "리만큼", "리만치", "리오",
     // Commands, plain and quoted.
     "라", "라고", "라면", "라니", "라니까", "라며", "라면서", "란", "란다", "랍니다", "라네",
-    "라나", "라느니", "라지", "람", "래", "래요",
-    "세", "세나", "세요", "소서", "시오", "십시오", "십사", "십시다", "시압",
+    "라나", "라느니", "라지", "람", "래", "래요", "라구", "라손", "라오", "랍니까",
+    "세", "세나", "세요", "소서", "시오", "십시오", "십사", "십시다", "시압", "사이다",
     "ㅂ시다", "ㅂ시오", "ㅂ쇼",
     // 하오체.
-    "오", "오이다", "외다", "오이까",
+    "오", "오이다", "외다", "오이까", "오니까", "오리이까", "오리이다",
+    "옵소서", "옵디다", "옵디까",
     // -(으)ㄴ.
     "ㄴ데", "ㄴ데요", "ㄴ지", "ㄴ가", "ㄴ가요", "ㄴ걸", "ㄴ감", "ㄴ고", "ㄴ바", "ㄴ지라",
     "ㄴ지고", "ㄴ뎁쇼", "ㄴ들", "ㄴ즉", "ㄴ즉슨",
@@ -220,7 +272,8 @@ const WITH_EU: &[&str] = &[
     "ㄹ진대", "ㄹ진저", "ㄹ지니", "ㄹ지니라", "ㄹ지나", "ㄹ지며", "ㄹ지라", "ㄹ지로다",
     "ㄹ세", "ㄹ새", "ㄹ소냐", "ㄹ쏘냐", "ㄹ손가", "ㄹ쏜가", "ㄹ꼬", "ㄹ거나", "ㄹ깝쇼",
     "ㄹ시", "ㄹ러니", "ㄹ러라", "ㄹ런가", "ㄹ레", "ㄹ레라", "ㄹ지어다", "ㄹ작시면", "ㄹ사",
-    "ㄹ데라니", "ㄹ시고", "ㄹ이만큼",
+    "ㄹ데라니", "ㄹ시고", "ㄹ이만큼", "ㄹ런고", "ㄹ세말이지", "ㄹ진대는", "ㄹ진댄",
+    "ㄹ 거야", "ㄹ 거예요", "ㄹ 것이다", "ㄹ 것입니다", "ㄹ 거다", "ㄹ 겁니다", "ㄹ락 말락",
     // -(으)ㅁ.
     "ㅁ세", "ㅁ도", "ㅁ에랴",
 ];
@@ -229,12 +282,62 @@ const WITH_EU: &[&str] = &[
 #[rustfmt::skip]
 const AFTER_AF: &[&str] = &[
     "서", "서요", "선", "요", "도", "도요", "야", "야만", "야지", "야지요", "야죠", "라",
-    "다", "다가",
+    "다", "다가", "지이다",
 ];
+
+fn direct_stems(ending: &str) -> u32 {
+    match ending {
+        "자" => V | I | TENSED,
+        "게나" | "고야" | "거라" | "너라" | "자고" | "자마자" | "자면" | "자니까" | "자며"
+        | "자면서" | "자느니" | "자꾸나" | "자구" | "자손" => V,
+        "고자" | "고저" => V | NEUN_ADJECTIVE,
+        "다고" | "다는" | "다면" | "단" | "다며" | "다면서" | "단다" | "다네" | "다나"
+        | "다느니" | "다니까" | "다더라" | "다지" | "답시고" => A | COPULA | TENSED,
+        _ => STEM,
+    }
+}
+
+fn drop_l_stems(ending: &str) -> u32 {
+    if ending == "는대요" {
+        V | NEUN_ADJECTIVE
+    } else if ending.starts_with('ㄴ')
+        || ["는다", "는대", "는단", "는담", "는답", "는댄"]
+            .iter()
+            .any(|prefix| ending.starts_with(prefix))
+    {
+        V
+    } else if ending.starts_with('는') {
+        V | NEUN_ADJECTIVE | TENSED
+    } else {
+        STEM
+    }
+}
+
+fn eu_stems(ending: &str) -> u32 {
+    match ending {
+        "ㄴ데" | "ㄴ지" | "ㄴ가" | "ㄴ가요" | "ㄴ감" | "ㄴ고" | "ㄴ뎁쇼" => {
+            A | COPULA | TENSED
+        }
+        "라" | "라고" | "라구" | "라면" | "라니" | "라니까" | "라며" | "라면서" | "란" | "란다"
+        | "랍니다" | "랍니까" | "라네" | "라나" | "라느니" | "라지" | "람" | "래" | "래요"
+        | "라손" | "라오" => V | COPULA,
+        "러" | "렴" | "려마" | "려무나" | "세" | "세나" | "시오" | "십시오" | "십사" | "십시다"
+        | "시압" | "ㅂ시다" | "ㅂ시오" | "ㅂ쇼" | "ㄹ게" | "ㄹ게요" | "ㄹ래" | "ㄹ래요"
+        | "ㄹ락 말락" | "ㄹ지어다" => V,
+        _ => STEM,
+    }
+}
 
 fn build() -> Rules {
     let mut list: Vec<Rule> = Vec::new();
-    let mut add = |from: &str, to: &str, cin: u32, cout: u32, guard: Guard, label: &'static str| {
+    let mut put = |from: &str,
+                   to: &str,
+                   cin: u32,
+                   cout: u32,
+                   guard: Guard,
+                   label: &'static str,
+                   stems: Stems,
+                   fallback: bool| {
         list.push(Rule {
             from: hangul::decompose(from),
             to: hangul::decompose(to),
@@ -243,6 +346,8 @@ fn build() -> Rules {
             guard,
             min_syllables: 1,
             label,
+            stems,
+            fallback,
         });
     };
     // An ending that starts with a bare final (ㄴ다, ㅂ니다, ㄹ까) sits on an
@@ -252,35 +357,138 @@ fn build() -> Rules {
         Some(c) if hangul::is_consonant(c) => Guard::Vowel,
         _ => Guard::None,
     };
-    // Endings that leave the stem as it is.
+    let mut ending = |e, to, guard, label, stems, fallback| {
+        put(e, "", ANY, to, guard, label, Stems::Keep(stems), fallback);
+    };
     for e in DIRECT {
-        add(e, "", ANY, ST, Guard::None, label(e));
+        ending(e, ST, Guard::None, label(e), direct_stems(e), false);
+    }
+    for e in COPULAR {
+        ending(e, ST, Guard::None, label(e), COPULA, false);
     }
     // Endings after consonant stems only (먹소, 먹습디까).
     for e in AFTER_CONSONANT {
-        add(e, "", ANY, ST, Guard::Consonant, label(e));
+        ending(e, ST, Guard::Consonant, label(e), STEM, false);
     }
     // Endings whose ㄴ, ㅂ, ㅅ or ㅗ drops a stem's ㄹ (살다 → 사네, 산다, 사는).
     for e in DROP_L {
-        add(e, "", ANY, SL, jamo_guard(e), label(e));
+        ending(e, SL, jamo_guard(e), label(e), drop_l_stems(e), false);
     }
     // Endings of the 으 class (먹으면, 가면, 살면).
     for e in WITH_EU {
         let cls = if keeps_l(e) { UK } else { UF };
-        add(e, "", ANY, cls, jamo_guard(e), label_uf(e));
+        ending(e, cls, jamo_guard(e), label_uf(e), eu_stems(e), false);
+    }
+    // -되 leaves a plain stem in place and has 으-class variants.
+    ending("되", UK, Guard::None, "-(으)되", STEM, false);
+    // These short endings often collide with existing words.
+    for (e, stems) in [
+        ("마", V),
+        ("리", STEM),
+        ("리다", STEM),
+        ("매", STEM),
+        ("우", STEM),
+        ("이", A),
+    ] {
+        let cls = if keeps_l(e) { UK } else { UF };
+        ending(e, cls, jamo_guard(e), label_uf(e), stems, true);
+    }
+    for e in ["누", "디"] {
+        ending(e, ST, Guard::None, label(e), STEM, true);
     }
     // The adnominal and nominal finals on their own (간, 갈, 감, 삶).
-    add("ㄴ", "", ANY, UF, Guard::Vowel, "-(으)ㄴ");
-    add("ㄹ", "", ANY, UF, Guard::Vowel, "-(으)ㄹ");
-    add("ㅁ", "", ANY, UK, Guard::VowelOrL, "-(으)ㅁ");
+    ending("ㄴ", UF, Guard::Vowel, "-(으)ㄴ", STEM, false);
+    ending("ㄹ", UF, Guard::Vowel, "-(으)ㄹ", STEM, false);
+    ending("ㅁ", UK, Guard::VowelOrL, "-(으)ㅁ", STEM, false);
     // Endings of the 아/어 class (먹어서, 가요); the bare form is one too.
     for e in AFTER_AF {
-        add(e, "", ANY, AF, Guard::None, label_af(e));
+        ending(e, AF, Guard::None, label_af(e), STEM, false);
     }
-    add("", "", ANY, AF, Guard::None, "-아/어");
-    // 이다 and 아니다 before 에요 (이에요, 아니에요); 예요 after a vowel.
-    add("에요", "", ANY, ST, Guard::None, "-에요");
-    add("예요", "이", ANY, ST, Guard::None, "-에요");
+    ending("", AF, Guard::None, "-아/어", STEM, false);
+    ending("에라", ST, Guard::None, "-에라", TENSED, false);
+    put(
+        "예요",
+        "이",
+        ANY,
+        ST,
+        Guard::None,
+        "-에요",
+        Stems::Keep(I),
+        false,
+    );
+
+    let tense = Stems::Unwrap {
+        outer: TENSED,
+        inner: STEM,
+    };
+    put(
+        "ㅆ",
+        "",
+        ANY | ST,
+        AF,
+        Guard::Vowel,
+        "-았/었-",
+        tense,
+        false,
+    );
+    put(
+        "ㅆ었",
+        "",
+        ANY | ST,
+        AF,
+        Guard::Vowel,
+        "-았/었었-",
+        tense,
+        false,
+    );
+    put("겠", "", ANY | ST, ST, Guard::None, "-겠-", tense, false);
+    put("더", "", ANY | ST, ST, Guard::None, "-더-", tense, false);
+    put(
+        "없이",
+        "없",
+        ANY,
+        ST,
+        Guard::None,
+        "-이",
+        Stems::Keep(A),
+        false,
+    );
+    for (suffix, label, pos) in [
+        ("고는 하", "-고는 하다", V),
+        ("곤 하", "-곤 하다", V),
+        ("느니만 못하", "-느니만 못하다", V | A),
+    ] {
+        put(
+            suffix,
+            "",
+            ST,
+            ST,
+            Guard::None,
+            label,
+            Stems::Unwrap {
+                outer: V,
+                inner: pos,
+            },
+            false,
+        );
+    }
+    put(
+        "지",
+        "",
+        ST,
+        AF,
+        Guard::None,
+        "-아/어지-",
+        Stems::Unwrap {
+            outer: V,
+            inner: V | A,
+        },
+        false,
+    );
+
+    let mut add = |from, to, cin, cout, guard, label| {
+        put(from, to, cin, cout, guard, label, Stems::Keep(STEM), false);
+    };
 
     // An 아/어 form back to its stem.
     add("ㅇㅓ", "", AF, PV, Guard::None, "");
@@ -296,6 +504,7 @@ fn build() -> Rules {
     add("ㅓ", "ㅓ", AF, ST, Guard::None, "");
     add("ㅏ", "ㅏ", AF, ST, Guard::None, "");
     add("ㅎㅐ", "ㅎㅏ", AF, ST, Guard::None, "");
+    add("어째", "어쩌", AF, ST, Guard::None, "ㅐ contraction");
     add("ㄴㅗㅏ", "ㄴㅗㅎ", AF, ST, Guard::None, "");
     add("ㄹㅐ", "ㄹㅓ", AF, ST, Guard::None, "러 + 어 → 래");
     add(
@@ -323,7 +532,10 @@ fn build() -> Rules {
     // A 으 form back to its stem: 으 after a consonant, a vowel or ㄹ stem
     // as it is.
     add("ㅇㅡ", "", UF | UK, PV, Guard::Consonant, "-으-");
-    add("ㅇㅜ", "ㅂ", UF | UK, ST, Guard::Vowel, "ㅂ irregular");
+    add("ㅇㅡ", "ㅅ", UF | UK, ST, Guard::Vowel, "ㅅ irregular");
+    add("ㅇㅜ", "ㅂ", UF | UK, ST, Guard::VowelOrL, "ㅂ irregular");
+    add("자오", "잡", UF | UK, ST, Guard::Consonant, "ㅂ irregular");
+    add("잡수", "잡숫", UF | UK, ST, Guard::None, "ㅅ irregular");
     add("", "", UF, SL, Guard::VowelOrL, "");
     // Before 면, 려, 라, ㅁ ... a ㄹ stays (살면), only ㅎ drops (파라면).
     add("", "", UK, ST, Guard::VowelOrL, "");
@@ -340,14 +552,11 @@ fn build() -> Rules {
     add("", "ㅎ", SL, ST, Guard::AEo, "ㅎ irregular");
 
     // Prefinal endings.
-    add("ㅆ", "", ST, AF, Guard::Vowel, "-았/었-");
-    add("겠", "", ST, ST, Guard::None, "-겠-");
-    add("시", "", ST, UF, Guard::None, "-(으)시-");
+    add("시", "", ANY | ST, UF, Guard::None, "-(으)시-");
     add("잖", "", ST, ST, Guard::None, "-잖-");
     add("야", "", ST, AF, Guard::None, "-아/어야");
-    add("지", "", ST, AF, Guard::None, "-아/어지-");
     add("옵", "", ST, ST, Guard::Vowel, "-옵-");
-    for e in ["사옵", "사오", "자옵", "자오"] {
+    for e in ["사옵", "사오", "자옵", "자오", "삽", "잡"] {
         add(e, "", ST, ST, Guard::Consonant, label_prefinal(e));
     }
 
@@ -363,6 +572,8 @@ fn build() -> Rules {
         guard: Guard::Vowel,
         min_syllables: 1,
         label: "-는 (contracted)",
+        stems: Stems::Keep(STEM),
+        fallback: false,
     });
     list.push(Rule {
         from: vec!['ㄹ'],
@@ -372,6 +583,8 @@ fn build() -> Rules {
         guard: Guard::Vowel,
         min_syllables: 1,
         label: "-를 (contracted)",
+        stems: Stems::Keep(STEM),
+        fallback: false,
     });
     list.push(Rule {
         from: vec!['ㄴ'],
@@ -381,6 +594,8 @@ fn build() -> Rules {
         guard: Guard::Vowel,
         min_syllables: MIN_NOUN_SYLLABLES,
         label: "-는 (contracted)",
+        stems: Stems::Keep(STEM),
+        fallback: false,
     });
     list.push(Rule {
         from: vec!['ㄹ'],
@@ -390,6 +605,8 @@ fn build() -> Rules {
         guard: Guard::Vowel,
         min_syllables: MIN_NOUN_SYLLABLES,
         label: "-를 (contracted)",
+        stems: Stems::Keep(STEM),
+        fallback: false,
     });
     list.push(Rule {
         from: hangul::decompose("게"),
@@ -399,6 +616,8 @@ fn build() -> Rules {
         guard: Guard::None,
         min_syllables: 1,
         label: "-이 (contracted)",
+        stems: Stems::Keep(STEM),
+        fallback: false,
     });
 
     let mut by_last: HashMap<char, Vec<Rule>> = HashMap::new();
@@ -458,15 +677,49 @@ fn guard_ok(g: Guard, rest: &[char]) -> bool {
         Guard::Vowel => last.is_some_and(hangul::is_vowel),
         Guard::Consonant => last.is_some_and(hangul::is_consonant),
         Guard::VowelOrL => last.is_some_and(|c| hangul::is_vowel(c) || c == 'ㄹ'),
-        Guard::AEo => matches!(last, Some('ㅏ' | 'ㅓ' | 'ㅑ')),
+        Guard::AEo => matches!(last, Some('ㅏ' | 'ㅓ' | 'ㅑ' | 'ㅕ')),
     }
 }
 
-/// Syllables in a jamo string: vowels that follow a consonant.
-fn syllables(j: &[char]) -> usize {
+/// Count up to `limit` syllables (vowels that follow a consonant).
+fn syllables(j: &[char], limit: usize) -> usize {
     j.windows(2)
         .filter(|w| hangul::is_consonant(w[0]) && hangul::is_vowel(w[1]))
+        .take(limit)
         .count()
+}
+
+fn korean_words(text: &str) -> bool {
+    text.split(' ')
+        .all(|word| !word.is_empty() && word.chars().all(hangul::is_syllable))
+}
+
+fn predicate_flags(text: &str, stems: u32) -> u32 {
+    let mut pos = stems & PREDICATE;
+    if stems & NEGATIVE_COPULA != 0 && text == "아니다" {
+        pos |= A;
+    }
+    if stems & NEUN_ADJECTIVE != 0
+        && (text.ends_with("있다")
+            || text.ends_with("없다")
+            || text.ends_with("밌다")
+            || matches!(
+                text,
+                "고리삭다" | "막돼먹다" | "새퉁맞다" | "엄살궂다" | "하차묵지않다"
+            ))
+    {
+        pos |= A;
+    }
+    pos
+}
+
+struct State {
+    jamo: Vec<char>,
+    class: u32,
+    stems: u32,
+    trace: Vec<&'static str>,
+    depth: usize,
+    fallback: bool,
 }
 
 /// The forms `word` may be inflected from: the word itself first (class
@@ -479,21 +732,31 @@ pub fn deinflect(word: &str) -> Vec<Candidate> {
 /// [`deinflect`] of a word already taken apart (`word` its text).
 pub fn deinflect_jamo(jamo: &[char], word: &str) -> Vec<Candidate> {
     let rules = rules();
-    // (jamo, class, trace, depth)
-    let mut queue: Vec<(Vec<char>, u32, Vec<&'static str>)> =
-        vec![(jamo.to_vec(), ANY, Vec::new())];
-    let mut seen: std::collections::HashSet<(Vec<char>, u32)> = std::collections::HashSet::new();
-    seen.insert((jamo.to_vec(), ANY));
+    let mut queue = VecDeque::from([State {
+        jamo: jamo.to_vec(),
+        class: ANY,
+        stems: STEM,
+        trace: Vec::new(),
+        depth: 0,
+        fallback: false,
+    }]);
+    let mut seen = HashSet::from([(jamo.to_vec(), ANY, STEM, false)]);
     let mut out = vec![Candidate {
         text: word.to_owned(),
         cls: ANY,
         trace: Vec::new(),
+        kind: CandidateKind::Normal,
     }];
-    let mut head = 0;
-    while head < queue.len() && queue.len() < MAX_CANDIDATES {
-        let (j, cls, trace) = queue[head].clone();
-        head += 1;
-        if trace.len() >= MAX_DEPTH {
+    while let Some(State {
+        jamo: j,
+        class,
+        stems,
+        trace,
+        depth,
+        fallback,
+    }) = queue.pop_front()
+    {
+        if depth >= MAX_DEPTH {
             continue;
         }
         let tail = j.last().copied();
@@ -502,7 +765,11 @@ pub fn deinflect_jamo(jamo: &[char], word: &str) -> Vec<Candidate> {
             .map(|v| v.as_slice())
             .unwrap_or(&[]);
         for r in ending.iter().chain(rules.empty.iter()) {
-            if r.cin & cls == 0 || !j.ends_with(&r.from) {
+            if r.cin & class == 0 || !j.ends_with(&r.from) {
+                continue;
+            }
+            let next_stems = r.stems.apply(stems);
+            if next_stems == 0 {
                 continue;
             }
             let rest = &j[..j.len() - r.from.len()];
@@ -512,37 +779,74 @@ pub fn deinflect_jamo(jamo: &[char], word: &str) -> Vec<Candidate> {
             let mut next = Vec::with_capacity(rest.len() + r.to.len());
             next.extend_from_slice(rest);
             next.extend_from_slice(&r.to);
-            if next.is_empty() || syllables(&next) < r.min_syllables.max(1) {
+            let limit = if r.cout == N {
+                MIN_NOUN_SYLLABLES + 1
+            } else {
+                r.min_syllables
+            };
+            let count = syllables(&next, limit);
+            if count < r.min_syllables {
                 continue;
             }
-            if !seen.insert((next.clone(), r.cout)) {
-                continue;
-            }
+            let fallback = fallback || r.fallback || (r.cout == N && count == MIN_NOUN_SYLLABLES);
             let mut t = trace.clone();
             if !r.label.is_empty() {
                 t.push(r.label);
             }
             if r.cout & DICT != 0 {
                 let text = hangul::compose(&next);
-                // A dictionary form is whole syllables, and the word itself
-                // (먹다 → -다 → 먹다) is already the first candidate.
-                if text != word && text.chars().all(hangul::is_syllable) {
-                    // The same form by the same rules (a noun and a pronoun
-                    // reading) is one candidate.
-                    match out.iter_mut().find(|c| c.text == text && c.trace == t) {
-                        Some(c) => c.cls |= r.cout,
+                let cls = if r.cout & PREDICATE == 0 {
+                    r.cout
+                } else {
+                    predicate_flags(&text, next_stems) & r.cout
+                };
+                if cls != 0 && text != word && korean_words(&text) {
+                    let kind = if fallback {
+                        CandidateKind::Ambiguous
+                    } else {
+                        CandidateKind::Normal
+                    };
+                    match out
+                        .iter_mut()
+                        .find(|c| c.text == text && c.trace == t && c.kind == kind)
+                    {
+                        Some(c) => c.cls |= cls,
                         None => out.push(Candidate {
                             text,
-                            cls: r.cout,
-                            trace: t.clone(),
+                            cls,
+                            trace: t,
+                            kind,
                         }),
                     }
                 }
+            } else if seen.len() < MAX_CANDIDATES
+                && seen.insert((next.clone(), r.cout, next_stems, fallback))
+            {
+                queue.push_back(State {
+                    jamo: next,
+                    class: r.cout,
+                    stems: next_stems,
+                    trace: t,
+                    depth: depth + 1,
+                    fallback,
+                });
             }
-            // Dictionary forms that can still be deinflected (none now) stop here.
-            if r.cout & !DICT != 0 {
-                queue.push((next, r.cout, t));
-            }
+        }
+    }
+    // A bare stem is useful at an unfinished word. Prefer the normal
+    // deinflection when it independently reached the same headword.
+    if !word.ends_with('다') && korean_words(word) {
+        let text = format!("{word}다");
+        if !out
+            .iter()
+            .any(|c| c.text == text && c.kind == CandidateKind::Normal)
+        {
+            out.push(Candidate {
+                text,
+                cls: PREDICATE,
+                trace: vec!["stem"],
+                kind: CandidateKind::BareStem,
+            });
         }
     }
     out
@@ -849,6 +1153,98 @@ mod tests {
         assert!(!finds("먹면", "먹다", V));
         // But a ㄹ stem does not (살면).
         assert!(finds("살면", "살다", V));
+    }
+
+    #[test]
+    fn irregular_eu_forms_restore_the_dictionary_stem() {
+        for (form, lemma, pos) in [
+            ("저으니", "젓다", V),
+            ("지으세요", "짓다", V),
+            ("나으니까", "낫다", A),
+            ("부연", "부옇다", A),
+            ("뿌여면", "뿌옇다", A),
+            ("설운", "섧다", A),
+            ("설우니", "섧다", A),
+            ("지으되", "짓다", V),
+            ("도우되", "돕다", V),
+            ("들으되", "듣다", V),
+        ] {
+            assert!(
+                finds(form, lemma, pos),
+                "{form} → {lemma}: {:?}",
+                deinflect(form)
+            );
+        }
+        assert!(!finds("가으니", "가다", V));
+    }
+
+    #[test]
+    fn predicate_endings_check_pos_through_tense_and_auxiliaries() {
+        for (form, lemma, pos) in [
+            ("예쁜다", "예쁘다", A),
+            ("예쁘는", "예쁘다", A),
+            ("이는", "이다", I),
+            ("아니라서", "아니다", V),
+            ("먹에요", "먹다", V),
+        ] {
+            assert!(
+                !finds(form, lemma, pos),
+                "{form} → {lemma}: {:?}",
+                deinflect(form)
+            );
+        }
+        for (form, lemma, pos) in [
+            ("맛있는지", "맛있다", A),
+            ("재밌는", "재밌다", A),
+            ("재밌는대요", "재밌다", A),
+            ("막돼먹는", "막돼먹다", A),
+            ("아니라서", "아니다", A),
+            ("이요", "이다", I),
+            ("예쁘다고", "예쁘다", A),
+            ("먹었다고", "먹다", V),
+            ("좋았자", "좋다", A),
+            ("예뻐지는", "예쁘다", A),
+        ] {
+            assert!(
+                finds(form, lemma, pos),
+                "{form} → {lemma}: {:?}",
+                deinflect(form)
+            );
+        }
+    }
+
+    #[test]
+    fn phrases_fragments_and_older_endings() {
+        for (form, lemma, pos) in [
+            ("읽고는 한다", "읽다", V),
+            ("울곤 했다", "울다", V),
+            ("하실 거예요", "하다", V),
+            ("먹었을 거야", "먹다", V),
+            ("먹을락 말락", "먹다", V),
+            ("걷느니만 못하니", "걷다", V),
+            ("맛이 없으니까", "맛이 없다", A),
+            ("쳐 주었다", "쳐 주다", V),
+            ("닫", "닫다", V),
+            ("이었었", "이다", I),
+            ("봤겠", "보다", V),
+            ("가시", "가다", V),
+            ("날아예", "날아예다", V),
+            ("이어야겠", "이다", I),
+            ("막힘없이", "막힘없다", A),
+            ("주마", "주다", V),
+            ("먹으매", "먹다", V),
+            ("먹으리다", "먹다", V),
+            ("오옵소서", "오다", V),
+            ("먹사옵디다", "먹다", V),
+            ("먹으라구", "먹다", V),
+            ("이랍니까", "이다", I),
+        ] {
+            assert!(
+                finds(form, lemma, pos),
+                "{form} → {lemma}: {:?}",
+                deinflect(form)
+            );
+        }
     }
 
     #[test]

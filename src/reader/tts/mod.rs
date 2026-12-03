@@ -41,9 +41,10 @@ use std::sync::{Arc, Mutex};
 pub struct TtsSettings {
     /// The Azure Speech resource's region (`eastus`, `westeurope`, …).
     pub region: String,
-    /// The voice for Simplified and for Traditional books; empty: the default.
+    /// Azure voices by book language. An empty slot uses its default voice.
     pub voice: String,
     pub voice_trad: String,
+    pub voice_ko: String,
     /// Azure's speed change in percent (part of the audio: changing it
     /// makes the sentences again).
     pub rate: i32,
@@ -69,12 +70,38 @@ pub enum Source {
     Local,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum VoiceSlot {
+    Simplified,
+    Traditional,
+    Korean,
+}
+
+impl VoiceSlot {
+    pub(super) fn for_book(traditional: bool, korean: bool) -> Self {
+        match (traditional, korean) {
+            (_, true) => Self::Korean,
+            (true, false) => Self::Traditional,
+            (false, false) => Self::Simplified,
+        }
+    }
+
+    fn default_voice(self) -> &'static str {
+        match self {
+            Self::Simplified => "zh-CN-XiaoxiaoNeural",
+            Self::Traditional => "zh-TW-HsiaoChenNeural",
+            Self::Korean => "ko-KR-SunHiNeural",
+        }
+    }
+}
+
 impl Default for TtsSettings {
     fn default() -> Self {
         TtsSettings {
             region: String::new(),
             voice: String::new(),
             voice_trad: String::new(),
+            voice_ko: String::new(),
             rate: 0,
             playback: 1.0,
             pause_for_popup: true,
@@ -86,46 +113,58 @@ impl Default for TtsSettings {
 }
 
 impl TtsSettings {
-    pub fn voice(&self, traditional: bool) -> String {
-        let v = if traditional {
-            &self.voice_trad
-        } else {
-            &self.voice
+    pub(super) fn voice(&self, slot: VoiceSlot) -> String {
+        let v = match slot {
+            VoiceSlot::Simplified => &self.voice,
+            VoiceSlot::Traditional => &self.voice_trad,
+            VoiceSlot::Korean => &self.voice_ko,
         };
         if v.is_empty() {
-            azure::default_voice(traditional).to_owned()
+            slot.default_voice().to_owned()
         } else {
             v.clone()
         }
     }
 
-    pub(super) fn speech(&self, source: Source, traditional: bool) -> Speech {
+    fn voice_slot(&mut self, slot: VoiceSlot) -> &mut String {
+        match slot {
+            VoiceSlot::Simplified => &mut self.voice,
+            VoiceSlot::Traditional => &mut self.voice_trad,
+            VoiceSlot::Korean => &mut self.voice_ko,
+        }
+    }
+
+    pub(super) fn speech(&self, source: Source, slot: VoiceSlot) -> Speech {
         match source {
             Source::Azure => Speech {
-                voice: self.voice(traditional),
+                voice: self.voice(slot),
                 rate: self.rate,
                 local: None,
             },
             Source::Local => Speech {
                 voice: String::new(),
                 rate: 0,
-                local: Some(self.local.clone()),
+                local: Some(self.local_for(slot)),
             },
         }
     }
 
-    pub(super) fn use_speech(&mut self, speech: &Speech, traditional: bool) {
+    fn local_for(&self, slot: VoiceSlot) -> local::LocalSettings {
+        local::LocalSettings {
+            korean: slot == VoiceSlot::Korean,
+            ..self.local.clone()
+        }
+    }
+
+    pub(super) fn use_speech(&mut self, speech: &Speech, slot: VoiceSlot) {
         if let Some(local) = &speech.local {
             self.source = Source::Local;
             self.local = local.clone();
+            self.local.korean = false;
         } else {
             self.source = Source::Azure;
             self.rate = speech.rate;
-            if traditional {
-                self.voice_trad = speech.voice.clone();
-            } else {
-                self.voice = speech.voice.clone();
-            }
+            self.voice_slot(slot).clone_from(&speech.voice);
         }
     }
 }
@@ -216,27 +255,28 @@ fn voices_file(region: &str) -> PathBuf {
     cache_root().join(format!("voices-{region}.json"))
 }
 
-/// The region's Chinese voices ([`azure::chinese_voices`]): the list kept
+/// The region's voices for the reader: the list kept
 /// from before, unless `refresh` or there is none; else asked of Azure
 /// (slow) and kept.
 pub(crate) fn azure_voices(
     region: &str,
     key: &str,
     refresh: bool,
+    include_korean: bool,
 ) -> Result<Vec<azure::Voice>, String> {
     let file = voices_file(region);
     if !refresh
         && let Ok(b) = std::fs::read(&file)
         && let Ok(v) = serde_json::from_slice::<Vec<azure::Voice>>(&b)
     {
-        return Ok(azure::chinese_voices(v));
+        return Ok(azure::available_voices(v, include_korean));
     }
     let all = azure::Azure::new(region, key)
         .voices()
         .map_err(|e| e.to_string())?;
     let _ = std::fs::create_dir_all(cache_root());
     let _ = std::fs::write(&file, serde_json::to_vec(&all).unwrap_or_default());
-    Ok(azure::chinese_voices(all))
+    Ok(azure::available_voices(all, include_korean))
 }
 
 /// Audio for Anki cards, made the way read aloud reads: saved with the
@@ -494,8 +534,7 @@ const HARD: usize = 300;
 /// sentence ends (closing quotes kept with them), block ends and line
 /// breaks; without the spaces around them; only those with a letter, digit
 /// or Chinese character to read.
-pub fn sentences(chars: &[char]) -> Vec<Range<u32>> {
-    use crate::reader::anki::{closer, ends};
+pub fn sentences(chars: &[char], korean: bool) -> Vec<Range<u32>> {
     let mut out = Vec::new();
     let push = |out: &mut Vec<Range<u32>>, mut a: usize, mut b: usize| {
         let blank = |c: char| c.is_whitespace() || c == '\0';
@@ -520,10 +559,8 @@ pub fn sentences(chars: &[char]) -> Vec<Range<u32>> {
         }
         i += 1;
         let len = i - start;
-        if ends(c) {
-            while i < n && (ends(chars[i]) || closer(chars[i])) {
-                i += 1;
-            }
+        if let Some(end) = super::anki::sentence_end(chars, i - 1, korean) {
+            i = end;
             push(&mut out, start, i);
             start = i;
         } else if (len >= SOFT && matches!(c, '，' | '、' | '：' | ',' | ':' | '—' | '…'))
@@ -541,11 +578,11 @@ pub fn sentences(chars: &[char]) -> Vec<Range<u32>> {
 /// translations ([`Chapter::spoiler_ranges`]) excluded, whether blurred or
 /// revealed.
 pub fn sentences_of(ch: &Chapter) -> Vec<Range<u32>> {
-    sentences_excluding(&ch.chars, &ch.spoiler_ranges)
+    sentences_excluding(&ch.chars, &ch.spoiler_ranges, ch.korean)
 }
 
-pub(super) fn sentences_excluding(chars: &[char], skip: &[Range<u32>]) -> Vec<Range<u32>> {
-    let mut out = sentences(chars);
+fn sentences_excluding(chars: &[char], skip: &[Range<u32>], korean: bool) -> Vec<Range<u32>> {
+    let mut out = sentences(chars, korean);
     if !skip.is_empty() {
         out.retain(|r| !skip.iter().any(|s| r.start < s.end && s.start < r.end));
     }
@@ -583,7 +620,7 @@ enum Voices {
 pub struct Tts {
     chapters: Chapters,
     repaint: Repaint,
-    traditional: bool,
+    voice_slot: VoiceSlot,
     engine: Option<Engine>,
     now: Now,
     /// The Aa-style panel is open.
@@ -654,7 +691,7 @@ impl Tts {
     pub fn new(
         chapters: Arc<Mutex<Vec<Option<Arc<Chapter>>>>>,
         labels: Vec<String>,
-        traditional: bool,
+        voice_slot: VoiceSlot,
         title: &str,
         book_id: &str,
         ctx: &egui::Context,
@@ -664,7 +701,7 @@ impl Tts {
             dir: book_dir(title, book_id),
             chapters,
             repaint: Arc::new(move || ctx.request_repaint()),
-            traditional,
+            voice_slot,
             engine: None,
             now: Now::default(),
             panel_open: false,
@@ -737,7 +774,7 @@ impl Tts {
     }
 
     fn speech(&self, s: &TtsSettings) -> Speech {
-        s.speech(s.source, self.traditional)
+        s.speech(s.source, self.voice_slot)
     }
 
     fn the_key(&self) -> Option<&str> {
@@ -1115,7 +1152,7 @@ impl Tts {
             && let Ok(b) = std::fs::read(voices_file(&region))
             && let Ok(v) = serde_json::from_slice::<Vec<azure::Voice>>(&b)
         {
-            self.voices = Voices::Ready(azure::chinese_voices(v));
+            self.voices = Voices::Ready(azure::available_voices(v, true));
             self.voices_region = region;
             return;
         }
@@ -1125,7 +1162,7 @@ impl Tts {
         let _ = std::thread::Builder::new()
             .name("tts-voices".into())
             .spawn(move || {
-                let _ = tx.send(azure_voices(&region, &key, true));
+                let _ = tx.send(azure_voices(&region, &key, true, true));
                 repaint();
             });
         self.voices = Voices::Loading(rx);
@@ -1571,7 +1608,8 @@ impl Tts {
     }
 
     fn voice_choice(&mut self, ui: &mut egui::Ui, s: &mut TtsSettings) {
-        let current = s.voice(self.traditional);
+        let current = s.voice(self.voice_slot);
+        let korean = self.voice_slot == VoiceSlot::Korean;
         ui.horizontal(|ui| {
             let shown = match &self.voices {
                 Voices::Ready(v) => v
@@ -1588,7 +1626,7 @@ impl Tts {
                 .show_ui(ui, |ui| match &self.voices {
                     Voices::Ready(v) => {
                         let mut group = "";
-                        for x in v {
+                        for x in v.iter().filter(|v| v.is_korean() == korean) {
                             if x.locale_name != group {
                                 group = &x.locale_name;
                                 ui.label(RichText::new(group).small().weak());
@@ -1612,12 +1650,7 @@ impl Tts {
                     }
                 });
             if let Some(v) = chosen {
-                let slot = if self.traditional {
-                    &mut s.voice_trad
-                } else {
-                    &mut s.voice
-                };
-                *slot = if v == azure::default_voice(self.traditional) {
+                *s.voice_slot(self.voice_slot) = if v == self.voice_slot.default_voice() {
                     String::new()
                 } else {
                     v
@@ -1847,8 +1880,13 @@ impl Tts {
             if !in_book {
                 ui.horizontal(|ui| {
                     ui.label("Voice for");
-                    ui.selectable_value(&mut self.traditional, false, "Simplified");
-                    ui.selectable_value(&mut self.traditional, true, "Traditional");
+                    ui.selectable_value(&mut self.voice_slot, VoiceSlot::Simplified, "Simplified");
+                    ui.selectable_value(
+                        &mut self.voice_slot,
+                        VoiceSlot::Traditional,
+                        "Traditional",
+                    );
+                    ui.selectable_value(&mut self.voice_slot, VoiceSlot::Korean, "Korean");
                 });
             }
         }
@@ -2088,7 +2126,7 @@ mod tests {
         let mut tts = Tts::new(
             Arc::new(Mutex::new(Vec::new())),
             Vec::new(),
-            false,
+            VoiceSlot::Simplified,
             "",
             "layout-test",
             &ctx,
@@ -2167,7 +2205,7 @@ mod tests {
         let mut tts = Tts::new(
             Arc::new(Mutex::new(Vec::new())),
             Vec::new(),
-            false,
+            VoiceSlot::Simplified,
             "",
             "layout-test",
             &ctx,
@@ -2227,7 +2265,7 @@ mod tests {
         let mut tts = Tts::new(
             Arc::new(Mutex::new(Vec::new())),
             Vec::new(),
-            false,
+            VoiceSlot::Simplified,
             "",
             "pause-test",
             &ctx,
@@ -2272,7 +2310,7 @@ mod tests {
 
     fn split(s: &str) -> Vec<String> {
         let c: Vec<char> = s.chars().collect();
-        sentences(&c)
+        sentences(&c, false)
             .into_iter()
             .map(|r| c[r.start as usize..r.end as usize].iter().collect())
             .collect()
@@ -2290,6 +2328,40 @@ mod tests {
     }
 
     #[test]
+    fn korean_sentences_keep_quotes_and_decimal_points() {
+        let chars: Vec<_> = "“3.5킬로미터예요.” 정말요?! 네.\0다음 문장."
+            .chars()
+            .collect();
+        let found: Vec<String> = sentences(&chars, true)
+            .into_iter()
+            .map(|r| chars[r.start as usize..r.end as usize].iter().collect())
+            .collect();
+        assert_eq!(
+            found,
+            ["“3.5킬로미터예요.”", "정말요?!", "네.", "다음 문장."]
+        );
+    }
+
+    #[test]
+    fn korean_voice_is_saved_separately_and_local_clips_use_language_in_the_key() {
+        let mut settings: TtsSettings = serde_json::from_str(
+            r#"{"voice":"zh-CN-YunxiNeural","voice_trad":"zh-TW-YunJheNeural"}"#,
+        )
+        .unwrap();
+        assert_eq!(settings.voice(VoiceSlot::Korean), "ko-KR-SunHiNeural");
+        assert_eq!(settings.voice(VoiceSlot::Traditional), "zh-TW-YunJheNeural");
+        let mut speech = settings.speech(Source::Azure, VoiceSlot::Korean);
+        speech.voice = "ko-KR-InJoonNeural".into();
+        settings.use_speech(&speech, VoiceSlot::Korean);
+        assert_eq!(settings.voice(VoiceSlot::Korean), "ko-KR-InJoonNeural");
+        assert_eq!(settings.voice(VoiceSlot::Simplified), "zh-CN-YunxiNeural");
+        let chinese = settings.speech(Source::Local, VoiceSlot::Traditional);
+        let korean = settings.speech(Source::Local, VoiceSlot::Korean);
+        assert!(korean.local.as_ref().unwrap().korean);
+        assert_ne!(chinese.key("123"), korean.key("123"));
+    }
+
+    #[test]
     fn long_sentences_split_at_commas() {
         let long = "字".repeat(130) + "，" + &"字".repeat(10) + "。";
         let parts = split(&long);
@@ -2302,7 +2374,7 @@ mod tests {
     #[test]
     fn finds_the_sentence_of_a_character() {
         let c: Vec<char> = "一。　二。三。".chars().collect();
-        let s = sentences(&c);
+        let s = sentences(&c, false);
         assert_eq!(s, [0..2, 3..5, 5..7]);
         assert_eq!(sentence_at(&s, 0), 0);
         assert_eq!(sentence_at(&s, 1), 0);
@@ -2399,7 +2471,7 @@ mod tests {
             ["小猫", "这是一只猫。", "它很可爱。", "它喜欢吃鱼。"]
         );
 
-        let audio = engine::chapter_sentences(&ch.chars, &ch.spoiler_ranges);
+        let audio = engine::chapter_sentences(&ch.chars, &ch.spoiler_ranges, ch.korean);
         let audio_texts: Vec<&str> = audio.iter().map(|s| s.text.as_str()).collect();
         assert_eq!(
             audio_texts,

@@ -199,7 +199,7 @@ fn find_voices(refresh: bool) -> Voices {
         _ => None,
     };
     let azure_voices = match (&azure, key) {
-        (Some((region, key)), _) => super::tts::azure_voices(region, key, refresh),
+        (Some((region, key)), _) => super::tts::azure_voices(region, key, refresh, false),
         (None, Err(e)) => Err(e),
         (None, Ok(_)) => Err(
             "Add your Azure Speech key and region under Read aloud (in the reader) to use Azure voices."

@@ -553,6 +553,7 @@ fn app_params(ctx: &egui::Context) -> Params {
         vertical: false,
         popup: None,
         ko_breaks: super::layout::KoBreaks::Auto,
+        ko_indent: Default::default(),
     }
 }
 

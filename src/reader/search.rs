@@ -89,7 +89,7 @@ fn hit(spine: usize, chars: &[char], range: Range<u32>) -> Hit {
             .map(|&c| if c == '\0' { ' ' } else { c })
             .collect::<String>()
     };
-    let (before, after) = match sentence_around(chars, s) {
+    let (before, after) = match sentence_around(chars, s, false) {
         Some(sent) => {
             let at = sent.at.min(sent.text.len());
             let end = (at + (e - s)).min(sent.text.len());

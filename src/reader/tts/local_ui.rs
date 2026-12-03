@@ -300,9 +300,17 @@ impl Tts {
             return;
         };
         if text.is_empty() {
-            text = "这是一段试听，用来听一听现在的设置读起来是什么样子。".into();
+            text = if self.voice_slot == super::VoiceSlot::Korean {
+                "현재 설정으로 읽으면 어떻게 들리는지 확인할 수 있는 예문입니다."
+            } else {
+                "这是一段试听，用来听一听现在的设置读起来是什么样子。"
+            }
+            .into();
         }
-        let s = s.clone();
+        let s = LocalSettings {
+            korean: self.voice_slot == super::VoiceSlot::Korean,
+            ..s.clone()
+        };
         self.local.preview = Preview::Making(Playback::start(
             "tts-preview",
             self.repaint.clone(),

@@ -1,5 +1,5 @@
 use super::*;
-use crate::reader::tts::{Source, TtsSettings, clip_path, opus};
+use crate::reader::tts::{Source, TtsSettings, VoiceSlot, clip_path, opus};
 
 #[test]
 fn round_trip_restores_clips_profiles_and_optional_text_across_instances() -> Result<()> {
@@ -10,13 +10,13 @@ fn round_trip_restores_clips_profiles_and_optional_text_across_instances() -> Re
     let source_root = work.path().join("source-audio");
     let dir = source_root.join(book_folder("小说", &id));
     fs::create_dir_all(&dir)?;
-    let mut speech = TtsSettings::default().speech(Source::Local, false);
+    let mut speech = TtsSettings::default().speech(Source::Local, VoiceSlot::Simplified);
     speech.local.as_mut().unwrap().seed = 1337;
     speech.record(&dir)?;
     let key = speech.key("你好。");
     let audio = opus::encode(&vec![200; 2400])?;
     fs::write(clip_path(&dir, key, OPUS), &audio)?;
-    let azure = TtsSettings::default().speech(Source::Azure, false);
+    let azure = TtsSettings::default().speech(Source::Azure, VoiceSlot::Simplified);
     let legacy = legacy_path_in(&source_root, azure.key("再见。"));
     fs::create_dir_all(legacy.parent().unwrap())?;
     fs::write(&legacy, b"legacy recording")?;

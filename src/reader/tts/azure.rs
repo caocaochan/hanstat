@@ -52,6 +52,10 @@ pub struct VoiceTag {
 }
 
 impl Voice {
+    pub(super) fn is_korean(&self) -> bool {
+        self.locale == "ko-KR"
+    }
+
     /// How the voice is listed: its Chinese name, English name, gender and
     /// what it was made for.
     pub fn label(&self) -> String {
@@ -72,15 +76,15 @@ impl Voice {
     }
 }
 
-/// The voices worth offering for Chinese books: Chinese (Mandarin,
+/// The voices worth offering for books: Chinese (Mandarin,
 /// Cantonese, Wu and the regional ones), neural (Azure's natural voices,
 /// HD ones included), not deprecated or in preview. Mandarin first
 /// (Simplified, then Taiwan), then the others; by name within each.
-pub fn chinese_voices(all: Vec<Voice>) -> Vec<Voice> {
+pub fn available_voices(all: Vec<Voice>, include_korean: bool) -> Vec<Voice> {
     let mut v: Vec<Voice> = all
         .into_iter()
         .filter(|v| {
-            v.locale_name.starts_with("Chinese")
+            (v.locale_name.starts_with("Chinese") || (include_korean && v.is_korean()))
                 && v.voice_type.contains("Neural")
                 && v.status.eq_ignore_ascii_case("GA")
         })
@@ -96,16 +100,6 @@ pub fn chinese_voices(all: Vec<Voice>) -> Vec<Voice> {
         (rank(a), &a.locale_name, &a.short_name).cmp(&(rank(b), &b.locale_name, &b.short_name))
     });
     v
-}
-
-/// The default voice for a book: Xiaoxiao (made for audiobooks among
-/// others) for Simplified, HsiaoChen for Traditional.
-pub fn default_voice(traditional: bool) -> &'static str {
-    if traditional {
-        "zh-TW-HsiaoChenNeural"
-    } else {
-        "zh-CN-XiaoxiaoNeural"
-    }
 }
 
 /// A region as Azure names it (`eastus`, `westeurope`): it goes
@@ -383,7 +377,7 @@ mod tests {
                 "GA",
             ),
         ];
-        let names: Vec<String> = chinese_voices(all)
+        let names: Vec<String> = available_voices(all, false)
             .into_iter()
             .map(|v| v.short_name)
             .collect();

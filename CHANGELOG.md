@@ -1,5 +1,18 @@
 # Changelog
 
+## [2026.12.03.13] - 2026-12-03
+
+### Added
+
+- **Anki cards for Korean books.** The popup's **+** asks for a Korean deck the first time. Both languages share the note type and field templates. Korean cards use the dictionary's IPA and include the book's sentence and title.
+- **Read aloud for Korean books.** Azure has a separate Korean voice setting that defaults to SunHi. Local Qwen3-TTS uses Korean, and the reader handles sentences ending with periods, question marks, and exclamation marks.
+- **Korean typesetting.** The Aa menu offers fallback paragraph indents and downloads Gowun Batang, Hahmlet, Noto Serif KR, RIDIBatang, and Pretendard on selection. Korean EPUBs can use CSS emphasis marks.
+
+### Fixed
+
+- **Korean reader layout.** Brackets and middle dots follow Korean spacing rules. Justification limits word-space expansion, and Hangul stays upright in vertical text.
+- **Korean popup dictionary.** Lookups recover more irregular forms, including `지으세요` → `짓다`, and can match whole constructions such as `먹었을 거야`. Endings check the headword’s part of speech, and short contractions no longer add unrelated nouns to exact matches such as `시간`.
+
 ## [2026.12.03.12] - 2026-12-03
 
 ### Added

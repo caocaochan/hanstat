@@ -10,7 +10,14 @@ impl Preferences {
     pub(crate) fn new(ctx: &egui::Context) -> Self {
         Self {
             settings: Settings::load(),
-            tts: tts::Tts::new(Arc::default(), Vec::new(), false, "", "", ctx),
+            tts: tts::Tts::new(
+                Arc::default(),
+                Vec::new(),
+                tts::VoiceSlot::Simplified,
+                "",
+                "",
+                ctx,
+            ),
         }
     }
 

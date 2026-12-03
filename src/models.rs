@@ -468,6 +468,121 @@ pub const NANUM_MYEONGJO: Model = Model {
     ],
 };
 
+pub const GOWUN_BATANG: Model = Model {
+    id: "gowun-batang-2.000",
+    title: "Gowun Batang 2.000",
+    licence: "OFL-1.1",
+    homepage: "https://github.com/google/fonts/tree/main/ofl/gowunbatang",
+    files: &[
+        ModelFile {
+            name: "GowunBatang-Regular.ttf",
+            url: "https://raw.githubusercontent.com/google/fonts/f12cf9db03e887b61a34ead809ec1b632bd013b5/ofl/gowunbatang/GowunBatang-Regular.ttf",
+            sha256: "466c593e7147412e748af4856d5ad14709b5a860bdf62b9c2546f2c5874e9849",
+            size: 8_433_296,
+            unpack: Unpack::Keep,
+        },
+        ModelFile {
+            name: "GowunBatang-Bold.ttf",
+            url: "https://raw.githubusercontent.com/google/fonts/f12cf9db03e887b61a34ead809ec1b632bd013b5/ofl/gowunbatang/GowunBatang-Bold.ttf",
+            sha256: "dbfcaa646e5831e7478524924f02906f550285a5050699b4e38c9950b3ec4b94",
+            size: 8_178_712,
+            unpack: Unpack::Keep,
+        },
+        ModelFile {
+            name: "OFL.txt",
+            url: "https://raw.githubusercontent.com/google/fonts/f12cf9db03e887b61a34ead809ec1b632bd013b5/ofl/gowunbatang/OFL.txt",
+            sha256: "49a57cc769fa9affd6eefb9070a61e3d3f6b757c97cafb15848bc6d1c81acc78",
+            size: 4_397,
+            unpack: Unpack::Keep,
+        },
+    ],
+};
+
+pub const NOTO_SERIF_KR: Model = Model {
+    id: "noto-serif-kr-2.003",
+    title: "Noto Serif KR 2.003",
+    licence: "OFL-1.1",
+    homepage: "https://github.com/google/fonts/tree/main/ofl/notoserifkr",
+    files: &[
+        ModelFile {
+            name: "NotoSerifKR.ttf",
+            url: "https://raw.githubusercontent.com/google/fonts/f12cf9db03e887b61a34ead809ec1b632bd013b5/ofl/notoserifkr/NotoSerifKR%5Bwght%5D.ttf",
+            sha256: "11f8d5de6f1b79195efba3828aaa2ec95c1178f5ae976fb23c8d53250a9938f3",
+            size: 23_795_420,
+            unpack: Unpack::Keep,
+        },
+        ModelFile {
+            name: "OFL.txt",
+            url: "https://raw.githubusercontent.com/google/fonts/f12cf9db03e887b61a34ead809ec1b632bd013b5/ofl/notoserifkr/OFL.txt",
+            sha256: "5e0da210fb04058a8c0087985d2d456b931c2579811a49655721d3cf0c36b6d6",
+            size: 4_350,
+            unpack: Unpack::Keep,
+        },
+    ],
+};
+
+pub const HAHMLET: Model = Model {
+    id: "hahmlet-1.002",
+    title: "Hahmlet 1.002",
+    licence: "OFL-1.1",
+    homepage: "https://github.com/google/fonts/tree/main/ofl/hahmlet",
+    files: &[
+        ModelFile {
+            name: "Hahmlet.ttf",
+            url: "https://raw.githubusercontent.com/google/fonts/f12cf9db03e887b61a34ead809ec1b632bd013b5/ofl/hahmlet/Hahmlet%5Bwght%5D.ttf",
+            sha256: "892bffe530255770a7435226154a02f519055ff6bedf64254f37f21d15a59279",
+            size: 3_559_144,
+            unpack: Unpack::Keep,
+        },
+        ModelFile {
+            name: "OFL.txt",
+            url: "https://raw.githubusercontent.com/google/fonts/f12cf9db03e887b61a34ead809ec1b632bd013b5/ofl/hahmlet/OFL.txt",
+            sha256: "ddadb10d28a303e3ef3b1f7ec55d3027903b9ec566d2f87d3ee03f3c87c91711",
+            size: 4_477,
+            unpack: Unpack::Keep,
+        },
+    ],
+};
+
+/// RIDI publishes the license for this exact download on the font's home page.
+/// The OTF credits RIDI and Sandoll but has no embedded license string.
+pub const RIDI_BATANG: Model = Model {
+    id: "ridi-batang-1.0.1",
+    title: "RIDIBatang 1.0.1 (RIDI & Sandoll)",
+    licence: "OFL-1.1",
+    homepage: "https://ridicorp.com/ridibatang/",
+    files: &[ModelFile {
+        name: "RIDIBatang.otf",
+        url: "https://ridicorp.com/wp-content/themes/ridicorp/css/font/RIDIBatang.otf",
+        sha256: "f13a49c0815d254ac15e392953a0b056613dec08ceb378e54eeed14c4fda9a54",
+        size: 1_453_448,
+        unpack: Unpack::Keep,
+    }],
+};
+
+pub const PRETENDARD: Model = Model {
+    id: "pretendard-1.3.9",
+    title: "Pretendard 1.3.9",
+    licence: "OFL-1.1",
+    homepage: "https://github.com/orioncactus/pretendard/tree/v1.3.9",
+    files: &[
+        ModelFile {
+            name: "PretendardVariable.ttf",
+            url: "https://raw.githubusercontent.com/orioncactus/pretendard/v1.3.9/packages/pretendard/dist/public/variable/PretendardVariable.ttf",
+            sha256: "3090ccde0442bb347aa7685d9ba8b17436a60682df6e8f92a9a670de14056e22",
+            size: 6_739_336,
+            unpack: Unpack::Keep,
+        },
+        ModelFile {
+            name: "OFL.txt",
+            url: "https://raw.githubusercontent.com/orioncactus/pretendard/v1.3.9/LICENSE",
+            sha256: "d31ddd9f2bed32fd7e302a205cf2380ba0de6529152d239ef99cfb6f261bfc04",
+            size: 4_418,
+            unpack: Unpack::Keep,
+        },
+    ],
+};
+
 pub const QWEN_TTS: Model = Model {
     id: "qwentts.cpp-2edb35f",
     title: "qwentts.cpp 2edb35f tts-server (ServeurpersoCom)",

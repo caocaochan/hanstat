@@ -149,6 +149,49 @@ pub(super) fn add_downloaded(dir: &Path) {
 /// Korean book is opened, [`want_korean_font`]).
 pub(super) const KOREAN_SERIF: &str = "NanumMyeongjo";
 
+pub(super) struct DownloadableFont {
+    pub family: &'static str,
+    pub serif: bool,
+    pub model: &'static hanstat::models::Model,
+}
+
+use hanstat::models::{
+    GOWUN_BATANG, HAHMLET, NANUM_MYEONGJO, NOTO_SERIF_KR, PRETENDARD, RIDI_BATANG,
+};
+
+pub(super) const KOREAN_DOWNLOADS: &[DownloadableFont] = &[
+    DownloadableFont {
+        family: KOREAN_SERIF,
+        serif: true,
+        model: &NANUM_MYEONGJO,
+    },
+    DownloadableFont {
+        family: "Gowun Batang",
+        serif: true,
+        model: &GOWUN_BATANG,
+    },
+    DownloadableFont {
+        family: "Hahmlet",
+        serif: true,
+        model: &HAHMLET,
+    },
+    DownloadableFont {
+        family: "Noto Serif KR",
+        serif: true,
+        model: &NOTO_SERIF_KR,
+    },
+    DownloadableFont {
+        family: "RIDIBatang",
+        serif: true,
+        model: &RIDI_BATANG,
+    },
+    DownloadableFont {
+        family: "Pretendard Variable",
+        serif: false,
+        model: &PRETENDARD,
+    },
+];
+
 /// A Korean book is open: download [`KOREAN_SERIF`] unless it is there
 /// (once a run; a failed download is tried again at the next run). The
 /// reader is redrawn once it is added.
@@ -157,7 +200,7 @@ pub(super) fn want_korean_font(ctx: &egui::Context) {
     if cfg!(test) || std::env::var_os("HANSTAT_NO_DOWNLOADS").is_some() {
         return;
     }
-    let model = &hanstat::models::NANUM_MYEONGJO;
+    let model = &NANUM_MYEONGJO;
     if model.is_cached() {
         return;
     }
@@ -231,8 +274,11 @@ fn scan() -> Vec<FamilyInfo> {
     for d in font_dirs() {
         collect(&d, &mut files, 0);
     }
-    // Fonts the reader downloaded (Korean books' default).
-    collect(&hanstat::models::NANUM_MYEONGJO.dir(), &mut files, 0);
+    for font in KOREAN_DOWNLOADS {
+        if font.model.is_cached() {
+            collect(&font.model.dir(), &mut files, 0);
+        }
+    }
     let mut out = families_of(files);
     out.push(FamilyInfo {
         name: BUNDLED.into(),

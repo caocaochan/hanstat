@@ -32,8 +32,12 @@ pub(super) struct Sentence {
     para: usize,
 }
 
-pub(super) fn chapter_sentences(chars: &[char], skip: &[Range<u32>]) -> Vec<Sentence> {
-    let ranges = super::sentences_excluding(chars, skip);
+pub(super) fn chapter_sentences(
+    chars: &[char],
+    skip: &[Range<u32>],
+    korean: bool,
+) -> Vec<Sentence> {
+    let ranges = super::sentences_excluding(chars, skip, korean);
     let paragraphs = local::paragraphs(chars, &ranges);
     ranges
         .into_iter()
@@ -1263,7 +1267,7 @@ impl Player {
                     };
                     let Some(ch) = ch else { break };
                     pool.queue_chapter(
-                        &chapter_sentences(&ch.chars, &ch.spoiler_ranges),
+                        &chapter_sentences(&ch.chars, &ch.spoiler_ranges, ch.korean),
                         &dir,
                         &speech,
                         &batch,

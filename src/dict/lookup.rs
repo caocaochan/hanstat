@@ -583,25 +583,29 @@ impl Engine {
         let mut found: Vec<(usize, TermRef, usize, Vec<&'static str>)> = Vec::new();
         let mut seen: HashMap<(usize, u64), ()> = HashMap::new();
         let mut buf = Vec::new();
-        let mut q = String::new();
-        let jamo = hangul::decompose(&text);
-        // Where each character's jamo end.
+        let mut jamo = Vec::with_capacity(chars.len() * 3);
+        // Where each character ends in jamo and in the original UTF-8.
         let mut ends = Vec::with_capacity(chars.len());
-        let mut n = 0;
+        let mut bytes = 0;
         for &c in chars {
-            let mut one = Vec::new();
-            hangul::push_jamo(c, &mut one);
-            n += one.len();
-            ends.push(n);
+            hangul::push_jamo(c, &mut jamo);
+            bytes += c.len_utf8();
+            ends.push((jamo.len(), bytes));
         }
         for len in (1..=chars.len()).rev() {
             // A word ends in a syllable (not a space or a mark).
             if !hangul::is_syllable(chars[len - 1]) {
                 continue;
             }
-            q.clear();
-            q.extend(&chars[..len]);
-            for cand in ko::deinflect_jamo(&jamo[..ends[len - 1]], &q) {
+            let (jamo_end, text_end) = ends[len - 1];
+            let continues_word = chars.get(len).copied().is_some_and(hangul::is_hangul);
+            let mut exact = false;
+            for cand in ko::deinflect_jamo(&jamo[..jamo_end], &text[..text_end]) {
+                if (exact && cand.kind == ko::CandidateKind::Ambiguous)
+                    || (continues_word && cand.kind == ko::CandidateKind::BareStem)
+                {
+                    continue;
+                }
                 let key = xxh64::key(&cand.text);
                 let clen = cand.text.chars().count();
                 for (si, s) in self.stores.iter().enumerate() {
@@ -614,8 +618,11 @@ impl Engine {
                         let ok = s
                             .record(*t)
                             .is_some_and(|r| cand.accepts(ko::term_flags(r.rules)));
-                        if ok && seen.insert((si, t.offset), ()).is_none() {
-                            found.push((si, *t, len, cand.trace.clone()));
+                        if ok {
+                            exact |= cand.cls == ko::class::ANY;
+                            if seen.insert((si, t.offset), ()).is_none() {
+                                found.push((si, *t, len, cand.trace.clone()));
+                            }
                         }
                     }
                 }

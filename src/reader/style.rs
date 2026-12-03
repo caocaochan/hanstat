@@ -171,7 +171,11 @@ pub(super) struct Style {
     /// A line height given as a length (base units), instead of a factor.
     pub(super) line_height_abs: Option<f32>,
     pub(super) align: Align,
-    pub(super) indent: Len,
+    pub(super) indent: Option<Len>,
+    pub(super) emphasis: Emphasis,
+    pub(super) emphasis_color: Option<Color32>,
+    pub(super) emphasis_under: bool,
+    pub(super) emphasis_left: bool,
     /// Base units.
     pub(super) letter_spacing: f32,
     pub(super) white_space: WhiteSpace,
@@ -222,7 +226,11 @@ impl Default for Style {
             line_height: None,
             line_height_abs: None,
             align: Align::Start,
-            indent: Len::Base(0.0),
+            indent: None,
+            emphasis: Emphasis::None,
+            emphasis_color: None,
+            emphasis_under: false,
+            emphasis_left: false,
             letter_spacing: 0.0,
             white_space: WhiteSpace::Normal,
             word_break: None,
@@ -266,6 +274,10 @@ impl Style {
             line_height_abs: self.line_height_abs,
             align: self.align,
             indent: self.indent,
+            emphasis: self.emphasis.clone(),
+            emphasis_color: self.emphasis_color,
+            emphasis_under: self.emphasis_under,
+            emphasis_left: self.emphasis_left,
             letter_spacing: self.letter_spacing,
             white_space: self.white_space,
             word_break: self.word_break,
@@ -480,8 +492,12 @@ fn set(style: &mut Style, parent: &Style, name: &str, value: &str, em: f32, rem:
             }
         }
         "text-indent" => {
-            if let Some(l) = len(&lower) {
-                style.indent = l;
+            if lower == "initial" {
+                style.indent = Some(Len::Base(0.0));
+            } else if lower == "unset" {
+                style.indent = parent.indent;
+            } else if let Some(l) = len(&lower) {
+                style.indent = Some(l);
             }
         }
         "letter-spacing" => {
@@ -534,6 +550,38 @@ fn set(style: &mut Style, parent: &Style, name: &str, value: &str, em: f32, rem:
             }
             if lower.contains("line-through") {
                 style.strike = true;
+            }
+        }
+        "text-emphasis" | "-webkit-text-emphasis" | "-epub-text-emphasis" => {
+            if let Some((mark, color)) = parse_emphasis(v, true) {
+                style.emphasis = mark;
+                style.emphasis_color = color;
+            }
+        }
+        "text-emphasis-style" | "-webkit-text-emphasis-style" | "-epub-text-emphasis-style" => {
+            if let Some((mark, _)) = parse_emphasis(v, false) {
+                style.emphasis = mark;
+            }
+        }
+        "text-emphasis-color" | "-webkit-text-emphasis-color" | "-epub-text-emphasis-color" => {
+            if let Some(color) = color(v) {
+                style.emphasis_color = color;
+            }
+        }
+        "text-emphasis-position"
+        | "-webkit-text-emphasis-position"
+        | "-epub-text-emphasis-position" => {
+            let (mut block, mut side) = (None, None);
+            for part in lower.split_ascii_whitespace() {
+                match part {
+                    "over" | "under" if block.is_none() => block = Some(part == "under"),
+                    "right" | "left" if side.is_none() => side = Some(part == "left"),
+                    _ => return,
+                }
+            }
+            if let Some(under) = block {
+                style.emphasis_under = under;
+                style.emphasis_left = side.unwrap_or(false);
             }
         }
         "display" => {
@@ -753,12 +801,27 @@ fn set(style: &mut Style, parent: &Style, name: &str, value: &str, em: f32, rem:
 }
 
 fn inherit_one(style: &mut Style, parent: &Style, name: &str) {
+    let name = name
+        .strip_prefix("-webkit-")
+        .or_else(|| name.strip_prefix("-epub-"))
+        .unwrap_or(name);
     match name {
         "color" => style.color = parent.color,
         "font-weight" => style.weight = parent.weight,
         "font-style" => style.italic = parent.italic,
         "font-family" => style.family = parent.family,
         "text-align" => style.align = parent.align,
+        "text-indent" => style.indent = parent.indent,
+        "text-emphasis" => {
+            style.emphasis = parent.emphasis.clone();
+            style.emphasis_color = parent.emphasis_color;
+        }
+        "text-emphasis-style" => style.emphasis = parent.emphasis.clone(),
+        "text-emphasis-color" => style.emphasis_color = parent.emphasis_color,
+        "text-emphasis-position" => {
+            style.emphasis_under = parent.emphasis_under;
+            style.emphasis_left = parent.emphasis_left;
+        }
         "word-break" => style.word_break = parent.word_break,
         "line-height" => {
             style.line_height = parent.line_height;
@@ -768,6 +831,77 @@ fn inherit_one(style: &mut Style, parent: &Style, name: &str) {
         "padding" => style.padding = parent.padding,
         _ => {}
     }
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(super) enum Emphasis {
+    #[default]
+    None,
+    Auto(bool),
+    Mark(&'static str),
+    Custom(std::sync::Arc<str>),
+}
+
+impl Emphasis {
+    pub(super) fn mark(&self, vertical: bool) -> &str {
+        match self {
+            Self::None => "",
+            Self::Auto(false) if vertical => "﹅",
+            Self::Auto(true) if vertical => "﹆",
+            Self::Auto(false) => "●",
+            Self::Auto(true) => "○",
+            Self::Mark(mark) => mark,
+            Self::Custom(mark) => mark,
+        }
+    }
+}
+
+fn parse_emphasis(v: &str, shorthand: bool) -> Option<(Emphasis, Option<Color32>)> {
+    use unicode_segmentation::UnicodeSegmentation;
+    let (mut fill, mut shape, mut mark, mut ink) = (None, None, None, None);
+    for token in split_ws_top(v) {
+        let lower = token.to_ascii_lowercase();
+        match lower.as_str() {
+            "filled" | "open" if fill.is_none() => fill = Some(lower == "open"),
+            "dot" | "circle" | "double-circle" | "triangle" | "sesame" if shape.is_none() => {
+                shape = Some(match lower.as_str() {
+                    "dot" => ["•", "◦"],
+                    "circle" => ["●", "○"],
+                    "double-circle" => ["◉", "◎"],
+                    "triangle" => ["▲", "△"],
+                    _ => ["﹅", "﹆"],
+                });
+            }
+            "none" if mark.is_none() => mark = Some(Emphasis::None),
+            _ if mark.is_none()
+                && token.len() >= 2
+                && matches!(token.as_bytes()[0], b'\'' | b'"')
+                && token.as_bytes()[0] == token.as_bytes()[token.len() - 1] =>
+            {
+                mark = Some(Emphasis::Custom(
+                    token[1..token.len() - 1]
+                        .graphemes(true)
+                        .next()
+                        .unwrap_or("")
+                        .into(),
+                ));
+            }
+            _ if shorthand && ink.is_none() => ink = Some(color(token)?),
+            _ => return None,
+        }
+    }
+    if mark.is_some() && (shape.is_some() || fill.is_some()) {
+        return None;
+    }
+    let mark = mark.or_else(|| {
+        shape
+            .map(|s| Emphasis::Mark(s[usize::from(fill.unwrap_or(false))]))
+            .or_else(|| fill.map(Emphasis::Auto))
+    });
+    if mark.is_none() && ink.is_none() {
+        return None;
+    }
+    Some((mark.unwrap_or_default(), ink.flatten()))
 }
 
 fn four<T: Copy>(p: &[T]) -> Option<Sides<T>> {

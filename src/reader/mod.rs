@@ -193,6 +193,7 @@ struct Settings {
     ko_sans: Option<String>,
     /// Where Korean lines may break: between syllables or at spaces.
     ko_breaks: layout::KoBreaks,
+    ko_indent: layout::KoIndent,
     /// Text whose style names no family is set in sans-serif.
     sans_default: bool,
     /// Normal body weight, remembered independently for each chosen family.
@@ -267,6 +268,7 @@ impl Default for Settings {
             ko_serif: None,
             ko_sans: None,
             ko_breaks: layout::KoBreaks::Auto,
+            ko_indent: layout::KoIndent::None,
             sans_default: false,
             body_weights: Default::default(),
             size: 20.0,
@@ -320,6 +322,12 @@ enum FontSlot {
     Serif,
     Sans,
     Kai,
+}
+
+struct FontDownload {
+    slot: FontSlot,
+    family: &'static str,
+    result: std::sync::mpsc::Receiver<Result<(), String>>,
 }
 
 /// Drop legacy places in `reader.json` when resetting the reader's saved places.
@@ -446,6 +454,8 @@ pub struct Reader {
     font_atlas_epoch: Option<u64>,
     images: images::Images,
     fonts: Option<fonts::Installed>,
+    font_download: Option<FontDownload>,
+    font_download_error: Option<(FontSlot, String)>,
     spine: usize,
     page: usize,
     target: Option<Target>,
@@ -595,6 +605,7 @@ impl Reader {
         ctx: &egui::Context,
     ) -> Result<Reader, String> {
         let epub = Arc::new(Epub::open(path)?);
+        let voice_slot = tts::VoiceSlot::for_book(traditional, epub.korean);
         let mut settings = Settings::load();
         let book_id = book_id
             .map(str::to_owned)
@@ -610,7 +621,7 @@ impl Reader {
             .or(imported_voice.as_ref())
             .map(|speech| {
                 let previous = settings.tts.clone();
-                settings.tts.use_speech(speech, traditional);
+                settings.tts.use_speech(speech, voice_slot);
                 previous
             });
         let pos = if let Some((spine, _)) = start {
@@ -680,7 +691,7 @@ impl Reader {
         let tts = tts::Tts::new(
             chapters.clone(),
             chapter_labels(&epub, &toc_labels),
-            traditional,
+            voice_slot,
             &epub.title,
             &book_id,
             ctx,
@@ -750,6 +761,8 @@ impl Reader {
             params: None,
             font_atlas_epoch: None,
             fonts: None,
+            font_download: None,
+            font_download_error: None,
             spine,
             page: 0,
             target: Some(Target::Offset(pos.offset)),
@@ -941,7 +954,11 @@ impl Reader {
         // A deliberate voice change in the reader supersedes the imported selection.
         let current = &self.settings.tts;
         if let Some(voice) = &self.imported_voice
-            && *voice != current.speech(current.source, self.traditional)
+            && *voice
+                != current.speech(
+                    current.source,
+                    tts::VoiceSlot::for_book(self.traditional, self.epub.korean),
+                )
         {
             if let Err(e) = hbook::forget_voice(&tts::book_dir(&self.epub.title, &self.book_id)) {
                 self.error = Some(e.to_string());
@@ -1058,6 +1075,24 @@ impl Reader {
     /// Fonts as chosen; reinstalled when the choice changes. `None` until the
     /// font scan is done and egui has the families.
     fn fonts_ready(&mut self, ctx: &egui::Context) -> Option<fonts::Installed> {
+        if let Some(download) = &self.font_download {
+            use std::sync::mpsc::TryRecvError;
+            let result = match download.result.try_recv() {
+                Ok(result) => Some(result),
+                Err(TryRecvError::Disconnected) => Some(Err("Font download stopped".into())),
+                Err(TryRecvError::Empty) => None,
+            };
+            if let Some(result) = result {
+                let download = self.font_download.take().unwrap();
+                match result {
+                    Ok(()) => {
+                        *self.font_setting_mut(download.slot) = Some(download.family.into());
+                        self.save_settings();
+                    }
+                    Err(error) => self.font_download_error = Some((download.slot, error)),
+                }
+            }
+        }
         let Some(fams) = fonts::families() else {
             ctx.request_repaint_after(std::time::Duration::from_millis(16));
             return None;
@@ -1090,6 +1125,39 @@ impl Reader {
             return None;
         }
         Some(f)
+    }
+
+    fn download_font(
+        &mut self,
+        ctx: &egui::Context,
+        slot: FontSlot,
+        font: &fonts::DownloadableFont,
+    ) {
+        let (send, result) = std::sync::mpsc::channel();
+        let family = font.family;
+        let model = font.model;
+        self.font_download = Some(FontDownload {
+            slot,
+            family,
+            result,
+        });
+        self.font_download_error = None;
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let result = model.ensure(&|_, _| {}).and_then(|dir| {
+                fonts::add_downloaded(&dir);
+                if fonts::families().is_some_and(|fams| {
+                    fams.iter()
+                        .any(|f| f.name.eq_ignore_ascii_case(family) && f.fits(true))
+                }) {
+                    Ok(())
+                } else {
+                    Err(format!("{family} could not be loaded"))
+                }
+            });
+            let _ = send.send(result);
+            ctx.request_repaint();
+        });
     }
 
     fn geometry(&self, area: Rect) -> Geometry {
@@ -1756,7 +1824,7 @@ impl Reader {
         // over while the popup is open (its + sends it with the note to make).
         if let Some(dict) = app_dict.popup_mut()
             && dict.cards.shown()
-            && dict.cards.cfg.ready()
+            && dict.cards.cfg.ready(self.epub.korean)
             && dict.cards.wants_audio()
         {
             if self.settings.tts.source == tts::Source::Azure
@@ -1998,6 +2066,7 @@ impl Reader {
                 vertical: self.settings.vertical,
                 popup: None,
                 ko_breaks: self.settings.ko_breaks,
+                ko_indent: self.settings.ko_indent,
             };
             // Not while a slider or the window edge is being dragged (toggling
             // horizontal/vertical switches immediately).
@@ -3455,6 +3524,7 @@ impl Reader {
                 self.settings.ko_serif.clone(),
                 self.settings.ko_sans.clone(),
                 self.settings.ko_breaks,
+                self.settings.ko_indent,
             );
             let before_para = self.settings.paragraph_spacing;
             let before_words = self.settings.words.clone();
@@ -3581,6 +3651,8 @@ impl Reader {
                         .filter(|s| !s.is_empty())
                         .unwrap_or_else(|| "App font".into());
                     let mut chosen = current.clone();
+                    let mut chose_installed = false;
+                    let mut download = None;
                     #[cfg(test)]
                     let mut item = None;
                     let combo = egui::ComboBox::from_id_salt(("reader-font", slot as u8))
@@ -3590,6 +3662,7 @@ impl Reader {
                         .show_ui(ui, |ui| {
                             if ui.selectable_label(current.is_none(), "Auto / Default").clicked() {
                                 chosen = None;
+                                chose_installed = true;
                             }
                             match &fams {
                                 None => {
@@ -3604,6 +3677,7 @@ impl Reader {
                                         let r = ui.selectable_label(sel, fam.label());
                                         if r.clicked() {
                                             chosen = Some(fam.name.clone());
+                                            chose_installed = true;
                                         }
                                         #[cfg(test)]
                                         if i == 2 {
@@ -3611,6 +3685,23 @@ impl Reader {
                                         }
                                         #[cfg(not(test))]
                                         let _ = i;
+                                    }
+                                    if korean && std::env::var_os("HANSTAT_NO_DOWNLOADS").is_none() {
+                                        for font in fonts::KOREAN_DOWNLOADS.iter().filter(|font| {
+                                            font.serif == serif && !f.iter().any(|fam| fam.name.eq_ignore_ascii_case(font.family))
+                                        }) {
+                                            let mb = font.model.total_size() as f32 / 1_000_000.0;
+                                            let label = format!("Download {} ({mb:.1} MB)", font.family);
+                                            if ui.add_enabled(self.font_download.is_none(), egui::Button::selectable(false, label))
+                                                .on_hover_ui(|ui| {
+                                                    ui.label(font.model.title);
+                                                    ui.hyperlink_to(font.model.licence, font.model.homepage);
+                                                })
+                                                .clicked()
+                                            {
+                                                download = Some(font);
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -3625,7 +3716,31 @@ impl Reader {
                     if chosen != current {
                         *self.font_setting_mut(slot) = chosen;
                     }
+                    if chose_installed {
+                        if self.font_download.as_ref().is_some_and(|d| d.slot == slot) {
+                            self.font_download = None;
+                        }
+                        if self.font_download_error.as_ref().is_some_and(|(s, _)| *s == slot) {
+                            self.font_download_error = None;
+                        }
+                    }
+                    if let Some(font) = download {
+                        self.download_font(ui.ctx(), slot, font);
+                    }
                     ui.end_row();
+                    if let Some(d) = self.font_download.as_ref().filter(|d| d.slot == slot) {
+                        ui.label("");
+                        ui.horizontal(|ui| {
+                            ui.spinner();
+                            ui.label(format!("Downloading {}…", d.family));
+                        });
+                        ui.end_row();
+                    }
+                    if let Some((_, error)) = self.font_download_error.as_ref().filter(|(s, _)| *s == slot) {
+                        ui.label("");
+                        ui.label("Font download failed").on_hover_text(error);
+                        ui.end_row();
+                    }
                 }
                 ui.label("Body text");
                 ui.horizontal(|ui| {
@@ -3689,10 +3804,32 @@ impl Reader {
                         .response
                         .on_hover_text("Where lines of Korean text may break");
                     ui.end_row();
+                    ui.label("Paragraph indent");
+                    let options = [
+                        (layout::KoIndent::None, "None"),
+                        (layout::KoIndent::EveryParagraph, "Every paragraph"),
+                        (layout::KoIndent::AfterHeading, "Except after headings"),
+                    ];
+                    let selected = options.iter().find(|(value, _)| *value == self.settings.ko_indent).unwrap().1;
+                    egui::ComboBox::from_id_salt("ko-indent")
+                        .selected_text(selected)
+                        .show_ui(ui, |ui| {
+                            for (value, label) in options {
+                                ui.selectable_value(&mut self.settings.ko_indent, value, label);
+                            }
+                        })
+                        .response
+                        .on_hover_text("Fallback for paragraphs without an EPUB indent. Except after headings also skips the chapter's first paragraph.");
+                    ui.end_row();
                 }
                 ui.label("Punctuation");
-                ui.checkbox(&mut self.settings.squeeze_punct, "Squeeze marks side by side")
-                    .on_hover_text("。」 and ，「 take one and a half characters' room instead of two, as most mainland and Hong Kong books set them");
+                if self.epub.korean {
+                    ui.checkbox(&mut self.settings.squeeze_punct, "Bracket and middle-dot spacing")
+                        .on_hover_text("Apply the Korean Layout Requirements for adjacent brackets and middle dots");
+                } else {
+                    ui.checkbox(&mut self.settings.squeeze_punct, "Squeeze marks side by side")
+                        .on_hover_text("。」 and ，「 take one and a half characters' room instead of two, as most mainland and Hong Kong books set them");
+                }
                 ui.end_row();
                 ui.label("Mixed text");
                 ui.checkbox(&mut self.settings.latin_gap, "Space around Latin and digits")
@@ -3839,6 +3976,7 @@ impl Reader {
                         self.settings.ko_serif.clone(),
                         self.settings.ko_sans.clone(),
                         self.settings.ko_breaks,
+                        self.settings.ko_indent,
                     )
                 || before_para != self.settings.paragraph_spacing
                 || before_words != self.settings.words

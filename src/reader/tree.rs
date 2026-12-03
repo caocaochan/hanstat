@@ -75,6 +75,7 @@ pub struct Block {
     pub spoiler: Option<u32>,
     /// An HTML heading element (`h1`–`h6`).
     pub heading: bool,
+    pub paragraph: bool,
 }
 
 /// Where a link goes.
@@ -299,6 +300,7 @@ pub fn build_doc(doc: &scraper::Html, ua: &RuleSet, author: &RuleSet, source: So
         id: None,
         spoiler: None,
         heading: false,
+        paragraph: false,
     };
     if let Some(body) = html
         .children()
@@ -657,6 +659,7 @@ impl Builder<'_> {
             id,
             spoiler,
             heading,
+            paragraph: el.value().name() == "p",
         };
         let mut run = Run::default();
         let mut link = None;
@@ -767,6 +770,7 @@ impl Builder<'_> {
                             id: el.value().id().map(str::to_owned),
                             spoiler: None,
                             heading: false,
+                            paragraph: false,
                         }));
                     } else {
                         run.atomic(Inline::Image {
@@ -795,6 +799,7 @@ impl Builder<'_> {
                         id: None,
                         spoiler: None,
                         heading: false,
+                        paragraph: false,
                     }));
                 }
                 return;
@@ -809,6 +814,7 @@ impl Builder<'_> {
                     id: None,
                     spoiler: None,
                     heading: false,
+                    paragraph: false,
                 }));
                 return;
             }
@@ -883,6 +889,7 @@ impl Builder<'_> {
                 id: None,
                 spoiler: None,
                 heading: false,
+                paragraph: false,
             };
             self.children(el, &style, sid, &mut scratch, &mut inner, link);
             // Content only; any blocks inside are flattened into the line.
@@ -946,6 +953,7 @@ impl Builder<'_> {
             id: None,
             spoiler: None,
             heading: false,
+            paragraph: false,
         };
         let mut inner = Run::default();
         let mut has_summary = false;

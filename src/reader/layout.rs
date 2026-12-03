@@ -62,6 +62,7 @@ pub(super) struct Params {
     pub(super) popup: Option<PopupColors>,
     /// Where lines of a Korean book may break.
     pub(super) ko_breaks: KoBreaks,
+    pub(super) ko_indent: KoIndent,
 }
 
 /// Where lines of Korean text may break (KLREQ §7.1.1, UAX #14 §8): between
@@ -76,6 +77,14 @@ pub(super) enum KoBreaks {
     Words,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(super) enum KoIndent {
+    #[default]
+    None,
+    EveryParagraph,
+    AfterHeading,
+}
+
 /// A letter of a Korean word: a Hangul syllable or a Hanja.
 fn ko_letter(c: char) -> bool {
     hanstat::dict::hangul::is_syllable(c) || hanstat::chars::is_han(c)
@@ -85,6 +94,23 @@ fn ko_letter(c: char) -> bool {
 /// Western marks, not CJK ones.
 fn western_mark(c: char) -> bool {
     matches!(c, '\u{2018}'..='\u{201F}' | '\u{2026}' | '\u{2014}')
+}
+
+fn emphasis_character(c: char) -> bool {
+    use unicode_general_category::{GeneralCategory::*, get_general_category};
+    use unicode_normalization::char::decompose_compatible;
+    match get_general_category(c) {
+        Control | Format | Unassigned | LineSeparator | ParagraphSeparator | SpaceSeparator => {
+            false
+        }
+        ClosePunctuation | ConnectorPunctuation | DashPunctuation | FinalPunctuation
+        | InitialPunctuation | OpenPunctuation | OtherPunctuation => {
+            let mut symbol = false;
+            decompose_compatible(c, |c| symbol |= "#%‰‱٪؉؊&⁊@§¶⁋⁓〽".contains(c));
+            symbol
+        }
+        _ => true,
+    }
 }
 
 /// A break between `a` and `b` falls inside a Korean word (no space).
@@ -292,6 +318,8 @@ pub(super) struct ChapterLayout {
     pub(super) vertical: bool,
     /// Content width used when laying out (for right-edge alignment in vertical mode).
     content_w: f32,
+    #[cfg(test)]
+    pub(super) ko_stats: KoStats,
 }
 
 impl ChapterLayout {
@@ -802,6 +830,48 @@ impl Atom {
     }
 }
 
+fn cluster_width(atoms: &[Atom]) -> f32 {
+    atoms[0].w
+        + atoms[1..]
+            .iter()
+            .take_while(|a| a.continuation)
+            .map(|a| a.w)
+            .sum::<f32>()
+}
+
+/// Keep conjoining jamo together in one upright cell. Preserve each source
+/// character's hit area, as the horizontal shaper does.
+fn vertical_hangul_clusters(atoms: &mut [Atom]) {
+    use hanstat::dict::hangul::{is_hangul, is_syllable};
+    use unicode_segmentation::UnicodeSegmentation;
+    if !atoms.iter().any(|a| is_hangul(a.ch) && !is_syllable(a.ch)) {
+        return;
+    }
+    let text: String = atoms.iter().map(|a| a.ch).collect();
+    let mut at = 0;
+    for cluster in text.graphemes(true) {
+        let count = cluster.chars().count();
+        let group = &mut atoms[at..at + count];
+        at += count;
+        if count < 2
+            || !is_hangul(group[0].ch)
+            || !group.iter().all(|a| {
+                a.kind == AKind::Char
+                    && a.style == group[0].style
+                    && a.ruby == group[0].ruby
+                    && matches!(a.vert, VertGlyph::Upright { .. })
+            })
+        {
+            continue;
+        }
+        let part = group[0].w / count as f32;
+        for (i, a) in group.iter_mut().enumerate() {
+            a.w = part;
+            a.continuation = i != 0;
+        }
+    }
+}
+
 const NO_SRC: u32 = u32::MAX;
 /// A character set side by side with the one before it ([`Atom::tcy`]).
 const TCY_REST: u8 = u8::MAX;
@@ -812,6 +882,9 @@ const TCY_REST: u8 = u8::MAX;
 /// Traditional fonts centre 。，、.
 const OPEN_PUNCT: &str = "「『（《【〔〈‘“［｛〖〘";
 const CLOSE_PUNCT: &str = "」』）》】〕〉’”］｝〗〙。，、；：．！？";
+const KO_OPEN: &str = "（｛［〔《「『〈【‘“([{";
+const KO_CLOSE: &str = "）｝］〕》」』〉】’”)]}";
+const KO_MIDDLE: &str = "·:;：；";
 
 /// How a punctuation mark may be squeezed: `(opening, room)`, `room` being
 /// its blank part that can go.
@@ -856,6 +929,9 @@ struct FlowState {
     meta: Option<LineMeta>,
     /// Headings the flow is in.
     heading_depth: u32,
+    ko_after_heading: bool,
+    ko_paragraph_seen: bool,
+    has_emphasis: bool,
     /// The body text's line pitch: lines of it after a heading, picture or
     /// rule go back on a grid of this pitch, so facing pages line up.
     grid: Option<f32>,
@@ -863,6 +939,61 @@ struct FlowState {
     offgrid: bool,
     /// The bottom of the last unit.
     last_bottom: f32,
+    #[cfg(test)]
+    ko_stats: KoStats,
+    #[cfg(test)]
+    record_ko_stats: bool,
+}
+
+#[cfg(test)]
+#[derive(Default)]
+pub(super) struct KoStats {
+    ratios: Vec<f32>,
+    lines: usize,
+    loose: usize,
+    mid_word: usize,
+    consecutive_runs: usize,
+    longest_run: usize,
+    wrapped_single_syllables: usize,
+    last_syllables: std::collections::BTreeMap<usize, usize>,
+}
+
+#[cfg(test)]
+impl KoStats {
+    pub(super) fn report(&self) -> serde_json::Value {
+        let mut ratios = self.ratios.clone();
+        ratios.sort_unstable_by(f32::total_cmp);
+        serde_json::json!({
+            "lines": self.lines,
+            "loose_lines": self.loose,
+            "word_gap_count": ratios.len(),
+            "word_gap_max": ratios.last(),
+            "word_gap_p95": ratios.get((ratios.len() * 95).div_ceil(100).saturating_sub(1)),
+            "word_gap_min": ratios.first(),
+            "mid_word_breaks": self.mid_word,
+            "consecutive_runs": self.consecutive_runs,
+            "longest_run": self.longest_run,
+            "wrapped_single_syllables": self.wrapped_single_syllables,
+            "last_line_syllables": self.last_syllables,
+        })
+    }
+
+    fn line(&mut self, atoms: &[Atom], gaps: &[f32], remaining: Option<f32>) {
+        if !atoms.iter().any(|a| a.kind == AKind::Char) {
+            return;
+        }
+        self.lines += 1;
+        self.loose +=
+            usize::from(remaining.is_some_and(|room| room - gaps.iter().sum::<f32>() > 0.1));
+        self.ratios.extend(
+            atoms
+                .iter()
+                .zip(gaps)
+                .enumerate()
+                .filter(|(i, _)| ko_space(atoms, *i))
+                .map(|(_, (a, gap))| (a.w - a.sq_r + gap) / a.w),
+        );
+    }
 }
 
 struct BlockFrame {
@@ -961,6 +1092,17 @@ impl LayoutWork {
         };
         if self.stack.is_empty() {
             flow.state.grid = flow.grid_pitch();
+            #[cfg(test)]
+            {
+                flow.state.record_ko_stats =
+                    ch.korean && std::env::var("READER_STATS").as_deref() == Ok("1");
+            }
+            flow.state.has_emphasis = ch.korean
+                && p.popup.is_none()
+                && ch
+                    .styles
+                    .iter()
+                    .any(|s| !s.emphasis.mark(p.vertical).is_empty());
             let inline_len = if p.vertical { p.page_h } else { p.content_w };
             self.stack
                 .push(flow.start_block(&ch.root, 0.0, inline_len, None));
@@ -993,7 +1135,7 @@ impl LayoutWork {
                     frame.next_child += 1;
                 }
                 Some(Child::Inline(items)) => {
-                    flow.inline(items, block.style, x, width, frame.first_inline, spoiler);
+                    flow.inline(items, block, x, width, frame.first_inline, spoiler);
                     frame.first_inline = false;
                     frame.next_child += 1;
                 }
@@ -1076,6 +1218,8 @@ fn finish(mut f: FlowState, page_block: f32, vertical: bool, content_w: f32) -> 
         han_total: f.han,
         vertical,
         content_w,
+        #[cfg(test)]
+        ko_stats: f.ko_stats,
     }
 }
 
@@ -1248,38 +1392,17 @@ fn latin_alnum(c: char) -> bool {
 /// In vertical text, a character of a run set sideways (or side by side in
 /// one cell): anything not upright in vertical text, such as Latin letters,
 /// digits and ASCII punctuation (CSS `text-orientation: mixed`).
-fn sideways_in_vertical(c: char) -> bool {
-    !is_upright_vertical(c) && !c.is_whitespace() && !matches!(c, '\u{FFFC}' | '\n')
+fn sideways_in_vertical(c: char, korean: bool) -> bool {
+    !is_upright_vertical(c)
+        && !(korean && hanstat::dict::hangul::is_hangul(c))
+        && !c.is_whitespace()
+        && !matches!(c, '\u{FFFC}' | '\n')
 }
 
 /// Whether justification may widen the gap between `a` and `b`: around
 /// Chinese, after a space and beside pictures, never inside a Latin word or
 /// number (CLREQ 6.2.3).
 fn gap_opens(a: &Atom, b: &Atom) -> bool {
-    gap_opens_in(a, b, false)
-}
-
-/// [`gap_opens`]; in Korean text (`korean`) also between the letters of a
-/// word ([`Flow::spread`] decides how much), and not beside curly quotes,
-/// the ellipsis or the dash, which are Western marks there.
-fn gap_opens_in(a: &Atom, b: &Atom, korean: bool) -> bool {
-    if korean {
-        if b.continuation
-            || b.tcy == TCY_REST
-            || paired(a, b)
-            || (a.ruby.is_some() && a.ruby == b.ruby)
-            || a.sq_r > 0.0
-            || b.sq_l > 0.0
-        {
-            return false;
-        }
-        return a.kind != AKind::Char
-            || b.kind != AKind::Char
-            || a.ch == ' '
-            || mid_word(a, b)
-            || (cjk(a.ch) && !western_mark(a.ch) && !ko_letter(a.ch))
-            || (cjk(b.ch) && !western_mark(b.ch) && !ko_letter(b.ch));
-    }
     if b.continuation
         || b.tcy == TCY_REST
         || paired(a, b)
@@ -1295,6 +1418,23 @@ fn gap_opens_in(a: &Atom, b: &Atom, korean: bool) -> bool {
         || (b.tcy != TCY_REST && (a.tcy != 0 || b.tcy != 0))
         || cjk(a.ch)
         || cjk(b.ch)
+}
+
+/// KLREQ 7.2.2. Word spaces adjacent to punctuation stay at their natural width.
+fn ko_space(atoms: &[Atom], i: usize) -> bool {
+    let word = |a: &Atom| {
+        a.kind == AKind::Char && (a.ch.is_alphanumeric() || a.continuation || ko_letter(a.ch))
+    };
+    i > 0
+        && atoms[i].ch == ' '
+        && atoms[i].w > 0.0
+        && word(&atoms[i - 1])
+        && atoms.get(i + 1).is_some_and(|a| !a.continuation && word(a))
+        && atoms[i].ruby.is_none()
+}
+
+fn ko_letter_gap(a: &Atom, b: &Atom) -> bool {
+    !b.continuation && !paired(a, b) && !(a.ruby.is_some() && a.ruby == b.ruby) && mid_word(a, b)
 }
 
 pub(super) fn cjk(c: char) -> bool {
@@ -1423,54 +1563,70 @@ impl Flow<'_, '_> {
         }
     }
 
+    fn emphasis_galley(&mut self, a: &Atom) -> Option<Arc<Galley>> {
+        let s = self.style(a.style);
+        let mark = s.emphasis.mark(self.p.vertical);
+        if mark.is_empty()
+            || a.kind != AKind::Char
+            || a.continuation
+            || a.tcy == TCY_REST
+            || !emphasis_character(a.ch)
+        {
+            return None;
+        }
+        let mut s = s.clone();
+        s.font *= 0.5;
+        s.color = s.emphasis_color.or(s.color);
+        s.underline = false;
+        s.strike = false;
+        let mut fmt = self.format_of(&s, 0.0, false);
+        fmt.extra_letter_spacing = 0.0;
+        let mut job = LayoutJob::default();
+        job.append(mark, 0.0, fmt);
+        job.wrap.max_width = f32::INFINITY;
+        Some(self.fonts.layout_job(job))
+    }
+
     /// Justify a Korean line (KLREQ §7.2): word spaces first, up to half
     /// a space more where lines break between syllables (or a whole space
     /// where they break only at spaces), then the rest between the letters
-    /// of words (at most 0.03 em each at spaces only); what is left goes to
-    /// the spaces again. Never beside brackets or other marks.
+    /// of words (at most 0.03 em each at spaces only). Leave room that can't
+    /// be filled within these limits at the end of the line.
     fn spread_korean(&self, atoms: &[Atom], syllables: bool, room: f32, gaps: &mut [f32]) {
-        let n = atoms.len();
-        let spaces: Vec<usize> = (0..n - 1)
-            .filter(|&i| atoms[i].ch == ' ' && gap_opens_in(&atoms[i], &atoms[i + 1], true))
-            .collect();
-        let letters: Vec<usize> = (0..n - 1)
-            .filter(|&i| {
-                mid_word(&atoms[i], &atoms[i + 1]) && gap_opens_in(&atoms[i], &atoms[i + 1], true)
-            })
-            .collect();
         let mut left = room;
-        let space_w = |i: usize| atoms[i].w.max(self.p.base * 0.25);
         // Word spaces, to their limit.
         let cap = if syllables { 0.5 } else { 1.0 };
-        let space_room: f32 = spaces.iter().map(|&i| space_w(i) * cap).sum();
+        let spaces = || {
+            atoms
+                .iter()
+                .enumerate()
+                .filter(|(i, _)| ko_space(atoms, *i))
+        };
+        let space_room = spaces().map(|(_, a)| a.w).sum::<f32>() * cap;
         if space_room > 0.0 {
             let k = (left / space_room).min(1.0);
-            for &i in &spaces {
-                gaps[i] = space_w(i) * cap * k;
+            for (i, a) in spaces() {
+                gaps[i] = a.w * cap * k;
             }
             left -= space_room * k;
         }
         // Between the letters of words.
-        if left > 0.01 && !letters.is_empty() {
-            let each = left / letters.len() as f32;
+        if left > 0.01 {
+            let letters = || {
+                atoms
+                    .windows(2)
+                    .enumerate()
+                    .filter(|(_, a)| ko_letter_gap(&a[0], &a[1]))
+            };
+            let count = letters().count();
+            let each = left / count.max(1) as f32;
             let each = if syllables {
                 each.min(MAX_GAP * self.p.base)
             } else {
                 each.min(0.03 * self.p.base)
             };
-            for &i in &letters {
+            for (i, _) in letters() {
                 gaps[i] += each;
-            }
-            left -= each * letters.len() as f32;
-        }
-        // The rest: the line is loose, its spaces wider still, unless that
-        // would leave holes (then it stays ragged).
-        if left > 0.01 && !spaces.is_empty() {
-            let each = left / spaces.len() as f32;
-            if each <= MAX_GAP * self.p.base * 4.0 {
-                for &i in &spaces {
-                    gaps[i] += each;
-                }
             }
         }
     }
@@ -1623,22 +1779,26 @@ impl Flow<'_, '_> {
         if let Some(cached) = self.state.vert_cache.get(&(ch, st)) {
             return cached.clone();
         }
+        let mut buf = [0u8; 4];
+        let entry = self.upright_galley(ch.encode_utf8(&mut buf), st, ch);
+        self.state.vert_cache.insert((ch, st), entry.clone());
+        entry
+    }
+
+    fn upright_galley(&mut self, text: &str, st: StyleId, first: char) -> VertCacheEntry {
         let s = self.ch.styles[st as usize].clone();
-        let kai = self.kai_italic(&s, ch);
+        let kai = self.kai_italic(&s, first);
         let mut job = LayoutJob::default();
         let mut fmt = self.vert_format_of(&s, 0.0, kai);
         fmt.extra_letter_spacing = 0.0;
-        let mut buf = [0u8; 4];
-        job.append(ch.encode_utf8(&mut buf), 0.0, fmt);
+        job.append(text, 0.0, fmt);
         job.wrap.max_width = f32::INFINITY;
         let g = self.fonts.layout_job(job);
         let faux = self
             .family_of(&s, kai)
             .faux
             .then(|| (g.clone(), vec2((self.font_px(&s) * 0.035).max(0.5), 0.0)));
-        let entry = (g, faux);
-        self.state.vert_cache.insert((ch, st), entry.clone());
-        entry
+        (g, faux)
     }
 
     fn font_px(&self, s: &Style) -> f32 {
@@ -2077,6 +2237,7 @@ impl Flow<'_, '_> {
         let s = self.style(b.style).clone();
         if b.heading {
             self.state.heading_depth = self.state.heading_depth.saturating_sub(1);
+            self.state.ko_after_heading = true;
         }
         let BlockFrame {
             left,
@@ -2616,13 +2777,14 @@ impl Flow<'_, '_> {
     fn inline(
         &mut self,
         items: &[Inline],
-        block_style: StyleId,
+        block: &Block,
         x0: f32,
         w: f32,
         first: bool,
         spoiler: Option<u32>,
     ) {
         let ch = self.ch;
+        let block_style = block.style;
         let bs = ch.styles[block_style as usize].clone();
         let vertical = self.p.vertical;
         // Atoms.
@@ -2819,23 +2981,32 @@ impl Flow<'_, '_> {
         }
         if vertical {
             self.vertical_latin(&mut atoms);
+            if ch.korean {
+                vertical_hangul_clusters(&mut atoms);
+            }
         }
         self.measure_runs(&mut atoms);
-        // Punctuation side by side shares room (CLREQ 6.3.2.2): a closing
-        // mark gives up its blank half, or else the opening mark after it.
-        let classes: Vec<PunctClass> = if self.p.squeeze_punct {
+        let mut classes: Vec<PunctClass> = if self.p.squeeze_punct {
             atoms.iter().map(|a| self.punct_class(a)).collect()
         } else {
             vec![None; atoms.len()]
         };
-        for i in 1..atoms.len() {
-            let (Some(ca), Some(cb)) = (classes[i - 1], classes[i]) else {
-                continue;
-            };
-            if !ca.0 && atoms[i - 1].sq_r == 0.0 {
-                atoms[i - 1].sq_r = ca.1;
-            } else if cb.0 && atoms[i].sq_l == 0.0 {
-                atoms[i].sq_l = cb.1;
+        if ch.korean {
+            if self.p.squeeze_punct {
+                self.ko_punctuation(&mut atoms, &classes);
+            }
+            classes.fill(None);
+        } else {
+            // CLREQ 6.3.2.2. Adjacent punctuation shares its blank halves.
+            for i in 1..atoms.len() {
+                let (Some(ca), Some(cb)) = (classes[i - 1], classes[i]) else {
+                    continue;
+                };
+                if !ca.0 && atoms[i - 1].sq_r == 0.0 {
+                    atoms[i - 1].sq_r = ca.1;
+                } else if cb.0 && atoms[i].sq_l == 0.0 {
+                    atoms[i].sq_l = cb.1;
+                }
             }
         }
         // A quarter em between Chinese and Latin letters or digits (CLREQ
@@ -2854,7 +3025,7 @@ impl Flow<'_, '_> {
                     let fp = self
                         .font_px(self.style(a.style))
                         .max(self.font_px(self.style(b.style)));
-                    atoms[i].space = fp * 0.25;
+                    atoms[i].space += fp * 0.25;
                 }
             }
         }
@@ -2877,8 +3048,35 @@ impl Flow<'_, '_> {
             return;
         }
         let wraps = bs.white_space.wraps();
+        let text_paragraph = ch.korean
+            && first
+            && block.paragraph
+            && atoms
+                .iter()
+                .any(|a| a.kind == AKind::Char && !a.ch.is_whitespace());
+        let fallback_indent = text_paragraph
+            && match self.p.ko_indent {
+                KoIndent::None => false,
+                KoIndent::EveryParagraph => true,
+                KoIndent::AfterHeading => {
+                    self.state.ko_paragraph_seen && !self.state.ko_after_heading
+                }
+            };
+        if text_paragraph {
+            self.state.ko_paragraph_seen = true;
+            self.state.ko_after_heading = false;
+        }
         let indent = if first {
-            bs.indent.px(self.p.base, w)
+            bs.indent.map_or_else(
+                || {
+                    if fallback_indent {
+                        self.font_px(&bs)
+                    } else {
+                        0.0
+                    }
+                },
+                |len| len.px(self.p.base, w),
+            )
         } else {
             0.0
         };
@@ -2910,6 +3108,8 @@ impl Flow<'_, '_> {
             korean,
             can_break,
         );
+        #[cfg(test)]
+        let mut mid_word_run = 0;
         for (line_no, line) in plan.into_iter().enumerate() {
             let LinePlan {
                 start,
@@ -2919,6 +3119,30 @@ impl Flow<'_, '_> {
             } = line;
             let last_line = next >= n;
             let forced = end != next;
+            #[cfg(test)]
+            if self.state.record_ko_stats {
+                let stats = &mut self.state.ko_stats;
+                if !last_line && !forced && end > start && mid_word(&atoms[end - 1], &atoms[end]) {
+                    mid_word_run += 1;
+                    stats.mid_word += 1;
+                    stats.consecutive_runs += usize::from(mid_word_run == 2);
+                    stats.longest_run = stats.longest_run.max(mid_word_run);
+                } else {
+                    mid_word_run = 0;
+                }
+                if last_line
+                    && atoms
+                        .iter()
+                        .any(|a| hanstat::dict::hangul::is_syllable(a.ch))
+                {
+                    let syllables = atoms[start..end]
+                        .iter()
+                        .filter(|a| hanstat::dict::hangul::is_syllable(a.ch))
+                        .count();
+                    *stats.last_syllables.entry(syllables).or_default() += 1;
+                    stats.wrapped_single_syllables += usize::from(syllables == 1 && line_no > 0);
+                }
+            }
             // Anchors of this line.
             while anchor_iter
                 .peek()
@@ -2931,7 +3155,20 @@ impl Flow<'_, '_> {
             let justify_ok = !(last_line || forced);
             let squeezed = (shrink > 0.0).then(|| {
                 let mut line = atoms[start..end].to_vec();
-                compress(&mut line, &classes[start..end], shrink);
+                if korean == Some(false) {
+                    let room: f32 = (0..line.len())
+                        .filter(|&i| ko_space(&line, i))
+                        .map(|i| line[i].w)
+                        .sum();
+                    let ratio = (shrink / room).min(0.2);
+                    for i in 0..line.len() {
+                        if ko_space(&line, i) {
+                            line[i].sq_r = line[i].w * ratio;
+                        }
+                    }
+                } else {
+                    compress(&mut line, &classes[start..end], shrink);
+                }
                 line
             });
             let line_atoms: &[Atom] = squeezed.as_deref().unwrap_or(&atoms[start..end]);
@@ -2979,13 +3216,60 @@ impl Flow<'_, '_> {
         }
     }
 
+    /// KLREQ 7.3.3. Treat the font's measured blank halves as part of the gap.
+    fn ko_punctuation(&self, atoms: &mut [Atom], classes: &[PunctClass]) {
+        let mark = |a: &Atom, chars: &str| {
+            a.kind == AKind::Char && a.ruby.is_none() && a.tcy == 0 && chars.contains(a.ch)
+        };
+        for i in 1..atoms.len() {
+            let (left, right) = atoms.split_at_mut(i);
+            let (a, preceding) = left.split_last_mut().unwrap();
+            let (b, rest) = right.split_first_mut().unwrap();
+            if a.kind != AKind::Char
+                || b.kind != AKind::Char
+                || a.ch.is_whitespace()
+                || b.ch.is_whitespace()
+            {
+                continue;
+            }
+            let closing = mark(a, KO_CLOSE);
+            let opening = mark(b, KO_OPEN);
+            if !closing && !opening {
+                continue;
+            }
+            let after = classes[i - 1].filter(|c| !c.0).map_or(0.0, |c| c.1);
+            let before = classes[i].filter(|c| c.0).map_or(0.0, |c| c.1);
+            let em = || {
+                self.font_px(self.style(a.style))
+                    .max(self.font_px(self.style(b.style)))
+            };
+            if (closing && opening)
+                || (closing && mark(b, KO_MIDDLE))
+                || (mark(a, KO_MIDDLE) && opening)
+            {
+                a.sq_r = after;
+                b.sq_l = before;
+                b.space = em() * if closing && opening { 0.5 } else { 0.25 };
+            } else if opening && mark(a, KO_OPEN) {
+                b.sq_l = before;
+            } else if closing && mark(b, KO_CLOSE) {
+                a.sq_r = after;
+            } else if opening && rest.first().is_some_and(|c| mark(c, KO_OPEN)) {
+                b.space = (em() * 0.5 - before).max(0.0);
+            } else if closing && preceding.last().is_some_and(|c| mark(c, KO_CLOSE)) {
+                b.space = (em() * 0.5 - after).max(0.0);
+            }
+        }
+    }
+
     /// Vertical text: runs of Latin letters, digits and ASCII punctuation
     /// are set sideways; one or two letters or digits alone, and short runs
     /// the book marks `text-combine-upright`, side by side in one cell.
     fn vertical_latin(&mut self, atoms: &mut [Atom]) {
+        let korean = self.ch.korean;
         let mut i = 0;
         while i < atoms.len() {
-            if atoms[i].kind != AKind::Char || !sideways_in_vertical(atoms[i].ch) {
+            if atoms[i].kind != AKind::Char || !sideways_in_vertical(atoms[i].ch, korean) {
                 i += 1;
                 continue;
             }
@@ -2996,11 +3280,11 @@ impl Flow<'_, '_> {
                 let joins = b.kind == AKind::Char
                     && b.ruby == atoms[i].ruby
                     && self.style(b.style).combine == combine
-                    && (sideways_in_vertical(b.ch)
+                    && (sideways_in_vertical(b.ch, korean)
                         || (b.ch == ' '
                             && !combine
                             && atoms.get(j + 1).is_some_and(|c| {
-                                c.kind == AKind::Char && sideways_in_vertical(c.ch)
+                                c.kind == AKind::Char && sideways_in_vertical(c.ch, korean)
                             })));
                 if !joins {
                     break;
@@ -3065,6 +3349,14 @@ impl Flow<'_, '_> {
         let avail = w - indent;
         let syllables = self.ch.korean && self.ko_syllables(bs);
         let (gaps, shift) = self.spread(atoms, bs.align, syllables, justify_ok, natural, avail);
+        #[cfg(test)]
+        if self.state.record_ko_stats {
+            self.state.ko_stats.line(
+                atoms,
+                &gaps,
+                (justify_ok && bs.align == Align::Justify).then_some(avail - natural),
+            );
+        }
         // Positions.
         let xs = positions(atoms, &gaps, x0 + indent + shift);
         // Segments: runs of text laid out as one galley, between images,
@@ -3222,6 +3514,32 @@ impl Flow<'_, '_> {
                 above = above.max(s.ascent + rubies[r].thickness + 1.0);
             }
         }
+        let mut marks = Vec::new();
+        if self.state.has_emphasis {
+            for s in &out {
+                let Some(base_galley) = &s.galley else {
+                    continue;
+                };
+                for i in s.atoms.0..s.atoms.1 {
+                    let a = &atoms[i];
+                    let Some(galley) = self.emphasis_galley(a) else {
+                        continue;
+                    };
+                    let y = if self.style(a.style).emphasis_under {
+                        let y = base_galley.size().y - s.base + s.sub_shift;
+                        below = below.max(y + galley.size().y);
+                        y
+                    } else {
+                        let ruby = s.ruby.map_or(0.0, |r| rubies[r].thickness);
+                        let y = s.sub_shift - s.ascent - ruby - galley.size().y;
+                        above = above.max(-y);
+                        y
+                    };
+                    let x = xs[i] + (cluster_width(&atoms[i..]) - galley.size().x) * 0.5;
+                    marks.push((pos2(x, y), galley));
+                }
+            }
+        }
         // Emit.
         self.flush_margin();
         self.snap_to_grid();
@@ -3281,6 +3599,14 @@ impl Flow<'_, '_> {
                 faux: s.faux,
             });
         }
+        self.state
+            .items
+            .extend(marks.into_iter().map(|(pos, galley)| Item::Text {
+                pos: pos + vec2(0.0, baseline_y),
+                galley,
+                angle: 0.0,
+                faux: None,
+            }));
         let bottom = baseline_y + below;
         // Links.
         let unit = self.state.units.len();
@@ -3385,6 +3711,14 @@ impl Flow<'_, '_> {
         let avail = h - indent;
         let syllables = self.ch.korean && self.ko_syllables(bs);
         let (gaps, shift) = self.spread(atoms, bs.align, syllables, justify_ok, natural, avail);
+        #[cfg(test)]
+        if self.state.record_ko_stats {
+            self.state.ko_stats.line(
+                atoms,
+                &gaps,
+                (justify_ok && bs.align == Align::Justify).then_some(avail - natural),
+            );
+        }
         // Inline (top-to-bottom) positions.
         let ys = positions(atoms, &gaps, y0 + indent + shift);
         // Column width around its vertical centerline: `right_half` is toward
@@ -3422,6 +3756,32 @@ impl Flow<'_, '_> {
                 right_half = right_half.max(base_fp * 0.5 + rubies[r].thickness + 1.5);
             }
         }
+        let mut marks = Vec::new();
+        if self.state.has_emphasis {
+            for (i, a) in atoms.iter().enumerate() {
+                let Some(galley) = self.emphasis_galley(a) else {
+                    continue;
+                };
+                let s = self.style(a.style);
+                let base = self.font_px(s) * 0.5;
+                let x = if s.emphasis_left {
+                    let edge = base + galley.size().x;
+                    left_half = left_half.max(edge);
+                    -edge
+                } else {
+                    let ruby = a.ruby.map_or(0.0, |r| rubies[r].thickness + 1.0);
+                    right_half = right_half.max(base + ruby + galley.size().x);
+                    base + ruby
+                };
+                marks.push((
+                    pos2(
+                        x,
+                        ys[i] + (cluster_width(&atoms[i..]) - galley.size().y) * 0.5,
+                    ),
+                    galley,
+                ));
+            }
+        }
         self.flush_margin();
         self.snap_to_grid();
         let b_start = self.state.y;
@@ -3429,6 +3789,14 @@ impl Flow<'_, '_> {
         let b_end = b_center + left_half;
         let cx = -b_center;
         let first_item = self.state.items.len();
+        self.state
+            .items
+            .extend(marks.into_iter().map(|(pos, galley)| Item::Text {
+                pos: pos + vec2(cx, 0.0),
+                galley,
+                angle: 0.0,
+                faux: None,
+            }));
 
         // Emit upright chars, rotated sideways runs, and inline images.
         let mut i = 0;
@@ -3494,9 +3862,18 @@ impl Flow<'_, '_> {
             }
             match a.vert {
                 VertGlyph::Upright { ch, dx, dy } => {
+                    let mut end = i + 1;
                     if ch != ' ' && ch != '\u{3000}' {
                         let fp = self.font_px(self.style(a.style));
-                        let (g, faux) = self.vert_galley(ch, a.style);
+                        while end < atoms.len() && atoms[end].continuation {
+                            end += 1;
+                        }
+                        let (g, faux) = if end == i + 1 {
+                            self.vert_galley(ch, a.style)
+                        } else {
+                            let text: String = atoms[i..end].iter().map(|a| a.ch).collect();
+                            self.upright_galley(&text, a.style, ch)
+                        };
                         let gx = cx - g.size().x * 0.5 + dx * fp;
                         let gy = ys[i] + (fp - g.size().y) * 0.5 + dy * fp;
                         self.state.items.push(Item::Text {
@@ -3506,7 +3883,7 @@ impl Flow<'_, '_> {
                             faux,
                         });
                     }
-                    i += 1;
+                    i = end;
                 }
                 VertGlyph::Sideways(_) => {
                     let mut j = i + 1;
@@ -3797,6 +4174,7 @@ fn plan_lines(
         natural: f64,
         min: f64,
         gaps: usize,
+        stretch: f64,
         letters: usize,
         visible: usize,
     }
@@ -3809,20 +4187,30 @@ fn plan_lines(
             m.visible = i + 1;
         }
         m.natural += advance;
-        m.min += advance - (punct_room(a, classes[i]) + a.space * 0.5) as f64;
-        m.gaps += usize::from(
-            i > 0
-                && match korean {
-                    None => gap_opens(&atoms[i - 1], a),
-                    // At spaces only, the letters of a word get next to
-                    // nothing ([`Flow::spread`]).
-                    Some(syllables) => {
-                        gap_opens_in(&atoms[i - 1], a, true)
-                            && (syllables || !mid_word(&atoms[i - 1], a))
-                    }
-                },
-        );
-        m.letters += usize::from(a.kind == AKind::Char && a.ch.is_alphanumeric());
+        match korean {
+            None => {
+                m.min += advance - (punct_room(a, classes[i]) + a.space * 0.5) as f64;
+                m.gaps += usize::from(i > 0 && gap_opens(&atoms[i - 1], a));
+                m.letters += usize::from(a.kind == AKind::Char && a.ch.is_alphanumeric());
+            }
+            Some(syllables) => {
+                let space = ko_space(atoms, i);
+                m.min += advance
+                    - if justify && !syllables && space {
+                        f64::from(a.w) * 0.2
+                    } else {
+                        0.0
+                    };
+                if space {
+                    m.stretch += f64::from(a.w) * if syllables { 0.5 } else { 1.0 };
+                }
+                if i > 0 && ko_letter_gap(&atoms[i - 1], a) {
+                    m.gaps += 1;
+                }
+                m.letters +=
+                    usize::from(a.kind == AKind::Char && hanstat::dict::hangul::is_syllable(a.ch));
+            }
+        }
         sums.push(m);
     }
     let mut lines = Vec::new();
@@ -3859,18 +4247,25 @@ fn plan_lines(
             let avail = measure(i);
             let candidates = &breaks[k + 1..];
             let count = candidates.partition_point(|&j| {
-                (sums[visible(i, j)].min - sums[i].min) as f32 - atoms[i].space * 0.5
-                    <= avail + 0.01
+                let leading_gap = atoms[i].space * if korean.is_some() { 1.0 } else { 0.5 };
+                (sums[visible(i, j)].min - sums[i].min) as f32 - leading_gap <= avail + 0.01
             });
             let mut best = f64::INFINITY;
             for b in (k + 1..=k + count).rev().take(8) {
                 let j = breaks[b];
                 let room = avail - natural(i, j);
                 let gaps = sums[visible(i, j)].gaps.saturating_sub(sums[i + 1].gaps);
+                let stretch = match korean {
+                    None => gaps as f32 * em * MAX_GAP,
+                    Some(syllables) => {
+                        (sums[visible(i, j)].stretch - sums[i].stretch) as f32
+                            + gaps as f32 * em * if syllables { MAX_GAP } else { 0.03 }
+                    }
+                };
                 let badness = if j == end
                     && i != start
                     && sums[j].letters - sums[i].letters == 1
-                    && justify
+                    && (justify || korean.is_some())
                 {
                     100.0
                 } else if room < -0.01 {
@@ -3878,8 +4273,9 @@ fn plan_lines(
                     0.35 * (room / em).powi(2)
                 } else if j == end || !justify {
                     0.0
-                } else if room <= gaps as f32 * em * MAX_GAP + 0.01 {
-                    (room / (em * MAX_GAP * gaps.max(1) as f32)).powi(2)
+                } else if room <= stretch + 0.01 {
+                    let floor = if korean.is_some() { 0.01 } else { em * MAX_GAP };
+                    (room / stretch.max(floor)).powi(2)
                 } else {
                     2.0 + (room / em).powi(2)
                 };
@@ -3899,7 +4295,7 @@ fn plan_lines(
                     best = score;
                     choices[k] = Some(b);
                 }
-                if !justify {
+                if !justify && korean.is_none() {
                     break;
                 }
             }
@@ -4136,6 +4532,7 @@ mod tests {
             vertical: false,
             popup: None,
             ko_breaks: KoBreaks::Auto,
+            ko_indent: Default::default(),
         };
         let mut images = Images::with_source("test", Arc::new(|_: &str| None));
         let l = if sliced {
@@ -4390,8 +4787,8 @@ mod tests {
         // Hangul is not Latin: no Chinese–Latin gap inside 加減하다.
         assert!(!latin_alnum('하') && latin_alnum('a'));
         // Justification never widens beside the Western marks in Korean.
-        assert!(!gap_opens_in(&atom('…'), &atom('그'), true));
-        assert!(gap_opens_in(&atom('해'), &atom('리'), true));
+        assert!(!ko_space(&[atom('…'), atom(' '), atom('그')], 1));
+        assert!(ko_letter_gap(&atom('해'), &atom('리')));
         assert!(gap_opens(&atom('…'), &atom('他')));
     }
 
@@ -4522,6 +4919,7 @@ mod tests {
             vertical: true,
             popup: None,
             ko_breaks: KoBreaks::Auto,
+            ko_indent: Default::default(),
         };
         let mut images = Images::with_source("test", Arc::new(|_: &str| None));
         let l = if sliced {
@@ -4729,6 +5127,7 @@ mod tests {
             han_total: 0,
             vertical: false,
             content_w: 400.0,
+            ko_stats: KoStats::default(),
         };
 
         // Leading illustrations before text: offset 0 stays on page 0; offset > 0 lands on text.
@@ -4765,6 +5164,16 @@ mod tests {
         rows: f32,
         tweak: impl FnOnce(&mut Params),
     ) -> (Chapter, ChapterLayout) {
+        lay_out_wk_language(html, cols, rows, false, tweak)
+    }
+
+    fn lay_out_wk_language(
+        html: &str,
+        cols: f32,
+        rows: f32,
+        korean: bool,
+        tweak: impl FnOnce(&mut Params),
+    ) -> (Chapter, ChapterLayout) {
         use super::super::tree::{Source, build_doc, ua_rules};
         let ctx = eframe::egui::Context::default();
         let mut defs = eframe::egui::FontDefinitions::default();
@@ -4793,7 +5202,7 @@ mod tests {
                 base: String::new(),
                 path: String::new(),
                 duchinese: false,
-                korean: false,
+                korean,
             },
         );
         let vert = super::super::fonts::VertForms::from_font(crate::png_report::WENKAI, 0);
@@ -4825,11 +5234,126 @@ mod tests {
             vertical: false,
             popup: None,
             ko_breaks: KoBreaks::Auto,
+            ko_indent: Default::default(),
         };
         tweak(&mut p);
         let mut images = Images::with_source("test", Arc::new(|_: &str| None));
         let l = ctx.fonts_mut(|f| layout(&ch, &p, f, &mut images));
         (ch, l)
+    }
+
+    #[test]
+    fn korean_bracket_and_middle_dot_spacing() {
+        let text = "<p>가((나))다)(라)·(마) (바</p>";
+        let (ch, l) = lay_out_wk_language(text, 60.0, 10.0, true, |_| {});
+        let rect = |c, n| rect_of(&ch, &l, c, n);
+        let gap =
+            |a: (char, usize), b: (char, usize)| rect(b.0, b.1).left() - rect(a.0, a.1).right();
+        for (pair, px) in [
+            ((('가', 0), ('(', 0)), 10.0),
+            ((('(', 0), ('(', 1)), 0.0),
+            (((')', 0), (')', 1)), 0.0),
+            (((')', 1), ('다', 0)), 10.0),
+            (((')', 2), ('(', 2)), 10.0),
+            (((')', 3), ('·', 0)), 5.0),
+            ((('·', 0), ('(', 3)), 5.0),
+            (((' ', 0), ('(', 4)), 0.0),
+        ] {
+            let actual = gap(pair.0, pair.1);
+            assert!(
+                (actual - px).abs() < 0.05,
+                "{pair:?}: {actual} instead of {px}"
+            );
+        }
+    }
+
+    #[test]
+    fn korean_indent_defaults_and_respects_the_book() {
+        let html = r#"<p>一</p><p style="font-size:150%">二</p><h2>标题</h2>
+            <p>三</p><p style="text-indent:0">四</p><div style="text-indent:.5em"><p>五</p></div>"#;
+        let left = |ko_indent| {
+            let (ch, l) = lay_out_wk_language(html, 60.0, 10.0, true, |p| p.ko_indent = ko_indent);
+            "一二三四五"
+                .chars()
+                .map(|c| rect_of(&ch, &l, c, 0).left())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(left(KoIndent::None), [0.0, 0.0, 0.0, 0.0, 10.0]);
+        assert_eq!(
+            left(KoIndent::EveryParagraph),
+            [20.0, 30.0, 20.0, 0.0, 10.0]
+        );
+        assert_eq!(left(KoIndent::AfterHeading), [0.0, 30.0, 0.0, 0.0, 10.0]);
+    }
+
+    #[test]
+    fn korean_css_emphasis_respects_inheritance_position_and_punctuation() {
+        let html = r#"<p style="text-emphasis: filled dot red">가, <span>나</span>
+            <span style="text-emphasis:none">다</span><span style="-webkit-text-emphasis-style:open dot;
+            text-emphasis-position:under left">라</span>!</p>"#;
+        for vertical in [false, true] {
+            let (_, l) = lay_out_wk_language(html, 30.0, 10.0, true, |p| p.vertical = vertical);
+            let text: Vec<_> = l
+                .items
+                .iter()
+                .filter_map(|item| match item {
+                    Item::Text {
+                        pos, galley, angle, ..
+                    } => Some((*pos, galley, *angle)),
+                    _ => None,
+                })
+                .collect();
+            let marks: Vec<_> = text
+                .iter()
+                .filter(|(_, g, _)| matches!(g.job.text.as_str(), "•" | "◦"))
+                .collect();
+            assert_eq!(
+                marks
+                    .iter()
+                    .map(|(_, g, _)| g.job.text.as_str())
+                    .collect::<Vec<_>>(),
+                ["•", "•", "◦"]
+            );
+            for (_, mark, angle) in &marks {
+                assert_eq!(*angle, 0.0);
+                assert_eq!(mark.job.sections[0].format.color, Color32::RED);
+                assert_eq!(mark.job.sections[0].format.font_id.size, 10.0);
+            }
+            let base = text
+                .iter()
+                .find(|(_, g, _)| g.job.text.contains('라'))
+                .unwrap();
+            if vertical {
+                assert_eq!(base.2, 0.0);
+                assert!(marks[0].0.x > base.0.x && marks[2].0.x < base.0.x);
+                assert!(
+                    text.iter()
+                        .any(|(_, g, angle)| g.job.text == "나" && *angle == 0.0)
+                );
+            } else {
+                assert!(marks[0].0.y < base.0.y && marks[2].0.y > base.0.y);
+            }
+        }
+    }
+
+    #[test]
+    fn korean_vertical_jamo_share_a_cell_and_emphasis_mark() {
+        let old = "ᄒᆞᆫ";
+        let html = format!(r#"<p style="text-emphasis:dot">{old}글</p>"#);
+        let (ch, l) = lay_out_wk_language(&html, 30.0, 10.0, true, |p| p.vertical = true);
+        let mut texts = l.items.iter().filter_map(|item| match item {
+            Item::Text { galley, angle, .. } if *angle == 0.0 => Some(galley.job.text.as_str()),
+            _ => None,
+        });
+        assert_eq!(texts.by_ref().filter(|t| *t == "•").count(), 2);
+        assert!(
+            l.items
+                .iter()
+                .any(|i| matches!(i, Item::Text { galley, angle, .. }
+            if galley.job.text == old && *angle == 0.0))
+        );
+        let dy = rect_of(&ch, &l, '글', 0).top() - rect_of(&ch, &l, 'ᄒ', 0).top();
+        assert!((dy - 20.0).abs() < 0.05, "{dy}");
     }
 
     /// The hit rectangle of the `nth` occurrence of `c`.

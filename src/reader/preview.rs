@@ -11,6 +11,9 @@
 //! `READER_SANS` (family names), `READER_KO_BREAKS` (`syllables`/`words`), `READER_SANS_DEFAULT=1`, `READER_TRAD=1` and
 //! `READER_THEME` (a theme id, e.g. `catppuccin-mocha`) and `READER_PARA`
 //! (paragraph spacing in text heights) change the setup.
+//! `READER_SCALE` sets pixels per point (default 2). `READER_STATS=1` prints
+//! Korean typography statistics as JSON for each chapter, without PNGs.
+//! `READER_STATS=timing` runs the same layout without collecting statistics.
 
 use super::*;
 use std::time::Instant;
@@ -27,7 +30,10 @@ fn render_pages() {
         env("READER_OUT").unwrap_or_else(|| std::env::temp_dir().display().to_string()),
     );
     std::fs::create_dir_all(&out).unwrap();
-    let spec: Vec<(usize, usize)> = env("READER_PAGES")
+    let stats_mode = env("READER_STATS");
+    let stats_only = stats_mode.is_some();
+    let all_chapters = stats_only && env("READER_PAGES").is_none();
+    let mut spec: Vec<(usize, usize)> = env("READER_PAGES")
         .unwrap_or_else(|| "0:0,1:0,2:0,3:0,3:1".into())
         .split(',')
         .filter_map(|p| {
@@ -41,6 +47,10 @@ fn render_pages() {
     let h: f32 = env("READER_H")
         .and_then(|v| v.parse().ok())
         .unwrap_or(860.0);
+    let scale: f32 = env("READER_SCALE")
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(2.0);
+    assert!(scale.is_finite() && scale > 0.0);
     let mut settings = Settings::default();
     if let Some(s) = env("READER_SIZE").and_then(|v| v.parse().ok()) {
         settings.size = s;
@@ -72,6 +82,9 @@ fn render_pages() {
     eprintln!("font scan: {:?}, {} families", t.elapsed(), fams.len());
     let t = Instant::now();
     let epub = Arc::new(Epub::open(Path::new(&book)).unwrap());
+    if all_chapters {
+        spec = (0..epub.spine.len()).map(|i| (i, 0)).collect();
+    }
     eprintln!(
         "open: {:?}, {} chapters, {} toc entries, korean {}",
         t.elapsed(),
@@ -136,12 +149,13 @@ fn render_pages() {
             vertical: settings.vertical,
             popup: None,
             ko_breaks,
+            ko_indent: Default::default(),
         };
         let mut info = String::new();
         let scene = crate::raster::lay_out(
             &window,
             w,
-            2.0,
+            scale,
             th.desk,
             |d| *d = defs.clone(),
             |s| s.visuals = th.visuals(),
@@ -154,12 +168,29 @@ fn render_pages() {
                 // Twice: the second with egui's glyph cache warm, as on a resize.
                 let t = Instant::now();
                 let _ = ctx.fonts_mut(|f| layout::layout(&ch, &params, f, &mut images));
+                let t_warm = t.elapsed();
                 info = format!(
                     "{spine}:{page} {path}: tree {t_tree:?}, layout {t_layout:?} (again {:?}), {} pages, {} chars",
-                    t.elapsed(),
+                    t_warm,
                     l.pages.len(),
                     ch.text_len
                 );
+                if stats_only {
+                    if ch.korean && stats_mode.as_deref() == Some("1") {
+                        eprintln!(
+                            "{}",
+                            serde_json::json!({
+                                "spine": spine,
+                                "path": path,
+                                "chars": ch.text_len,
+                                "layout_ms": t_layout.as_secs_f64() * 1000.0,
+                            "warm_layout_ms": t_warm.as_secs_f64() * 1000.0,
+                                "stats": l.ko_stats.report(),
+                            })
+                        );
+                    }
+                    return;
+                }
                 ui.painter().rect_filled(area, 0.0, th.desk);
                 let first = page - page % step;
                 for side in 0..step {
@@ -193,7 +224,7 @@ fn render_pages() {
                             images.load_now(
                                 &ctx,
                                 path,
-                                [(r.width() * 2.0) as u32, (r.height() * 2.0) as u32],
+                                [(r.width() * scale) as u32, (r.height() * scale) as u32],
                             );
                         }
                     }
@@ -201,7 +232,7 @@ fn render_pages() {
                         if spoiler.is_some() {
                             continue;
                         }
-                        paint_item(&mut images, th, &painter, &l.items[i], off, 2.0);
+                        paint_item(&mut images, th, &painter, &l.items[i], off, scale);
                     }
                     for s in l.page_spoilers(idx) {
                         paint_spoiler_blur(&painter, th, s, off, l.vertical, false);
@@ -219,8 +250,10 @@ fn render_pages() {
             },
         );
         eprintln!("{info}");
-        let file = out.join(format!("{spine:03}-{page:02}.png"));
-        scene.write_png(&file).unwrap();
+        if !stats_only {
+            let file = out.join(format!("{spine:03}-{page:02}.png"));
+            scene.write_png(&file).unwrap();
+        }
     }
 }
 
@@ -536,7 +569,7 @@ fn reader_text_selection() {
     let layout = &r.layouts[&0];
     assert!(layout.char_rects(0, 0..left.chars().count() as u32).len() > 1);
     let ch = r.chapter(0).unwrap();
-    let sentences = tts::sentences(&ch.chars);
+    let sentences = tts::sentences(&ch.chars, ch.korean);
     let target = sentences.last().unwrap();
     let right_sentence = &sentences[sentences.len() - 2];
     assert_eq!(ch.chars[right_sentence.start as usize], '另');
@@ -711,7 +744,7 @@ fn reader_text_menu_playback() {
     r.settings.tts.voice = "zh-CN-YunxiNeural".into();
     r.settings.tts.rate = -15;
     let ch = r.chapter(0).unwrap();
-    let sentences = tts::sentences(&ch.chars);
+    let sentences = tts::sentences(&ch.chars, ch.korean);
     let target = sentences[sentences.len() - 2].clone();
     let selected_text: String = ch.chars[target.start as usize..target.end as usize]
         .iter()
@@ -2661,7 +2694,7 @@ fn anki_buttons() {
     d.size = vec2(1200.0, 900.0);
     let mut r = d.open(&book);
     assert!(
-        d.dict.settings.anki.ready(),
+        d.dict.settings.anki.ready(false),
         "set the anki settings in popup_dictionary.json or reader.json"
     );
     r.spine = env("READER_SPINE")
@@ -2769,7 +2802,7 @@ fn anki_buttons() {
     eprintln!(
         "setup: {} fields, ready {}",
         d.dict.settings.anki.fields.len(),
-        d.dict.settings.anki.ready()
+        d.dict.settings.anki.ready(false)
     );
     d.snap("anki-setup");
     r.close(&d.ctx);
@@ -3029,7 +3062,7 @@ fn read_aloud() {
     let page = r.page;
     let l = r.layouts[&spine].clone();
     let ch = r.chapter(spine).unwrap();
-    let sents = tts::sentences(&ch.chars);
+    let sents = tts::sentences(&ch.chars, ch.korean);
     let text_of = |i: usize| -> String {
         ch.chars[sents[i].start as usize..sents[i].end as usize]
             .iter()
@@ -3210,7 +3243,7 @@ fn read_aloud() {
     let target = (0..r.epub.spine.len())
         .filter_map(|i| {
             let c = r.chapter(i)?;
-            let n = tts::sentences(&c.chars).len();
+            let n = tts::sentences(&c.chars, c.korean).len();
             (n >= 3).then_some((n, i))
         })
         .min()
@@ -3233,11 +3266,11 @@ fn read_aloud() {
     assert_eq!(failed, 0, "{:?}", b.error.lock().unwrap());
     let c = r.chapter(target).unwrap();
     let speech = tts::Speech {
-        voice: s.voice(false),
+        voice: s.voice(tts::VoiceSlot::Simplified),
         rate: s.rate,
         local: None,
     };
-    for rg in tts::sentences(&c.chars) {
+    for rg in tts::sentences(&c.chars, c.korean) {
         let t: String = c.chars[rg.start as usize..rg.end as usize].iter().collect();
         assert!(
             tts::clip_path(r.tts.dir(), speech.key(&t), tts::MP3).exists(),
@@ -3304,7 +3337,7 @@ fn read_aloud_turns_within_sentence() {
     };
     let l = r.layouts[&spine].clone();
     let ch = r.chapter(spine).unwrap();
-    let sents = tts::sentences(&ch.chars);
+    let sents = tts::sentences(&ch.chars, ch.korean);
     // A spread whose last sentence goes on to the next, well into it.
     let (page, i, end) = (0..l.pages.len().saturating_sub(step))
         .step_by(step)
@@ -3399,7 +3432,7 @@ fn read_aloud_into_vn_mode() {
             let (Some(ch), Some((_, vn))) = (r.chapter(spine), r.vn_chapter(spine)) else {
                 return false;
             };
-            let sents = tts::sentences(&ch.chars);
+            let sents = tts::sentences(&ch.chars, ch.korean);
             sents.len() >= 100
                 && vn
                     .slides
@@ -3415,7 +3448,7 @@ fn read_aloud_into_vn_mode() {
     r.target = Some(Target::Offset(0));
     d.ready(&mut r);
     let ch = r.chapter(spine).unwrap();
-    let sents = tts::sentences(&ch.chars);
+    let sents = tts::sentences(&ch.chars, ch.korean);
     let (_, vn) = r.vn_chapter(spine).unwrap();
     let wait =
         |d: &mut Driver, r: &mut Reader, secs: u64, what: &str, ok: &dyn Fn(&Reader) -> bool| {
@@ -3694,7 +3727,7 @@ fn check_local_read_aloud(designed: bool) {
         rate: 0,
         local: Some(s.clone()),
     };
-    let sents = tts::sentences(&c.chars);
+    let sents = tts::sentences(&c.chars, c.korean);
     let (mut audio, mut bytes, mut odd) = (0.0, 0u64, Vec::new());
     let mut chapter_pcm = Vec::new();
     for rg in &sents {
@@ -3742,7 +3775,7 @@ fn check_local_read_aloud(designed: bool) {
     let next = (spine + 1..r.epub.spine.len())
         .find(|&i| {
             r.chapter(i)
-                .is_some_and(|c| tts::sentences(&c.chars).len() > 20)
+                .is_some_and(|c| tts::sentences(&c.chars, c.korean).len() > 20)
         })
         .expect("a later chapter");
     let t = Instant::now();
@@ -3980,7 +4013,7 @@ fn local_cut_eval() {
             assert!(t.elapsed().as_secs() < 60, "chapter {spine} not built");
             std::thread::sleep(std::time::Duration::from_millis(20));
         };
-        let sents = tts::sentences(&ch.chars);
+        let sents = tts::sentences(&ch.chars, ch.korean);
         let paras = tts::local::paragraphs(&ch.chars, &sents);
         let lens: Vec<usize> = sents.iter().map(|r| r.len()).collect();
         for (i, g) in tts::local::chunks(&lens, &paras, 0, |_| s.chunk_chars, max)
@@ -4108,7 +4141,7 @@ fn local_join_eval() {
         assert!(t.elapsed().as_secs() < 60);
         std::thread::sleep(std::time::Duration::from_millis(20));
     };
-    let sents = tts::sentences(&ch.chars);
+    let sents = tts::sentences(&ch.chars, ch.korean);
     let paras = tts::local::paragraphs(&ch.chars, &sents);
     let lens: Vec<usize> = sents.iter().map(|r| r.len()).collect();
     let text = |i: usize| -> String {
@@ -5058,6 +5091,7 @@ fn reading_han_counts() {
         vertical: false,
         popup: None,
         ko_breaks: super::layout::KoBreaks::Auto,
+        ko_indent: Default::default(),
     };
     let mut mismatched = 0;
     for path in books {
@@ -5654,6 +5688,7 @@ fn marks_fit_every_font() {
                 vertical,
                 popup: None,
                 ko_breaks: super::layout::KoBreaks::Auto,
+                ko_indent: Default::default(),
             };
             let mut images = images::Images::with_source("test", Arc::new(|_: &str| None));
             let l = ctx.fonts_mut(|f| layout::layout(&ch, &params, f, &mut images));

@@ -8,7 +8,8 @@ mod tests;
 
 use super::engine::{Batch, Pool, Repaint, Sentence, chapter_sentences};
 use super::{
-    MP3, OPUS, Source, Speech, TtsSettings, azure, book_dir, cache_root, key, local, saved_clip,
+    MP3, OPUS, Source, Speech, TtsSettings, VoiceSlot, azure, book_dir, cache_root, key, local,
+    saved_clip,
 };
 use crate::reader::{Reader, Settings, chapter_labels, epub::Epub, toc_labels, tree};
 use crate::{icons, portal};
@@ -77,6 +78,7 @@ impl Book {
         let selected = vec![true; book.chapters.len()];
         Ok(Form {
             book: Arc::new(book),
+            voice_slot: VoiceSlot::for_book(source.traditional, epub.korean),
             coverage,
             selected,
             settings,
@@ -110,7 +112,8 @@ impl Book {
             .enumerate()
             .filter_map(|(i, path)| {
                 let chapter = tree::build(epub, path, &mut sheets);
-                let sentences = chapter_sentences(&chapter.chars, &chapter.spoiler_ranges);
+                let sentences =
+                    chapter_sentences(&chapter.chars, &chapter.spoiler_ranges, chapter.korean);
                 (!sentences.is_empty()).then(|| Chapter {
                     spine: i,
                     title: if labels[i].is_empty() {
@@ -122,10 +125,11 @@ impl Book {
                 })
             })
             .collect();
+        let voice_slot = VoiceSlot::for_book(source.traditional, epub.korean);
         let known_profiles = known_profiles(
             settings,
             &TtsSettings::default(),
-            source.traditional,
+            voice_slot,
             azure_voices,
             local_voices,
         );
@@ -139,7 +143,7 @@ impl Book {
             dir,
             chapters,
             known_profiles,
-            reader_profile: settings.speech(settings.source, source.traditional).key(""),
+            reader_profile: settings.speech(settings.source, voice_slot).key(""),
         }
     }
 
@@ -265,27 +269,33 @@ fn cached_azure_voices(region: &str) -> Vec<azure::Voice> {
     fs::read(path)
         .ok()
         .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-        .map(azure::chinese_voices)
+        .map(|voices| azure::available_voices(voices, true))
         .unwrap_or_default()
 }
 
 fn known_profiles(
     current: &TtsSettings,
     default: &TtsSettings,
-    traditional: bool,
+    slot: VoiceSlot,
     azure: &[azure::Voice],
     local: &[local::SavedVoice],
 ) -> Vec<Speech> {
     let mut profiles = vec![
-        current.speech(Source::Azure, traditional),
-        current.speech(Source::Local, traditional),
-        default.speech(Source::Azure, traditional),
-        default.speech(Source::Local, traditional),
+        current.speech(Source::Azure, slot),
+        current.speech(Source::Local, slot),
+        default.speech(Source::Azure, slot),
+        default.speech(Source::Local, slot),
     ];
+    let defaults = if slot == VoiceSlot::Korean {
+        &[VoiceSlot::Korean][..]
+    } else {
+        &[VoiceSlot::Simplified, VoiceSlot::Traditional][..]
+    };
     for voice in azure
         .iter()
+        .filter(|v| v.is_korean() == (slot == VoiceSlot::Korean))
         .map(|v| v.short_name.as_str())
-        .chain([azure::default_voice(false), azure::default_voice(true)])
+        .chain(defaults.iter().map(|slot| slot.default_voice()))
     {
         for rate in [current.rate, 0] {
             profiles.push(Speech {
@@ -296,7 +306,7 @@ fn known_profiles(
         }
     }
     for settings in [current, default] {
-        let base = settings.speech(Source::Local, traditional);
+        let base = settings.speech(Source::Local, slot);
         let local_settings = base.local.as_ref().unwrap();
         for speaker in local::SPEAKERS {
             profiles.push(Speech {
@@ -575,7 +585,7 @@ impl Audiobook {
                 Action::Keep
             };
         };
-        let provider_ready = form.show(ui, self.source.traditional);
+        let provider_ready = form.show(ui);
         form.encoder.show(ui);
         let can_export = provider_ready && form.encoder.executable().is_some();
         let mut close = false;
@@ -607,19 +617,14 @@ impl Audiobook {
             && let Some(ffmpeg) = form.encoder.executable().cloned()
         {
             self.error = None;
-            self.job = Some(Job::start(
-                form,
-                self.source.traditional,
-                files,
-                ffmpeg,
-                ctx,
-            ));
+            self.job = Some(Job::start(form, files, ffmpeg, ctx));
         }
     }
 }
 
 struct Form {
     book: Arc<Book>,
+    voice_slot: VoiceSlot,
     coverage: Vec<Coverage>,
     selected: Vec<bool>,
     settings: TtsSettings,
@@ -637,16 +642,16 @@ struct Form {
 }
 
 impl Form {
-    fn speech(&self, traditional: bool) -> Speech {
+    fn speech(&self) -> Speech {
         self.book
             .preferred(&self.selected, &self.coverage)
             .map_or_else(
-                || self.settings.speech(self.settings.source, traditional),
+                || self.settings.speech(self.settings.source, self.voice_slot),
                 |(speech, _, _)| speech.clone(),
             )
     }
 
-    fn show(&mut self, ui: &mut egui::Ui, traditional: bool) -> bool {
+    fn show(&mut self, ui: &mut egui::Ui) -> bool {
         ui.label(&self.book.title);
         ui.separator();
         ui.horizontal(|ui| {
@@ -735,8 +740,8 @@ impl Form {
                 ui.radio_value(&mut self.settings.source, Source::Azure, "Azure");
                 ui.radio_value(&mut self.settings.source, Source::Local, "Local voice");
             });
-            self.voice_picker(ui, traditional);
-            self.settings.speech(self.settings.source, traditional)
+            self.voice_picker(ui);
+            self.settings.speech(self.settings.source, self.voice_slot)
         };
         if missing == 0 {
             ui.label("All selected audio is ready.");
@@ -775,24 +780,27 @@ impl Form {
         }
     }
 
-    fn voice_picker(&mut self, ui: &mut egui::Ui, traditional: bool) {
+    fn voice_picker(&mut self, ui: &mut egui::Ui) {
         if self.settings.source == Source::Azure {
-            let current = self.settings.voice(traditional);
-            let slot = if traditional {
-                &mut self.settings.voice_trad
-            } else {
-                &mut self.settings.voice
-            };
+            let current = self.settings.voice(self.voice_slot);
+            let can_fetch =
+                self.fetching.is_none() && azure::valid_region(self.settings.region.trim());
+            let slot = self.settings.voice_slot(self.voice_slot);
+            let korean = self.voice_slot == VoiceSlot::Korean;
             let mut fetch = false;
             ui.horizontal(|ui| {
                 egui::ComboBox::from_id_salt("audiobook-azure-voice")
                     .selected_text(&current)
                     .show_ui(ui, |ui| {
-                        let default = azure::default_voice(traditional);
+                        let default = self.voice_slot.default_voice();
                         if ui.selectable_label(current == default, default).clicked() {
                             slot.clear();
                         }
-                        for voice in self.azure_voices.iter().filter(|v| v.short_name != default) {
+                        for voice in self
+                            .azure_voices
+                            .iter()
+                            .filter(|v| v.is_korean() == korean && v.short_name != default)
+                        {
                             if ui
                                 .selectable_label(current == voice.short_name, voice.label())
                                 .clicked()
@@ -802,10 +810,7 @@ impl Form {
                         }
                     });
                 fetch = ui
-                    .add_enabled(
-                        self.fetching.is_none() && azure::valid_region(self.settings.region.trim()),
-                        egui::Button::new("Get Azure voices"),
-                    )
+                    .add_enabled(can_fetch, egui::Button::new("Get Azure voices"))
                     .clicked();
                 if self.fetching.is_some() {
                     crate::palette::spinner(ui);
@@ -882,7 +887,7 @@ impl Form {
                     bytes,
                 );
             }
-            Ok(azure::chinese_voices(voices))
+            Ok(azure::available_voices(voices, true))
         }));
     }
 
@@ -1089,13 +1094,7 @@ struct Request {
 }
 
 impl Job {
-    fn start(
-        form: &Form,
-        traditional: bool,
-        files: Files,
-        ffmpeg: Ffmpeg,
-        ctx: &egui::Context,
-    ) -> Self {
+    fn start(form: &Form, files: Files, ffmpeg: Ffmpeg, ctx: &egui::Context) -> Self {
         let chosen: Vec<_> = form
             .selected
             .iter()
@@ -1114,7 +1113,7 @@ impl Job {
         let request = Request {
             book: form.book.clone(),
             chosen,
-            speech: form.speech(traditional),
+            speech: form.speech(),
             format: form.format,
             files,
             azure_region: form.settings.region.trim().to_owned(),

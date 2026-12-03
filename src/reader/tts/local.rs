@@ -107,6 +107,9 @@ pub fn speaker(id: &str) -> &'static Speaker {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct LocalSettings {
+    /// Speech language, set from the book when creating a speech profile.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub korean: bool,
     pub speaker: String,
     /// A kept sample's WAV hash. Base reads it in place of a named speaker.
     pub designed: Option<String>,
@@ -134,6 +137,7 @@ impl Default for LocalSettings {
     fn default() -> Self {
         // The server's own defaults (qwentts.cpp, Qwen's generation config).
         LocalSettings {
+            korean: false,
             speaker: "vivian".into(),
             designed: None,
             instruct: String::new(),
@@ -172,7 +176,7 @@ impl LocalSettings {
                 self.instruct.trim()
             ),
         };
-        format!(
+        let mut key = format!(
             "{voice}|{}|{}|{}|{}|{}|{}|{}|{}|{}",
             self.temperature,
             self.top_k,
@@ -183,7 +187,11 @@ impl LocalSettings {
             self.sub_top_p,
             self.seed,
             self.chunk_chars,
-        )
+        );
+        if self.korean {
+            key.push_str("|korean");
+        }
+        key
     }
 }
 
@@ -1322,7 +1330,7 @@ fn request_body(
     let mut body = serde_json::json!({
             "max_new_tokens": budget,
             "input": text,
-            "language": "chinese",
+            "language": if s.korean { "korean" } else { "chinese" },
             "response_format": "wav",
             // The server takes a signed 64-bit seed.
             "seed": (seed >> 1) as i64,
@@ -1728,7 +1736,7 @@ mod tests {
     fn paragraphs_follow_blocks_and_lines() {
         let s = "一。二。\0三。\n四。";
         let c: Vec<char> = s.chars().collect();
-        let sents = super::super::sentences(&c);
+        let sents = super::super::sentences(&c, false);
         assert_eq!(paragraphs(&c, &sents), [0, 0, 1, 2]);
     }
 
@@ -1889,6 +1897,15 @@ mod tests {
         };
         let body = |voice| request_body("你好。", &s, 8, 20, voice);
         let custom = body(Voice::Custom);
+        assert_eq!(custom["language"], "chinese");
+        let korean = LocalSettings {
+            korean: true,
+            ..s.clone()
+        };
+        assert_eq!(
+            request_body("안녕하세요.", &korean, 8, 20, Voice::Custom)["language"],
+            "korean"
+        );
         assert_eq!(custom["voice"], "vivian");
         assert_eq!(custom["instructions"], "慢一点");
         assert_eq!(custom["seed"], 4);
