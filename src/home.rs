@@ -567,18 +567,54 @@ fn column(ui: &mut Ui, max: f32, add: impl FnOnce(&mut Ui, f32)) {
 
 /// The primary button: filled with the accent.
 pub(crate) fn primary(ui: &mut Ui, text: &str) -> egui::Response {
+    filled(
+        ui,
+        RichText::new(text).size(15.0),
+        Some((vec2(18.0, 9.0), 10)),
+    )
+}
+
+/// [`primary`] at the size of an ordinary button, for a row of them.
+pub(crate) fn primary_compact(ui: &mut Ui, text: &str) -> egui::Response {
+    filled(ui, RichText::new(text), None)
+}
+
+/// The mauve of a [`filled`] button when idle, hovered and pressed: hover and
+/// press lean towards the text colour, so lighter on dark, darker on light.
+fn filled_fills() -> [Color32; 3] {
+    let c = palette::cat();
+    [
+        c.mauve,
+        palette::mix(c.text, c.mauve, 0.18),
+        palette::mix(c.text, c.mauve, 0.32),
+    ]
+}
+
+/// A mauve button that keeps its size in every state. egui's button style
+/// pays for the hover/press outline by shrinking the padding, so overriding
+/// the stroke on the button alone made it lose 2 px on hover; clearing the
+/// outline in the style keeps the padding constant instead. The fill is set
+/// per state in the style too (not with `Button::fill`, which would pin it),
+/// so hovering highlights the button like the others.
+fn filled(ui: &mut Ui, text: RichText, size: Option<(egui::Vec2, u8)>) -> egui::Response {
     let c = palette::cat();
     ui.scope(|ui| {
-        ui.spacing_mut().button_padding = vec2(18.0, 9.0);
-        ui.add(
-            egui::Button::new(icons::rich(
-                ui,
-                RichText::new(text).size(15.0).color(c.crust),
-            ))
-            .fill(c.mauve)
-            .stroke(Stroke::NONE)
-            .corner_radius(10),
-        )
+        let w = &mut ui.visuals_mut().widgets;
+        for (v, fill) in [&mut w.inactive, &mut w.hovered, &mut w.active]
+            .into_iter()
+            .zip(filled_fills())
+        {
+            v.bg_stroke = Stroke::NONE;
+            v.expansion = 0.0;
+            v.weak_bg_fill = fill;
+            v.bg_fill = fill;
+        }
+        let mut button = egui::Button::new(icons::rich(ui, text.color(c.crust)));
+        if let Some((padding, radius)) = size {
+            ui.spacing_mut().button_padding = padding;
+            button = button.corner_radius(radius);
+        }
+        ui.add(button)
     })
     .inner
     .on_hover_cursor(egui::CursorIcon::PointingHand)
@@ -2189,5 +2225,79 @@ mod tests {
         );
         assert!(matches!(act, Some(Act::Read(0))));
         assert!(!open);
+    }
+
+    /// The mauve buttons keep their size when hovered or pressed but change
+    /// colour, and the compact one is as big as the menu button beside it.
+    #[test]
+    fn filled_buttons_keep_their_size() {
+        let ctx = egui::Context::default();
+        let mut defs = egui::FontDefinitions::default();
+        crate::icons::install(&mut defs);
+        ctx.set_fonts(defs);
+        palette::install(&ctx);
+        // The rects of Read, Export and Overview, and the fill painted at each.
+        let run = |events: Vec<egui::Event>| -> ([Rect; 3], [Option<Color32>; 3]) {
+            let mut rects = [Rect::NOTHING; 3];
+            let raw = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(800.0, 600.0))),
+                events,
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(raw, |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        rects[0] = primary_compact(ui, &format!("{BOOK_OPEN} Read")).rect;
+                        rects[1] = ui
+                            .menu_button(icons::rich(ui, format!("{CARET_RIGHT} Export")), |_| {})
+                            .response
+                            .rect;
+                    });
+                    rects[2] = primary(ui, "Overview").rect;
+                });
+            });
+            out.textures_delta.clear();
+            let fills = rects.map(|r| {
+                out.shapes.iter().find_map(|c| match &c.shape {
+                    egui::Shape::Rect(s) if s.rect == r => Some(s.fill),
+                    _ => None,
+                })
+            });
+            (rects, fills)
+        };
+        let [idle_fill, hover_fill, press_fill] = filled_fills();
+        let (idle, fills) = run(vec![]);
+        assert_eq!(fills[0], Some(idle_fill));
+        assert_eq!(fills[2], Some(idle_fill));
+        idle.iter()
+            .for_each(|r| assert!(r.is_positive(), "{idle:?}"));
+        assert_eq!(
+            idle[0].height(),
+            idle[1].height(),
+            "compact vs menu button: {idle:?}"
+        );
+        for i in [0, 2] {
+            let p = idle[i].center();
+            let (hovered, fills) = run(vec![egui::Event::PointerMoved(p)]);
+            assert_eq!(hovered[i], idle[i], "button {i} hovered");
+            assert_eq!(fills[i], Some(hover_fill), "button {i} hovered");
+            let (pressed, fills) = run(vec![
+                egui::Event::PointerMoved(p),
+                egui::Event::PointerButton {
+                    pos: p,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: Default::default(),
+                },
+            ]);
+            assert_eq!(pressed[i], idle[i], "button {i} pressed");
+            assert_eq!(fills[i], Some(press_fill), "button {i} pressed");
+            run(vec![egui::Event::PointerButton {
+                pos: p,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: Default::default(),
+            }]);
+        }
     }
 }

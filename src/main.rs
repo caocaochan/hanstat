@@ -6713,7 +6713,7 @@ impl App {
                             reading_progress_badge(ui, p).on_hover_text("Reading progress");
                         }
                         if reader::opens(r.format) && self.path.is_some() {
-                            read_book = home::primary(ui, &format!("{BOOK_OPEN}  Read"))
+                            read_book = home::primary_compact(ui, &format!("{BOOK_OPEN} Read"))
                                 .on_hover_text("Read the book in the reader")
                                 .clicked();
                         }

@@ -45,9 +45,45 @@ const GAP_CHARS: &str = concat!(
 
 /// Measure words: after a number or 这/那 one is no object (出这口气 is 出气,
 /// not 出口; 上一场 no 上场; 掏出了一张 no 出张; 再过一年 no 过年), unlike 睡了一觉
-/// or 行了一礼.
+/// or 行了一礼, and except 面 (见了一面 is 见面). With [`CLASSIFIERS`].
 const MEASURES: &str = "个口次回顿场番遍声趟阵眼步件点些杯碗句封首本张份位种样把只条道片年天日夜";
 const COUNTERS: &str = "一二两三四五六七八九十百千万几半这那哪每某";
+
+/// The measure words CC-CEDICT names (its "CL:" notes, in the 2026-11-16
+/// release as converted to Yomitan by MarvNC/cc-cedict-yomitan): the
+/// characters named for at least 3 words, numerals left out. Between a verb
+/// and its object only after a number or 这/那, maybe with 大/小/整/满/长
+/// between (开了一扇门, 吃了一大碗饭); after one, never the object.
+const CLASSIFIERS: &str = "个個條条张張隻只把座根次場场家台位部臺本份件块塊間间道項项片顆颗種种支名筆副笔门門粒棵辆輛枚头顿頓頭双篇雙處处股面盘盤杯盒套匹段所架阵出陣齣朵對节節对枝點点瓶幢届栋屆口棟艘樁通首桩頂顶封尊床冊册包番幅層层方列鐘钟分起班盏株席餐盞秒罐堂期趟縷絲丝路扇群缕壺滴服桿組壶管杆句轮组堆輪柄宗聲声撮身打碗则則瓣";
+
+fn is_measure(c: char) -> bool {
+    MEASURES.contains(c) || CLASSIFIERS.contains(c)
+}
+
+/// Size words between a number and its measure word (一大片, 一整天).
+const SIZES: &str = "大小整满长";
+
+/// `before` ends with a number or 这/那, maybe followed by a size word.
+fn after_counter(before: &[char]) -> bool {
+    before
+        .iter()
+        .rev()
+        .find(|c| !SIZES.contains(**c))
+        .is_some_and(|c| COUNTERS.contains(*c))
+}
+
+/// What comes between `verb` and its object is grammar only (see
+/// [`GAP_CHARS`]); any measure word may follow a number, the verb itself or
+/// 了/过/着 (开了扇门, as spoken).
+fn gap_ok(verb: char, between: &[char]) -> bool {
+    between.iter().enumerate().all(|(i, &c)| {
+        c == verb
+            || GAP_CHARS.contains(c)
+            || (CLASSIFIERS.contains(c)
+                && (after_counter(&between[..i])
+                    || between[..i].last().is_none_or(|p| "了过着".contains(*p))))
+    })
+}
 
 /// Particles no object starts with (打了一个…的 is no 打的).
 const PARTICLES: &str = "的了着过得地";
@@ -88,6 +124,10 @@ pub fn find(text: &[char], ends: &[usize]) -> Vec<Found> {
         return out;
     }
     let set = list();
+    // The rules read Simplified characters (the fold keeps the length).
+    let simp: Vec<char> = crate::script::fold_t2s(&text.iter().collect::<String>())
+        .chars()
+        .collect();
     let mut word = String::new();
     for gap in 1..=MAX_GAP {
         for rest in (1..=MAX_REST).rev() {
@@ -96,20 +136,23 @@ pub fn find(text: &[char], ends: &[usize]) -> Vec<Found> {
                 continue;
             }
             let tail = &text[1 + gap..span];
-            if !tail.iter().all(|&c| crate::chars::is_han(c)) || PARTICLES.contains(tail[0]) {
+            let first = simp[1 + gap];
+            if !tail.iter().all(|&c| crate::chars::is_han(c)) || PARTICLES.contains(first) {
                 continue;
             }
-            if rest == 1 && MEASURES.contains(tail[0]) && COUNTERS.contains(text[gap]) {
+            let between = &simp[1..1 + gap];
+            // After a number, a measure or size word starts the counted
+            // thing, not the object (出这口气; 开一大片血迹 is not 开大).
+            if rest == 1
+                && (is_measure(first) && first != '面' || SIZES.contains(first))
+                && after_counter(between)
+            {
                 continue;
             }
-            let ok = if rest == 1 && COMPLEMENTS.contains(tail[0]) {
-                gap == 1 && matches!(text[1], '得' | '不')
+            let ok = if rest == 1 && COMPLEMENTS.contains(first) {
+                gap == 1 && matches!(simp[1], '得' | '不')
             } else {
-                ends.contains(&1)
-                    && ends.contains(&(1 + gap))
-                    && text[1..1 + gap]
-                        .iter()
-                        .all(|&c| c == verb || GAP_CHARS.contains(c))
+                ends.contains(&1) && ends.contains(&(1 + gap)) && gap_ok(simp[0], between)
             };
             if !ok {
                 continue;
@@ -215,6 +258,25 @@ mod tests {
         assert!(words("打 了 一个 他 的").is_empty(), "not 打的");
         assert!(words("过 了 七 年").is_empty(), "not 过年");
         assert_eq!(words("过 完 年"), [("过年".into(), 1, 3)]);
+        // Nor CC-CEDICT's, after a size word too (洇开一大片血迹).
+        assert!(words("开 一 大 片 血迹").is_empty(), "not 开片 or 开大");
+        // 见了一面 is 见面, though 面 is a measure word.
+        assert_eq!(words("见 了 一 面"), [("见面".into(), 2, 4)]);
+    }
+
+    #[test]
+    fn any_measure_word_between() {
+        // 扇 is no measure word of the short list: CC-CEDICT's.
+        assert_eq!(words("开 了 一 扇 门"), [("开门".into(), 3, 5)]);
+        assert_eq!(words("喝 了 一 大 壶 酒"), [("喝酒".into(), 4, 6)]);
+        // With no number: after the verb or 了.
+        assert_eq!(words("关 了 扇 门"), [("关门".into(), 2, 4)]);
+        assert_eq!(words("喝 口 水"), [("喝水".into(), 1, 3)]);
+        // Not after a content word.
+        assert!(words("开 我 扇 门").is_empty());
+        // Traditional text: the rules read it folded.
+        assert_eq!(words("開 了 一 扇 門"), [("開門".into(), 3, 5)]);
+        assert_eq!(words("洗 個 澡"), [("洗澡".into(), 1, 3)]);
     }
 
     #[test]

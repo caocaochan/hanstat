@@ -1,5 +1,12 @@
 # Changelog
 
+## [2026.12.03.03] - 2026-12-03
+
+### Fixed
+
+- **Popup dictionary: separable verbs with any measure word.** The two parts of a split word were only found with a few common measure words between them. Now any measure word works after a number or 这/那, or right after 了, so 开了一扇门 shows 开门 and 喝了一大壶酒 shows 喝酒. The list of measure words comes from CC-CEDICT. A measure or size word after a number is never taken as the object, so 开一大片血迹 isn't 开大. 见了一面 is still 见面.
+- **Steady Read button.** The mauve buttons (Read on the book's Overview, and Home's main buttons) no longer shrink by 2 px when hovered, and they lighten on hover and press like the other buttons. Read on the book's Overview is the same height as the Export menu next to it.
+
 ## [2026.12.03.02] - 2026-12-03
 
 ### Added
