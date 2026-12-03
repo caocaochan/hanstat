@@ -3274,9 +3274,9 @@ impl Reader {
                                         ..egui::TextFormat::simple(small.clone(), muted)
                                     },
                                 );
-                                let r = ui.selectable_label(current == Some(i), job).on_hover_text(
-                                    "Its length in Chinese characters",
-                                );
+                                let r = ui
+                                    .selectable_label(current == Some(i), job)
+                                    .on_hover_text("Its length in Chinese characters");
                                 #[cfg(test)]
                                 if i == 5 {
                                     toc_item = Some(r.rect);

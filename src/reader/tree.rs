@@ -597,7 +597,8 @@ impl Builder<'_> {
     fn block(&mut self, el: &scraper::ElementRef, style: Style) -> Block {
         let id = el.value().id().map(str::to_owned);
         if let Some(id) = &id {
-            self.anchors.push((id.clone(), self.text_len, self.han_seen));
+            self.anchors
+                .push((id.clone(), self.text_len, self.han_seen));
         }
         let list = style.display == Display::ListItem;
         let marker_style = style.list_style;
@@ -876,7 +877,8 @@ impl Builder<'_> {
             block.children.push(Child::Block(child));
         } else {
             if let Some(id) = el.value().id() {
-                self.anchors.push((id.to_owned(), self.text_len, self.han_seen));
+                self.anchors
+                    .push((id.to_owned(), self.text_len, self.han_seen));
                 run.items.push(Inline::Anchor(id.to_owned()));
             }
             let link = self.link(el).or(link);
