@@ -609,12 +609,14 @@ fn filled(ui: &mut Ui, text: RichText, size: Option<(egui::Vec2, u8)>) -> egui::
             v.weak_bg_fill = fill;
             v.bg_fill = fill;
         }
-        let mut button = egui::Button::new(icons::rich(ui, text.color(c.crust)));
-        if let Some((padding, radius)) = size {
-            ui.spacing_mut().button_padding = padding;
-            button = button.corner_radius(radius);
+        let text = text.color(c.crust);
+        match size {
+            Some((padding, radius)) => {
+                ui.spacing_mut().button_padding = padding;
+                centred_button(ui, icons::rich_filled(ui, text), radius)
+            }
+            None => ui.add(egui::Button::new(icons::rich(ui, text))),
         }
-        ui.add(button)
     })
     .inner
     .on_hover_cursor(egui::CursorIcon::PointingHand)
@@ -624,10 +626,89 @@ fn filled(ui: &mut Ui, text: RichText, size: Option<(egui::Vec2, u8)>) -> egui::
 fn secondary(ui: &mut Ui, text: &str) -> egui::Response {
     ui.scope(|ui| {
         ui.spacing_mut().button_padding = vec2(16.0, 9.0);
-        ui.add(egui::Button::new(RichText::new(text).size(15.0)).corner_radius(10))
+        let job = icons::rich(ui, RichText::new(text).size(15.0));
+        centred_button(ui, job, 10)
     })
     .inner
     .on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+/// A button whose label is centred on its letters, with a leading icon
+/// centred on the same line. egui centres the font's line box, and Segoe UI
+/// keeps room above its capitals for accents, so the letters sat about 2 pt
+/// below the middle and an icon beside them looked high. Here the line is
+/// the point halfway between the middle of the capitals and the middle of
+/// the lowercase, measured on the font's own "H" and "x"; the label's text
+/// and its icon (by its ink) are both centred on it. egui lays out and sizes
+/// the button with the label in transparent ink, and the label is painted
+/// over it.
+fn centred_button(ui: &mut Ui, job: egui::text::LayoutJob, radius: u8) -> egui::Response {
+    let section =
+        |s: &egui::text::LayoutSection| &job.text[s.byte_range.start.0..s.byte_range.end.0];
+    let n_icon = job
+        .sections
+        .iter()
+        .take_while(|s| section(s).chars().all(icons::is_icon))
+        .count();
+    let mut icon = egui::text::LayoutJob::default();
+    let mut rest = egui::text::LayoutJob::default();
+    let mut hidden = job.clone();
+    for (i, s) in job.sections.iter().enumerate() {
+        let to = if i < n_icon { &mut icon } else { &mut rest };
+        to.append(section(s), s.leading_space, s.format.clone());
+    }
+    for s in &mut hidden.sections {
+        s.format.color = Color32::TRANSPARENT;
+    }
+    let resp = ui.add(egui::Button::new(hidden).corner_radius(radius));
+    let color = ui.style().interact(&resp).text_color();
+    let painter = ui.painter();
+    let ppp = ui.ctx().pixels_per_point();
+    let snap = |v: f32| (v * ppp).round() / ppp;
+    let rest_font = rest.sections.first().map(|s| s.format.font_id.clone());
+    let icon = (!icon.text.is_empty()).then(|| painter.layout_job(icon));
+    let rest = painter.layout_job(rest);
+    let width = icon.as_ref().map_or(0.0, |g| g.size().x) + rest.size().x;
+    let mut x = snap(resp.rect.center().x - width / 2.0);
+    let mid = resp.rect.center().y;
+    // Where the line runs in the text galley: above the baseline by half of
+    // the mean of the cap and x heights.
+    let line = rest_font.and_then(|font| {
+        // A glyph's ink top is `uv_rect.offset.y` from its baseline.
+        let hx = painter.layout_no_wrap("Hx".to_owned(), font, color);
+        let [h, x] = [0, 1].map(|i| hx.rows.first()?.glyphs.get(i).map(|g| -g.uv_rect.offset.y));
+        let first = rest.rows.first()?;
+        let base = first.pos.y + first.glyphs.first()?.pos.y;
+        Some(base - (h? + x?) / 4.0)
+    });
+    if let Some(g) = icon {
+        let (top, bottom) = ink_rows(&g).unwrap_or((0.0, g.size().y));
+        // Without text, the icon is centred in the button.
+        let at = line.map_or(mid, |l| snap(mid - l) + l);
+        let y = snap(at - (top + bottom) / 2.0);
+        x += g.size().x;
+        painter.galley(pos2(x - g.size().x, y), g, color);
+    }
+    let y = snap(mid - line.unwrap_or(rest.size().y / 2.0));
+    painter.galley(pos2(x, y), rest, color);
+    resp
+}
+
+/// The top and bottom of the ink in `galley`, from its top.
+fn ink_rows(galley: &egui::Galley) -> Option<(f32, f32)> {
+    galley
+        .rows
+        .iter()
+        .flat_map(|r| {
+            r.glyphs
+                .iter()
+                .filter(|g| !g.uv_rect.is_nothing())
+                .map(move |g| {
+                    let top = r.pos.y + g.pos.y + g.uv_rect.offset.y;
+                    (top, top + g.uv_rect.size.y)
+                })
+        })
+        .reduce(|a, b| (a.0.min(b.0), a.1.max(b.1)))
 }
 
 impl App {
@@ -2298,6 +2379,95 @@ mod tests {
                 pressed: false,
                 modifiers: Default::default(),
             }]);
+        }
+    }
+
+    /// The large buttons centre their letters, not the font's line box: the
+    /// middle of the capitals and of the lowercase average out at the
+    /// button's middle, and the leading icon (filled) is centred there too.
+    #[test]
+    fn large_buttons_centre_letters_and_icon() {
+        let ctx = egui::Context::default();
+        let mut defs = egui::FontDefinitions::default();
+        crate::icons::install(&mut defs);
+        ctx.set_fonts(defs);
+        palette::install(&ctx);
+        let raw = || egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(800.0, 600.0))),
+            ..Default::default()
+        };
+        let mut rects = [Rect::NOTHING; 2];
+        // Twice: the first pass only loads the fonts.
+        let mut out = egui::FullOutput::default();
+        for _ in 0..2 {
+            out.textures_delta.clear();
+            out = ctx.run_ui(raw(), |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        rects[0] = primary(ui, &format!("{PLAY}  Continue reading")).rect;
+                        rects[1] = secondary(ui, "Overview").rect;
+                    });
+                });
+            });
+        }
+        out.textures_delta.clear();
+        let mut texts = Vec::new();
+        fn walk(s: &egui::Shape, out: &mut Vec<egui::epaint::TextShape>) {
+            match s {
+                egui::Shape::Text(t) => out.push(t.clone()),
+                egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, out)),
+                _ => {}
+            }
+        }
+        out.shapes.iter().for_each(|c| walk(&c.shape, &mut texts));
+        // The painted labels (egui's own are in transparent ink).
+        let shown: Vec<_> = texts
+            .iter()
+            .filter(|t| {
+                t.galley
+                    .job
+                    .sections
+                    .iter()
+                    .any(|s| s.format.color != Color32::TRANSPARENT)
+            })
+            .collect();
+        let find = |text: &str| {
+            *shown
+                .iter()
+                .find(|t| t.galley.job.text.trim() == text)
+                .unwrap_or_else(|| panic!("{text} not painted"))
+        };
+        // The ink of a glyph: top and bottom on screen.
+        let ink = |t: &egui::epaint::TextShape, c: char| {
+            let row = &t.galley.rows[0];
+            let g = row.glyphs.iter().find(|g| g.chr == c).unwrap();
+            let top = t.pos.y + row.pos.y + g.pos.y + g.uv_rect.offset.y;
+            (top, top + g.uv_rect.size.y, t.pos.y + row.pos.y + g.pos.y)
+        };
+        for (rect, text, cap, low) in [
+            (rects[0], "Continue reading", 'C', 'n'),
+            (rects[1], "Overview", 'O', 'v'),
+        ] {
+            let t = find(text);
+            let (cap_top, _, base) = ink(t, cap);
+            let (low_top, _, _) = ink(t, low);
+            let line = ((cap_top + base) / 2.0 + (low_top + base) / 2.0) / 2.0;
+            let mid = rect.center().y;
+            assert!(
+                (line - mid).abs() <= 0.75,
+                "{text}: line {line}, middle {mid}"
+            );
+            if text == "Continue reading" {
+                let icon = find(&PLAY.to_string());
+                assert!(
+                    icon.galley.job.sections[0].format.font_id.family
+                        != FontId::proportional(1.0).family
+                );
+                let (top, bottom, _) = ink(icon, PLAY);
+                let centre = (top + bottom) / 2.0;
+                assert!((centre - line).abs() <= 0.75, "icon {centre}, line {line}");
+                assert!(icon.pos.x < t.pos.x, "icon before the text");
+            }
         }
     }
 }

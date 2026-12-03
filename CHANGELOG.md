@@ -1,5 +1,15 @@
 # Changelog
 
+## [2026.12.03.09] - 2026-12-03
+
+### Changed
+
+- **Home: button labels sit in the middle.** The text on Home's large buttons sat a little low, so the icon beside it looked high. Text and icon are now both centred in the button, and the icons on the mauve buttons (**Continue reading**, **Open book**, **Add books…**) are filled.
+
+### Fixed
+
+- **Settings › Storage & models shows the cache's real size.** Opened before any book, it said 0 saved analyses and 0.0 MB even with a full cache. It now reads the cache whenever the page is shown, and also lists the text taken out of EPUB files for quicker opening, which **Clear analysis cache…** deletes too.
+
 ## [2026.12.03.08] - 2026-12-03
 
 ### Fixed

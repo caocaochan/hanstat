@@ -90,7 +90,7 @@ glyphs! {
 }
 
 /// Phosphor's code points: the Private Use Area.
-fn is_icon(c: char) -> bool {
+pub fn is_icon(c: char) -> bool {
     ('\u{e000}'..='\u{f8ff}').contains(&c)
 }
 
@@ -162,13 +162,19 @@ pub fn glyph(ctx: &egui::Context, glyph: char, fill: bool) -> RichText {
 /// weak, strong…) laid out as `ui` would, with each icon in it ([`GEAR`]…)
 /// set in the icon font. For labels, buttons, tooltips and hints alike.
 pub fn rich(ui: &egui::Ui, text: impl Into<RichText>) -> egui::text::LayoutJob {
-    rich_in(ui.ctx(), ui.style(), text)
+    rich_in(ui.ctx(), ui.style(), text, false)
+}
+
+/// [`rich`] with the icons in the filled font.
+pub fn rich_filled(ui: &egui::Ui, text: impl Into<RichText>) -> egui::text::LayoutJob {
+    rich_in(ui.ctx(), ui.style(), text, true)
 }
 
 fn rich_in(
     ctx: &egui::Context,
     style: &egui::Style,
     text: impl Into<RichText>,
+    fill: bool,
 ) -> egui::text::LayoutJob {
     let mut job = egui::text::LayoutJob::default();
     text.into().append_to(
@@ -198,7 +204,7 @@ fn rich_in(
             }
             let mut format = s.format.clone();
             if icon {
-                format.font_id.family = family(false);
+                format.font_id.family = family(fill);
                 format.valign = egui::Align::Center;
             }
             out.append(run, if *first { s.leading_space } else { 0.0 }, format);
@@ -329,6 +335,7 @@ mod tests {
             &ctx,
             &style,
             RichText::new(format!("{GEAR} Settings {X}")).weak(),
+            false,
         );
         let parts: Vec<(&str, bool)> = job
             .sections
@@ -352,7 +359,7 @@ mod tests {
         assert!(job.sections.iter().all(|s| s.format.color == weak));
         // Without the icon fonts: the icons are left out.
         let ctx = self::ctx(false);
-        let job = rich_in(&ctx, &ctx.global_style(), format!("{GEAR} Settings"));
+        let job = rich_in(&ctx, &ctx.global_style(), format!("{GEAR} Settings"), false);
         assert_eq!(job.text, " Settings");
         assert!(
             job.sections
