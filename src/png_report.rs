@@ -1077,7 +1077,7 @@ fn draw_vocabulary_block(
     if let Some(c) = counted {
         let w = &c.words;
         t.push(tile(
-            "Distinct words",
+            "Unique words",
             fmt_int(w.vocab as u64),
             format!(
                 "{} in one book only",
@@ -1085,7 +1085,7 @@ fn draw_vocabulary_block(
             ),
         ));
         t.push(tile(
-            "Distinct characters",
+            "Unique characters",
             fmt_int(c.chars.unique as u64),
             format!("{} in all", fmt_int(c.chars.total)),
         ));
@@ -1098,7 +1098,7 @@ fn draw_vocabulary_block(
             let d = Difficulty::from_percent(w.known_running);
             t.push(
                 tile(
-                    "Running words known",
+                    "Words known (with repeats)",
                     format!("{:.1}%", w.known_running),
                     format!("{}, across every book", d.label()),
                 )
@@ -1168,7 +1168,10 @@ fn draw_vocabulary_block(
             let level = source.is_some().then(|| {
                 (
                     w.known_running,
-                    format!("You know {:.1}% of the running words", w.known_running),
+                    format!(
+                        "You know {:.1}% of the words, counting repeats",
+                        w.known_running
+                    ),
                 )
             });
             chart_card(
@@ -1244,7 +1247,7 @@ fn draw_vocabulary_block(
                     &mut cols[1],
                     look,
                     "Length and difficulty",
-                    "Running words known now against length in characters (log scale)",
+                    "Share of words you know now by book length in characters (log scale)",
                     |ui| charts::scatter(ui, &points, &bands, (y_lo, 100.0), CHART_HEIGHT),
                 );
             }
@@ -1435,8 +1438,10 @@ fn draw_book_page(
                         let d = Difficulty::from_percent(counted);
                         ui.label(bold_text(d.label(), 30.0, difficulty_color(d)));
                         ui.add_space(4.0);
-                        let mut sub =
-                            format!("{} · {p_known:.1}% of running words known", d.description());
+                        let mut sub = format!(
+                            "{} · {p_known:.1}% of words known, counting repeats",
+                            d.description()
+                        );
                         if let Some(s) = style_rating {
                             sub.push_str(&format!(" · {s}"));
                         }
@@ -1527,11 +1532,11 @@ fn draw_book_page(
             let d = Difficulty::from_percent(rw.percent() - style_off);
             let mut t = vec![
                 tile(
-                    "Running words known",
+                    "Words known (with repeats)",
                     format!("{:.1}%", rw.percent()),
                     if unknown > 0 {
                         format!(
-                            "1 unknown every {:.1} words",
+                            "1 unknown word in every {:.1}",
                             rw.total as f64 / unknown as f64
                         )
                     } else {
@@ -1543,7 +1548,7 @@ fn draw_book_page(
                     "Unique words known",
                     format!("{:.1}%", c.unique_words.percent()),
                     format!(
-                        "{} of {} · {} not known",
+                        "{} of {} · {} unknown",
                         fmt_int(c.unique_words.known),
                         fmt_int(c.unique_words.total),
                         fmt_int(c.unique_words.not_known())
@@ -1575,14 +1580,17 @@ fn draw_book_page(
                 .collect();
             let level = r.anki.as_ref().map(|c| {
                 let p = c.running_words.percent();
-                (p, format!("You know {p:.1}% of the running words"))
+                (
+                    p,
+                    format!("You know {p:.1}% of the words, counting repeats"),
+                )
             });
             // The table first: the curve fills a card as tall as it.
             let table = chart_card(
                 &mut cols[1],
                 look,
                 "Words to know",
-                "The most frequent items needed to recognise a share of the running text",
+                "How many unique characters or words account for each share of the text",
                 |ui| coverage_table(ui, look, r),
             );
             sized_card(

@@ -273,8 +273,7 @@ impl App {
         k.unset_read(id);
         let before = merged_knowledge(&self.anki, &k);
         let note = (self.anki.rx.is_some() || self.anki.dirty).then(|| {
-            "Anki is still being read: words known there may be counted as not known yet."
-                .to_owned()
+            "Anki is still loading. Some words you know may appear as unknown.".to_owned()
         });
         let running = p.words.iter().map(|(_, n)| *n as u64).sum();
         let reader_days = {
@@ -674,7 +673,7 @@ impl App {
                     RichText::new(fmt_int(distinct_len as u64)),
                     format!("{} were new when marked", fmt_int(added as u64)),
                 )
-                .hover("Distinct words the books marked read count as known. A word new for two books is counted for each."),
+                .hover("Unique words counted as known from each book marked as read. A word that is new in two books counts once for each book."),
                 Tile::new(
                     "Across books",
                     RichText::new(fmt_int(self.known.settings.across.len() as u64)),
@@ -770,7 +769,7 @@ impl ReadDialog {
         }
         let sc = self.sel_cache.as_ref().unwrap();
         ui.label(format!(
-            "{} of the {} it uses {}+ times. {} still unknown. The selected words cover {:.1}% of its running words.",
+            "{} of the {} it uses {}+ times. {} still unknown. The selected words cover {:.1}% of the text.",
             fmt_int(sc.sel_len as u64),
             crate::plural(sc.often as u64, "word"),
             self.min_count,
@@ -829,9 +828,9 @@ impl ReadDialog {
             ui.add_space(4.0);
             ui.label(
                 RichText::new(if sc.new_len > SHOW_NEW {
-                    format!("Not known yet, most frequent first (the first {SHOW_NEW}):")
+                    format!("Unknown words, most frequent first (the first {SHOW_NEW}):")
                 } else {
-                    "Not known yet, most frequent first:".to_owned()
+                    "Unknown words, most frequent first:".to_owned()
                 })
                 .weak(),
             );

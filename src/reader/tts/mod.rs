@@ -1283,7 +1283,12 @@ impl Tts {
 
     /// The controls in the reader's bar: the panel's button and, while
     /// reading, the transport icons and the playback speed.
-    pub fn bar(&mut self, ui: &mut egui::Ui, s: &mut TtsSettings) -> egui::Response {
+    pub fn bar(
+        &mut self,
+        ui: &mut egui::Ui,
+        s: &mut TtsSettings,
+        keys: &crate::shortcuts::ReaderShortcuts,
+    ) -> egui::Response {
         self.local.apply_pending_designed(&mut s.local);
         self.playback_dragging = false;
         let mut label = RichText::new("Read aloud").size(14.0);
@@ -1303,33 +1308,40 @@ impl Tts {
             }
         }
         if self.active() {
-            self.transport(ui, 14.0);
+            self.transport(ui, 14.0, keys);
             self.playback_slider(ui, s, 90.0);
         }
         b
     }
 
     /// ⏮ ⏸/▶ ⏹ ⏭: previous sentence, pause or resume, stop, next sentence.
-    fn transport(&mut self, ui: &mut egui::Ui, size: f32) {
+    fn transport(
+        &mut self,
+        ui: &mut egui::Ui,
+        size: f32,
+        keys: &crate::shortcuts::ReaderShortcuts,
+    ) {
+        use crate::shortcuts::ReaderAction as RA;
         let paused = self.state() == State::Paused;
         ui.spacing_mut().item_spacing.x = 2.0;
         if icon_button(
             ui,
             Icon::Prev,
             size,
-            "Previous sentence (Ctrl+←)",
+            &keys.hint(ui.ctx(), RA::PrevSentence, "Previous sentence"),
             "Previous sentence",
         )
         .clicked()
         {
             self.step(-1);
         }
-        let (icon, tip, name) = if paused {
-            (Icon::Play, "Resume (K)", "Resume")
+        let (icon, name) = if paused {
+            (Icon::Play, "Resume")
         } else {
-            (Icon::Pause, "Pause (K)", "Pause")
+            (Icon::Pause, "Pause")
         };
-        if icon_button(ui, icon, size, tip, name).clicked() {
+        let tip = keys.hint(ui.ctx(), RA::ToggleTts, name);
+        if icon_button(ui, icon, size, &tip, name).clicked() {
             self.toggle_pause();
         }
         if icon_button(ui, Icon::Stop, size, "Stop reading aloud", "Stop").clicked() {
@@ -1339,7 +1351,7 @@ impl Tts {
             ui,
             Icon::Next,
             size,
-            "Next sentence (Ctrl+→)",
+            &keys.hint(ui.ctx(), RA::NextSentence, "Next sentence"),
             "Next sentence",
         )
         .clicked()
@@ -1374,6 +1386,7 @@ impl Tts {
         button: &egui::Response,
         s: &mut TtsSettings,
         spine: usize,
+        keys: &crate::shortcuts::ReaderShortcuts,
     ) -> Option<Action> {
         let mut action = None;
         let mut close = false;
@@ -1414,7 +1427,7 @@ impl Tts {
                             }
                         }
                         st => {
-                            self.transport(ui, 16.0);
+                            self.transport(ui, 16.0, keys);
                             ui.label(
                                 RichText::new(match st {
                                     State::Loading if self.now.using_duchinese => {
@@ -1442,7 +1455,7 @@ impl Tts {
                     self.playback_slider(ui, s, 90.0);
                 });
                 ui.checkbox(&mut s.pause_for_popup, "Pause while the popup is open")
-                    .on_hover_text("Reading stops while you look a word up and goes on when the popup closes");
+                    .on_hover_text("Playback pauses while you look up a word and resumes when the popup closes.");
                 ui.label(
                     RichText::new("Right-click text and choose Play from here. While reading, you can also click a word to jump to its sentence.")
                         .size(12.0)
@@ -1735,11 +1748,9 @@ impl Tts {
         });
         ui.label(
             RichText::new(if local {
-                "Make the audio now, to listen without waiting. \
-                 Saved sentences are never made twice."
+                "Generate audio now to listen without waiting. Saved audio is reused for the same voice and settings."
             } else {
-                "Make the audio now, to listen without waiting or offline. \
-                 Saved sentences are never paid for twice."
+                "Saved audio works offline. Changing the voice or generation speed may incur new Azure charges. Changing playback speed reuses the recording."
             })
             .size(12.0)
             .weak(),
@@ -2098,7 +2109,7 @@ mod tests {
                 |ui| {
                     egui::Panel::top("bar").show(ui, |ui| {
                         ui.horizontal(|ui| {
-                            tts.transport(ui, 14.0);
+                            tts.transport(ui, 14.0, &Default::default());
                             tts.playback_slider(ui, &mut settings, 90.0);
                         });
                     });

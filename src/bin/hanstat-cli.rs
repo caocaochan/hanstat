@@ -1083,7 +1083,7 @@ fn main() {
                      The word counts of a book are saved in {} and read back when the same text is analysed again with the same\n\
                      \x20 segmenter, model, --dict and known words by the same analysis code; --no-cache (or HANSTAT_NO_CACHE) analyses afresh and saves nothing.\n\
                      --llm-review uses the local Qwen3.5-4B model (llama.cpp, shared with Writing style) to confirm book-specific names before segmenting and split leftover non-dictionary fragments or glued phrases afterwards.\n\
-                     --known adds the levels and word lists marked known in the 夜读 window (saved in {}).\n\
+                     --known loads selected levels, word lists and manually marked words from 夜读 (saved in {}).\n\
                      --level N (or --hsk N) marks HSK 3.0 levels 1 to N known (2025 syllabus; 7, 8, 9: all).\n\
                      --hsk2021 N marks levels 1 to N of the 2021 HSK 3.0 lists (GF 0025-2021) known (7, 8, 9: all).\n\
                      --hsk2 N marks HSK 2.0 levels 1 to N known (the 2012 lists, 5,000 words).\n\
@@ -1097,12 +1097,12 @@ fn main() {
                      \n\
                      --library records the book in the Library (and its word data for the reading path), as opening it in the window does.\n\
                      --plan orders the books in the Library into a reading path against the known words (--anki, --known, --level, ...):\n\
-                     \x20 before each book you study its unknown words until --target P% of its running words are known (default 95), or --learn N of them;\n\
+                     \x20 before each book you study its unknown words until --target P% of its words are known, counting repeats (default 95), or --learn N of them;\n\
                      \x20 they stay known for the books after it. --incidental M also counts words read M+ times in a book as learned.\n\
                      \x20 --lookahead X weighs the books still to come when choosing study words (0: the book's most frequent; default {}).\n\
                      \x20 --read instead studies nothing: a book teaches the --read-percent P% most frequent of the words it uses --min-count M+ times,\n\
                      \x20 and words met M+ times across books (as ✔ Mark read; defaults from the window), and books are ordered by how easy they start\n\
-                     \x20 (their first 20,000 running words). --objective peak (default) or total (fewest words studied / unknown words met in all).\n\
+                     \x20 (up to 20,000 words, counting repeats). --objective peak (default) or total (fewest words studied / unknown words met in all).\n\
                      \x20 --keep-series reads each series' books one after another, in volume order, with no other book between them.\n\
                      \x20 --width W sets the search's beam width (1: greedy). --study-lists DIR writes each book's study list (word<TAB>count).",
                     hanstat::cache::Cache::default_dir().display(),

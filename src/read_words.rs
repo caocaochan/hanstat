@@ -251,7 +251,9 @@ impl App {
                     .on_hover_text(r.title.as_deref().unwrap_or("Words in the current book"));
             }
             ui.selectable_value(&mut sc, Scope::All, "All books read")
-                .on_hover_text("Every word books read count as known, the newest book's first");
+                .on_hover_text(
+                    "Words counted as known from books marked as read, newest book first.",
+                );
             if sc != scope {
                 st.scope = Some(sc);
             }
@@ -259,13 +261,16 @@ impl App {
             ui.label("Search:");
             let f = ui.add(
                 egui::TextEdit::singleline(&mut st.filter)
-                    .hint_text("word, * and ? work")
+                    .hint_text("Search words")
                     .desired_width(180.0),
             );
-            let f = match self.shortcuts.text(ui.ctx(), Action::Filter) {
-                Some(k) => f.on_hover_text(k),
-                None => f,
-            };
+            let f = f.on_hover_text(self.shortcuts.hint(
+                ui.ctx(),
+                Action::Filter,
+                "Characters match in order. With wildcards, the whole word must match. \
+                 * stands for any number of characters and ? for one. \
+                 学* finds words starting with 学. 学? finds two-character words starting with 学.",
+            ));
             Self::focus_filter_box(&mut st.focus_search, ui, &f, &st.filter);
             ui.checkbox(
                 &mut st.show_back,
@@ -452,7 +457,7 @@ impl App {
                                     if ui
                                         .small_button(icons::rich(ui, ARROW_U_UP_LEFT.to_string()))
                                         .on_hover_text(
-                                            "Restore: books read count it as known again",
+                                            "Count this word as known from reading again",
                                         )
                                         .clicked()
                                     {
@@ -461,8 +466,8 @@ impl App {
                                 } else if ui
                                     .small_button("−")
                                     .on_hover_text(
-                                        "Exclude from learned words and remove any manual mark. \
-                                         A ticked level, a word list or Anki still can.",
+                                        "Stop counting this word as known from reading and remove any manual mark. \
+                                         A selected level, a word list or Anki may still count it as known.",
                                     )
                                     .clicked()
                                 {
@@ -509,7 +514,7 @@ impl App {
                                         );
                                     }
                                     (true, None) => {
-                                        ui.label(RichText::new("Excluded · not known").weak());
+                                        ui.label(RichText::new("Excluded · unknown").weak());
                                     }
                                     (false, Some(o)) => {
                                         ui.label(format!("Known · also {o}"));
@@ -553,13 +558,11 @@ impl App {
                     .as_ref()
                     .is_some_and(|k| k.word(w).is_known());
                 if still {
-                    format!(
-                        "{w} no longer counts as known from reading, but a level, word list or Anki still knows it"
-                    )
+                    format!("{w} still counts as known through a level, word list or Anki.")
                 } else if unmarked > 0 {
-                    format!("{w} is marked not known (its + mark is gone too)")
+                    format!("{w} is now unknown. Its manual mark was also removed.")
                 } else {
-                    format!("{w} is marked not known")
+                    format!("{w} is now unknown")
                 }
             }
             ([w], false) => format!("{w} counts as known from reading again"),

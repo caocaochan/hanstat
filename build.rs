@@ -94,6 +94,7 @@ const NOT_ANALYSIS_DATA: &[&str] = &[
     "data/HSK30-2021.tsv",
     "data/HSK20-2012.tsv",
     "data/TOCFL-2024.tsv",
+    "data/separable-words.txt",
 ];
 
 /// `HANSTAT_ANALYSIS_FINGERPRINT`: a hash of the analysis sources, the

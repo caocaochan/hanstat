@@ -1444,7 +1444,7 @@ fn goal_menu(
                 ui.end_row();
             });
         ui.label(
-            RichText::new("0 turns either off. A change applies from today on.")
+            RichText::new("Set a target to 0 to disable it. If you set both targets, you need to reach both. Changes apply from today.")
                 .small()
                 .color(palette::weak()),
         );

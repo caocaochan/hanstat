@@ -19,7 +19,7 @@ use super::theme::{self, Theme};
 use super::tree::LinkTarget;
 use eframe::egui::{self, Color32, Pos2, Rect, RichText, Sense, Vec2, pos2, vec2};
 use hanstat::dict::lookup::{DictInfo, Lookup};
-use hanstat::dict::service::{BookWord, Reply, Service};
+use hanstat::dict::service::{BookWord, Reply, Service, WordEnds};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
@@ -619,7 +619,7 @@ fn known_of(
 /// The text of the book (or popup) an entry matched: what is marked known,
 /// as the book wrote it (not the dictionary's headword).
 fn book_word(l: &Lookup, g: &hanstat::dict::lookup::Group) -> String {
-    l.text.chars().take(g.matched).collect()
+    g.book_word(&l.text)
 }
 
 /// A click on an entry's Anki button.
@@ -784,7 +784,7 @@ impl Popup {
             return;
         };
         let w = book_word(&l.result, g);
-        if !w.is_empty() {
+        if !w.is_empty() && g.gap == 0 {
             self.toggle_forced(w);
         }
     }
@@ -943,11 +943,12 @@ impl Popup {
         anchor: Option<Rect>,
         sentence: Option<Arc<Sentence>>,
     ) {
-        self.ask_word(text, origin, anchor, sentence, None);
+        self.ask_word(text, origin, anchor, sentence, None, None);
     }
 
     /// [`Popup::ask`], with the book's word around the pointer: `(where it
-    /// starts, the text from there and its length)`.
+    /// starts, the text from there and its length)`, and where the words
+    /// from the pointer on end (for words written apart).
     fn ask_word(
         &mut self,
         text: String,
@@ -955,6 +956,7 @@ impl Popup {
         anchor: Option<Rect>,
         sentence: Option<Arc<Sentence>>,
         word: Option<(u32, BookWord)>,
+        ends: Option<WordEnds>,
     ) {
         let word_start = word.as_ref().map(|w| w.0);
         let id = self
@@ -962,7 +964,7 @@ impl Popup {
             .lock()
             .unwrap()
             .worker
-            .lookup_word(text, word.map(|w| w.1));
+            .lookup_word(text, word.map(|w| w.1), ends);
         self.asked = Some(Asked {
             id,
             origin,
@@ -1052,14 +1054,15 @@ impl Popup {
         key: LookupKey,
         now: f64,
         ctx: &egui::Context,
-        word: Option<std::ops::Range<u32>>,
+        word: Option<super::words::WordHere>,
     ) {
         if self.typing(ctx) {
             return;
         }
         self.off_text = None;
         let origin = Origin::Page(spot);
-        let word = word.filter(|w| w.contains(&spot.src) && w.end as usize <= chars.len());
+        let word =
+            word.filter(|w| w.range.contains(&spot.src) && w.range.end as usize <= chars.len());
         let again = word.is_some()
             && self
                 .asked
@@ -1071,7 +1074,13 @@ impl Popup {
         {
             return;
         }
-        let text = scan_text(chars, spot.src as usize, self.scan_len);
+        // Far enough for a word written apart once the words are cut.
+        let scan = if word.is_some() {
+            self.scan_len.max(hanstat::dict::split::SCAN)
+        } else {
+            self.scan_len
+        };
+        let text = scan_text(chars, spot.src as usize, scan);
         if !text.is_empty() {
             // The sentence only if cards are made (a scan of a few hundred
             // characters at most).
@@ -1079,12 +1088,15 @@ impl Popup {
                 .then(|| super::anki::sentence_around(chars, spot.src as usize))
                 .flatten()
                 .map(Arc::new);
+            let ends = word.as_ref().map(|w| w.ends.clone());
             let word = word.map(|w| {
+                let w = w.range;
                 let len = (w.end - w.start) as usize;
                 let text = scan_text(chars, w.start as usize, self.scan_len.max(len));
-                (w.start, BookWord { text, len })
+                let back = (spot.src - w.start) as usize;
+                (w.start, BookWord { text, len, back })
             });
-            self.ask_word(text, origin, None, sentence, word);
+            self.ask_word(text, origin, None, sentence, word, ends);
         }
     }
 
@@ -1156,12 +1168,30 @@ impl Popup {
         }
     }
 
-    /// The highlighted characters in chapter `spine`: (first, count).
+    /// The highlighted characters in chapter `spine`: (first, count; a split
+    /// word's gap included). Tests; the page draws [`Popup::highlight_spans`].
+    #[cfg(test)]
     pub fn highlight(&self, spine: usize) -> Option<(u32, usize)> {
         let l = self.levels.first()?;
         match l.origin {
             Origin::Page(s) if s.spine == spine => Some((s.src, l.result.matched())),
             _ => None,
+        }
+    }
+
+    /// The highlighted characters in chapter `spine`: the first entry's
+    /// word, in two parts if written apart (说了梦话: 说 and 梦话).
+    pub fn highlight_spans(&self, spine: usize) -> Vec<std::ops::Range<u32>> {
+        let Some(l) = self.levels.first() else {
+            return Vec::new();
+        };
+        match (l.origin, l.result.groups.first()) {
+            (Origin::Page(s), Some(g)) if s.spine == spine => g
+                .spans()
+                .into_iter()
+                .map(|r| s.src + r.start as u32..s.src + r.end as u32)
+                .collect(),
+            _ => Vec::new(),
         }
     }
 
@@ -1203,9 +1233,14 @@ impl Popup {
         key_held: bool,
         key: LookupKey,
         now: f64,
-        in_reader: bool,
+        reader_keys: Option<&crate::shortcuts::ReaderShortcuts>,
     ) {
-        let popup_th = popup_theme_for(ctx, &self.theme, in_reader);
+        let popup_th = popup_theme_for(ctx, &self.theme, reader_keys.is_some());
+        // Screen lookups use the app's fixed A/N bindings, even over reader panels.
+        let keys = match reader_keys {
+            Some(keys) if self.screen_origin().is_none() => PopupKeys::Reader(keys),
+            _ => PopupKeys::App,
+        };
         let look = Look::of(&popup_th);
         self.renderer.set_look(&look);
         self.renderer.images.next_frame();
@@ -1258,7 +1293,7 @@ impl Popup {
             // above it, and is drawn in this frame (the loop goes on to it).
             if let Some((text, origin, anchor)) = self.draw_level(
                 ctx, level, anchor, w, content_h, size, params, show_freq, key_held, &popup_th,
-                &look,
+                &look, keys,
             ) {
                 let link = matches!(origin, Origin::Link(_));
                 if !self.asked_for(origin) && (link || self.rested(origin, key, now, ctx)) {
@@ -1299,6 +1334,7 @@ impl Popup {
         key_held: bool,
         popup_th: &Theme,
         look: &Look,
+        keys: PopupKeys<'_>,
     ) -> Option<(String, Origin, Rect)> {
         let screen = crate::palette::popup_bounds(ctx);
         // A fixed height: its entries scroll inside.
@@ -1402,10 +1438,11 @@ impl Popup {
             .iter()
             .map(|g| self.known_state(&book_word(&result, g)))
             .collect();
-        let forced_states: Vec<bool> = result
+        // A word written apart is no name: it has no name button.
+        let forced_states: Vec<Option<bool>> = result
             .groups
             .iter()
-            .map(|g| self.is_forced(&book_word(&result, g)))
+            .map(|g| (g.gap == 0).then(|| self.is_forced(&book_word(&result, g))))
             .collect();
         let dicts = &self.dicts;
         let cards = &self.cards;
@@ -1525,7 +1562,7 @@ impl Popup {
                                     card,
                                     known_states[gi],
                                     forced_states[gi],
-                                    topmost && gi == 0,
+                                    (topmost && gi == 0).then_some(keys),
                                     look,
                                 );
                                 let _button = h.card_rect;
@@ -1933,7 +1970,7 @@ fn typed_fields(
     let quiet = theme::readable(look.subtle, look.base, 4.2);
     let small = size * 0.82;
     ui.label(
-        RichText::new("Not in your dictionaries")
+        RichText::new("Not in your dictionaries. You can add a reading and definition to the Anki note. Both are optional.")
             .size(small)
             .color(quiet),
     );
@@ -1972,6 +2009,12 @@ struct HeaderClicks {
     card_rect: Option<Rect>,
 }
 
+#[derive(Clone, Copy)]
+enum PopupKeys<'a> {
+    App,
+    Reader(&'a crate::shortcuts::ReaderShortcuts),
+}
+
 /// A group's headword, reading, frequency ranks, and its name / known /
 /// Anki action buttons at the right.
 #[allow(clippy::too_many_arguments)]
@@ -1984,15 +2027,15 @@ fn header(
     show_freq: bool,
     card: Option<CardButton>,
     known: KnownButton,
-    forced: bool,
-    shortcut: bool,
+    forced: Option<bool>,
+    shortcut: Option<PopupKeys<'_>>,
     look: &Look,
 ) -> HeaderClicks {
     let top = ui.cursor().min;
     let full = ui.available_width();
     let side = (size * 1.72).round().clamp(26.0, 34.0);
     let gap = 7.0;
-    let buttons = 2.0 + card.is_some() as u8 as f32;
+    let buttons = 1.0 + card.is_some() as u8 as f32 + forced.is_some() as u8 as f32;
     let reserve = buttons * side + (buttons - 1.0) * gap + 10.0;
     let row = ui.allocate_ui_with_layout(
         vec2((full - reserve).max(1.0), side),
@@ -2020,7 +2063,8 @@ fn header(
     };
     let known_rect = Rect::from_min_size(pos2(known_x, y), vec2(side, side));
     let forced_rect = known_rect.translate(vec2(-(gap + side), 0.0));
-    let forced_clicked = forced_button(ui, forced_rect, gi, forced, shortcut, look);
+    let forced_clicked =
+        forced.is_some_and(|on| forced_button(ui, forced_rect, gi, on, shortcut, look));
     let known_clicked = known_button(ui, known_rect, gi, known, shortcut, look);
     let (card_click, card_drawn) = match card {
         Some(card) => (card_button(ui, card_rect, gi, card, look), Some(card_rect)),
@@ -2105,7 +2149,7 @@ fn forced_button(
     rect: Rect,
     gi: usize,
     on: bool,
-    shortcut: bool,
+    shortcut: Option<PopupKeys<'_>>,
     look: &Look,
 ) -> bool {
     let (tip, name) = if on {
@@ -2147,10 +2191,12 @@ fn forced_button(
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
     let clicked = resp.clicked();
-    resp.on_hover_text(if shortcut {
-        format!("{tip} (N)")
-    } else {
-        tip.to_owned()
+    resp.on_hover_text(match shortcut {
+        Some(PopupKeys::Reader(keys)) => {
+            keys.hint(ui.ctx(), crate::shortcuts::ReaderAction::ForceName, tip)
+        }
+        Some(PopupKeys::App) => format!("{tip} (N)"),
+        None => tip.to_owned(),
     });
     clicked
 }
@@ -2164,7 +2210,7 @@ fn known_button(
     rect: Rect,
     gi: usize,
     state: KnownButton,
-    shortcut: bool,
+    shortcut: Option<PopupKeys<'_>>,
     look: &Look,
 ) -> bool {
     let enabled = state.clickable();
@@ -2180,7 +2226,7 @@ fn known_button(
             Some(look.link),
             true,
             if enabled {
-                format!("Known: {}. Click to mark it not known", from_label(s))
+                format!("Known: {}. Click to mark it as unknown", from_label(s))
             } else {
                 format!("Known: {}", from_label(s))
             },
@@ -2217,10 +2263,12 @@ fn known_button(
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
     let clicked = resp.clicked();
-    resp.on_hover_text(if enabled && shortcut {
-        format!("{tip} (A)")
-    } else {
-        tip
+    resp.on_hover_text(match shortcut.filter(|_| enabled) {
+        Some(PopupKeys::Reader(keys)) => {
+            keys.hint(ui.ctx(), crate::shortcuts::ReaderAction::MarkKnown, &tip)
+        }
+        Some(PopupKeys::App) => format!("{tip} (A)"),
+        None => tip,
     });
     clicked
 }
@@ -2561,7 +2609,7 @@ mod tests {
                             pos2(20.0 + gi as f32 * 40.0, 16.0),
                             vec2(26.0, 26.0),
                         );
-                        known_button(ui, r, gi, *st, false, &look);
+                        known_button(ui, r, gi, *st, None, &look);
                     }
                 },
             );

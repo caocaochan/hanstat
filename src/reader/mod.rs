@@ -138,9 +138,9 @@ pub(super) struct BottomBarSettings {
     pub(super) chapter_time_left: bool,
     /// Estimated time left in the book.
     pub(super) book_time_left: bool,
-    /// Chinese characters through this page in the chapter, of the chapter's.
+    /// Character position at the end of this page and total characters in the chapter.
     pub(super) chapter_chars: bool,
-    /// Chinese characters through this page in the book, of the book's.
+    /// Character position at the end of this page and total characters in the book.
     pub(super) book_chars: bool,
     /// Daily reading goal hairline along the foot of the pages.
     pub(super) goal_bar: bool,
@@ -1241,7 +1241,7 @@ impl Reader {
                                 .clicked();
                             find = ui
                                 .button(icons::text(ctx, icons::MAGNIFYING_GLASS, "", 14.0))
-                                .on_hover_text("The search results (Ctrl+F)")
+                                .on_hover_text(self.shortcuts.hint(ctx, crate::shortcuts::ReaderAction::Search, "Show search results"))
                                 .clicked();
                         });
                     });
@@ -1308,8 +1308,15 @@ impl Reader {
 
     /// The book's word around character `src` of the chapter shown, as the
     /// popup's words cut it.
+    #[cfg(test)]
     fn popup_word(&self, src: u32) -> Option<std::ops::Range<u32>> {
         self.popup_words.word_around(self.spine, src)
+    }
+
+    /// [`Reader::popup_word`], with where the words after it end (for words
+    /// written apart).
+    fn popup_word_here(&self, src: u32) -> Option<words::WordHere> {
+        self.popup_words.word_here(self.spine, src)
     }
 
     /// Information needed by [`AppDict::finish_frame`] after the reader (and
@@ -1317,7 +1324,7 @@ impl Reader {
     pub(crate) fn finish_dict(&self, ctx: &egui::Context, app_dict: &mut AppDict) {
         app_dict.finish_frame(
             ctx,
-            true,
+            Some(&self.shortcuts),
             self.allow_screen_lookup,
             self.page_layer,
             self.params.as_ref(),
@@ -2180,7 +2187,7 @@ impl Reader {
                     spine: self.spine,
                     src,
                 };
-                let word = self.popup_word(src);
+                let word = self.popup_word_here(src);
                 dict.point(spot, &ch.chars, lookup_key, now, &ctx, word);
             }
             // Off the text with the key held: auto-hide's count (the popup
@@ -2203,7 +2210,10 @@ impl Reader {
             {
                 self.probe.sides = sides.iter().map(|(i, o, _)| (*i, *o)).collect();
             }
-            let highlight = app_dict.popup_mut().and_then(|d| d.highlight(self.spine));
+            let highlight = app_dict
+                .popup_mut()
+                .map(|d| d.highlight_spans(self.spine))
+                .unwrap_or_default();
             let translated = self.translator.highlight(self.spine);
             let stats_line = self.stats_line(crate::reading_stats::now());
             let marked = self
@@ -2260,8 +2270,8 @@ impl Reader {
                         );
                     }
                 }
-                if let Some((src, n)) = highlight {
-                    for r in l.char_rects(idx, src..src + n as u32) {
+                for span in &highlight {
+                    for r in l.char_rects(idx, span.clone()) {
                         let r = r.translate(off);
                         painter.rect_filled(r.expand2(hl_pad), 3.0, th.highlight());
                         if let Some(dict) = app_dict.popup_mut() {
@@ -2368,7 +2378,7 @@ impl Reader {
                         egui::Sense::hover()
                     };
                     let id = egui::Id::unique(("reader-stats-line", i));
-                    let r = ui.interact(r.expand(3.0), id, sense).on_hover_text(hover);
+                    let r = ui.interact(r.expand(3.0), id, sense).on_hover_text(self.stats_hint(&ctx, hover, click));
                     if click && !popup_was_open {
                         if r.hovered() {
                             ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
@@ -2915,8 +2925,11 @@ impl Reader {
                 self.settings_menu(ui, app_settings_open);
                 self.stats_menu(ui);
                 let before = self.settings.tts.clone();
-                let read = self.tts.bar(ui, &mut self.settings.tts);
-                match self.tts.panel(&read, &mut self.settings.tts, self.spine) {
+                let read = self.tts.bar(ui, &mut self.settings.tts, &self.shortcuts);
+                match self
+                    .tts
+                    .panel(&read, &mut self.settings.tts, self.spine, &self.shortcuts)
+                {
                     Some(tts::Action::PlayPage) => play_page = true,
                     Some(tts::Action::Preferences) => {
                         self.requested_preferences = Some(crate::Preferences::Audio);
@@ -5405,7 +5418,7 @@ mod position_tests {
                 && !texts[0].contains("min"),
             "{texts:?}"
         );
-        assert!(hover.contains("the chapter's"), "{hover}");
+        assert!(hover.contains("out of the chapter total"), "{hover}");
         r.settings.bottom_bar.chapter_chars = false;
 
         r.settings.bottom_bar.session_time = false;

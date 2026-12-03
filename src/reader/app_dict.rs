@@ -393,7 +393,7 @@ impl AppDict {
     /// Run universal screen lookup over painted app UI layers and draw the popup
     /// (when outside the reader).
     pub(crate) fn finish_app_frame(&mut self, ctx: &egui::Context, allow_screen_new: bool) {
-        self.finish_frame(ctx, false, allow_screen_new, None, None);
+        self.finish_frame(ctx, None, allow_screen_new, None, None);
     }
 
     /// Run universal screen lookup over painted UI layers and draw the popup.
@@ -401,7 +401,7 @@ impl AppDict {
     pub(super) fn finish_frame(
         &mut self,
         ctx: &egui::Context,
-        in_reader: bool,
+        reader_keys: Option<&crate::shortcuts::ReaderShortcuts>,
         allow_screen_new: bool,
         skip_layer: Option<LayerId>,
         params_override: Option<&Params>,
@@ -433,7 +433,7 @@ impl AppDict {
             now,
             allow_screen_new && !busy_input,
             skip_layer,
-            in_reader,
+            reader_keys.is_some(),
         );
         if popup.is_open() {
             if popup.anchor.is_some() {
@@ -459,7 +459,7 @@ impl AppDict {
                     key_held,
                     lookup_key,
                     now,
-                    in_reader,
+                    reader_keys,
                 );
                 if popup.size_changed {
                     self.settings.popup_size = popup.size.map(|v| [v.x, v.y]);

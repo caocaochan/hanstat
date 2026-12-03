@@ -309,6 +309,41 @@ fn import_and_look_up() {
     assert_eq!(r.groups[0].headword, "黛玉");
     assert!(e.lookup_unlisted("黛", 2).is_none());
     assert!(e.lookup_unlisted("黛", 0).is_none());
+    // A word written apart (说话 is listed): its entries first, covering the
+    // gap; the book's word without it; two spans to highlight.
+    let r = e.lookup("说了话");
+    let r = e.with_split(r, "说了话", &[1, 2, 3]);
+    let heads: Vec<(&str, usize, usize)> = r
+        .groups
+        .iter()
+        .map(|g| (g.headword.as_str(), g.matched, g.gap))
+        .collect();
+    assert_eq!(heads, [("说话", 3, 1), ("说", 1, 0), ("说", 1, 0)]);
+    assert_eq!(r.groups[0].book_word(&r.text), "说话");
+    assert_eq!(r.groups[0].spans(), [0..1, 2..3]);
+    assert_eq!(r.groups[1].book_word(&r.text), "说");
+    let one = r.groups[1].spans();
+    assert_eq!((one.len(), one[0].clone()), (1, 0..1));
+    // Traditional text: found through the folded lookup.
+    let r = e.lookup("說了話");
+    let r = e.with_split(r, "說了話", &[1, 2, 3]);
+    assert_eq!(
+        (r.groups[0].matched, r.groups[0].gap),
+        (3, 1),
+        "{:?}",
+        r.groups[0].headword
+    );
+    assert_eq!(r.groups[0].book_word(&r.text), "說話");
+    // Not where the words were cut otherwise (了话 one word), nor with none.
+    let plain = e.lookup("说了话");
+    assert!(std::sync::Arc::ptr_eq(
+        &e.with_split(plain.clone(), "说了话", &[1, 3]),
+        &plain
+    ));
+    assert!(std::sync::Arc::ptr_eq(
+        &e.with_split(plain.clone(), "说了话", &[]),
+        &plain
+    ));
     // The cache gives the same result back.
     let a = e.lookup("说话间很好");
     let b = e.lookup("说话间很好");

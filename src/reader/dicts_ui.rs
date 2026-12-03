@@ -803,7 +803,7 @@ impl Manager {
                         }
                     })
                     .response
-                    .on_hover_text("Which reading or word comes first when several match as long");
+                    .on_hover_text("Choose which word or reading appears first when several entries match the same number of characters.");
                 ui.end_row();
                 ui.label("");
                 ui.checkbox(&mut settings.show_freq, "Show frequency ranks");

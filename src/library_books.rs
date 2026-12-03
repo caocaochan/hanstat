@@ -1232,7 +1232,7 @@ impl App {
                                 let has_words = exists.get(&hist.profile(&e.id));
                                 if ui
                                     .add_enabled(has_words, egui::Button::new(icons::glyph(ui.ctx(), CHECK, false).weak()))
-                                    .on_hover_text("Mark as read: take it off the reading path, and count its most frequent words as known if you like")
+                                    .on_hover_text("Mark as read to remove this book from the reading path and choose whether to count its frequent words as known.")
                                     .on_disabled_hover_text(icons::rich(ui, format!("No word data yet: open the book, or {ARROW_CLOCKWISE} Reanalyse all books")))
                                     .clicked()
                                 {
@@ -1692,7 +1692,7 @@ fn book_cell(
     );
     if let Some(k) = &s.known {
         hover.push_str(&format!(
-            "\nKnown from {}: {:.1}% of unique words ({} not known)",
+            "\nKnown from {}: {:.1}% of unique words ({} unknown)",
             k.source,
             k.unique_words,
             fmt_int(k.unknown_words)

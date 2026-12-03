@@ -1365,7 +1365,7 @@ impl App {
                         ui.label("Fetching the catalogue…");
                     });
                 } else if self.du.catalogue.is_empty() {
-                    ui.weak("The catalogue is empty.");
+                    ui.weak("No stories or lessons yet. Select Refresh catalogue to try again.");
                 }
                 if !self.du.catalogue.is_empty() {
                     ui.label(RichText::new(format!("{} of {}", crate::fmt_int(row_count as u64), crate::plural(self.du.catalogue.len() as u64, "result"))).weak());
@@ -1536,9 +1536,9 @@ impl App {
                                                     let d = hanstat::anki::Difficulty::from_percent(p);
                                                     ui.label(RichText::new(format!("{p:.1}% known")).color(crate::difficulty_color(d)))
                                                         .on_hover_text(if self.settings.skip_hapax {
-                                                            "Running words you know, excluding names and words that occur only once"
+                                                            "Share of words you know, counting repeats but excluding names and words that occur only once"
                                                         } else {
-                                                            "Running words you know, excluding names"
+                                                            "Share of words you know, counting repeats but excluding names"
                                                         });
                                                     ui.label(RichText::new(note).small().color(palette::weak()));
                                                 }

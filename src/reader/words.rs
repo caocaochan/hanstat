@@ -117,6 +117,17 @@ struct Block {
 /// generation then.
 type WordAsked = (usize, u32, u64, u64);
 
+/// The book's word around a character, as [`Words::word_here`] finds it.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct WordHere {
+    /// Its characters.
+    pub range: Range<u32>,
+    /// Where the words end from the character asked on (the word's own end
+    /// first), up to [`hanstat::dict::split::SCAN`] characters on: in
+    /// characters from it.
+    pub ends: Vec<usize>,
+}
+
 /// The page shown: the chapter and the range of its characters.
 #[derive(Clone, Debug, PartialEq)]
 struct Want {
@@ -187,7 +198,7 @@ pub(super) struct Words {
     /// CKIP is too slow to cut while the reader points).
     no_ckip: bool,
     /// The last [`Words::word_around`] asked, and its answer.
-    last_word: std::cell::Cell<Option<(WordAsked, Option<Range<u32>>)>>,
+    last_word: std::cell::Cell<Option<(WordAsked, Option<WordHere>)>>,
     #[cfg(test)]
     pub(super) built_meshes: usize,
 }
@@ -274,7 +285,13 @@ impl Words {
     /// The word of the book at character `src` of chapter `spine`, as the
     /// marks cut it (the user's words the segmenter split joined): its
     /// characters. `None` off a word, or until its block is cut.
+    #[cfg(test)]
     pub(super) fn word_around(&self, spine: usize, src: u32) -> Option<Range<u32>> {
+        self.word_here(spine, src).map(|w| w.range)
+    }
+
+    /// [`Words::word_around`], with where the words after it end.
+    pub(super) fn word_here(&self, spine: usize, src: u32) -> Option<WordHere> {
         let key = (
             spine,
             src,
@@ -292,7 +309,7 @@ impl Words {
         r
     }
 
-    fn find_word(&self, spine: usize, src: u32) -> Option<Range<u32>> {
+    fn find_word(&self, spine: usize, src: u32) -> Option<WordHere> {
         let b = {
             let st = self.shared.state.lock().unwrap();
             st.blocks
@@ -303,20 +320,28 @@ impl Words {
         if !b.range.contains(&src) {
             return None;
         }
+        let scan = hanstat::dict::split::SCAN as u32;
         let mut joined = String::new();
+        let mut found: Option<WordHere> = None;
         let mut i = 0;
         while let Some(t) = b.tokens.get(i) {
-            if t.start > src {
-                return None;
-            }
             let (n, _) = self.word_at(&b, i, &mut joined);
             let end = b.tokens[i + n - 1].end;
-            if src < end {
-                return Some(t.start..end);
+            match &mut found {
+                None if t.start > src => return None,
+                None if src < end => {
+                    found = Some(WordHere {
+                        range: t.start..end,
+                        ends: vec![(end - src) as usize],
+                    });
+                }
+                None => {}
+                Some(_) if end - src > scan => break,
+                Some(w) => w.ends.push((end - src) as usize),
             }
             i += n;
         }
-        None
+        found
     }
 
     /// Marks are on, and the app hasn't said yet how to segment the book.
@@ -1275,10 +1300,16 @@ mod tests {
         assert_eq!(w.word_around(3, 3), Some(3..4));
         assert_eq!(w.word_around(3, 6), None);
         assert_eq!(w.word_around(4, 0), None);
+        // Where the words end, from the character asked on (for words
+        // written apart).
+        assert_eq!(w.word_here(3, 0).unwrap().ends, [3, 4, 5, 6]);
+        assert_eq!(w.word_here(3, 1).unwrap().ends, [2, 3, 4, 5]);
+        assert_eq!(w.word_here(3, 3).unwrap().ends, [1, 2, 3]);
         // The user's words the segmenter split are one, marks on or off.
         w.set_known(Some(&knowledge(&[("想到", Status::Young)])));
         assert_eq!(w.word_around(3, 4), Some(3..5));
         assert_eq!(w.word_around(3, 5), Some(5..6));
+        assert_eq!(w.word_here(3, 3).unwrap().ends, [2, 3]);
         // A block cut since is seen.
         w.shared
             .state

@@ -523,7 +523,7 @@ impl Tts {
                 ui.add_enabled(
                     instructions,
                     egui::TextEdit::multiline(&mut l.instruct)
-                        .hint_text("Optional, e.g. 用温柔平稳的语气，语速稍慢")
+                        .hint_text("Optional, e.g. 用温柔平稳的语气，语速稍慢\nUse a gentle, steady tone and speak a little more slowly.")
                         .desired_rows(2)
                         .desired_width(if wide { 320.0 } else { 260.0 }),
                 )

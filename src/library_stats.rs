@@ -479,7 +479,7 @@ impl App {
             Tile::new(
                 "Words",
                 RichText::new(fmt_int(words)),
-                "running words, as segmented".to_owned(),
+                "total words, including repeats".to_owned(),
             ),
             Tile::new(
                 "Reading time",
@@ -497,7 +497,7 @@ impl App {
                     RichText::new(format!("{p:.1}%")).color(difficulty_color(d)),
                     d.label().to_owned(),
                 )
-                .hover("Running words known at each book's last analysis, weighted by length; names left out"),
+                .hover("Share of words known at each book's last analysis. Longer books count more. Names are excluded."),
             );
         }
         if let Some(e) = self.history.entries.iter().max_by_key(|e| length(&e.stats)) {
@@ -581,7 +581,7 @@ impl App {
             };
             let mut tiles = vec![
                 Tile::new(
-                    "Distinct words",
+                    "Unique words",
                     RichText::new(fmt_int(w.vocab as u64)),
                     sub,
                 )
@@ -601,7 +601,7 @@ impl App {
             ];
             tiles.push(
                 Tile::new(
-                    "Distinct characters",
+                    "Unique characters",
                     RichText::new(fmt_int(c.unique as u64)),
                     format!("{} in all", fmt_int(c.total)),
                 )
@@ -617,14 +617,14 @@ impl App {
                     RichText::new(fmt_int(w.cover_at[3] as u64)),
                     format!("{} for 95%", fmt_int(w.cover_at[2] as u64)),
                 )
-                .hover("The most frequent words of the whole library that make up 98% (95%) of its running words"),
+                .hover("The most frequent words of the whole library that make up 98% (95%) of its text"),
             );
             if let Some(src) = &source {
                 let p = w.known_running;
                 let d = Difficulty::from_percent(p);
                 tiles.push(
                     Tile::new(
-                        "Running words known",
+                        "Words known (with repeats)",
                         RichText::new(format!("{p:.1}%")).color(difficulty_color(d)),
                         format!("{}, across every book", d.label()),
                     )
@@ -637,7 +637,7 @@ impl App {
                         "Words known",
                         RichText::new(format!("{:.1}%", pct(w.known_words, w.vocab))),
                         format!(
-                            "{} of {} distinct words",
+                            "{} of {} unique words",
                             fmt_int(w.known_words as u64),
                             fmt_int(w.vocab as u64)
                         ),
@@ -807,9 +807,9 @@ impl App {
             ui,
             "Length and difficulty",
             if self.style_on() {
-                "Running words known now, adjusted for Writing style, against length in characters (log scale)"
+                "Share of words you know now, adjusted for writing style, by book length in characters (log scale)"
             } else {
-                "Running words known now against length in characters (log scale)"
+                "Share of words you know now by book length in characters (log scale)"
             },
             |ui| charts::scatter(ui, &points, &bands, (y_lo, 100.0), CHART_HEIGHT),
         );
@@ -826,7 +826,10 @@ impl App {
         let level = known.then(|| {
             (
                 w.known_running,
-                format!("You know {:.1}% of the running words", w.known_running),
+                format!(
+                    "You know {:.1}% of the words, counting repeats",
+                    w.known_running
+                ),
             )
         });
         card(
@@ -874,7 +877,7 @@ fn spread_chart(ui: &mut egui::Ui, r: &Counted) {
     card(
         ui,
         "How widely words are shared",
-        "Distinct words by the number of books they appear in",
+        "Unique words by the number of books they appear in",
         |ui| charts::columns(ui, &bars, Some(&labels), CHART_HEIGHT, &charts::compact),
     );
 }
@@ -895,7 +898,7 @@ fn widespread_table(
     card(
         ui,
         "Unknown words in the most books",
-        "Not known now and not names: the words worth studying for the library as a whole. + marks a word known, as in the Words tab.",
+        "These unknown words appear in the most books, so learning them may help across your library. Names are excluded. Click + to mark a word as known.",
         |ui| {
             ui.scope(|ui| {
                     // Side by side in as many groups as fit, so a wide
@@ -971,11 +974,11 @@ fn coverage_hover(raw: f64, offset: f64) -> String {
     let difficulty = Difficulty::from_percent(adjusted).label();
     if offset.abs() >= 0.05 {
         format!(
-            "{raw:.1}% of running words known · Writing style {:+.1} points → {adjusted:.1}% · {difficulty}",
+            "{raw:.1}% of words known, counting repeats · Writing style {:+.1} points → {adjusted:.1}% · {difficulty}",
             -offset
         )
     } else {
-        format!("{raw:.1}% of running words known · {difficulty}")
+        format!("{raw:.1}% of words known, counting repeats · {difficulty}")
     }
 }
 

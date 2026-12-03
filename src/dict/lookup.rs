@@ -51,8 +51,12 @@ pub struct FreqBadge {
 pub struct Group {
     pub headword: String,
     pub reading: String,
-    /// Characters of the looked-up text it covers.
+    /// Characters of the looked-up text it covers (a split word's gap
+    /// included).
     pub matched: usize,
+    /// A word written apart ([`super::split`]): the characters between its
+    /// first character and the rest (说了梦话: 1). 0: written whole.
+    pub gap: usize,
     /// Matched only once Traditional characters were folded to Simplified.
     pub folded: bool,
     pub freqs: Vec<FreqBadge>,
@@ -80,6 +84,7 @@ impl Group {
             headword: word.to_owned(),
             reading: String::new(),
             matched: word.chars().count(),
+            gap: 0,
             folded: false,
             freqs: Vec::new(),
             parts: Vec::new(),
@@ -89,6 +94,34 @@ impl Group {
     /// No dictionary has it ([`Group::unlisted`]).
     pub fn is_unlisted(&self) -> bool {
         self.parts.is_empty()
+    }
+
+    /// The text it matched as a word, as the book wrote it (what is marked
+    /// known): a split word without its gap (说了梦话 → 说梦话).
+    pub fn book_word(&self, text: &str) -> String {
+        let mut w: String = text.chars().take(self.matched).collect();
+        if self.gap > 0 {
+            w = w
+                .chars()
+                .enumerate()
+                .filter(|&(i, _)| i == 0 || i > self.gap)
+                .map(|(_, c)| c)
+                .collect();
+        }
+        w
+    }
+
+    /// The characters it covers, from the looked-up text's start: one range,
+    /// or a split word's two (说了梦话: 0..1 and 2..4).
+    pub fn spans(&self) -> Vec<std::ops::Range<usize>> {
+        let mut out = Vec::with_capacity(2);
+        if self.gap == 0 || self.matched <= self.gap + 1 {
+            out.push(0..self.matched);
+        } else {
+            out.push(0..1);
+            out.push(self.gap + 1..self.matched);
+        }
+        out
     }
 }
 
@@ -232,6 +265,42 @@ impl Engine {
         Some(Arc::new(l))
     }
 
+    /// `result`, the lookup of `text`, with the listed words written apart
+    /// from its first character ([`super::split`]) as entries of their own,
+    /// first (they cover the most text). `ends`: where the book's words end,
+    /// in characters from `text`'s start.
+    pub fn with_split(&mut self, result: Arc<Lookup>, text: &str, ends: &[usize]) -> Arc<Lookup> {
+        let chars: Vec<char> = text.chars().take(super::split::SCAN).collect();
+        let found = super::split::find(&chars, ends);
+        let mut split: Vec<Group> = Vec::new();
+        for f in found {
+            let n = f.word.chars().count();
+            let l = self.lookup(&f.word);
+            for g in l.groups.iter().filter(|g| g.matched == n) {
+                if split
+                    .iter()
+                    .any(|s| s.headword == g.headword && s.reading == g.reading)
+                {
+                    continue;
+                }
+                let mut g = g.clone();
+                g.matched = f.span;
+                g.gap = f.gap;
+                split.push(g);
+            }
+        }
+        if split.is_empty() {
+            return result;
+        }
+        let mut l = (*result).clone();
+        if l.text.chars().count() < chars.len() {
+            l.text = chars.iter().collect();
+        }
+        l.groups.splice(0..0, split);
+        l.groups.truncate(MAX_GROUPS);
+        Arc::new(l)
+    }
+
     fn lookup_uncached(&mut self, chars: &[char]) -> Lookup {
         let text: String = chars.iter().collect();
         let folded: Vec<char> = crate::script::fold_t2s(&text).chars().collect();
@@ -283,6 +352,7 @@ impl Engine {
                     headword: r.expr.to_owned(),
                     reading: r.reading.to_owned(),
                     matched: len,
+                    gap: 0,
                     folded: is_fold,
                     freqs: Vec::new(),
                     parts: Vec::new(),

@@ -23,6 +23,7 @@ use super::{
     Reader, Target, TextMenu, centered_note, paint_item, paint_spoiler_blur, painter_free,
 };
 use crate::icons;
+use crate::shortcuts::ReaderAction as RA;
 use eframe::egui::{self, Color32, Pos2, Rect, RichText, Stroke, Vec2, pos2, vec2};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -2326,7 +2327,7 @@ impl Reader {
                 spine: self.spine,
                 src,
             };
-            let word = self.popup_word(src);
+            let word = self.popup_word_here(src);
             if let Some(dict) = app_dict.popup_mut() {
                 dict.point(spot, &ch.chars, lookup_key, now, ctx, word);
             }
@@ -2351,7 +2352,10 @@ impl Reader {
 
         // Highlights & word marks setup (spoken TTS sentence highlight is
         // omitted in VN mode since the active card already isolates it).
-        let highlight = app_dict.popup_mut().and_then(|d| d.highlight(self.spine));
+        let highlight = app_dict
+            .popup_mut()
+            .map(|d| d.highlight_spans(self.spine))
+            .unwrap_or_default();
         let translated = self.translator.highlight(self.spine);
         let marked = self.words.frame(&self.settings.words);
         let mut first = u32::MAX;
@@ -2379,8 +2383,8 @@ impl Reader {
         // 3. Paint Ghost Context Lines.
         for (_, g_layout, g_off, g_rect) in &ghost_entries {
             let gp = ui.painter_at(g_rect.expand(4.0));
-            if let Some((src, n)) = highlight {
-                for r in g_layout.char_rects(0, src..src + n as u32) {
+            for span in &highlight {
+                for r in g_layout.char_rects(0, span.clone()) {
                     let r = r.translate(*g_off);
                     gp.rect_filled(r.expand2(hl_pad), 3.0, th.highlight());
                     if let Some(dict) = app_dict.popup_mut() {
@@ -2498,8 +2502,8 @@ impl Reader {
             let reveal_rects = shown_chars.and_then(|n| sl.main.reveal_clips(0, n, flow_bounds));
 
             // Update popup anchors once regardless of clip-rect count.
-            if let Some((src, n)) = highlight {
-                for r in sl.main.char_rects(0, src..src + n as u32) {
+            for span in &highlight {
+                for r in sl.main.char_rects(0, span.clone()) {
                     let r = r.translate(active_off);
                     if let Some(dict) = app_dict.popup_mut() {
                         dict.anchor = Some(dict.anchor.map_or(r, |a| a.union(r)));
@@ -2515,8 +2519,8 @@ impl Reader {
 
             let mut paint_main = |painter: &egui::Painter| {
                 let mut marks = marks_mesh.clone();
-                if let Some((src, n)) = highlight {
-                    for r in sl.main.char_rects(0, src..src + n as u32) {
+                for span in &highlight {
+                    for r in sl.main.char_rects(0, span.clone()) {
                         painter.rect_filled(
                             r.translate(active_off).expand2(hl_pad),
                             3.0,
@@ -2684,7 +2688,11 @@ impl Reader {
                 }
                 let b_resp = ui
                     .interact(br, egui::Id::unique("vn-btn-backlog"), egui::Sense::click())
-                    .on_hover_text("Backlog — recent lines in this chapter (L)");
+                    .on_hover_text(self.shortcuts.hint(
+                        ctx,
+                        RA::VnBacklog,
+                        "Show recent lines in this chapter",
+                    ));
                 let bc = if b_resp.hovered() { th.text } else { th.muted };
                 if b_resp.hovered() {
                     ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
@@ -2703,7 +2711,7 @@ impl Reader {
                     let rr = place_btn(&mut btn_x);
                     let r_resp = ui
                         .interact(rr, egui::Id::unique("vn-btn-replay"), egui::Sense::click())
-                        .on_hover_text("Replay this line's voice (R)");
+                        .on_hover_text(self.shortcuts.hint(ctx, RA::VnReplay, "Replay this line"));
                     let rc = if r_resp.hovered() { th.text } else { th.muted };
                     if r_resp.hovered() {
                         ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
@@ -2726,9 +2734,11 @@ impl Reader {
                 if !slide.spoiler_ids().is_empty() || hanstat::llm::supported() {
                     let tr_r = place_btn(&mut btn_x);
                     let tip = if !slide.spoiler_ids().is_empty() {
-                        "Reveal or hide translation (T)"
+                        self.shortcuts
+                            .hint(ctx, RA::VnTranslate, "Show or hide the translation")
                     } else {
-                        "Translate this line (T)"
+                        self.shortcuts
+                            .hint(ctx, RA::VnTranslate, "Translate this line")
                     };
                     let t_resp = ui
                         .interact(
@@ -2760,7 +2770,11 @@ impl Reader {
                     let hr = place_btn(&mut btn_x);
                     let h_resp = ui
                         .interact(hr, egui::Id::unique("vn-btn-hide"), egui::Sense::click())
-                        .on_hover_text("Hide text card to view illustration (H)");
+                        .on_hover_text(self.shortcuts.hint(
+                            ctx,
+                            RA::VnHideCard,
+                            "Hide the text to see the illustration",
+                        ));
                     let hc = if h_resp.hovered() { th.text } else { th.muted };
                     if h_resp.hovered() {
                         ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
@@ -2778,7 +2792,8 @@ impl Reader {
             painter_free(ui).text(
                 pos2(area.center().x, stage.bottom() - 10.0),
                 egui::Align2::CENTER_CENTER,
-                "Press H or click anywhere to show text",
+                self.shortcuts
+                    .hint(ctx, RA::VnHideCard, "Click anywhere to show the text"),
                 small,
                 th.muted,
             );
@@ -2791,11 +2806,7 @@ impl Reader {
             let right_r = Rect::from_center_size(pos2(stage.right() - 26.0, cy), vec2(34.0, 52.0));
             for (r, is_left) in [(left_r, true), (right_r, false)] {
                 let goes_next = if vertical { is_left } else { !is_left };
-                let tip = if goes_next {
-                    "Next (Space)"
-                } else {
-                    "Previous (Backspace)"
-                };
+                let tip = self.shortcuts.page_hint(ctx, goes_next);
                 let b = ui
                     .interact(
                         r,
@@ -2868,7 +2879,7 @@ impl Reader {
                 };
                 let r = ui
                     .interact(r.expand(3.0), egui::Id::unique(("vn-stats-line", i)), sense)
-                    .on_hover_text(hover);
+                    .on_hover_text(self.stats_hint(ctx, hover, click));
                 if click && !popup_was_open {
                     if r.hovered() {
                         ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
@@ -3035,7 +3046,12 @@ impl Reader {
                                 |ui| {
                                     if ui
                                         .button(icons::glyph(ctx, icons::X, false))
-                                        .on_hover_text("Close Backlog (Esc or L)")
+                                        .on_hover_text(
+                                            self.shortcuts.text(ctx, RA::VnBacklog).map_or_else(
+                                                || "Close Backlog (Esc)".to_owned(),
+                                                |key| format!("Close Backlog (Esc or {key})"),
+                                            ),
+                                        )
                                         .clicked()
                                     {
                                         close = true;
@@ -3183,11 +3199,13 @@ impl Reader {
 
         ui.label("Card position");
         ui.horizontal(|ui| {
-            ui.radio_value(&mut vn.placement, VnPlacement::Center, "Center");
+            ui.radio_value(&mut vn.placement, VnPlacement::Center, "Centre");
             ui.radio_value(&mut vn.placement, VnPlacement::Bottom, "Bottom");
         })
         .response
-        .on_hover_text("Center floats the card in the middle; Bottom leaves the upper stage open for illustrations");
+        .on_hover_text(
+            "Centre places the card in the middle. Bottom leaves room for illustrations above it.",
+        );
         ui.end_row();
 
         ui.label("Context lines");
@@ -3204,8 +3222,9 @@ impl Reader {
 
         ui.label("Typewriter");
         ui.horizontal(|ui| {
-            ui.checkbox(&mut vn.typewriter, "Reveal")
-                .on_hover_text("Animate characters into view; uncheck for instant display");
+            ui.checkbox(&mut vn.typewriter, "Reveal").on_hover_text(
+                "Reveal characters one at a time. Untick to show the entire text at once.",
+            );
             ui.add_enabled_ui(vn.typewriter, |ui| {
                 ui.add(
                     egui::Slider::new(&mut vn.reveal_cps, 15.0..=120.0)
@@ -3214,7 +3233,7 @@ impl Reader {
                         .suffix(" ch/s"),
                 )
                 .on_hover_text(
-                    "Characters revealed per second (Space/Click completes immediately)",
+                    "Characters shown per second. Advance to reveal the rest immediately.",
                 );
             });
         });
@@ -3229,13 +3248,20 @@ impl Reader {
         ui.end_row();
 
         ui.label("Illustrations");
-        ui.checkbox(&mut vn.scene_illustrations, "Keep chapter illustration in stage")
-            .on_hover_text("Show the latest chapter illustration in the stage behind/above the card (H hides the card)");
+        ui.checkbox(
+            &mut vn.scene_illustrations,
+            "Keep chapter illustration in stage",
+        )
+        .on_hover_text(self.shortcuts.hint(
+            ui.ctx(),
+            RA::VnHideCard,
+            "Show the latest illustration from this chapter. Hide the text to see it in full",
+        ));
         ui.end_row();
 
         ui.label("Voice on step");
         ui.checkbox(&mut vn.voice_on_step, "Speak each line and wait")
-            .on_hover_text("Read aloud speaks the current card when stepping forward and pauses at its end (R replays)");
+            .on_hover_text(self.shortcuts.hint(ui.ctx(), RA::VnReplay, "Read each new card aloud, then pause. Replay the current card with the replay button"));
         ui.end_row();
     }
 }

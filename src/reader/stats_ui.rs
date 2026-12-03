@@ -708,7 +708,7 @@ impl Reader {
         };
         let how = "Chinese characters paged past: paging back takes them off again, and jumps (contents, links) don't count.";
         let action = match t.state() {
-            State::Paused(Pause::Manual) => "Click or press P to start timing.".to_owned(),
+            State::Paused(Pause::Manual) => "Click to start timing".to_owned(),
             State::Paused(Pause::Idle) => format!(
                 "No input for {} min, so the time since then isn't counted. Any input starts timing again.",
                 self.stats.settings.idle_mins
@@ -724,7 +724,7 @@ impl Reader {
             State::Running if listening => {
                 "Read aloud is playing: this counts as listening, apart from reading.".to_owned()
             }
-            State::Running => "Click or press P to pause.".to_owned(),
+            State::Running => "Click to pause timing".to_owned(),
         };
         let left_hover = if listening {
             format!(
@@ -820,12 +820,12 @@ impl Reader {
             if let Some(w) = of(
                 bb.chapter_chars,
                 bb.book_chars && has_book,
-                "the chapter's",
-                "the book's",
-                "the chapter's and the book's",
+                "the chapter total",
+                "the book total",
+                "the chapter and book totals",
             ) {
                 hover.push(format!(
-                    "Chinese characters through this page, of {w}."
+                    "Chinese characters up to the end of this page, out of {w}."
                 ));
             }
             if let Some(w) = of(
@@ -833,7 +833,7 @@ impl Reader {
                 bb.book_time_left && has_book,
                 "the chapter",
                 "the book",
-                "the chapter and of the book",
+                "the chapter and the book",
             ) {
                 hover.push(format!(
                     "Time left to the end of {w}, at {right_speed:.0} characters a minute ({right_source})."
@@ -939,11 +939,31 @@ impl Reader {
         out
     }
 
+    /// Add the current binding after retrieving the cached session text.
+    pub(super) fn stats_hint(&self, ctx: &egui::Context, hover: String, click: bool) -> String {
+        use crate::shortcuts::ReaderAction;
+        if click
+            && !self.tracker.listening()
+            && matches!(
+                self.tracker.state(),
+                State::Running | State::Paused(Pause::Manual)
+            )
+        {
+            self.shortcuts.hint(ctx, ReaderAction::PauseTiming, &hover)
+        } else {
+            hover
+        }
+    }
+
     /// The Stats button and panel in the top bar.
     pub(super) fn stats_menu(&mut self, ui: &mut egui::Ui) {
         let button = ui
             .selectable_label(self.stats_open, RichText::new("Statistics").size(14.0))
-            .on_hover_text("Reading time, characters and speed (P pauses timing)");
+            .on_hover_text(self.shortcuts.hint(
+                ui.ctx(),
+                crate::shortcuts::ReaderAction::ToggleStats,
+                "Reading time, characters and speed",
+            ));
         if button.clicked() {
             self.stats_open = !self.stats_open;
             self.stats.confirm_discard = false;
@@ -1019,7 +1039,11 @@ impl Reader {
             ui.label(RichText::new(text).color(color).strong());
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let manual = self.tracker.state() == State::Paused(Pause::Manual);
-                let b = ui.button(if manual { "Start  (P)" } else { "Pause  (P)" });
+                let b = ui.button(self.shortcuts.hint(
+                    ui.ctx(),
+                    crate::shortcuts::ReaderAction::PauseTiming,
+                    if manual { "Start" } else { "Pause" },
+                ));
                 toggle = b.clicked();
             });
         });
@@ -1246,7 +1270,7 @@ impl Reader {
                         ui.label("Start timing");
                         ui.horizontal(|ui| {
                             ui.radio_value(&mut set.auto_start, true, "When a book opens");
-                            ui.radio_value(&mut set.auto_start, false, "By hand (P)");
+                            ui.radio_value(&mut set.auto_start, false, self.shortcuts.hint(ui.ctx(), crate::shortcuts::ReaderAction::PauseTiming, "Manually"));
                         });
                         ui.end_row();
                         ui.label("Pause after");
@@ -1308,7 +1332,7 @@ impl Reader {
                             );
                         })
                         .response
-                        .on_hover_text("0 turns either off. A change applies from today on.");
+                        .on_hover_text("Set a target to 0 to disable it. If you set both targets, you need to reach both. Changes apply from today.");
                         ui.end_row();
                         ui.label("");
                         ui.checkbox(&mut set.goal_glow, "Glow round the window when it's met")

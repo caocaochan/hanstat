@@ -104,7 +104,7 @@ pub const MARKERS: &[(&str, &str)] = &[
     ("{frequencies}", "The frequency lists' ranks, as a list"),
     (
         "{frequency-harmonic-rank}",
-        "The harmonic mean of the frequency lists' ranks (9999999 with none), to sort by",
+        "Combined frequency rank for sorting (harmonic mean rounded down). Words without a rank get 9999999 so they sort last in ascending order.",
     ),
     (
         "{audio}",
@@ -1110,8 +1110,8 @@ impl Cards {
                 let red = ui.visuals().error_fg_color;
                 ui.label(
                     RichText::new(
-                        "The popup's + adds a note for its word to Anki through AnkiConnect: Anki must be running, \
-                         with the AnkiConnect add-on (2055492159) or one that works like it installed. \
+                        "Click + in the dictionary popup to add a note for the word. \
+                         Anki must be running with AnkiConnect (2055492159) or a compatible add-on installed. \
                          The + is greyed out when the word is already in Anki.",
                     )
                     .color(faint),
@@ -1334,6 +1334,7 @@ mod tests {
             headword: "养精蓄锐".into(),
             reading: "yǎng jīng xù ruì".into(),
             matched: 4,
+            gap: 0,
             folded: false,
             freqs: vec![
                 FreqBadge {

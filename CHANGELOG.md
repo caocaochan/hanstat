@@ -1,5 +1,16 @@
 # Changelog
 
+## [2026.12.03.02] - 2026-12-03
+
+### Added
+
+- **Popup dictionary: separable verbs written apart.** Hold Shift over the verb of a word that other words split, such as 说 in 说了梦话, 帮 in 帮了我一个忙 or 睡 in 睡不着觉, and the popup shows the whole word (说梦话, 帮忙, 睡觉) first, with both of its parts highlighted on the page. ✓ marks the whole word known, and its Anki card has 说了梦话 in bold in the sentence. The 3,694 words come from Wiktionary's Chinese separable verbs and the HSK 3.0 words written with ∥. Only grammar may come between the two parts (了, 个, 一口, 我的, 不, 什么…), and each part must be a word of its own as the book is cut, so 上了车站 isn't 上车. Split words have no name button.
+- **Tooltips show your shortcuts.** In the reader (search, page turning, the bottom bar, pausing the timer, Read aloud, Visual Novel mode, the popup's ✓ and name buttons) and in the top bar, a tooltip names the keys you've set for its action, or none if you removed them.
+
+### Changed
+
+- **Clearer wording.** Statistics, tooltips and help explain word counts in plain terms: "total words, counting repeats" instead of "running words", "unique" instead of "distinct", and "Unknown" instead of "Not known" (the Anki filter, words marked unknown). The Total and Unique words tiles explain the difference with an example. Difficulty labels, the reading path's options, the writing-style weight, Vocabulary's marked words and the command line help are reworded too, and Name suggestions has a **How the scores are calculated** section.
+
 ## [2026.12.03.01] - 2026-12-03
 
 ### Changed

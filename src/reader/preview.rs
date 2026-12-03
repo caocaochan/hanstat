@@ -2006,6 +2006,188 @@ fn unlisted_words() {
     r.close(&d.ctx);
 }
 
+/// Words written apart (separable verbs): pointed at its verb, 说了梦话
+/// shows 说梦话 first, highlighted in two parts (说, 梦话); ✓ marks 说梦话
+/// known, its card's sentence has 说了梦话 in bold, and it has no name
+/// button. 上了车站 is no 上车 (车站 is one word). The book is cut with
+/// jieba (no model to download). One PNG in `READER_OUT`.
+#[test]
+#[ignore = "opens the reader with the system fonts and dictionary settings"]
+fn split_words() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    let book = dir.join("split.epub");
+    write_zip(
+        &book,
+        &[
+            (
+                "META-INF/container.xml",
+                r#"<container><rootfiles><rootfile full-path="book.opf"/></rootfiles></container>"#,
+            ),
+            (
+                "book.opf",
+                r#"<package><metadata><title>Split</title></metadata><manifest><item id="a" href="first.xhtml" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="a"/></spine></package>"#,
+            ),
+            (
+                "first.xhtml",
+                r#"<html><meta charset="utf-8"><body><p>他昨晚还说了梦话。</p><p>你帮了我一个忙。</p><p>我们上了车站的天桥。</p></body></html>"#,
+            ),
+        ],
+    );
+    let profile = dir.join("profile.json.gz");
+    let p = hanstat::profile::Profile {
+        format: hanstat::profile::FORMAT,
+        id: "ui-test".into(),
+        variant: "Simplified".into(),
+        segmenter: hanstat::segment::SegmenterKind::Jieba.label().into(),
+        words: Vec::new(),
+        names: Vec::new(),
+        chars: None,
+    };
+    let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+    serde_json::to_writer(&mut gz, &p).unwrap();
+    std::fs::write(&profile, gz.finish().unwrap()).unwrap();
+
+    let mut d = Driver::new();
+    let mut r = d.open(book.to_str().unwrap());
+    r.settings = Settings::default();
+    r.go_chapter(0, Target::Offset(0));
+    d.ready(&mut r);
+    let root = dir.join("dictionaries");
+    import_test_dict(
+        dir,
+        &root,
+        "0000000000000001",
+        &[
+            (
+                "index.json",
+                r#"{"title":"Test","revision":"1","format":3}"#,
+            ),
+            (
+                "term_bank_1.json",
+                r#"[["说梦话","shuō mènghuà","","",1,["to talk in one's sleep"],1,""],["说","shuō","","",1,["to say"],2,""],["梦话","mènghuà","","",1,["words spoken in one's sleep"],3,""],["帮忙","bāngmáng","","",1,["to help"],4,""],["帮","bāng","","",1,["to help"],5,""],["上车","shàngchē","","",1,["to get on a vehicle"],6,""],["上","shàng","","",1,["to go up"],7,""],["车站","chēzhàn","","",1,["station"],8,""]]"#,
+            ),
+        ],
+    );
+    d.dict.popup = Some(popup::Popup::with_root(&d.ctx, None, root));
+    // Anki against nothing (a closed port): nothing is written anywhere.
+    d.dict.settings.anki = anki::CardSettings {
+        url: "http://127.0.0.1:9".into(),
+        deck: "Test".into(),
+        model: "Basic".into(),
+        fields: vec![
+            ("Front".into(), "{expression}".into()),
+            (
+                "Sentence".into(),
+                "{cloze-prefix}<b>{cloze-body}</b>{cloze-suffix}".into(),
+            ),
+        ],
+        ..Default::default()
+    };
+    let anki_cfg = d.dict.settings.anki.clone();
+    d.popup_mut().sync_cards(&anki_cfg);
+    let since = Instant::now();
+    while !d.popup().has_terms() {
+        d.frame(&mut r, vec![]);
+        assert!(since.elapsed().as_secs() < 10, "no dictionary");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    d.frame(&mut r, vec![]);
+    assert!(r.wants_word_setup());
+    r.set_word_setup(words::Setup {
+        profile,
+        ..Default::default()
+    });
+    d.frame(&mut r, vec![]);
+
+    let chars = r.chapter(0).unwrap().chars.clone();
+    let at = |s: &str| -> u32 {
+        let w: Vec<char> = s.chars().collect();
+        chars
+            .windows(w.len())
+            .position(|x| x == w.as_slice())
+            .unwrap() as u32
+    };
+    let shift = egui::Modifiers::SHIFT;
+    let point = |d: &mut Driver, r: &mut Reader, src: u32, ok: &dyn Fn(&Heads) -> bool| {
+        let at = displayed_char(r, src).center();
+        let since = Instant::now();
+        loop {
+            d.frame_with(r, vec![egui::Event::PointerMoved(at)], shift);
+            let heads = popup_heads(d.popup());
+            if ok(&heads) {
+                return heads;
+            }
+            assert!(
+                since.elapsed().as_secs() < 60,
+                "pointing at {src}: {heads:?}, words error {:?}",
+                r.popup_words.error()
+            );
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    };
+    let names = |h: &Heads| h.iter().map(|g| g.0.clone()).collect::<Vec<_>>();
+
+    // 说 of 说了梦话: 说梦话 first, then 说.
+    let shuo = at("说了梦话");
+    let heads = point(&mut d, &mut r, shuo, &|h| {
+        h.first().is_some_and(|g| g.0 == "说梦话")
+    });
+    assert_eq!(names(&heads), ["说梦话", "说"]);
+    assert_eq!(
+        d.popup().highlight_spans(0),
+        [shuo..shuo + 1, shuo + 2..shuo + 4]
+    );
+    d.idle(&mut r, 3);
+    d.snap("split-word");
+    // No name button: only ✓ and + at its right.
+    let plus = d.popup().levels[0].drawn.0[0];
+    d.popup_mut().toggle_first_forced();
+    assert!(d.popup_mut().take_forced_toggles().is_empty());
+    // Its + makes the card with 说了梦话 in bold.
+    let g = d.popup().levels[0].result.groups[0].clone();
+    d.popup_mut().cards.set_status(&g, anki::Status::CanAdd);
+    d.idle(&mut r, 2);
+    d.frame(&mut r, vec![egui::Event::PointerMoved(plus.center())]);
+    d.click(&mut r, plus.center());
+    let src = d.popup().cards.last_add.clone().expect("+ asked to add");
+    let fields = anki::note_fields(&anki_cfg, &src, "Split");
+    assert_eq!(fields[0], ("Front".to_owned(), "说梦话".to_owned()));
+    assert!(
+        fields[1].1.contains("还<b>说了梦话</b>。"),
+        "{:?}",
+        fields[1]
+    );
+    // ✓ marks 说梦话 known.
+    d.popup_mut().toggle_first_known();
+    assert_eq!(
+        d.popup_mut().take_known_toggles(),
+        [("说梦话".to_owned(), true)]
+    );
+
+    // 帮了我一个忙: 帮忙 across four words. (The popup closed first: it
+    // may cover the next line.)
+    d.popup_mut().close();
+    let bang = at("帮了我");
+    let heads = point(&mut d, &mut r, bang, &|h| !h.is_empty());
+    assert_eq!(names(&heads)[0], "帮忙", "{heads:?}");
+    assert_eq!(
+        d.popup().highlight_spans(0),
+        [bang..bang + 1, bang + 5..bang + 6]
+    );
+
+    // 上了车站: no 上车.
+    d.popup_mut().close();
+    let shang = at("上了车站");
+    let heads = point(&mut d, &mut r, shang, &|h| {
+        h.first().is_some_and(|g| g.0 == "上")
+    });
+    assert_eq!(names(&heads), ["上"]);
+    let one = d.popup().highlight_spans(0);
+    assert_eq!((one.len(), one[0].clone()), (1, shang..shang + 1));
+    r.close(&d.ctx);
+}
+
 /// Words no dictionary has, in a real book: every word of the first page of
 /// chapter `READER_SPINE` pointed at in turn (`READER_EPUB`, its word data
 /// `READER_PROFILE`, the dictionaries in `READER_DICT_ROOT`, opened read

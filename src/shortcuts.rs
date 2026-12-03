@@ -837,6 +837,21 @@ impl ReaderShortcuts {
         })
     }
 
+    /// Prefer the non-directional defaults because vertical reading swaps the arrows.
+    pub fn page_hint(&self, ctx: &egui::Context, next: bool) -> String {
+        let (action, label, key) = if next {
+            (ReaderAction::NextPage, "Next", Key::Space)
+        } else {
+            (ReaderAction::PrevPage, "Previous", Key::Backspace)
+        };
+        let preferred = KeyboardShortcut::new(Modifiers::NONE, key);
+        if self.get(action).contains(&preferred) {
+            format!("{label} ({})", display(ctx, preferred))
+        } else {
+            self.hint(ctx, action, label)
+        }
+    }
+
     /// Whether any non-popup reader action has bound `k`.
     fn has_reader_binding(&self, k: KeyboardShortcut) -> bool {
         ReaderAction::ALL
@@ -1042,6 +1057,35 @@ mod tests {
                 matches!(frame(&ctx, vec![key(Key::F, true, false)], reader), Captured::Keys(k) if k == ctrl_f),
                 "Ctrl then F is Ctrl+F (reader: {reader})"
             );
+        }
+    }
+
+    #[test]
+    fn reader_hints_follow_reassignments_and_unbound_actions() {
+        let ctx = egui::Context::default();
+        let mut keys = ReaderShortcuts::default();
+        let key = KeyboardShortcut::new(Modifiers::NONE, Key::J);
+        for action in [
+            ReaderAction::NextPage,
+            ReaderAction::PrevPage,
+            ReaderAction::MarkKnown,
+            ReaderAction::ToggleTts,
+            ReaderAction::PauseTiming,
+            ReaderAction::VnReplay,
+        ] {
+            keys.clear(action);
+            assert_eq!(keys.hint(&ctx, action, "Action"), "Action");
+            keys.add(action, key);
+            assert_eq!(keys.hint(&ctx, action, "Action"), "Action (J)");
+            if matches!(action, ReaderAction::NextPage | ReaderAction::PrevPage) {
+                let next = action == ReaderAction::NextPage;
+                assert!(keys.page_hint(&ctx, next).ends_with("(J)"));
+                keys.clear(action);
+                assert_eq!(
+                    keys.page_hint(&ctx, next),
+                    if next { "Next" } else { "Previous" }
+                );
+            }
         }
     }
 

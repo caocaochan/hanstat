@@ -18,13 +18,21 @@ pub struct BookWord {
     pub text: String,
     /// Its characters.
     pub len: usize,
+    /// Characters from its start to the one looked up (the pointer's).
+    pub back: usize,
 }
+
+/// Where the book's words end in the text looked up (in characters from
+/// its start): words written apart are looked for with them
+/// ([`super::split`]).
+pub type WordEnds = Vec<usize>;
 
 enum Request {
     Lookup {
         id: u64,
         text: String,
         word: Option<BookWord>,
+        ends: Option<WordEnds>,
     },
     Reload {
         freq_sort: Option<String>,
@@ -87,17 +95,25 @@ impl Service {
 
     /// Ask for a lookup; its reply carries the returned id.
     pub fn lookup(&mut self, text: String) -> u64 {
-        self.lookup_word(text, None)
+        self.lookup_word(text, None, None)
     }
 
     /// Ask for a lookup of `text`, or of `word` if no dictionary has it
-    /// (see [`Engine::lookup_unlisted`]); its reply carries the returned id.
-    pub fn lookup_word(&mut self, text: String, word: Option<BookWord>) -> u64 {
+    /// (see [`Engine::lookup_unlisted`]), with the words written apart from
+    /// its first character if `ends` are given (see [`Engine::with_split`]);
+    /// its reply carries the returned id.
+    pub fn lookup_word(
+        &mut self,
+        text: String,
+        word: Option<BookWord>,
+        ends: Option<WordEnds>,
+    ) -> u64 {
         self.next_id += 1;
         let _ = self.tx.send(Request::Lookup {
             id: self.next_id,
             text,
             word,
+            ends,
         });
         self.next_id
     }
@@ -201,16 +217,29 @@ fn worker(
             .rposition(|r| matches!(r, Request::Lookup { .. }));
         for (i, r) in batch.into_iter().enumerate() {
             let reply = match r {
-                Request::Lookup { id, text, word } => {
+                Request::Lookup {
+                    id,
+                    text,
+                    word,
+                    ends,
+                } => {
                     if Some(i) != newest {
                         continue;
                     }
                     let t = std::time::Instant::now();
+                    let back = word.as_ref().map_or(0, |w| w.back);
                     let unlisted = word.and_then(|w| engine.lookup_unlisted(&w.text, w.len));
-                    let (result, unlisted) = match unlisted {
+                    let (mut result, unlisted) = match unlisted {
                         Some(r) => (r, true),
                         None => (engine.lookup(&text), false),
                     };
+                    // Not when the popup moves back to an unlisted word's
+                    // start: the verb is the character pointed at.
+                    if let Some(ends) = ends
+                        && !(unlisted && back > 0)
+                    {
+                        result = engine.with_split(result, &text, &ends);
+                    }
                     Reply::Lookup {
                         id,
                         result,

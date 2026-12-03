@@ -398,6 +398,9 @@ impl Search {
                         .hint_text("Words or a phrase")
                         .desired_width(f32::INFINITY);
                     let mut out = edit.show(ui);
+                    out.response.response.clone().on_hover_text(
+                        "Simplified and Traditional forms match. Spaces and line breaks are ignored.",
+                    );
                     if self.focus {
                         self.focus = false;
                         out.response.request_focus();

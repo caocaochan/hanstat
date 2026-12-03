@@ -867,7 +867,7 @@ struct App {
     /// The word selected in the Words tab (its key), moved with the arrow keys.
     word_sel: Option<String>,
     /// Its row in the filtered list, to select the row now there if it drops
-    /// out of the list after A (the "Not known" filter).
+    /// out of the list after A (the "Unknown" filter).
     word_sel_pos: usize,
     word_sel_refill: bool,
     /// The open book's reading speed, where it was changed from the default
@@ -1943,7 +1943,7 @@ impl AnkiFilter {
     fn label(self) -> &'static str {
         match self {
             AnkiFilter::All => "All",
-            AnkiFilter::NotKnown => "Not known",
+            AnkiFilter::NotKnown => "Unknown",
             AnkiFilter::Known => "Known",
             AnkiFilter::Is(s) => s.label(),
         }
@@ -1995,7 +1995,7 @@ fn status_colour(s: Status) -> Color32 {
 
 fn status_text(s: Status, anki_on: bool) -> RichText {
     let t = RichText::new(if !anki_on && s == Status::NotInAnki {
-        "Not known"
+        "Unknown"
     } else {
         s.label()
     });
@@ -2992,7 +2992,7 @@ impl App {
                     RichText::new(format!(
                         "{0} Learning and relearning cards are not counted as known. \
                          {2} HTML, sound tags and [readings] are ignored. \
-                         The collection is read from a temporary copy and never modified. Choices are saved to {1}.",
+                         Analysis reads a temporary copy and leaves your collection unchanged. Adding notes from the popup uses AnkiConnect. Choices are saved to {1}.",
                         match a.settings.stability_threshold() {
                             None => format!(
                                 "Young = review interval under {0} days, mature = {0}+ days (Anki's definitions).",
@@ -4024,11 +4024,10 @@ impl App {
         // Only with Writing style on; the System section below shows either way.
         if self.style_on() {
             let hover = format!(
-                "The weight works on the model's own rating (1 plain – 9 near classical Chinese, shown with {INFO} on a book's \
-                     Difficulty tile), not on the percentage, which only compares the books of your Library. A book rated a point \
-                     above typical ({:.2}) counts as this many points less of its running words known, for its difficulty and in the \
-                     reading path (whose target rises by as much); one rated below typical, as more. \
-                     0 shows the rating without counting it. Not measured: {} is a judgment.",
+                "Weight sets how much writing style affects difficulty and your reading path. For each point above the typical \
+                     style rating ({:.2}), subtract this many percentage points from vocabulary coverage. For easier prose, add them. \
+                     Set the weight to 0 to show the rating without adjusting difficulty. The default ({}) is an estimate. \
+                     See {INFO} on the Difficulty tile for the rating, from 1 (plain) to 9 (almost classical Chinese).",
                 style::TYPICAL,
                 style::DEFAULT_WEIGHT
             );
@@ -6183,9 +6182,9 @@ impl App {
                 fmt_int(k.settings.marked.len() as u64)
             ));
             if !k.settings.marked.is_empty() {
-                let button = ui
-                    .small_button("Clear all")
-                    .on_hover_text("Unmark every word you marked with +");
+                let button = ui.small_button("Clear all").on_hover_text(
+                    "Remove all manual marks, including those added in the dictionary popup",
+                );
                 if palette::confirm_action(
                     &button,
                     "Unmark all manually marked words?",
@@ -6224,17 +6223,17 @@ impl App {
         if !k.settings.unknown.is_empty() {
             ui.add_space(6.0);
             ui.horizontal(|ui| {
-                        ui.strong(format!("Marked not known ({})", fmt_int(k.settings.unknown.len() as u64)));
+                        ui.strong(format!("Marked unknown ({})", fmt_int(k.settings.unknown.len() as u64)));
                         let button = ui
                             .small_button("Clear all")
-                            .on_hover_text("Let word lists, levels and books read make them known again");
-                        if palette::confirm_action(&button, "Make every word marked not known count as known again where a list, level or book read has it?", "Clear all") {
+                            .on_hover_text("Remove these overrides and use your word lists, levels and books marked as read again");
+                        if palette::confirm_action(&button, "Remove all unknown marks? Words from selected lists, levels and books marked as read will count as known again.", "Clear all") {
                             k.settings.unknown.clear();
                             changed = true;
                         }
                     });
             ui.label(
-                        RichText::new("Unmarked with the popup's ✓ although a word list, level or book read has them.")
+                        RichText::new("You marked these words as unknown in the dictionary popup. This overrides word lists, levels and books marked as read.")
                             .weak()
                             .small(),
                     );
@@ -6792,11 +6791,12 @@ impl App {
             ui.add_space(8.0);
             use library_stats::{Tile, tile_grid};
             let once = |n| format!("{} occur{} only once", fmt_int(n), if n == 1 { "s" } else { "" });
+            let word_counts = "In 我喜欢你，你喜欢我, there are 6 words in total but only 3 unique words (我, 喜欢, 你). Repeated words count each time towards the total.";
             let mut overview_tiles = vec![
                 Tile::new("Chinese characters (total)", RichText::new(fmt_int(r.han_total)), once(r.han_hapax as u64)),
                 Tile::new("Unique characters", RichText::new(fmt_int(r.han_unique as u64)), format!("{} needed for 99% coverage", fmt_int(r.char_coverage.iter().find(|c| c.percent == 99.0).map_or(0, |c| c.items as u64)))),
-                Tile::new("Chinese words (total)", RichText::new(fmt_int(r.words_total)), format!("Segmenter: {}", r.segmenter.label())),
-                Tile::new("Unique words", RichText::new(fmt_int(r.words_unique as u64)), once(r.words_hapax as u64)),
+                Tile::new("Total words", RichText::new(fmt_int(r.words_total)), format!("Segmenter: {}", r.segmenter.label())).hover(word_counts),
+                Tile::new("Unique words", RichText::new(fmt_int(r.words_unique as u64)), once(r.words_hapax as u64)).hover(word_counts),
             ];
             let style_explain = |ui: &mut egui::Ui| {
                 if let Some((_, hover)) = &style_info {
@@ -6826,7 +6826,7 @@ impl App {
                     for (index, (title, k)) in counts.into_iter().enumerate() {
                         let mut tile = Tile::new(title, RichText::new(fmt_int(k.known)),
                             format!(
-                                "{:.1}% of {} · {} not known",
+                                "{:.1}% of {} · {} unknown",
                                 k.percent(),
                                 fmt_int(k.total),
                                 fmt_int(k.not_known())
@@ -6848,8 +6848,8 @@ impl App {
                         String::new()
                     };
                     let running_text = hapax_note + &format!(
-                        "Every occurrence counts, so frequent words weigh more. {} of {} known. Name occurrences left out: {} (your names and the best guesses in Name suggestions). \
-                         Of the running characters, {:.1}% are known.",
+                        "{word_counts}\n\nYou know {} of {}. The calculation excludes {} occurrences of names (your saved names and the most likely suggestions). \
+                         You know {:.1}% of the characters, counting repeats.",
                         fmt_int(rw.known),
                         plural(rw.total, "word occurrence"),
                         fmt_int(c.name_tokens),
@@ -6859,10 +6859,10 @@ impl App {
                         ui.label(icons::rich(ui, &running_text));
                     };
                     tiles.push(Tile::new(
-                        "Running words you know",
+                        "Words known (with repeats)",
                         RichText::new(format!("{:.1}%", rw.percent())),
                         if unknown > 0 {
-                            format!("1 unknown every {:.1} words", rw.total as f64 / unknown as f64)
+                            format!("1 unknown word in every {:.1}", rw.total as f64 / unknown as f64)
                         } else {
                             "no unknown words".to_owned()
                         },
@@ -6883,16 +6883,16 @@ impl App {
                             ui.label(hover);
                             if styled {
                                 ui.label(icons::rich(ui, format!(
-                                    "{:.1}% of running words known, {} {:.1} points for the writing style (weight in Settings, {GEAR}): counts as {counted:.1}%.",
+                                    "You know {:.1}% of the words. Writing style adjusts this by {}{:.1} percentage points for a difficulty estimate of {counted:.1}% (weight in Settings, {GEAR}).",
                                     rw.percent(),
-                                    if style_off > 0.0 { "less" } else { "plus" },
+                                    if style_off > 0.0 { "−" } else { "+" },
                                     style_off.abs()
                                 )));
                             }
                             ui.label(icons::rich(ui, RichText::new(STYLE_HOVER).weak().small()));
                             ui.separator();
                         }
-                        ui.label("From the share of running words you know:");
+                        ui.label("Estimated from the share of words you know, counting repeats and adjusting for writing style when enabled.");
                         egui::Grid::new("difficulty-bands").spacing([16.0, 2.0]).show(ui, |ui| {
                             let mut upper = None;
                             for (min, band) in Difficulty::BANDS
@@ -6913,8 +6913,8 @@ impl App {
                         });
                         ui.label(
                             RichText::new(
-                                "Thresholds from L2 reading research: 98% coverage for comfortable reading of fiction (Hu & Nation 2000), 95% as the minimum for adequate comprehension (Laufer 1989). \
-                                 Words you know but have no Anki card for (and aren't in a ticked HSK or TOCFL level or word list) count as unknown, so the book may be easier than this.",
+                                "These are estimates. Words you know but haven't recorded in the app can make a book look harder than it is. \
+                                 The app uses 95% as a guide for basic comprehension and 98% for comfortable reading (Laufer 1989, Hu & Nation 2000).",
                             )
                             .weak()
                             .small(),
@@ -7019,7 +7019,7 @@ impl App {
 
                 let ui = &mut cols[1];
                 section_card(ui, "Coverage", |ui| {
-                ui.label(RichText::new("How many of the most frequent items you must know to recognise X% of the running text.").weak());
+                ui.label(RichText::new("How many unique characters or words account for each percentage of the text, starting with the most frequent.").weak());
                 egui::Grid::new("cov").striped(true).num_columns(3).spacing([32.0, 4.0]).show(ui, |ui| {
                     ui.strong("Coverage");
                     ui.strong("Characters");
@@ -7033,7 +7033,7 @@ impl App {
                     }
                 });
                 });
-                section_card(ui, "Word length (share of running words)", |ui| {
+                section_card(ui, "Word length (including repeats)", |ui| {
                 let total = r.words_total.max(1) as f32;
                 for (i, n) in r.word_length_tokens.iter().enumerate() {
                     let label = if i == 4 { "5+ chars".to_owned() } else { format!("{} char{}", i + 1, if i == 0 { "" } else { "s" }) };
@@ -7542,12 +7542,12 @@ impl App {
                             (
                                 "%",
                                 Some((WordCol::Percent, true)),
-                                "Share of all running words",
+                                "Share of all words, counting repeats",
                             ),
                             (
                                 "Cumulative %",
                                 Some((WordCol::Cumulative, true)),
-                                "Cumulative share of running words",
+                                "Share of all words up to and including this row, counting repeats",
                             ),
                             (
                                 if status.is_some() { "Status" } else { "" },
@@ -7644,7 +7644,7 @@ impl App {
             self.word_sort = s;
         }
         if toggle.is_some() {
-            // If the word leaves the list ("Not known"), the next one takes its place.
+            // If the word leaves the list ("Unknown"), the next one takes its place.
             self.word_sel_refill = true;
         }
         if let Some(m) = note {
@@ -7886,7 +7886,7 @@ impl App {
     fn suggestions_tab(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         ui.horizontal_wrapped(|ui| {
             ui.label("Review suggested names. Saved terms count as one word and are excluded from difficulty in every book.")
-                .on_hover_text("Preselected suggestions are already excluded from this book’s difficulty. Saving them also corrects segmentation.");
+                .on_hover_text("Preselected suggestions are already excluded from this book’s difficulty. Saving them also tells the analyser to count each name as one word.");
             if ui.button("Manage names & terms…").clicked() {
                 self.open_vocabulary(Vocabulary::Names, ctx);
             }
@@ -7940,7 +7940,7 @@ impl App {
             ));
             ui.checkbox(&mut self.suggest_details, "Show details")
                 .on_hover_text(
-                    "Show the statistics behind the guesses: Dependency and Boundary freedom",
+                    "Show how closely the parts of each suggested name go together and how varied its surroundings are.",
                 );
             info_button(ui, |ui| {
                 egui::Grid::new("suggest-columns")
@@ -7953,6 +7953,10 @@ impl App {
                             ui.end_row();
                         }
                     });
+                ui.collapsing("How the scores are calculated", |ui| {
+                    ui.label("Dependency divides the number of times the full name appears by the number of times its rarer part appears. The lowest score across all possible splits is shown.");
+                    ui.label("Boundary freedom measures the variety of neighbouring characters on each side using entropy (in nats). The lower of the two values is shown.");
+                });
             });
         });
         ui.add(
@@ -8156,10 +8160,10 @@ impl App {
                             ui.label(RichText::new("best guess").color(palette::good()));
                         } else if c.in_dictionary {
                             ui.label(RichText::new("common word").weak())
-                                .on_hover_text("In a general dictionary (jieba's or CC-CEDICT): the split is usually a granularity choice, not an error.");
+                                .on_hover_text("This appears in a dictionary (jieba or CC-CEDICT). It may make sense to count it as one word or several.");
                         } else if c.split_occurrences() == c.occurrences {
                             ui.label(RichText::new("always cut apart").weak())
-                                .on_hover_text("The segmenter never keeps this whole: often a set phrase or a compound its standard splits.");
+                                .on_hover_text("The analyser always splits this expression. It may be a set phrase or a compound word.");
                         }
                     });
                 });
@@ -8305,19 +8309,19 @@ impl App {
 const SUGGEST_COLUMNS: [(&str, &str); 4] = [
     (
         "Occurrences",
-        "Times the string occurs in the included sections",
+        "How often this possible name appears in the selected sections.",
     ),
     (
-        "Cut wrongly",
-        "Occurrences not kept as one word: cut apart, or glued to a neighbour (蒋舸没). The word counts may already correct some of them",
+        "Split or joined",
+        "How often the analyser split this possible name or joined it to nearby text, such as 蒋舸 in 蒋舸没. Some errors may already be corrected in the word counts.",
     ),
     (
         "Dependency",
-        "Share of the rarer part's occurrences that are inside this string (1.0 = parts never occur apart)",
+        "How closely the parts of a possible name go together. A high score means the less common part rarely appears on its own.",
     ),
     (
         "Boundary freedom",
-        "Min of left/right neighbour entropy (nats); high = appears in many contexts",
+        "How varied the characters before and after a possible name are. A high score suggests the name can stand on its own.",
     ),
 ];
 
@@ -8331,8 +8335,8 @@ const METHOD: &[&str] = &[
     "Proper names are the main source of segmentation errors. Add them from the Name suggestions tab (or the popup's person button) to count each as one word; your names apply to every segmenter and every book.",
     "Script folding for the segmenter only: Traditional text is folded to Simplified for LTP/jieba (character-level), and Simplified text to Traditional for CKIP (OpenCC phrase-level, e.g. 以后→以後), matching each model's training script. The conversion is length-preserving and all counts and lists keep the original characters.",
     "Sentences end at 。！？!?… (runs count once) or the end of a paragraph; a sentence must contain a letter or digit.",
-    "Coverage = the number of most-frequent distinct characters/words whose occurrences add up to X% of all occurrences.",
-    "Anki: the collection is copied (with its write-ahead log) to a temporary folder and read from there, so it works while Anki is open and is never modified. A review card is mature at an interval of 21+ days and young below that, or, with \"Mature by FSRS stability\" on, at the chosen stability (cards without FSRS data keep the interval rule); learning and relearning cards are 'learning'. A note takes its best card's status in the selected decks, a word its best note's, and a character the best status of any known word containing it. A ticked field value with sentence punctuation is split into words with the book's segmenter and forced words, so its boundaries agree with the book's. Otherwise each run of Chinese characters is a word; runs longer than 4 characters (idioms, sayings) also count their segmented parts. Book words must match exactly (after optional Traditional→Simplified folding), so the segmenter's word boundaries matter.",
+    "The Coverage table shows how many unique characters or words account for each percentage of the text. It starts with the most frequent and counts every repetition.",
+    "Anki analysis reads a temporary copy of the collection, even when Anki is open. Analysis leaves the original unchanged. Adding notes from the popup uses AnkiConnect. A review card is mature at an interval of 21+ days and young below that, or, with \"Mature by FSRS stability\" on, at the chosen stability (cards without FSRS data keep the interval rule); learning and relearning cards are 'learning'. A note takes its best card's status in the selected decks, a word its best note's, and a character the best status of any known word containing it. A ticked field value with sentence punctuation is split into words with the book's segmenter and forced words, so its boundaries agree with the book's. Otherwise each run of Chinese characters is a word; runs longer than 4 characters (idioms, sayings) also count their segmented parts. Book words must match exactly (after optional Traditional→Simplified folding), so the segmenter's word boundaries matter.",
 ];
 
 /// The Library search box's hover text.
@@ -9931,7 +9935,7 @@ impl App {
                 .changed();
             changed |= ui
                 .radio_value(&mut st.mode, plan::Mode::Study, "Study before each book")
-                .on_hover_text("Before each book, study its unknown words until enough of it is known")
+                .on_hover_text("Study unfamiliar words before each book. Choose a target percentage or a fixed number of words.")
                 .changed();
             });
             ui.label("Optimise for");
@@ -9939,7 +9943,7 @@ impl App {
                 (plan::Mode::Read, _) => (
                     "Easiest beginning",
                     "Fewest unknown-word encounters",
-                    "Maximize coverage in the hardest beginning. Each beginning covers up to 20,000 running words from the current reading position.",
+                    "Make the hardest opening as easy as possible. Each opening covers up to 20,000 words from your current position.",
                     "The order with the fewest encounters with unknown words across all books. \
                      It can put a long book early, even if it is harder to get into, \
                      because the words it teaches make the books after it easier",
@@ -9947,15 +9951,14 @@ impl App {
                 (plan::Mode::Study, false) => (
                     "Minimise peak study load",
                     "Minimise total study",
-                    "The order in which the book that needs the most study before it needs as few words as possible",
-                    "The order in which you study the fewest words over all the books. \
-                     It can put a long book early, because what you study for it also helps with the books after it",
+                    "Reduce the largest number of words you need to study before any single book.",
+                    "Study as few new words as possible across the entire reading path. A long book may come early if its vocabulary helps with later books.",
                 ),
                 (plan::Mode::Study, true) => (
                     "Maximise lowest coverage",
                     "Easiest on average",
-                    "The order in which the book you know least of while reading it is as easy as possible",
-                    "The order in which you know the most of each book while reading it, on average",
+                    "Make the book with the lowest vocabulary coverage as easy as possible.",
+                    "Maximise the average percentage of words you know across all books.",
                 ),
             };
             egui::ComboBox::from_id_salt("objective").selected_text(if st.objective == plan::Objective::Peak { peak } else { total }).show_ui(ui, |ui| {
@@ -9995,7 +9998,7 @@ impl App {
                         .max_decimals(1)
                         .suffix("%"),
                 )
-                .on_hover_text("95%: adequate comprehension; 98%: comfortable reading (L2 lexical-coverage research, as on the Overview)")
+                .on_hover_text("As a guide, try 95% for basic comprehension or 98% for more comfortable reading. See Overview for details.")
                 .changed();
             ui.label("known");
             changed |= ui.radio_value(&mut st.fixed, true, "Study").changed();
@@ -10216,8 +10219,10 @@ impl App {
                         } else {
                             "No books yet. Open an .epub or .txt file."
                         }
+                    } else if left_out.is_empty() {
+                        "No books are on your reading path."
                     } else {
-                        "No books on the path."
+                        "Your reading path is empty. Add a book back from the list below."
                     })
                     .size(20.0)
                     .weak(),
@@ -10246,7 +10251,7 @@ impl App {
             }
             let n = path.steps.len();
             ui.label(format!(
-                "{} {} · you know {} of {} {} distinct words ({source})",
+                "{} {} · you know {} of {} {} unique words ({source})",
                 fmt_int(n as u64),
                 if n == 1 { "book" } else { "books" },
                 fmt_int(res.known_words as u64),
@@ -10266,7 +10271,7 @@ impl App {
                     format!(
                         "{}, {} learned",
                         plural(p.total_lookups(), "unknown-word encounter"),
-                        plural(p.total_learned() as u64, "distinct word")
+                        plural(p.total_learned() as u64, "unique word")
                     ),
                 )
             } else if fixed {
@@ -10300,20 +10305,18 @@ impl App {
                 || (res.naive.order() != path.order() && naive_summary != path_summary));
         let summary_tip = match (reading_mode, fixed, style_on) {
             (true, _, true) => {
-                "The beginning covers up to 20,000 running words from your current position. Repeated encounters with unknown words each count. Learned words are counted once. The planner subtracts each book's Writing style offset when comparing beginnings. The displayed coverage is raw."
+                "The beginning covers up to 20,000 words from your current position. Repeated encounters with unknown words each count. Learned words are counted once. The planner subtracts each book's Writing style offset when comparing beginnings. The percentages shown exclude this adjustment."
             }
             (true, _, false) => {
-                "The beginning covers up to 20,000 running words from your current position. Repeated encounters with unknown words each count. Learned words are counted once."
+                "The beginning covers up to 20,000 words from your current position. Repeated encounters with unknown words each count. Learned words are counted once."
             }
             (false, true, true) => {
-                "The planner subtracts each book's Writing style offset when comparing coverage. The displayed coverage is raw."
+                "The planner subtracts each book's Writing style offset when comparing coverage. The percentages shown exclude this adjustment."
             }
             (false, true, false) => {
-                "Coverage is the share of running words known after studying for each book."
+                "Coverage is the share of words you know after studying for each book, counting repeats."
             }
-            _ => {
-                "Study counts are distinct words added to your knowledge before reading each book."
-            }
+            _ => "Study counts show how many unique words you study before each book.",
         };
         ui.horizontal_wrapped(|ui| {
             match &res.optimised {
@@ -10448,18 +10451,18 @@ impl App {
                 let mut heads: Vec<(&str, &str)> = if reading_mode { vec![
                     ("#", "Reading order. \u{e13c}\u{e136} set your own order; the planner's is shown alongside. A book you have started comes first (\u{e0e6})"),
                     ("Book", "Click a title to open the book"),
-                    ("Known now", "Running words you know now (names left out)"),
-                    ("When reached", "Running words known when the path reaches the book, before reading it"),
-                    ("Beginning", "Coverage over up to 20,000 running words from your current position, including words you learn as you encounter them"),
-                    ("Over the book", "Running words known over the whole book (the rest of it, in a book started), as its frequent words are learned"),
+                    ("Known now", "Share of words you know now, counting repeats and excluding names"),
+                    ("When reached", "Share of words you will know when you reach this book, before reading it"),
+                    ("Beginning", "Coverage over up to 20,000 words from your current position, including words you learn as you encounter them"),
+                    ("Over the book", "Share of words you will know as you read and learn frequent words. For a book already started, only the remaining text counts."),
                     ("Teaches", "Words reading it teaches: the ones it uses often enough, and those met often enough across books"),
                     ("From earlier", "Words of this book you don't know now that the path teaches before it"),
                     ("", ""),
                 ] } else { vec![
                     ("#", "Reading order. \u{e13c}\u{e136} set your own order; the planner's is shown alongside"),
                     ("Book", "Click a title to open the book"),
-                    ("Known now", "Running words you know now (names left out)"),
-                    ("When reached", "Running words known when the path reaches the book, before studying for it"),
+                    ("Known now", "Share of words you know now, counting repeats and excluding names"),
+                    ("When reached", "Share of words you will know when you reach this book, before studying for it"),
                     (
                         "Study",
                         "Words to study before reading it",
@@ -10469,7 +10472,7 @@ impl App {
                         "Words it would take to reach the target if you read it next",
                     ),
                     ("From earlier", "Words of this book you don't know now that the path teaches before it"),
-                    ("While reading", "Running words known while reading it, after studying"),
+                    ("While reading", "Share of words you will know while reading, after studying"),
                     ("", ""),
                 ] };
                 if fixed {
@@ -10545,7 +10548,7 @@ impl App {
                         }
                         ui.add_space(6.0);
                         let hover = format!(
-                            "{}\n{} · {} distinct words, {} running",
+                            "{}\n{} · {} unique words, {} total",
                             e.map(|e| e.path.display().to_string()).unwrap_or_default(),
                             b.segmenter,
                             fmt_int(b.unique_words() as u64),
@@ -10640,7 +10643,7 @@ impl App {
                             let left = (100.0 - s.reading) / 100.0;
                             let per1k = if left > 0.0 { left * 1000.0 } else { 0.0 };
                             let mut hover = format!(
-                                "{} while reading{}: {:.0} per 1,000 running words",
+                                "{} while reading{}: {:.0} per 1,000 words, counting repeats",
                                 plural(s.lookups, "unknown-word encounter"),
                                 if s.from.is_some() { " (the rest of it)" } else { "" },
                                 per1k,
@@ -10707,7 +10710,7 @@ impl App {
                         }
                         if ui
                             .small_button(icons::glyph(ui.ctx(), CHECK, false))
-                            .on_hover_text("Mark it read: its most frequent words count as known, and it leaves the path")
+                            .on_hover_text("Mark as read to remove this book from the reading path and choose whether to count its frequent words as known.")
                             .clicked()
                         {
                             act = Some(PlanAction::MarkRead(b.id.clone()));

@@ -87,7 +87,7 @@ fn navigation_ui(ui: &mut egui::Ui, settings: &mut Settings, persist: bool) -> b
                     ui.checkbox(&mut bb.page_number, "Page number")
                         .on_hover_text("Show current page / slide number");
                     ui.checkbox(&mut bb.goal_bar, "Daily goal bar")
-                        .on_hover_text("Progress hairline along the foot of the pages");
+                        .on_hover_text("A thin progress bar at the bottom of the page");
                     ui.end_row();
                     ui.checkbox(&mut bb.session_time, "Session time")
                         .on_hover_text("Time read (or listening / paused status) in this session");
@@ -103,13 +103,13 @@ fn navigation_ui(ui: &mut egui::Ui, settings: &mut Settings, persist: bool) -> b
                         .on_hover_text("Characters per minute in this session");
                     ui.checkbox(&mut bb.chapter_chars, "Chapter characters")
                         .on_hover_text(
-                            "Chinese characters through this page in the chapter, of the chapter's",
+                            "Chinese characters up to the end of this page, out of the chapter total",
                         );
                     ui.end_row();
                     ui.label("");
                     ui.checkbox(&mut bb.book_chars, "Book characters")
                         .on_hover_text(
-                            "Chinese characters through this page in the book, of the book's",
+                            "Chinese characters up to the end of this page, out of the book total",
                         );
                     ui.end_row();
                 });

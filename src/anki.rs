@@ -1510,11 +1510,11 @@ impl Difficulty {
 
     pub fn description(self) -> &'static str {
         match self {
-            Difficulty::Easy => "read without a dictionary",
+            Difficulty::Easy => "you may rarely need a dictionary",
             Difficulty::Moderate => "occasional look-ups",
             Difficulty::Challenging => "frequent look-ups",
-            Difficulty::Hard => "look-ups in most sentences",
-            Difficulty::VeryHard => "several unknowns per sentence",
+            Difficulty::Hard => "you may need look-ups in most sentences",
+            Difficulty::VeryHard => "you may see several unknown words per sentence",
         }
     }
 }

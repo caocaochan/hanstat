@@ -778,13 +778,13 @@ pub(crate) fn hover(c: HistCol) -> &'static str {
         Title => "The book's title, or its file name",
         Language => "Simplified or Traditional Chinese",
         Chars => "Chinese characters",
-        Words => "Running words, as the segmenter counted them",
-        Unique => "Distinct words",
+        Words => "Total words, counting repeated words each time",
+        Unique => "Unique words, counting each word once",
         Known => {
-            "Running words you knew (Anki cards and the levels and word lists marked known) at the last analysis; names are left out"
+            "Share of words counted as known at the last analysis. Repeated words count each time. Names are excluded."
         }
         Difficulty => {
-            "From the share of running words known (and the writing style, while rated), as on the Overview"
+            "Estimated from the share of words you know and the writing style, if rated. See Overview for details."
         }
         Style => {
             "How hard the prose is when you know its words, rated by a local model. The percentage compares it with the Library's rated books (50% is their median). The label is the model's own judgment."
@@ -794,20 +794,20 @@ pub(crate) fn hover(c: HistCol) -> &'static str {
         }
         Analysed => "When the book was last analysed",
         Read => {
-            "Mark a book read to count its most frequent words as known and take it off the reading path"
+            "Mark a book as read to remove it from the reading path and choose whether to count its frequent words as known."
         }
         Progress => {
             "How far through the book the reader is (100% once finished there or marked read)"
         }
-        UniqueChars => "Distinct Chinese characters",
-        Words98 => "The most frequent words needed to cover 98% of the running words",
+        UniqueChars => "Unique Chinese characters",
+        Words98 => "The most frequent words needed to cover 98% of the text",
         KnownUnique => {
-            "Share of the distinct words you knew at the last analysis. The single-occurrence setting applies."
+            "Share of unique words you knew at the last analysis. Your setting for words that appear only once applies."
         }
         Unknown => {
-            "Distinct words not known at the last analysis. The single-occurrence setting applies."
+            "Unique words counted as unknown at the last analysis. Your setting for words that appear only once applies."
         }
-        KnownChars => "Share of the distinct characters you knew at the last analysis",
+        KnownChars => "Share of the unique characters you knew at the last analysis",
         Segmenter => "The word segmenter the book was analysed with",
         Format => "EPUB or TXT",
         Sections => "Sections included in the analysis, of all the book's sections",

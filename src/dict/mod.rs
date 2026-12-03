@@ -3,7 +3,8 @@
 //! ([`store`], [`lookup`], on a worker thread: [`service`]), managing the
 //! list ([`manage`]) and updating them from their authors' sites
 //! ([`revision`], [`update`]). [`sc`] turns their structured-content
-//! glossaries into HTML for the popup.
+//! glossaries into HTML for the popup. [`split`] finds words written apart
+//! (说了梦话 → 说梦话).
 //!
 //! The design follows hoshidicts (Manhhao; GPL, so no code of it is used):
 //! glossaries compressed once each with a trained zstd dictionary, hashed
@@ -18,6 +19,7 @@ pub mod manage;
 pub mod revision;
 pub mod sc;
 pub mod service;
+pub mod split;
 pub mod store;
 #[cfg(test)]
 mod tests;

@@ -1,0 +1,21 @@
+data/separable-words.txt
+
+Words the popup dictionary also finds split by other words, from two sources,
+fetched on 2026-12-03 by examples/separable_words.rs:
+
+1. The page titles in English Wiktionary's "Category:Chinese separable verbs"
+   (https://en.wiktionary.org/wiki/Category:Chinese_separable_verbs).
+   Wiktionary's text is licensed under Creative Commons Attribution-ShareAlike
+   4.0 International (CC BY-SA 4.0):
+   https://creativecommons.org/licenses/by-sa/4.0/legalcode
+   Authors: the Wiktionary contributors (see each page's history).
+
+2. The words of the 2021 HSK 3.0 list (GF 0025-2021) whose pinyin the official
+   query system writes with ∥ (shuì∥jiào), as collected in
+   https://github.com/ivankra/hsk30 (hsk30.csv, column WebPinyin, commit
+   4ff9e3915c), MIT licensed: see data/HSK-LICENSE.txt.
+
+Changes made for hanstat: only the words are kept (no definitions); only those
+of 2 to 6 Chinese characters; each folded to Simplified character by
+character with OpenCC's table, duplicates removed. The resulting file,
+data/separable-words.txt, is licensed under CC BY-SA 4.0.
