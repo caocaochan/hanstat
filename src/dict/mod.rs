@@ -12,8 +12,10 @@
 
 mod bloom;
 pub mod format;
+pub mod hangul;
 pub mod import;
 pub mod jobs;
+pub mod ko;
 pub mod lookup;
 pub mod manage;
 pub mod revision;

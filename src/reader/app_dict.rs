@@ -329,6 +329,21 @@ impl AppDict {
         }
     }
 
+    /// A Korean book is open: download KRDICT KO-EN and the pronunciations
+    /// unless a Korean dictionary is installed (once ever,
+    /// [`dicts_ui::Manager::install_korean_default`]). `false` until the
+    /// dictionaries are known: ask again next frame.
+    pub(super) fn korean_book_open(&mut self) -> bool {
+        let (Some(popup), Some(manager)) = (&self.popup, &mut self.manager) else {
+            return false;
+        };
+        if !popup.dicts_known() {
+            return false;
+        }
+        manager.install_korean_default(popup.dicts.iter().any(|d| d.korean));
+        true
+    }
+
     pub(super) fn popup_mut(&mut self) -> Option<&mut Popup> {
         self.popup.as_mut()
     }
@@ -537,6 +552,7 @@ fn app_params(ctx: &egui::Context) -> Params {
         dark: false,
         vertical: false,
         popup: None,
+        ko_breaks: super::layout::KoBreaks::Auto,
     }
 }
 

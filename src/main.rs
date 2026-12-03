@@ -971,6 +971,9 @@ struct App {
     /// Files being checked for Library title matches, or waiting for the user
     /// to decide whether to replace matching books.
     pending_open: Option<PendingOpen>,
+    /// Files being opened, sorted on a thread into Korean books (added to
+    /// the Library at once, not analysed) and the rest.
+    sorting_open: Option<Receiver<Vec<SortedFile>>>,
     /// Sort column and direction (descending) of the Characters, Words,
     /// Sections and Suggested words tables.
     char_sort: (CharCol, bool),
@@ -1128,6 +1131,120 @@ impl Inputs {
     fn analysis_of(entry: &str) -> Option<&str> {
         entry.split_once('/').map(|(a, _)| a)
     }
+}
+
+/// A row of Settings' reading speeds: `language`'s speed, measured in
+/// the reader unless set by hand (the value set by hand also stands in
+/// until one is measured), and a note on where it comes from. `unit`:
+/// "chars"; `letters`: what is counted. True when changed.
+fn speed_row(
+    ui: &mut egui::Ui,
+    language: &str,
+    unit: &str,
+    letters: &str,
+    cpm: &mut f32,
+    cpm_by_hand: &mut bool,
+    measured: Option<f64>,
+) -> bool {
+    let mut changed = false;
+    let suffix = format!(" {unit}/min");
+    ui.label(language);
+    ui.horizontal(|ui| {
+        if *cpm_by_hand || measured.is_none() {
+            changed |= ui
+                .add(
+                    egui::DragValue::new(cpm)
+                        .range(1.0..=2000.0)
+                        .speed(5.0)
+                        .suffix(&suffix),
+                )
+                .on_hover_text(format!("{letters} per minute"))
+                .changed();
+        } else {
+            let mut v = measured.unwrap_or_default().round() as f32;
+            ui.add_enabled(false, egui::DragValue::new(&mut v).suffix(&suffix))
+                .on_disabled_hover_text(format!(
+                    "Measured in the reader: {} read ÷ minutes read over the last 30 days",
+                    letters.to_lowercase()
+                ));
+        }
+        changed |= ui
+            .checkbox(cpm_by_hand, "Use manual reading speed")
+            .on_hover_text(match measured {
+                Some(v) => format!(
+                    "Use a speed set here instead of the {v:.0} {unit}/min measured in the reader"
+                ),
+                None => "Use the speed set here even once your speed is measured in the reader"
+                    .to_owned(),
+            })
+            .changed();
+    });
+    ui.end_row();
+    ui.label("");
+    let note = match (*cpm_by_hand, measured) {
+        (false, Some(_)) => "Measured in the reader over the last 30 days".to_owned(),
+        (false, None) => format!(
+            "Until you've read {language} for 10 minutes in the reader; then measured there"
+        ),
+        (true, Some(v)) => format!("Set by hand (measured: {v:.0} {unit}/min)"),
+        (true, None) => "Set by hand".to_owned(),
+    };
+    ui.label(RichText::new(note).weak().small());
+    ui.end_row();
+    changed
+}
+
+/// A file being opened, sorted ([`App::open_files`]).
+enum SortedFile {
+    /// A Korean EPUB, copied into the Library: its row.
+    Korean(Box<history::Entry>),
+    /// Anything else: analysed.
+    Other(PathBuf),
+    /// A Korean EPUB that could not be copied.
+    Failed(String),
+}
+
+/// Sort a file being opened: a Korean EPUB is copied into the Library
+/// (`books`), its covers saved, and its row made; anything else, or an EPUB
+/// that can't be read (the analysis reports why), is analysed.
+fn sort_open_file(books: &Path, path: PathBuf) -> SortedFile {
+    let epub = path
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("epub"));
+    let Some(pkg) = epub
+        .then(|| std::fs::read(&path).ok())
+        .flatten()
+        .and_then(|b| hanstat::extract::epub::package(b).ok())
+        .filter(|p| p.korean)
+    else {
+        return SortedFile::Other(path);
+    };
+    let imported = match books::import(books, &path, None) {
+        Ok(i) => i,
+        Err(e) => return SortedFile::Failed(e),
+    };
+    if let Some(cover) = &pkg.cover {
+        let dest = history::cover_path(&imported.id);
+        if !dest.is_file() {
+            let _ = history::save_cover(cover, &dest);
+        }
+        let large = history::large_cover_path(&imported.id);
+        if !large.is_file() {
+            let _ = history::save_large_cover(cover, &large);
+        }
+    }
+    SortedFile::Korean(Box::new(history::Entry {
+        id: imported.id,
+        title: pkg
+            .title
+            .filter(|t| !t.trim().is_empty())
+            .unwrap_or_else(|| file_stem(&path)),
+        path: imported.path,
+        analysed: history::now(),
+        stats: history::Stats::korean("EPUB"),
+        sections: None,
+        inputs: String::new(),
+    }))
 }
 
 /// The book the toolbar's 📕 Reader opens ([`App::last_read`]).
@@ -2100,6 +2217,7 @@ impl Default for App {
             frame_pacer: startup::FramePacer::default(),
             reset_stats: false,
             pending_open: None,
+            sorting_open: None,
             char_sort: (CharCol::Rank, false),
             word_sort: (WordCol::Rank, false),
             section_sort: (SectionCol::Index, false),
@@ -3838,42 +3956,30 @@ impl App {
         ui.separator();
         ui.strong("Reading speed");
         let measured = reading_stats::measured_now();
-        egui::Grid::new("speeds").num_columns(2).spacing([12.0, 4.0]).show(ui, |ui| {
+        let ko_measured = reading_stats::measured_now_of(true);
+        egui::Grid::new("speeds")
+            .num_columns(2)
+            .spacing([12.0, 4.0])
+            .show(ui, |ui| {
                 let s = &mut self.settings;
-                let mut changed = false;
-                ui.label("Chinese");
-                ui.horizontal(|ui| {
-                    // Measured in the reader unless overridden; the value set
-                    // here also stands in until a speed is measured.
-                    let by_hand = s.cpm_by_hand || measured.is_none();
-                    if by_hand {
-                        changed |= ui
-                            .add(egui::DragValue::new(&mut s.cpm).range(1.0..=2000.0).speed(5.0).suffix(" chars/min"))
-                            .on_hover_text("Chinese characters per minute")
-                            .changed();
-                    } else {
-                        let mut v = measured.unwrap_or_default().round() as f32;
-                        ui.add_enabled(false, egui::DragValue::new(&mut v).suffix(" chars/min"))
-                            .on_disabled_hover_text("Measured in the reader: characters read ÷ minutes read over the last 30 days");
-                    }
-                    changed |= ui
-                        .checkbox(&mut s.cpm_by_hand, "Use manual reading speed")
-                        .on_hover_text(match measured {
-                            Some(v) => format!("Use a speed set here instead of the {v:.0} chars/min measured in the reader"),
-                            None => "Use the speed set here even once your speed is measured in the reader".to_owned(),
-                        })
-                        .changed();
-                });
-                ui.end_row();
-                ui.label("");
-                let note = match (s.cpm_by_hand, measured) {
-                    (false, Some(_)) => "Measured in the reader over the last 30 days".to_owned(),
-                    (false, None) => "Until you've read 10 minutes in the reader; then measured there".to_owned(),
-                    (true, Some(v)) => format!("Set by hand (measured: {v:.0} chars/min)"),
-                    (true, None) => "Set by hand".to_owned(),
-                };
-                ui.label(RichText::new(note).weak().small());
-                ui.end_row();
+                let mut changed = speed_row(
+                    ui,
+                    "Chinese",
+                    "chars",
+                    "Chinese characters",
+                    &mut s.cpm,
+                    &mut s.cpm_by_hand,
+                    measured,
+                );
+                changed |= speed_row(
+                    ui,
+                    "Korean",
+                    "syllables",
+                    "Hangul syllables",
+                    &mut s.ko_cpm,
+                    &mut s.ko_cpm_by_hand,
+                    ko_measured,
+                );
                 if changed {
                     self.settings_unsaved = true;
                 }
@@ -4466,6 +4572,7 @@ impl eframe::App for App {
             self.refresh_stats(&ctx);
         }
         self.poll_batch(&ctx);
+        self.poll_sorting_open(&ctx);
         self.poll_pending_open(&ctx);
         self.poll_book_transfer(&ctx);
         self.poll_moves(&ctx);
@@ -4558,7 +4665,10 @@ impl eframe::App for App {
             }
         }
         // The reader fills the window while a book is open in it.
-        let (cpm, by_hand) = (self.cpm(), self.settings.cpm_by_hand);
+        let (cpm, by_hand) = match &self.reader {
+            Some(r) if r.is_korean() => (self.ko_cpm(), self.settings.ko_cpm_by_hand),
+            _ => (self.cpm(), self.settings.cpm_by_hand),
+        };
         let notice = self
             .reader
             .as_ref()
@@ -8604,13 +8714,13 @@ impl App {
     /// The Library book last read in the reader (its place moved last), for
     /// the toolbar's 📕 Reader.
     fn last_read(&self, ctx: &egui::Context) -> Option<LastRead> {
-        let entries = &self.history.entries;
+        let entries: Vec<&history::Entry> = self.history.all().collect();
         let key = {
             use std::hash::{Hash, Hasher};
             let mut h = std::collections::hash_map::DefaultHasher::new();
             reading_stats::revision().hash(&mut h);
             entries.len().hash(&mut h);
-            for e in entries {
+            for e in &entries {
                 e.id.hash(&mut h);
             }
             h.finish()
@@ -8681,7 +8791,7 @@ impl App {
         let mut columns_changed = false;
         for (_, entry) in r.entries {
             let id = &entry.id;
-            if self.history.entries.iter().any(|e| e.id == *id) {
+            if self.history.find(id).is_some() {
                 continue;
             }
             self.finish_profile_for(id);
@@ -9041,7 +9151,87 @@ impl App {
     /// Once confirmed, one file is opened as usual; of several, all but the
     /// last are analysed in the background and recorded in the History, then
     /// the last is opened, so the book shown is the last one analysed.
+    /// Open or add `files`: Korean EPUBs are added to the Library as they
+    /// are (read, not analysed; one alone opens in the reader), the rest are
+    /// analysed ([`App::open_analysed_files`]). Telling them apart reads
+    /// each EPUB's package document, so it is done on a thread.
     fn open_files(&mut self, files: Vec<PathBuf>, ctx: &egui::Context) {
+        if files.is_empty() {
+            return;
+        }
+        if self.sorting_open.is_some() || self.pending_open.is_some() {
+            self.toast = Some((
+                "Still opening the books chosen before.".into(),
+                ctx.input(|i| i.time) + 4.0,
+            ));
+            return;
+        }
+        let books_dir = self.history.books();
+        let (tx, rx) = channel();
+        let c = ctx.clone();
+        std::thread::spawn(move || {
+            let sorted = files
+                .into_iter()
+                .map(|f| sort_open_file(&books_dir, f))
+                .collect();
+            let _ = tx.send(sorted);
+            c.request_repaint();
+        });
+        self.sorting_open = Some(rx);
+    }
+
+    /// Take in the sorted files: record the Korean books, analyse the rest.
+    fn poll_sorting_open(&mut self, ctx: &egui::Context) {
+        let Some(rx) = &self.sorting_open else { return };
+        let sorted = match rx.try_recv() {
+            Ok(s) => s,
+            Err(TryRecvError::Empty) => return,
+            Err(TryRecvError::Disconnected) => {
+                self.sorting_open = None;
+                return;
+            }
+        };
+        self.sorting_open = None;
+        let mut others = Vec::new();
+        let mut korean: Vec<history::Entry> = Vec::new();
+        for f in sorted {
+            match f {
+                SortedFile::Korean(e) => korean.push(*e),
+                SortedFile::Other(p) => others.push(p),
+                SortedFile::Failed(e) => self.set_error("open", e),
+            }
+        }
+        for e in &korean {
+            if let Err(err) = self.history.record_korean(e.clone()) {
+                self.history_error = Some(err);
+            }
+        }
+        if !korean.is_empty() {
+            self.profiles_version += 1;
+        }
+        match (korean.as_slice(), others.is_empty()) {
+            // One Korean book alone: read it.
+            ([e], true) => match reader::Reader::open(&e.path, Some(&e.id), false, ctx) {
+                Ok(r) => self.reader = Some(r),
+                Err(err) => self.set_error("reader", err),
+            },
+            ([], _) => {}
+            (k, _) => {
+                self.toast = Some((
+                    format!(
+                        "Added {} to the Library",
+                        plural(k.len() as u64, "Korean book")
+                    ),
+                    ctx.input(|i| i.time) + 4.0,
+                ));
+            }
+        }
+        self.open_analysed_files(others, ctx);
+    }
+
+    /// Open `files` to be analysed (Chinese books), asking first about any
+    /// that would replace a Library book.
+    fn open_analysed_files(&mut self, files: Vec<PathBuf>, ctx: &egui::Context) {
         if files.is_empty() {
             return;
         }
@@ -10891,6 +11081,14 @@ impl App {
             return self.settings.cpm;
         }
         reading_stats::measured_now().map_or(self.settings.cpm, |v| v as f32)
+    }
+
+    /// [`App::cpm`] for Korean books: Hangul syllables a minute.
+    pub(crate) fn ko_cpm(&self) -> f32 {
+        if self.settings.ko_cpm_by_hand {
+            return self.settings.ko_cpm;
+        }
+        reading_stats::measured_now_of(true).map_or(self.settings.ko_cpm, |v| v as f32)
     }
 
     /// Characters a minute, for [`library_stats::reading_minutes`].

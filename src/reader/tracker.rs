@@ -80,6 +80,8 @@ pub struct Place {
 pub struct Tracker {
     book: String,
     title: String,
+    /// A Korean book: its stats are marked so ([`BookStats::korean`]).
+    korean: bool,
     state: State,
     /// When the running stretch began, and whether it is listening.
     since: f64,
@@ -107,6 +109,7 @@ impl Tracker {
         Tracker {
             book: book.to_owned(),
             title: title.to_owned(),
+            korean: false,
             state: if set.auto_start {
                 State::Running
             } else {
@@ -126,6 +129,12 @@ impl Tracker {
             totals: Day::default(),
             changed: false,
         }
+    }
+
+    /// The book is Korean.
+    pub fn korean(mut self, korean: bool) -> Tracker {
+        self.korean = korean;
+        self
     }
 
     pub fn state(&self) -> State {
@@ -354,6 +363,7 @@ impl Tracker {
 
     fn book_mut<'a>(&self, s: &'a mut ReadingStats) -> &'a mut BookStats {
         let b = s.books.entry(self.book.clone()).or_default();
+        b.korean = self.korean;
         if b.title != self.title && !self.title.is_empty() {
             b.title = self.title.clone();
         }

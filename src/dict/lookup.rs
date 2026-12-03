@@ -12,12 +12,17 @@
 
 use super::format::Manifest;
 use super::store::{Freq, Store, TermRef};
-use super::xxh64;
+use super::{hangul, ko, xxh64};
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
 
 const MAX_SCAN: usize = 16;
+/// A Korean lookup reads the longest Korean headword and this many more
+/// characters (its endings: 공부하셨겠습니다 is 공부하다 and 4 more)...
+const KO_EXTRA: usize = 6;
+/// ...but no more than this.
+const KO_MAX_SCAN: usize = 24;
 /// Groups kept for one lookup.
 const MAX_GROUPS: usize = 32;
 const CACHE: usize = 64;
@@ -62,6 +67,11 @@ pub struct Group {
     pub picked: Option<[u8; 2]>,
     /// Matched only once Traditional characters were folded to Simplified.
     pub folded: bool,
+    /// Korean: the endings taken off to reach the headword, outermost first
+    /// (먹었어요: -아/어요, -았/었-). Empty: matched as written.
+    pub trace: Vec<&'static str>,
+    /// Korean: its pronunciations, from the pronunciation dictionaries.
+    pub pron: Vec<String>,
     pub freqs: Vec<FreqBadge>,
     pub parts: Vec<Part>,
 }
@@ -90,6 +100,8 @@ impl Group {
             gap: 0,
             picked: None,
             folded: false,
+            trace: Vec::new(),
+            pron: Vec::new(),
             freqs: Vec::new(),
             parts: Vec::new(),
         }
@@ -132,6 +144,15 @@ impl Group {
         out
     }
 
+    /// A Korean entry (its headword starts with Hangul): no known marks or
+    /// names, which are the Chinese books' word lists.
+    pub fn is_korean(&self) -> bool {
+        self.headword
+            .chars()
+            .next()
+            .is_some_and(crate::dict::hangul::is_hangul)
+    }
+
     /// Written whole, as the dictionary has it: not apart, not doubled.
     pub fn is_whole(&self) -> bool {
         self.gap == 0 && self.picked.is_none()
@@ -153,6 +174,10 @@ pub struct DictInfo {
     pub title: String,
     pub styles: String,
     pub has_freq: bool,
+    /// Korean ([`Store::korean`]): it serves Korean lookups only.
+    pub korean: bool,
+    /// A pronunciation dictionary ([`super::format::Meta::pron`]).
+    pub pron: bool,
     pub dir: std::path::PathBuf,
     /// Its entries start collapsed in the popup (the user's choice).
     pub collapsed: bool,
@@ -164,7 +189,10 @@ pub struct Engine {
     /// Sort readings and headwords of equal length by this frequency list
     /// (index into `stores`).
     freq_sort: Option<usize>,
+    /// Characters a Chinese lookup reads.
     longest: usize,
+    /// Characters a Korean lookup reads ([`KO_EXTRA`]).
+    ko_longest: usize,
     cache: Vec<(String, Arc<Lookup>)>,
 }
 
@@ -175,6 +203,7 @@ impl Engine {
             dicts: Vec::new(),
             freq_sort: None,
             longest: 0,
+            ko_longest: 0,
             cache: Vec::new(),
         }
     }
@@ -193,6 +222,8 @@ impl Engine {
                         title: s.meta.title.clone(),
                         styles: s.meta.styles.clone(),
                         has_freq: s.meta.has_freq(),
+                        korean: s.korean,
+                        pron: s.meta.has_pron(),
                         dir: s.dir.clone(),
                         collapsed: entry.collapsed,
                     });
@@ -201,16 +232,24 @@ impl Engine {
                 Err(err) => errors.push(err),
             }
         }
-        e.longest = e
-            .stores
-            .iter()
-            .filter(|s| s.meta.has_terms())
-            .map(|s| s.meta.max_len as usize)
-            .max()
-            .unwrap_or(0)
-            .min(MAX_SCAN);
-        e.freq_sort =
-            freq_sort.and_then(|id| e.dicts.iter().position(|d| d.id == id && d.has_freq));
+        let longest = |korean: bool| {
+            e.stores
+                .iter()
+                .filter(|s| s.meta.has_terms() && s.korean == korean)
+                .map(|s| s.meta.max_len as usize)
+                .max()
+                .unwrap_or(0)
+        };
+        e.longest = longest(false).min(MAX_SCAN);
+        e.ko_longest = match longest(true) {
+            0 => 0,
+            n => (n + KO_EXTRA).min(KO_MAX_SCAN),
+        };
+        e.freq_sort = freq_sort.and_then(|id| {
+            e.dicts
+                .iter()
+                .position(|d| d.id == id && d.has_freq && !d.korean)
+        });
         (e, errors)
     }
 
@@ -230,13 +269,27 @@ impl Engine {
         self.stores.is_empty()
     }
 
-    /// How many characters of text a lookup reads.
+    /// How many characters of text a Chinese lookup reads.
     pub fn scan_len(&self) -> usize {
         self.longest
     }
 
+    /// How many characters of text a Korean lookup reads (0: no Korean
+    /// dictionary).
+    pub fn ko_scan_len(&self) -> usize {
+        self.ko_longest
+    }
+
+    /// Look up `text`: as Korean when it starts with Hangul
+    /// ([`Engine::lookup_ko`]), else as Chinese.
     pub fn lookup(&mut self, text: &str) -> Arc<Lookup> {
-        let chars: Vec<char> = text.chars().take(self.longest.max(1)).collect();
+        let korean = text.chars().next().is_some_and(hangul::is_hangul);
+        let n = if korean {
+            self.ko_longest
+        } else {
+            self.longest
+        };
+        let chars: Vec<char> = text.chars().take(n.max(1)).collect();
         let text: String = chars.iter().collect();
         if let Some(i) = self.cache.iter().position(|(t, _)| *t == text) {
             let hit = self.cache.remove(i);
@@ -244,7 +297,11 @@ impl Engine {
             self.cache.push(hit);
             return r;
         }
-        let r = Arc::new(self.lookup_uncached(&chars));
+        let r = Arc::new(if korean {
+            self.lookup_ko(&chars)
+        } else {
+            self.lookup_uncached(&chars)
+        });
         if self.cache.len() >= CACHE {
             self.cache.remove(0);
         }
@@ -361,7 +418,7 @@ impl Engine {
                 }
                 let key = xxh64::key(&q);
                 for (si, s) in self.stores.iter().enumerate() {
-                    if !s.meta.has_terms() || len > s.meta.max_len as usize {
+                    if s.korean || !s.meta.has_terms() || len > s.meta.max_len as usize {
                         continue;
                     }
                     buf.clear();
@@ -393,6 +450,8 @@ impl Engine {
                     gap: 0,
                     picked: None,
                     folded: is_fold,
+                    trace: Vec::new(),
+                    pron: Vec::new(),
                     freqs: Vec::new(),
                     parts: Vec::new(),
                 });
@@ -453,7 +512,7 @@ impl Engine {
             .stores
             .iter()
             .enumerate()
-            .any(|(si, s)| s.meta.has_freq() && self.freq_sort != Some(si));
+            .any(|(si, s)| !s.korean && s.meta.has_freq() && self.freq_sort != Some(si));
         let mut out = Vec::with_capacity(order.len());
         let mut taken: Vec<Option<Group>> = groups.into_iter().map(Some).collect();
         for i in order {
@@ -477,31 +536,163 @@ impl Engine {
             } else if let Some(b) = sort_badge {
                 g.freqs.push(b);
             }
-            let mut ms = std::mem::take(&mut members[i]);
-            ms.sort_by_key(|m| (m.0, m.2));
-            for (si, t, _) in ms {
-                let Some(r) = self.stores[si].record(t) else {
-                    continue;
-                };
-                let (def_tags, term_tags, slot) =
-                    (r.def_tags.to_owned(), r.term_tags.to_owned(), r.slot);
-                let json = self.stores[si].glossary(slot);
-                let gloss = Gloss {
-                    json,
-                    def_tags,
-                    term_tags,
-                };
-                match g.parts.last_mut() {
-                    Some(p) if p.dict == si => p.glossaries.push(gloss),
-                    _ => g.parts.push(Part {
-                        dict: si,
-                        glossaries: vec![gloss],
-                    }),
-                }
-            }
+            g.parts = self.parts(std::mem::take(&mut members[i]));
             out.push(g);
         }
         Lookup { text, groups: out }
+    }
+
+    /// A group's definitions: its terms (dictionary, term, place in the
+    /// dictionary) in dictionary order, one part per dictionary.
+    fn parts(&mut self, mut ms: Vec<(usize, TermRef, u64)>) -> Vec<Part> {
+        ms.sort_by_key(|m| (m.0, m.2));
+        let mut parts: Vec<Part> = Vec::new();
+        for (si, t, _) in ms {
+            let Some(r) = self.stores[si].record(t) else {
+                continue;
+            };
+            let (def_tags, term_tags, slot) =
+                (r.def_tags.to_owned(), r.term_tags.to_owned(), r.slot);
+            let json = self.stores[si].glossary(slot);
+            let gloss = Gloss {
+                json,
+                def_tags,
+                term_tags,
+            };
+            match parts.last_mut() {
+                Some(p) if p.dict == si => p.glossaries.push(gloss),
+                _ => parts.push(Part {
+                    dict: si,
+                    glossaries: vec![gloss],
+                }),
+            }
+        }
+        parts
+    }
+
+    /// Look up Korean text: its prefixes longest first, each with the
+    /// dictionary forms it may be inflected from ([`ko::deinflect`]). A
+    /// deinflected form matches a term only if the term's rule identifiers
+    /// allow it (먹었 → 먹다 for a verb, not for a noun 먹다).
+    ///
+    /// Groups: longest match first, then fewest endings taken off, then the
+    /// first dictionary that has it, its best score, its place there.
+    fn lookup_ko(&mut self, chars: &[char]) -> Lookup {
+        let text: String = chars.iter().collect();
+        // (store, term) → (matched length, endings), first found kept.
+        let mut found: Vec<(usize, TermRef, usize, Vec<&'static str>)> = Vec::new();
+        let mut seen: HashMap<(usize, u64), ()> = HashMap::new();
+        let mut buf = Vec::new();
+        let mut q = String::new();
+        let jamo = hangul::decompose(&text);
+        // Where each character's jamo end.
+        let mut ends = Vec::with_capacity(chars.len());
+        let mut n = 0;
+        for &c in chars {
+            let mut one = Vec::new();
+            hangul::push_jamo(c, &mut one);
+            n += one.len();
+            ends.push(n);
+        }
+        for len in (1..=chars.len()).rev() {
+            // A word ends in a syllable (not a space or a mark).
+            if !hangul::is_syllable(chars[len - 1]) {
+                continue;
+            }
+            q.clear();
+            q.extend(&chars[..len]);
+            for cand in ko::deinflect_jamo(&jamo[..ends[len - 1]], &q) {
+                let key = xxh64::key(&cand.text);
+                let clen = cand.text.chars().count();
+                for (si, s) in self.stores.iter().enumerate() {
+                    if !s.korean || !s.meta.has_terms() || clen > s.meta.max_len as usize {
+                        continue;
+                    }
+                    buf.clear();
+                    s.terms(&cand.text, key, &mut buf);
+                    for t in &buf {
+                        let ok = s
+                            .record(*t)
+                            .is_some_and(|r| cand.accepts(ko::term_flags(r.rules)));
+                        if ok && seen.insert((si, t.offset), ()).is_none() {
+                            found.push((si, *t, len, cand.trace.clone()));
+                        }
+                    }
+                }
+            }
+        }
+        let mut groups: Vec<Group> = Vec::new();
+        let mut by_key: HashMap<(String, String), usize> = HashMap::new();
+        let mut members: Vec<Vec<(usize, TermRef, u64)>> = Vec::new();
+        for (si, t, len, trace) in found {
+            let Some(r) = self.stores[si].record(t) else {
+                continue;
+            };
+            let k = (r.expr.to_owned(), reading_key(r.reading));
+            let gi = *by_key.entry(k).or_insert_with(|| {
+                groups.push(Group {
+                    headword: r.expr.to_owned(),
+                    reading: r.reading.to_owned(),
+                    matched: len,
+                    gap: 0,
+                    picked: None,
+                    folded: false,
+                    trace,
+                    pron: Vec::new(),
+                    freqs: Vec::new(),
+                    parts: Vec::new(),
+                });
+                members.push(Vec::new());
+                groups.len() - 1
+            });
+            members[gi].push((si, t, r.order));
+        }
+        let mut order: Vec<usize> = (0..groups.len()).collect();
+        order.sort_by_key(|&i| {
+            let first = members[i]
+                .iter()
+                .map(|m| (m.0, m.2))
+                .min()
+                .unwrap_or((usize::MAX, u64::MAX));
+            let score = members[i]
+                .iter()
+                .filter_map(|&(si, t, _)| self.stores[si].record(t).map(|r| r.score))
+                .max()
+                .unwrap_or(0);
+            (
+                std::cmp::Reverse(groups[i].matched),
+                groups[i].trace.len(),
+                first.0,
+                std::cmp::Reverse(score),
+                first.1,
+            )
+        });
+        order.truncate(MAX_GROUPS);
+        let mut out = Vec::with_capacity(order.len());
+        let mut taken: Vec<Option<Group>> = groups.into_iter().map(Some).collect();
+        for i in order {
+            let mut g = taken[i].take().unwrap();
+            g.freqs = self.freqs(&g.headword, &g.reading);
+            g.pron = self.pron(&g.headword);
+            g.parts = self.parts(std::mem::take(&mut members[i]));
+            out.push(g);
+        }
+        Lookup { text, groups: out }
+    }
+
+    /// A Korean headword's pronunciations, from every pronunciation
+    /// dictionary, each once.
+    pub fn pron(&self, headword: &str) -> Vec<String> {
+        let key = xxh64::key(headword);
+        let mut out: Vec<String> = Vec::new();
+        for s in self.stores.iter().filter(|s| s.korean && s.meta.has_pron()) {
+            for f in s.freq(headword, key) {
+                if !out.contains(&f.display) {
+                    out.push(f.display);
+                }
+            }
+        }
+        out
     }
 
     fn freq_in(
@@ -513,7 +704,9 @@ impl Engine {
         reading: &str,
     ) -> Option<FreqBadge> {
         let s = &self.stores[si];
-        if !s.meta.has_freq() {
+        // A Korean list for Korean headwords, the others for Chinese ones.
+        let korean = headword.chars().next().is_some_and(hangul::is_hangul);
+        if !s.meta.has_freq() || s.korean != korean {
             return None;
         }
         let keep = |v: Vec<Freq>| -> Vec<Freq> {

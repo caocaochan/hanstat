@@ -187,6 +187,12 @@ struct Settings {
     /// Kai (楷) face, for the book's kai and fangsong text and Chinese in
     /// italics; `None`: the default.
     kai: Option<String>,
+    /// Korean books' families, apart from the Chinese ones; `None`: the
+    /// default ([`fonts::default_korean`]).
+    ko_serif: Option<String>,
+    ko_sans: Option<String>,
+    /// Where Korean lines may break: between syllables or at spaces.
+    ko_breaks: layout::KoBreaks,
     /// Text whose style names no family is set in sans-serif.
     sans_default: bool,
     /// Normal body weight, remembered independently for each chosen family.
@@ -258,6 +264,9 @@ impl Default for Settings {
             serif: None,
             sans: None,
             kai: None,
+            ko_serif: None,
+            ko_sans: None,
+            ko_breaks: layout::KoBreaks::Auto,
             sans_default: false,
             body_weights: Default::default(),
             size: 20.0,
@@ -526,6 +535,9 @@ pub struct Reader {
     popup_words: words::Words,
     /// The popup has dictionaries: its words are wanted.
     popup_words_wanted: bool,
+    /// The Korean dictionaries' default download was asked for (or the book
+    /// is not Korean): [`AppDict::korean_book_open`].
+    korean_default_asked: bool,
     /// Ctrl+F: the search sidebar and its results.
     search: search::Search,
     /// A search result is shown: where reading was. Until Back (or "Keep
@@ -675,25 +687,33 @@ impl Reader {
         )
         .with_duchinese(du_audio);
         fonts::prefetch();
+        if epub.korean {
+            fonts::want_korean_font(ctx);
+        }
         // The reader's colours for every widget and popup while it is open.
         let theme = ctx.theme();
         let prev = ctx.style_of(theme);
         apply_theme_by_id(ctx, theme, &settings.theme);
         let tracker = crate::reading_stats::with(|s| {
             tracker::Tracker::new(&book_id, &epub.title, s, crate::reading_stats::now())
+                .korean(epub.korean)
         });
         let mut search = search::Search::new(chapters.clone(), ctx, settings.search_width);
         search.keep_open = settings.search_keep_open;
         let dirty = crate::reading_stats::is_hidden_recent(&book_id);
         let chapter_names = chapter_labels(&epub, &toc_labels);
-        let words = words::Words::new(chapters.clone(), chapters_built.clone(), traditional, ctx);
+        // A Korean book is never cut into words: no marks, no segmenter.
+        let words = words::Words::new(chapters.clone(), chapters_built.clone(), traditional, ctx)
+            .off(epub.korean);
         let popup_words =
             words::Words::new(chapters.clone(), chapters_built.clone(), traditional, ctx)
-                .without_ckip();
+                .without_ckip()
+                .off(epub.korean);
         Ok(Reader {
             words,
             popup_words,
             popup_words_wanted: false,
+            korean_default_asked: !epub.korean,
             search,
             peek: None,
             search_hit: None,
@@ -1042,16 +1062,8 @@ impl Reader {
             ctx.request_repaint_after(std::time::Duration::from_millis(16));
             return None;
         };
-        let serif = self
-            .settings
-            .serif
-            .clone()
-            .unwrap_or_else(|| fonts::default_choice(&fams, true, self.traditional));
-        let sans = self
-            .settings
-            .sans
-            .clone()
-            .unwrap_or_else(|| fonts::default_choice(&fams, false, self.traditional));
+        let serif = self.font_choice(&fams, FontSlot::Serif);
+        let sans = self.font_choice(&fams, FontSlot::Sans);
         let kai = self
             .settings
             .kai
@@ -1082,6 +1094,43 @@ impl Reader {
 
     fn geometry(&self, area: Rect) -> Geometry {
         geometry(&self.settings, area)
+    }
+
+    /// The family chosen for `slot`, else the default; a Korean book has
+    /// serif and sans-serif choices of its own.
+    fn font_choice(&self, fams: &[fonts::FamilyInfo], slot: FontSlot) -> String {
+        self.font_setting(slot)
+            .clone()
+            .unwrap_or_else(|| match slot {
+                FontSlot::Kai => fonts::default_kai(fams, self.traditional),
+                _ if self.epub.korean => fonts::default_korean(fams, slot == FontSlot::Serif),
+                _ => fonts::default_choice(fams, slot == FontSlot::Serif, self.traditional),
+            })
+    }
+
+    /// The setting `slot` is chosen in (a Korean book's own for serif and
+    /// sans-serif).
+    fn font_setting(&self, slot: FontSlot) -> &Option<String> {
+        let s = &self.settings;
+        match (slot, self.epub.korean) {
+            (FontSlot::Serif, false) => &s.serif,
+            (FontSlot::Sans, false) => &s.sans,
+            (FontSlot::Serif, true) => &s.ko_serif,
+            (FontSlot::Sans, true) => &s.ko_sans,
+            (FontSlot::Kai, _) => &s.kai,
+        }
+    }
+
+    fn font_setting_mut(&mut self, slot: FontSlot) -> &mut Option<String> {
+        let korean = self.epub.korean;
+        let s = &mut self.settings;
+        match (slot, korean) {
+            (FontSlot::Serif, false) => &mut s.serif,
+            (FontSlot::Sans, false) => &mut s.sans,
+            (FontSlot::Serif, true) => &mut s.ko_serif,
+            (FontSlot::Sans, true) => &mut s.ko_sans,
+            (FontSlot::Kai, _) => &mut s.kai,
+        }
     }
 
     fn step(&self, g: &Geometry) -> usize {
@@ -1157,6 +1206,11 @@ impl Reader {
     /// The book was just finished (paged past its end), the first time.
     pub fn take_finished(&mut self) -> bool {
         std::mem::take(&mut self.finished)
+    }
+
+    /// The book is Korean: read, not analysed.
+    pub fn is_korean(&self) -> bool {
+        self.epub.korean
     }
 
     pub fn book_id(&self) -> &str {
@@ -1681,6 +1735,9 @@ impl Reader {
         app_dict.ensure_init(&ctx);
         app_dict.set_book(&self.epub.title);
         app_dict.poll(&ctx);
+        if !self.korean_default_asked {
+            self.korean_default_asked = app_dict.korean_book_open();
+        }
         if std::mem::take(&mut self.close_dict_next) {
             app_dict.close();
         }
@@ -1940,6 +1997,7 @@ impl Reader {
                 dark: th.dark,
                 vertical: self.settings.vertical,
                 popup: None,
+                ko_breaks: self.settings.ko_breaks,
             };
             // Not while a slider or the window edge is being dragged (toggling
             // horizontal/vertical switches immediately).
@@ -3150,6 +3208,11 @@ impl Reader {
                     None
                 };
                 let toc = &self.epub.toc;
+                let length_tip = if self.epub.korean {
+                    "Its length in Hangul syllables"
+                } else {
+                    "Its length in Chinese characters"
+                };
                 let labels = &self.toc_labels;
                 let cache = self.toc_cache.get_or_insert_with(|| {
                     let (name_w, ellipsis_w) = ui.fonts_mut(|f| {
@@ -3285,7 +3348,7 @@ impl Reader {
                                 );
                                 let r = ui
                                     .selectable_label(current == Some(i), job)
-                                    .on_hover_text("Its length in Chinese characters");
+                                    .on_hover_text(length_tip);
                                 #[cfg(test)]
                                 if i == 5 {
                                     toc_item = Some(r.rect);
@@ -3388,6 +3451,11 @@ impl Reader {
                 self.settings.spread,
             );
             let before_page = (self.settings.page_width, self.settings.page_height);
+            let before_ko = (
+                self.settings.ko_serif.clone(),
+                self.settings.ko_sans.clone(),
+                self.settings.ko_breaks,
+            );
             let before_para = self.settings.paragraph_spacing;
             let before_words = self.settings.words.clone();
             let before_mode = self.settings.view_mode;
@@ -3488,8 +3556,16 @@ impl Reader {
                 }
                 #[cfg(not(test))]
                 let _ = menu_marks;
-                for slot in [FontSlot::Serif, FontSlot::Sans, FontSlot::Kai] {
+                // A Korean book has no Kai text: Chinese italics and kai styles.
+                let slots: &[FontSlot] = if self.epub.korean {
+                    &[FontSlot::Serif, FontSlot::Sans]
+                } else {
+                    &[FontSlot::Serif, FontSlot::Sans, FontSlot::Kai]
+                };
+                for &slot in slots {
                     let serif = slot == FontSlot::Serif;
+                    #[cfg(not(test))]
+                    let _ = serif;
                     let label = ui.label(match slot {
                         FontSlot::Serif => "Serif",
                         FontSlot::Sans => "Sans-serif",
@@ -3498,20 +3574,12 @@ impl Reader {
                     if slot == FontSlot::Kai {
                         label.on_hover_text("For Kai (楷), Fangsong (仿宋), and Chinese emphasis when the selected font lacks italics");
                     }
-                    let current = match slot {
-                        FontSlot::Serif => self.settings.serif.clone(),
-                        FontSlot::Sans => self.settings.sans.clone(),
-                        FontSlot::Kai => self.settings.kai.clone(),
-                    };
-                    let shown = current.clone().unwrap_or_else(|| {
-                        fams.as_ref()
-                            .map(|f| match slot {
-                                FontSlot::Kai => fonts::default_kai(f, self.traditional),
-                                _ => fonts::default_choice(f, serif, self.traditional),
-                            })
-                            .filter(|s| !s.is_empty())
-                            .unwrap_or_else(|| "App font".into())
-                    });
+                    let current = self.font_setting(slot).clone();
+                    let shown = fams
+                        .as_ref()
+                        .map(|f| self.font_choice(f, slot))
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or_else(|| "App font".into());
                     let mut chosen = current.clone();
                     #[cfg(test)]
                     let mut item = None;
@@ -3528,7 +3596,10 @@ impl Reader {
                                     ui.label("Looking for fonts…");
                                 }
                                 Some(f) => {
-                                    for (i, fam) in f.iter().enumerate() {
+                                    let korean = self.epub.korean;
+                                    for (i, fam) in
+                                        f.iter().filter(|f| f.fits(korean)).enumerate()
+                                    {
                                         let sel = shown.eq_ignore_ascii_case(&fam.name);
                                         let r = ui.selectable_label(sel, fam.label());
                                         if r.clicked() {
@@ -3552,11 +3623,7 @@ impl Reader {
                     #[cfg(not(test))]
                     let _ = combo;
                     if chosen != current {
-                        match slot {
-                            FontSlot::Serif => self.settings.serif = chosen,
-                            FontSlot::Sans => self.settings.sans = chosen,
-                            FontSlot::Kai => self.settings.kai = chosen,
-                        }
+                        *self.font_setting_mut(slot) = chosen;
                     }
                     ui.end_row();
                 }
@@ -3570,8 +3637,7 @@ impl Reader {
                 ui.end_row();
                 if let Some(fams) = fams.as_ref() {
                     let serif = !self.settings.sans_default;
-                    let name = if serif { &self.settings.serif } else { &self.settings.sans }
-                        .clone().unwrap_or_else(|| fonts::default_choice(fams, serif, self.traditional));
+                    let name = self.font_choice(fams, if serif { FontSlot::Serif } else { FontSlot::Sans });
                     if let Some(family) = fams.iter().find(|f| f.name.eq_ignore_ascii_case(&name)) {
                         let weights = family.weights();
                         if weights.len() > 1 {
@@ -3601,6 +3667,28 @@ impl Reader {
                             ui.end_row();
                         }
                     }
+                }
+                if self.epub.korean {
+                    ui.label("Line breaks");
+                    egui::ComboBox::from_id_salt("ko-breaks")
+                        .selected_text(match self.settings.ko_breaks {
+                            layout::KoBreaks::Auto => "Auto",
+                            layout::KoBreaks::Syllables => "Between syllables (음절)",
+                            layout::KoBreaks::Words => "At spaces (어절)",
+                        })
+                        .show_ui(ui, |ui| {
+                            for (v, label, tip) in [
+                                (layout::KoBreaks::Auto, "Auto", "As the book says; else between syllables in justified paragraphs, at spaces in others"),
+                                (layout::KoBreaks::Syllables, "Between syllables (음절)", "Lines may break inside a word, as justified Korean books set them; a break at a space is preferred"),
+                                (layout::KoBreaks::Words, "At spaces (어절)", "Lines break only at spaces"),
+                            ] {
+                                ui.selectable_value(&mut self.settings.ko_breaks, v, label)
+                                    .on_hover_text(tip);
+                            }
+                        })
+                        .response
+                        .on_hover_text("Where lines of Korean text may break");
+                    ui.end_row();
                 }
                 ui.label("Punctuation");
                 ui.checkbox(&mut self.settings.squeeze_punct, "Squeeze marks side by side")
@@ -3746,6 +3834,12 @@ impl Reader {
                 self.settings.vertical,
                 self.settings.spread,
             ) || before_page != (self.settings.page_width, self.settings.page_height)
+                || before_ko
+                    != (
+                        self.settings.ko_serif.clone(),
+                        self.settings.ko_sans.clone(),
+                        self.settings.ko_breaks,
+                    )
                 || before_para != self.settings.paragraph_spacing
                 || before_words != self.settings.words
                 || before_mode != self.settings.view_mode

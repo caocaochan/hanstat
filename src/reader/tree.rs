@@ -99,11 +99,11 @@ pub struct Chapter {
     pub links: Vec<LinkTarget>,
     /// Characters of text, for the book's progress.
     pub text_len: usize,
-    /// Chinese characters ([`hanstat::chars::is_han`]) in [`Chapter::chars`]:
-    /// what reading stats count.
+    /// The letters reading stats count ([`counted`]) in [`Chapter::chars`]:
+    /// Chinese characters, or Hangul syllables in a Korean book.
     pub han_len: u32,
-    /// Element ids, the characters of text before them and the Chinese
-    /// characters before them (the units of [`Chapter::text_len`] and
+    /// Element ids, the characters of text before them and the counted
+    /// letters before them (the units of [`Chapter::text_len`] and
     /// [`Chapter::han_len`]).
     pub anchors: Vec<(String, usize, u32)>,
     /// The text in layout order, `'\0'` between blocks and at line breaks:
@@ -112,6 +112,25 @@ pub struct Chapter {
     /// Character ranges in [`Chapter::chars`] belonging to DuChinese sentence
     /// translations (excluded from read-aloud / TTS whether blurred or revealed).
     pub spoiler_ranges: Vec<std::ops::Range<u32>>,
+    /// A chapter of a Korean book: [`Chapter::counts`] Hangul syllables.
+    pub korean: bool,
+}
+
+impl Chapter {
+    /// `c` is a letter reading stats count in this chapter ([`counted`]).
+    pub fn counts(&self, c: char) -> bool {
+        counted(self.korean, c)
+    }
+}
+
+/// A letter reading stats count: a Hangul syllable in a Korean book, a
+/// Chinese character in any other.
+pub fn counted(korean: bool, c: char) -> bool {
+    if korean {
+        hanstat::dict::hangul::is_syllable(c)
+    } else {
+        hanstat::chars::is_han(c)
+    }
 }
 
 /// Style sheets parsed once per book, by the list of sheets a chapter links
@@ -216,6 +235,7 @@ pub fn build(epub: &Epub, path: &str, sheets: &mut SheetCache) -> Chapter {
             base: base.to_owned(),
             path: path.to_owned(),
             duchinese: epub.duchinese,
+            korean: epub.korean,
         },
     )
 }
@@ -227,6 +247,9 @@ pub enum Source {
         base: String,
         path: String,
         duchinese: bool,
+        /// A Korean book's: Hangul syllables are counted, not Chinese
+        /// characters ([`counted`]).
+        korean: bool,
     },
     /// A dictionary popup's entry: `?query=` links look up, `<details>` not in
     /// `open` (numbered in document order) show only their summary, and image
@@ -294,7 +317,8 @@ pub fn build_doc(doc: &scraper::Html, ua: &RuleSet, author: &RuleSet, source: So
     let mut chars = Vec::new();
     let mut spoiler_ranges = Vec::new();
     index_text(&mut root, &mut chars, false, &mut spoiler_ranges);
-    let han_len = chars.iter().filter(|&&c| hanstat::chars::is_han(c)).count() as u32;
+    let korean = b.korean();
+    let han_len = chars.iter().filter(|&&c| counted(korean, c)).count() as u32;
     Chapter {
         styles: b.styles,
         root,
@@ -304,6 +328,7 @@ pub fn build_doc(doc: &scraper::Html, ua: &RuleSet, author: &RuleSet, source: So
         anchors: b.anchors,
         chars,
         spoiler_ranges,
+        korean,
     }
 }
 
@@ -358,7 +383,7 @@ struct Builder<'a> {
     /// A `<summary>` about to be built: its marker and toggle link.
     summary: Option<(String, u32)>,
     text_len: usize,
-    /// Chinese characters in the text so far (for the anchors).
+    /// Counted letters ([`counted`]) in the text so far (for the anchors).
     han_seen: u32,
     anchors: Vec<(String, usize, u32)>,
     cands: Vec<u32>,
@@ -504,7 +529,13 @@ impl Builder<'_> {
     /// Adds text node `t`, `n` characters of text once laid out, to the counts.
     fn count(&mut self, t: &str, n: usize) {
         self.text_len += n;
-        self.han_seen += t.chars().filter(|&c| hanstat::chars::is_han(c)).count() as u32;
+        let korean = self.korean();
+        self.han_seen += t.chars().filter(|&c| counted(korean, c)).count() as u32;
+    }
+
+    /// The document is a chapter of a Korean book.
+    fn korean(&self) -> bool {
+        matches!(self.source, Source::Epub { korean: true, .. })
     }
 
     fn push(&mut self, s: Style) -> StyleId {
@@ -1070,6 +1101,7 @@ mod tests {
                 base: String::new(),
                 path: String::new(),
                 duchinese: false,
+                korean: false,
             },
         );
         assert_eq!(boxes(&book), 0);
@@ -1091,6 +1123,7 @@ mod tests {
                 base: String::new(),
                 path: String::new(),
                 duchinese: false,
+                korean: false,
             },
         );
         let han = |id: &str| ch.anchors.iter().find(|a| a.0 == id).map(|a| a.2);
@@ -1100,6 +1133,39 @@ mod tests {
         assert_eq!(ch.han_len, 10);
         // Letters and digits still count toward the text length.
         assert_eq!(ch.text_len, 17);
+    }
+
+    /// A Korean book counts Hangul syllables, not Chinese characters (a
+    /// Han word in it is not read as Chinese); a Chinese book the reverse.
+    #[test]
+    fn korean_chapters_count_hangul_syllables() {
+        let doc = scraper::Html::parse_document(
+            r#"<html><body><p>해리 포터와 <span id="a">마법사의 돌</span> 魔法 ㅋㅋ</p></body></html>"#,
+        );
+        let build = |korean| {
+            build_doc(
+                &doc,
+                &ua_rules(),
+                &RuleSet::default(),
+                Source::Epub {
+                    base: String::new(),
+                    path: String::new(),
+                    duchinese: false,
+                    korean,
+                },
+            )
+        };
+        let ko = build(true);
+        assert!(ko.korean);
+        assert_eq!(
+            ko.han_len, 10,
+            "syllables only: not 魔法, not the jamo ㅋㅋ"
+        );
+        assert_eq!(ko.anchors.iter().find(|a| a.0 == "a").map(|a| a.2), Some(5));
+        assert!(ko.counts('한') && !ko.counts('魔') && !ko.counts('ㅋ'));
+        let zh = build(false);
+        assert!(!zh.korean);
+        assert_eq!(zh.han_len, 2);
     }
 
     #[test]
@@ -1129,6 +1195,7 @@ mod tests {
                 base: String::new(),
                 path: String::new(),
                 duchinese: true,
+                korean: false,
             },
         );
         assert_eq!(collect(&du), [Some(0), Some(1)]);
@@ -1140,6 +1207,7 @@ mod tests {
                 base: String::new(),
                 path: String::new(),
                 duchinese: false,
+                korean: false,
             },
         );
         assert_eq!(collect(&other), []);

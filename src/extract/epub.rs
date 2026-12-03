@@ -97,19 +97,20 @@ struct Item {
     properties: String,
 }
 
-pub fn load(bytes: Vec<u8>) -> Result<Book, String> {
+/// The EPUB's zip, its directory read.
+fn open_zip(bytes: Vec<u8>) -> Result<Zip, String> {
     let ar = zip::ZipArchive::new(Cursor::new(bytes))
         .map_err(|e| format!("Not a valid EPUB/ZIP: {e}"))?;
     let names: Vec<String> = ar
         .file_names()
         .filter_map(|n| n.ok().map(|n| n.into_owned()))
         .collect();
-    let mut z = Zip { ar, names };
-    let mut notes = Vec::new();
+    Ok(Zip { ar, names })
+}
 
-    check_drm(&mut z)?;
-
-    // container.xml → OPF path.
+/// The package document: its path in the zip (container.xml's rootfile,
+/// else the first `.opf`) and its text.
+fn package_document(z: &mut Zip) -> Result<(String, String), String> {
     let opf_path = z
         .read("META-INF/container.xml")
         .and_then(|b| {
@@ -133,40 +134,44 @@ pub fn load(bytes: Vec<u8>) -> Result<Book, String> {
                 .cloned()
         })
         .ok_or("No OPF package document found (META-INF/container.xml missing or broken).")?;
-
     let opf_bytes = z
         .read(&opf_path)
         .ok_or_else(|| format!("Package document {opf_path} missing from archive."))?;
     let (opf_src, _) = decode_markup(&opf_bytes);
-    let opf = roxmltree::Document::parse_with_options(&opf_src, xml_opts())
-        .map_err(|e| format!("Cannot parse {opf_path}: {e}"))?;
-    let opf_dir = dir_of(&opf_path).to_owned();
+    Ok((opf_path, opf_src))
+}
 
-    let title = opf
-        .descendants()
-        .find(|n| {
-            n.tag_name().name() == "title"
-                && n.ancestors().any(|a| a.tag_name().name() == "metadata")
+/// The texts of a `<metadata>` element (`title`, `language`), trimmed, in
+/// order (an element with no text as "").
+fn metadata<'a>(opf: &'a roxmltree::Document, name: &'a str) -> impl Iterator<Item = &'a str> {
+    opf.descendants()
+        .filter(move |n| {
+            n.tag_name().name() == name && n.ancestors().any(|a| a.tag_name().name() == "metadata")
         })
-        .and_then(|n| n.text())
-        .map(|t| t.trim().to_owned())
-        .filter(|t| !t.is_empty());
+        .map(|n| n.text().unwrap_or("").trim())
+}
 
+/// The manifest's items by id, their hrefs resolved.
+fn manifest_of(opf: &roxmltree::Document, opf_dir: &str) -> HashMap<String, Item> {
     let mut manifest: HashMap<String, Item> = HashMap::new();
     for n in opf.descendants().filter(|n| n.tag_name().name() == "item") {
         if let (Some(id), Some(href)) = (n.attribute("id"), n.attribute("href")) {
             manifest.insert(
                 id.to_owned(),
                 Item {
-                    href: resolve(&opf_dir, href),
+                    href: resolve(opf_dir, href),
                     media_type: n.attribute("media-type").unwrap_or("").to_owned(),
                     properties: n.attribute("properties").unwrap_or("").to_owned(),
                 },
             );
         }
     }
-    let spine_node = opf.descendants().find(|n| n.tag_name().name() == "spine");
-    let spine: Vec<(String, bool)> = spine_node
+    manifest
+}
+
+/// The spine: (idref, linear) in reading order.
+fn spine_of(spine_node: Option<roxmltree::Node>) -> Vec<(String, bool)> {
+    spine_node
         .map(|s| {
             s.children()
                 .filter(|n| n.tag_name().name() == "itemref")
@@ -178,7 +183,111 @@ pub fn load(bytes: Vec<u8>) -> Result<Book, String> {
                 })
                 .collect()
         })
-        .unwrap_or_default();
+        .unwrap_or_default()
+}
+
+/// What is needed of a book that is read but not analysed (a Korean one):
+/// its title, its language and its cover.
+#[derive(Debug, Default)]
+pub struct Package {
+    pub title: Option<String>,
+    pub korean: bool,
+    /// The cover image as stored in the book.
+    pub cover: Option<Vec<u8>>,
+}
+
+/// Read an EPUB's [`Package`]: its package document, the cover image, and,
+/// only if its `dc:language` does not say Korean, the first few chapters.
+pub fn package(bytes: Vec<u8>) -> Result<Package, String> {
+    let mut z = open_zip(bytes)?;
+    let (opf_path, opf_src) = package_document(&mut z)?;
+    let opf = roxmltree::Document::parse_with_options(&opf_src, xml_opts())
+        .map_err(|e| format!("Cannot parse {opf_path}: {e}"))?;
+    let opf_dir = dir_of(&opf_path).to_owned();
+    let manifest = manifest_of(&opf, &opf_dir);
+    let spine = spine_of(opf.descendants().find(|n| n.tag_name().name() == "spine"));
+    let korean = is_korean(
+        metadata(&opf, "language"),
+        spine
+            .iter()
+            .filter_map(|(id, _)| manifest.get(id))
+            .filter_map(|i| z.read(&i.href))
+            .map(|b| decode_markup(&b).0),
+    );
+    Ok(Package {
+        title: first_title(&opf),
+        korean,
+        cover: find_cover(&mut z, &opf, &manifest, &spine, &opf_dir),
+    })
+}
+
+/// The first `<dc:title>`, unless it is empty.
+fn first_title(opf: &roxmltree::Document) -> Option<String> {
+    metadata(opf, "title")
+        .next()
+        .filter(|t| !t.is_empty())
+        .map(str::to_owned)
+}
+
+/// Whether a book with these `dc:language` tags is Korean: a Korean tag
+/// (`ko`, `ko-KR`, `kor`) says yes; a Chinese or Japanese one says no; with
+/// neither (none, `en`, `und`: often a tool's default), the text decides,
+/// read from `docs` (the first spine documents, read as needed) by
+/// [`mostly_hangul`].
+pub fn is_korean<'a>(
+    tags: impl IntoIterator<Item = &'a str>,
+    docs: impl IntoIterator<Item = String>,
+) -> bool {
+    let mut other = false;
+    for t in tags {
+        let t = t.trim().to_ascii_lowercase();
+        match t.split(['-', '_']).next().unwrap_or("") {
+            "ko" | "kor" => return true,
+            "zh" | "chi" | "zho" | "ja" | "jpn" => other = true,
+            _ => {}
+        }
+    }
+    !other && mostly_hangul(docs)
+}
+
+/// Hangul is over half the CJK letters (Hangul syllables, Han, kana) of
+/// `docs`, read until 2,000 such letters or 20 documents (at least 50
+/// letters to tell). Markup is ASCII, so raw documents can be counted.
+pub fn mostly_hangul(docs: impl IntoIterator<Item = String>) -> bool {
+    let (mut hangul, mut cjk) = (0usize, 0usize);
+    for text in docs.into_iter().take(20) {
+        for c in text.chars() {
+            if ('\u{AC00}'..='\u{D7A3}').contains(&c) {
+                hangul += 1;
+                cjk += 1;
+            } else if crate::chars::is_han(c) || ('\u{3040}'..='\u{30FF}').contains(&c) {
+                cjk += 1;
+            }
+        }
+        if cjk >= 2000 {
+            break;
+        }
+    }
+    cjk >= 50 && hangul * 2 > cjk
+}
+
+pub fn load(bytes: Vec<u8>) -> Result<Book, String> {
+    let mut z = open_zip(bytes)?;
+    let mut notes = Vec::new();
+
+    check_drm(&mut z)?;
+
+    // container.xml → OPF path.
+    let (opf_path, opf_src) = package_document(&mut z)?;
+    let opf = roxmltree::Document::parse_with_options(&opf_src, xml_opts())
+        .map_err(|e| format!("Cannot parse {opf_path}: {e}"))?;
+    let opf_dir = dir_of(&opf_path).to_owned();
+
+    let title = first_title(&opf);
+
+    let manifest = manifest_of(&opf, &opf_dir);
+    let spine_node = opf.descendants().find(|n| n.tag_name().name() == "spine");
+    let spine = spine_of(spine_node);
     if spine.is_empty() {
         return Err("EPUB spine is empty; nothing to read.".into());
     }

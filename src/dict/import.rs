@@ -57,6 +57,8 @@ pub struct Index {
     pub attribution: Option<String>,
     pub description: Option<String>,
     pub frequency_mode: Option<String>,
+    /// `sourceLanguage` ("ko" for Korean).
+    pub source_language: Option<String>,
 }
 
 /// An http(s) URL, as Yomitan requires of `indexUrl` and `downloadUrl`.
@@ -108,6 +110,7 @@ impl Index {
             attribution: s("attribution"),
             description: s("description"),
             frequency_mode: s("frequencyMode"),
+            source_language: s("sourceLanguage"),
         })
     }
 }
@@ -136,7 +139,9 @@ struct TermRow<'a> {
     reading: Cow<'a, str>,
     #[serde(borrow)]
     def_tags: Option<Cow<'a, str>>,
-    _rules: serde::de::IgnoredAny,
+    /// Kept raw: read only for a Korean dictionary.
+    #[serde(borrow)]
+    rules: &'a RawValue,
     score: f64,
     #[serde(borrow)]
     gloss: &'a RawValue,
@@ -242,6 +247,8 @@ struct BankOut {
     freq: Vec<u8>,
     freq_keys: Vec<(u64, u64)>,
     n_freq: u64,
+    /// Of `n_freq`, pronunciations (`ipa` mode).
+    n_pron: u64,
 }
 
 enum Kind {
@@ -281,6 +288,7 @@ fn term_bank(
     b: &[u8],
     c: &mut zstd::bulk::Compressor,
     claims: &Claims,
+    korean: bool,
 ) -> Result<BankOut, String> {
     let rows: Vec<TermRow> = serde_json::from_slice(b).map_err(|e| format!("{name}: {e}"))?;
     let mut o = BankOut {
@@ -308,10 +316,18 @@ fn term_bank(
             &r.reading
         };
         let at = o.terms.len() as u64;
+        // Rules only for a Korean dictionary's deinflection: the others'
+        // records stay as they always were.
+        let rules: Cow<str> = if korean {
+            serde_json::from_str(r.rules.get()).unwrap_or_default()
+        } else {
+            Cow::Borrowed("")
+        };
         TermRecord {
             expr: &r.expr,
             reading,
             def_tags: r.def_tags.as_deref().unwrap_or(""),
+            rules: &rules,
             term_tags: r.term_tags.as_deref().unwrap_or(""),
             score: r.score as i32,
             slot,
@@ -328,11 +344,21 @@ fn meta_bank(name: &str, b: &[u8]) -> Result<BankOut, String> {
     let rows: Vec<MetaRow> = serde_json::from_slice(b).map_err(|e| format!("{name}: {e}"))?;
     let mut o = BankOut::default();
     for r in &rows {
-        if r.mode != "freq" {
-            continue;
-        }
-        let Some((reading, value, display)) = parse_freq(r.data.get()) else {
-            continue;
+        let (reading, value, display) = match &*r.mode {
+            "freq" => match parse_freq(r.data.get()) {
+                Some(f) => f,
+                None => continue,
+            },
+            // Pronunciations go in the frequency files, the transcription as
+            // the display string (`Meta::pron`).
+            "ipa" => match parse_ipa(r.data.get()) {
+                Some((reading, ipa)) => {
+                    o.n_pron += 1;
+                    (reading, 0, ipa)
+                }
+                None => continue,
+            },
+            _ => continue,
         };
         o.freq_keys.push((xxh64::key(&r.expr), o.freq.len() as u64));
         put_str(&mut o.freq, &r.expr);
@@ -342,6 +368,31 @@ fn meta_bank(name: &str, b: &[u8]) -> Result<BankOut, String> {
         o.n_freq += 1;
     }
     Ok(o)
+}
+
+/// An `ipa` entry's (reading, transcriptions joined by spaces).
+pub fn parse_ipa(data: &str) -> Option<(String, String)> {
+    #[derive(Deserialize)]
+    struct Ipa<'a> {
+        #[serde(borrow, default)]
+        reading: Cow<'a, str>,
+        #[serde(default)]
+        transcriptions: Vec<Transcription<'a>>,
+    }
+    #[derive(Deserialize)]
+    struct Transcription<'a> {
+        #[serde(borrow)]
+        ipa: Cow<'a, str>,
+    }
+    let v: Ipa = serde_json::from_str(data).ok()?;
+    let joined = v
+        .transcriptions
+        .iter()
+        .map(|t| t.ipa.trim())
+        .filter(|t| !t.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ");
+    (!joined.is_empty()).then(|| (v.reading.into_owned(), joined))
 }
 
 /// The zstd dictionary: trained on up to 2 MB of glossaries spread through
@@ -529,11 +580,14 @@ pub fn import(
         format: index.format,
         styles,
         update: index.update.clone(),
+        source_language: index.source_language.clone(),
         ..Default::default()
     };
+    let korean = meta.is_korean();
     let stop = AtomicBool::new(false);
     let (send, recv) = std::sync::mpsc::sync_channel::<Result<BankOut, String>>(32);
     let mut failed: Option<String> = None;
+    let mut n_pron = 0u64;
     std::thread::scope(|s| {
         let (z, zdict, claims, stop) = (z.clone(), &zdict, &claims, &stop);
         let pool = &pool;
@@ -551,7 +605,7 @@ pub fn import(
                             return;
                         }
                         let r = read_entry(z, *i).and_then(|(name, b)| match kind {
-                            Kind::Term => term_bank(&name, &b, c, claims),
+                            Kind::Term => term_bank(&name, &b, c, claims, korean),
                             Kind::Meta => meta_bank(&name, &b),
                         });
                         let _ = send.send(r);
@@ -601,6 +655,7 @@ pub fn import(
             f_off += b.freq.len() as u64;
             meta.terms += b.n_terms;
             meta.freqs += b.n_freq;
+            n_pron += b.n_pron;
             meta.max_len = meta.max_len.max(b.max_len);
             progress.done.fetch_add(1, Relaxed);
         }
@@ -608,6 +663,8 @@ pub fn import(
     if let Some(e) = failed {
         return Err(e);
     }
+    // A list of pronunciations only (mixed lists keep their frequencies).
+    meta.pron = n_pron > 0 && n_pron == meta.freqs;
     for f in [&mut gloss_file, &mut terms_file, &mut freq_file] {
         f.flush().map_err(|e| e.to_string())?;
     }
@@ -826,6 +883,66 @@ pub(crate) mod tests {
                 .unwrap_err()
                 .contains("term_bank_1.json")
         );
+        std::fs::remove_dir_all(&d).ok();
+    }
+
+    /// The real KRDICT KO-EN and Korean pronunciation zips, from the folder
+    /// in `HANSTAT_KO_DICTS` (skipped without it): Korean, the term rules
+    /// kept, the IPA dictionary read as pronunciations.
+    #[test]
+    fn real_korean_dictionaries() {
+        let Some(dir) = std::env::var_os("HANSTAT_KO_DICTS").map(std::path::PathBuf::from) else {
+            return;
+        };
+        let find = |prefix: &str| {
+            std::fs::read_dir(&dir)
+                .unwrap()
+                .flatten()
+                .map(|e| e.path())
+                .find(|p| {
+                    p.file_name()
+                        .and_then(|n| n.to_str())
+                        .is_some_and(|n| n.starts_with(prefix) && n.ends_with(".zip"))
+                })
+                .unwrap_or_else(|| panic!("no {prefix}*.zip in {}", dir.display()))
+        };
+        let d = temp_dir("ko-real");
+        let p = Progress::default();
+        let no = AtomicBool::new(false);
+        let key = crate::dict::xxh64::key;
+
+        let en = import(&find("KO-EN"), &d.join("en"), &p, &no).unwrap();
+        assert!(en.is_korean() && !en.pron && en.terms > 90_000, "{en:?}");
+        let s = super::super::store::Store::open(&d.join("en")).unwrap();
+        let mut refs = Vec::new();
+        s.terms("먹다", key("먹다"), &mut refs);
+        let rules: Vec<_> = refs
+            .iter()
+            .filter_map(|&r| s.record(r))
+            .map(|r| r.rules.to_string())
+            .collect();
+        assert!(
+            rules
+                .iter()
+                .any(|r| crate::dict::ko::term_flags(r) & crate::dict::ko::class::V != 0),
+            "{rules:?}"
+        );
+        refs.clear();
+        s.terms("나", key("나"), &mut refs);
+        assert!(
+            refs.iter()
+                .filter_map(|&r| s.record(r))
+                .any(|r| r.rules.split_whitespace().any(|x| x == "pn"))
+        );
+
+        let ipa = import(&find("IPA"), &d.join("ipa"), &p, &no).unwrap();
+        assert!(
+            ipa.is_korean() && ipa.pron && ipa.has_pron() && !ipa.has_freq(),
+            "{ipa:?}"
+        );
+        let s = super::super::store::Store::open(&d.join("ipa")).unwrap();
+        let f = s.freq("국물", key("국물"));
+        assert!(f.iter().any(|f| f.display.contains("궁물")), "{f:?}");
         std::fs::remove_dir_all(&d).ok();
     }
 }

@@ -31,9 +31,19 @@ pub(super) struct FamilyInfo {
     /// The Chinese name, if the font has one that differs.
     local: Option<String>,
     faces: Vec<Face>,
+    /// It draws Chinese (a face has 我的国).
+    chinese: bool,
+    /// It draws Hangul (a face has 가한글): Korean fonts, whose Hanja
+    /// (KS X 1001) has no simplified forms, are kept for Korean books.
+    hangul: bool,
 }
 
 impl FamilyInfo {
+    /// A family to offer for a Korean book (it has Hangul) or a Chinese one.
+    pub(super) fn fits(&self, korean: bool) -> bool {
+        if korean { self.hangul } else { self.chinese }
+    }
+
     pub(super) fn label(&self) -> String {
         match &self.local {
             Some(l) => format!("{} · {l}", self.name),
@@ -70,18 +80,96 @@ impl FamilyInfo {
 
 pub(super) const BUNDLED: &str = "LXGW WenKai";
 
+/// The fonts found by the background scan; fonts downloaded since are
+/// added ([`add_downloaded`]).
+static SCAN: Mutex<Option<Arc<Vec<FamilyInfo>>>> = Mutex::new(None);
+/// Fonts downloaded before the scan was done: added to it when it is.
+/// Locked after [`SCAN`], never alone before it.
+static DOWNLOADED: Mutex<Vec<FamilyInfo>> = Mutex::new(Vec::new());
+
 /// The fonts found, once the background scan is done.
 pub(super) fn families() -> Option<Arc<Vec<FamilyInfo>>> {
-    static SCAN: OnceLock<Mutex<Option<Arc<Vec<FamilyInfo>>>>> = OnceLock::new();
     static STARTED: std::sync::Once = std::sync::Once::new();
-    let slot = SCAN.get_or_init(|| Mutex::new(None));
     STARTED.call_once(|| {
         std::thread::spawn(|| {
-            let found = scan();
-            *SCAN.get().unwrap().lock().unwrap() = Some(Arc::new(found));
+            let mut all = scan();
+            let mut slot = SCAN.lock().unwrap();
+            // A download that finished first is kept.
+            let early = std::mem::take(&mut *DOWNLOADED.lock().unwrap());
+            merge(&mut all, early);
+            *slot = Some(Arc::new(all));
         });
     });
-    slot.lock().unwrap().clone()
+    SCAN.lock().unwrap().clone()
+}
+
+/// Add families to `all`, faces of one already there joining it.
+fn merge(all: &mut Vec<FamilyInfo>, found: Vec<FamilyInfo>) {
+    for f in found {
+        match all
+            .iter_mut()
+            .find(|a| a.name.eq_ignore_ascii_case(&f.name))
+        {
+            Some(a) => {
+                a.chinese |= f.chinese;
+                a.hangul |= f.hangul;
+                for face in f.faces {
+                    if !a
+                        .faces
+                        .iter()
+                        .any(|x| x.path == face.path && x.index == face.index)
+                    {
+                        a.faces.push(face);
+                    }
+                }
+            }
+            None => all.push(f),
+        }
+    }
+    all.sort_by_key(|f| f.name.to_lowercase());
+}
+
+/// The fonts in `dir`, just downloaded: added to [`families`] (a scan
+/// still running finds them too).
+pub(super) fn add_downloaded(dir: &Path) {
+    let mut files = Vec::new();
+    collect(dir, &mut files, 0);
+    let found = families_of(files);
+    let mut slot = SCAN.lock().unwrap();
+    let Some(cur) = slot.as_deref() else {
+        DOWNLOADED.lock().unwrap().extend(found);
+        return;
+    };
+    let mut all = cur.clone();
+    merge(&mut all, found);
+    *slot = Some(Arc::new(all));
+}
+
+/// Korean books' default font, Nanum Myeongjo, is downloaded (once a
+/// Korean book is opened, [`want_korean_font`]).
+pub(super) const KOREAN_SERIF: &str = "NanumMyeongjo";
+
+/// A Korean book is open: download [`KOREAN_SERIF`] unless it is there
+/// (once a run; a failed download is tried again at the next run). The
+/// reader is redrawn once it is added.
+pub(super) fn want_korean_font(ctx: &egui::Context) {
+    static ASKED: std::sync::Once = std::sync::Once::new();
+    if cfg!(test) || std::env::var_os("HANSTAT_NO_DOWNLOADS").is_some() {
+        return;
+    }
+    let model = &hanstat::models::NANUM_MYEONGJO;
+    if model.is_cached() {
+        return;
+    }
+    let ctx = ctx.clone();
+    ASKED.call_once(move || {
+        std::thread::spawn(move || {
+            if let Ok(dir) = model.ensure(&|_, _| {}) {
+                add_downloaded(&dir);
+                ctx.request_repaint();
+            }
+        });
+    });
 }
 
 /// Start the scan without waiting for it.
@@ -143,26 +231,14 @@ fn scan() -> Vec<FamilyInfo> {
     for d in font_dirs() {
         collect(&d, &mut files, 0);
     }
-    let mut by_name: BTreeMap<String, FamilyInfo> = BTreeMap::new();
-    for path in files {
-        for (names, face) in read_faces(&path).unwrap_or_default() {
-            let e = by_name
-                .entry(names.0.to_lowercase())
-                .or_insert_with(|| FamilyInfo {
-                    name: names.0.clone(),
-                    local: None,
-                    faces: Vec::new(),
-                });
-            if e.local.is_none() {
-                e.local = names.1.filter(|l| *l != e.name);
-            }
-            e.faces.push(face);
-        }
-    }
-    let mut out: Vec<FamilyInfo> = by_name.into_values().collect();
+    // Fonts the reader downloaded (Korean books' default).
+    collect(&hanstat::models::NANUM_MYEONGJO.dir(), &mut files, 0);
+    let mut out = families_of(files);
     out.push(FamilyInfo {
         name: BUNDLED.into(),
         local: Some("霞鹜文楷 (bundled)".into()),
+        chinese: true,
+        hangul: false,
         faces: vec![Face {
             path: None,
             index: 0,
@@ -173,6 +249,31 @@ fn scan() -> Vec<FamilyInfo> {
     });
     out.sort_by_key(|f| f.name.to_lowercase());
     out
+}
+
+/// The families of font `files`, by name.
+fn families_of(files: Vec<PathBuf>) -> Vec<FamilyInfo> {
+    let mut by_name: BTreeMap<String, FamilyInfo> = BTreeMap::new();
+    for path in files {
+        for (names, scripts, face) in read_faces(&path).unwrap_or_default() {
+            let e = by_name
+                .entry(names.0.to_lowercase())
+                .or_insert_with(|| FamilyInfo {
+                    name: names.0.clone(),
+                    local: None,
+                    faces: Vec::new(),
+                    chinese: false,
+                    hangul: false,
+                });
+            if e.local.is_none() {
+                e.local = names.1.filter(|l| *l != e.name);
+            }
+            e.chinese |= scripts.0;
+            e.hangul |= scripts.1;
+            e.faces.push(face);
+        }
+    }
+    by_name.into_values().collect()
 }
 
 fn collect(dir: &Path, out: &mut Vec<PathBuf>, depth: usize) {
@@ -213,11 +314,13 @@ fn read_at(f: &mut File, off: u64, len: usize) -> Option<Vec<u8>> {
     Some(v)
 }
 
-/// ((family, Chinese name), face) for each Chinese-capable face of a font file.
-/// (English family, Chinese family).
+/// ((family, Chinese name), scripts, face) for each face of a font file that
+/// draws Chinese or Hangul. (English family, Chinese family).
 type Names = (String, Option<String>);
+/// (Chinese, Hangul): what a face draws.
+type Scripts = (bool, bool);
 
-fn read_faces(path: &Path) -> Option<Vec<(Names, Face)>> {
+fn read_faces(path: &Path) -> Option<Vec<(Names, Scripts, Face)>> {
     let mut f = File::open(path).ok()?;
     let head = read_at(&mut f, 0, 12)?;
     let offsets: Vec<u32> = if &head[0..4] == b"ttcf" {
@@ -232,6 +335,7 @@ fn read_faces(path: &Path) -> Option<Vec<(Names, Face)>> {
         if let Some(x) = read_face(&mut f, off as u64) {
             out.push((
                 x.0,
+                x.4,
                 Face {
                     path: Some(path.to_path_buf()),
                     index: index as u32,
@@ -263,7 +367,7 @@ fn weight_axis(t: &[u8]) -> Option<(u16, u16)> {
     None
 }
 
-type FaceInfo = (Names, u16, bool, Option<(u16, u16)>);
+type FaceInfo = (Names, u16, bool, Option<(u16, u16)>, Scripts);
 fn read_face(f: &mut File, off: u64) -> Option<FaceInfo> {
     let dir = read_at(f, off, 12)?;
     let n = be16(&dir, 4)? as usize;
@@ -285,14 +389,16 @@ fn read_face(f: &mut File, off: u64) -> Option<FaceInfo> {
             let t = read_at(f, o, l.min(100))?;
             let weight = be16(&t, 4).unwrap_or(400);
             let fs_sel = be16(&t, 62).unwrap_or(0);
-            // CJK Unified Ideographs (bit 59) or the GB2312 / Big5 code pages.
+            // CJK Unified Ideographs (bit 59), Hangul Syllables (bit 56),
+            // or the GB2312 / Korean Wansung / Big5 / Johab code pages.
             let ur2 = be32(&t, 46).unwrap_or(0);
             let cp1 = if be16(&t, 0).unwrap_or(0) >= 1 {
                 be32(&t, 78).unwrap_or(0)
             } else {
                 0
             };
-            let cjk_hint = ur2 & (1 << 27) != 0 || cp1 & ((1 << 18) | (1 << 20)) != 0;
+            let cjk_hint = ur2 & ((1 << 27) | (1 << 24)) != 0
+                || cp1 & ((1 << 18) | (1 << 19) | (1 << 20) | (1 << 21)) != 0;
             if !cjk_hint {
                 return None;
             }
@@ -302,10 +408,9 @@ fn read_face(f: &mut File, off: u64) -> Option<FaceInfo> {
     };
     let &(co, cl) = tables.get(&b"cmap"[..])?;
     let cmap = read_at(f, co, cl)?;
-    if !['我', '的', '国']
-        .iter()
-        .all(|c| cmap_has(&cmap, *c as u32))
-    {
+    let has = |cs: [char; 3]| cs.iter().all(|c| cmap_has(&cmap, *c as u32));
+    let scripts = (has(['我', '的', '国']), has(['가', '한', '글']));
+    if scripts == (false, false) {
         return None;
     }
     let &(no, nl) = tables.get(&b"name"[..])?;
@@ -317,7 +422,7 @@ fn read_face(f: &mut File, off: u64) -> Option<FaceInfo> {
     let axis = tables
         .get(&b"fvar"[..])
         .and_then(|&(o, l)| weight_axis(&read_at(f, o, l.min(65536))?));
-    Some((names, weight, italic, axis))
+    Some((names, weight, italic, axis, scripts))
 }
 
 fn cmap_has(cmap: &[u8], c: u32) -> bool {
@@ -722,6 +827,36 @@ pub(super) fn default_kai(fams: &[FamilyInfo], traditional: bool) -> String {
         .iter()
         .find(|w| fams.iter().any(|f| f.name.eq_ignore_ascii_case(w)))
         .map_or_else(|| BUNDLED.to_owned(), |w| w.to_string())
+}
+
+/// Korean books' default choices: Nanum Myeongjo for serif once
+/// downloaded, else a Korean face the system has; `""` (the app's font)
+/// with none.
+pub(super) fn default_korean(fams: &[FamilyInfo], serif: bool) -> String {
+    let wanted: &[&str] = if serif {
+        &[
+            KOREAN_SERIF,
+            "Nanum Myeongjo",
+            "Source Han Serif K",
+            "Noto Serif CJK KR",
+            "Noto Serif KR",
+            "AppleMyungjo",
+            "Batang",
+        ]
+    } else {
+        &[
+            "Source Han Sans K",
+            "Noto Sans CJK KR",
+            "Noto Sans KR",
+            "Apple SD Gothic Neo",
+            "Malgun Gothic",
+        ]
+    };
+    wanted
+        .iter()
+        .find(|w| fams.iter().any(|f| f.name.eq_ignore_ascii_case(w)))
+        .map(|w| w.to_string())
+        .unwrap_or_default()
 }
 
 /// Default choices, by what the system has.

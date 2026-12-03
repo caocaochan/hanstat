@@ -12,7 +12,7 @@ use crate::icons::{
     self, ARROW_COUNTER_CLOCKWISE, BOOK_OPEN, BOOKS, CARDS, CARET_RIGHT, CHECK, CHECK_CIRCLE,
     CONFETTI, DOTS_THREE, EYE_SLASH, FIRE, FOLDER_OPEN, LIST_CHECKS, PLAY, TRASH,
 };
-use crate::library_reading::{calendar_shades, day_hover, day_level};
+use crate::library_reading::{both_days, calendar_shades, day_hover_split, day_level};
 use crate::reader::{self, stats_mins as mins};
 use crate::reading_stats::{self as rs, LeftAt, Summary};
 use crate::{App, HistTab, charts, drop_works, fmt_int, palette, progress_percent as percent};
@@ -128,6 +128,10 @@ struct Shown {
     path: PathBuf,
     readable: bool,
     traditional: bool,
+    /// A Korean book: read, not analysed (no Overview).
+    korean: bool,
+    /// Its Chinese characters; a Korean book's Hangul syllables as the
+    /// reader counted them (0 until it has).
     han_total: u64,
     /// Where the reader left it; `None`: never opened in the reader.
     at: Option<LeftAt>,
@@ -707,7 +711,7 @@ impl App {
     pub(crate) fn home_page(&mut self, ui: &mut Ui, ctx: &egui::Context) {
         self.home_view.poll(ctx);
         let mut act = None;
-        if self.history.entries.is_empty() {
+        if self.history.all().next().is_none() {
             egui::ScrollArea::vertical()
                 .id_salt("home")
                 .auto_shrink(false)
@@ -740,7 +744,8 @@ impl App {
                 .get_or_request(ctx, &b.id, self.history.cover(&b.id));
         }
         let cpm = self.cpm();
-        let library_size = self.history.entries.len();
+        let ko_cpm = self.ko_cpm();
+        let library_size = self.history.all().count();
         let view = &mut self.home_view;
         let covers = &self.covers;
         let cover_of = |id: &str| -> Option<&TextureHandle> {
@@ -786,7 +791,7 @@ impl App {
                                     hero,
                                     info,
                                     progress(hero),
-                                    cpm,
+                                    if hero.korean { ko_cpm } else { cpm },
                                     &sum,
                                     &set,
                                     &mut act,
@@ -859,24 +864,32 @@ impl App {
             path: e.path.clone(),
             readable: reader::opens(&e.stats.format),
             traditional: e.stats.variant == "Traditional",
-            han_total: e.stats.han_total,
+            korean: e.stats.language.is_korean(),
+            han_total: if e.stats.language.is_korean() {
+                rs::with(|s| s.books.get(&e.id).map_or(0, |b| b.han_total))
+            } else {
+                e.stats.han_total
+            },
             at,
             finished: finished.contains(e.id.as_str()),
             has_stats: has_stats.contains(e.id.as_str()),
             marked_read: self.known.settings.read_book(&e.id).is_some(),
         };
-        let mut read: Vec<Shown> = rs::with(|s| {
+        let places: Vec<(&history::Entry, LeftAt)> = rs::with(|s| {
             self.history
-                .entries
-                .iter()
+                .all()
                 .filter(|e| reader::opens(&e.stats.format))
                 .filter(|e| !s.hidden_recent.contains(&e.id))
-                .filter_map(|e| s.places.get(&e.id).copied().map(|at| shown(e, Some(at))))
+                .filter_map(|e| s.places.get(&e.id).copied().map(|at| (e, at)))
                 .collect()
         });
+        let mut read: Vec<Shown> = places
+            .into_iter()
+            .map(|(e, at)| shown(e, Some(at)))
+            .collect();
         read.sort_by_key(|b| std::cmp::Reverse(b.at.map_or(0, |a| a.saved)));
         if read.is_empty()
-            && let Some(e) = self.history.entries.iter().max_by_key(|e| e.analysed)
+            && let Some(e) = self.history.all().max_by_key(|e| e.analysed)
         {
             read.push(shown(e, None));
         }
@@ -922,6 +935,10 @@ impl App {
                     Ok(r) => self.reader = Some(r),
                     Err(e) => self.set_error("reader", e),
                 }
+            }
+            // A Korean book has no Overview: read it.
+            Some(Act::Overview(i)) if books.get(i).is_some_and(|b| b.korean) => {
+                self.home_act_books(Some(Act::Read(i)), books, ctx);
             }
             Some(Act::Overview(i)) => {
                 let Some(b) = books.get(i) else { return };
@@ -1205,10 +1222,11 @@ fn cover_menu_button(
     }
     egui::Popup::menu(&btn).id(popup_id).show(|ui| {
         ui.set_min_width(200.0);
-        if ui
-            .button(icons::rich(ui, format!("{BOOK_OPEN}  Overview")))
-            .on_hover_text("The book's figures and words")
-            .clicked()
+        if !b.korean
+            && ui
+                .button(icons::rich(ui, format!("{BOOK_OPEN}  Overview")))
+                .on_hover_text("The book's figures and words")
+                .clicked()
         {
             *act = Some(Act::Overview(index));
             ui.close();
@@ -1367,7 +1385,12 @@ fn hero_text(
         if let Some(t) = time_left(b.han_total, 0.0, cpm) {
             meta.push(t.replace(" left", " to read"));
         }
-        meta.push(crate::plural(b.han_total, "character"));
+        if b.han_total > 0 {
+            meta.push(crate::plural(
+                b.han_total,
+                if b.korean { "syllable" } else { "character" },
+            ));
+        }
     }
     if let Some(at) = b.at {
         meta.push(format!(
@@ -1405,9 +1428,10 @@ fn hero_text(
             if primary(ui, &label).clicked() {
                 *act = Some(Act::Read(0));
             }
-            if secondary(ui, "Overview")
-                .on_hover_text("The book's figures and words")
-                .clicked()
+            if !b.korean
+                && secondary(ui, "Overview")
+                    .on_hover_text("The book's figures and words")
+                    .clicked()
             {
                 *act = Some(Act::Overview(0));
             }
@@ -1603,7 +1627,8 @@ fn shelf_row<'a>(
         let menu_open = egui::Popup::is_id_open(ui.ctx(), popup_id);
         // The Overview, on the cover while it is pointed at.
         let mut overview_clicked = false;
-        if hovered && !menu_open {
+        // A Korean book has no Overview.
+        if hovered && !menu_open && !b.korean {
             let pill = Rect::from_center_size(
                 pos2(drawn.center().x, drawn.max.y - 22.0),
                 vec2(
@@ -1690,11 +1715,12 @@ fn year(ui: &mut Ui, sum: &Summary, act: &mut Option<Act>) {
     let (y, _, _) = rs::civil(sum.today as i64);
     let first = rs::days_from_civil(y, 1, 1) as i32;
     let n = rs::days_from_civil(y + 1, 1, 1) as i32 - first;
-    let read = rs::sum_range(&sum.days, first, sum.today + 1);
-    let days_read = sum
-        .days
-        .range(first..=sum.today)
-        .filter(|(_, d)| d.read_secs >= 1.0)
+    // The calendar shows both languages: a day counts if either was read.
+    let ko = &sum.korean.days;
+    let read_secs = rs::sum_range(&sum.days, first, sum.today + 1).read_secs
+        + rs::sum_range(ko, first, sum.today + 1).read_secs;
+    let days_read = (first..=sum.today)
+        .filter(|d| both_days(sum.days.get(d), ko.get(d)).is_some_and(|v| v.read_secs >= 1.0))
         .count();
     ui.horizontal(|ui| {
         ui.label(palette::bold_text(y.to_string(), 19.0).color(palette::strong()));
@@ -1702,7 +1728,7 @@ fn year(ui: &mut Ui, sum: &Summary, act: &mut Option<Act>) {
             RichText::new(if days_read > 0 {
                 format!(
                     "{} read on {}",
-                    mins(read.read_secs),
+                    mins(read_secs),
                     crate::plural(days_read as u64, "day")
                 )
             } else {
@@ -1737,13 +1763,14 @@ fn year(ui: &mut Ui, sum: &Summary, act: &mut Option<Act>) {
             },
             &|i, want_hover| {
                 let d = first + i;
-                let v = sum.days.get(&d)?;
+                let (zh, k) = (sum.days.get(&d), ko.get(&d));
+                let v = both_days(zh, k)?;
                 let goal = sum.goal_days.contains(&d);
                 Some(charts::CalDay {
-                    level: day_level(v),
+                    level: day_level(&v),
                     ring: goal,
                     hover: if want_hover {
-                        day_hover(d, v, goal)
+                        day_hover_split(d, zh, k, goal)
                     } else {
                         String::new()
                     },
@@ -1794,20 +1821,15 @@ fn totals(
     let (y, m, _) = rs::civil(sum.today as i64);
     let month_start = rs::days_from_civil(y, m as i64, 1) as i32;
     let this_month = rs::sum_range(&sum.days, month_start, sum.today + 1);
-    let finished_month = sum
-        .books
-        .iter()
-        .filter_map(|(_, b)| b.finished)
-        .filter(|&t| rs::day_of(t, set) >= month_start)
-        .count();
-    let hours = sum.totals.read_secs / 3600.0;
-    let time = if sum.totals.read_secs < 3600.0 {
-        mins(sum.totals.read_secs)
-    } else if hours < 10.0 {
-        format!("{hours:.1} h")
-    } else {
-        format!("{} h", fmt_int(hours.round() as u64))
+    let finished_month = |korean: bool| {
+        sum.books
+            .iter()
+            .filter(|(_, b)| b.korean == korean)
+            .filter_map(|(_, b)| b.finished)
+            .filter(|&t| rs::day_of(t, set) >= month_start)
+            .count()
     };
+    let time = hours(sum.totals.read_secs);
     let month_note = |s: String| format!("{s} this month");
     let tiles: [(String, &str, String); 4] = [
         (
@@ -1817,7 +1839,7 @@ fn totals(
             } else {
                 "books finished"
             },
-            month_note(finished_month.to_string()),
+            month_note(finished_month(false).to_string()),
         ),
         (
             time,
@@ -1846,8 +1868,72 @@ fn totals(
             ),
         },
     ];
+    tile_rows(ui, &tiles, w);
+    // Korean reading, once there is any: figures of its own, never added
+    // into the Chinese ones.
+    let k = &sum.korean;
+    if !k.is_empty() {
+        ui.add_space(14.0);
+        ui.label(palette::bold_text("Korean", 16.0).color(palette::strong()));
+        ui.add_space(10.0);
+        let k_month = rs::sum_range(&k.days, month_start, sum.today + 1);
+        let ko_tiles: [(String, &str, String); 4] = [
+            (
+                fmt_int(k.books_finished as u64),
+                if k.books_finished == 1 {
+                    "book finished"
+                } else {
+                    "books finished"
+                },
+                month_note(finished_month(true).to_string()),
+            ),
+            (
+                hours(k.totals.read_secs),
+                "reading",
+                if k_month.read_secs >= 1.0 {
+                    month_note(mins(k_month.read_secs))
+                } else {
+                    "none this month".to_owned()
+                },
+            ),
+            (
+                charts::compact(k.totals.read_chars as f64),
+                "syllables read",
+                month_note(charts::compact(k_month.read_chars as f64)),
+            ),
+            match k.speed {
+                Some(v) => (
+                    format!("{v:.0}"),
+                    "syllables a minute",
+                    "over the last 30 days".to_owned(),
+                ),
+                None => (
+                    "–".to_owned(),
+                    "syllables a minute",
+                    "after 10 minutes of reading".to_owned(),
+                ),
+            },
+        ];
+        tile_rows(ui, &ko_tiles, w);
+    }
+}
+
+/// Reading time: minutes under an hour, else hours.
+fn hours(secs: f64) -> String {
+    let hours = secs / 3600.0;
+    if secs < 3600.0 {
+        mins(secs)
+    } else if hours < 10.0 {
+        format!("{hours:.1} h")
+    } else {
+        format!("{} h", fmt_int(hours.round() as u64))
+    }
+}
+
+/// Figure tiles, in one row when four fit at a readable width (`w`), else
+/// two by two.
+fn tile_rows(ui: &mut Ui, tiles: &[(String, &str, String)], w: f32) {
     let gap = 16.0;
-    // In one row when four fit at a readable width, else two by two.
     let per_row = if w >= 4.0 * 180.0 + 3.0 * gap { 4 } else { 2 };
     let tile_w = ((w - gap * (per_row - 1) as f32) / per_row as f32).floor();
     for row in tiles.chunks(per_row) {
@@ -2186,6 +2272,7 @@ mod tests {
             path: PathBuf::from("test.epub"),
             readable: true,
             traditional: false,
+            korean: false,
             han_total: 10_000,
             at: Some(LeftAt {
                 spine: 1,

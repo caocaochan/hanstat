@@ -29,6 +29,10 @@ pub struct Settings {
     pub cpm: f32,
     /// Use `cpm` instead of the speed measured in the reader.
     pub cpm_by_hand: bool,
+    /// Korean books' speed, in Hangul syllables per minute, as `cpm`.
+    pub ko_cpm: f32,
+    /// Use `ko_cpm` instead of the Korean speed measured in the reader.
+    pub ko_cpm_by_hand: bool,
     /// The window's colours (the reader has its own themes).
     pub theme: Theme,
     /// Size of the interface's text, as a factor of the default
@@ -183,6 +187,8 @@ impl Default for Settings {
             llm_segmentation: false,
             cpm: 300.0,
             cpm_by_hand: false,
+            ko_cpm: 300.0,
+            ko_cpm_by_hand: false,
             theme: Theme::System,
             ui_text: 1.0,
             mascot: true,

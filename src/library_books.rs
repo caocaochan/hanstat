@@ -165,6 +165,7 @@ impl ColumnsState {
                     (
                         id.clone(),
                         ReadInfo {
+                            letters: b.han_total,
                             secs: t.read_secs,
                             speed: b.speed(),
                             first: b.first_read,
@@ -184,6 +185,9 @@ impl ColumnsState {
 /// A book's reading in the reader.
 #[derive(Clone, Copy, Debug, Default)]
 struct ReadInfo {
+    /// The book's letters as the reader counts them (Hangul syllables in a
+    /// Korean book); 0 until every chapter has been built once.
+    letters: u64,
     secs: f64,
     speed: Option<f64>,
     first: Option<u64>,
@@ -193,10 +197,13 @@ struct ReadInfo {
 
 /// What the cells are drawn from, made once per frame.
 struct Data<'a> {
-    entries: &'a [history::Entry],
+    /// Chinese books, then Korean ones ([`history::History::all`]).
+    entries: &'a [&'a history::Entry],
     cols: &'a Columns,
     /// Characters per minute, for the reading time.
     cpm: f64,
+    /// Hangul syllables per minute, for a Korean book's reading time.
+    ko_cpm: f64,
     style_scores: HashMap<&'a str, f32>,
     style_scale: &'a crate::StyleScale,
     style_skipped: &'a HashMap<String, String>,
@@ -235,11 +242,38 @@ impl Data<'_> {
 
     /// The row's value in a column, in the column's unit.
     fn val(&self, c: HistCol, i: usize) -> Val {
-        let e = &self.entries[i];
+        let e = self.entries[i];
         let s = &e.stats;
         let r = self.reading.get(&e.id);
         let num = |x: u64| Val::Num(x as f64);
         let opt = |x: Option<f64>| x.map_or(Val::None, Val::Num);
+        // A Korean book is read, not analysed: nothing counted. Its reading
+        // time is from the reader's syllable count, once it has one.
+        if s.language.is_korean() {
+            match c {
+                HistCol::Language => return Val::Choice("한국어".to_owned(), 1.0),
+                HistCol::Time => {
+                    return match r.map_or(0, |r| r.letters) {
+                        0 => Val::None,
+                        n => Val::Num(n as f64 / self.ko_cpm / 60.0),
+                    };
+                }
+                HistCol::Chars
+                | HistCol::Words
+                | HistCol::Unique
+                | HistCol::Known
+                | HistCol::Difficulty
+                | HistCol::Style
+                | HistCol::UniqueChars
+                | HistCol::Words98
+                | HistCol::KnownUnique
+                | HistCol::Unknown
+                | HistCol::KnownChars
+                | HistCol::Segmenter
+                | HistCol::Sections => return Val::None,
+                _ => {}
+            }
+        }
         match c {
             HistCol::Title => Val::Text(e.title.clone()),
             HistCol::Language => Val::Choice(s.variant.clone(), 0.0),
@@ -761,7 +795,8 @@ impl App {
             .collect();
         let reading = self.columns.reading();
         let cols = &self.columns.cols;
-        let entries = &self.history.entries;
+        let all: Vec<&history::Entry> = self.history.all().collect();
+        let entries = all.as_slice();
         // Which columns need what: work is only done for those in use.
         let used = |c: HistCol| cols.is_shown(c) || cols.filter(c).is_some() || col == c;
         let mut series = HashMap::new();
@@ -837,6 +872,7 @@ impl App {
             entries,
             cols,
             cpm: self.speeds(),
+            ko_cpm: self.ko_cpm() as f64,
             style_scores,
             style_scale: &style_scale,
             style_skipped: &self.style.skipped,
@@ -1354,7 +1390,7 @@ impl App {
         let Some((action, mut ids)) = self.columns.confirm.take() else {
             return;
         };
-        let current: HashSet<&str> = self.history.entries.iter().map(|e| e.id.as_str()).collect();
+        let current: HashSet<&str> = self.history.all().map(|e| e.id.as_str()).collect();
         ids.retain(|id| current.contains(id.as_str()));
         if ids.is_empty() {
             return;
@@ -1682,14 +1718,23 @@ fn book_cell(
         }
     }
     ui.add_space(6.0);
-    let mut hover = format!(
-        "{}\n{} · {} · {} of {} sections included",
-        e.path.display(),
-        s.format,
-        s.segmenter,
-        s.sections_included,
-        s.sections_total
-    );
+    let korean = s.language.is_korean();
+    let mut hover = if korean {
+        format!(
+            "{}\n{} · Korean: read in the reader, not analysed",
+            e.path.display(),
+            s.format
+        )
+    } else {
+        format!(
+            "{}\n{} · {} · {} of {} sections included",
+            e.path.display(),
+            s.format,
+            s.segmenter,
+            s.sections_included,
+            s.sections_total
+        )
+    };
     if let Some(k) = &s.known {
         hover.push_str(&format!(
             "\nKnown from {}: {:.1}% of unique words ({} unknown)",
@@ -1725,7 +1770,12 @@ fn book_cell(
         ui.add_space(((ui.available_height() - height) / 2.0).max(0.0));
         if there {
             if ui.link(&e.title).on_hover_text(hover).clicked() {
-                acts.push(Act::Open(e.path.clone()));
+                // A Korean book has no Overview: it opens in the reader.
+                acts.push(if korean {
+                    Act::Read(e.path.clone(), e.id.clone(), false)
+                } else {
+                    Act::Open(e.path.clone())
+                });
             }
         } else {
             ui.label(RichText::new(&e.title).weak())
@@ -1778,6 +1828,13 @@ fn cell(
     let s = &e.stats;
     let v = data.val(c, i);
     match c {
+        HistCol::Language if s.language.is_korean() => {
+            ui.label("한국어");
+        }
+        // Not analysed: nothing to show, nothing to rate.
+        HistCol::Style | HistCol::Sections if s.language.is_korean() => {
+            ui.label(dash());
+        }
         HistCol::Language => {
             let variant = match s.variant.as_str() {
                 "Simplified" => Some(Variant::Simplified),

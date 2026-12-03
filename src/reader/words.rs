@@ -197,6 +197,8 @@ pub(super) struct Words {
     /// Cut with LTP where the book was cut with CKIP (the popup's words:
     /// CKIP is too slow to cut while the reader points).
     no_ckip: bool,
+    /// Never cut (a Korean book: no segmenter, no marks).
+    off: bool,
     /// The last [`Words::word_around`] asked, and its answer.
     last_word: std::cell::Cell<Option<(WordAsked, Option<WordHere>)>>,
     #[cfg(test)]
@@ -235,6 +237,7 @@ impl Words {
             pages: Vec::new(),
             frame: 0,
             no_ckip: false,
+            off: false,
             last_word: std::cell::Cell::new(None),
             #[cfg(test)]
             built_meshes: 0,
@@ -247,9 +250,15 @@ impl Words {
         self
     }
 
+    /// Words that are never cut: a Korean book's.
+    pub(super) fn off(mut self, off: bool) -> Words {
+        self.off = off;
+        self
+    }
+
     /// The app hasn't said yet how to segment the book.
     pub(super) fn needs_setup(&self) -> bool {
-        self.setup.is_none()
+        !self.off && self.setup.is_none()
     }
 
     /// Start cutting words (once the app has said how), marks or not: for
@@ -260,7 +269,7 @@ impl Words {
     }
 
     fn start(&mut self) {
-        if self.started {
+        if self.started || self.off {
             return;
         }
         let Some(setup) = self.setup.clone() else {
@@ -346,7 +355,7 @@ impl Words {
 
     /// Marks are on, and the app hasn't said yet how to segment the book.
     pub(super) fn wants_setup(&self, mode: Mode) -> bool {
-        mode != Mode::Off && self.setup.is_none()
+        !self.off && mode != Mode::Off && self.setup.is_none()
     }
 
     pub(super) fn set_setup(&mut self, s: Setup) {
@@ -444,6 +453,7 @@ impl Words {
             self.generation += 1;
         }
         let on = !self.pending
+            && !self.off
             && match s.mode {
                 Mode::Off => false,
                 Mode::Unknown => self.known.is_some(),

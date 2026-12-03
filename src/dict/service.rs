@@ -57,7 +57,10 @@ pub enum Reply {
     /// The dictionaries now loaded (after start, a reload or an unload).
     Loaded {
         dicts: Vec<DictInfo>,
+        /// Characters a Chinese lookup reads.
         scan_len: usize,
+        /// Characters a Korean lookup reads (0: no Korean dictionary).
+        ko_scan_len: usize,
         errors: Vec<String>,
     },
 }
@@ -195,6 +198,7 @@ fn worker(
     let loaded = |e: &Engine, errors: Vec<String>| Reply::Loaded {
         dicts: e.dicts.clone(),
         scan_len: e.scan_len(),
+        ko_scan_len: e.ko_scan_len(),
         errors,
     };
     // The prefetch stops when this thread does (the dictionaries dropped).

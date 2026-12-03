@@ -8,7 +8,7 @@
 //!
 //! `READER_PAGES` is `chapter:page` pairs (spine indices, linear items only);
 //! `READER_SIZE`, `READER_W`/`READER_H` (window points), `READER_SPREAD=0`, `READER_SERIF` /
-//! `READER_SANS` (family names), `READER_SANS_DEFAULT=1`, `READER_TRAD=1` and
+//! `READER_SANS` (family names), `READER_KO_BREAKS` (`syllables`/`words`), `READER_SANS_DEFAULT=1`, `READER_TRAD=1` and
 //! `READER_THEME` (a theme id, e.g. `catppuccin-mocha`) and `READER_PARA`
 //! (paragraph spacing in text heights) change the setup.
 
@@ -70,20 +70,42 @@ fn render_pages() {
         std::thread::sleep(std::time::Duration::from_millis(20));
     };
     eprintln!("font scan: {:?}, {} families", t.elapsed(), fams.len());
-    let serif = env("READER_SERIF").unwrap_or_else(|| fonts::default_choice(&fams, true, trad));
-    let sans = env("READER_SANS").unwrap_or_else(|| fonts::default_choice(&fams, false, trad));
-    let kai = env("READER_KAI").unwrap_or_else(|| fonts::default_kai(&fams, trad));
-    eprintln!("serif {serif:?}, sans {sans:?}, kai {kai:?}");
-    let (defs, installed) = fonts::definitions(&fams, &serif, &sans, &kai, 1);
-
     let t = Instant::now();
     let epub = Arc::new(Epub::open(Path::new(&book)).unwrap());
     eprintln!(
-        "open: {:?}, {} chapters, {} toc entries",
+        "open: {:?}, {} chapters, {} toc entries, korean {}",
         t.elapsed(),
         epub.spine.len(),
-        epub.toc.len()
+        epub.toc.len(),
+        epub.korean
     );
+    // A Korean book: its default fonts, Nanum Myeongjo downloaded here
+    // (the reader's own download is off in tests).
+    let fams = if epub.korean {
+        let model = &hanstat::models::NANUM_MYEONGJO;
+        let dir = model.ensure(&|_, _| {}).expect("download Nanum Myeongjo");
+        fonts::add_downloaded(&dir);
+        fonts::families().unwrap_or(fams)
+    } else {
+        fams
+    };
+    let pick = |serif: bool| {
+        if epub.korean {
+            fonts::default_korean(&fams, serif)
+        } else {
+            fonts::default_choice(&fams, serif, trad)
+        }
+    };
+    let serif = env("READER_SERIF").unwrap_or_else(|| pick(true));
+    let sans = env("READER_SANS").unwrap_or_else(|| pick(false));
+    let kai = env("READER_KAI").unwrap_or_else(|| fonts::default_kai(&fams, trad));
+    eprintln!("serif {serif:?}, sans {sans:?}, kai {kai:?}");
+    let (defs, installed) = fonts::definitions(&fams, &serif, &sans, &kai, 1);
+    let ko_breaks = match env("READER_KO_BREAKS").as_deref() {
+        Some("syllables") => super::layout::KoBreaks::Syllables,
+        Some("words") => super::layout::KoBreaks::Words,
+        _ => super::layout::KoBreaks::Auto,
+    };
     let mut sheets = tree::SheetCache::default();
     let area = Rect::from_min_size(Pos2::ZERO, vec2(w, h));
     let g = geometry(&settings, area);
@@ -113,6 +135,7 @@ fn render_pages() {
             dark: th.dark,
             vertical: settings.vertical,
             popup: None,
+            ko_breaks,
         };
         let mut info = String::new();
         let scene = crate::raster::lay_out(
@@ -5034,6 +5057,7 @@ fn reading_han_counts() {
         dark: th.dark,
         vertical: false,
         popup: None,
+        ko_breaks: super::layout::KoBreaks::Auto,
     };
     let mut mismatched = 0;
     for path in books {
@@ -5589,6 +5613,7 @@ fn marks_fit_every_font() {
             base: String::new(),
             path: String::new(),
             duchinese: false,
+            korean: false,
         },
     );
     let mut misses = Vec::new();
@@ -5628,6 +5653,7 @@ fn marks_fit_every_font() {
                 dark: false,
                 vertical,
                 popup: None,
+                ko_breaks: super::layout::KoBreaks::Auto,
             };
             let mut images = images::Images::with_source("test", Arc::new(|_: &str| None));
             let l = ctx.fonts_mut(|f| layout::layout(&ch, &params, f, &mut images));

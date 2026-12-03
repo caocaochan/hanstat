@@ -1337,6 +1337,8 @@ mod tests {
             gap: 0,
             picked: None,
             folded: false,
+            trace: Vec::new(),
+            pron: Vec::new(),
             freqs: vec![
                 FreqBadge {
                     dict: 1,

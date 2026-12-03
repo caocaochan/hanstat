@@ -285,6 +285,39 @@ pub(crate) fn mins(secs: f64) -> String {
     }
 }
 
+/// What a book's reading stats count, in words: Chinese characters, or
+/// Hangul syllables in a Korean book.
+struct Letters {
+    /// "Chinese characters"
+    long: &'static str,
+    /// "Characters"
+    title: &'static str,
+    /// "character"
+    one: &'static str,
+    /// "chars", in "chars/min"
+    short: &'static str,
+}
+
+impl Letters {
+    fn of(korean: bool) -> Letters {
+        if korean {
+            Letters {
+                long: "Hangul syllables",
+                title: "Syllables",
+                one: "syllable",
+                short: "syllables",
+            }
+        } else {
+            Letters {
+                long: "Chinese characters",
+                title: "Characters",
+                one: "character",
+                short: "chars",
+            }
+        }
+    }
+}
+
 fn speed_text(chars: u64, secs: f64) -> Option<String> {
     (secs >= 60.0 && chars > 0).then(|| format!("{:.0}/min", chars as f64 / (secs / 60.0)))
 }
@@ -582,20 +615,23 @@ impl Reader {
             return;
         }
         let book = self.book_id.clone();
+        // A Korean book's figures are Korean books' alone; the daily goal
+        // is the Chinese reading's.
+        let korean = self.epub.korean;
         let c = &mut self.stats;
         rs::with(|s| {
             c.settings = s.settings.clone();
             let today = rs::local_day(now, s.settings.day_start_hour);
             c.today = today;
             c.today_day = Day::default();
-            for b in s.books.values() {
+            for b in s.books.values().filter(|b| b.korean == korean) {
                 if let Some(d) = b.days.get(&today) {
                     c.today_day.add(d);
                 }
             }
-            c.goal = s.goal_on(today);
+            c.goal = if korean { None } else { s.goal_on(today) };
             c.book_speed = s.books.get(&book).and_then(BookStats::speed);
-            c.speed = s.measured_speed(today);
+            c.speed = s.measured_speed_of(today, korean);
         });
         c.rev = rev;
     }
@@ -706,7 +742,10 @@ impl Reader {
         } else {
             parts.first().cloned().unwrap_or_default()
         };
-        let how = "Chinese characters paged past: paging back takes them off again, and jumps (contents, links) don't count.";
+        let how = format!(
+            "{} paged past: paging back takes them off again, and jumps (contents, links) don't count.",
+            Letters::of(self.epub.korean).long
+        );
         let action = match t.state() {
             State::Paused(Pause::Manual) => "Click to start timing".to_owned(),
             State::Paused(Pause::Idle) => format!(
@@ -825,7 +864,8 @@ impl Reader {
                 "the chapter and book totals",
             ) {
                 hover.push(format!(
-                    "Chinese characters up to the end of this page, out of {w}."
+                    "{} up to the end of this page, out of {w}.",
+                    Letters::of(self.epub.korean).long
                 ));
             }
             if let Some(w) = of(
@@ -836,7 +876,8 @@ impl Reader {
                 "the chapter and the book",
             ) {
                 hover.push(format!(
-                    "Time left to the end of {w}, at {right_speed:.0} characters a minute ({right_source})."
+                    "Time left to the end of {w}, at {right_speed:.0} {}s a minute ({right_source}).",
+                    Letters::of(self.epub.korean).one
                 ));
             }
             Some((texts, hover.join("\n")))
@@ -1026,6 +1067,8 @@ impl Reader {
         book: Option<&BookStats>,
     ) {
         let muted = th.muted;
+        let korean = self.epub.korean;
+        let letters = Letters::of(korean);
 
         // State and the button.
         let mut toggle = false;
@@ -1052,11 +1095,17 @@ impl Reader {
         // The figures.
         let mut session = self.tracker.totals;
         session.add(&open);
-        let mut today = sum.days.get(&sum.today).copied().unwrap_or_default();
+        // A Korean book: Korean books' figures, never the Chinese ones.
+        let (days, totals, speed) = if korean {
+            (&sum.korean.days, sum.korean.totals, sum.korean.speed)
+        } else {
+            (&sum.days, sum.totals, sum.speed)
+        };
+        let mut today = days.get(&sum.today).copied().unwrap_or_default();
         today.add(&open);
         let mut this_book = book.map(BookStats::totals).unwrap_or_default();
         this_book.add(&open);
-        let mut all = sum.totals;
+        let mut all = totals;
         all.add(&open);
         let listened = all.listen_secs >= 1.0;
         egui::Grid::new("reader-stats-grid")
@@ -1065,9 +1114,12 @@ impl Reader {
             .show(ui, |ui| {
                 ui.label("");
                 for (h, tip) in [
-                    ("Time", "Time reading, idle stretches and listening left out"),
-                    ("Characters", "Chinese characters paged past while timing"),
-                    ("Speed", "Characters a minute of reading (after a minute of it)"),
+                    ("Time", "Time reading, idle stretches and listening left out".to_owned()),
+                    (letters.title, format!("{} paged past while timing", letters.long)),
+                    (
+                        "Speed",
+                        format!("{} a minute of reading (after a minute of it)", letters.title),
+                    ),
                 ] {
                     ui.label(RichText::new(h).color(muted)).on_hover_text(tip);
                 }
@@ -1085,7 +1137,7 @@ impl Reader {
                     ("This session", session),
                     ("Today", today),
                     ("This book", this_book),
-                    ("All books", all),
+                    (if korean { "Korean books" } else { "All books" }, all),
                 ] {
                     ui.label(name);
                     ui.label(mins(d.read_secs));
@@ -1135,8 +1187,8 @@ impl Reader {
         }
         ui.separator();
 
-        // Goal and streaks.
-        let goal = sum.goal;
+        // Goal and streaks. The goal is the Chinese reading's.
+        let goal = sum.goal.filter(|_| !korean);
         if let Some(g) = goal {
             let gday = self.stats.settings.goal_day(&today);
             let mut need = Vec::new();
@@ -1194,12 +1246,14 @@ impl Reader {
 
         // Measured speed, and what reading times use.
         ui.separator();
-        match sum.speed {
+        match speed {
             Some(v) => {
-                ui.label(format!("Your speed: {v:.0} chars/min"))
-                    .on_hover_text(
-                        "Characters read ÷ minutes read over the last 30 days, listening left out",
-                    );
+                ui.label(format!("Your speed: {v:.0} {}/min", letters.short))
+                    .on_hover_text(format!(
+                        "{} read ÷ minutes read over the last 30 days, listening left out{}",
+                        letters.title,
+                        if korean { ", Korean books only" } else { "" }
+                    ));
             }
             None => {
                 ui.label(
@@ -1209,15 +1263,19 @@ impl Reader {
         }
         let note = if self.cpm_by_hand {
             format!(
-                "Reading times use {:.0} chars/min, set by hand in Settings ({GEAR}).",
-                self.cpm
+                "Reading times use {:.0} {}/min, set by hand in Settings ({GEAR}).",
+                self.cpm, letters.short
             )
-        } else if sum.speed.is_some() {
-            "Reading times in the Library and time left here use it.".to_owned()
+        } else if speed.is_some() {
+            if korean {
+                "Time left here uses it.".to_owned()
+            } else {
+                "Reading times in the Library and time left here use it.".to_owned()
+            }
         } else {
             format!(
-                "Until then, reading times use {:.0} chars/min from Settings ({GEAR}).",
-                self.cpm
+                "Until then, reading times use {:.0} {}/min from Settings ({GEAR}).",
+                self.cpm, letters.short
             )
         };
         ui.label(icons::rich(ui, RichText::new(note).color(muted).small()));
@@ -1229,7 +1287,7 @@ impl Reader {
                 ui.label(format!(
                     "Discard {} and {}?",
                     mins(session.read_secs + session.listen_secs),
-                    crate::plural(session.read_chars + session.listen_chars, "character")
+                    crate::plural(session.read_chars + session.listen_chars, letters.one)
                 ));
                 if ui.button("Discard").clicked() {
                     rs::edit(|s| self.tracker.discard(s, now));

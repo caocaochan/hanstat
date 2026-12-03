@@ -1,5 +1,18 @@
 # Changelog
 
+## [2026.12.03.12] - 2026-12-03
+
+### Added
+
+- **Korean books.** Open or add a Korean EPUB and it goes straight to the Library and the reader. Korean books are read, not analysed: their Library rows show the title, language and reading time but no counts, and the reader has no word marks or known-word buttons. A book is taken as Korean when its `dc:language` says so or, failing that, when most of its text is Hangul.
+- **Korean popup dictionary.** Yomitan Korean dictionaries (such as yomitan-ko-dic 2.0.0) work in the popup, including conjugated verbs and adjectives and contracted particles (먹었어요 → 먹다, 난 → 나). The popup shows the IPA and the endings it took off. When you open your first Korean book without a Korean dictionary installed, KRDICT KO-EN and its IPA pronunciations are downloaded, once, as CC-CEDICT is for Chinese. Chinese lookups are unchanged.
+- **Korean typography.** Korean pages use Nanum Myeongjo, downloaded with the first Korean book. Justified text breaks between syllables when that spaces the line better, and ragged text breaks at spaces. Choose **Aa → Line breaks** to always use one way. A book's own `word-break` is honoured. Quotes, ellipses and the middle dot stay with their words, and Korean fonts have their own serif and sans slots.
+- **Korean reading stats.** Reading time, syllables read and speed are kept apart for Korean books. Home shows a separate Korean row, and the heatmap's hover splits each day's minutes by language. Set a separate Korean reading speed in Settings.
+
+### Changed
+
+- **Font lists.** The font scan now also finds Korean fonts without Chinese glyphs. Each book's font menus list only fonts that cover its language.
+
 ## [2026.12.03.11] - 2026-12-03
 
 ### Fixed

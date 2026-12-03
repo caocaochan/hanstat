@@ -60,6 +60,8 @@ pub(crate) fn across_input<'a>(
 pub(crate) struct ReadDialog {
     id: String,
     title: String,
+    /// A Korean book: marked read with its dates alone (it has no words).
+    korean: bool,
     /// The book's word counts, most frequent first (its profile).
     words: Arc<Vec<(String, u32)>>,
     running: u64,
@@ -168,6 +170,25 @@ impl App {
         let read = history::now();
         let mut marks = Vec::new();
         let mut missing = Vec::new();
+        // Korean books: marked read, with no words (they have none).
+        for entry in &self.history.korean {
+            if !ids.contains(&entry.id) || marked.contains_key(&entry.id) {
+                continue;
+            }
+            marks.push(ReadBook {
+                id: entry.id.clone(),
+                title: entry.title.clone(),
+                read,
+                percent,
+                min_count,
+                words: Vec::new(),
+                no_words: true,
+                added: 0,
+                started: None,
+                finished: None,
+                han: 0,
+            });
+        }
         for entry in &self.history.entries {
             if !ids.contains(&entry.id) || marked.contains_key(&entry.id) {
                 continue;
@@ -258,15 +279,22 @@ impl App {
 
     /// Open the Mark read window for Library book `id`.
     pub(crate) fn open_read_dialog(&mut self, id: &str) {
-        let Some(e) = self.history.entries.iter().find(|e| e.id == id) else {
+        let Some(e) = self.history.find(id) else {
             return;
         };
         let title = e.title.clone();
-        let Some(p) = Profile::load(&self.history.profile(id)) else {
-            self.history_error = Some(format!(
-                "{title} has no word data yet: open it (or recalculate the Library) first."
-            ));
-            return;
+        let korean = e.stats.language.is_korean();
+        // A Korean book is read, not analysed: no words to count.
+        let words = if korean {
+            Vec::new()
+        } else {
+            let Some(p) = Profile::load(&self.history.profile(id)) else {
+                self.history_error = Some(format!(
+                    "{title} has no word data yet: open it (or recalculate the Library) first."
+                ));
+                return;
+            };
+            p.words
         };
         let mut k = self.known.settings.clone();
         let mark = k.read_book(id).cloned();
@@ -275,7 +303,7 @@ impl App {
         let note = (self.anki.rx.is_some() || self.anki.dirty).then(|| {
             "Anki is still loading. Some words you know may appear as unknown.".to_owned()
         });
-        let running = p.words.iter().map(|(_, n)| *n as u64).sum();
+        let running = words.iter().map(|(_, n)| *n as u64).sum();
         let reader_days = {
             use crate::reading_stats as rs;
             let now = rs::now();
@@ -307,9 +335,10 @@ impl App {
         self.read_dialog = Some(ReadDialog {
             id: id.to_owned(),
             title,
-            words: Arc::new(p.words),
+            korean,
+            words: Arc::new(words),
             running,
-            count_words: mark.as_ref().is_none_or(|m| !m.no_words),
+            count_words: !korean && mark.as_ref().is_none_or(|m| !m.no_words),
             percent: mark
                 .as_ref()
                 .map_or(self.plan.settings.read_percent, |m| m.percent),
@@ -346,6 +375,7 @@ impl App {
             .collapsible(false)
             .default_width(520.0_f32.min(max_inner.x))
             .show(ctx, |ui| {
+                if !d.korean {
                 ui.horizontal_wrapped(|ui| {
                     ui.checkbox(&mut d.count_words, "Count as known the").on_hover_text(
                         "Untick to mark the book read without counting any of its words as known",
@@ -369,8 +399,12 @@ impl App {
                     d.selection_preview(ui);
                 }
                 ui.add_space(4.0);
+                }
                 ui.label(
-                    RichText::new(if d.count_words {
+                    RichText::new(if d.korean {
+                        "The book is marked read, with the days it was read if given. \
+                         Korean books are read, not analysed: no words count as known because of it."
+                    } else if d.count_words {
                         "These words count as known (\"Word list\") in every book, and the book leaves the reading path; \
                          it stays in the Library and its statistics. They don't change how books are segmented. \
                          Unmarking the book takes them back, except where something else marks them known."

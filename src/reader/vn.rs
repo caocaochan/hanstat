@@ -762,6 +762,7 @@ pub(super) fn slice_chapter(ch: &Chapter, range: Range<u32>) -> Chapter {
         anchors: Vec::new(),
         chars: Vec::new(),
         spoiler_ranges: Vec::new(),
+        korean: ch.korean,
     }
 }
 
@@ -787,6 +788,7 @@ pub(super) fn slice_spoilers(ch: &Chapter, spoiler_ids: &[u32]) -> Chapter {
         anchors: Vec::new(),
         chars: Vec::new(),
         spoiler_ranges: Vec::new(),
+        korean: ch.korean,
     }
 }
 
@@ -1772,6 +1774,7 @@ impl Reader {
             dark: th.dark,
             vertical,
             popup: None,
+            ko_breaks: self.settings.ko_breaks,
         };
         // Keep `self.params` populated so the dictionary popup can render glossaries!
         self.params = Some(Params {
@@ -3288,6 +3291,7 @@ mod tests {
                 base: String::new(),
                 path: "test.xhtml".into(),
                 duchinese,
+                korean: false,
             },
         )
     }

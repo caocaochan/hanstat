@@ -495,6 +495,7 @@ fn reader_plays_the_cached_sentence_before_requesting_setup() {
             base: String::new(),
             path: String::new(),
             duchinese: false,
+            korean: false,
         },
     );
     let sentences = crate::reader::tts::sentences(&chapter.chars);

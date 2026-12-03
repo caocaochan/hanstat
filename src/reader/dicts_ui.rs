@@ -9,6 +9,7 @@ use super::theme;
 use eframe::egui::{self, RichText, vec2};
 use hanstat::dict::format::{CheckResult, Entry, Meta, VERSION};
 use hanstat::dict::jobs::{Jobs, State, Task, check_updates};
+use hanstat::dict::lookup::DictInfo;
 use hanstat::dict::manage;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -32,6 +33,8 @@ pub struct Manager {
     deleting: Option<(String, Receiver<DeleteResult>)>,
     /// Deferred until initial `loading` finishes.
     want_default: bool,
+    /// [`Manager::install_korean_default`], deferred the same way.
+    want_ko_default: bool,
     pending_auto_check: Option<bool>,
     confirm_delete: Option<String>,
     /// What the last finished jobs said.
@@ -65,6 +68,26 @@ fn check_summary(rows: &Rows) -> (bool, String) {
             (n, f) => format!("{n} update{s} available; {f} could not be checked."),
         },
     )
+}
+
+/// The rows by language, each in the list's order: (heading, row indices).
+/// With no Korean dictionary, one group without a heading (the list as it
+/// always was). A dictionary is Korean by its `sourceLanguage`, or as the
+/// lookup engine found it (one imported before that was kept).
+fn language_groups(rows: &Rows, loaded: &[DictInfo]) -> Vec<(Option<&'static str>, Vec<usize>)> {
+    let korean = |(e, m): &(Entry, Option<Meta>)| {
+        m.as_ref().is_some_and(|m| m.is_korean()) || loaded.iter().any(|d| d.id == e.id && d.korean)
+    };
+    let (ko, zh): (Vec<usize>, Vec<usize>) = (0..rows.len()).partition(|&i| korean(&rows[i]));
+    if ko.is_empty() {
+        return vec![(None, zh)];
+    }
+    let mut out = Vec::new();
+    if !zh.is_empty() {
+        out.push((Some("Chinese"), zh));
+    }
+    out.push((Some("Korean"), ko));
+    out
 }
 
 fn fmt_size(b: u64) -> String {
@@ -106,6 +129,7 @@ impl Manager {
             checking: None,
             deleting: None,
             want_default: false,
+            want_ko_default: false,
             pending_auto_check: None,
             confirm_delete: None,
             notes: Vec::new(),
@@ -218,6 +242,47 @@ impl Manager {
         }
     }
 
+    /// With a Korean book open and no Korean dictionary, KRDICT KO-EN and
+    /// the pronunciations are downloaded (once ever, as CC-CEDICT is).
+    /// `has_korean`: a loaded dictionary is Korean (as the lookup engine
+    /// tells, which also knows ones imported without `sourceLanguage`).
+    pub fn install_korean_default(&mut self, has_korean: bool) {
+        if updates_off() || has_korean {
+            return;
+        }
+        if self.loading.is_some() {
+            self.want_ko_default = true;
+            return;
+        }
+        self.run_install_korean_default();
+    }
+
+    fn run_install_korean_default(&mut self) {
+        if updates_off()
+            || self
+                .rows
+                .iter()
+                .any(|(_, m)| m.as_ref().is_some_and(|m| m.is_korean()))
+        {
+            return;
+        }
+        let mut first = false;
+        let _ = manage::edit_manifest(&self.root, |m| {
+            first = !m.ko_default_installed;
+            m.ko_default_installed = true;
+        });
+        if first {
+            for (title, url) in hanstat::dict::jobs::KO_DEFAULTS {
+                self.jobs.add(
+                    title.to_owned(),
+                    Task::Install {
+                        url: url.to_owned(),
+                    },
+                );
+            }
+        }
+    }
+
     /// The daily check, on startup.
     pub fn auto_check(&mut self, ctx: &egui::Context, settings: &PopupSettings) {
         if !settings.check_updates || updates_off() {
@@ -318,6 +383,9 @@ impl Manager {
             self.rows = rows;
             if std::mem::take(&mut self.want_default) {
                 self.run_install_default();
+            }
+            if std::mem::take(&mut self.want_ko_default) {
+                self.run_install_korean_default();
             }
             if let Some(auto_install) = self.pending_auto_check.take() {
                 self.run_auto_check(ctx, last, auto_install);
@@ -496,7 +564,7 @@ impl Manager {
                         .spacing([10.0, 6.0])
                         .striped(true)
                         .show(ui, |ui| {
-                            let n = self.rows.len();
+                            let groups = language_groups(&self.rows, &popup.dicts);
                             let head = |ui: &mut egui::Ui, t: &str| {
                                 ui.label(RichText::new(t).size(12.0).color(weak));
                             };
@@ -514,7 +582,18 @@ impl Manager {
                                 head(ui, t);
                             }
                             ui.end_row();
-                            for (i, (e, m)) in self.rows.iter().enumerate() {
+                            for (name, idx) in &groups {
+                            if let Some(name) = name {
+                                ui.label("");
+                                ui.label("");
+                                ui.label(RichText::new(*name).strong())
+                                    .on_hover_text("Each language has its own dictionaries and order: Korean text is looked up in these only");
+                                ui.end_row();
+                            }
+                            for (k, &i) in idx.iter().enumerate() {
+                                let (e, m) = &self.rows[i];
+                                let prev = k.checked_sub(1).map(|k| idx[k]);
+                                let next = idx.get(k + 1).copied();
                                 let mut on = e.enabled;
                                 if ui
                                     .checkbox(&mut on, "")
@@ -526,7 +605,7 @@ impl Manager {
                                 ui.horizontal(|ui| {
                                     if ui
                                         .add_enabled(
-                                            i > 0,
+                                            prev.is_some(),
                                             egui::Button::new(super::icons::glyph(
                                                 ui.ctx(),
                                                 super::icons::CARET_UP,
@@ -536,12 +615,13 @@ impl Manager {
                                         )
                                         .on_hover_text("Earlier in the popup")
                                         .clicked()
+                                        && let Some(j) = prev
                                     {
-                                        action = Some(Action::Move(i, i - 1));
+                                        action = Some(Action::Move(i, j));
                                     }
                                     if ui
                                         .add_enabled(
-                                            i + 1 < n,
+                                            next.is_some(),
                                             egui::Button::new(super::icons::glyph(
                                                 ui.ctx(),
                                                 super::icons::CARET_DOWN,
@@ -551,8 +631,9 @@ impl Manager {
                                         )
                                         .on_hover_text("Later in the popup")
                                         .clicked()
+                                        && let Some(j) = next
                                     {
-                                        action = Some(Action::Move(i, i + 1));
+                                        action = Some(Action::Move(i, j));
                                     }
                                 });
                                 match m {
@@ -577,6 +658,7 @@ impl Manager {
                                         }
                                         title.on_hover_text(tip);
                                         ui.label(match (m.has_terms(), m.has_freq()) {
+                                            _ if m.has_pron() => "Pronunciation",
                                             (true, true) => "Terms, frequency",
                                             (false, true) => "Frequency",
                                             _ => "Terms",
@@ -702,6 +784,7 @@ impl Manager {
                                 }
                                 ui.end_row();
                             }
+                            }
                         });
                 });
         }
@@ -787,7 +870,7 @@ impl Manager {
                 let lists: Vec<(String, String)> = popup
                     .dicts
                     .iter()
-                    .filter(|d| d.has_freq)
+                    .filter(|d| d.has_freq && !d.korean)
                     .map(|d| (d.id.clone(), d.title.clone()))
                     .collect();
                 ui.label("Order by");
@@ -1092,6 +1175,43 @@ mod tests {
             },
             None,
         )
+    }
+
+    #[test]
+    fn rows_are_grouped_by_language() {
+        let mk = |id: &str, lang: Option<&str>| {
+            let (mut e, _) = row(None);
+            e.id = id.into();
+            let m = Meta {
+                source_language: lang.map(str::to_owned),
+                ..Meta::default()
+            };
+            (e, Some(m))
+        };
+        // No Korean: the list as it was, no headings.
+        let rows = vec![mk("a", None), mk("b", Some("zh"))];
+        assert_eq!(language_groups(&rows, &[]), vec![(None, vec![0, 1])]);
+        // Korean ones apart, in their order; one found Korean by the engine.
+        let rows = vec![
+            mk("k1", Some("ko")),
+            mk("a", None),
+            mk("old", None),
+            mk("k2", Some("ko-KR")),
+        ];
+        let loaded = [DictInfo {
+            id: "old".into(),
+            title: String::new(),
+            styles: String::new(),
+            has_freq: false,
+            korean: true,
+            pron: false,
+            dir: PathBuf::new(),
+            collapsed: false,
+        }];
+        assert_eq!(
+            language_groups(&rows, &loaded),
+            vec![(Some("Chinese"), vec![1]), (Some("Korean"), vec![0, 2, 3])]
+        );
     }
 
     /// One line from the rows: an installed update (its check cleared)

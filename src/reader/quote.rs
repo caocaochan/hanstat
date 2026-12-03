@@ -197,6 +197,12 @@ impl QuoteDialog {
         sans_default: bool,
     ) -> (bool, bool) {
         let fams = fonts::families();
+        // Fonts for the quote's language: Hangul ones for Korean.
+        let korean = self
+            .card
+            .quote
+            .chars()
+            .any(|c| ('\u{AC00}'..='\u{D7A3}').contains(&c));
         let mut open = true;
         let mut save = false;
         let mut close_clicked = false;
@@ -365,7 +371,7 @@ impl QuoteDialog {
                                             ui.label("Looking for fonts…");
                                         }
                                         Some(list) => {
-                                            for fam in list.iter() {
+                                            for fam in list.iter().filter(|f| f.fits(korean)) {
                                                 let sel =
                                                     self.quote_font.as_deref().is_some_and(|n| {
                                                         n.eq_ignore_ascii_case(&fam.name)
@@ -402,7 +408,7 @@ impl QuoteDialog {
                                             ui.label("Looking for fonts…");
                                         }
                                         Some(list) => {
-                                            for fam in list.iter() {
+                                            for fam in list.iter().filter(|f| f.fits(korean)) {
                                                 let sel = !same_sel
                                                     && self
                                                         .title_font

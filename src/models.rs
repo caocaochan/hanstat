@@ -419,6 +419,55 @@ mod qwentts_bin {
 /// platforms without a build of it.
 pub const QWEN_TTS_SERVER: Option<&str> = qwentts_bin::SERVER;
 
+macro_rules! nanum_url {
+    ($f:literal) => {
+        concat!(
+            "https://raw.githubusercontent.com/google/fonts/f12cf9db03e887b61a34ead809ec1b632bd013b5/ofl/nanummyeongjo/",
+            $f
+        )
+    };
+}
+
+/// Nanum Myeongjo, the reader's default font for Korean books: from
+/// google/fonts at commit f12cf9d (version 2.032), downloaded when the
+/// first Korean book is opened. The reader's font scan looks in its folder.
+pub const NANUM_MYEONGJO: Model = Model {
+    id: "nanum-myeongjo-2.032",
+    title: "Nanum Myeongjo 2.032 (Sandoll Communication, NHN)",
+    licence: "OFL-1.1",
+    homepage: "https://github.com/google/fonts/tree/main/ofl/nanummyeongjo",
+    files: &[
+        ModelFile {
+            name: "NanumMyeongjo-Regular.ttf",
+            url: nanum_url!("NanumMyeongjo-Regular.ttf"),
+            sha256: "7ed9e8653a8ed04285d51dc343ffea6eb3d9c73afc27383ea8929ee4ffd03205",
+            size: 3_058_408,
+            unpack: Unpack::Keep,
+        },
+        ModelFile {
+            name: "NanumMyeongjo-Bold.ttf",
+            url: nanum_url!("NanumMyeongjo-Bold.ttf"),
+            sha256: "bc9ed8e60d93fe6db054b8fb988481b625f2eef8cb2317ad0e9834681b8fe3f3",
+            size: 3_074_720,
+            unpack: Unpack::Keep,
+        },
+        ModelFile {
+            name: "NanumMyeongjo-ExtraBold.ttf",
+            url: nanum_url!("NanumMyeongjo-ExtraBold.ttf"),
+            sha256: "60c0077fce069ba90ae97c0a3679f6eb3712e0ca637bdd0c15b72d335ec46db7",
+            size: 3_180_888,
+            unpack: Unpack::Keep,
+        },
+        ModelFile {
+            name: "OFL.txt",
+            url: nanum_url!("OFL.txt"),
+            sha256: "8eb1c1019fe7fe6d0b6e7d7bbbba1d9cbdd969d8c5f26455708f6cfb8a77284c",
+            size: 4_497,
+            unpack: Unpack::Keep,
+        },
+    ],
+};
+
 pub const QWEN_TTS: Model = Model {
     id: "qwentts.cpp-2edb35f",
     title: "qwentts.cpp 2edb35f tts-server (ServeurpersoCom)",

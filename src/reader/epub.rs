@@ -52,6 +52,9 @@ pub struct Epub {
     pub toc: Vec<TocEntry>,
     /// Imported from DuChinese (`urn:hanstat:duchinese:…`).
     pub duchinese: bool,
+    /// A Korean book ([`hanstat::extract::epub::is_korean`]): read, not
+    /// analysed, with the Chinese-only reading aids off.
+    pub korean: bool,
 }
 
 impl Epub {
@@ -85,6 +88,7 @@ impl Epub {
             spine: Vec::new(),
             toc: Vec::new(),
             duchinese: false,
+            korean: false,
         };
         epub.read_package()?;
         if epub.title.is_empty()
@@ -183,6 +187,7 @@ impl Epub {
             spine,
             toc,
             duchinese: false,
+            korean: false,
         }
     }
 
@@ -263,6 +268,18 @@ impl Epub {
         if self.spine.is_empty() {
             return Err("The book has no pages".into());
         }
+        let langs: Vec<&str> = doc
+            .descendants()
+            .filter(|n| {
+                n.tag_name().name() == "language"
+                    && n.ancestors().any(|a| a.tag_name().name() == "metadata")
+            })
+            .filter_map(|n| n.text())
+            .collect();
+        self.korean = hanstat::extract::epub::is_korean(
+            langs,
+            self.spine.iter().filter_map(|p| self.read_text(p)),
+        );
         let index: HashMap<&str, usize> = self
             .spine
             .iter()

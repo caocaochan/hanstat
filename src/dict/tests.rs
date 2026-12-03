@@ -229,6 +229,7 @@ fn import_and_look_up() {
         }],
         last_auto_check: 0,
         default_installed: false,
+        ko_default_installed: false,
     }
     .save(&root)
     .unwrap();
@@ -388,5 +389,205 @@ fn import_and_look_up() {
     manage::delete(&root, id).unwrap();
     assert!(!root.join(id).exists());
     assert!(Manifest::load(&root).dicts.is_empty());
+    std::fs::remove_dir_all(&root).ok();
+}
+
+/// Import `zip` as dictionary `id` of `root`.
+fn import_as(root: &std::path::Path, zip: &std::path::Path, id: &str) -> super::format::Meta {
+    let m = import(
+        zip,
+        &manage::tmp_dir(root, id),
+        &Progress::default(),
+        &AtomicBool::new(false),
+    )
+    .unwrap();
+    manage::swap(root, id).unwrap();
+    m
+}
+
+fn save_manifest(root: &std::path::Path, ids: &[&str]) {
+    Manifest {
+        dicts: ids
+            .iter()
+            .map(|id| Entry {
+                id: (*id).into(),
+                enabled: true,
+                check: None,
+                collapsed: false,
+            })
+            .collect(),
+        last_auto_check: 0,
+        default_installed: false,
+        ko_default_installed: false,
+    }
+    .save(root)
+    .unwrap();
+}
+
+/// A Korean dictionary (with rule identifiers), a Korean pronunciation
+/// dictionary and the Chinese sample: Korean text is deinflected and looked
+/// up in the Korean ones only, Chinese text in the Chinese one only.
+#[test]
+fn korean_lookup() {
+    let root = temp_dir("korean");
+    let ko_term = |expr: &str, rules: &str, gloss: &str| {
+        format!(r#"["{expr}","","","{rules}",0,["{gloss}"],1,""]"#)
+    };
+    let bank = format!(
+        "[{}]",
+        [
+            ko_term("먹다", "v", "to eat"),
+            ko_term("먹", "n", "ink stick"),
+            ko_term("나", "pn", "I"),
+            ko_term("나다", "v", "to come out"),
+            ko_term("가다", "v", "to go"),
+            ko_term("가", "", "particle"),
+            ko_term("아름답다", "adj", "beautiful"),
+            ko_term("학생", "n", "student"),
+            ko_term("이다", "ida", "to be"),
+            ko_term("살다", "v", "to live"),
+            // A noun headword that looks like a verb: never deinflected to.
+            ko_term("가는", "n", "fine (adnominal noun)"),
+        ]
+        .join(",")
+    );
+    let ko_zip = root.join("ko.zip");
+    make_zip(
+        &ko_zip,
+        &[
+            (
+                "index.json",
+                br#"{"title":"KO","revision":"1","format":3,"sourceLanguage":"ko"}"#,
+            ),
+            ("term_bank_1.json", bank.as_bytes()),
+        ],
+    );
+    let ipa_zip = root.join("ipa.zip");
+    make_zip(
+        &ipa_zip,
+        &[
+            (
+                "index.json",
+                br#"{"title":"IPA","revision":"1","format":3,"sourceLanguage":"ko"}"#,
+            ),
+            (
+                "term_meta_bank_1.json",
+                r#"[["먹다","ipa",{"reading":"먹다","transcriptions":[{"ipa":"[먹따]"}]}]]"#
+                    .as_bytes(),
+            ),
+        ],
+    );
+    let ko = import_as(&root, &ko_zip, "000000000000000a");
+    assert!(ko.is_korean() && !ko.pron);
+    let ipa = import_as(&root, &ipa_zip, "000000000000000b");
+    assert!(ipa.has_pron() && !ipa.has_freq());
+    import_as(&root, &sample(&root), "000000000000000c");
+    save_manifest(
+        &root,
+        &["000000000000000a", "000000000000000b", "000000000000000c"],
+    );
+
+    let (mut e, errors) = Engine::load(&root, None);
+    assert!(errors.is_empty(), "{errors:?}");
+    assert!(e.dicts[0].korean && e.dicts[1].korean && e.dicts[1].pron);
+    assert!(!e.dicts[2].korean);
+    // Chinese: unchanged by the Korean dictionaries.
+    assert_eq!(e.scan_len(), 3);
+    assert_eq!(e.ko_scan_len(), 4 + 6);
+    let heads = |e: &mut Engine, t: &str| -> Vec<(String, usize, usize)> {
+        e.lookup(t)
+            .groups
+            .iter()
+            .map(|g| (g.headword.clone(), g.matched, g.trace.len()))
+            .collect()
+    };
+    assert_eq!(heads(&mut e, "说话")[0].0, "说话");
+    // 먹었어요: 먹다 (two endings), then 먹 the noun as written. Not 먹다
+    // from a noun reading.
+    let r = e.lookup("먹었어요. 그리고");
+    assert_eq!(r.groups[0].headword, "먹다");
+    assert_eq!(r.groups[0].matched, 4);
+    assert_eq!(r.groups[0].trace, ["-아/어요", "-았/었-"]);
+    assert_eq!(r.groups[0].pron, ["[먹따]"]);
+    assert!(
+        r.groups
+            .iter()
+            .any(|g| g.headword == "먹" && g.matched == 1)
+    );
+    // 난 → 나 (pronoun, 는 contracted), and 나다 (its adnominal, 화난).
+    let h = heads(&mut e, "난 학생이다");
+    assert_eq!(h[0].0, "나", "{h:?}");
+    assert!(h.iter().any(|g| g.0 == "나다"), "{h:?}");
+    // 가는: the noun as written first, then 가다.
+    let h = heads(&mut e, "가는 길");
+    assert_eq!(h[0], ("가는".into(), 2, 0), "{h:?}");
+    assert!(h.iter().any(|g| g.0 == "가다" && g.2 > 0), "{h:?}");
+    // 아름다웠던 → 아름답다 (ㅂ irregular).
+    assert_eq!(heads(&mut e, "아름다웠던")[0].0, "아름답다");
+    // 사는 → 살다 (ㄹ drops).
+    assert_eq!(heads(&mut e, "사는")[0].0, "살다");
+    // A Korean headword's frequencies are not Chinese lists'.
+    assert!(e.freqs("먹다", "").is_empty());
+    std::fs::remove_dir_all(&root).ok();
+}
+
+/// The real KRDICT KO-EN zip from `HANSTAT_KO_DICTS` (skipped without it):
+/// common inflected forms find their headword first.
+#[test]
+fn real_krdict_lookups() {
+    let Some(dir) = std::env::var_os("HANSTAT_KO_DICTS").map(std::path::PathBuf::from) else {
+        return;
+    };
+    let zip = std::fs::read_dir(&dir)
+        .unwrap()
+        .flatten()
+        .map(|e| e.path())
+        .find(|p| {
+            p.file_name()
+                .is_some_and(|n| n.to_string_lossy().starts_with("KO-EN"))
+        })
+        .expect("KO-EN zip");
+    let root = temp_dir("krdict-lookups");
+    import_as(&root, &zip, "000000000000000d");
+    save_manifest(&root, &["000000000000000d"]);
+    let (mut e, errors) = Engine::load(&root, None);
+    assert!(errors.is_empty(), "{errors:?}");
+    let cases = [
+        ("먹었어요", "먹다"),
+        ("갔습니다", "가다"),
+        ("봐요", "보다"),
+        ("들었어요", "듣다"),
+        ("추워서", "춥다"),
+        ("몰라요", "모르다"),
+        ("파래요", "파랗다"),
+        ("사는", "살다"),
+        ("사려고", "사다"),
+        ("했어요", "하다"),
+        ("공부하셨겠습니다", "공부하다"),
+        ("아름다웠던", "아름답다"),
+        ("난", "나"),
+        ("학생이에요", "학생"),
+        ("그걸", "그거"),
+    ];
+    // The word as a whole may have other readings, as long or longer (들었어요
+    // is also 들다, 사는 also 사다, 난 a noun of its own): the wanted one
+    // must be among the longest matches.
+    let mut bad = Vec::new();
+    let t = std::time::Instant::now();
+    for (w, want) in cases {
+        let r = e.lookup(w);
+        let top = r.matched();
+        let heads: Vec<_> = r
+            .groups
+            .iter()
+            .filter(|g| g.matched == top)
+            .map(|g| g.headword.clone())
+            .collect();
+        if !heads.iter().any(|h| h == want) {
+            bad.push(format!("{w}: {heads:?} (want {want})"));
+        }
+    }
+    eprintln!("{} lookups in {:?}", cases.len(), t.elapsed());
+    assert!(bad.is_empty(), "{bad:#?}");
     std::fs::remove_dir_all(&root).ok();
 }

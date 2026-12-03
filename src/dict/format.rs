@@ -67,6 +67,15 @@ pub struct Meta {
     pub source: Option<SourceZip>,
     /// Bytes on disk.
     pub bytes: u64,
+    /// `sourceLanguage` of its `index.json` ("ko" for Korean). `None` for one
+    /// that gives none, or was imported before it was kept: Chinese, unless
+    /// its first headword is Hangul ([`super::store::Store::open`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source_language: Option<String>,
+    /// Its frequency files hold pronunciations (Yomitan's `ipa` mode, the
+    /// display string the transcription), not frequencies.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub pron: bool,
 }
 
 impl Meta {
@@ -74,7 +83,17 @@ impl Meta {
         self.terms > 0
     }
     pub fn has_freq(&self) -> bool {
-        self.freqs > 0
+        self.freqs > 0 && !self.pron
+    }
+    /// It holds pronunciations ([`Meta::pron`]).
+    pub fn has_pron(&self) -> bool {
+        self.freqs > 0 && self.pron
+    }
+    /// A Korean dictionary, by `sourceLanguage`.
+    pub fn is_korean(&self) -> bool {
+        self.source_language
+            .as_deref()
+            .is_some_and(|l| l == "ko" || l.starts_with("ko-"))
     }
 }
 
@@ -102,6 +121,10 @@ pub struct Manifest {
     /// The default dictionary (CC-CEDICT) was installed once: never again,
     /// so deleting it sticks.
     pub default_installed: bool,
+    /// The Korean defaults ([`super::jobs::KO_DEFAULTS`]) were installed
+    /// once, with the first Korean book: never again.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub ko_default_installed: bool,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -237,7 +260,8 @@ pub fn u64_at(b: &[u8], i: usize) -> Option<u64> {
 }
 
 /// A term record of `terms.bin`: headword, reading, definition tags, rules
-/// (kept on disk for format compatibility, skipped on read), term tags
+/// (written only for Korean dictionaries, for their deinflection; empty for
+/// the others, as format version 1 always wrote them), term tags
 /// (strings), then score i32, glossary slot u32 and its place in the
 /// dictionary u64 (bank number << 32 | row), which orders equal results as
 /// the dictionary does.
@@ -246,6 +270,8 @@ pub struct TermRecord<'a> {
     pub expr: &'a str,
     pub reading: &'a str,
     pub def_tags: &'a str,
+    /// Yomitan's rule identifiers (`"v adj"`); empty but for Korean.
+    pub rules: &'a str,
     pub term_tags: &'a str,
     pub score: i32,
     pub slot: u32,
@@ -257,8 +283,7 @@ impl<'a> TermRecord<'a> {
         put_str(out, self.expr);
         put_str(out, self.reading);
         put_str(out, self.def_tags);
-        // Empty rules string: keeps the on-disk layout of format version 1.
-        put_str(out, "");
+        put_str(out, self.rules);
         put_str(out, self.term_tags);
         out.extend_from_slice(&self.score.to_le_bytes());
         out.extend_from_slice(&self.slot.to_le_bytes());
@@ -270,10 +295,7 @@ impl<'a> TermRecord<'a> {
         let expr = get_str(b, &mut p)?;
         let reading = get_str(b, &mut p)?;
         let def_tags = get_str(b, &mut p)?;
-        // Skip the unused `rules` field kept in the v1 on-disk layout.
-        let rules_len = u16::from_le_bytes(b.get(p..p + 2)?.try_into().ok()?) as usize;
-        b.get(p + 2..p + 2 + rules_len)?;
-        p += 2 + rules_len;
+        let rules = get_str(b, &mut p)?;
         let term_tags = get_str(b, &mut p)?;
         let score = u32_at(b, p)? as i32;
         let slot = u32_at(b, p + 4)?;
@@ -282,6 +304,7 @@ impl<'a> TermRecord<'a> {
             expr,
             reading,
             def_tags,
+            rules,
             term_tags,
             score,
             slot,
@@ -321,6 +344,7 @@ mod tests {
             expr: "说话",
             reading: "shuō huà",
             def_tags: "v",
+            rules: "",
             term_tags: "",
             score: -3,
             slot: 77,
@@ -341,7 +365,10 @@ mod tests {
         legacy.extend_from_slice(&r.score.to_le_bytes());
         legacy.extend_from_slice(&r.slot.to_le_bytes());
         legacy.extend_from_slice(&r.order.to_le_bytes());
-        assert_eq!(TermRecord::read(&legacy, 0), Some(r));
+        assert_eq!(
+            TermRecord::read(&legacy, 0),
+            Some(TermRecord { rules: "v5", ..r })
+        );
     }
 
     #[test]

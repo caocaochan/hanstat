@@ -182,7 +182,13 @@ impl ReadingView {
         {
             return (s.clone(), set.clone());
         }
-        let (sum, set) = rs::with(|s| (Arc::new(s.summary(today)), s.settings.clone()));
+        // Library Stats is the Chinese reading's: Korean books are left
+        // out of its book lists as they are of its figures.
+        let (sum, set) = rs::with(|s| {
+            let mut sum = s.summary(today);
+            sum.books.retain(|(_, b)| !b.korean);
+            (Arc::new(sum), s.settings.clone())
+        });
         self.cache = Some((rev, today, sum.clone(), set.clone()));
         (sum, set)
     }
@@ -236,6 +242,56 @@ pub(crate) fn day_level(v: &Day) -> u8 {
 
 pub(crate) fn day_hover(day: i32, d: &Day, goal: bool) -> String {
     span_hover(rs::long_date(day), d, goal)
+}
+
+/// A day of Chinese reading `zh` and Korean reading `ko`, added up for
+/// its shade ([`day_level`]); `None` with neither.
+pub(crate) fn both_days(zh: Option<&Day>, ko: Option<&Day>) -> Option<Day> {
+    if zh.is_none() && ko.is_none() {
+        return None;
+    }
+    let mut d = zh.copied().unwrap_or_default();
+    if let Some(k) = ko {
+        d.add(k);
+    }
+    Some(d)
+}
+
+/// [`day_hover`] of a day with Korean reading `ko` too: each language's
+/// time and letters on lines of their own. Without Korean, as
+/// [`day_hover`].
+pub(crate) fn day_hover_split(day: i32, zh: Option<&Day>, ko: Option<&Day>, goal: bool) -> String {
+    let Some(ko) = ko.filter(|k| !k.is_empty()) else {
+        return day_hover(day, &zh.copied().unwrap_or_default(), goal);
+    };
+    let mut t = rs::long_date(day);
+    let line = |t: &mut String, lang: &str, unit: &str, d: &Day| {
+        if d.read_secs >= 1.0 || d.read_chars > 0 {
+            t.push_str(&format!(
+                "\n{lang}: {} reading, {} {unit}",
+                mins(d.read_secs),
+                fmt_int(d.read_chars)
+            ));
+            if let Some(v) = speed(d) {
+                t.push_str(&format!(" ({v:.0}/min)"));
+            }
+        }
+        if d.listen_secs >= 1.0 {
+            t.push_str(&format!(
+                "\n{lang}: {} listening, {} {unit}",
+                mins(d.listen_secs),
+                fmt_int(d.listen_chars)
+            ));
+        }
+    };
+    if let Some(zh) = zh.filter(|z| !z.is_empty()) {
+        line(&mut t, "Chinese", "characters", zh);
+    }
+    line(&mut t, "Korean", "syllables", ko);
+    if goal {
+        t.push_str("\nGoal met");
+    }
+    t
 }
 
 fn span_hover(mut t: String, d: &Day, goal: bool) -> String {
@@ -1582,6 +1638,45 @@ mod tests {
 
     fn day(y: i64, m: i64, d: i64) -> i32 {
         rs::days_from_civil(y, m, d) as i32
+    }
+
+    /// One calendar for both languages: the shade from their sum, the
+    /// hover split by language; a Chinese-only day as before.
+    #[test]
+    fn calendar_days_add_and_split_the_languages() {
+        let d = day(2026, 12, 3);
+        let zh = Day {
+            read_secs: 600.0,
+            read_chars: 3000,
+            ..Day::default()
+        };
+        let ko = Day {
+            read_secs: 900.0,
+            read_chars: 4500,
+            ..Day::default()
+        };
+        assert_eq!(both_days(None, None), None);
+        let both = both_days(Some(&zh), Some(&ko)).unwrap();
+        assert_eq!((both.read_secs, both.read_chars), (1500.0, 7500));
+        assert_eq!(day_level(&both), 2, "25 minutes in all");
+        let split = day_hover_split(d, Some(&zh), Some(&ko), false);
+        assert!(
+            split.contains("Chinese: 10 min reading, 3,000 characters"),
+            "{split}"
+        );
+        assert!(
+            split.contains("Korean: 15 min reading, 4,500 syllables"),
+            "{split}"
+        );
+        assert_eq!(
+            day_hover_split(d, Some(&zh), None, true),
+            day_hover(d, &zh, true)
+        );
+        let ko_only = day_hover_split(d, None, Some(&ko), false);
+        assert!(
+            !ko_only.contains("Chinese") && ko_only.contains("Korean"),
+            "{ko_only}"
+        );
     }
 
     #[test]

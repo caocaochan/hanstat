@@ -67,6 +67,15 @@ pub(super) enum Align {
     Justify,
 }
 
+/// CSS `word-break`, as Korean text reads it: `keep-all` breaks lines only
+/// at spaces, `normal` and `break-all` between syllables too.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum WordBreak {
+    Normal,
+    KeepAll,
+    BreakAll,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub(super) enum WhiteSpace {
     #[default]
@@ -166,6 +175,8 @@ pub(super) struct Style {
     /// Base units.
     pub(super) letter_spacing: f32,
     pub(super) white_space: WhiteSpace,
+    /// `None`: not set (the reader decides, [`super::layout::KoBreaks`]).
+    pub(super) word_break: Option<WordBreak>,
     pub(super) hidden: bool,
     pub(super) writing: Writing,
     pub(super) list_style: ListStyle,
@@ -214,6 +225,7 @@ impl Default for Style {
             indent: Len::Base(0.0),
             letter_spacing: 0.0,
             white_space: WhiteSpace::Normal,
+            word_break: None,
             hidden: false,
             writing: Writing::Horizontal,
             list_style: ListStyle::Disc,
@@ -256,6 +268,7 @@ impl Style {
             indent: self.indent,
             letter_spacing: self.letter_spacing,
             white_space: self.white_space,
+            word_break: self.word_break,
             hidden: self.hidden,
             writing: self.writing,
             list_style: self.list_style,
@@ -456,6 +469,14 @@ fn set(style: &mut Style, parent: &Style, name: &str, value: &str, em: f32, rem:
                 "justify" => Align::Justify,
                 "left" | "start" => Align::Start,
                 _ => style.align,
+            }
+        }
+        "word-break" => {
+            style.word_break = match lower.as_str() {
+                "keep-all" => Some(WordBreak::KeepAll),
+                "break-all" => Some(WordBreak::BreakAll),
+                "normal" | "break-word" => Some(WordBreak::Normal),
+                _ => style.word_break,
             }
         }
         "text-indent" => {
@@ -738,6 +759,7 @@ fn inherit_one(style: &mut Style, parent: &Style, name: &str) {
         "font-style" => style.italic = parent.italic,
         "font-family" => style.family = parent.family,
         "text-align" => style.align = parent.align,
+        "word-break" => style.word_break = parent.word_break,
         "line-height" => {
             style.line_height = parent.line_height;
             style.line_height_abs = parent.line_height_abs;

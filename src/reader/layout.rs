@@ -12,7 +12,7 @@
 
 use super::fonts::Installed;
 use super::images::Images;
-use super::style::{Align, Family, Len, LineStyle, Style, VAlign};
+use super::style::{Align, Family, Len, LineStyle, Style, VAlign, WordBreak};
 use super::tree::{Block, BlockKind, Chapter, Child, Img, Inline, StyleId};
 use eframe::egui::epaint::text::{FontsView, LayoutJob, TextFormat};
 use eframe::egui::{Color32, FontId, Galley, Pos2, Rect, Stroke, Vec2, pos2, vec2};
@@ -60,6 +60,75 @@ pub(super) struct Params {
     pub(super) vertical: bool,
     /// Set for dictionary popups; `None` for book pages.
     pub(super) popup: Option<PopupColors>,
+    /// Where lines of a Korean book may break.
+    pub(super) ko_breaks: KoBreaks,
+}
+
+/// Where lines of Korean text may break (KLREQ §7.1.1, UAX #14 §8): between
+/// any two syllables (음절), or only at spaces (어절). Auto: as the book's
+/// `word-break` says, else syllables in justified paragraphs and spaces in
+/// ragged ones, as UAX #14 describes Korean books and magazines.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(super) enum KoBreaks {
+    #[default]
+    Auto,
+    Syllables,
+    Words,
+}
+
+/// A letter of a Korean word: a Hangul syllable or a Hanja.
+fn ko_letter(c: char) -> bool {
+    hanstat::dict::hangul::is_syllable(c) || hanstat::chars::is_han(c)
+}
+
+/// Curly quotes, the ellipsis and the dash: in Korean text, proportional
+/// Western marks, not CJK ones.
+fn western_mark(c: char) -> bool {
+    matches!(c, '\u{2018}'..='\u{201F}' | '\u{2026}' | '\u{2014}')
+}
+
+/// A break between `a` and `b` falls inside a Korean word (no space).
+fn mid_word(a: &Atom, b: &Atom) -> bool {
+    a.kind == AKind::Char
+        && b.kind == AKind::Char
+        && ko_letter(a.ch)
+        && ko_letter(b.ch)
+        && (hanstat::dict::hangul::is_syllable(a.ch) || hanstat::dict::hangul::is_syllable(b.ch))
+}
+
+/// A line may break between `a` and `b` in Korean text: at spaces, beside
+/// pictures and CJK punctuation, and, with `syllables`, between two
+/// letters of a word (KLREQ §7.1.2–7.1.4 prohibitions kept).
+fn ko_break_ok(a: &Atom, b: &Atom, ws_wraps: bool, syllables: bool) -> bool {
+    if !ws_wraps || b.tcy == TCY_REST || b.continuation {
+        return false;
+    }
+    if a.ruby.is_some() && a.ruby == b.ruby {
+        return false;
+    }
+    if b.ch == ' ' {
+        return false;
+    }
+    if a.ch == ' ' || a.ch == '\u{3000}' {
+        return true;
+    }
+    if NO_START.contains(b.ch) || NO_END.contains(a.ch) || b.ch == '·' {
+        return false;
+    }
+    if paired(a, b) {
+        return false;
+    }
+    if matches!(a.kind, AKind::Image(_)) || matches!(b.kind, AKind::Image(_)) {
+        return true;
+    }
+    if ko_letter(a.ch) && ko_letter(b.ch) {
+        return syllables;
+    }
+    let cjk_mark = |c: char| cjk(c) && !western_mark(c) && !ko_letter(c);
+    if cjk_mark(a.ch) || cjk_mark(b.ch) {
+        return true;
+    }
+    a.ch == '-' && b.ch.is_alphanumeric()
 }
 
 pub(super) enum Item {
@@ -106,7 +175,8 @@ struct Unit {
     image_only: bool,
     /// Characters of the chapter before it.
     text: usize,
-    /// Chinese characters of the chapter before it (reading stats).
+    /// Counted letters of the chapter before it (reading stats,
+    /// [`Chapter::counts`]).
     han: u32,
     /// DuChinese translation block id, when this line is blurred until clicked.
     spoiler: Option<u32>,
@@ -1169,9 +1239,10 @@ fn ideograph(c: char) -> bool {
     hanstat::chars::is_han(c) || matches!(c, '\u{3040}'..='\u{30FF}')
 }
 
-/// A Latin (or other alphabetic) letter or digit, not full-width.
+/// A Latin (or other alphabetic) letter or digit, not full-width, not
+/// Hangul (Korean writes its own spaces, KLREQ §7.3.1).
 fn latin_alnum(c: char) -> bool {
-    c.is_alphanumeric() && !hanstat::chars::is_wide(c)
+    c.is_alphanumeric() && !hanstat::chars::is_wide(c) && !hanstat::dict::hangul::is_hangul(c)
 }
 
 /// In vertical text, a character of a run set sideways (or side by side in
@@ -1185,6 +1256,30 @@ fn sideways_in_vertical(c: char) -> bool {
 /// Chinese, after a space and beside pictures, never inside a Latin word or
 /// number (CLREQ 6.2.3).
 fn gap_opens(a: &Atom, b: &Atom) -> bool {
+    gap_opens_in(a, b, false)
+}
+
+/// [`gap_opens`]; in Korean text (`korean`) also between the letters of a
+/// word ([`Flow::spread`] decides how much), and not beside curly quotes,
+/// the ellipsis or the dash, which are Western marks there.
+fn gap_opens_in(a: &Atom, b: &Atom, korean: bool) -> bool {
+    if korean {
+        if b.continuation
+            || b.tcy == TCY_REST
+            || paired(a, b)
+            || (a.ruby.is_some() && a.ruby == b.ruby)
+            || a.sq_r > 0.0
+            || b.sq_l > 0.0
+        {
+            return false;
+        }
+        return a.kind != AKind::Char
+            || b.kind != AKind::Char
+            || a.ch == ' '
+            || mid_word(a, b)
+            || (cjk(a.ch) && !western_mark(a.ch) && !ko_letter(a.ch))
+            || (cjk(b.ch) && !western_mark(b.ch) && !ko_letter(b.ch));
+    }
     if b.continuation
         || b.tcy == TCY_REST
         || paired(a, b)
@@ -1272,6 +1367,7 @@ impl Flow<'_, '_> {
         &self,
         atoms: &[Atom],
         align: Align,
+        syllables: bool,
         justify_ok: bool,
         natural: f32,
         avail: f32,
@@ -1279,6 +1375,17 @@ impl Flow<'_, '_> {
         let n = atoms.len();
         let mut gaps = vec![0.0; n];
         let room = avail - natural;
+        if self.ch.korean {
+            if align == Align::Justify && justify_ok && n > 1 && room > 0.0 {
+                self.spread_korean(atoms, syllables, room, &mut gaps);
+            }
+            let shift = match align {
+                Align::Center => (room / 2.0).max(0.0),
+                Align::End => room.max(0.0),
+                _ => 0.0,
+            };
+            return (gaps, shift);
+        }
         let justify =
             align == Align::Justify || (align == Align::Start && atoms.iter().any(|a| cjk(a.ch)));
         if justify && justify_ok && n > 1 && room > 0.0 {
@@ -1300,6 +1407,72 @@ impl Flow<'_, '_> {
             _ => 0.0,
         };
         (gaps, shift)
+    }
+
+    /// Korean lines may break between syllables in a paragraph of style
+    /// `bs` ([`KoBreaks`]).
+    fn ko_syllables(&self, bs: &Style) -> bool {
+        match self.p.ko_breaks {
+            KoBreaks::Syllables => true,
+            KoBreaks::Words => false,
+            KoBreaks::Auto => match bs.word_break {
+                Some(WordBreak::KeepAll) => false,
+                Some(WordBreak::Normal | WordBreak::BreakAll) => true,
+                None => bs.align == Align::Justify,
+            },
+        }
+    }
+
+    /// Justify a Korean line (KLREQ §7.2): word spaces first, up to half
+    /// a space more where lines break between syllables (or a whole space
+    /// where they break only at spaces), then the rest between the letters
+    /// of words (at most 0.03 em each at spaces only); what is left goes to
+    /// the spaces again. Never beside brackets or other marks.
+    fn spread_korean(&self, atoms: &[Atom], syllables: bool, room: f32, gaps: &mut [f32]) {
+        let n = atoms.len();
+        let spaces: Vec<usize> = (0..n - 1)
+            .filter(|&i| atoms[i].ch == ' ' && gap_opens_in(&atoms[i], &atoms[i + 1], true))
+            .collect();
+        let letters: Vec<usize> = (0..n - 1)
+            .filter(|&i| {
+                mid_word(&atoms[i], &atoms[i + 1]) && gap_opens_in(&atoms[i], &atoms[i + 1], true)
+            })
+            .collect();
+        let mut left = room;
+        let space_w = |i: usize| atoms[i].w.max(self.p.base * 0.25);
+        // Word spaces, to their limit.
+        let cap = if syllables { 0.5 } else { 1.0 };
+        let space_room: f32 = spaces.iter().map(|&i| space_w(i) * cap).sum();
+        if space_room > 0.0 {
+            let k = (left / space_room).min(1.0);
+            for &i in &spaces {
+                gaps[i] = space_w(i) * cap * k;
+            }
+            left -= space_room * k;
+        }
+        // Between the letters of words.
+        if left > 0.01 && !letters.is_empty() {
+            let each = left / letters.len() as f32;
+            let each = if syllables {
+                each.min(MAX_GAP * self.p.base)
+            } else {
+                each.min(0.03 * self.p.base)
+            };
+            for &i in &letters {
+                gaps[i] += each;
+            }
+            left -= each * letters.len() as f32;
+        }
+        // The rest: the line is loose, its spaces wider still, unless that
+        // would leave holes (then it stays ragged).
+        if left > 0.01 && !spaces.is_empty() {
+            let each = left / spaces.len() as f32;
+            if each <= MAX_GAP * self.p.base * 4.0 {
+                for &i in &spaces {
+                    gaps[i] += each;
+                }
+            }
+        }
     }
 
     /// Draw `text` side by side in one character cell of a vertical column
@@ -1559,6 +1732,10 @@ impl Flow<'_, '_> {
         }
         let open = OPEN_PUNCT.contains(a.ch);
         if !open && !CLOSE_PUNCT.contains(a.ch) {
+            return None;
+        }
+        // Proportional Western marks in Korean text: nothing to squeeze.
+        if self.ch.korean && western_mark(a.ch) {
             return None;
         }
         if let Some(c) = self.state.punct.get(&(a.ch, a.style)) {
@@ -2705,16 +2882,18 @@ impl Flow<'_, '_> {
         } else {
             0.0
         };
+        let korean = ch.korean.then(|| self.ko_syllables(&bs));
         let can_break = |a: &Atom, b: &Atom| {
-            break_ok(
-                a,
-                b,
-                wraps && ch.styles[b.style as usize].white_space.wraps(),
-            )
+            let ws = wraps && ch.styles[b.style as usize].white_space.wraps();
+            match korean {
+                Some(syllables) => ko_break_ok(a, b, ws, syllables),
+                None => break_ok(a, b, ws),
+            }
         };
-        // Lines of this block are justified ([`Flow::spread`]).
+        // Lines of this block are justified ([`Flow::spread`]): a Korean
+        // one only when the book says so.
         let justified = bs.align == Align::Justify
-            || (bs.align == Align::Start && atoms.iter().any(|a| cjk(a.ch)));
+            || (korean.is_none() && bs.align == Align::Start && atoms.iter().any(|a| cjk(a.ch)));
         self.state.para += 1;
         let para = self.state.para;
         let body = self.is_body(&bs);
@@ -2728,6 +2907,7 @@ impl Flow<'_, '_> {
             indent,
             self.p.base,
             justified,
+            korean,
             can_break,
         );
         for (line_no, line) in plan.into_iter().enumerate() {
@@ -2883,7 +3063,8 @@ impl Flow<'_, '_> {
             .map(|(i, a)| a.advance(i == 0))
             .sum();
         let avail = w - indent;
-        let (gaps, shift) = self.spread(atoms, bs.align, justify_ok, natural, avail);
+        let syllables = self.ch.korean && self.ko_syllables(bs);
+        let (gaps, shift) = self.spread(atoms, bs.align, syllables, justify_ok, natural, avail);
         // Positions.
         let xs = positions(atoms, &gaps, x0 + indent + shift);
         // Segments: runs of text laid out as one galley, between images,
@@ -3167,7 +3348,7 @@ impl Flow<'_, '_> {
             .count();
         let han = atoms
             .iter()
-            .filter(|a| a.kind == AKind::Char && a.src != NO_SRC && hanstat::chars::is_han(a.ch))
+            .filter(|a| a.kind == AKind::Char && a.src != NO_SRC && self.ch.counts(a.ch))
             .count() as u32;
         let n = self.state.items.len();
         self.state.y = bottom;
@@ -3202,7 +3383,8 @@ impl Flow<'_, '_> {
             .map(|(i, a)| a.advance(i == 0))
             .sum();
         let avail = h - indent;
-        let (gaps, shift) = self.spread(atoms, bs.align, justify_ok, natural, avail);
+        let syllables = self.ch.korean && self.ko_syllables(bs);
+        let (gaps, shift) = self.spread(atoms, bs.align, syllables, justify_ok, natural, avail);
         // Inline (top-to-bottom) positions.
         let ys = positions(atoms, &gaps, y0 + indent + shift);
         // Column width around its vertical centerline: `right_half` is toward
@@ -3497,7 +3679,7 @@ impl Flow<'_, '_> {
             .count();
         let han = atoms
             .iter()
-            .filter(|a| a.kind == AKind::Char && a.src != NO_SRC && hanstat::chars::is_han(a.ch))
+            .filter(|a| a.kind == AKind::Char && a.src != NO_SRC && self.ch.counts(a.ch))
             .count() as u32;
         let n = self.state.items.len();
         self.state.y = b_end;
@@ -3590,6 +3772,16 @@ fn compress(line: &mut [Atom], classes: &[PunctClass], mut need: f32) {
 /// Compose each forced-break-delimited paragraph backwards. Prefix sums
 /// keep a candidate O(1), and only the eight fullest legal lines compete.
 /// Costs include the entire remaining paragraph, not just the next line.
+/// Korean text's line costs in [`plan_lines`]: a break inside a word, and
+/// another right after one (starting values, checked on PNG previews).
+const MID_WORD: f64 = 0.5;
+const MID_WORD_AGAIN: f64 = 1.5;
+
+/// `korean`: Korean text, `Some(syllables)` (lines may break between
+/// syllables): a break inside a word costs [`MID_WORD`], two lines in a
+/// row ending inside words more, so one is taken only when it spaces the
+/// lines clearly better.
+#[expect(clippy::too_many_arguments)]
 fn plan_lines(
     atoms: &[Atom],
     classes: &[PunctClass],
@@ -3597,6 +3789,7 @@ fn plan_lines(
     indent: f32,
     em: f32,
     justify: bool,
+    korean: Option<bool>,
     can_break: impl Fn(&Atom, &Atom) -> bool,
 ) -> Vec<LinePlan> {
     #[derive(Default, Clone, Copy)]
@@ -3617,7 +3810,18 @@ fn plan_lines(
         }
         m.natural += advance;
         m.min += advance - (punct_room(a, classes[i]) + a.space * 0.5) as f64;
-        m.gaps += usize::from(i > 0 && gap_opens(&atoms[i - 1], a));
+        m.gaps += usize::from(
+            i > 0
+                && match korean {
+                    None => gap_opens(&atoms[i - 1], a),
+                    // At spaces only, the letters of a word get next to
+                    // nothing ([`Flow::spread`]).
+                    Some(syllables) => {
+                        gap_opens_in(&atoms[i - 1], a, true)
+                            && (syllables || !mid_word(&atoms[i - 1], a))
+                    }
+                },
+        );
         m.letters += usize::from(a.kind == AKind::Char && a.ch.is_alphanumeric());
         sums.push(m);
     }
@@ -3679,7 +3883,18 @@ fn plan_lines(
                 } else {
                     2.0 + (room / em).powi(2)
                 };
-                let score = cost[b] + 1.0 + badness as f64;
+                let inside = |at: usize| {
+                    korean.is_some()
+                        && at > start
+                        && at < end
+                        && mid_word(&atoms[at - 1], &atoms[at])
+                };
+                let words = match (inside(i), inside(j)) {
+                    (true, true) => MID_WORD + MID_WORD_AGAIN,
+                    (_, true) => MID_WORD,
+                    _ => 0.0,
+                };
+                let score = cost[b] + 1.0 + badness as f64 + words;
                 if score < best {
                     best = score;
                     choices[k] = Some(b);
@@ -3890,6 +4105,7 @@ mod tests {
                 base: String::new(),
                 path: String::new(),
                 duchinese: false,
+                korean: false,
             },
         );
         let p = Params {
@@ -3919,6 +4135,7 @@ mod tests {
             dark: false,
             vertical: false,
             popup: None,
+            ko_breaks: KoBreaks::Auto,
         };
         let mut images = Images::with_source("test", Arc::new(|_: &str| None));
         let l = if sliced {
@@ -4147,6 +4364,75 @@ mod tests {
         break_ok(&atom(a), &atom(b), true)
     }
 
+    /// Korean breaks (KLREQ §7.1): between syllables only in syllable
+    /// mode, never before closing marks or the middle dot, and curly
+    /// quotes are Western marks, not CJK ones.
+    #[test]
+    fn korean_breaks_follow_the_mode() {
+        let ko = |a: char, b: char, syl: bool| ko_break_ok(&atom(a), &atom(b), true, syl);
+        assert!(ko('해', '리', true) && !ko('해', '리', false));
+        assert!(
+            ko('漢', '字', true) && !ko('字', '를', false),
+            "Hanja is part of the word"
+        );
+        assert!(ko(' ', '포', false) && ko(' ', '포', true));
+        for b in ['.', ',', '”', '’', '?', '!', '·', ')'] {
+            assert!(!ko('다', b, true), "never before {b}");
+        }
+        assert!(!ko('“', '안', true), "never after an opening quote");
+        assert!(!ko('”', '이', true), "“안녕”이라고 stays whole");
+        assert!(
+            !ko('1', '0', true) && !ko('0', '년', true),
+            "digits and their unit"
+        );
+        // In Chinese text the curly quotes still allow breaks beside them.
+        assert!(ok('”', '他'));
+        // Hangul is not Latin: no Chinese–Latin gap inside 加減하다.
+        assert!(!latin_alnum('하') && latin_alnum('a'));
+        // Justification never widens beside the Western marks in Korean.
+        assert!(!gap_opens_in(&atom('…'), &atom('그'), true));
+        assert!(gap_opens_in(&atom('해'), &atom('리'), true));
+        assert!(gap_opens(&atom('…'), &atom('他')));
+    }
+
+    /// In syllable mode a line breaks at a space when that spaces the lines
+    /// about as well; inside a word only when it is clearly better. In word
+    /// mode never inside a word.
+    #[test]
+    fn korean_lines_prefer_spaces() {
+        let atoms: Vec<Atom> = "가나다라 마바 사아자차카타파하".chars().map(atom).collect();
+        let lines = |width: f32, syl: bool| -> Vec<String> {
+            plan_lines(
+                &atoms,
+                &vec![None; atoms.len()],
+                width,
+                0.0,
+                1.0,
+                true,
+                Some(syl),
+                |a, b| ko_break_ok(a, b, true, syl),
+            )
+            .iter()
+            .map(|l| {
+                atoms[l.start..l.end]
+                    .iter()
+                    .map(|a| a.ch)
+                    .collect::<String>()
+                    .trim()
+                    .to_owned()
+            })
+            .collect()
+        };
+        // Eight wide: "가나다라 마바" fits whole (7), the space break wins.
+        let syl = lines(8.0, true);
+        assert_eq!(syl[0], "가나다라 마바", "{syl:?}");
+        // A long word with no space in reach breaks between syllables.
+        assert!(syl.iter().all(|l| l.chars().count() <= 8), "{syl:?}");
+        // Word mode: only at spaces (the long word overflows instead).
+        let words = lines(8.0, false);
+        assert_eq!(words, ["가나다라 마바", "사아자차카타파하"], "{words:?}");
+    }
+
     #[test]
     fn east_asian_line_breaking() {
         assert!(ok('的', '人'));
@@ -4204,6 +4490,7 @@ mod tests {
                 base: String::new(),
                 path: String::new(),
                 duchinese: false,
+                korean: false,
             },
         );
         let vert = super::super::fonts::VertForms::from_font(crate::png_report::WENKAI, 0);
@@ -4234,6 +4521,7 @@ mod tests {
             dark: false,
             vertical: true,
             popup: None,
+            ko_breaks: KoBreaks::Auto,
         };
         let mut images = Images::with_source("test", Arc::new(|_: &str| None));
         let l = if sliced {
@@ -4505,6 +4793,7 @@ mod tests {
                 base: String::new(),
                 path: String::new(),
                 duchinese: false,
+                korean: false,
             },
         );
         let vert = super::super::fonts::VertForms::from_font(crate::png_report::WENKAI, 0);
@@ -4535,6 +4824,7 @@ mod tests {
             dark: false,
             vertical: false,
             popup: None,
+            ko_breaks: KoBreaks::Auto,
         };
         tweak(&mut p);
         let mut images = Images::with_source("test", Arc::new(|_: &str| None));
@@ -4731,7 +5021,7 @@ mod tests {
         for (i, a) in atoms.iter_mut().enumerate() {
             a.src = i as u32;
         }
-        let plan = plan_lines(&atoms, &[None; 23], 10.0, 0.0, 1.0, true, |_, b| {
+        let plan = plan_lines(&atoms, &[None; 23], 10.0, 0.0, 1.0, true, None, |_, b| {
             matches!(b.src, 9 | 10 | 18)
         });
         assert_eq!(plan.iter().map(|l| l.end).collect::<Vec<_>>(), [9, 18, 23]);
@@ -4743,7 +5033,7 @@ mod tests {
         atoms[1].space = 0.25;
         atoms[2].space = 0.25;
         let classes = vec![None; 3];
-        let lines = plan_lines(&atoms, &classes, 3.25, 0.0, 1.0, true, |a, b| {
+        let lines = plan_lines(&atoms, &classes, 3.25, 0.0, 1.0, true, None, |a, b| {
             break_ok(a, b, true)
         });
         assert_eq!(lines.len(), 1);

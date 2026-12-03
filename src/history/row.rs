@@ -41,8 +41,9 @@ impl Entry {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Stats {
     pub format: String,
-    /// Always Chinese now; rows of Korean and Japanese books, recorded by
-    /// earlier builds, are dropped when the Library is read
+    /// Chinese for an analysed book; Korean for a Korean book, which is read
+    /// but not analysed (its counts are zero and not shown). Japanese rows,
+    /// recorded by earlier builds, are dropped when the Library is read
     /// (`History::load_from`).
     #[serde(default)]
     pub language: RowLanguage,
@@ -74,12 +75,38 @@ impl Default for RowLanguage {
 }
 
 impl RowLanguage {
+    pub fn korean() -> RowLanguage {
+        RowLanguage("Korean".to_owned())
+    }
+
     pub fn is_chinese(&self) -> bool {
         self.0 == "Chinese"
+    }
+
+    pub fn is_korean(&self) -> bool {
+        self.0 == "Korean"
     }
 }
 
 impl Stats {
+    /// A Korean book's: its format alone, nothing counted.
+    pub fn korean(format: &str) -> Stats {
+        Stats {
+            format: format.to_owned(),
+            language: RowLanguage::korean(),
+            variant: String::new(),
+            segmenter: String::new(),
+            sections_included: 0,
+            sections_total: 0,
+            han_total: 0,
+            han_unique: 0,
+            words_total: 0,
+            words_unique: 0,
+            words_for_98: 0,
+            known: None,
+        }
+    }
+
     /// From the report the Overview shows.
     pub fn from_report(r: &Report) -> Stats {
         let known = r.anki.as_ref().map(Known::from_coverage);

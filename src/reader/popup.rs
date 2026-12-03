@@ -18,6 +18,7 @@ use super::render::Renderer;
 use super::theme::{self, Theme};
 use super::tree::LinkTarget;
 use eframe::egui::{self, Color32, Pos2, Rect, RichText, Sense, Vec2, pos2, vec2};
+use hanstat::dict::hangul;
 use hanstat::dict::lookup::{DictInfo, Lookup};
 use hanstat::dict::service::{BookWord, Reply, Service, WordEnds};
 use serde::{Deserialize, Serialize};
@@ -337,7 +338,10 @@ pub struct Popup {
     service: Arc<Mutex<SessionLookup>>,
     renderer: Renderer,
     pub dicts: Vec<DictInfo>,
+    /// Characters a Chinese lookup reads.
     pub scan_len: usize,
+    /// Characters a Korean lookup reads (0: no Korean dictionary).
+    pub ko_scan_len: usize,
     pub errors: Vec<String>,
     asked: Option<Asked>,
     pub levels: Vec<Level>,
@@ -430,7 +434,9 @@ pub struct Popup {
 
 /// The text a lookup reads from `src`: up to `max` characters, stopping at a
 /// block's end, a space or punctuation (a name's middle dot `·` goes on).
-/// Empty if the character itself is nothing to look up.
+/// Korean text goes on over a single space before a syllable, for phrases
+/// written apart (가격 인상). Empty if the character itself is nothing to
+/// look up.
 pub fn scan_text(chars: &[char], src: usize, max: usize) -> String {
     let ok = |c: char| {
         if c == '·' || c == '・' {
@@ -453,15 +459,24 @@ pub fn scan_text(chars: &[char], src: usize, max: usize) -> String {
                 | G::Control
         )
     };
-    match chars.get(src) {
-        Some(&c) if ok(c) && c != '·' && c != '・' => {}
+    let korean = match chars.get(src) {
+        Some(&c) if ok(c) && c != '·' && c != '・' => hangul::is_hangul(c),
         _ => return String::new(),
+    };
+    let max = max.max(1);
+    let mut out = String::new();
+    for (i, &c) in chars.iter().enumerate().skip(src).take(max) {
+        let space_in_phrase = korean
+            && c == ' '
+            && chars[i - 1] != ' '
+            && chars.get(i + 1).copied().is_some_and(hangul::is_syllable)
+            && i + 1 < src + max;
+        if !ok(c) && !space_in_phrase {
+            break;
+        }
+        out.push(c);
     }
-    chars[src..]
-        .iter()
-        .take(max.max(1))
-        .take_while(|c| ok(**c))
-        .collect()
+    out
 }
 
 /// `PopupSettings::popup_theme` for a popup matching the app or reader theme.
@@ -719,6 +734,7 @@ impl Popup {
             renderer: Renderer::new(),
             dicts: Vec::new(),
             scan_len: 0,
+            ko_scan_len: 0,
             errors: Vec::new(),
             asked: None,
             levels: Vec::new(),
@@ -795,7 +811,7 @@ impl Popup {
     /// A: the top popup's first entry's ✓ button.
     pub fn toggle_first_known(&mut self) {
         let Some(l) = self.levels.last() else { return };
-        let Some(g) = l.result.groups.first() else {
+        let Some(g) = l.result.groups.first().filter(|g| !g.is_korean()) else {
             return;
         };
         let w = book_word(&l.result, g);
@@ -841,7 +857,7 @@ impl Popup {
             return;
         };
         let w = book_word(&l.result, g);
-        if !w.is_empty() && g.is_whole() {
+        if !w.is_empty() && g.is_whole() && !g.is_korean() {
             self.toggle_forced(w);
         }
     }
@@ -852,7 +868,23 @@ impl Popup {
     }
 
     pub fn has_terms(&self) -> bool {
-        self.scan_len > 0
+        self.scan_len > 0 || self.ko_scan_len > 0
+    }
+
+    /// The dictionaries have been read at least once: [`Popup::dicts`] is
+    /// what is installed.
+    pub fn dicts_known(&self) -> bool {
+        self.service.lock().unwrap().loaded.is_some()
+    }
+
+    /// Characters a lookup of `chars` from `src` reads: Korean text has its
+    /// own dictionaries and length. 0: no dictionary for it.
+    pub fn scan_len_at(&self, chars: &[char], src: usize) -> usize {
+        if chars.get(src).copied().is_some_and(hangul::is_hangul) {
+            self.ko_scan_len
+        } else {
+            self.scan_len
+        }
     }
 
     pub fn is_open(&self) -> bool {
@@ -892,12 +924,14 @@ impl Popup {
             Reply::Loaded {
                 dicts,
                 scan_len,
+                ko_scan_len,
                 errors,
             } => {
                 self.renderer.set_dicts(&dicts);
                 self.cards.set_dicts(&dicts);
                 self.dicts = dicts;
                 self.scan_len = scan_len;
+                self.ko_scan_len = ko_scan_len;
                 self.errors = errors;
                 // The popups' dictionary numbers are stale. A lookup asked
                 // meanwhile is answered from the new list: it stays.
@@ -1150,11 +1184,15 @@ impl Popup {
         {
             return;
         }
+        let base = self.scan_len_at(chars, spot.src as usize);
+        if base == 0 {
+            return;
+        }
         // Far enough for a word written apart once the words are cut.
         let scan = if word.is_some() {
-            self.scan_len.max(hanstat::dict::split::SCAN)
+            base.max(hanstat::dict::split::SCAN)
         } else {
-            self.scan_len
+            base
         };
         let text = scan_text(chars, spot.src as usize, scan);
         if !text.is_empty() {
@@ -1191,7 +1229,11 @@ impl Popup {
         if !self.has_terms() || self.asked_for(origin) || !self.rested(origin, key, now, ctx) {
             return false;
         }
-        let text = scan_text(chars, spot.char_index, self.scan_len);
+        let scan = self.scan_len_at(chars, spot.char_index);
+        if scan == 0 {
+            return false;
+        }
+        let text = scan_text(chars, spot.char_index, scan);
         if !text.is_empty() {
             let sentence = (self.cards.shown() && self.cards.cfg.ready())
                 .then(|| super::anki::sentence_around(chars, spot.char_index))
@@ -1539,16 +1581,20 @@ impl Popup {
         let mut card_click = None;
         let mut known_click: Option<String> = None;
         let mut forced_click: Option<String> = None;
-        let known_states: Vec<KnownButton> = result
+        // Known marks and names are the Chinese books' lists: a Korean
+        // entry has neither button.
+        let known_states: Vec<Option<KnownButton>> = result
             .groups
             .iter()
-            .map(|g| self.known_state(&book_word(&result, g)))
+            .map(|g| (!g.is_korean()).then(|| self.known_state(&book_word(&result, g))))
             .collect();
         // A word written apart is no name: it has no name button.
         let forced_states: Vec<Option<bool>> = result
             .groups
             .iter()
-            .map(|g| g.is_whole().then(|| self.is_forced(&book_word(&result, g))))
+            .map(|g| {
+                (g.is_whole() && !g.is_korean()).then(|| self.is_forced(&book_word(&result, g)))
+            })
             .collect();
         let infos: Vec<HeaderInfo> = result
             .groups
@@ -2332,7 +2378,7 @@ fn header(
     size: f32,
     show_freq: bool,
     card: Option<CardButton>,
-    known: KnownButton,
+    known: Option<KnownButton>,
     forced: Option<bool>,
     shortcut: Option<PopupKeys<'_>>,
     info: &HeaderInfo,
@@ -2342,8 +2388,9 @@ fn header(
     let full = ui.available_width();
     let side = (size * 1.72).round().clamp(26.0, 34.0);
     let gap = 7.0;
-    let buttons = 1.0 + card.is_some() as u8 as f32 + forced.is_some() as u8 as f32;
-    let reserve = buttons * side + (buttons - 1.0) * gap + 10.0;
+    let buttons =
+        known.is_some() as u8 as f32 + card.is_some() as u8 as f32 + forced.is_some() as u8 as f32;
+    let reserve = (buttons * side + (buttons - 1.0).max(0.0) * gap + 10.0).max(0.0);
     let row = ui.allocate_ui_with_layout(
         vec2((full - reserve).max(1.0), side),
         egui::Layout::left_to_right(egui::Align::Max).with_main_wrap(true),
@@ -2375,6 +2422,17 @@ fn header(
                     }
                 }
             }
+            // Korean: the standard pronunciation, from the pronunciation
+            // dictionaries.
+            if !g.pron.is_empty() {
+                let plain = theme::readable(look.subtle, look.base, 4.2);
+                ui.label(
+                    RichText::new(g.pron.join(" "))
+                        .size(size * 1.06)
+                        .color(plain),
+                )
+                .on_hover_text("Standard pronunciation");
+            }
         },
     );
     // Beside the headword, on the first line: name, ✓, then +.
@@ -2390,12 +2448,16 @@ fn header(
     let forced_rect = known_rect.translate(vec2(-(gap + side), 0.0));
     let forced_clicked =
         forced.is_some_and(|on| forced_button(ui, forced_rect, gi, on, shortcut, look));
-    let known_clicked = known_button(ui, known_rect, gi, known, shortcut, look);
+    let known_clicked = known.is_some_and(|k| known_button(ui, known_rect, gi, k, shortcut, look));
     let (card_click, card_drawn) = match card {
         Some(card) => (card_button(ui, card_rect, gi, card, look), Some(card_rect)),
         None => (None, None),
     };
-    if !info.levels.is_empty() || info.counts.is_some() || info.looked_up.is_some() {
+    if !info.levels.is_empty()
+        || info.counts.is_some()
+        || info.looked_up.is_some()
+        || !g.trace.is_empty()
+    {
         ui.add_space(7.0);
         ui.allocate_ui_with_layout(
             vec2(full, 1.0),
@@ -2407,12 +2469,20 @@ fn header(
                 }
                 let small = (size * FREQ_FONT_SCALE).max(11.0);
                 let subtle = theme::readable(look.subtle, look.base, 4.2);
+                if !g.trace.is_empty() {
+                    ui.label(
+                        RichText::new(trace_line(&g.headword, &g.trace))
+                            .size(small)
+                            .color(subtle),
+                    )
+                    .on_hover_text("How the word in the book is made from this entry");
+                }
                 if let Some(c) = &info.counts {
                     ui.label(RichText::new(c).size(small).color(subtle))
                         .on_hover_text("As the Library's word counts have it");
                 }
                 if let Some(l) = &info.looked_up {
-                    let flagged = l.count >= 3 && matches!(known, KnownButton::Unknown);
+                    let flagged = l.count >= 3 && matches!(known, Some(KnownButton::Unknown));
                     let color = if flagged {
                         theme::readable(look.orange, look.base, 4.2)
                     } else {
@@ -2464,6 +2534,17 @@ fn header(
         forced: forced_clicked,
         card_rect: card_drawn,
     }
+}
+
+/// A Korean entry's endings as the word was built, innermost first:
+/// "먹다 + -았/었- + -아/어요" (the trace lists them outermost first).
+fn trace_line(headword: &str, trace: &[&str]) -> String {
+    let mut s = headword.to_owned();
+    for t in trace.iter().rev() {
+        s.push_str(" + ");
+        s.push_str(t);
+    }
+    s
 }
 
 /// The fill, border and icon colours of a square header button: tinted with
@@ -3292,6 +3373,30 @@ mod tests {
         assert_eq!(scan_text(&c, 0, 16), "yyds");
     }
 
+    #[test]
+    fn korean_trace_reads_innermost_first() {
+        assert_eq!(
+            trace_line("먹다", &["-아/어요", "-았/었-"]),
+            "먹다 + -았/었- + -아/어요"
+        );
+    }
+
+    #[test]
+    fn korean_scans_go_over_single_spaces() {
+        let c: Vec<char> = "가격 인상이  컸다. 그 후 a".chars().collect();
+        assert_eq!(scan_text(&c, 0, 24), "가격 인상이");
+        // Not ending in a space at the limit.
+        assert_eq!(scan_text(&c, 0, 3), "가격");
+        assert_eq!(scan_text(&c, 0, 4), "가격 인");
+        assert_eq!(scan_text(&c, 3, 24), "인상이");
+        let at = c.iter().position(|&x| x == '그').unwrap();
+        // Not before a letter that is no syllable.
+        assert_eq!(scan_text(&c, at, 24), "그 후");
+        // Chinese text still stops at a space.
+        let c: Vec<char> = "他 说".chars().collect();
+        assert_eq!(scan_text(&c, 0, 16), "他");
+    }
+
     /// Frequency badges after a long headword: a badge that does not fit in
     /// what is left of the line starts the next line whole, one line high.
     /// (They used to wrap a letter a line in the leftover width, and the
@@ -3388,6 +3493,8 @@ mod tests {
             .into(),
             collapsed: false,
             has_freq: false,
+            korean: false,
+            pron: false,
         };
         let gloss = hanstat::dict::lookup::Gloss {
             def_tags: String::new(),
@@ -3428,6 +3535,7 @@ mod tests {
                 page: look.base,
                 dark: look.dark,
                 vertical: false,
+                ko_breaks: super::super::layout::KoBreaks::Auto,
                 popup: Some(super::super::layout::PopupColors {
                     surface: look.surface0,
                     border: look.border,
@@ -3528,6 +3636,7 @@ mod tests {
             page: look.base,
             dark: look.dark,
             vertical: false,
+            ko_breaks: super::super::layout::KoBreaks::Auto,
             popup: Some(super::super::layout::PopupColors {
                 surface: look.surface0,
                 border: look.border,
@@ -3543,6 +3652,8 @@ mod tests {
             styles: String::new(),
             collapsed: false,
             has_freq: false,
+            korean: false,
+            pron: false,
         };
         let glossaries = vec![
             hanstat::dict::lookup::Gloss {

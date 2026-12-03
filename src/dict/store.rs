@@ -11,6 +11,10 @@ use std::time::SystemTime;
 pub struct Store {
     pub dir: PathBuf,
     pub meta: Meta,
+    /// A Korean dictionary: by its `sourceLanguage`, or, for one imported
+    /// before that was kept, by a Hangul headword. Korean dictionaries serve
+    /// only Korean lookups, the others only Chinese ones.
+    pub korean: bool,
     bloom: Option<Bloom>,
     freq_bloom: Option<Bloom>,
     keys: Bytes,
@@ -60,7 +64,7 @@ impl Store {
             .ok()
             .and_then(|b| Bloom::from_bytes(&b));
         let dec = zstd::bulk::Decompressor::with_dictionary(&zdict).map_err(|e| e.to_string())?;
-        Ok(Store {
+        let mut s = Store {
             dir: dir.to_path_buf(),
             bloom,
             freq_bloom,
@@ -71,8 +75,27 @@ impl Store {
             freq_idx: Bytes::map(&dir.join(format::FREQ_IDX))?,
             freq: Bytes::map(&dir.join(format::FREQ))?,
             dec,
+            korean: false,
             meta,
-        })
+        };
+        s.korean = match &s.meta.source_language {
+            Some(_) => s.meta.is_korean(),
+            None => s
+                .first_headword()
+                .and_then(|h| h.chars().next())
+                .is_some_and(super::hangul::is_hangul),
+        };
+        Ok(s)
+    }
+
+    /// A headword of the dictionary (the one with the smallest key), from
+    /// its terms or else its frequencies.
+    fn first_headword(&self) -> Option<&str> {
+        if let Some(at) = u64_at(&self.keys, 8) {
+            return TermRecord::read(&self.terms, at as usize).map(|r| r.expr);
+        }
+        let mut p = u64_at(&self.freq_idx, 8)? as usize;
+        get_str(&self.freq, &mut p)
     }
 
     /// Whether the dictionary may have this headword (by its key): `false`

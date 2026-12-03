@@ -20,6 +20,23 @@ pub const DEFAULT: (&str, &str) = (
     "https://github.com/MarvNC/cc-cedict-yomitan/releases/latest/download/CC-CEDICT.zip",
 );
 
+/// The dictionaries installed with the first Korean book when there is no
+/// Korean one: KRDICT KO-EN with its examples, and the pronunciations the
+/// popup shows (Lyroxide's yomitan-ko-dic, CC BY-SA 2.0 KR). Pinned to
+/// release 2.0.0, the first with the rule identifiers the deinflector reads
+/// (`n`, `pn`): its assets are named by build date, so there is no "latest"
+/// link, and their `index.json` has no update URL.
+pub const KO_DEFAULTS: [(&str, &str); 2] = [
+    (
+        "KRDICT EN",
+        "https://github.com/Lyroxide/yomitan-ko-dic/releases/download/2.0.0/KO-EN.KRDICT.261203.zip",
+    ),
+    (
+        "Korean Pronunciation",
+        "https://github.com/Lyroxide/yomitan-ko-dic/releases/download/2.0.0/IPA.Korean.Pronunciation.261203.zip",
+    ),
+];
+
 pub enum Task {
     /// Download a dictionary from `url` and install it (as a new one, or
     /// replacing the same one if installed).

@@ -531,6 +531,7 @@ mod tests {
                 base: String::new(),
                 path: String::new(),
                 duchinese: true,
+                korean: false,
             },
         )
     }
