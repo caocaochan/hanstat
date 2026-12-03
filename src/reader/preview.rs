@@ -1353,6 +1353,97 @@ fn import_test_dict(dir: &Path, root: &Path, id: &str, files: &[(&str, &str)]) {
     manage::add_to_manifest(root, id).unwrap();
 }
 
+/// A cross-reference in a popup: hovered with the lookup key held, its text
+/// is looked up like any other; clicked, its popup shows above the one it
+/// is in (egui raises the popup clicked in the same frame).
+#[test]
+#[ignore = "opens the reader with the system fonts"]
+fn popup_link_scan_and_click() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut d = Driver::new();
+    let (mut r, _) = selection_book(&mut d, temp.path());
+    let root = temp.path().join("dictionaries");
+    let rich = r#"[{"type":"structured-content","content":[{"tag":"ul","content":[{"tag":"li","content":"mountains and rivers"},{"tag":"li","content":["see ",{"tag":"a","href":"?query=日月","content":"日月"}]}]}]}]"#;
+    let terms = format!(
+        r#"[["山川","shānchuān","n","",9,{rich},1,""],["日月","rìyuè","n","",5,["sun and moon"],2,""],["日","rì","","",4,["sun"],3,""]]"#
+    );
+    import_test_dict(
+        temp.path(),
+        &root,
+        "0000000000000001",
+        &[
+            (
+                "index.json",
+                r#"{"title":"Test","revision":"1","format":3}"#,
+            ),
+            ("term_bank_1.json", &terms),
+        ],
+    );
+    d.dict.popup = Some(popup::Popup::with_root(&d.ctx, None, root));
+    let shift = egui::Modifiers::SHIFT;
+    let word = displayed_char(&r, 0).center();
+    let since = Instant::now();
+    while d.popup().levels.is_empty() {
+        d.frame_with(&mut r, vec![egui::Event::PointerMoved(word)], shift);
+        assert!(since.elapsed().as_secs() < 10, "the popup never opened");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    d.idle(&mut r, 3);
+    // The link: its text is the only 日 in the popup, so a child popup for
+    // 日… opens only with the pointer on it, held with Shift. Other children
+    // (山川 itself) are closed again.
+    let pr = d.popup().levels[0].drawn.1;
+    assert!(pr.is_positive(), "{pr:?}");
+    let points: Vec<Pos2> = (0..)
+        .map(|k| pr.top() + 8.0 + k as f32 * 6.0)
+        .take_while(|y| *y < pr.bottom())
+        .flat_map(|y| {
+            (0..)
+                .map(|k| pr.left() + 8.0 + k as f32 * 6.0)
+                .take_while(|x| *x < pr.right() - 16.0)
+                .map(move |x| pos2(x, y))
+                .collect::<Vec<_>>()
+        })
+        .collect();
+    let mut link = None;
+    for p in points {
+        d.frame_with(&mut r, vec![egui::Event::PointerMoved(p)], shift);
+        if d.popup().levels.len() > 1 {
+            if d.popup().levels[1].result.text.starts_with('日') {
+                link = Some(p);
+                break;
+            }
+            d.frame_with(&mut r, vec![], egui::Modifiers::NONE);
+            assert!(d.key(&mut r, Key::Escape));
+        }
+    }
+    let link = link.expect("the link's text looked up with Shift");
+    assert_eq!(d.popup().levels.len(), 2);
+    assert_eq!(
+        d.last.as_ref().unwrap().platform_output.cursor_icon,
+        egui::CursorIcon::PointingHand,
+        "on the link"
+    );
+    assert!(d.key(&mut r, Key::Escape));
+    assert_eq!(d.popup().levels.len(), 1);
+    // Clicked: its popup on top of the one it is in.
+    d.frame_with(&mut r, vec![], egui::Modifiers::NONE);
+    d.click(&mut r, link);
+    assert_eq!(d.popup().levels.len(), 2, "the link followed");
+    assert_eq!(d.popup().levels[1].result.text, "日月");
+    let (parent, child) = (
+        d.popup().levels[0].rect.unwrap(),
+        d.popup().levels[1].rect.unwrap(),
+    );
+    let both = parent.intersect(child);
+    assert!(both.is_positive(), "{parent:?} {child:?}");
+    assert_eq!(
+        d.ctx.layer_id_at(both.center()).map(|l| l.id),
+        Some(popup::popup_id(1)),
+        "the child popup is on top"
+    );
+}
+
 /// The popup in the themes: the Aa panel's popup theme box lists "Same as
 /// pages" and every theme, a click on one saves it and the open popup takes
 /// its colours at once. With small dictionaries made here (tags, a list, a

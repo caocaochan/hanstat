@@ -1,5 +1,13 @@
 # Changelog
 
+## [2026.12.03.05] - 2026-12-03
+
+### Fixed
+
+- **Popup dictionary: auto-hide with popups opened from popups.** With **Auto-hide the popup** on, moving back from a popup to the one it was opened from now closes the newer popup after the delay, and the one under the pointer stays. While the pointer is on the newer popup, the ones it came from stay open.
+- **Popup dictionary: a clicked link's popup shows on top.** Clicking a cross-reference in a popup shows its entry above the popup you clicked in, not under it.
+- **Popup dictionary: look up a link's text.** Hold the lookup key over a link in a popup to look up its text, like any other text. Clicking a link still opens its entry.
+
 ## [2026.12.03.04] - 2026-12-03
 
 ### Added

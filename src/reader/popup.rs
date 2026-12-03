@@ -348,10 +348,13 @@ pub struct Popup {
     /// With no key: how long the pointer rests before a lookup (seconds).
     pub scan_delay: f64,
     /// Auto-hide: `Some(delay in seconds)` closes the popup once the pointer
-    /// has been off the text that long ([`Self::off_text`]).
+    /// has been off the text that long ([`Self::off_text`]); a child popup,
+    /// once the pointer has been on its parent, off the parent's text, that
+    /// long.
     pub auto_hide: Option<f64>,
-    /// Since when, and in which frame last, the pointer was off the text.
-    off_text: Option<(f64, u64)>,
+    /// Since when, and in which frame last, the pointer was off the text, and
+    /// how many popups stay when the count runs out (0: all close).
+    off_text: Option<(f64, u64, usize)>,
     /// Time to build and lay out the entries drawn last frame (ms).
     #[cfg(test)]
     pub last_layout_ms: f32,
@@ -1059,22 +1062,35 @@ impl Popup {
     /// any frame in between (on text, on the popup, key let go) starts the
     /// count again.
     pub fn off_text(&mut self, now: f64, ctx: &egui::Context) {
+        self.count_off(0, now, ctx);
+    }
+
+    /// Auto-hide's count: once it has run for the delay, every popup above
+    /// the first `keep` closes. The count goes on only while it is called in
+    /// consecutive frames with the same `keep`.
+    fn count_off(&mut self, keep: usize, now: f64, ctx: &egui::Context) {
         let Some(delay) = self.auto_hide else {
             return;
         };
-        if !self.is_open() || self.typing(ctx) {
+        if self.levels.len() <= keep || self.typing(ctx) {
             self.off_text = None;
             return;
         }
         let frame = ctx.cumulative_frame_nr();
         let since = match self.off_text {
-            Some((since, f)) if f + 1 >= frame => since,
+            Some((since, f, k)) if f + 1 >= frame && k == keep => since,
             _ => now,
         };
-        self.off_text = Some((since, frame));
+        self.off_text = Some((since, frame, keep));
         let left = delay - (now - since);
         if left <= 0.0 {
-            self.close();
+            if keep == 0 {
+                self.close();
+            } else {
+                self.levels.truncate(keep);
+                self.asked = None;
+                self.off_text = None;
+            }
             ctx.request_repaint();
         } else {
             ctx.request_repaint_after(Duration::from_secs_f64(left + 0.005));
@@ -1321,6 +1337,8 @@ impl Popup {
         self.typed_ids.clear();
         #[cfg(test)]
         self.typed_rects.clear();
+        // The popup whose text the pointer is on, with the key held.
+        let mut on_text = None;
         let mut level = 0;
         while level < self.levels.len() {
             let anchor = if level == 0 {
@@ -1340,20 +1358,47 @@ impl Popup {
                 &look, keys,
             ) {
                 let link = matches!(origin, Origin::Link(_));
+                if !link {
+                    on_text = Some(level);
+                }
                 if !self.asked_for(origin) && (link || self.rested(origin, key, now, ctx)) {
                     self.ask(text, origin, Some(anchor), None);
                 }
             }
             level += 1;
         }
+        // On a parent popup, off its text, with the key held: auto-hide's
+        // count for the popups opened from it. On a child, the parents stay.
+        if key_held
+            && let Some(p) = ctx.pointer_hover_pos()
+            && let Some(top) = self
+                .levels
+                .iter()
+                .rposition(|l| l.rect.is_some_and(|r| r.contains(p)))
+            && on_text != Some(top)
+        {
+            self.count_off(top + 1, now, ctx);
+        }
         // A popup shows above every other, once, when it first shows: a
         // child above the parent it came from, even if the parent was raised
         // by a click (egui raises an area clicked; raising every frame would
         // keep that order). A click on a parent closes its children, so it
         // can't come back over them.
+        // When the parent is raised in the same frame (a link clicked in it:
+        // egui raises the area pressed or clicked), both want the top and
+        // egui keeps their old order, which may have the child's layer below:
+        // the child is then made the parent's sublayer, put right above it.
+        let layer = |level| egui::LayerId::new(egui::Order::Foreground, popup_id(level));
+        let pressed_on = ctx
+            .input(|i| i.pointer.any_pressed() || i.pointer.any_click())
+            .then(|| ctx.pointer_interact_pos().and_then(|p| ctx.layer_id_at(p)))
+            .flatten();
         for (level, l) in self.levels.iter_mut().enumerate() {
             if !l.raised {
-                ctx.move_to_top(egui::LayerId::new(egui::Order::Foreground, popup_id(level)));
+                ctx.move_to_top(layer(level));
+                if level > 0 && pressed_on == Some(layer(level - 1)) {
+                    ctx.set_sublayer(layer(level - 1), layer(level));
+                }
                 l.raised = true;
             }
         }
@@ -1771,7 +1816,11 @@ impl Popup {
                                                     _ => {}
                                                 }
                                             }
-                                        } else if key_held
+                                        }
+                                        // Text is scanned, a link's too (a
+                                        // click on one follows it instead).
+                                        if want.is_none()
+                                            && key_held
                                             && level + 1 < MAX_LEVELS
                                             && let Some(src) = e.layout.char_at(0, flow)
                                         {
@@ -1984,7 +2033,7 @@ fn dict_header_bar(
     resp
 }
 
-fn popup_id(level: usize) -> egui::Id {
+pub(super) fn popup_id(level: usize) -> egui::Id {
     egui::Id::unique(("reader-dict-popup", level))
 }
 
@@ -2788,10 +2837,17 @@ mod tests {
     /// A popup with one (empty) level open, on an empty dictionaries folder.
     fn open_popup(ctx: &egui::Context, dir: &std::path::Path) -> Popup {
         let mut p = Popup::with_root(ctx, None, dir.to_path_buf());
-        p.levels.push(Level {
-            origin: Origin::Page(Spot { spine: 0, src: 0 }),
+        p.levels
+            .push(empty_level(Origin::Page(Spot { spine: 0, src: 0 }), None));
+        p
+    }
+
+    /// A popup level with no entries.
+    fn empty_level(origin: Origin, anchor: Option<Rect>) -> Level {
+        Level {
+            origin,
             result: Arc::new(Lookup::default()),
-            anchor: None,
+            anchor,
             sentence: None,
             details: HashMap::new(),
             bars: HashSet::new(),
@@ -2802,8 +2858,7 @@ mod tests {
             fresh: true,
             scroll_y: 0.0,
             drawn: (Vec::new(), Rect::NOTHING),
-        });
-        p
+        }
     }
 
     fn next_frame(ctx: &egui::Context) {
@@ -3021,6 +3076,72 @@ mod tests {
         p.auto_hide = Some(0.0);
         p.off_text(30.0, &ctx);
         assert!(!p.is_open());
+    }
+
+    #[test]
+    fn auto_hide_closes_a_child_from_its_parent_not_the_parent_from_a_child() {
+        let ctx = egui::Context::default();
+        crate::install_fonts(&ctx);
+        let dir = tempfile::tempdir().unwrap();
+        let look = Look::of(&theme::THEMES[0]);
+        let mut p = open_popup(&ctx, dir.path());
+        p.auto_hide = Some(0.5);
+        p.anchor = Some(Rect::from_min_size(pos2(40.0, 40.0), vec2(16.0, 16.0)));
+        let add_child = |p: &mut Popup| {
+            p.levels.push(empty_level(
+                Origin::Popup((0, 0, 0, 0)),
+                Some(Rect::from_min_size(pos2(900.0, 700.0), vec2(16.0, 16.0))),
+            ));
+        };
+        add_child(&mut p);
+        let frame = |p: &mut Popup, at: Option<Pos2>, now: f64| {
+            let raw = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1400.0, 1000.0))),
+                events: at.map(egui::Event::PointerMoved).into_iter().collect(),
+                ..Default::default()
+            };
+            ctx.run_ui(raw, |ui| {
+                let params = test_popup_params(ui.ctx(), &look);
+                p.ui(ui.ctx(), &params, false, true, LookupKey::Shift, now, None);
+            })
+            .textures_delta
+            .clear();
+        };
+        frame(&mut p, None, 0.0);
+        frame(&mut p, None, 0.0);
+        let parent = p.levels[0].rect.unwrap();
+        let child = p.levels[1].rect.unwrap();
+        assert!(!parent.intersects(child), "{parent:?} {child:?}");
+        // On the child: both stay.
+        for t in [1.0, 2.0, 3.0, 4.0] {
+            frame(&mut p, Some(child.center()), t);
+        }
+        assert_eq!(p.levels.len(), 2, "on the child, its parent stays");
+        // Back on the parent: the child's count starts.
+        frame(&mut p, Some(parent.center()), 10.0);
+        frame(&mut p, Some(parent.center()), 10.4);
+        assert_eq!(p.levels.len(), 2);
+        frame(&mut p, Some(parent.center()), 10.51);
+        assert_eq!(
+            p.levels.len(),
+            1,
+            "the child closed after 0.5 s on the parent"
+        );
+        // The parent stays, the pointer on it.
+        for t in [11.0, 12.0, 13.0] {
+            frame(&mut p, Some(parent.center()), t);
+        }
+        assert!(p.is_open());
+        // A frame on the child starts the count again.
+        add_child(&mut p);
+        frame(&mut p, None, 20.0);
+        frame(&mut p, Some(parent.center()), 20.1);
+        frame(&mut p, Some(child.center()), 20.4);
+        frame(&mut p, Some(parent.center()), 20.5);
+        frame(&mut p, Some(parent.center()), 20.9);
+        assert_eq!(p.levels.len(), 2, "the count started again");
+        frame(&mut p, Some(parent.center()), 21.01);
+        assert_eq!(p.levels.len(), 1);
     }
 
     #[test]
