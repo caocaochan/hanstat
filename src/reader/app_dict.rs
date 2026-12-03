@@ -300,6 +300,13 @@ impl AppDict {
         self.popup.as_mut()
     }
 
+    pub(crate) fn open_card_setup(&mut self, ctx: &egui::Context) {
+        self.ensure_init(ctx);
+        if let Some(popup) = &mut self.popup {
+            popup.cards.open_setup();
+        }
+    }
+
     /// Render the Popup dictionary section inside the Settings window (⚙).
     pub(crate) fn settings_section_ui(&mut self, ui: &mut egui::Ui, in_reader: bool) {
         self.ensure_init(ui.ctx());

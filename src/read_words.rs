@@ -1,4 +1,4 @@
-//! The book's "Words from reading" tab: the words that marking books read
+//! The Vocabulary window's learned words page: the words that marking books read
 //! counts as known ([`known::ReadBook::words`], [`known::Settings::across`]),
 //! to look through, search, and take back (mark not known) or restore
 //! ([`known::Settings::taken_back`]).
@@ -26,8 +26,9 @@ pub(crate) enum Scope {
 /// The tab's state (not saved).
 #[derive(Default)]
 pub(crate) struct State {
+    pub(crate) focus_search: bool,
     /// `None`: the open book's words.
-    scope: Option<Scope>,
+    pub(crate) scope: Option<Scope>,
     filter: String,
     /// List the words taken back too.
     show_back: bool,
@@ -165,17 +166,21 @@ pub(crate) fn rows(
 }
 
 impl App {
-    /// The "Words from reading" tab.
+    /// The learned words page can open before the first book is loaded.
     pub(crate) fn read_words_tab(&mut self, ui: &mut egui::Ui) {
         const ROW_H: f32 = 26.0;
-        let Some(report) = &self.report else { return };
+        let report = self.report.as_ref();
         let fold = self.anki.settings.match_across_scripts;
         let id = self.report_id.clone();
         let mark = id
             .as_deref()
             .and_then(|id| self.known.settings.read_book(id))
             .cloned();
-        let scope = self.read_words.scope.unwrap_or(Scope::Book);
+        let scope = if report.is_some() {
+            self.read_words.scope.unwrap_or(Scope::Book)
+        } else {
+            Scope::All
+        };
 
         // Rows, made again when what they show changed.
         let key = {
@@ -223,7 +228,13 @@ impl App {
                     _ => Other::None,
                 }
             };
-            let rows = rows(scope, s, &report.word_freq, fold, other);
+            let rows = rows(
+                scope,
+                s,
+                report.map_or(&[], |r| r.word_freq.as_slice()),
+                fold,
+                other,
+            );
             self.read_words.cache = Some(Cache { key, rows });
         }
 
@@ -235,8 +246,10 @@ impl App {
         let back_n = rows.iter().filter(|r| r.back).count();
         ui.horizontal_wrapped(|ui| {
             let mut sc = scope;
-            ui.selectable_value(&mut sc, Scope::Book, "This book")
-                .on_hover_text("Its words that books read count as known, most frequent first");
+            if let Some(r) = report {
+                ui.selectable_value(&mut sc, Scope::Book, "This book")
+                    .on_hover_text(r.title.as_deref().unwrap_or("Words in the current book"));
+            }
             ui.selectable_value(&mut sc, Scope::All, "All books read")
                 .on_hover_text("Every word books read count as known, the newest book's first");
             if sc != scope {
@@ -253,12 +266,12 @@ impl App {
                 Some(k) => f.on_hover_text(k),
                 None => f,
             };
-            Self::focus_filter_box(&mut self.focus_filter, ui, &f, &st.filter);
+            Self::focus_filter_box(&mut st.focus_search, ui, &f, &st.filter);
             ui.checkbox(
                 &mut st.show_back,
-                format!("Show taken back ({})", fmt_int(back_n as u64)),
+                format!("Show excluded words ({})", fmt_int(back_n as u64)),
             )
-            .on_hover_text("Words you marked not known here; restore them with the arrow");
+            .on_hover_text("Restore excluded words with the arrow.");
         });
 
         let shown_key = (key, st.filter.clone(), st.show_back);
@@ -308,7 +321,7 @@ impl App {
                     }
                 }
                 if id.is_some() {
-                    let label = if mark.is_some() { "Edit mark…".to_owned() } else { format!("{CHECK} Mark read…") };
+                    let label = if mark.is_some() { "Edit reading status…".to_owned() } else { format!("{CHECK} Mark as read…") };
                     if ui.small_button(icons::rich(ui, label)).clicked() {
                         open_mark = true;
                     }
@@ -329,14 +342,14 @@ impl App {
                 .collect();
             if !st.filter.trim().is_empty() && takeable.len() > 1 {
                 let n = takeable.len();
-                let b = ui.small_button(format!("Take back the {} shown", fmt_int(n as u64)));
+                let b = ui.small_button(format!("Exclude {} shown", fmt_int(n as u64)));
                 if palette::confirm_action(
                     &b,
                     format!(
-                        "Mark these {} not known? Restore them with Show taken back.",
+                        "Exclude {} words from reading and remove their manual marks? Other sources still apply.",
                         fmt_int(n as u64)
                     ),
-                    "Take back",
+                    "Exclude from learned words",
                 ) {
                     act = Some((takeable, true));
                 }
@@ -385,23 +398,44 @@ impl App {
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 let fit = palette::fitter(ui);
-                TableBuilder::new(ui)
-                    .id_salt("read-words")
+                let table = TableBuilder::new(ui)
+                    .id_salt(("read-words", report.is_some()))
                     .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
                     .striped(true)
                     .column(Column::exact(fit(34.0)))
-                    .column(Column::initial(fit(160.0)).at_least(80.0).resizable(true).clip(true))
-                    .column(Column::exact(fit(90.0)))
-                    .column(Column::initial(fit(300.0)).at_least(100.0).resizable(true).clip(true))
+                    .column(
+                        Column::initial(fit(160.0))
+                            .at_least(80.0)
+                            .resizable(true)
+                            .clip(true),
+                    );
+                let table = if report.is_some() {
+                    table.column(Column::exact(fit(90.0)))
+                } else {
+                    table
+                };
+                table
+                    .column(
+                        Column::initial(fit(300.0))
+                            .at_least(100.0)
+                            .resizable(true)
+                            .clip(true),
+                    )
                     .column(Column::remainder().at_least(fit(160.0)))
                     .header(fit(24.0), |mut h| {
                         for (t, hover) in [
                             ("", ""),
                             ("Word", ""),
                             ("In this book", "Its occurrences in the open book"),
-                            ("From", "The books read that took it, or \"across books\": none took it, but together they use it often enough"),
+                            (
+                                "From",
+                                "Books that contributed this word, individually or across books",
+                            ),
                             ("Status", ""),
                         ] {
+                            if t == "In this book" && report.is_none() {
+                                continue;
+                            }
                             h.col(|ui| {
                                 let r = ui.strong(t);
                                 if !hover.is_empty() {
@@ -417,7 +451,9 @@ impl App {
                                 if r.back {
                                     if ui
                                         .small_button(icons::rich(ui, ARROW_U_UP_LEFT.to_string()))
-                                        .on_hover_text("Restore: books read count it as known again")
+                                        .on_hover_text(
+                                            "Restore: books read count it as known again",
+                                        )
                                         .clicked()
                                     {
                                         act = Some((vec![r.word.clone()], false));
@@ -425,7 +461,7 @@ impl App {
                                 } else if ui
                                     .small_button("−")
                                     .on_hover_text(
-                                        "Mark not known: no book read counts it as known (also unmarks a + mark). \
+                                        "Exclude from learned words and remove any manual mark. \
                                          A ticked level, a word list or Anki still can.",
                                     )
                                     .clicked()
@@ -437,14 +473,22 @@ impl App {
                                 let t = RichText::new(&r.word).size(18.0);
                                 ui.label(if r.back { t.weak().strikethrough() } else { t });
                             });
-                            row.col(|ui| {
-                                ui.label(r.here.map_or("–".to_owned(), |n| fmt_int(n as u64)));
-                            });
+                            if report.is_some() {
+                                row.col(|ui| {
+                                    ui.label(r.here.map_or("–".to_owned(), |n| fmt_int(n as u64)));
+                                });
+                            }
                             row.col(|ui| {
                                 let mut parts: Vec<&str> = r
                                     .books
                                     .iter()
-                                    .map(|&i| if Some(i) == this { "this book" } else { titles[i] })
+                                    .map(|&i| {
+                                        if Some(i) == this {
+                                            "this book"
+                                        } else {
+                                            titles[i]
+                                        }
+                                    })
                                     .collect();
                                 if r.across {
                                     parts.push("across books");
@@ -459,10 +503,13 @@ impl App {
                                 let also = r.other.text();
                                 match (r.back, also) {
                                     (true, Some(o)) => {
-                                        ui.label(RichText::new(format!("Taken back · still known: {o}")).color(palette::warn()));
+                                        ui.label(
+                                            RichText::new(format!("Excluded · still known: {o}"))
+                                                .color(palette::warn()),
+                                        );
                                     }
                                     (true, None) => {
-                                        ui.label(RichText::new("Taken back · not known").weak());
+                                        ui.label(RichText::new("Excluded · not known").weak());
                                     }
                                     (false, Some(o)) => {
                                         ui.label(format!("Known · also {o}"));
@@ -516,7 +563,7 @@ impl App {
                 }
             }
             ([w], false) => format!("{w} counts as known from reading again"),
-            (ws, true) => format!("Marked {} not known", plural(ws.len() as u64, "word")),
+            (ws, true) => format!("Excluded {} from reading", plural(ws.len() as u64, "word")),
             (ws, false) => format!("Restored {}", plural(ws.len() as u64, "word")),
         };
         self.toast = Some((msg, ctx.input(|i| i.time) + 4.0));

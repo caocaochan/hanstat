@@ -389,17 +389,28 @@ impl App {
             });
             return;
         }
+        use crate::Statistics;
+        ui.horizontal_wrapped(|ui| {
+            for (page, name) in [
+                (Statistics::Collection, "Collection"),
+                (Statistics::Reading, "Reading activity"),
+                (Statistics::Vocabulary, "Vocabulary"),
+            ] {
+                ui.selectable_value(&mut self.statistics, page, name);
+            }
+        });
         let mut toggle = None;
         egui::ScrollArea::vertical()
+            .id_salt(self.statistics)
             .auto_shrink(false)
             .show(ui, |ui| {
                 // Keep clear of the scroll bar, which floats over the content.
                 ui.set_max_width(ui.available_width() - 10.0);
-                self.library_totals(ui);
-                ui.add_space(14.0);
-                self.reading_section(ui);
-                ui.add_space(14.0);
-                toggle = self.vocabulary_stats(ui);
+                match self.statistics {
+                    Statistics::Collection => self.library_totals(ui),
+                    Statistics::Reading => self.reading_section(ui),
+                    Statistics::Vocabulary => toggle = self.vocabulary_stats(ui),
+                }
             });
         // As + and − in the Words tab: the word joins the marked words, and
         // leaves the list when the stats are next counted, a moment later.

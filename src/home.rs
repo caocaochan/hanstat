@@ -148,6 +148,7 @@ enum Act {
     Delete(usize),
     Library(HistTab),
     ReadingHistory,
+    Activity,
     Open,
     Anki,
     Known,
@@ -565,7 +566,7 @@ fn column(ui: &mut Ui, max: f32, add: impl FnOnce(&mut Ui, f32)) {
 }
 
 /// The primary button: filled with the accent.
-fn primary(ui: &mut Ui, text: &str) -> egui::Response {
+pub(crate) fn primary(ui: &mut Ui, text: &str) -> egui::Response {
     let c = palette::cat();
     ui.scope(|ui| {
         ui.spacing_mut().button_padding = vec2(18.0, 9.0);
@@ -723,7 +724,7 @@ impl App {
                         );
                     }
                     ui.add_space(SECTION);
-                    year(ui, &sum);
+                    year(ui, &sum, &mut act);
                     ui.add_space(SECTION);
                     totals(ui, &sum, &set, known, w);
                     ui.add_space(SECTION);
@@ -776,6 +777,21 @@ impl App {
 
     /// Known words and characters (Anki and the lists), counted once for
     /// each new knowledge.
+    pub(crate) fn goal_settings(&mut self, ui: &mut Ui, ctx: &egui::Context) {
+        let goal = self.home_view.summary().0.goal;
+        let mut act = None;
+        ui.horizontal(|ui| {
+            ui.strong("Daily goal");
+            goal_menu(
+                ui,
+                goal.map(|g| (g.minutes, g.chars)),
+                &mut self.home_view.goal_edit,
+                &mut act,
+            );
+        });
+        self.home_act(act, ctx);
+    }
+
     fn home_known(&mut self) -> Option<(u64, u64)> {
         let k = self.known.merged.as_ref()?;
         let key = Arc::as_ptr(k) as usize;
@@ -942,14 +958,14 @@ impl App {
                 self.show_history = true;
                 self.history_tab = tab;
             }
+            Some(Act::Activity) => self.reading_activity(),
             Some(Act::ReadingHistory) => {
-                self.show_history = true;
-                self.history_tab = HistTab::Stats;
+                self.reading_activity();
                 self.reading_view.show_history();
             }
             Some(Act::Open) => self.open_dialog(ctx),
             Some(Act::Anki) => self.toggle_anki(ctx),
-            Some(Act::Known) => self.known.window = true,
+            Some(Act::Known) => self.open_vocabulary(crate::Vocabulary::Levels, ctx),
             Some(Act::Goal(minutes, chars)) => {
                 let today = self.home_view.summary().0.today;
                 rs::update_meta(|s| s.set_goal(today, minutes, chars));
@@ -1098,7 +1114,7 @@ fn cover_menu_button(
         } else {
             (
                 CHECK,
-                "Mark read…",
+                "Mark as read…",
                 "Count its most frequent words as known and take it off the reading path",
             )
         };
@@ -1559,7 +1575,7 @@ fn shelf_row<'a>(
 
 /// This year's reading, a small square a day, weeks across (as in
 /// Library Stats); the days still to come are dimmed.
-fn year(ui: &mut Ui, sum: &Summary) {
+fn year(ui: &mut Ui, sum: &Summary, act: &mut Option<Act>) {
     const SHORT: [&str; 12] = [
         "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
     ];
@@ -1587,6 +1603,9 @@ fn year(ui: &mut Ui, sum: &Summary) {
             .size(14.5)
             .color(palette::weak()),
         );
+        if ui.link("Reading activity ›").clicked() {
+            *act = Some(Act::Activity);
+        }
     });
     ui.add_space(10.0);
     let months: Vec<(i32, &str)> = (1..=12)
@@ -1833,7 +1852,7 @@ fn welcome(ui: &mut Ui, act: &mut Option<Act>) {
                 };
                 ui.label(palette::bold_text(text, 18.0).color(palette::strong()));
                 ui.add_space(12.0);
-                if primary(ui, &format!("{FOLDER_OPEN}  Open books…")).clicked() {
+                if primary(ui, &format!("{FOLDER_OPEN}  Add books…")).clicked() {
                     *act = Some(Act::Open);
                 }
             }
@@ -1844,7 +1863,7 @@ fn welcome(ui: &mut Ui, act: &mut Option<Act>) {
         ui.add_space(SECTION);
         let steps: [(&str, &str); 3] = [
             (
-                "Open a book",
+                "Add a book",
                 "Each one is analysed and kept in your Library, with its figures and words.",
             ),
             (
@@ -1894,10 +1913,7 @@ fn welcome(ui: &mut Ui, act: &mut Option<Act>) {
                             *act = Some(Act::Anki);
                         }
                         if ui
-                            .button(icons::rich(
-                                ui,
-                                format!("{LIST_CHECKS} HSK, TOCFL & lists…"),
-                            ))
+                            .button(icons::rich(ui, format!("{LIST_CHECKS} Vocabulary levels…")))
                             .clicked()
                         {
                             *act = Some(Act::Known);

@@ -562,6 +562,7 @@ pub fn sentence_at(s: &[Range<u32>], src: u32) -> usize {
 pub enum Action {
     /// Read from the first sentence of the page shown.
     PlayPage,
+    Preferences,
 }
 
 enum KeyState {
@@ -1391,9 +1392,6 @@ impl Tts {
         {
             self.fetch_voices(s, false);
         }
-        if open && self.cache_size.is_none() {
-            self.measure_cache();
-        }
         egui::Popup::menu(button)
             .id(egui::Id::unique("reader-tts"))
             .open_bool(&mut open)
@@ -1480,67 +1478,18 @@ impl Tts {
                     }
                 }
                 ui.separator();
-                ui.horizontal(|ui| {
-                    ui.label("Read by");
-                    ui.selectable_value(&mut s.source, Source::Azure, "Azure")
-                        .on_hover_text("Microsoft's neural voices, over the internet (your key)");
-                    ui.selectable_value(&mut s.source, Source::Local, "This computer")
-                        .on_hover_text("Qwen3-TTS on your GPU: free and offline, after a one-time download");
-                });
-                if s.source == Source::Local {
-                    self.local_settings(ui, s);
-                } else {
-                egui::Grid::new("reader-tts-grid")
-                    .num_columns(2)
-                    .spacing([12.0, 8.0])
-                    .show(ui, |ui| {
-                        ui.label("Voice");
-                        self.voice_choice(ui, s);
-                        ui.end_row();
-                        ui.label("Voice speed");
-                        let rate_resp = ui.add(
-                            egui::Slider::new(&mut s.rate, -50..=100)
-                                .step_by(5.0)
-                                .custom_formatter(|v, _| {
-                                    if v == 0.0 { "normal".to_owned() } else { format!("{v:+.0} %") }
-                                }),
-                        )
-                        .on_hover_text("Azure reads faster or slower: makes the audio again. For a speed that needs no new audio, use Playback speed");
-                        self.rate_dragging = rate_resp.dragged();
-                        ui.end_row();
-                        ui.label("Region");
-                        let r = ui.add(
-                            egui::TextEdit::singleline(&mut s.region)
-                                .hint_text("e.g. westeurope")
-                                .desired_width(200.0),
-                        );
-                        if r.changed() {
-                            s.region = s.region.trim().to_ascii_lowercase();
+                    ui.horizontal_wrapped(|ui| {
+                        if s.source == Source::Local {
+                            self.quick_voice(ui, s);
+                        } else {
+                            ui.label("Voice");
+                            self.voice_choice(ui, s);
                         }
-                        ui.end_row();
-                        ui.label("Azure key");
-                        self.key_field(ui);
-                        ui.end_row();
                     });
-                if !s.region.is_empty() && !azure::valid_region(&s.region) {
-                    ui.colored_label(
-                        crate::reader::theme::get(ui.ctx()).red,
-                        "A region is a name such as eastus or westeurope.",
-                    );
-                }
-                if let Some((ok, note)) = &self.key_note {
-                    let c = if *ok { ui.visuals().weak_text_color() } else { crate::reader::theme::get(ui.ctx()).red };
-                    ui.colored_label(c, note);
-                }
-                ui.label(
-                    RichText::new(
-                        "The key and region are on your Speech resource's \
-                         “Keys and Endpoint” page in the Azure portal.",
-                    )
-                    .size(12.0)
-                    .weak(),
-                );
-                }
+                    if ui.button("Read aloud settings…").clicked() {
+                        action = Some(Action::Preferences);
+                        close = true;
+                    }
                 ui.separator();
                 if self.ahead_of_time(ui, s, spine, ready) {
                     close = true;
@@ -1854,6 +1803,121 @@ impl Tts {
             }
         }
         self.batch_progress(ui);
+        close
+    }
+
+    pub(super) fn preferences_ui(
+        &mut self,
+        ui: &mut egui::Ui,
+        s: &mut TtsSettings,
+        in_book: bool,
+    ) -> bool {
+        let before = s.clone();
+        self.local.apply_pending_designed(&mut s.local);
+        ui.heading("Read aloud");
+        if !in_book {
+            ui.horizontal_wrapped(|ui| {
+                ui.label("Playback speed");
+                self.playback_slider(ui, s, 120.0);
+            });
+            ui.checkbox(&mut s.pause_for_popup, "Pause while the popup is open");
+            ui.checkbox(
+                &mut s.prefer_duchinese_audio,
+                "Prefer DuChinese recordings when available",
+            );
+        }
+        if s.source == Source::Azure {
+            self.load_key();
+            if self.client_ready(s)
+                && (matches!(self.voices, Voices::None) || self.voices_region != s.region.trim())
+            {
+                self.fetch_voices(s, false);
+            }
+            if !in_book {
+                ui.horizontal(|ui| {
+                    ui.label("Voice for");
+                    ui.selectable_value(&mut self.traditional, false, "Simplified");
+                    ui.selectable_value(&mut self.traditional, true, "Traditional");
+                });
+            }
+        }
+        ui.horizontal(|ui| {
+            ui.label("Read by");
+            ui.selectable_value(&mut s.source, Source::Azure, "Azure")
+                .on_hover_text("Microsoft's neural voices, over the internet (your key)");
+            ui.selectable_value(&mut s.source, Source::Local, "This computer")
+                .on_hover_text(
+                    "Qwen3-TTS on your GPU: free and offline, after a one-time download",
+                );
+        });
+        if s.source == Source::Local {
+            self.local_settings(ui, s);
+        } else {
+            egui::Grid::new("reader-tts-grid")
+                    .num_columns(2)
+                    .spacing([12.0, 8.0])
+                    .show(ui, |ui| {
+                        ui.label("Voice");
+                        self.voice_choice(ui, s);
+                        ui.end_row();
+                        ui.label("Generation speed");
+                        let rate_resp = ui.add(
+                            egui::Slider::new(&mut s.rate, -50..=100)
+                                .step_by(5.0)
+                                .custom_formatter(|v, _| {
+                                    if v == 0.0 { "normal".to_owned() } else { format!("{v:+.0} %") }
+                                }),
+                        )
+                        .on_hover_text("Changes newly generated audio. Use Playback speed to adjust existing recordings.");
+                        self.rate_dragging = rate_resp.dragged();
+                        ui.end_row();
+                        ui.label("Region");
+                        let r = ui.add(
+                            egui::TextEdit::singleline(&mut s.region)
+                                .hint_text("e.g. westeurope")
+                                .desired_width(200.0),
+                        );
+                        if r.changed() {
+                            s.region = s.region.trim().to_ascii_lowercase();
+                        }
+                        ui.end_row();
+                        ui.label("Azure key");
+                        self.key_field(ui);
+                        ui.end_row();
+                    });
+            if !s.region.is_empty() && !azure::valid_region(&s.region) {
+                ui.colored_label(
+                    crate::reader::theme::get(ui.ctx()).red,
+                    "A region is a name such as eastus or westeurope.",
+                );
+            }
+            if let Some((ok, note)) = &self.key_note {
+                let c = if *ok {
+                    ui.visuals().weak_text_color()
+                } else {
+                    crate::reader::theme::get(ui.ctx()).red
+                };
+                ui.colored_label(c, note);
+            }
+            ui.label(
+                RichText::new(
+                    "The key and region are on your Speech resource's \
+                         “Keys and Endpoint” page in the Azure portal.",
+                )
+                .size(12.0)
+                .weak(),
+            );
+        }
+        if !in_book {
+            self.design_window(ui.ctx(), s, 0);
+        }
+        ui.separator();
+        ui.strong("Audio storage");
+        if self.cache_size.is_none() {
+            self.measure_cache();
+        }
+        let local = s.source == Source::Local;
+        let running = self.batch.as_ref().is_some_and(|b| !b.finished());
         let sizes = self.cache_size;
         let mut delete = None;
         egui::Grid::new("reader-tts-saved")
@@ -1876,7 +1940,8 @@ impl Tts {
                 } else {
                     "Delete every book's sentences from Azure"
                 };
-                for (all, what, tip) in [(false, what, tip), (true, "Every book's", every)] {
+                for (all, what, tip) in [(false, what, tip), (true, "All books", every)] {
+                    if !in_book && !all { continue; }
                     ui.label(what);
                     let u = sizes.map(|(b, a)| if all { a } else { b }.of(local));
                     match u {
@@ -1906,11 +1971,19 @@ impl Tts {
             self.delete_cache(all, if local { OPUS } else { MP3 });
         }
         ui.label(
-            RichText::new(format!("Kept in {}", self.dir.display()))
-                .size(12.0)
-                .weak(),
+            RichText::new(format!(
+                "Kept in {}",
+                if in_book {
+                    self.dir.clone()
+                } else {
+                    cache_root()
+                }
+                .display()
+            ))
+            .size(12.0)
+            .weak(),
         );
-        close
+        before != *s
     }
 }
 

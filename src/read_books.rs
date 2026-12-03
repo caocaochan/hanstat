@@ -341,7 +341,7 @@ impl App {
         let mut open = true;
         let mut act: Option<ReadAct> = None;
         let max_inner = crate::palette::popup_max_inner(ctx, crate::palette::popup_bounds(ctx));
-        crate::palette::popup_window(ctx, format!("Mark read: {}", d.title))
+        crate::palette::popup_window(ctx, format!("Mark as read: {}", d.title))
             .id(egui::Id::unique("read_dialog"))
             .open(&mut open)
             .collapsible(false)
@@ -373,10 +373,10 @@ impl App {
                 ui.label(
                     RichText::new(if d.count_words {
                         "These words count as known (\"Word list\") in every book, and the book leaves the reading path; \
-                         it stays in the Library and its Stats. They don't change how books are segmented. \
+                         it stays in the Library and its statistics. They don't change how books are segmented. \
                          Unmarking the book takes them back, except where something else marks them known."
                     } else {
-                        "The book leaves the reading path; it stays in the Library and its Stats. \
+                        "The book leaves the reading path and stays in the Library and its statistics. \
                          None of its words count as known because of it."
                     })
                     .weak()
@@ -392,7 +392,7 @@ impl App {
                     ui.label("to");
                     crate::library_books::day_picker_from(ui, &mut d.finished, "read_finished", b, &tip_b);
                     ui.label(RichText::new("(optional)").weak()).on_hover_text(
-                        "When you read it, if not (only) in 夜读's reader: Library Stats' \
+                        "For reading outside 夜读, the Reading activity chart \
                          \"Characters read over time\" spreads the book's characters evenly over these days, \
                          less what the reader timed. A start alone runs to the day it was marked read; \
                          a finish alone is one day.",
@@ -410,7 +410,7 @@ impl App {
                 }
                 ui.add_space(6.0);
                 ui.horizontal(|ui| {
-                    let label = if d.marked.is_some() { "Save".to_owned() } else { format!("{CHECK} Mark read") };
+                    let label = if d.marked.is_some() { "Save".to_owned() } else { format!("{CHECK} Mark as read") };
                     if ui.add_enabled(dates.is_ok(), egui::Button::new(icons::rich(ui, label))).clicked()
                     {
                         let (mut words, mut added) = (Vec::new(), 0);

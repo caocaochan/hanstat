@@ -124,9 +124,9 @@ fn goal_hover(g: &Goal, d: &Day, listening: bool) -> String {
         s.push_str(" The bar follows whichever is further behind.");
     }
     s.push_str(if listening {
-        " Reading and read aloud in every book count. Set the goal in Stats."
+        " Reading and read aloud in every book count. Set the goal in Statistics."
     } else {
-        " Reading in every book counts; read aloud doesn't. Set the goal in Stats."
+        " Reading in every book counts. Listening is excluded. Set the goal in Statistics."
     });
     s
 }
@@ -728,7 +728,7 @@ impl Reader {
         };
         let left_hover = if listening {
             format!(
-                "This session: {} of listening, {}.\nClick to open Stats.",
+                "This session: {} of listening, {}.\nClick to open Statistics.",
                 mins(time),
                 crate::plural(n, "character")
             )
@@ -942,7 +942,7 @@ impl Reader {
     /// The Stats button and panel in the top bar.
     pub(super) fn stats_menu(&mut self, ui: &mut egui::Ui) {
         let button = ui
-            .selectable_label(self.stats_open, RichText::new("Stats").size(14.0))
+            .selectable_label(self.stats_open, RichText::new("Statistics").size(14.0))
             .on_hover_text("Reading time, characters and speed (P pauses timing)");
         if button.clicked() {
             self.stats_open = !self.stats_open;
@@ -970,6 +970,9 @@ impl Reader {
     }
 
     fn stats_panel(&mut self, ui: &mut egui::Ui) {
+        if ui.link("View full statistics ›").clicked() {
+            self.show_activity = true;
+        }
         let th = super::theme::get(ui.ctx());
         let now = rs::now();
         self.stats_refresh(now);

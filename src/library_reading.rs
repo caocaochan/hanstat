@@ -879,7 +879,7 @@ fn reading_tiles(
                 RichText::new(plural(sum.goal_streak.0, "day")),
                 format!("{words} · longest {}", sum.goal_streak.1),
             )
-            .hover("Days in a row the daily goal was met. Set the goal on Home or in the reader's Stats panel."),
+            .hover("Days in a row the daily goal was met. Set the goal on Home or in Settings → Reading."),
             Some(p) if p.unit == Unit::Day => match rs::goal_in(&sum.goals, p.start) {
                 Some(g) => Tile::new(
                     "Goal",
@@ -902,7 +902,7 @@ fn reading_tiles(
                     format!("longest run {}", longest_run(p.start, upto, met)),
                 ) }
                 .hover(
-                    "Days the daily goal in force then was met. Set the goal on Home or in the reader's Stats panel.",
+                    "Days the daily goal in force then was met. Set the goal on Home or in Settings → Reading.",
                 )
             }
         });
@@ -1264,7 +1264,7 @@ impl App {
                     );
                     if let Some((from, to)) = b.by_hand {
                         hover.push_str(&format!(
-                            "\nRead {} – {} (dates given in Mark read): its characters are spread evenly over those days{}",
+                            "\nRead {} – {} (dates given in Mark as read): its characters are spread evenly over those days{}",
                             rs::date(from),
                             rs::date(to),
                             if b.days.values().any(|d| d.0 > 0.0) {

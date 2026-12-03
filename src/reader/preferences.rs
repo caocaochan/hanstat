@@ -1,0 +1,137 @@
+//! Use the live reader when available, including its per-book voice overrides.
+use super::*;
+
+pub(crate) struct Preferences {
+    settings: Settings,
+    tts: tts::Tts,
+}
+
+impl Preferences {
+    pub(crate) fn new(ctx: &egui::Context) -> Self {
+        Self {
+            settings: Settings::load(),
+            tts: tts::Tts::new(Arc::default(), Vec::new(), false, "", "", ctx),
+        }
+    }
+
+    pub(crate) fn show(&mut self, ui: &mut egui::Ui, audio: bool) -> Result<(), String> {
+        let changed = if audio {
+            self.tts.poll(&self.settings.tts);
+            self.tts.preferences_ui(ui, &mut self.settings.tts, false)
+        } else {
+            navigation_ui(ui, &mut self.settings, true)
+        };
+        if changed {
+            // Reading positions can be reset from another window while this one is open.
+            let mut saved = Settings::load();
+            if audio {
+                saved.tts.clone_from(&self.settings.tts);
+            } else {
+                saved.mouse_wheel = self.settings.mouse_wheel;
+                saved.click_margins = self.settings.click_margins;
+                saved.bottom_bar = self.settings.bottom_bar;
+            }
+            saved.save()?;
+        }
+        Ok(())
+    }
+}
+
+impl Reader {
+    pub(crate) fn preferences_ui(&mut self, ui: &mut egui::Ui, audio: bool) {
+        let persist = self.should_persist();
+        self.dirty |= if audio {
+            if self.imported_voice.is_some() {
+                ui.weak("This book has an imported voice. Choosing another voice replaces that selection.");
+            }
+            self.tts.preferences_ui(ui, &mut self.settings.tts, true)
+        } else {
+            navigation_ui(ui, &mut self.settings, persist)
+        };
+    }
+}
+
+fn navigation_ui(ui: &mut egui::Ui, settings: &mut Settings, persist: bool) -> bool {
+    let before = (
+        settings.mouse_wheel,
+        settings.click_margins,
+        settings.bottom_bar,
+    );
+    ui.heading("Reader");
+    ui.weak("Use Aa in the reader for fonts, layout and highlighting.");
+    egui::Grid::new("reader-navigation")
+        .num_columns(2)
+        .spacing([12.0, 8.0])
+        .show(ui, |ui| {
+            ui.label("Page turning");
+            ui.vertical(|ui| {
+                ui.checkbox(&mut settings.mouse_wheel, "Mouse wheel turns pages")
+                    .on_hover_text("Scroll up/down to go back or forward a page (or VN slide)");
+                ui.add_enabled(
+                    settings.view_mode == vn::ViewMode::Pages,
+                    egui::Checkbox::new(&mut settings.click_margins, "Click margins to turn pages"),
+                )
+                .on_hover_text("Click to the left or right of the pages to go back or forward")
+                .on_disabled_hover_text(
+                    "Visual novel mode has its own Click to advance option in Aa",
+                );
+            });
+            ui.end_row();
+            ui.label("Bottom bar");
+            let bb = &mut settings.bottom_bar;
+            let before_bb = *bb;
+            egui::Grid::new("reader-bottom-bar-grid")
+                .num_columns(2)
+                .spacing([12.0, 4.0])
+                .show(ui, |ui| {
+                    ui.checkbox(&mut bb.page_number, "Page number")
+                        .on_hover_text("Show current page / slide number");
+                    ui.checkbox(&mut bb.goal_bar, "Daily goal bar")
+                        .on_hover_text("Progress hairline along the foot of the pages");
+                    ui.end_row();
+                    ui.checkbox(&mut bb.session_time, "Session time")
+                        .on_hover_text("Time read (or listening / paused status) in this session");
+                    ui.checkbox(&mut bb.chapter_time_left, "Chapter time left")
+                        .on_hover_text("Estimated time left in the current chapter");
+                    ui.end_row();
+                    ui.checkbox(&mut bb.session_chars, "Session characters")
+                        .on_hover_text("Chinese characters read in this session");
+                    ui.checkbox(&mut bb.book_time_left, "Book time left")
+                        .on_hover_text("Estimated time left in the entire book");
+                    ui.end_row();
+                    ui.checkbox(&mut bb.session_speed, "Reading speed")
+                        .on_hover_text("Characters per minute in this session");
+                    ui.checkbox(&mut bb.chapter_chars, "Chapter characters")
+                        .on_hover_text(
+                            "Chinese characters through this page in the chapter, of the chapter's",
+                        );
+                    ui.end_row();
+                    ui.label("");
+                    ui.checkbox(&mut bb.book_chars, "Book characters")
+                        .on_hover_text(
+                            "Chinese characters through this page in the book, of the book's",
+                        );
+                    ui.end_row();
+                });
+            let mut after_bb = *bb;
+            after_bb.page_number = before_bb.page_number;
+            // If user turns on a stats item while the legacy stats master switch was off,
+            // turn the master switch back on so the item appears immediately.
+            if after_bb != before_bb
+                && after_bb.any_stats()
+                && !crate::reading_stats::with(|s| s.settings.live_line)
+            {
+                crate::reading_stats::update_meta(|s| s.settings.live_line = true);
+                if persist {
+                    let _ = crate::reading_stats::save();
+                }
+            }
+            ui.end_row();
+        });
+    before
+        != (
+            settings.mouse_wheel,
+            settings.click_margins,
+            settings.bottom_bar,
+        )
+}

@@ -84,22 +84,22 @@ impl Action {
 
     pub fn label(self) -> &'static str {
         match self {
-            Action::Open => "Open books…",
+            Action::Open => "Add books…",
             Action::Home => "Home",
-            Action::Library => "Show or hide the Library",
+            Action::Library => "Library",
             Action::Filter => "Search box",
             Action::Overview => "Overview tab",
             Action::Characters => "Characters tab",
             Action::Words => "Words tab",
             Action::Sections => "Sections tab",
-            Action::Suggestions => "Names tab",
-            Action::Notes => "Notes & method tab",
-            Action::ReadWords => "Words from reading tab",
+            Action::Suggestions => "Name suggestions tab",
+            Action::Notes => "Book information",
+            Action::ReadWords => "Words learned from reading",
             Action::NextTab => "Next tab",
             Action::PrevTab => "Previous tab",
-            Action::KnownWords => "Known words window",
-            Action::Anki => "Anki window",
-            Action::ForcedWords => "Your names window",
+            Action::KnownWords => "Known words",
+            Action::Anki => "Anki",
+            Action::ForcedWords => "Names & terms",
             Action::Settings => "Settings window",
             Action::CloseWindow => "Close the front window",
             Action::MarkKnown => "Mark the selected word known",
@@ -110,14 +110,13 @@ impl Action {
     pub fn hover(self) -> Option<&'static str> {
         Some(match self {
             Action::Filter => {
-                "In the Characters, Words and Words from reading tabs, their filter or search; in the other tabs, the Words tab's. \
-                 In the Library (or with no book open), its search."
+                "Search the current word or character list, or filter the Library. From other book tabs, open Words."
             }
             Action::NextTab | Action::PrevTab => {
                 "The book's tabs, or the Library's while it is shown."
             }
             Action::CloseWindow => {
-                "The window in front of the others (Anki, Known words, Forced words, Settings, Mark read). \
+                "The window in front of the others (Vocabulary, Settings, Mark as read). \
                  In a text box, the first press leaves the box."
             }
             Action::MarkKnown => "In the Words tab, or unmark it.",
@@ -571,7 +570,7 @@ impl ReaderAction {
             ReaderAction::VnTranslate => "Visual novel: translate / reveal",
             ReaderAction::VnReplay => "Visual novel: replay audio",
             ReaderAction::ToggleSettings => "Appearance menu (Aa)",
-            ReaderAction::ToggleStats => "Stats panel",
+            ReaderAction::ToggleStats => "Statistics panel",
             ReaderAction::CloseReader => "Close reader",
         }
     }

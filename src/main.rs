@@ -2,9 +2,8 @@
 
 use crate::icons::{
     ARROW_CLOCKWISE, ARROW_COUNTER_CLOCKWISE, ARROW_U_UP_LEFT, BOOK_BOOKMARK, BOOK_OPEN, BOOKS,
-    CARDS, CARET_DOWN, CARET_UP, CHECK, DOWNLOAD, EXPORT, FLOPPY_DISK, FOLDER_OPEN, GEAR,
-    HOURGLASS, HOUSE, IMAGE, INFO, LIGHTBULB, LIST_CHECKS, MAGNIFYING_GLASS, MOON, PAUSE_CIRCLE,
-    SUN, WARNING, X,
+    CARET_DOWN, CARET_UP, CHECK, DOWNLOAD, EXPORT, FLOPPY_DISK, FOLDER_OPEN, GEAR, HOURGLASS,
+    HOUSE, INFO, LIGHTBULB, LIST_CHECKS, MAGNIFYING_GLASS, MOON, PAUSE_CIRCLE, SUN, WARNING, X,
 };
 use eframe::egui::{self, Color32, RichText};
 use egui_extras::{Column, TableBuilder};
@@ -42,6 +41,7 @@ mod library_columns;
 mod library_reading;
 mod library_stats;
 mod mascot;
+mod navigation;
 mod palette;
 mod png_report;
 mod portal;
@@ -169,6 +169,11 @@ fn main() -> std::process::ExitCode {
                 app.window_size = ui.window_size.map(egui::Vec2::from);
                 app.window_maximized = ui.window_maximized;
                 app.tab = tab.unwrap_or(ui.tab);
+                app.default_segmenter = SegmenterKind::ALL
+                    .into_iter()
+                    .find(|s| s.label() == ui.default_segmenter)
+                    .unwrap_or_default();
+                app.segmenter = app.default_segmenter;
                 app.history_tab = ui.history_tab;
                 app.history_sort = ui.history_sort;
                 if ui.library_hide_read && app.columns.cols.filter(HistCol::Read).is_none() {
@@ -818,6 +823,8 @@ enum ShortcutTarget {
     Reader(ReaderAction, Option<usize>),
 }
 
+use navigation::{Preferences, Statistics, Vocabulary};
+
 struct App {
     path: Option<PathBuf>,
     /// The segmenter choice.
@@ -830,9 +837,12 @@ struct App {
     forced_set: Arc<HashSet<String>>,
     /// The "Force a word" text box, the Forced words window, and a load/save error.
     force_input: String,
-    forced_window: bool,
-    /// The Suggested words tab lists every forced word, not just the newest few.
-    forced_expanded: bool,
+    vocabulary: Vocabulary,
+    preferences: Preferences,
+    statistics: Statistics,
+    default_segmenter: SegmenterKind,
+    reader_preferences: Option<reader::Preferences>,
+    package_dialog: bool,
     dict_error: Option<String>,
 
     book: Option<Arc<Book>>,
@@ -937,7 +947,7 @@ struct App {
     auto: AutoRefresh,
     /// The Mark read window, while open.
     read_dialog: Option<read_books::ReadDialog>,
-    /// The book's Words from reading tab.
+    /// Search and exclusions in Vocabulary → Words learned from reading.
     read_words: read_words::State,
     /// The words the books read teach together.
     across: read_books::Across,
@@ -968,7 +978,7 @@ struct App {
     suggest_sort: (SuggestCol, bool),
     /// The rows of the Characters and Words tables (filtered and sorted) and what they were made from.
     char_rows: Option<(RowsKey<CharCol>, Arc<Vec<usize>>)>,
-    word_rows: Option<(RowsKey<WordCol>, Arc<Vec<usize>>)>,
+    word_rows: Option<(RowsKey<WordCol>, bool, Arc<Vec<usize>>)>,
     /// Bumped whenever the report or its known-word statuses change.
     report_gen: u64,
     /// The window's inner size once resized by hand, kept between runs;
@@ -1015,9 +1025,8 @@ struct App {
 /// The floating windows, which the Close-window shortcut closes.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Win {
-    Anki,
     Known,
-    Forced,
+    Package,
     Settings,
     Read,
     WhatsNew,
@@ -1030,10 +1039,9 @@ enum Win {
 }
 
 impl Win {
-    const ALL: [Win; 12] = [
-        Win::Anki,
+    const ALL: [Win; 11] = [
+        Win::Package,
         Win::Known,
-        Win::Forced,
         Win::Settings,
         Win::Read,
         Win::WhatsNew,
@@ -1048,9 +1056,8 @@ impl Win {
     /// Its layer: the id given to its `egui::Window`.
     fn layer(self) -> egui::LayerId {
         let id = egui::Id::unique(match self {
-            Win::Anki => "anki-window",
+            Win::Package => "package-dialog",
             Win::Known => "known-window",
-            Win::Forced => "forced-window",
             Win::Settings => "settings-window",
             Win::Read => "read_dialog",
             Win::WhatsNew => whats_new::WINDOW_ID,
@@ -1064,19 +1071,24 @@ impl Win {
         egui::LayerId::new(egui::Order::Middle, id)
     }
 }
-
 /// The book's tabs, in order.
-const TABS: [(Tab, &str); 7] = [
+const TABS: [(Tab, &str); 5] = [
     (Tab::Overview, "Overview"),
-    (Tab::Characters, "Characters"),
     (Tab::Words, "Words"),
+    (Tab::Characters, "Characters"),
     (Tab::Sections, "Sections"),
-    (Tab::Suggestions, "Names"),
-    (Tab::Notes, "Notes & method"),
-    (Tab::ReadWords, "Words from reading"),
+    (Tab::Suggestions, "Name suggestions"),
 ];
 
 impl Tab {
+    fn parent(self) -> Self {
+        match self {
+            Self::ReadWords => Self::Words,
+            Self::Notes => Self::Overview,
+            tab => tab,
+        }
+    }
+
     /// The shortcut that shows it.
     fn action(self) -> Action {
         match self {
@@ -1205,6 +1217,7 @@ struct RowsKey<C> {
 #[serde(default)]
 struct UiState {
     tab: Tab,
+    default_segmenter: String,
     history_tab: HistTab,
     history_sort: (HistCol, bool),
     /// Read only, from builds before the Library's filters: becomes the
@@ -1224,6 +1237,7 @@ impl Default for UiState {
     fn default() -> Self {
         UiState {
             tab: Tab::Overview,
+            default_segmenter: String::new(),
             history_tab: HistTab::Books,
             history_sort: (HistCol::Analysed, true),
             library_hide_read: false,
@@ -1819,22 +1833,26 @@ fn plan_left_out(ui: &mut egui::Ui, books: &[(String, String)], action: &mut Opt
         return;
     }
     ui.separator();
-    ui.label(RichText::new(format!("Left out ({})", fmt_int(books.len() as u64))).weak());
-    egui::ScrollArea::horizontal()
-        .id_salt("plan-left-out")
-        .show(ui, |ui| {
-            ui.horizontal(|ui| {
-                for (id, title) in books {
-                    if ui
-                        .small_button(icons::rich(ui, format!("{ARROW_U_UP_LEFT} {title}")))
-                        .on_hover_text("Put it back on the path")
-                        .clicked()
-                    {
-                        *action = Some(PlanAction::Include(id.clone()));
-                    }
-                }
-            });
-        });
+    ui.collapsing(
+        format!("Excluded books ({})", fmt_int(books.len() as u64)),
+        |ui| {
+            egui::ScrollArea::horizontal()
+                .id_salt("plan-left-out")
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        for (id, title) in books {
+                            if ui
+                                .small_button(icons::rich(ui, format!("{ARROW_U_UP_LEFT} {title}")))
+                                .on_hover_text("Put it back on the path")
+                                .clicked()
+                            {
+                                *action = Some(PlanAction::Include(id.clone()));
+                            }
+                        }
+                    });
+                });
+        },
+    );
 }
 
 enum AnkiMsg {
@@ -1855,7 +1873,6 @@ struct AnkiState {
     /// The selection changed while a job was running: classify again afterwards.
     dirty: bool,
     error: Option<String>,
-    window: bool,
     show_unused_types: bool,
     /// Segmentation used for the current (or running) classification.
     built_with: Option<anki::SegConfig>,
@@ -1864,6 +1881,7 @@ struct AnkiState {
 /// Vocabulary levels and word lists marked known (saved in known.json, known-ko.json, known-ja.json).
 #[derive(Default)]
 struct KnownState {
+    breakdown: Option<navigation::Breakdown>,
     settings: known::Settings,
     error: Option<String>,
     window: bool,
@@ -1997,8 +2015,12 @@ impl Default for App {
             user_words: Vec::new(),
             forced_set: Arc::default(),
             force_input: String::new(),
-            forced_window: false,
-            forced_expanded: false,
+            vocabulary: Vocabulary::default(),
+            preferences: Preferences::default(),
+            statistics: Statistics::default(),
+            default_segmenter: SegmenterKind::Auto,
+            reader_preferences: None,
+            package_dialog: false,
             dict_error: None,
             book: None,
             prep: None,
@@ -2316,11 +2338,13 @@ impl App {
         self.show_history = false;
         self.home = false;
         self.clear_book();
+        self.segmenter = self.default_segmenter;
         self.start_replacing(path, replace, ctx.clone());
     }
 
     /// Let go of the open book's analysis.
     fn clear_book(&mut self) {
+        self.package_dialog = false;
         self.book = None;
         self.prep = None;
         self.report = None;
@@ -2644,6 +2668,7 @@ impl App {
         if self.known.merged_from.as_ref() == Some(&from) {
             return;
         }
+        self.known.breakdown = None;
         self.known.merged = read_books::merged_knowledge(&self.anki, &self.known.settings);
         self.known.merged_from = Some(from);
         self.known.marked_set = Arc::new(self.known.settings.marked.iter().cloned().collect());
@@ -2810,22 +2835,16 @@ impl App {
         }
     }
 
-    fn anki_window(&mut self, ctx: &egui::Context) {
-        let mut open = self.anki.window;
+    fn anki_page(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         let mut changed = false;
         let mut reopen = false;
-        let bounds = palette::popup_bounds(ctx);
-        let max_inner = palette::popup_max_inner(ctx, bounds);
-        egui::Window::new("Anki")
-            .id(egui::Id::unique("anki-window"))
-            .open(&mut open)
-            .resizable(true)
-            .constrain_to(bounds)
-            .default_size([780.0_f32.min(max_inner.x), 680.0_f32.min(max_inner.y)])
-            .min_size([280.0_f32.min(max_inner.x), 220.0_f32.min(max_inner.y)])
-            .max_size(max_inner)
-            .vscroll(false)
-            .show(ctx, |ui| {
+        ui.horizontal_wrapped(|ui| {
+            ui.heading("Anki collection");
+            if ui.button("Set up card creation…").clicked() {
+                self.app_dict.open_card_setup(ctx);
+            }
+        });
+        ui.scope(|ui| {
                 let a = &mut self.anki;
                 changed |= ui
                     .checkbox(&mut a.settings.enabled, "Show known-vocabulary statistics from Anki")
@@ -2887,10 +2906,6 @@ impl App {
                         .map_or_else(|| "Anki's data folder".to_owned(), |b| b.display().to_string());
                     ui.label(format!("No Anki profiles found in {base}. Use Browse… to pick a collection.anki2."));
                 }
-                changed |= ui
-                    .checkbox(&mut a.settings.match_across_scripts, "Match Traditional ↔ Simplified")
-                    .on_hover_text("Fold Traditional characters to Simplified when matching known words, vocabulary lists and books.")
-                    .changed();
                 let Some(info) = a.info.clone() else { return };
                 // Options and results are pinned to the bottom; the deck and
                 // field lists get whatever height is left and scroll inside it.
@@ -3066,7 +3081,6 @@ impl App {
                 });
                 });
             });
-        self.anki.window = open;
         if reopen {
             if let Err(e) = self.anki.settings.save() {
                 self.anki.error = Some(e);
@@ -3156,12 +3170,8 @@ impl App {
             .collect()
     }
 
-    /// Forced words: add by typing, remove one by one or all. Shared by the
-    /// Suggested words tab and the Forced words window. With `collapse`, only
-    /// the newest `FORCED_SHOWN` are listed until the "… N more" button is
-    /// clicked.
-    fn forced_words_ui(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, collapse: bool) {
-        const FORCED_SHOWN: usize = 5;
+    /// Edit the dictionary shared by all analyses.
+    fn forced_words_ui(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         let busy = self.job.is_some();
         let mut words = self.user_words.clone();
         ui.horizontal_wrapped(|ui| {
@@ -3200,14 +3210,8 @@ impl App {
         if !self.user_words.is_empty() {
             ui.horizontal_wrapped(|ui| {
                 let n = self.user_words.len();
-                ui.label(format!("Your names ({n}):"));
-                // Newest are appended last, so a collapsed list shows the tail.
-                let hidden = if collapse && !self.forced_expanded {
-                    n.saturating_sub(FORCED_SHOWN)
-                } else {
-                    0
-                };
-                for w in &self.user_words[hidden..] {
+                ui.label(format!("Names & terms ({n}):"));
+                for w in &self.user_words {
                     let b = egui::Button::new(icons::rich(ui, format!("{w} {X}"))).small();
                     if ui
                         .add_enabled(!busy, b)
@@ -3217,20 +3221,6 @@ impl App {
                         words.retain(|x| x != w);
                     }
                 }
-                if hidden > 0 {
-                    if ui
-                        .add(egui::Button::new(format!("… {hidden} more")).small())
-                        .on_hover_text("Show all your names (the newest are shown)")
-                        .clicked()
-                    {
-                        self.forced_expanded = true;
-                    }
-                } else if collapse
-                    && n > FORCED_SHOWN
-                    && ui.add(egui::Button::new("Show fewer").small()).clicked()
-                {
-                    self.forced_expanded = false;
-                }
             });
         }
         if let Some(e) = &self.dict_error {
@@ -3239,23 +3229,21 @@ impl App {
         self.set_user_words(words, ctx);
     }
 
-    fn forced_window(&mut self, ctx: &egui::Context) {
-        let mut open = self.forced_window;
-        let max_w = palette::popup_max_inner(ctx, palette::popup_bounds(ctx)).x;
-        palette::popup_window(ctx, "Your names")
-            .id(egui::Id::unique("forced-window"))
-            .open(&mut open)
-            .default_width(420.0_f32.min(max_w))
-            .show(ctx, |ui| {
-                ui.label(
+    fn names_page(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        ui.heading("Names & terms");
+        if !self.user_words.is_empty()
+            && ui.button("Export dictionary (TXT)…").clicked()
+            && let Some(message) = save("dictionary.txt", "txt", self.user_words.join("\n") + "\n")
+        {
+            self.toast = Some((message, ui.input(|i| i.time) + 3.0));
+        }
+        ui.label(
                     "Each name always counts as one word and is left out of the difficulty, in every book. \
                      Add the names and terms 夜读 cuts apart or glues to the next word (蒋舸没, 蒋舸问). \
-                     The Names tab suggests them for the open book. Saved between runs.",
+                     The Name suggestions tab suggests them for the open book. Saved between runs.",
                 );
-                ui.add_space(4.0);
-                self.forced_words_ui(ui, ctx, false);
-            });
-        self.forced_window &= open;
+        ui.add_space(4.0);
+        self.forced_words_ui(ui, ctx);
     }
 
     /// Status-bar part of the updater: download progress, then a restart button.
@@ -3313,15 +3301,13 @@ impl App {
         }
     }
 
-    /// The version label at the right of the status bar, with update settings.
-    fn version_menu(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
-        ui.menu_button(
-            RichText::new(update::version_string()).weak(),
-            |ui| {
-                if let Some(reason) = &self.updater.disabled {
-                    ui.label(RichText::new(reason).weak());
-                } else {
-                    if ui
+    fn about_page(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        ui.heading(format!("夜读 {}", update::version_string()));
+        ui.label("Licensed under MIT or Apache 2.0");
+        if let Some(reason) = &self.updater.disabled {
+            ui.label(RichText::new(reason).weak());
+        } else {
+            if ui
                         .checkbox(
                             &mut self.updater.settings.auto_update,
                             "Install updates automatically",
@@ -3332,50 +3318,47 @@ impl App {
                     {
                         self.set_error("settings", e);
                     }
-                    let busy = self.updater.busy();
-                    if ui
-                        .add_enabled(!busy, egui::Button::new("Check for updates now"))
-                        .clicked()
-                    {
-                        self.updater.check(ctx, self.updater.settings.auto_update);
-                    }
-                    match self.updater.phase() {
-                        UpdatePhase::Idle => {}
-                        UpdatePhase::Checking => {
-                            ui.horizontal(|ui| {
-                                palette::spinner(ui);
-                                ui.label("Checking…");
-                            });
-                        }
-                        UpdatePhase::UpToDate => {
-                            ui.label("夜读 is up to date.");
-                        }
-                        UpdatePhase::Available(rel) => {
-                            ui.label(format!("{} is available.", rel.tag));
-                        }
-                        UpdatePhase::Downloading { tag, .. } => {
-                            ui.label(format!("Downloading {tag}…"));
-                        }
-                        UpdatePhase::Installed(rel) => {
-                            ui.label(format!("{} is installed; restart to use it.", rel.tag));
-                        }
-                        UpdatePhase::Failed(e) => {
-                            ui.colored_label(palette::warn(), e);
-                        }
-                    }
+            let busy = self.updater.busy();
+            if ui
+                .add_enabled(!busy, egui::Button::new("Check for updates now"))
+                .clicked()
+            {
+                self.updater.check(ctx, self.updater.settings.auto_update);
+            }
+            match self.updater.phase() {
+                UpdatePhase::Idle => {}
+                UpdatePhase::Checking => {
+                    ui.horizontal(|ui| {
+                        palette::spinner(ui);
+                        ui.label("Checking…");
+                    });
                 }
-                ui.separator();
-                if ui
-                    .button("Changelog")
-                    .on_hover_text("What changed in every release, newest first.")
-                    .clicked()
-                {
-                    self.whats_new = Some(whats_new::WhatsNew::all());
-                    ui.close();
+                UpdatePhase::UpToDate => {
+                    ui.label("夜读 is up to date.");
                 }
-                ui.hyperlink_to("Releases on GitHub", update::RELEASES_PAGE);
-            },
-        );
+                UpdatePhase::Available(rel) => {
+                    ui.label(format!("{} is available.", rel.tag));
+                }
+                UpdatePhase::Downloading { tag, .. } => {
+                    ui.label(format!("Downloading {tag}…"));
+                }
+                UpdatePhase::Installed(rel) => {
+                    ui.label(format!("{} is installed; restart to use it.", rel.tag));
+                }
+                UpdatePhase::Failed(e) => {
+                    ui.colored_label(palette::warn(), e);
+                }
+            }
+        }
+        ui.separator();
+        if ui
+            .button("Changelog")
+            .on_hover_text("What changed in every release, newest first.")
+            .clicked()
+        {
+            self.whats_new = Some(whats_new::WhatsNew::all());
+        }
+        ui.hyperlink_to("Releases on GitHub", update::RELEASES_PAGE);
     }
 
     /// Whether writing-style ratings are on (and can run here).
@@ -3527,79 +3510,122 @@ impl App {
         }
     }
 
-    /// The Settings window, opened with ⚙ at the right of the status bar.
+    /// The Settings window, opened with ⚙ at the right of the toolbar.
     fn settings_window(&mut self, ctx: &egui::Context) {
         let mut open = self.settings_window;
         let max_inner = palette::popup_max_inner(ctx, palette::popup_bounds(ctx));
         palette::popup_window(ctx, "Settings")
             .id(egui::Id::unique("settings-window"))
             .open(&mut open)
-            .default_width(680.0_f32.min(max_inner.x))
+            .scroll(false)
+            .default_width(930.0_f32.min(max_inner.x))
             .min_width(palette::text_min_width(ctx, 480.0, max_inner.x))
             .default_height((max_inner.y * 0.85).min(680.0))
             .show(ctx, |ui| {
-            ui.strong("Appearance");
-            ui.horizontal(|ui| {
-                ui.label("Theme");
-                let mut theme = self.settings.theme;
-                for (t, label) in [
-                    (settings::Theme::System, "System"),
-                    (settings::Theme::Light, "Light"),
-                    (settings::Theme::Dark, "Dark"),
-                ] {
-                    ui.selectable_value(&mut theme, t, label);
+                navigation::category(ui, &mut self.preferences, Preferences::PAGES);
+                if self.preferences != Preferences::Shortcuts {
+                    self.shortcut_capture = None;
                 }
-                if theme != self.settings.theme {
-                    self.set_theme(ctx, theme);
-                }
+                egui::ScrollArea::both()
+                    .auto_shrink(false)
+                    .id_salt(self.preferences)
+                    .show(ui, |ui| self.preference_page(ui, ctx));
             });
-            ui.horizontal(|ui| {
-                ui.label("UI font size");
-                let now = self.settings.text_scale();
-                let mut percent = (self.ui_text_draft.unwrap_or(now) * 100.0).round();
-                let (lo, hi) = (*settings::UI_TEXT.start(), *settings::UI_TEXT.end());
-                // Applied on release: the slider would move under the pointer.
-                let slider = egui::Slider::new(&mut percent, lo * 100.0..=hi * 100.0)
-                    .step_by(5.0)
-                    .fixed_decimals(0)
-                    .suffix("%")
-                    .update_while_editing(false);
-                let mut changed = ui.add(slider).changed();
-                if ui
-                    .add_enabled(percent != 100.0, egui::Button::new("Reset"))
-                    .clicked()
-                {
-                    percent = 100.0;
-                    changed = true;
-                }
-                if changed {
-                    self.ui_text_draft = Some(percent / 100.0);
-                    ui.ctx().request_repaint();
-                }
-            });
-            ui.label(
-                RichText::new(
-                    "Text only: icons, covers and pictures keep their size. \
-                     Book text in the reader has its own size, under Aa.",
-                )
-                .weak()
-                .small(),
-            );
-            ui.separator();
-            egui::CollapsingHeader::new(RichText::new("Popup dictionary").strong())
-                .id_salt("popup-dictionary")
-                .show(ui, |ui| {
-                    ui.label(
+        self.settings_window &= open;
+    }
+
+    fn preference_page(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        match self.preferences {
+            Preferences::Appearance => self.appearance_preferences(ui, ctx),
+            Preferences::Analysis => self.analysis_preferences(ui, ctx),
+            Preferences::Reading => self.reading_preferences(ui, ctx),
+            Preferences::Path => self.path_preferences(ui),
+            Preferences::Dictionary => {
+                ui.heading("Popup dictionary");
+                ui.label(
                         RichText::new(
                             "Works everywhere in the app and reader: hold the lookup key over any word (or rest the pointer with no key).",
                         )
                         .weak()
                         .small(),
                     );
-                    self.app_dict.settings_section_ui(ui, self.reader.is_some());
-                });
-            ui.separator();
-            ui.strong("Mascot");
+                self.app_dict.settings_section_ui(ui, self.reader.is_some());
+            }
+            Preferences::Shortcuts => self.shortcuts_ui(ui),
+            Preferences::Storage => self.storage_page(ui),
+            Preferences::About => self.about_page(ui, ctx),
+            Preferences::Method => {
+                ui.heading("How analysis works");
+                for line in METHOD {
+                    ui.label(format!("• {line}"));
+                }
+            }
+            Preferences::Reader | Preferences::Audio => {
+                let audio = self.preferences == Preferences::Audio;
+                if let Some(r) = &mut self.reader {
+                    r.preferences_ui(ui, audio);
+                } else if let Err(err) = self
+                    .reader_preferences
+                    .get_or_insert_with(|| reader::Preferences::new(ctx))
+                    .show(ui, audio)
+                {
+                    self.set_error("reader", err);
+                }
+            }
+            Preferences::System => self.system_preferences(ui, ctx),
+        }
+    }
+
+    fn appearance_preferences(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        ui.strong("Appearance");
+        ui.horizontal(|ui| {
+            ui.label("Theme");
+            let mut theme = self.settings.theme;
+            for (t, label) in [
+                (settings::Theme::System, "System"),
+                (settings::Theme::Light, "Light"),
+                (settings::Theme::Dark, "Dark"),
+            ] {
+                ui.selectable_value(&mut theme, t, label);
+            }
+            if theme != self.settings.theme {
+                self.set_theme(ctx, theme);
+            }
+        });
+        ui.horizontal(|ui| {
+            ui.label("UI font size");
+            let now = self.settings.text_scale();
+            let mut percent = (self.ui_text_draft.unwrap_or(now) * 100.0).round();
+            let (lo, hi) = (*settings::UI_TEXT.start(), *settings::UI_TEXT.end());
+            // Applied on release: the slider would move under the pointer.
+            let slider = egui::Slider::new(&mut percent, lo * 100.0..=hi * 100.0)
+                .step_by(5.0)
+                .fixed_decimals(0)
+                .suffix("%")
+                .update_while_editing(false);
+            let mut changed = ui.add(slider).changed();
+            if ui
+                .add_enabled(percent != 100.0, egui::Button::new("Reset"))
+                .clicked()
+            {
+                percent = 100.0;
+                changed = true;
+            }
+            if changed {
+                self.ui_text_draft = Some(percent / 100.0);
+                ui.ctx().request_repaint();
+            }
+        });
+        ui.label(
+            RichText::new(
+                "Text only: icons, covers and pictures keep their size. \
+                     Book text in the reader has its own size, under Aa.",
+            )
+            .weak()
+            .small(),
+        );
+        ui.separator();
+        ui.collapsing("Mascot", |ui| {
             ui.horizontal(|ui| {
                 let mut changed = ui
                     .checkbox(&mut self.settings.mascot, "Show the mascot")
@@ -3723,24 +3749,39 @@ impl App {
                     }
                 });
             });
-            ui.separator();
-            ui.strong("Counting");
-            if ui
-                .checkbox(
-                    &mut self.settings.skip_hapax,
-                    "Leave out words that occur only once",
-                )
-                .changed()
-            {
-                if let Err(e) = self.settings.save() {
-                    self.set_error("settings", e);
-                }
-                // The open book now; the reading path and Library statistics
-                // rebuild on their own (their key has the setting), and the
-                // other books' rows are updated in the background.
-                self.refresh_anki_coverage(ctx);
+            });
+    }
+
+    fn analysis_preferences(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        ui.horizontal_wrapped(|ui| {
+            ui.label("Default segmenter for new analyses");
+            egui::ComboBox::from_id_salt("default-segmenter")
+                .selected_text(self.default_segmenter.label())
+                .show_ui(ui, |ui| {
+                    for k in SegmenterKind::ALL {
+                        ui.selectable_value(&mut self.default_segmenter, k, k.label())
+                            .on_hover_text(k.description());
+                    }
+                });
+        });
+        ui.separator();
+        ui.strong("Counting rules");
+        if ui
+            .checkbox(
+                &mut self.settings.skip_hapax,
+                "Leave out words that occur only once",
+            )
+            .changed()
+        {
+            if let Err(e) = self.settings.save() {
+                self.set_error("settings", e);
             }
-            ui.label(
+            // The open book now; the reading path and Library statistics
+            // rebuild on their own (their key has the setting), and the
+            // other books' rows are updated in the background.
+            self.refresh_anki_coverage(ctx);
+        }
+        ui.label(
                 RichText::new(
                     "This applies to known and unknown word counts, difficulty, Reading path and Library vocabulary statistics. \
                      A book's total and unique word counts and its Overview coverage table include every word.",
@@ -3748,49 +3789,55 @@ impl App {
                 .weak()
                 .small(),
             );
-            ui.add_space(6.0);
-            let llm_seg_supported = hanstat::seg_llm::supported();
-            let mut llm_seg = self.settings.llm_segmentation;
-            ui.add_enabled(
+        ui.add_space(6.0);
+        let llm_seg_supported = hanstat::seg_llm::supported();
+        let mut llm_seg = self.settings.llm_segmentation;
+        ui.add_enabled(
                 llm_seg_supported,
                 egui::Checkbox::new(&mut llm_seg, "Refine word segmentation with a local AI model"),
             )
             .on_disabled_hover_text(
                 "llama.cpp, which runs the model, has no build for this platform (only Windows x64, macOS on Apple silicon and Linux x86-64).",
             );
-            if llm_seg != self.settings.llm_segmentation {
-                self.settings.llm_segmentation = llm_seg;
-                if let Err(e) = self.settings.save() {
-                    self.set_error("settings", e);
-                }
-                self.rerun(ctx, false);
+        if llm_seg != self.settings.llm_segmentation {
+            self.settings.llm_segmentation = llm_seg;
+            if let Err(e) = self.settings.save() {
+                self.set_error("settings", e);
             }
-            let now_seg = ui.input(|i| i.time);
-            let seg_dl_id = egui::Id::unique("settings_seg_llm_dl_size");
-            let seg_dl = match ui.ctx().data(|d| d.get_temp::<(f64, u64)>(seg_dl_id)) {
-                Some((t, v)) if now_seg - t < 2.0 => v,
-                _ => {
-                    let v = hanstat::seg_llm::download_size();
-                    ui.ctx().data_mut(|d| d.insert_temp(seg_dl_id, (now_seg, v)));
-                    v
-                }
-            };
-            let seg_note = if seg_dl > 0 {
-                format!(
-                    "Confirms book-specific names before segmenting and splits leftover non-dictionary fragments or glued phrases afterwards; results are cached per book. \
-                     First use downloads llama.cpp and Qwen3.5-4B ({:.1} GB, shared with Writing style). Runs on your GPU if available (~5–15 seconds per book), otherwise slower on CPU.",
-                    seg_dl as f64 / 1e9
-                )
-            } else {
+            self.rerun(ctx, false);
+        }
+        let now_seg = ui.input(|i| i.time);
+        let seg_dl_id = egui::Id::unique("settings_seg_llm_dl_size");
+        let seg_dl = match ui.ctx().data(|d| d.get_temp::<(f64, u64)>(seg_dl_id)) {
+            Some((t, v)) if now_seg - t < 2.0 => v,
+            _ => {
+                let v = hanstat::seg_llm::download_size();
+                ui.ctx()
+                    .data_mut(|d| d.insert_temp(seg_dl_id, (now_seg, v)));
+                v
+            }
+        };
+        let seg_note = if seg_dl > 0 {
+            format!(
                 "Confirms book-specific names before segmenting and splits leftover non-dictionary fragments or glued phrases afterwards; results are cached per book. \
+                     First use downloads llama.cpp and Qwen3.5-4B ({:.1} GB, shared with Writing style). Runs on your GPU if available (~5–15 seconds per book), otherwise slower on CPU.",
+                seg_dl as f64 / 1e9
+            )
+        } else {
+            "Confirms book-specific names before segmenting and splits leftover non-dictionary fragments or glued phrases afterwards; results are cached per book. \
                  Uses the same local Qwen3.5-4B model as Writing style (already downloaded; ~5–15 seconds per book on GPU)."
                     .to_owned()
-            };
-            ui.label(RichText::new(seg_note).weak().small());
-            ui.separator();
-            ui.strong("Reading speed");
-            let measured = reading_stats::measured_now();
-            egui::Grid::new("speeds").num_columns(2).spacing([12.0, 4.0]).show(ui, |ui| {
+        };
+        ui.label(RichText::new(seg_note).weak().small());
+        self.style_preferences(ui);
+    }
+
+    fn reading_preferences(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        self.goal_settings(ui, ctx);
+        ui.separator();
+        ui.strong("Reading speed");
+        let measured = reading_stats::measured_now();
+        egui::Grid::new("speeds").num_columns(2).spacing([12.0, 4.0]).show(ui, |ui| {
                 let s = &mut self.settings;
                 let mut changed = false;
                 ui.label("Chinese");
@@ -3809,7 +3856,7 @@ impl App {
                             .on_disabled_hover_text("Measured in the reader: characters read ÷ minutes read over the last 30 days");
                     }
                     changed |= ui
-                        .checkbox(&mut s.cpm_by_hand, "Override")
+                        .checkbox(&mut s.cpm_by_hand, "Use manual reading speed")
                         .on_hover_text(match measured {
                             Some(v) => format!("Use a speed set here instead of the {v:.0} chars/min measured in the reader"),
                             None => "Use the speed set here even once your speed is measured in the reader".to_owned(),
@@ -3830,93 +3877,118 @@ impl App {
                     self.settings_unsaved = true;
                 }
             });
-            ui.label(
+        ui.label(
                 RichText::new(
                     "For the reading times in the Library and on each book's Overview, where a book's speed can be changed on its own to try another, and for the time left in the reader.",
                 )
                 .weak()
                 .small(),
             );
-            ui.separator();
-            ui.strong("Reading stats");
-            let mut listening = reading_stats::with(|s| s.settings.goal_listening);
-            if ui
-                .checkbox(&mut listening, "Count listening (read aloud) as reading time")
-                .changed()
-            {
-                reading_stats::update_meta(|s| s.settings.goal_listening = listening);
-                if let Err(e) = reading_stats::save() {
-                    self.set_error("reading stats", e);
-                }
+        ui.separator();
+        ui.strong("Reading stats");
+        let mut listening = reading_stats::with(|s| s.settings.goal_listening);
+        if ui
+            .checkbox(
+                &mut listening,
+                "Count listening (read aloud) as reading time",
+            )
+            .changed()
+        {
+            reading_stats::update_meta(|s| s.settings.goal_listening = listening);
+            if let Err(e) = reading_stats::save() {
+                self.set_error("reading stats", e);
             }
-            ui.label(
+        }
+        ui.label(
                 RichText::new(
                     "Time and characters while read aloud plays count toward the daily goal and its streak, \
-                     in the reader, on Home and in Library Stats. Reading speed leaves them out either way.",
+                     in the reader, on Home and in Reading activity. Reading speed leaves them out either way.",
                 )
                 .weak()
                 .small(),
             );
-            let any = reading_stats::with(|s| !s.books.is_empty());
-            if ui
-                .add_enabled(any, egui::Button::new("Reset all reading stats…"))
-                .on_hover_text("Every book's reading time, characters, days and sessions")
-                .on_disabled_hover_text("Nothing has been read in the reader yet")
-                .clicked()
-            {
-                self.reset_stats = true;
+        ui.separator();
+        ui.strong("Data management");
+        let any = reading_stats::with(|s| !s.books.is_empty());
+        if ui
+            .add_enabled(
+                any && self.reader.is_none(),
+                egui::Button::new("Reset all reading stats…"),
+            )
+            .on_hover_text("Every book's reading time, characters, days and sessions")
+            .on_disabled_hover_text(if self.reader.is_some() {
+                "Close the reader before resetting reading history."
+            } else {
+                "No reading history yet."
+            })
+            .clicked()
+        {
+            self.reset_stats = true;
+        }
+    }
+
+    fn path_preferences(&mut self, ui: &mut egui::Ui) {
+        self.learning_defaults(ui);
+        ui.separator();
+        ui.strong("Reading path");
+        ui.horizontal_wrapped(|ui| {
+            ui.label("Exclude DuChinese content");
+            let out = &mut self.plan.settings.duchinese_out;
+            let mut changed = false;
+            for (v, label, hover) in [
+                (
+                    plan::DuChineseOut::Nothing,
+                    "Nothing",
+                    "Every DuChinese import is on the path",
+                ),
+                (
+                    plan::DuChineseOut::Articles,
+                    "Articles",
+                    "Single articles stay off the path; stories and courses are on it",
+                ),
+                (
+                    plan::DuChineseOut::All,
+                    "Everything",
+                    "No DuChinese import is on the path",
+                ),
+            ] {
+                changed |= ui.radio_value(out, v, label).on_hover_text(hover).changed();
             }
-            ui.separator();
-            ui.strong("Reading path");
-            ui.horizontal_wrapped(|ui| {
-                ui.label("Keep off the path from DuChinese:");
-                let out = &mut self.plan.settings.duchinese_out;
-                let mut changed = false;
-                for (v, label, hover) in [
-                    (plan::DuChineseOut::Nothing, "Nothing", "Every DuChinese import is on the path"),
-                    (
-                        plan::DuChineseOut::Articles,
-                        "Articles",
-                        "Single articles stay off the path; stories and courses are on it",
-                    ),
-                    (plan::DuChineseOut::All, "Everything", "No DuChinese import is on the path"),
-                ] {
-                    changed |= ui.radio_value(out, v, label).on_hover_text(hover).changed();
-                }
-                if changed && let Err(e) = self.plan.settings.save() {
-                    self.plan.error = Some(e);
-                }
-            });
-            ui.label(
+            if changed && let Err(e) = self.plan.settings.save() {
+                self.plan.error = Some(e);
+            }
+        });
+        ui.label(
                 RichText::new(
-                    "Books kept off stay in the Library and its Stats, and can still be opened and marked read.",
+                    "Excluded books stay in the Library and its statistics. You can still read them and mark them as read.",
                 )
                 .weak()
                 .small(),
             );
-            ui.separator();
-            self.shortcuts_ui(ui);
-            ui.separator();
-            ui.strong("Writing style");
-            let supported = style::supported();
-            let mut on = self.settings.writing_style;
-            ui.add_enabled(
+    }
+
+    fn style_preferences(&mut self, ui: &mut egui::Ui) {
+        ui.separator();
+        ui.strong("Writing style analysis");
+        let supported = style::supported();
+        let mut on = self.settings.writing_style;
+        ui.add_enabled(
                 supported,
                 egui::Checkbox::new(&mut on, "Rate writing style with a local AI model"),
             )
             .on_disabled_hover_text(
                 "llama.cpp, which runs the model, has no build for this platform (only Windows x64, macOS on Apple silicon and Linux x86-64).",
             );
-            if on != self.settings.writing_style {
-                self.settings.writing_style = on;
-                if let Err(e) = self.settings.save() {
-                    self.set_error("settings", e);
-                }
-                if !on {
-                    self.style.stop();
-                }
+        if on != self.settings.writing_style {
+            self.settings.writing_style = on;
+            if let Err(e) = self.settings.save() {
+                self.set_error("settings", e);
             }
-            ui.label(
+            if !on {
+                self.style.stop();
+            }
+        }
+        ui.label(
                 RichText::new(
                     "Rates how hard a book's prose is to read when you know its words \
                      (sentence structure, written and classical register, rhetoric and description, what you must infer) \
@@ -3926,18 +3998,18 @@ impl App {
                 .weak()
                 .small(),
             );
-            let now_t = ui.input(|i| i.time);
-            let dl_id = egui::Id::unique("settings_style_dl_size");
-            let dl = match ui.ctx().data(|d| d.get_temp::<(f64, u64)>(dl_id)) {
-                Some((t, v)) if now_t - t < 2.0 => v,
-                _ => {
-                    let v = style::download_size();
-                    ui.ctx().data_mut(|d| d.insert_temp(dl_id, (now_t, v)));
-                    v
-                }
-            };
-            if dl > 0 {
-                ui.label(
+        let now_t = ui.input(|i| i.time);
+        let dl_id = egui::Id::unique("settings_style_dl_size");
+        let dl = match ui.ctx().data(|d| d.get_temp::<(f64, u64)>(dl_id)) {
+            Some((t, v)) if now_t - t < 2.0 => v,
+            _ => {
+                let v = style::download_size();
+                ui.ctx().data_mut(|d| d.insert_temp(dl_id, (now_t, v)));
+                v
+            }
+        };
+        if dl > 0 {
+            ui.label(
                     RichText::new(format!(
                         "First use downloads llama.cpp and the Qwen3.5-4B model ({:.1} GB). They run on this computer, \
                          on the GPU if it has one (about 5 seconds a book with 4 GB or more of graphics memory; \
@@ -3948,265 +4020,277 @@ impl App {
                     .weak()
                     .small(),
                 );
-            }
-            // Only with Writing style on; the System section below shows either way.
-            if self.style_on() {
-                let hover = format!(
-                    "The weight works on the model's own rating (1 plain – 9 near classical Chinese, shown with {INFO} on a book's \
+        }
+        // Only with Writing style on; the System section below shows either way.
+        if self.style_on() {
+            let hover = format!(
+                "The weight works on the model's own rating (1 plain – 9 near classical Chinese, shown with {INFO} on a book's \
                      Difficulty tile), not on the percentage, which only compares the books of your Library. A book rated a point \
                      above typical ({:.2}) counts as this many points less of its running words known, for its difficulty and in the \
                      reading path (whose target rises by as much); one rated below typical, as more. \
                      0 shows the rating without counting it. Not measured: {} is a judgment.",
-                    style::TYPICAL,
-                    style::DEFAULT_WEIGHT
-                );
-                ui.horizontal_wrapped(|ui| {
-                    ui.label("Weight").on_hover_text(icons::rich(ui, hover.as_str()));
-                    let mut weight = self.style_weight_draft.unwrap_or(self.settings.style_weight);
-                    if ui
-                        .add(
-                            egui::DragValue::new(&mut weight)
-                                .range(0.0..=10.0)
-                                .speed(0.05)
-                                .max_decimals(1)
-                                .suffix(" % known per point of the model's rating"),
-                        )
-                        .on_hover_text(icons::rich(ui, hover.as_str()))
-                        .changed()
-                    {
-                        self.style_weight_draft = Some(weight);
-                        ui.ctx().request_repaint();
-                    }
-                });
-                ui.separator();
-                let books = &self.history.entries;
-                let rated = books.iter().filter(|e| self.style.store.get(&e.id).is_some()).count();
-                ui.label(format!("Books rated: {} of {}", fmt_int(rated as u64), fmt_int(books.len() as u64)));
-                if let Some(place) = self.style.rater.as_ref().and_then(|r| r.placement()) {
-                    ui.label(RichText::new(format!("The model runs with {place}.")).weak())
+                style::TYPICAL,
+                style::DEFAULT_WEIGHT
+            );
+            ui.horizontal_wrapped(|ui| {
+                ui.label("Weight")
+                    .on_hover_text(icons::rich(ui, hover.as_str()));
+                let mut weight = self
+                    .style_weight_draft
+                    .unwrap_or(self.settings.style_weight);
+                if ui
+                    .add(
+                        egui::DragValue::new(&mut weight)
+                            .range(0.0..=10.0)
+                            .speed(0.05)
+                            .max_decimals(1)
+                            .suffix(" % known per point of the model's rating"),
+                    )
+                    .on_hover_text(icons::rich(ui, hover.as_str()))
+                    .changed()
+                {
+                    self.style_weight_draft = Some(weight);
+                    ui.ctx().request_repaint();
+                }
+            });
+            ui.separator();
+            let books = &self.history.entries;
+            let rated = books
+                .iter()
+                .filter(|e| self.style.store.get(&e.id).is_some())
+                .count();
+            ui.label(format!(
+                "Books rated: {} of {}",
+                fmt_int(rated as u64),
+                fmt_int(books.len() as u64)
+            ));
+            if let Some(place) = self.style.rater.as_ref().and_then(|r| r.placement()) {
+                ui.label(RichText::new(format!("The model runs with {place}.")).weak())
                         .on_hover_text(
                             "llama.cpp puts as many of the model's layers on the graphics card as its free memory holds, \
                              keeping 1 GB for 夜读's window and the desktop, and runs the rest on the CPU. \
                              More on the card is faster; the ratings are the same either way.",
                         );
-                }
-                if let Some(style::Phase::WaitingForMemory(why)) =
-                    self.style.rater.as_ref().map(|r| r.phase())
-                {
-                    ui.colored_label(
-                        palette::warn(),
-                        format!("Waiting for free memory: {why}. Closing other programs helps."),
-                    );
-                }
-                if let Some(mode) = self
-                    .style
-                    .rater
-                    .as_ref()
-                    .map(|r| r.mode())
-                    .filter(|&m| m != style::Mode::Gpu)
-                {
-                    ui.label(
-                        RichText::new(format!(
-                            "llama.cpp runs {}: it crashed with faster settings on this computer.",
-                            mode.describe()
-                        ))
-                        .weak(),
-                    )
-                    .on_hover_text(
-                        "Kept until llama.cpp is updated. The log has the crash. \
-                         Seen with AMD's Vulkan driver on an RX 7600 XT.",
-                    );
-                }
-                let skipped: Vec<String> = books
-                    .iter()
-                    .filter_map(|e| self.style.skipped.get(&e.id).map(|w| format!("{}: {w}", e.title)))
-                    .collect();
-                if !skipped.is_empty() {
-                    ui.label(RichText::new(format!("{} could not be rated.", plural(skipped.len() as u64, "book"))).weak())
-                        .on_hover_text(skipped.join("\n"));
-                }
-                let phase = self.style.rater.as_ref().map(|r| r.phase());
-                let failed = matches!(
-                    phase,
-                    Some(style::Phase::Failed(_) | style::Phase::Paused(_))
+            }
+            if let Some(style::Phase::WaitingForMemory(why)) =
+                self.style.rater.as_ref().map(|r| r.phase())
+            {
+                ui.colored_label(
+                    palette::warn(),
+                    format!("Waiting for free memory: {why}. Closing other programs helps."),
                 );
-                if let Some(style::Phase::Failed(e) | style::Phase::Paused(e)) = &phase {
-                    ui.colored_label(palette::warn(), e);
-                }
-                let unrated = books.len() - rated;
-                // Busy: the books without a rating are already waiting their turn.
-                // (Downloading or starting counts too: stopping then would wait for it.)
-                let busy = !failed
+            }
+            if let Some(mode) = self
+                .style
+                .rater
+                .as_ref()
+                .map(|r| r.mode())
+                .filter(|&m| m != style::Mode::Gpu)
+            {
+                ui.label(
+                    RichText::new(format!(
+                        "llama.cpp runs {}: it crashed with faster settings on this computer.",
+                        mode.describe()
+                    ))
+                    .weak(),
+                )
+                .on_hover_text(
+                    "Kept until llama.cpp is updated. The log has the crash. \
+                         Seen with AMD's Vulkan driver on an RX 7600 XT.",
+                );
+            }
+            let skipped: Vec<String> = books
+                .iter()
+                .filter_map(|e| {
+                    self.style
+                        .skipped
+                        .get(&e.id)
+                        .map(|w| format!("{}: {w}", e.title))
+                })
+                .collect();
+            if !skipped.is_empty() {
+                ui.label(
+                    RichText::new(format!(
+                        "{} could not be rated.",
+                        plural(skipped.len() as u64, "book")
+                    ))
+                    .weak(),
+                )
+                .on_hover_text(skipped.join("\n"));
+            }
+            let phase = self.style.rater.as_ref().map(|r| r.phase());
+            let failed = matches!(
+                phase,
+                Some(style::Phase::Failed(_) | style::Phase::Paused(_))
+            );
+            if let Some(style::Phase::Failed(e) | style::Phase::Paused(e)) = &phase {
+                ui.colored_label(palette::warn(), e);
+            }
+            let unrated = books.len() - rated;
+            // Busy: the books without a rating are already waiting their turn.
+            // (Downloading or starting counts too: stopping then would wait for it.)
+            let busy =
+                !failed
                     && self.style.rater.as_ref().is_some_and(|r| {
                         r.pending() > 0 || !matches!(phase, Some(style::Phase::Idle))
                     });
-                let mut again = false;
-                ui.horizontal(|ui| {
-                    again = ui
-                        .add_enabled(
-                            unrated > 0 && !busy,
-                            egui::Button::new(if unrated == 0 {
-                                "Rate unrated books".to_owned()
-                            } else {
-                                format!("Rate {} without a rating", plural(unrated as u64, "book"))
-                            }),
-                        )
-                        .on_hover_text(
-                            "Start the rater afresh, with a new log, and try every book in the Library \
-                             that has no rating yet, those that failed included.",
-                        )
-                        .on_disabled_hover_text(if books.is_empty() {
-                            "Add a book to the Library first."
-                        } else if busy {
-                            "Still rating: the books without a rating are waiting their turn."
-                        } else {
-                            "Every book in the Library is rated."
-                        })
-                        .clicked();
-                    let log = style::Log::path();
-                    let log_id = egui::Id::unique("settings_style_log_exists");
-                    let log_exists = match ui.ctx().data(|d| d.get_temp::<(f64, bool)>(log_id)) {
-                        Some((t, v)) if now_t - t < 2.0 => v,
-                        _ => {
-                            let v = log.is_file();
-                            ui.ctx().data_mut(|d| d.insert_temp(log_id, (now_t, v)));
-                            v
-                        }
-                    };
-                    if log_exists
-                        && ui
-                            .button("Open the log")
-                            .on_hover_text(format!(
-                                "What the rater did in its last run, and why a book failed: {}",
-                                log.display()
-                            ))
-                            .clicked()
-                        && let Err(e) = open_with_system(&log)
-                    {
-                        self.style.error = Some(e);
-                    }
-                });
-                if again {
-                    self.style.stop();
-                    self.style.error = None;
-                }
-                if let Some(e) = &self.style.error {
-                    ui.colored_label(palette::warn(), e);
-                }
-            }
-            ui.separator();
-            ui.strong("System");
-            if ui
-                .checkbox(&mut self.settings.vsync, "Vertical sync (vsync)")
-                .on_hover_text(
-                    "Pace redraws to the screen refresh rate without tearing. Off, animations \
-                     draw as fast as the GPU can, which can make it whine. Applies after a \
-                     restart.",
-                )
-                .changed()
-                && let Err(e) = self.settings.save()
-            {
-                self.set_error("settings", e);
-            }
-            // The running renderer differs (a fallback always waits for vsync).
-            if !self.graphics.backend.is_empty()
-                && self.graphics.fallback.is_none()
-                && self.settings.vsync != self.graphics.vsync
-            {
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new("Applies after a restart.").weak());
-                    if ui.button("Restart now").clicked() {
-                        self.restart(ctx);
-                    }
-                });
-            }
-            egui::Grid::new("settings_system")
-                .num_columns(2)
-                .spacing([12.0, 4.0])
-                .show(ui, |ui| {
-                    ui.label(RichText::new("Version").weak());
-                    ui.label(update::version_string());
-                    ui.end_row();
-
-                    ui.label(RichText::new("System").weak());
-                    ui.label(startup::system_label());
-                    ui.end_row();
-
-                    if !self.graphics.backend.is_empty() {
-                        ui.label(RichText::new("Backend").weak());
-                        let text = match &self.graphics.fallback {
-                            Some(fb) => format!("{} (fallback: {fb})", self.graphics.backend),
-                            None => self.graphics.backend.clone(),
-                        };
-                        let resp = ui.label(text);
-                        if !self.graphics.prior_failures.is_empty() {
-                            resp.on_hover_text(format!(
-                                "Earlier graphics attempts failed:\n{}",
-                                self.graphics.prior_failures.join("\n")
-                            ));
-                        }
-                        ui.end_row();
-                    }
-
-                    if !self.graphics.adapter.is_empty() {
-                        ui.label(RichText::new("Graphics").weak());
-                        let gpu = if self.graphics.device_type.is_empty() {
-                            self.graphics.adapter.clone()
-                        } else {
-                            format!("{} ({})", self.graphics.adapter, self.graphics.device_type)
-                        };
-                        ui.label(gpu);
-                        ui.end_row();
-                    }
-
-                    if !self.graphics.driver.is_empty() {
-                        ui.label(RichText::new("Driver").weak());
-                        ui.label(&self.graphics.driver);
-                        ui.end_row();
-                    }
-                });
+            let mut again = false;
             ui.horizontal(|ui| {
-                if ui
-                    .button("Copy info")
-                    .on_hover_text(
-                        "Copy version, system and graphics details for troubleshooting.",
+                again = ui
+                    .add_enabled(
+                        unrated > 0 && !busy,
+                        egui::Button::new(if unrated == 0 {
+                            "Rate unrated books".to_owned()
+                        } else {
+                            format!("Rate {} without a rating", plural(unrated as u64, "book"))
+                        }),
                     )
-                    .clicked()
-                {
-                    ctx.copy_text(self.graphics.summary());
-                    self.toast = Some(("Copied system info".into(), now_t + 3.0));
-                }
-                let data_dir = hanstat::models::app_dir();
-                if ui
-                    .button("Open data folder")
-                    .on_hover_text(data_dir.display().to_string())
-                    .clicked()
-                    && let Err(e) = open_with_system(&data_dir)
-                {
-                    self.set_error("system", e);
-                }
-                let crash_log = startup::crash_log_path();
-                let crash_id = egui::Id::unique("settings_crash_log_exists");
-                let crash_exists = match ui.ctx().data(|d| d.get_temp::<(f64, bool)>(crash_id)) {
+                    .on_hover_text(
+                        "Start the rater afresh, with a new log, and try every book in the Library \
+                             that has no rating yet, those that failed included.",
+                    )
+                    .on_disabled_hover_text(if books.is_empty() {
+                        "Add a book to the Library first."
+                    } else if busy {
+                        "Still rating: the books without a rating are waiting their turn."
+                    } else {
+                        "Every book in the Library is rated."
+                    })
+                    .clicked();
+                let log = style::Log::path();
+                let log_id = egui::Id::unique("settings_style_log_exists");
+                let log_exists = match ui.ctx().data(|d| d.get_temp::<(f64, bool)>(log_id)) {
                     Some((t, v)) if now_t - t < 2.0 => v,
                     _ => {
-                        let v = crash_log.is_file();
-                        ui.ctx().data_mut(|d| d.insert_temp(crash_id, (now_t, v)));
+                        let v = log.is_file();
+                        ui.ctx().data_mut(|d| d.insert_temp(log_id, (now_t, v)));
                         v
                     }
                 };
-                if crash_exists
+                if log_exists
                     && ui
-                        .button("Open crash log")
-                        .on_hover_text(crash_log.display().to_string())
+                        .button("Open the log")
+                        .on_hover_text(format!(
+                            "What the rater did in its last run, and why a book failed: {}",
+                            log.display()
+                        ))
                         .clicked()
-                    && let Err(e) = open_with_system(&crash_log)
+                    && let Err(e) = open_with_system(&log)
                 {
-                    self.set_error("system", e);
+                    self.style.error = Some(e);
                 }
             });
+            if again {
+                self.style.stop();
+                self.style.error = None;
+            }
+            if let Some(e) = &self.style.error {
+                ui.colored_label(palette::warn(), e);
+            }
+        }
+    }
+
+    fn system_preferences(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        let now_t = ui.input(|i| i.time);
+        ui.strong("System");
+        if ui
+            .checkbox(&mut self.settings.vsync, "Vertical sync (vsync)")
+            .on_hover_text(
+                "Pace redraws to the screen refresh rate without tearing. Off, animations \
+                     draw as fast as the GPU can, which can make it whine. Applies after a \
+                     restart.",
+            )
+            .changed()
+            && let Err(e) = self.settings.save()
+        {
+            self.set_error("settings", e);
+        }
+        // The running renderer differs (a fallback always waits for vsync).
+        if !self.graphics.backend.is_empty()
+            && self.graphics.fallback.is_none()
+            && self.settings.vsync != self.graphics.vsync
+        {
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("Applies after a restart.").weak());
+                if ui.button("Restart now").clicked() {
+                    self.restart(ctx);
+                }
+            });
+        }
+        egui::Grid::new("settings_system")
+            .num_columns(2)
+            .spacing([12.0, 4.0])
+            .show(ui, |ui| {
+                ui.label(RichText::new("Version").weak());
+                ui.label(update::version_string());
+                ui.end_row();
+
+                ui.label(RichText::new("System").weak());
+                ui.label(startup::system_label());
+                ui.end_row();
+
+                if !self.graphics.backend.is_empty() {
+                    ui.label(RichText::new("Backend").weak());
+                    let text = match &self.graphics.fallback {
+                        Some(fb) => format!("{} (fallback: {fb})", self.graphics.backend),
+                        None => self.graphics.backend.clone(),
+                    };
+                    let resp = ui.label(text);
+                    if !self.graphics.prior_failures.is_empty() {
+                        resp.on_hover_text(format!(
+                            "Earlier graphics attempts failed:\n{}",
+                            self.graphics.prior_failures.join("\n")
+                        ));
+                    }
+                    ui.end_row();
+                }
+
+                if !self.graphics.adapter.is_empty() {
+                    ui.label(RichText::new("Graphics").weak());
+                    let gpu = if self.graphics.device_type.is_empty() {
+                        self.graphics.adapter.clone()
+                    } else {
+                        format!("{} ({})", self.graphics.adapter, self.graphics.device_type)
+                    };
+                    ui.label(gpu);
+                    ui.end_row();
+                }
+
+                if !self.graphics.driver.is_empty() {
+                    ui.label(RichText::new("Driver").weak());
+                    ui.label(&self.graphics.driver);
+                    ui.end_row();
+                }
+            });
+        ui.horizontal(|ui| {
+            if ui
+                .button("Copy info")
+                .on_hover_text("Copy version, system and graphics details for troubleshooting.")
+                .clicked()
+            {
+                ctx.copy_text(self.graphics.summary());
+                self.toast = Some(("Copied system info".into(), now_t + 3.0));
+            }
+            let crash_log = startup::crash_log_path();
+            let crash_id = egui::Id::unique("settings_crash_log_exists");
+            let crash_exists = match ui.ctx().data(|d| d.get_temp::<(f64, bool)>(crash_id)) {
+                Some((t, v)) if now_t - t < 2.0 => v,
+                _ => {
+                    let v = crash_log.is_file();
+                    ui.ctx().data_mut(|d| d.insert_temp(crash_id, (now_t, v)));
+                    v
+                }
+            };
+            if crash_exists
+                && ui
+                    .button("Open crash log")
+                    .on_hover_text(crash_log.display().to_string())
+                    .clicked()
+                && let Err(e) = open_with_system(&crash_log)
+            {
+                self.set_error("system", e);
+            }
         });
-        self.settings_window &= open;
     }
 
     /// Start the (now updated) exe on the same file and tab, then close.
@@ -4309,6 +4393,7 @@ impl eframe::App for App {
             UI_KEY,
             &UiState {
                 tab: self.tab,
+                default_segmenter: self.default_segmenter.label().into(),
                 history_tab: self.history_tab,
                 history_sort: self.history_sort,
                 library_hide_read: false,
@@ -4466,6 +4551,7 @@ impl eframe::App for App {
                 .partition(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("zip")));
             if !zips.is_empty() {
                 self.app_dict.import(&ctx, zips);
+                self.preferences = Preferences::Dictionary;
                 self.settings_window = true;
             }
             if !books.is_empty() {
@@ -4509,9 +4595,22 @@ impl eframe::App for App {
                     known_words: self.known.settings.segmenter_words(),
                 });
             }
+            self.reader_preferences = None;
             let open = r.ui(ui, &mut self.app_dict, &mut self.settings_window);
+            if let Some(page) = r.requested_preferences.take() {
+                self.preferences = page;
+                self.settings_window = true;
+            }
+            if std::mem::take(&mut r.show_activity) {
+                self.reading_activity();
+            }
             if self.settings_window {
                 self.settings_window(&ctx);
+            }
+            if let Some(w) = &mut self.whats_new
+                && !whats_new::window(&ctx, w)
+            {
+                self.whats_new = None;
             }
             self.app_dict.cards_window(&ctx);
             if let Some(r) = &self.reader {
@@ -4579,15 +4678,17 @@ impl eframe::App for App {
             return;
         }
         self.app_dict.poll(&ctx);
-        let book_title = if !self.on_home() && !self.show_history {
-            self.book
-                .as_ref()
-                .and_then(|b| b.title.as_deref())
-                .unwrap_or("")
-        } else {
-            ""
-        };
-        self.app_dict.set_book(book_title);
+        let book_title = self
+            .book
+            .as_ref()
+            .and_then(|b| b.title.as_deref())
+            .unwrap_or("");
+        self.app_dict
+            .set_book(if self.on_home() || self.show_history {
+                ""
+            } else {
+                book_title
+            });
         self.app_dict.clear_voice();
         if self.audiobook.is_none() {
             self.app_dict.handle_input_outside_reader(
@@ -4598,264 +4699,12 @@ impl eframe::App for App {
             self.handle_shortcuts(&ctx);
         }
 
-        let on_home = self.on_home();
-        let toolbar = palette::bar(true);
-        egui::Panel::top("toolbar").frame(toolbar).show(ui, |ui| {
-            window_frame::title_bar(ui, toolbar.inner_margin.sum() * 0.5);
-            palette::compact(ui);
-            // 💾 Export at the right; the rest fills the space left of it, on
-            // more lines when it doesn't fit on one (as in the status bar).
-            let row = egui::vec2(ui.available_width(), ui.spacing().interact_size.y);
-            ui.allocate_ui_with_layout(row, egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if window_frame::custom() {
-                    window_frame::buttons(ui, toolbar.inner_margin.sum() * 0.5);
-                    ui.separator();
-                }
-                if self.report.is_some() || !self.history.entries.is_empty() {
-                    let mut image = None;
-                    ui.menu_button(icons::rich(ui, format!("{EXPORT} Export")), |ui| {
-                        let busy = self.image_busy();
-                        let library_button = |ui: &mut egui::Ui| {
-                            ui.add_enabled(!busy, egui::Button::new("Library as image (PNG)…"))
-                                .on_hover_text("One long picture of the Library: its totals, its vocabulary and every book")
-                                .on_disabled_hover_text("An image is being saved")
-                                .clicked()
-                        };
-                        let Some(r) = self.report.as_ref().filter(|_| !on_home && !self.show_history) else {
-                            if library_button(ui) {
-                                image = Some(png_report::ImageExport::Library);
-                                ui.close();
-                            }
-                            if self.show_history && !self.user_words.is_empty()
-                                && ui.button("Your names as user dictionary (TXT)…").clicked()
-                                && let Some(message) = save("dictionary.txt", "txt", self.user_words.join("\n") + "\n")
-                            {
-                                self.toast = Some((message, ui.input(|i| i.time) + 3.0));
-                                ui.close();
-                            }
-                            return;
-                        };
-                        let stem = self.path.as_deref().map(file_stem).unwrap_or_else(|| "夜读".into());
-                        let mut msg = None;
-                        if ui.button("Character frequency (CSV)…").clicked() {
-                            msg = save(&format!("{stem}-characters.csv"), "csv", analyze::freq_csv(&r.char_freq, "character"));
-                        }
-                        if ui.button("Word frequency (CSV)…").clicked() {
-                            msg = save(&format!("{stem}-words.csv"), "csv", analyze::freq_csv(&r.word_freq, "word"));
-                        }
-                        if ui.button("Full report (JSON)…").clicked() {
-                            msg = save(&format!("{stem}-report.json"), "json", serde_json::to_string_pretty(r).unwrap());
-                        }
-                        if let Some(c) = &r.anki
-                            && ui.button("Words not known, by frequency (TXT)…").clicked()
-                        {
-                            let list: Vec<&str> = r
-                                .word_freq
-                                .iter()
-                                .zip(&c.word_status)
-                                .filter(|(_, s)| !s.is_known())
-                                .map(|((w, _), _)| w.as_str())
-                                .collect();
-                            msg = save(&format!("{stem}-unknown-words.txt"), "txt", list.join("\n") + "\n");
-                        }
-                        if !self.user_words.is_empty() && ui.button("Your names as user dictionary (TXT)…").clicked() {
-                            msg = save(&format!("{stem}-dictionary.txt"), "txt", self.user_words.join("\n") + "\n");
-                        }
-                        ui.separator();
-                        if ui
-                            .add_enabled(!busy, egui::Button::new("Book as image (PNG)…"))
-                            .on_hover_text("A picture of this book's Overview: its cover, figures, difficulty and most frequent unknown words")
-                            .on_disabled_hover_text("An image is being saved")
-                            .clicked()
-                        {
-                            image = Some(png_report::ImageExport::Book);
-                            ui.close();
-                        }
-                        if !self.history.entries.is_empty() && library_button(ui) {
-                            image = Some(png_report::ImageExport::Library);
-                            ui.close();
-                        }
-                        ui.separator();
-                        if ui.button("Copy unique characters").clicked() {
-                            ctx.copy_text(r.char_freq.iter().map(|x| x.0).collect());
-                            msg = Some(format!("Copied {}", plural(r.char_freq.len() as u64, "character")));
-                        }
-                        if ui.button("Copy unique words (one per line)").clicked() {
-                            ctx.copy_text(r.word_freq.iter().map(|x| x.0.as_str()).collect::<Vec<_>>().join("\n"));
-                            msg = Some(format!("Copied {}", plural(r.word_freq.len() as u64, "word")));
-                        }
-                        if let Some(m) = msg {
-                            self.toast = Some((m, ui.input(|i| i.time) + 3.0));
-                            ui.close();
-                        }
-                    });
-                    if let Some(what) = image {
-                        self.export_image(&ctx, what);
-                    }
-                }
-                if ui.add_enabled(!self.transfer.busy(), egui::Button::new(icons::rich(ui, format!("{DOWNLOAD} Import…"))))
-                    .on_hover_text("Import book audio from a .hbook file").clicked() {
-                    self.choose_book_import(&ctx);
-                }
-                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center).with_main_wrap(true), |ui| {
-                    if ui
-                        .selectable_label(on_home, icons::rich(ui, format!("{HOUSE} Home")))
-                        .on_hover_text(self.shortcuts.hint(&ctx, Action::Home, "The book you're reading, today's reading and your totals"))
-                        .clicked()
-                    {
-                        self.go_home();
-                    }
-                    if ui
-                        .selectable_label(
-                            self.show_history,
-                            icons::rich(ui, format!("{BOOKS} Library ({})", self.history.entries.len())),
-                        )
-                        .on_hover_text(self.shortcuts.hint(&ctx, Action::Library, "Every book analysed before, with its statistics, and a reading path through them"))
-                        .clicked()
-                    {
-                        self.show_history = !self.show_history;
-                    }
-                    let last = self.last_read(&ctx);
-                    let reader_button = ui.add_enabled(last.is_some(), egui::Button::new(icons::rich(ui, format!("{BOOK_OPEN} Reader"))));
-                    if let Some(b) = last {
-                        if reader_button
-                            .on_hover_text(format!("Go back to {} where you left it", b.title))
-                            .clicked()
-                        {
-                            match reader::Reader::open(&b.path, Some(&b.id), b.traditional, &ctx) {
-                                Ok(r) => self.reader = Some(r),
-                                Err(e) => self.set_error("reader", e),
-                            }
-                        }
-                    } else {
-                        reader_button.on_disabled_hover_text("No Library book read in the reader yet");
-                    }
-                    if ui
-                        .button(icons::rich(ui, format!("{FOLDER_OPEN} Open…")))
-                        .on_hover_text(self.shortcuts.hint(&ctx, Action::Open, "Open a book, or select several: each is analysed and added to the Library, and the last one is shown"))
-                        .clicked()
-                    {
-                        self.open_dialog(&ctx);
-                    }
-                    // Home has no book: what applies to one isn't offered there.
-                    if !on_home {
-                        ui.separator();
-                        ui.label("Segmenter:");
-                        let before = self.segmenter;
-                        egui::ComboBox::from_id_salt("seg").selected_text(self.segmenter.label()).show_ui(ui, |ui| {
-                            for k in SegmenterKind::ALL {
-                                ui.selectable_value(&mut self.segmenter, k, k.label()).on_hover_text(k.description());
-                            }
-                        });
-                        // While a book is being analysed, that analysis stops
-                        // and the book is analysed again with the new choice.
-                        if before != self.segmenter {
-                            self.rerun(&ctx, false);
-                        }
-
-                        let hover = "Names and terms always counted as one word and left out of the difficulty, in every book. Add them here, from the Names tab, or with the person button in the popup.";
-                        if ui
-                            .selectable_label(self.forced_window, icons::rich(ui, format!("{BOOK_BOOKMARK} {}", plural(self.user_words.len() as u64, "name"))))
-                            .on_hover_text(self.shortcuts.hint(&ctx, Action::ForcedWords, hover))
-                            .clicked()
-                        {
-                            self.forced_window = !self.forced_window;
-                        }
-                    }
-
-                    ui.separator();
-                    let anki_label = match &self.anki.knowledge {
-                        Some(k) if self.anki.settings.enabled => format!(
-                            "{CARDS} Anki: {}",
-                            plural(k.summary.words.known(), "known word")
-                        ),
-                        _ => format!("{CARDS} Anki…"),
-                    };
-                    if ui
-                        .selectable_label(self.anki.window, icons::rich(ui, anki_label))
-                        .on_hover_text(self.shortcuts.hint(&ctx, Action::Anki, "Compare the book with your Anki cards (young and mature)"))
-                        .clicked()
-                    {
-                        self.toggle_anki(&ctx);
-                    }
-
-                    let is_txt =
-                        !on_home && self.book.as_ref().is_some_and(|b| b.format == "TXT");
-                    if is_txt {
-                        ui.separator();
-                        ui.label("Encoding:");
-                        let before = self.encoding;
-                        egui::ComboBox::from_id_salt("enc").selected_text(self.encoding.label()).show_ui(ui, |ui| {
-                            for e in EncodingChoice::ALL {
-                                ui.selectable_value(&mut self.encoding, e, e.label());
-                            }
-                        });
-                        if before != self.encoding {
-                            self.rerun(&ctx, true);
-                        }
-                    }
-
-                    ui.separator();
-                    let label = if self.known.settings.is_empty() {
-                        format!("{LIST_CHECKS} HSK, TOCFL & word lists…")
-                    } else {
-                        format!("{LIST_CHECKS} Known: {}", self.known.settings.label())
-                    };
-                    let hover = "Mark HSK 3.0 (2025 or 2021), HSK 2.0 or TOCFL levels and imported word lists as known, in addition to your Anki cards";
-                    if ui
-                        .selectable_label(self.known.window, icons::rich(ui, label))
-                        .on_hover_text(self.shortcuts.hint(&ctx, Action::KnownWords, hover))
-                        .clicked()
-                    {
-                        self.known.window = !self.known.window;
-                    }
-                });
-            });
-        });
+        self.toolbar(ui);
 
         let status = egui::Panel::bottom("status").frame(palette::bar(false)).show(ui, |ui| {
-            // The version, ⚙ and messages at the right; the rest fills the
-            // space left of them, on more lines when it doesn't fit on one.
-            // Both start as one row's height: a layout given the panel's whole
-            // height lets separators and centred items fill it, and the panel,
-            // sized to its contents, grows with every frame.
+            // Toasts and background work share the status bar.
             let row = egui::vec2(ui.available_width(), ui.spacing().interact_size.y);
             ui.allocate_ui_with_layout(row, egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                self.version_menu(ui, &ctx);
-                let mut gear_tip = self
-                    .shortcuts
-                    .hint(&ctx, Action::Settings, "Settings, popup dictionary, keyboard shortcuts");
-                let dict_updates = self.app_dict.updates_count();
-                if self.app_dict.working() {
-                    gear_tip.push_str("\nDictionaries working…");
-                } else if dict_updates > 0 {
-                    gear_tip.push_str(&format!(
-                        "\n{dict_updates} dictionary update{} available",
-                        if dict_updates == 1 { "" } else { "s" }
-                    ));
-                }
-                if ui
-                    .selectable_label(self.settings_window, icons::glyph(&ctx, GEAR, false).size(16.0))
-                    .on_hover_text(gear_tip)
-                    .clicked()
-                {
-                    self.settings_window = !self.settings_window;
-                }
-                // The theme a click changes to.
-                let (icon, theme, hover) = if palette::dark() {
-                    (SUN, settings::Theme::Light, "Switch to light mode")
-                } else {
-                    (MOON, settings::Theme::Dark, "Switch to dark mode")
-                };
-                let toggle = ui
-                    .selectable_label(false, icons::glyph(&ctx, icon, false).size(16.0))
-                    .on_hover_text(hover);
-                toggle.widget_info(|| {
-                    egui::WidgetInfo::labeled(egui::Role::Button, true, hover)
-                });
-                if toggle.clicked() {
-                    self.set_theme(&ctx, theme);
-                }
                 if let Some((m, until)) = &self.toast {
                     if now < *until {
                         ui.label(RichText::new(m).strong());
@@ -4920,12 +4769,10 @@ impl eframe::App for App {
                     } else {
                         ui.label(stage);
                     }
-                } else if let Some(p) = &self.path {
+                } else if let Some(p) = &self.path && !self.show_history && !self.on_home() {
                     ui.label(file_name(p)).on_hover_text(p.display().to_string());
-                } else if drop_works() {
-                    ui.label("Open or drop an .epub or .txt file.");
-                } else {
-                    ui.label("Open an .epub or .txt file.");
+                } else if self.history.entries.is_empty() {
+                    ui.label("Add books to start reading.");
                 }
                 if let Some(f) = &self.models {
                     if !f.finished.load(Ordering::Relaxed) {
@@ -5008,13 +4855,16 @@ impl eframe::App for App {
                     return;
                 }
                 let tab_before = self.tab;
-                let shown: Vec<_> = TABS.into_iter().collect();
                 let shortcuts = &self.shortcuts;
-                palette::tabs(ui, &mut self.tab, shown, 15.0, |t, r| {
+                let mut active = self.tab.parent();
+                palette::tabs(ui, &mut active, TABS, 15.0, |t, r| {
                     if let Some(k) = shortcuts.text(&ctx, t.action()) {
                         r.on_hover_text(k);
                     }
                 });
+                if active != tab_before.parent() {
+                    self.tab = active;
+                }
                 // Marking words or importing lists changes how the book is
                 // segmented; it's redone on returning to the Overview, not per click.
                 if self.tab == Tab::Overview
@@ -5027,22 +4877,15 @@ impl eframe::App for App {
                 match self.tab {
                     Tab::Overview => self.overview(ui),
                     Tab::Characters => self.char_table(ui),
-                    Tab::Words => self.word_table(ui),
+                    Tab::Words | Tab::ReadWords => self.word_table(ui),
                     Tab::Sections => self.sections(ui),
                     Tab::Suggestions => self.suggestions_tab(ui, &ctx),
                     Tab::Notes => self.notes(ui),
-                    Tab::ReadWords => self.read_words_tab(ui),
                 }
             });
 
-        if self.anki.window {
-            self.anki_window(&ctx);
-        }
         if self.known.window {
             self.known_window(&ctx);
-        }
-        if self.forced_window {
-            self.forced_window(&ctx);
         }
         if self.settings_window {
             self.settings_window(&ctx);
@@ -5097,6 +4940,138 @@ impl eframe::App for App {
 }
 
 impl App {
+    fn toolbar(&mut self, ui: &mut egui::Ui) {
+        let ctx = ui.ctx().clone();
+        let on_home = self.on_home();
+        let toolbar = palette::bar(true);
+        egui::Panel::top("toolbar").frame(toolbar).show(ui, |ui| {
+            window_frame::title_bar(ui, toolbar.inner_margin.sum() * 0.5);
+            palette::compact(ui);
+            // Keep navigation stable as the active book and vocabulary change.
+            let row = egui::vec2(ui.available_width(), ui.spacing().interact_size.y);
+            ui.allocate_ui_with_layout(row, egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if window_frame::custom() {
+                    window_frame::buttons(ui, toolbar.inner_margin.sum() * 0.5);
+                    ui.separator();
+                }
+                let mut gear_tip = self
+                    .shortcuts
+                    .hint(&ctx, Action::Settings, "Settings, popup dictionary, keyboard shortcuts");
+                let dict_updates = self.app_dict.updates_count();
+                if self.app_dict.working() {
+                    gear_tip.push_str("\nDictionaries working…");
+                } else if dict_updates > 0 {
+                    gear_tip.push_str(&format!(
+                        "\n{dict_updates} dictionary update{} available",
+                        if dict_updates == 1 { "" } else { "s" }
+                    ));
+                }
+                if ui
+                    .selectable_label(self.settings_window, icons::glyph(&ctx, GEAR, false).size(16.0))
+                    .on_hover_text(gear_tip)
+                    .clicked()
+                {
+                    self.settings_window = !self.settings_window;
+                }
+                // The theme a click changes to.
+                let (icon, theme, hover) = if palette::dark() {
+                    (SUN, settings::Theme::Light, "Switch to light mode")
+                } else {
+                    (MOON, settings::Theme::Dark, "Switch to dark mode")
+                };
+                let toggle = ui
+                    .selectable_label(false, icons::glyph(&ctx, icon, false).size(16.0))
+                    .on_hover_text(hover);
+                toggle.widget_info(|| {
+                    egui::WidgetInfo::labeled(egui::Role::Button, true, hover)
+                });
+                if toggle.clicked() {
+                    self.set_theme(&ctx, theme);
+                }
+                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center).with_main_wrap(true), |ui| {
+                    if ui
+                        .selectable_label(on_home, icons::rich(ui, format!("{HOUSE} Home")))
+                        .on_hover_text(self.shortcuts.hint(&ctx, Action::Home, "The book you're reading, today's reading and your totals"))
+                        .clicked()
+                    {
+                        self.go_home();
+                    }
+                    if ui
+                        .selectable_label(
+                            self.show_history,
+                            icons::rich(ui, format!("{BOOKS} Library")),
+                        )
+                        .on_hover_text(self.shortcuts.hint(&ctx, Action::Library, "Every book analysed before, with its statistics, and a reading path through them"))
+                        .clicked()
+                    {
+                        self.show_history = true;
+                    }
+                    if ui.add_enabled(self.report.is_some(), egui::Button::selectable(!on_home && !self.show_history, icons::rich(ui, format!("{BOOK_BOOKMARK} Book"))))
+                        .on_hover_text(self.book.as_ref().and_then(|b| b.title.as_deref()).or_else(|| self.path.as_deref()?.file_stem()?.to_str()).unwrap_or("Current analysis")).on_disabled_hover_text("Add a book to see its analysis").clicked() {
+                        self.home = false;
+                        self.show_history = false;
+                    }
+                    let last = self.last_read(&ctx);
+                    let reader_button = ui.add_enabled(last.is_some(), egui::Button::selectable(false, icons::rich(ui, format!("{BOOK_OPEN} Reader"))));
+                    if let Some(b) = last {
+                        if reader_button
+                            .on_hover_text(format!("Go back to {} where you left it", b.title))
+                            .clicked()
+                        {
+                            match reader::Reader::open(&b.path, Some(&b.id), b.traditional, &ctx) {
+                                Ok(r) => self.reader = Some(r),
+                                Err(e) => self.set_error("reader", e),
+                            }
+                        }
+                    } else {
+                        reader_button.on_disabled_hover_text("No Library book read in the reader yet");
+                    }
+                    ui.separator();
+                    ui.menu_button(icons::rich(ui, format!("{FOLDER_OPEN} Add books {CARET_DOWN}")), |ui| {
+                        if ui.button("From files…").on_hover_text(self.shortcuts.hint(&ctx, Action::Open, "Add EPUB or TXT files")).clicked() {
+                            ui.close();
+                            self.open_dialog(&ctx);
+                        }
+                        if ui.button("DuChinese…").clicked() {
+                            ui.close();
+                            self.du_open(&ctx);
+                        }
+                        if ui.add_enabled(!self.transfer.busy(), egui::Button::new("Import audio package…"))
+                            .on_hover_text("Import a .hbook package with or without the book").clicked() {
+                            ui.close();
+                            self.choose_book_import(&ctx);
+                        }
+                    });
+                    ui.menu_button(icons::rich(ui, format!("{LIST_CHECKS} Vocabulary {CARET_DOWN}")), |ui| {
+                        for &(page, name) in Vocabulary::PAGES {
+                            if ui.button(name).clicked() {
+                                self.open_vocabulary(page, &ctx);
+                                ui.close();
+                            }
+                        }
+                    });
+                    ui.menu_button(icons::rich(ui, format!("Help {CARET_DOWN}")), |ui| {
+                        if ui.button("How analysis works").clicked() {
+                            self.preferences = Preferences::Method;
+                            self.settings_window = true;
+                            ui.close();
+                        }
+                        if ui.button("Keyboard shortcuts").clicked() {
+                            self.preferences = Preferences::Shortcuts;
+                            self.settings_window = true;
+                            ui.close();
+                        }
+                        if ui.button("About & updates").clicked() {
+                            self.preferences = Preferences::About;
+                            self.settings_window = true;
+                            ui.close();
+                        }
+                    });
+                });
+            });
+        });
+    }
+
     /// Whether Home is in the central panel: chosen, or no book to show
     /// (none open and none on its way).
     fn on_home(&self) -> bool {
@@ -5333,8 +5308,12 @@ impl App {
         match a {
             Action::Open => self.open_dialog(ctx),
             Action::Home => self.go_home(),
-            Action::Library => self.show_history = !self.show_history,
+            Action::Library => self.show_history = true,
             Action::Filter => {
+                if self.known.window && self.vocabulary == Vocabulary::Learned {
+                    self.read_words.focus_search = true;
+                    return;
+                }
                 if self.show_history || self.on_home() || self.report.is_none() {
                     if !self.show_history || self.history_tab == HistTab::Stats {
                         self.history_tab = HistTab::Books;
@@ -5353,24 +5332,36 @@ impl App {
                     self.history_tab = H[(i + if next { 1 } else { H.len() - 1 }) % H.len()];
                 } else if self.report.is_some() && !self.on_home() {
                     let step = if next { 1 } else { TABS.len() - 1 };
-                    let i = TABS.iter().position(|&(t, _)| t == self.tab).unwrap_or(0);
+                    let i = TABS
+                        .iter()
+                        .position(|&(t, _)| t == self.tab.parent())
+                        .unwrap_or(0);
                     self.switch_tab(TABS[(i + step) % TABS.len()].0, ctx);
                 }
             }
-            Action::KnownWords => self.known.window = !self.known.window,
+            Action::KnownWords => self.toggle_vocabulary(Vocabulary::Overview, ctx),
             Action::Anki => self.toggle_anki(ctx),
-            Action::ForcedWords => self.forced_window = !self.forced_window,
+            Action::ForcedWords => self.toggle_vocabulary(Vocabulary::Names, ctx),
             Action::Settings => self.settings_window = !self.settings_window,
             Action::CloseWindow => self.close_front_window(ctx),
             // Handled by the Words table.
             Action::MarkKnown => {}
+            Action::Notes => {
+                if self.report.is_some() {
+                    self.show_history = false;
+                    self.home = false;
+                    self.switch_tab(Tab::Notes, ctx);
+                } else {
+                    self.settings_window = true;
+                    self.preferences = Preferences::Method;
+                }
+            }
+            Action::ReadWords => self.open_vocabulary(Vocabulary::Learned, ctx),
             Action::Overview
             | Action::Characters
             | Action::Words
             | Action::Sections
-            | Action::Suggestions
-            | Action::Notes
-            | Action::ReadWords => {
+            | Action::Suggestions => {
                 if let Some(&(t, _)) = TABS.iter().find(|(t, _)| t.action() == a)
                     && self.report.is_some()
                 {
@@ -5393,9 +5384,13 @@ impl App {
 
     fn win_open(&self, w: Win) -> bool {
         match w {
-            Win::Anki => self.anki.window,
+            Win::Package => {
+                self.package_dialog
+                    && !self.on_home()
+                    && !self.show_history
+                    && self.tab == Tab::Overview
+            }
             Win::Known => self.known.window,
-            Win::Forced => self.forced_window,
             Win::Settings => self.settings_window,
             Win::Read => self.read_dialog.is_some(),
             Win::WhatsNew => self.whats_new.is_some(),
@@ -5430,9 +5425,8 @@ impl App {
             .find(|&w| self.win_open(w) && Some(w.layer()) == top)
             .or_else(|| self.window_stack.last().copied());
         match w {
-            Some(Win::Anki) => self.anki.window = false,
+            Some(Win::Package) => self.package_dialog = false,
             Some(Win::Known) => self.known.window = false,
-            Some(Win::Forced) => self.forced_window = false,
             Some(Win::Settings) => self.settings_window = false,
             Some(Win::Read) => self.read_dialog = None,
             Some(Win::WhatsNew) => self.whats_new = None,
@@ -5451,10 +5445,7 @@ impl App {
     }
 
     fn toggle_anki(&mut self, ctx: &egui::Context) {
-        self.anki.window = !self.anki.window;
-        if self.anki.window && self.anki.col.is_none() && self.anki.rx.is_none() {
-            self.anki_open_default(ctx);
-        }
+        self.toggle_vocabulary(Vocabulary::Anki, ctx);
     }
 
     fn open_dialog(&mut self, ctx: &egui::Context) {
@@ -5556,9 +5547,8 @@ impl App {
     /// The Keyboard shortcuts section of the Settings window.
     fn shortcuts_ui(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
-        let shown = egui::CollapsingHeader::new("Keyboard shortcuts")
-            .id_salt("shortcuts")
-            .show(ui, |ui| {
+        ui.heading("Keyboard shortcuts");
+        ui.scope(|ui| {
                 ui.label(
                     RichText::new(
                         "Click a shortcut, then press the new keys (Esc keeps the old ones). \
@@ -5819,10 +5809,6 @@ impl App {
                     .small(),
                 );
             });
-        // Folded away while waiting for keys: stop waiting.
-        if shown.body_returned.is_none() {
-            self.shortcut_capture = None;
-        }
     }
 }
 
@@ -5831,117 +5817,199 @@ impl App {
         let mut open = self.known.window;
         let mut changed = false;
         let max_inner = palette::popup_max_inner(ctx, palette::popup_bounds(ctx));
-        palette::popup_window(ctx, "Known words: HSK, TOCFL & word lists")
+        palette::popup_window(ctx, "Vocabulary")
+            .scroll(false)
             .id(egui::Id::unique("known-window"))
             .open(&mut open)
-            .default_width(560.0_f32.min(max_inner.x))
-            .min_width(palette::text_min_width(ctx, 560.0, max_inner.x))
+            .default_width(940.0_f32.min(max_inner.x))
+            .min_width(palette::text_min_width(ctx, 440.0, max_inner.x))
             .default_height((max_inner.y * 0.85).min(680.0))
             .show(ctx, |ui| {
-                let k = &mut self.known;
-                let bands = &known::BANDS;
-                ui.strong("HSK 3.0 vocabulary (2025)");
+                ui.set_min_height(ui.available_height());
+                let mut page = self.vocabulary;
+                navigation::category(ui, &mut page, Vocabulary::PAGES);
+                if page != self.vocabulary {
+                    self.select_vocabulary(page, ctx);
+                }
+                if page == Vocabulary::Anki {
+                    self.anki_page(ui, ctx);
+                    return;
+                }
+                if page == Vocabulary::Learned {
+                    self.read_words_tab(ui);
+                    return;
+                }
+                egui::ScrollArea::both()
+                    .id_salt(page)
+                    .auto_shrink(false)
+                    .show(ui, |ui| {
+                        changed = self.vocabulary_page(ui, ctx);
+                        if let Some(err) = &self.known.error {
+                            ui.colored_label(palette::error(), err);
+                        }
+                    });
+            });
+        self.known.window = open;
+        if changed {
+            self.known_changed(ctx);
+        }
+    }
+
+    fn vocabulary_page(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) -> bool {
+        match self.vocabulary {
+            Vocabulary::Overview => {
+                self.vocabulary_overview(ui);
+                ui.separator();
+                self.read_books_page(ui)
+            }
+            Vocabulary::Levels => self.levels_page(ui),
+            Vocabulary::Lists => self.lists_page(ui),
+            Vocabulary::Manual => self.manual_page(ui),
+            Vocabulary::Matching => {
+                ui.heading("Matching rules");
+                if ui
+                    .checkbox(
+                        &mut self.anki.settings.match_across_scripts,
+                        "Match Traditional ↔ Simplified",
+                    )
+                    .changed()
+                {
+                    self.anki_changed(ctx);
+                }
                 ui.label(
+                    "Applies across Anki, vocabulary lists, reading history and book analysis.",
+                );
+                if let Some(err) = &self.anki.error {
+                    ui.colored_label(palette::error(), err);
+                }
+                false
+            }
+            Vocabulary::Names => {
+                self.names_page(ui, ctx);
+                false
+            }
+            Vocabulary::Learned | Vocabulary::Anki => {
+                unreachable!("these pages manage their own scrolling")
+            }
+        }
+    }
+
+    fn levels_page(&mut self, ui: &mut egui::Ui) -> bool {
+        let k = &mut self.known;
+        let mut changed = false;
+        let bands = &known::BANDS;
+        ui.strong("HSK 3.0 vocabulary (2025)");
+        ui.label(
                     RichText::new(
                         "《HSK 考试大纲》, released November 2025 (exams from July 2026). Tick each level whose new words you know; levels 7–9 share one list.",
                     )
                     .weak(),
                 );
-                ui.horizontal_wrapped(|ui| {
-                    let mut cum = 0;
-                    for &b in bands {
-                        let n = known::hsk_count(b);
-                        cum += n;
-                        let mut v = k.settings.band_on(b);
-                        if ui
-                            .checkbox(&mut v, format!("{} ({})", known::band_label(b), fmt_int(n as u64)))
-                            .on_hover_text(format!(
-                                "{} words introduced at this level; {} up to and including it",
-                                fmt_int(n as u64),
-                                fmt_int(cum as u64)
-                            ))
-                            .changed()
-                        {
-                            k.settings.set_band(b, v);
-                            changed = true;
-                        }
-                    }
-                });
-                ui.horizontal_wrapped(|ui| {
-                    ui.label(RichText::new("All up to:").weak());
-                    for (i, &b) in bands.iter().enumerate() {
-                        let label = known::band_label(b);
-                        let short = label.trim_start_matches("HSK ");
-                        let first = known::band_label(bands[0]);
-                        if ui.small_button(short).on_hover_text(format!("Tick {first} to {label} only")).clicked() {
-                            k.settings.levels = bands[..=i].to_vec();
-                            k.settings.levels.sort_unstable();
-                            changed = true;
-                        }
-                    }
-                    if ui.small_button("None").clicked() && !k.settings.levels.is_empty() {
-                        k.settings.levels.clear();
-                        changed = true;
-                    }
-                });
-                ui.add_space(6.0);
-                ui.strong("HSK 3.0 vocabulary (2021)");
-                ui.label(
+        ui.horizontal_wrapped(|ui| {
+            let mut cum = 0;
+            for &b in bands {
+                let n = known::hsk_count(b);
+                cum += n;
+                let mut v = k.settings.band_on(b);
+                if ui
+                    .checkbox(
+                        &mut v,
+                        format!("{} ({})", known::band_label(b), fmt_int(n as u64)),
+                    )
+                    .on_hover_text(format!(
+                        "{} words introduced at this level; {} up to and including it",
+                        fmt_int(n as u64),
+                        fmt_int(cum as u64)
+                    ))
+                    .changed()
+                {
+                    k.settings.set_band(b, v);
+                    changed = true;
+                }
+            }
+        });
+        ui.horizontal_wrapped(|ui| {
+            ui.label(RichText::new("All up to:").weak());
+            for (i, &b) in bands.iter().enumerate() {
+                let label = known::band_label(b);
+                let short = label.trim_start_matches("HSK ");
+                let first = known::band_label(bands[0]);
+                if ui
+                    .small_button(short)
+                    .on_hover_text(format!("Tick {first} to {label} only"))
+                    .clicked()
+                {
+                    k.settings.levels = bands[..=i].to_vec();
+                    k.settings.levels.sort_unstable();
+                    changed = true;
+                }
+            }
+            if ui.small_button("None").clicked() && !k.settings.levels.is_empty() {
+                k.settings.levels.clear();
+                changed = true;
+            }
+        });
+        ui.add_space(6.0);
+        ui.strong("HSK 3.0 vocabulary (2021)");
+        ui.label(
                     RichText::new(
                         "《国际中文教育中文水平等级标准》 (GF 0025-2021): the lists HSK 3.0 was first published with, before the 2025 syllabus revised them. \
                          Tick each level whose new words you know, alongside or instead of the 2025 lists; levels 7–9 share one list.",
                     )
                     .weak(),
                 );
-                ui.horizontal_wrapped(|ui| {
-                    let mut cum = 0;
-                    for &b in bands {
-                        let n = known::hsk2021_count(b);
-                        cum += n;
-                        let mut v = k.settings.hsk2021_on(b);
-                        if ui
-                            .checkbox(&mut v, format!("{} ({})", known::band_label(b), fmt_int(n as u64)))
-                            .on_hover_text(format!(
-                                "2021 list: {} words introduced at this level; {} up to and including it",
-                                fmt_int(n as u64),
-                                fmt_int(cum as u64)
-                            ))
-                            .changed()
-                        {
-                            k.settings.set_hsk2021(b, v);
-                            changed = true;
-                        }
-                    }
-                });
-                ui.horizontal_wrapped(|ui| {
-                    ui.label(RichText::new("All up to:").weak());
-                    for (i, &b) in bands.iter().enumerate() {
-                        let label = known::band_label(b);
-                        let short = label.trim_start_matches("HSK ");
-                        if ui
-                            .small_button(short)
-                            .on_hover_text(format!("Tick HSK 1 to {label} (2021) only"))
-                            .clicked()
-                        {
-                            k.settings.hsk2021 = bands[..=i].to_vec();
-                            changed = true;
-                        }
-                    }
-                    if ui.small_button("None").clicked() && !k.settings.hsk2021.is_empty() {
-                        k.settings.hsk2021.clear();
-                        changed = true;
-                    }
-                });
-                ui.add_space(6.0);
-                ui.strong("HSK 2.0 vocabulary");
-                ui.label(
+        ui.horizontal_wrapped(|ui| {
+            let mut cum = 0;
+            for &b in bands {
+                let n = known::hsk2021_count(b);
+                cum += n;
+                let mut v = k.settings.hsk2021_on(b);
+                if ui
+                    .checkbox(
+                        &mut v,
+                        format!("{} ({})", known::band_label(b), fmt_int(n as u64)),
+                    )
+                    .on_hover_text(format!(
+                        "2021 list: {} words introduced at this level; {} up to and including it",
+                        fmt_int(n as u64),
+                        fmt_int(cum as u64)
+                    ))
+                    .changed()
+                {
+                    k.settings.set_hsk2021(b, v);
+                    changed = true;
+                }
+            }
+        });
+        ui.horizontal_wrapped(|ui| {
+            ui.label(RichText::new("All up to:").weak());
+            for (i, &b) in bands.iter().enumerate() {
+                let label = known::band_label(b);
+                let short = label.trim_start_matches("HSK ");
+                if ui
+                    .small_button(short)
+                    .on_hover_text(format!("Tick HSK 1 to {label} (2021) only"))
+                    .clicked()
+                {
+                    k.settings.hsk2021 = bands[..=i].to_vec();
+                    changed = true;
+                }
+            }
+            if ui.small_button("None").clicked() && !k.settings.hsk2021.is_empty() {
+                k.settings.hsk2021.clear();
+                changed = true;
+            }
+        });
+        ui.add_space(6.0);
+        ui.strong("HSK 2.0 vocabulary");
+        ui.label(
                     RichText::new(
                         "The 2012 word lists (5,000 words): what the HSK tested before the 2025 syllabus, and what the HSK Standard Course textbooks teach. \
                          Tick each level whose new words you know, alongside or instead of HSK 3.0.",
                     )
                     .weak(),
                 );
-                ui.horizontal_wrapped(|ui| {
+        ui.horizontal_wrapped(|ui| {
                     let mut cum = 0;
                     for &b in &known::HSK2_LEVELS {
                         let n = known::hsk2_count(b);
@@ -5961,120 +6029,140 @@ impl App {
                         }
                     }
                 });
-                ui.horizontal_wrapped(|ui| {
-                    ui.label(RichText::new("All up to:").weak());
-                    for (i, &b) in known::HSK2_LEVELS.iter().enumerate() {
-                        if ui
-                            .small_button(b.to_string())
-                            .on_hover_text(format!("Tick HSK 2.0 1 to {b} only"))
-                            .clicked()
-                        {
-                            k.settings.hsk2 = known::HSK2_LEVELS[..=i].to_vec();
-                            changed = true;
-                        }
-                    }
-                    if ui.small_button("None").clicked() && !k.settings.hsk2.is_empty() {
-                        k.settings.hsk2.clear();
-                        changed = true;
-                    }
-                });
-                ui.add_space(6.0);
-                ui.strong("TOCFL vocabulary (華語八千詞表)");
-                ui.label(
+        ui.horizontal_wrapped(|ui| {
+            ui.label(RichText::new("All up to:").weak());
+            for (i, &b) in known::HSK2_LEVELS.iter().enumerate() {
+                if ui
+                    .small_button(b.to_string())
+                    .on_hover_text(format!("Tick HSK 2.0 1 to {b} only"))
+                    .clicked()
+                {
+                    k.settings.hsk2 = known::HSK2_LEVELS[..=i].to_vec();
+                    changed = true;
+                }
+            }
+            if ui.small_button("None").clicked() && !k.settings.hsk2.is_empty() {
+                k.settings.hsk2.clear();
+                changed = true;
+            }
+        });
+        ui.add_space(6.0);
+        ui.strong("TOCFL vocabulary (華語八千詞表)");
+        ui.label(
                     RichText::new(
                         "SC-TOP's official list for the TOCFL (2024 edition, Traditional characters): Novice 1–2, then Level 1–2 (band A), Level 3–4 (band B) and Level 5 (band C). Level 6 has no list of its own; it is tested on Level 5's. \
                          Tick each level whose new words you know, alongside or instead of HSK. Variants count as listed (你/妳, 台灣/臺灣, 車/車子); with Match Traditional ↔ Simplified on, they match Simplified books too.",
                     )
                     .weak(),
                 );
-                ui.horizontal_wrapped(|ui| {
-                    let mut cum = 0;
-                    for &b in &known::TOCFL_LEVELS {
-                        let n = known::tocfl_count(b);
-                        cum += n;
-                        let mut v = k.settings.tocfl_on(b);
-                        if ui
-                            .checkbox(&mut v, format!("{} ({})", known::tocfl_level_name(b), fmt_int(n as u64)))
-                            .on_hover_text(format!(
-                                "Band {}. {} words introduced at this level; {} up to and including it",
-                                known::tocfl_band(b),
-                                fmt_int(n as u64),
-                                fmt_int(cum as u64)
-                            ))
-                            .changed()
-                        {
-                            k.settings.set_tocfl(b, v);
-                            changed = true;
-                        }
-                    }
-                });
-                ui.horizontal_wrapped(|ui| {
-                    ui.label(RichText::new("All up to:").weak());
-                    for (i, &b) in known::TOCFL_LEVELS.iter().enumerate() {
-                        let label = known::tocfl_level_name(b);
-                        if ui
-                            .small_button(label)
-                            .on_hover_text(format!("Tick Novice 1 to {label} only"))
-                            .clicked()
-                        {
-                            k.settings.tocfl = known::TOCFL_LEVELS[..=i].to_vec();
-                            changed = true;
-                        }
-                    }
-                    if ui.small_button("None").clicked() && !k.settings.tocfl.is_empty() {
-                        k.settings.tocfl.clear();
-                        changed = true;
-                    }
-                });
-                ui.separator();
-
-                ui.horizontal(|ui| {
-                    ui.strong("Word lists");
-                    if ui.button(icons::rich(ui, format!("{FOLDER_OPEN} Import lists…"))).on_hover_text("Import word lists from TXT, CSV or TSV files").clicked()
-                        && let Some(paths) = rfd::FileDialog::new()
-                            .add_filter("Word lists", &["txt", "csv", "tsv"])
-                            .add_filter("All files", &["*"])
-                            .pick_files()
-                    {
-                        let mut errors = Vec::new();
-                        for p in paths {
-                            match known::read_word_list(&p) {
-                                Ok(l) => {
-                                    k.settings.add_list(l);
-                                    changed = true;
-                                }
-                                Err(e) => errors.push(e),
-                            }
-                        }
-                        k.error = (!errors.is_empty()).then(|| errors.join("\n"));
-                    }
-                });
-                let mut remove = None;
-                if k.settings.lists.is_empty() {
-                    ui.label(RichText::new("No lists imported.").weak());
-                } else {
-                    egui::ScrollArea::vertical()
-                        .id_salt("known-lists")
-                        .max_height(180.0)
-                        .show(ui, |ui| {
-                            egui::Grid::new("known-lists-grid").striped(true).spacing([16.0, 4.0]).show(ui, |ui| {
-                                for (i, l) in k.settings.lists.iter().enumerate() {
-                                    ui.label(&l.name).on_hover_text(l.path.display().to_string());
-                                    ui.label(plural(l.words.len() as u64, "word"));
-                                    let button = ui.small_button(icons::glyph(ui.ctx(), X, false)).on_hover_text("Remove this list");
-                                    if palette::confirm_action(&button, format!("Remove “{}” from Known words?", l.name), "Remove list") {
-                                        remove = Some(i);
-                                    }
-                                    ui.end_row();
-                                }
-                            });
-                        });
-                }
-                if let Some(i) = remove {
-                    k.settings.lists.remove(i);
+        ui.horizontal_wrapped(|ui| {
+            let mut cum = 0;
+            for &b in &known::TOCFL_LEVELS {
+                let n = known::tocfl_count(b);
+                cum += n;
+                let mut v = k.settings.tocfl_on(b);
+                if ui
+                    .checkbox(
+                        &mut v,
+                        format!("{} ({})", known::tocfl_level_name(b), fmt_int(n as u64)),
+                    )
+                    .on_hover_text(format!(
+                        "Band {}. {} words introduced at this level; {} up to and including it",
+                        known::tocfl_band(b),
+                        fmt_int(n as u64),
+                        fmt_int(cum as u64)
+                    ))
+                    .changed()
+                {
+                    k.settings.set_tocfl(b, v);
                     changed = true;
                 }
-                ui.label(
+            }
+        });
+        ui.horizontal_wrapped(|ui| {
+            ui.label(RichText::new("All up to:").weak());
+            for (i, &b) in known::TOCFL_LEVELS.iter().enumerate() {
+                let label = known::tocfl_level_name(b);
+                if ui
+                    .small_button(label)
+                    .on_hover_text(format!("Tick Novice 1 to {label} only"))
+                    .clicked()
+                {
+                    k.settings.tocfl = known::TOCFL_LEVELS[..=i].to_vec();
+                    changed = true;
+                }
+            }
+            if ui.small_button("None").clicked() && !k.settings.tocfl.is_empty() {
+                k.settings.tocfl.clear();
+                changed = true;
+            }
+        });
+        changed
+    }
+
+    fn lists_page(&mut self, ui: &mut egui::Ui) -> bool {
+        let k = &mut self.known;
+        let mut changed = false;
+        ui.horizontal(|ui| {
+            ui.strong("Word lists");
+            if ui
+                .button(icons::rich(ui, format!("{FOLDER_OPEN} Import lists…")))
+                .on_hover_text("Import word lists from TXT, CSV or TSV files")
+                .clicked()
+                && let Some(paths) = rfd::FileDialog::new()
+                    .add_filter("Word lists", &["txt", "csv", "tsv"])
+                    .add_filter("All files", &["*"])
+                    .pick_files()
+            {
+                let mut errors = Vec::new();
+                for p in paths {
+                    match known::read_word_list(&p) {
+                        Ok(l) => {
+                            k.settings.add_list(l);
+                            changed = true;
+                        }
+                        Err(e) => errors.push(e),
+                    }
+                }
+                k.error = (!errors.is_empty()).then(|| errors.join("\n"));
+            }
+        });
+        let mut remove = None;
+        if k.settings.lists.is_empty() {
+            ui.label(RichText::new("No lists imported.").weak());
+        } else {
+            egui::ScrollArea::vertical()
+                .id_salt("known-lists")
+                .max_height(180.0)
+                .show(ui, |ui| {
+                    egui::Grid::new("known-lists-grid")
+                        .striped(true)
+                        .spacing([16.0, 4.0])
+                        .show(ui, |ui| {
+                            for (i, l) in k.settings.lists.iter().enumerate() {
+                                ui.label(&l.name)
+                                    .on_hover_text(l.path.display().to_string());
+                                ui.label(plural(l.words.len() as u64, "word"));
+                                let button = ui
+                                    .small_button(icons::glyph(ui.ctx(), X, false))
+                                    .on_hover_text("Remove this list");
+                                if palette::confirm_action(
+                                    &button,
+                                    format!("Remove “{}” from Known words?", l.name),
+                                    "Remove list",
+                                ) {
+                                    remove = Some(i);
+                                }
+                                ui.end_row();
+                            }
+                        });
+                });
+        }
+        if let Some(i) = remove {
+            k.settings.lists.remove(i);
+            changed = true;
+        }
+        ui.label(
                     RichText::new(
                         "One word per line. The first item on a line that contains Chinese is used, so exports with pinyin or definitions after a tab, comma or space work; # starts a comment. \
                          Lists are copied in: import a file again to update it.",
@@ -6083,45 +6171,59 @@ impl App {
                     .small(),
                 );
 
-                ui.separator();
-                ui.horizontal(|ui| {
-                    ui.strong(format!("Manually marked words ({})", fmt_int(k.settings.marked.len() as u64)));
-                    if !k.settings.marked.is_empty() {
-                        let button = ui.small_button("Clear all").on_hover_text("Unmark every word you marked with +");
-                        if palette::confirm_action(&button, "Unmark all manually marked words?", "Clear all") {
-                            k.settings.marked.clear();
-                            changed = true;
-                        }
-                    }
-                });
-                if k.settings.marked.is_empty() {
-                    ui.label(RichText::new("Use + next to a word to mark it known.").weak());
-                } else {
-                    let mut unmark = None;
-                    egui::ScrollArea::vertical()
-                        .id_salt("known-marked")
-                        .max_height(140.0)
-                        .show(ui, |ui| {
-                            ui.horizontal_wrapped(|ui| {
-                                // Newest first.
-                                for w in k.settings.marked.iter().rev() {
-                                    if ui
-                                        .small_button(icons::rich(ui, format!("{w} {X}")))
-                                        .on_hover_text("Unmark")
-                                        .clicked()
-                                    {
-                                        unmark = Some(w.clone());
-                                    }
-                                }
-                            });
-                        });
-                    if let Some(w) = unmark {
-                        changed |= k.settings.set_marked(&w, false);
-                    }
+        changed
+    }
+
+    fn manual_page(&mut self, ui: &mut egui::Ui) -> bool {
+        let k = &mut self.known;
+        let mut changed = false;
+        ui.horizontal(|ui| {
+            ui.strong(format!(
+                "Manually marked words ({})",
+                fmt_int(k.settings.marked.len() as u64)
+            ));
+            if !k.settings.marked.is_empty() {
+                let button = ui
+                    .small_button("Clear all")
+                    .on_hover_text("Unmark every word you marked with +");
+                if palette::confirm_action(
+                    &button,
+                    "Unmark all manually marked words?",
+                    "Clear all",
+                ) {
+                    k.settings.marked.clear();
+                    changed = true;
                 }
-                if !k.settings.unknown.is_empty() {
-                    ui.add_space(6.0);
-                    ui.horizontal(|ui| {
+            }
+        });
+        if k.settings.marked.is_empty() {
+            ui.label(RichText::new("Use + next to a word to mark it known.").weak());
+        } else {
+            let mut unmark = None;
+            egui::ScrollArea::vertical()
+                .id_salt("known-marked")
+                .max_height(140.0)
+                .show(ui, |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        // Newest first.
+                        for w in k.settings.marked.iter().rev() {
+                            if ui
+                                .small_button(icons::rich(ui, format!("{w} {X}")))
+                                .on_hover_text("Unmark")
+                                .clicked()
+                            {
+                                unmark = Some(w.clone());
+                            }
+                        }
+                    });
+                });
+            if let Some(w) = unmark {
+                changed |= k.settings.set_marked(&w, false);
+            }
+        }
+        if !k.settings.unknown.is_empty() {
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
                         ui.strong(format!("Marked not known ({})", fmt_int(k.settings.unknown.len() as u64)));
                         let button = ui
                             .small_button("Clear all")
@@ -6131,52 +6233,62 @@ impl App {
                             changed = true;
                         }
                     });
-                    ui.label(
+            ui.label(
                         RichText::new("Unmarked with the popup's ✓ although a word list, level or book read has them.")
                             .weak()
                             .small(),
                     );
-                    let mut restore = None;
-                    egui::ScrollArea::vertical()
-                        .id_salt("known-unknown")
-                        .max_height(140.0)
-                        .show(ui, |ui| {
-                            ui.horizontal_wrapped(|ui| {
-                                for (i, w) in k.settings.unknown.iter().enumerate().rev() {
-                                    if ui
-                                        .small_button(icons::rich(ui, format!("{w} {X}")))
-                                        .on_hover_text("Count it as known again")
-                                        .clicked()
-                                    {
-                                        restore = Some(i);
-                                    }
-                                }
-                            });
-                        });
-                    if let Some(i) = restore {
-                        k.settings.unknown.remove(i);
-                        changed = true;
-                    }
-                }
+            let mut restore = None;
+            egui::ScrollArea::vertical()
+                .id_salt("known-unknown")
+                .max_height(140.0)
+                .show(ui, |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        for (i, w) in k.settings.unknown.iter().enumerate().rev() {
+                            if ui
+                                .small_button(icons::rich(ui, format!("{w} {X}")))
+                                .on_hover_text("Count it as known again")
+                                .clicked()
+                            {
+                                restore = Some(i);
+                            }
+                        }
+                    });
+                });
+            if let Some(i) = restore {
+                k.settings.unknown.remove(i);
+                changed = true;
+            }
+        }
 
-                ui.separator();
-                ui.strong(format!("Books read ({})", fmt_int(k.settings.read.len() as u64)));
-                if !k.settings.read.is_empty() {
-                    ui.label(
-                        RichText::new("A book's Words from reading tab lists the words books read count as known; mark any not known there.")
-                            .weak()
-                            .small(),
-                    );
-                }
-                if k.settings.read.is_empty() {
-                    ui.label(icons::rich(
+        changed
+    }
+
+    fn read_books_page(&mut self, ui: &mut egui::Ui) -> bool {
+        let k = &mut self.known;
+        let mut changed = false;
+        ui.strong(format!(
+            "Books read ({})",
+            fmt_int(k.settings.read.len() as u64)
+        ));
+        if !k.settings.read.is_empty() {
+            ui.label(
+                RichText::new(
+                    "Review or exclude individual words under Words learned from reading.",
+                )
+                .weak()
+                .small(),
+            );
+        }
+        if k.settings.read.is_empty() {
+            ui.label(icons::rich(
                         ui,
                         RichText::new(format!("Mark a book read with {CHECK} in the Library to count its most frequent words as known."))
                             .weak(),
                     ));
-                } else {
-                    let mut unread = None;
-                    egui::ScrollArea::vertical()
+        } else {
+            let mut unread = None;
+            egui::ScrollArea::vertical()
                         .id_salt("known-read")
                         .max_height(100.0)
                         .show(ui, |ui| {
@@ -6202,57 +6314,16 @@ impl App {
                                 }
                             });
                         });
-                    if let Some(id) = unread {
-                        changed |= k.settings.unset_read(&id);
-                    }
-                }
-                if let Some(e) = &k.error {
-                    ui.label(icons::rich(ui, RichText::new(format!("{WARNING} {e}")).color(palette::error())));
-                }
-
-                ui.separator();
-                let anki_on = self.anki.settings.enabled && self.anki.knowledge.is_some();
-                match k.merged.as_ref().filter(|_| !k.settings.is_empty()) {
-                    Some(m) => {
-                        let l = &m.listed;
-                        ui.label(if anki_on {
-                            format!(
-                                "{} marked known. {} beyond young and mature Anki cards, adding {}.",
-                                plural(l.words, "distinct word"),
-                                fmt_int(l.new_words),
-                                plural(l.new_chars, "character")
-                            )
-                        } else {
-                            format!(
-                                "{} marked known ({}).",
-                                plural(l.words, "distinct word"),
-                                plural(l.new_chars, "character")
-                            )
-                        });
-                    }
-                    None => {
-                        ui.label("Nothing marked known yet.");
-                    }
-                }
-                ui.label(
-                    RichText::new(format!(
-                        "These words count as known (\"Word list\" in the Characters and Words tabs) alongside young and mature Anki cards, and a character is known if it is in a known word. \
-                         Traditional ↔ Simplified matching follows the Anki window's option (now {}). Saved to {}.",
-                        if self.anki.settings.match_across_scripts { "on" } else { "off" },
-                        known::Settings::path().display()
-                    ))
-                    .weak()
-                    .small(),
-                );
-            });
-        self.known.window = open;
-        if changed {
-            self.known_changed(ctx);
+            if let Some(id) = unread {
+                changed |= k.settings.unset_read(&id);
+            }
         }
+        changed
     }
 
     /// Levels, lists or marked words changed: save them and recompute coverage.
     fn known_changed(&mut self, ctx: &egui::Context) {
+        self.known.breakdown = None;
         if let Err(e) = self.known.settings.save() {
             self.known.error = Some(e);
         }
@@ -6549,7 +6620,7 @@ impl App {
             .unwrap_or(0);
         if rec > 0 {
             let msg = format!(
-                "{LIGHTBULB} {} cut wrongly in this book. Review them in Names.",
+                "{LIGHTBULB} {} cut wrongly in this book. Review them in Name suggestions.",
                 if rec == 1 {
                     "1 likely name is".to_owned()
                 } else {
@@ -6621,6 +6692,14 @@ impl App {
                     chapter_lengths::saved_progress(id, path, ui.ctx())
                 }
             });
+        let ctx = ui.ctx().clone();
+        let mut analysis = (self.segmenter, self.encoding);
+        let title = r
+            .title
+            .as_deref()
+            .filter(|t| !t.trim().is_empty())
+            .or_else(|| self.path.as_deref()?.file_stem()?.to_str())
+            .unwrap_or("Current book");
         let mut save_image = false;
         let mut read_book = false;
         let mut export_audiobook = false;
@@ -6629,49 +6708,76 @@ impl App {
             .id_salt("overview-scroll")
             .auto_shrink(false)
             .show(ui, |ui| {
-            // The title, wrapped clear of the image button at the right.
-            ui.horizontal_top(|ui| {
-                let w = (ui.available_width() - 160.0).max(120.0);
-                ui.allocate_ui(egui::vec2(w, 0.0), |ui| {
-                    ui.horizontal_wrapped(|ui| {
-                        if let Some(t) = &r.title {
-                            ui.heading(t);
-                        }
+            ui.horizontal_wrapped(|ui| {
+                        ui.heading(title);
                         if let Some(p) = progress {
                             reading_progress_badge(ui, p).on_hover_text("Reading progress");
                         }
                         if reader::opens(r.format) && self.path.is_some() {
-                            read_book = ui
-                                .button(icons::rich(ui, RichText::new(format!("{BOOK_OPEN} Read")).size(15.0)))
+                            read_book = home::primary(ui, &format!("{BOOK_OPEN}  Read"))
                                 .on_hover_text("Read the book in the reader")
                                 .clicked();
-                            ui.menu_button(RichText::new("Export…").size(15.0), |ui| {
+                        }
+                        ui.menu_button(icons::rich(ui, format!("{EXPORT} Export {CARET_DOWN}")), |ui| {
+                            if ui.add_enabled(!image_busy, egui::Button::new("Overview image (PNG)…")).clicked() {
+                                save_image = true;
+                                ui.close();
+                            }
+                            if reader::opens(r.format) && self.path.is_some() {
                                 if ui.button("Audiobook…").clicked() {
                                     export_audiobook = true;
                                     ui.close();
                                 }
-                                ui.separator();
+
                                 ui.add_enabled_ui(!self.transfer.busy(), |ui| {
                                     if ui.button("Book audio package (.hbook)…")
                                         .on_hover_text("Transfer this book’s saved audio to another 夜读 library")
                                         .clicked()
                                     {
-                                        export_hbook = true;
+                                        self.package_dialog = true;
                                         ui.close();
                                     }
-                                    ui.checkbox(&mut self.transfer.include_book, format!("Include the {} in the package", r.format));
                                 });
-                            });
+                            }
+                            ui.separator();
+                        let stem = self.path.as_deref().map(file_stem).unwrap_or_else(|| "夜读".into());
+                        let mut msg = None;
+                        if ui.button("Character frequencies (CSV)…").clicked() {
+                            msg = save(&format!("{stem}-characters.csv"), "csv", analyze::freq_csv(&r.char_freq, "character"));
+                        }
+                        if ui.button("Word frequencies (CSV)…").clicked() {
+                            msg = save(&format!("{stem}-words.csv"), "csv", analyze::freq_csv(&r.word_freq, "word"));
+                        }
+                        if ui.button("Full report (JSON)…").clicked() {
+                            msg = save(&format!("{stem}-report.json"), "json", serde_json::to_string_pretty(r).unwrap());
+                        }
+                        if let Some(c) = &r.anki
+                            && ui.button("Unknown words (TXT)…").clicked()
+                        {
+                            let list: Vec<&str> = r
+                                .word_freq
+                                .iter()
+                                .zip(&c.word_status)
+                                .filter(|(_, s)| !s.is_known())
+                                .map(|((w, _), _)| w.as_str())
+                                .collect();
+                            msg = save(&format!("{stem}-unknown-words.txt"), "txt", list.join("\n") + "\n");
+                        }
+                        ui.separator();
+                        if ui.button("Copy unique characters").clicked() {
+                            ctx.copy_text(r.char_freq.iter().map(|x| x.0).collect());
+                            msg = Some(format!("Copied {}", plural(r.char_freq.len() as u64, "character")));
+                        }
+                        if ui.button("Copy unique words").clicked() {
+                            ctx.copy_text(r.word_freq.iter().map(|x| x.0.as_str()).collect::<Vec<_>>().join("\n"));
+                            msg = Some(format!("Copied {}", plural(r.word_freq.len() as u64, "word")));
+                        }
+                        if let Some(m) = msg {
+                            self.toast = Some((m, ui.input(|i| i.time) + 3.0));
+                            ui.close();
                         }
                     });
-                });
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::TOP), |ui| {
-                    save_image = ui
-                        .add_enabled(!image_busy, egui::Button::new(icons::rich(ui, format!("{IMAGE} Save as image…"))))
-                        .on_hover_text("Save this Overview as a picture (PNG): the cover, figures, difficulty and the most frequent unknown words")
-                        .on_disabled_hover_text("An image is being saved")
-                        .clicked();
-                });
+                        Self::analysis_options(ui, &mut analysis, r.format == "TXT", &mut self.tab, &mut self.preferences, &mut self.settings_window);
             });
             let (included, sections) = (self.included.iter().filter(|x| **x).count(), self.included.len());
             ui.label(format!(
@@ -6742,7 +6848,7 @@ impl App {
                         String::new()
                     };
                     let running_text = hapax_note + &format!(
-                        "Every occurrence counts, so frequent words weigh more. {} of {} known. Name occurrences left out: {} (your names and the best guesses in Names). \
+                        "Every occurrence counts, so frequent words weigh more. {} of {} known. Name occurrences left out: {} (your names and the best guesses in Name suggestions). \
                          Of the running characters, {:.1}% are known.",
                         fmt_int(rw.known),
                         plural(rw.total, "word occurrence"),
@@ -6937,7 +7043,34 @@ impl App {
             });
             });
         });
-        let ctx = ui.ctx().clone();
+        if self.package_dialog {
+            let mut open = true;
+            palette::popup_window(&ctx, "Book audio package")
+                .id(egui::Id::unique("package-dialog"))
+                .collapsible(false)
+                .default_size([420.0, 236.0])
+                .min_height(220.0_f32.min(palette::popup_max_inner(&ctx, palette::popup_bounds(&ctx)).y))
+                .pivot(egui::Align2::CENTER_CENTER)
+                .default_pos(palette::popup_bounds(&ctx).center())
+                .open(&mut open).show(&ctx, |ui| {
+                    ui.add(egui::Label::new(RichText::new(title).strong()).truncate()).on_hover_text(title);
+                    ui.checkbox(&mut self.transfer.include_book, format!("Include the {} in the package", r.format));
+                    ui.weak("An audio-only package needs a matching copy of the book on the destination device.");
+                    ui.horizontal(|ui| {
+                        if ui.add_enabled(!self.transfer.busy(), egui::Button::new("Save package…")).clicked() {
+                            export_hbook = true;
+                            self.package_dialog = false;
+                        }
+                        if ui.button("Cancel").clicked() { self.package_dialog = false; }
+                    });
+                });
+            self.package_dialog &= open;
+        }
+        if analysis != (self.segmenter, self.encoding) {
+            let extract = analysis.1 != self.encoding;
+            (self.segmenter, self.encoding) = analysis;
+            self.rerun(&ctx, extract);
+        }
         if export_hbook && let Some(path) = self.path.clone() {
             self.choose_book_export(path, traditional_variant, &ctx);
         }
@@ -7158,14 +7291,25 @@ impl App {
             known: self.anki_filter,
             sort: self.word_sort,
         };
-        if let Some((k, rows)) = &self.word_rows
+        let learned_only = self.tab == Tab::ReadWords;
+        if let Some((k, learned, rows)) = &self.word_rows
             && *k == key
+            && *learned == learned_only
         {
             return rows.clone();
         }
         let r = self.report.as_ref().unwrap();
         let status = r.anki.as_ref().map(|c| &c.word_status);
         let f = key.filter.as_str();
+        let fold = self.anki.settings.match_across_scripts;
+        let learned = learned_only.then(|| {
+            self.known
+                .settings
+                .sourced_words(fold)
+                .filter(|(source, _)| *source == known::WordSource::Reading)
+                .map(|(_, w)| anki::fold(w, fold))
+                .collect::<HashSet<_>>()
+        });
         let folded = self
             .anki
             .settings
@@ -7182,6 +7326,9 @@ impl App {
             })
             .filter(|&i| status.is_none_or(|s| key.known.matches(s[i])))
             .collect();
+        if let Some(learned) = learned {
+            rows.retain(|&i| learned.contains(&anki::fold(&r.word_freq[i].0, fold)));
+        }
         sort_word_rows(
             &mut rows,
             &r.word_freq,
@@ -7190,7 +7337,7 @@ impl App {
             key.sort,
         );
         let rows = Arc::new(rows);
-        self.word_rows = Some((key, rows.clone()));
+        self.word_rows = Some((key, learned_only, rows.clone()));
         rows
     }
 
@@ -7212,6 +7359,12 @@ impl App {
                 };
                 Self::focus_filter_box(&mut self.focus_filter, ui, &f, &self.word_filter);
                 anki_filter_combo(ui, &mut self.anki_filter, r.anki.as_ref().map(|c| c.from_anki));
+                let mut learned = self.tab == Tab::ReadWords;
+                if ui.checkbox(&mut learned, "Learned from reading")
+                    .on_hover_text("Only show words counted as known through reading. Manage them under Vocabulary.")
+                    .changed() {
+                    self.tab = if learned { Tab::ReadWords } else { Tab::Words };
+                }
                 let mark = self.shortcuts.text(ui.ctx(), Action::MarkKnown);
                 let copy = shortcuts::display(
                     ui.ctx(),
@@ -7731,35 +7884,13 @@ impl App {
     }
 
     fn suggestions_tab(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
-        ui.label(RichText::new("Names and terms in this book that 夜读 cuts wrongly.").strong());
-        ui.label(
-            "The word counter doesn't know this book's characters, places and made-up terms. It cuts them apart \
-             (蒋 + 舸) or glues them to the next word (蒋舸没). That fills Words with fragments and can make the book \
-             look harder than it is.",
-        );
-        ui.add_space(2.0);
-        ui.label(
-            "Tick the real names, then click Add as names. Each one then counts as a single word and is left out of \
-             the difficulty, in this book and every other. The ticked ones are 夜读's best guesses, and they already \
-             don't count against this book's difficulty. Adding them also fixes the word counts and keeps them for \
-             your other books. Untick anything that isn't a name. A name that's missing can be typed in below, or \
-             added while reading with the person button in the popup (N).",
-        );
-        ui.add_space(4.0);
-        // Your names stay pinned under the table, which scrolls above them.
-        egui::Panel::bottom("names-own")
-            .frame(egui::Frame::NONE.inner_margin(egui::Margin {
-                top: 6,
-                ..Default::default()
-            }))
-            .show(ui, |ui| {
-                ui.separator();
-                egui::ScrollArea::vertical()
-                    .id_salt("names-own-scroll")
-                    .max_height(160.0)
-                    .auto_shrink([false, true])
-                    .show(ui, |ui| self.forced_words_ui(ui, ctx, true));
-            });
+        ui.horizontal_wrapped(|ui| {
+            ui.label("Review suggested names. Saved terms count as one word and are excluded from difficulty in every book.")
+                .on_hover_text("Preselected suggestions are already excluded from this book’s difficulty. Saving them also corrects segmentation.");
+            if ui.button("Manage names & terms…").clicked() {
+                self.open_vocabulary(Vocabulary::Names, ctx);
+            }
+        });
         let Some(cands) = &self.suggestions else {
             ui.horizontal(|ui| {
                 palette::spinner(ui);
@@ -7773,7 +7904,10 @@ impl App {
             if ui
                 .add_enabled(
                     n_sel > 0 && self.job.is_none(),
-                    egui::Button::new(icons::rich(ui, format!("{CHECK} Add {n_sel} as names"))),
+                    egui::Button::new(icons::rich(
+                        ui,
+                        format!("{CHECK} Add to names & terms ({n_sel})"),
+                    )),
                 )
                 .on_hover_text("Add the ticked words to your names and analyse the book again")
                 .on_disabled_hover_text(
@@ -7904,7 +8038,7 @@ impl App {
                     (
                         &check,
                         Some((SuggestCol::Selected, true)),
-                        "Ticked: added by Add as names",
+                        "Ticked: added by Add to names & terms",
                     ),
                     ("", None, ""),
                     (
@@ -7982,7 +8116,7 @@ impl App {
                             && ui
                                 .small_button("+")
                                 .on_hover_text(
-                                    "Mark as known (added to your known words, kept between runs). For a name, tick it and click Add as names instead.",
+                                    "Mark as known (added to your known words, kept between runs). For a name, tick it and click Add to names & terms instead.",
                                 )
                                 .clicked()
                         {
@@ -8050,12 +8184,14 @@ impl App {
     fn notes(&mut self, ui: &mut egui::Ui) {
         let r = self.report.as_ref().unwrap();
         let from_cache = self.prep.as_ref().is_some_and(|p| p.cached);
-        let mut clear_cache = false;
         egui::ScrollArea::both()
             .id_salt("notes-scroll")
             .auto_shrink(false)
             .show(ui, |ui| {
-                ui.heading("About this file");
+                if ui.button("‹ Overview").clicked() { self.tab = Tab::Overview; }
+                ui.heading("Book information");
+                if let Some(path) = &self.path { ui.label(path.display().to_string()); }
+                ui.label(format!("{} · {}", r.format, r.segmenter.label()));
                 for n in &r.notes {
                     ui.label(format!("• {n}"));
                 }
@@ -8071,57 +8207,71 @@ impl App {
                         plural(r.known_words as u64, "word")
                     ));
                 }
-                ui.add_space(12.0);
-                ui.heading("Models");
-                let now_t = ui.input(|i| i.time);
-                for (mi, m) in [
-                    &hanstat::models::LTP,
-                    &hanstat::models::CKIP,
-                ]
-                .into_iter()
-                .enumerate()
-                {
-                    let cid = egui::Id::unique(("notes_model_cached", mi));
-                    let cached = match ui.ctx().data(|d| d.get_temp::<(f64, bool)>(cid)) {
-                        Some((t, v)) if now_t - t < 2.0 => v,
-                        _ => {
-                            let v = m.is_cached();
-                            ui.ctx().data_mut(|d| d.insert_temp(cid, (now_t, v)));
-                            v
-                        }
-                    };
-                    ui.horizontal_wrapped(|ui| {
-                        ui.label(format!(
-                            "• {} — {}",
-                            m.title,
-                            if cached {
-                                "downloaded"
-                            } else {
-                                "not downloaded yet"
-                            }
-                        ));
-                        ui.hyperlink_to("source", m.homepage);
-                    });
-                    ui.label(RichText::new(format!("   Licence: {}", m.licence)).weak());
-                }
-                ui.label(
-                    RichText::new(format!(
-                        "   Cache: {}",
-                        hanstat::models::cache_root().display()
-                    ))
-                    .weak(),
-                );
-                ui.add_space(12.0);
-                ui.heading("Saved analyses");
-                match &self.cache {
-                    Some(cache) => {
                         ui.label(if from_cache {
                             "• This book's counts were read from an earlier analysis of the same text with the same segmenter, model and words."
                         } else {
                             "• This book was analysed just now; its counts are saved for the next time it is opened."
                         });
-                        ui.label("• A saved analysis is used only if the text, the segmenter and its model, your names and known words and 夜读's analysis code are all unchanged. Including or excluding sections, Anki and vocabulary levels never need a new analysis.");
-                        ui.horizontal_wrapped(|ui| {
+                if ui.button("How analysis works").clicked() {
+                    self.preferences = Preferences::Method;
+                    self.settings_window = true;
+                }
+            });
+    }
+
+    fn storage_page(&mut self, ui: &mut egui::Ui) {
+        let mut clear_cache = false;
+        let data_dir = hanstat::models::app_dir();
+        if ui
+            .button("Open data folder")
+            .on_hover_text(data_dir.display().to_string())
+            .clicked()
+            && let Err(e) = open_with_system(&data_dir)
+        {
+            self.set_error("system", e);
+        }
+        ui.heading("Models");
+        let now_t = ui.input(|i| i.time);
+        for (mi, m) in [&hanstat::models::LTP, &hanstat::models::CKIP]
+            .into_iter()
+            .enumerate()
+        {
+            let cid = egui::Id::unique(("notes_model_cached", mi));
+            let cached = match ui.ctx().data(|d| d.get_temp::<(f64, bool)>(cid)) {
+                Some((t, v)) if now_t - t < 2.0 => v,
+                _ => {
+                    let v = m.is_cached();
+                    ui.ctx().data_mut(|d| d.insert_temp(cid, (now_t, v)));
+                    v
+                }
+            };
+            ui.horizontal_wrapped(|ui| {
+                ui.label(format!(
+                    "• {} — {}",
+                    m.title,
+                    if cached {
+                        "downloaded"
+                    } else {
+                        "not downloaded yet"
+                    }
+                ));
+                ui.hyperlink_to("source", m.homepage);
+            });
+            ui.label(RichText::new(format!("   Licence: {}", m.licence)).weak());
+        }
+        ui.label(
+            RichText::new(format!(
+                "   Cache: {}",
+                hanstat::models::cache_root().display()
+            ))
+            .weak(),
+        );
+        ui.add_space(12.0);
+        ui.heading("Saved analyses");
+        match &self.cache {
+            Some(cache) => {
+                ui.label("• A saved analysis is used only if the text, the segmenter and its model, your names and known words and 夜读's analysis code are all unchanged. Including or excluding sections, Anki and vocabulary levels never need a new analysis.");
+                ui.horizontal_wrapped(|ui| {
                             let (n, bytes) = self.cache_usage;
                             ui.label(format!(
                                 "• {} saved ({:.1} MB of at most {:.0} MB; the ones unused the longest are deleted first)",
@@ -8130,26 +8280,18 @@ impl App {
                                 hanstat::cache::MAX_BYTES as f64 / 1e6
                             ));
                             let button = ui
-                                .add_enabled(n > 0, egui::Button::new("Delete all").small())
+                                .add_enabled(n > 0, egui::Button::new("Clear analysis cache…").small())
                                 .on_hover_text("Books are analysed again the next time they are opened.");
                             if palette::confirm_action(&button, "Delete all saved analyses?", "Delete all") {
                                 clear_cache = true;
                             }
                         });
-                        ui.label(
-                            RichText::new(format!("   Folder: {}", cache.dir().display())).weak(),
-                        );
-                    }
-                    None => {
-                        ui.label("• Off (HANSTAT_NO_CACHE is set): every book is analysed afresh.");
-                    }
-                }
-                ui.add_space(12.0);
-                ui.heading("How things are counted");
-                for line in METHOD {
-                    ui.label(format!("• {line}"));
-                }
-            });
+                ui.label(RichText::new(format!("   Folder: {}", cache.dir().display())).weak());
+            }
+            None => {
+                ui.label("• Off (HANSTAT_NO_CACHE is set): every book is analysed afresh.");
+            }
+        }
         if clear_cache && let Some(cache) = self.cache.clone() {
             if let Err(e) = cache.clear().and(hanstat::book_cache::clear(&cache)) {
                 self.set_error("cache", e);
@@ -8186,7 +8328,7 @@ const METHOD: &[&str] = &[
     "TXT: encoding from BOM, strict UTF-8 validation, UTF-16 statistics, then chardetng (GBK is read as GB18030). Each line is a paragraph unless the file is detected as hard-wrapped.",
     "Words: there is no single correct segmentation of Chinese; different standards (PKU, CTB, MSR, AS) disagree on 5–15% of boundaries, and unique-word counts can differ by 20–40% between segmenters. Only tokens containing Chinese characters are counted as Chinese words. Character counts, by contrast, are exact.",
     "Segmenters (SIGHAN 2005 F1): LTP perceptron is best on Simplified text (MSR 87.7, PKU 95.2) and takes seconds; CKIP BERT is best on Traditional text (CityU 90.1, AS 97.9) and keeps character names together more consistently, but takes minutes per novel; jieba is fastest and least accurate (81–84). Auto picks LTP for Simplified and CKIP for Traditional.",
-    "Proper names are the main source of segmentation errors. Add them from the Names tab (or the popup's person button) to count each as one word; your names apply to every segmenter and every book.",
+    "Proper names are the main source of segmentation errors. Add them from the Name suggestions tab (or the popup's person button) to count each as one word; your names apply to every segmenter and every book.",
     "Script folding for the segmenter only: Traditional text is folded to Simplified for LTP/jieba (character-level), and Simplified text to Traditional for CKIP (OpenCC phrase-level, e.g. 以后→以後), matching each model's training script. The conversion is length-preserving and all counts and lists keep the original characters.",
     "Sentences end at 。！？!?… (runs count once) or the end of a paragraph; a sentence must contain a letter or digit.",
     "Coverage = the number of most-frequent distinct characters/words whose occurrences add up to X% of all occurrences.",
@@ -8209,7 +8351,7 @@ impl App {
             let items = [
                 (HistTab::Books, "Books"),
                 (HistTab::Path, "Reading path"),
-                (HistTab::Stats, "Stats"),
+                (HistTab::Stats, "Statistics"),
             ];
             for (t, name) in items {
                 let r = palette::tab(ui, self.history_tab == t, name, 14.0);
@@ -8223,10 +8365,11 @@ impl App {
                 });
             }
             ui.add_space(8.0);
+            if self.history.entries.is_empty() { return; }
             if self.history_tab != HistTab::Stats {
                 let r = ui.add(
                     egui::TextEdit::singleline(&mut self.library_filter)
-                        .hint_text(icons::rich(ui, format!("{MAGNIFYING_GLASS} Search")))
+                        .hint_text(icons::rich(ui, format!("{MAGNIFYING_GLASS} {}", if self.history_tab == HistTab::Path { "Filter path" } else { "Search" })))
                         .desired_width(180.0),
                 )
                 .on_hover_text(icons::rich(ui, self.shortcuts.hint(ctx, Action::Filter, &format!("Search the Library ({INFO}: how)"))));
@@ -8246,7 +8389,12 @@ impl App {
                     self.columns_button(ui);
                 }
             }
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if self.history_tab == HistTab::Books {
+                ui.menu_button(icons::rich(ui, format!("More {CARET_DOWN}")), |ui| {
+                    if ui.add_enabled(!self.image_busy() && !self.history.entries.is_empty(), egui::Button::new("Export library image (PNG)…")).clicked() {
+                        self.export_image(ctx, png_report::ImageExport::Library);
+                        ui.close();
+                    }
                 let can = self
                     .history
                     .entries
@@ -8268,7 +8416,7 @@ impl App {
                 }
                 let busy = self.batch.as_ref().is_some_and(|b| b.mode != BatchMode::Auto);
                 let r = ui
-                    .add_enabled(!busy && can > 0, egui::Button::new(icons::rich(ui, format!("{ARROW_CLOCKWISE} Recalculate library"))))
+                    .add_enabled(!busy && can > 0, egui::Button::new(icons::rich(ui, format!("{ARROW_CLOCKWISE} Reanalyse all books"))))
                     .on_hover_text(hover)
                     .on_disabled_hover_text(if busy {
                         "Books are being analysed: wait for them, or stop them in the status bar"
@@ -8277,22 +8425,10 @@ impl App {
                     });
                 if r.clicked() {
                     self.recalculate_library(None, ctx);
+                    ui.close();
                 }
-                if ui
-                    .selectable_label(self.du.open, "Add from DuChinese…")
-                    .on_hover_text(
-                        "Browse DuChinese's graded stories and courses, see how much of each you'd know, \
-                         and import them as books (premium chapters when signed in with a subscription)",
-                    )
-                    .clicked()
-                {
-                    if self.du.open {
-                        self.du.open = false;
-                    } else {
-                        self.du_open(ctx);
-                    }
-                }
-            });
+                });
+            }
         });
         if let Some(e) = &self.history_error {
             let mut dismiss = false;
@@ -8311,24 +8447,24 @@ impl App {
             }
         }
         ui.separator();
+        if self.history.entries.is_empty() {
+            ui.vertical_centered(|ui| {
+                ui.add_space(ui.available_height() * 0.32);
+                ui.heading("Your library is empty");
+                ui.add_space(10.0);
+                if home::primary(ui, &format!("{FOLDER_OPEN}  Add books…")).clicked() {
+                    self.open_dialog(ctx);
+                }
+                if drop_works() {
+                    ui.weak("Or drop EPUB or TXT files here.");
+                }
+            });
+            return;
+        }
         match self.history_tab {
             HistTab::Path => return self.plan_view(ui, ctx),
             HistTab::Stats => return self.stats_view(ui),
             HistTab::Books => {}
-        }
-        if self.history.entries.is_empty() {
-            ui.centered_and_justified(|ui| {
-                ui.label(
-                    RichText::new(if drop_works() {
-                        "No books analysed yet. Open or drop an .epub or .txt file."
-                    } else {
-                        "No books analysed yet. Open an .epub or .txt file."
-                    })
-                    .size(22.0)
-                    .weak(),
-                );
-            });
-            return;
         }
 
         self.books_view(ui, ctx);
@@ -9098,7 +9234,7 @@ impl App {
         let todo = files
             .into_iter()
             .map(|f| {
-                let mut item = self.batch_item(file_name(&f.path), f.path, self.segmenter);
+                let mut item = self.batch_item(file_name(&f.path), f.path, self.default_segmenter);
                 item.replace = f.replace;
                 item
             })
@@ -9745,12 +9881,47 @@ impl App {
         }
     }
 
+    fn learning_rule(ui: &mut egui::Ui, st: &mut plan::Settings) -> bool {
+        ui.strong("Learning defaults");
+        ui.label(
+            "Shared by the reading path and Mark as read. The minimum also applies across books.",
+        );
+        let before = (st.read_percent, st.read_min_count);
+        ui.horizontal_wrapped(|ui| {
+            ui.label("Most frequent");
+            ui.add(
+                egui::DragValue::new(&mut st.read_percent)
+                    .range(1..=100)
+                    .suffix("%"),
+            );
+            ui.label("of words seen at least");
+            ui.add(
+                egui::DragValue::new(&mut st.read_min_count)
+                    .range(1..=10_000)
+                    .suffix(" times"),
+            );
+        });
+        before != (st.read_percent, st.read_min_count)
+    }
+
+    fn learning_defaults(&mut self, ui: &mut egui::Ui) {
+        if Self::learning_rule(ui, &mut self.plan.settings) {
+            self.plan.settings_dragged = true;
+            ui.ctx().request_repaint();
+        }
+        if let Some(err) = &self.plan.error {
+            ui.colored_label(palette::error(), err);
+        }
+    }
+
     /// The reading path of the History's books.
     fn plan_view(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         let mut changed = false;
         let style_on = self.style_on();
         let st = &mut self.plan.settings;
         ui.horizontal_wrapped(|ui| {
+            ui.label("Learning strategy");
+            egui::ComboBox::from_id_salt("strategy").selected_text(if st.mode == plan::Mode::Read { "Learn while reading" } else { "Study before each book" }).show_ui(ui, |ui| {
             changed |= ui
                 .radio_value(&mut st.mode, plan::Mode::Read, "Learn while reading")
                 .on_hover_text(
@@ -9762,7 +9933,8 @@ impl App {
                 .radio_value(&mut st.mode, plan::Mode::Study, "Study before each book")
                 .on_hover_text("Before each book, study its unknown words until enough of it is known")
                 .changed();
-            ui.label("Best order:");
+            });
+            ui.label("Optimise for");
             let (peak, total, peak_hover, total_hover) = match (st.mode, st.fixed) {
                 (plan::Mode::Read, _) => (
                     "Easiest beginning",
@@ -9773,19 +9945,20 @@ impl App {
                      because the words it teaches make the books after it easier",
                 ),
                 (plan::Mode::Study, false) => (
-                    "Fewest before any book",
-                    "Fewest in all",
+                    "Minimise peak study load",
+                    "Minimise total study",
                     "The order in which the book that needs the most study before it needs as few words as possible",
                     "The order in which you study the fewest words over all the books. \
                      It can put a long book early, because what you study for it also helps with the books after it",
                 ),
                 (plan::Mode::Study, true) => (
-                    "Easiest hardest book",
+                    "Maximise lowest coverage",
                     "Easiest on average",
                     "The order in which the book you know least of while reading it is as easy as possible",
                     "The order in which you know the most of each book while reading it, on average",
                 ),
             };
+            egui::ComboBox::from_id_salt("objective").selected_text(if st.objective == plan::Objective::Peak { peak } else { total }).show_ui(ui, |ui| {
             changed |= ui
                 .radio_value(&mut st.objective, plan::Objective::Peak, peak)
                 .on_hover_text(peak_hover)
@@ -9794,6 +9967,10 @@ impl App {
                 .radio_value(&mut st.objective, plan::Objective::Total, total)
                 .on_hover_text(total_hover)
                 .changed();
+            });
+        });
+        let read_mode = st.mode == plan::Mode::Read;
+        ui.collapsing("Planning options", |ui| {
             changed |= ui
                 .checkbox(&mut st.keep_series, "Keep series together")
                 .on_hover_text(
@@ -9804,32 +9981,9 @@ impl App {
                      Off: other books can come between volumes, though volumes are still read in order",
                 )
                 .changed();
-        });
-        let read_mode = st.mode == plan::Mode::Read;
         if read_mode {
-            ui.horizontal_wrapped(|ui| {
-                let hover = "The rule \u{e182} Mark read uses (one setting: changing it here changes the Mark read default too). \
-                             A word none of the books teaches on its own is learned once met this many times in two or more books.";
-                ui.label("A book teaches the").on_hover_text(icons::rich(ui, hover));
-                changed |= ui
-                    .add(egui::DragValue::new(&mut st.read_percent).range(1..=100).suffix("%"))
-                    .on_hover_text(icons::rich(ui, hover))
-                    .changed();
-                ui.label("most frequent of the words it uses at least").on_hover_text(icons::rich(ui, hover));
-                changed |= ui
-                    .add(
-                        egui::DragValue::new(&mut st.read_min_count)
-                            .range(1..=10_000)
-                            .speed(0.2),
-                    )
-                    .on_hover_text(icons::rich(ui, hover))
-                    .changed();
-                let unit = if st.read_min_count == 1 { "time" } else { "times" };
-                ui.label(icons::rich(ui, format!("{unit}. Words met that often across books are learned too (as with {CHECK} Mark read).")))
-                    .on_hover_text(icons::rich(ui, hover));
-            });
-        }
-        if !read_mode {
+            changed |= Self::learning_rule(ui, st);
+        } else {
             ui.horizontal_wrapped(|ui| {
             changed |= ui.radio_value(&mut st.fixed, false, "Study to").changed();
             changed |= ui
@@ -9881,6 +10035,7 @@ impl App {
                 .changed();
         });
         }
+        });
         if changed {
             if ctx.input(|i| i.pointer.any_down()) {
                 self.plan.settings_dragged = true;

@@ -414,7 +414,7 @@ impl App {
                         .find(|e| store::same_file(&e.path, &p))
                     {
                         Some(e) if !new => App::library_item(e),
-                        _ => self.batch_item(label, p, self.segmenter),
+                        _ => self.batch_item(label, p, self.default_segmenter),
                     }
                 })
                 .collect();
@@ -1103,7 +1103,7 @@ impl App {
             };
             let skip_hapax = self.settings.skip_hapax;
             let fold = self.anki.settings.match_across_scripts;
-            let segmenter = self.segmenter;
+            let segmenter = self.default_segmenter;
             let catalogue_gen = self.du.catalogue_gen;
             let unchanged = self.du.estimate_check.as_ref().is_some_and(|c| {
                 Arc::ptr_eq(&c.merged, &merged)
@@ -1287,13 +1287,12 @@ impl App {
                                 ui.selectable_value(&mut self.du.sort, s, s.label());
                             }
                         });
-                    let mut all = self.settings.duchinese.fit_all;
-                    if ui
-                        .checkbox(&mut all, "Known % for everything")
-                        .on_hover_text("Download the first chapter of everything in the catalogue, at your own risk, to show how much of each you know. Off, it is fetched for the stories on screen, and for an article when you ask")
-                        .changed()
+                    let enabled = self.settings.duchinese.fit_all;
+                    if ui.button(if enabled { "Stop automatic catalogue coverage" } else { "Calculate coverage for entire catalogue…" })
+                        .on_hover_text("Downloads first chapters and accessible articles, including future additions. Review the estimate before starting.")
+                        .clicked()
                     {
-                        if all {
+                        if !enabled {
                             self.du.fit_confirm = true;
                         } else {
                             self.settings.duchinese.fit_all = false;

@@ -291,7 +291,11 @@ impl Tts {
             self.stop();
         }
         self.stop_preview();
-        let Some(mut text) = self.page_passage(spine, 120, u32::MAX) else {
+        let Some(mut text) = (if self.labels.is_empty() {
+            Some(String::new())
+        } else {
+            self.page_passage(spine, 120, u32::MAX)
+        }) else {
             self.local.preview = Preview::Failed("This chapter is still loading.".into());
             return;
         };
@@ -395,6 +399,55 @@ impl Tts {
 
     /// Voice, instructions, preview and the advanced settings: in the
     /// panel and in the window.
+    pub(super) fn quick_voice(&mut self, ui: &mut egui::Ui, s: &mut TtsSettings) {
+        self.local.designer.load_voices(&self.repaint);
+        let busy = self.local_voice_busy();
+        let l = &mut s.local;
+        let voices = &self.local.designer.voices;
+        ui.label("Voice");
+        let cur = local::speaker(&l.speaker);
+        let selected = match &l.designed {
+            Some(id) => voices
+                .iter()
+                .find(|v| &v.id == id)
+                .map_or("Missing designed voice", |v| v.info.name.as_str())
+                .to_owned(),
+            None => format!("{} — {}", cur.name, cur.sound),
+        };
+        ui.add_enabled_ui(!busy, |ui| {
+            egui::ComboBox::from_id_salt("reader-tts-local-voice")
+                .selected_text(selected)
+                .width(260.0)
+                .show_ui(ui, |ui| {
+                    for sp in SPEAKERS {
+                        if ui
+                            .selectable_label(
+                                l.designed.is_none() && l.speaker == sp.id,
+                                format!("{} — {} · {}", sp.name, sp.sound, sp.native),
+                            )
+                            .clicked()
+                        {
+                            l.speaker = sp.id.into();
+                            l.designed = None;
+                        }
+                    }
+                    ui.separator();
+                    if !voices.is_empty() {
+                        ui.label(RichText::new("Designed voices").strong());
+                        for v in voices {
+                            if ui
+                                .selectable_label(l.designed.as_ref() == Some(&v.id), &v.info.name)
+                                .on_hover_text(&v.info.description)
+                                .clicked()
+                            {
+                                l.designed = Some(v.id.clone());
+                            }
+                        }
+                    }
+                })
+        });
+    }
+
     fn local_controls(&mut self, ui: &mut egui::Ui, s: &mut TtsSettings, spine: usize, wide: bool) {
         self.local.designer.load_voices(&self.repaint);
         let busy = self.local_voice_busy();
@@ -456,37 +509,10 @@ impl Tts {
             .spacing([12.0, 8.0])
             .show(ui, |ui| {
                 if !wide {
-                    ui.label("Voice");
-                    let cur = local::speaker(&l.speaker);
-                    let selected = match &l.designed {
-                        Some(id) => voices.iter().find(|v| &v.id == id)
-                            .map_or("Missing designed voice", |v| v.info.name.as_str()).to_owned(),
-                        None => format!("{} — {}", cur.name, cur.sound),
-                    };
-                    ui.add_enabled_ui(!busy, |ui| egui::ComboBox::from_id_salt("reader-tts-local-voice")
-                        .selected_text(selected)
-                        .width(260.0)
-                        .show_ui(ui, |ui| {
-                            for sp in SPEAKERS {
-                                if ui.selectable_label(l.designed.is_none() && l.speaker == sp.id,
-                                    format!("{} — {} · {}", sp.name, sp.sound, sp.native)).clicked() {
-                                    l.speaker = sp.id.into();
-                                    l.designed = None;
-                                }
-                            }
-                            ui.separator();
-                            if !voices.is_empty() {
-                                ui.label(RichText::new("Designed voices").strong());
-                                for v in voices {
-                                    if ui.selectable_label(l.designed.as_ref() == Some(&v.id), &v.info.name)
-                                        .on_hover_text(&v.info.description).clicked() {
-                                        l.designed = Some(v.id.clone());
-                                    }
-                                }
-                            }
-                        }));
+                    self.quick_voice(ui, s);
                     ui.end_row();
                 }
+                let l = &mut s.local;
                 let instructions = l.designed.is_none();
                 let tip = if instructions {
                     "How to read, including tone, pace and emotion, in any language. Changing the wording makes new audio."
@@ -580,6 +606,15 @@ impl Tts {
             .get_or_insert_with(local::design_downloaded);
         self.download_row(ui, &s.local);
         let spine = self.spine_shown();
+        if ui
+            .add_enabled(
+                !self.local_voice_busy(),
+                egui::Button::new("Design a voice…"),
+            )
+            .clicked()
+        {
+            self.open_design_window();
+        }
         self.local_controls(ui, s, spine, false);
         ui.label(
             RichText::new(

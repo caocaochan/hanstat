@@ -341,6 +341,14 @@ pub fn across_books(books: &[ReadCounts<'_>], min_count: u32, fold: bool) -> Vec
     out.into_iter().map(|x| x.1).collect()
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
+pub enum WordSource {
+    Levels,
+    Lists,
+    Manual,
+    Reading,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -600,6 +608,11 @@ impl Settings {
     /// Every word marked known (may repeat), less those taken back from the
     /// books read and those marked not known. `fold`: as [`Self::is_taken_back`].
     pub fn words(&self, fold: bool) -> impl Iterator<Item = &str> {
+        self.sourced_words(fold).map(|(_, word)| word)
+    }
+
+    /// The same exclusions and matching rules as analysis, retaining provenance.
+    pub fn sourced_words(&self, fold: bool) -> impl Iterator<Item = (WordSource, &str)> {
         let back: HashSet<String> = self
             .taken_back
             .iter()
@@ -626,21 +639,23 @@ impl Settings {
             .chain(hsk2021)
             .chain(hsk2)
             .chain(tocfl)
+            .map(|w| (WordSource::Levels, w))
             .chain(
                 self.lists
                     .iter()
-                    .flat_map(|l| l.words.iter().map(String::as_str)),
+                    .flat_map(|l| l.words.iter().map(|w| (WordSource::Lists, w.as_str()))),
             )
-            .chain(self.marked.iter().map(String::as_str))
+            .chain(self.marked.iter().map(|w| (WordSource::Manual, w.as_str())))
             .chain(
                 self.read
                     .iter()
                     .flat_map(|b| b.words.iter())
                     .chain(self.across.iter())
                     .map(String::as_str)
-                    .filter(move |w| back.is_empty() || !back.contains(&anki::fold(w, fold))),
+                    .filter(move |w| back.is_empty() || !back.contains(&anki::fold(w, fold)))
+                    .map(|w| (WordSource::Reading, w)),
             )
-            .filter(move |w| unknown.is_empty() || !unknown.contains(&anki::fold(w, fold)))
+            .filter(move |(_, w)| unknown.is_empty() || !unknown.contains(&anki::fold(w, fold)))
     }
 
     /// The words given to the segmenter: the imported lists' (not the levels,

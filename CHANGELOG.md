@@ -1,5 +1,15 @@
 # Changelog
 
+## [2026.12.03.01] - 2026-12-03
+
+### Changed
+
+- **Navigation.** Switch between Home, Library, Book and Reader from the top bar. Use **Add books** for local files, DuChinese and book audio packages.
+- **Book analysis.** The Book view now has five tabs. Find **Read**, **Export** and **Analysis options** on Overview. In Words, filter for words learned from reading.
+- **Vocabulary.** Manage Anki, imported lists, manually marked words, words learned from reading, names and matching rules in one place. The overview shows how much the sources overlap.
+- **Settings and Reader.** Settings are grouped by task. Use **Aa** for page appearance and **Read aloud** for voice settings. Settings and Vocabulary switch to a dropdown in narrow windows.
+- **Library.** Collection, reading activity and vocabulary statistics are separate views. Less frequent book actions are in the row menu, and advanced reading path options are collapsed by default.
+
 ## [2026.12.03.00] - 2026-12-03
 
 ### Fixed

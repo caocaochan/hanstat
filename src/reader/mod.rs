@@ -18,6 +18,7 @@ mod images;
 mod layout;
 mod markup;
 mod popup;
+mod preferences;
 #[cfg(test)]
 mod preview;
 mod quote;
@@ -30,6 +31,7 @@ mod theme;
 mod tracker;
 mod translate;
 mod tree;
+pub(crate) use preferences::Preferences;
 mod tts;
 mod vn;
 mod words;
@@ -326,8 +328,6 @@ struct Probe {
     /// The pages shown: (page, flow → screen offset).
     sides: Vec<(usize, Vec2)>,
     text_menu: [Option<Rect>; 2],
-    /// The top bar's VN mode toggle button.
-    vn_btn: Option<Rect>,
     /// The active VN dialogue card rect.
     vn_card: Option<Rect>,
     /// The VN Backlog button rect.
@@ -480,6 +480,8 @@ pub struct Reader {
     /// Reading stats: the tracker, the Stats panel and what they show.
     tracker: tracker::Tracker,
     stats_open: bool,
+    pub(crate) requested_preferences: Option<crate::Preferences>,
+    pub(crate) show_activity: bool,
     stats: stats_ui::Cache,
     /// The app's reading speed (Chinese characters a minute: measured, or
     /// set by hand in Settings), set by the app each frame.
@@ -676,6 +678,8 @@ impl Reader {
             shortcuts: crate::shortcuts::ReaderShortcuts::default(),
             tracker,
             stats_open: false,
+            requested_preferences: None,
+            show_activity: false,
             stats: stats_ui::Cache::default(),
             cpm: 300.0,
             cpm_by_hand: false,
@@ -1675,6 +1679,7 @@ impl Reader {
         });
         if !dropped.is_empty() {
             app_dict.import(&ctx, dropped);
+            self.requested_preferences = Some(crate::Preferences::Dictionary);
             *app_settings_open = true;
         }
         // A click that closes a popup doesn't also turn the page.
@@ -1814,7 +1819,6 @@ impl Reader {
             self.probe.aa = None;
             self.probe.bar = None;
             self.probe.back_bar = None;
-            self.probe.vn_btn = None;
         }
         let r = egui::Panel::top("reader-bar")
             .frame(bar_frame)
@@ -2873,7 +2877,7 @@ impl Reader {
                 .on_hover_text(self.shortcuts.hint(
                     ui.ctx(),
                     crate::shortcuts::ReaderAction::CloseReader,
-                    "Back to the statistics",
+                    "Return to the previous screen",
                 ))
                 .clicked()
             {
@@ -2904,10 +2908,25 @@ impl Reader {
                     .clicked()
                 {
                     *app_settings_open = !*app_settings_open;
+                    if *app_settings_open {
+                        self.requested_preferences = Some(crate::Preferences::Reader);
+                    }
                 }
                 self.settings_menu(ui, app_settings_open);
                 self.stats_menu(ui);
-                self.contents_menu(ui);
+                let before = self.settings.tts.clone();
+                let read = self.tts.bar(ui, &mut self.settings.tts);
+                match self.tts.panel(&read, &mut self.settings.tts, self.spine) {
+                    Some(tts::Action::PlayPage) => play_page = true,
+                    Some(tts::Action::Preferences) => {
+                        self.requested_preferences = Some(crate::Preferences::Audio);
+                        *app_settings_open = true;
+                    }
+                    None => {}
+                }
+                if self.settings.tts != before {
+                    self.dirty = true;
+                }
                 if ui
                     .button(icons::glyph(ui.ctx(), icons::MAGNIFYING_GLASS, false))
                     .on_hover_text(self.shortcuts.hint(
@@ -2919,73 +2938,7 @@ impl Reader {
                 {
                     self.search.show();
                 }
-                let before = self.settings.tts.clone();
-                let read = self.tts.bar(ui, &mut self.settings.tts);
-                if let Some(tts::Action::PlayPage) =
-                    self.tts.panel(&read, &mut self.settings.tts, self.spine)
-                {
-                    play_page = true;
-                }
-                if self.settings.tts != before {
-                    self.dirty = true;
-                }
-                ui.separator();
-                let before_spread = self.settings.spread;
-                let before_mode = self.settings.view_mode;
-                let vn_btn = ui
-                    .selectable_label(
-                        self.settings.view_mode == vn::ViewMode::VisualNovel,
-                        RichText::new("VN").size(14.0),
-                    )
-                    .on_hover_text("Visual novel mode: one sentence or dialogue card at a time");
-                if vn_btn.clicked() {
-                    self.settings.view_mode = vn::ViewMode::VisualNovel;
-                }
-                #[cfg(test)]
-                {
-                    self.probe.vn_btn = Some(vn_btn.rect);
-                }
-                if self.settings.vertical {
-                    if ui
-                        .selectable_label(
-                            self.settings.view_mode == vn::ViewMode::Pages,
-                            RichText::new("Page").size(14.0),
-                        )
-                        .on_hover_text("Vertical landscape page")
-                        .clicked()
-                    {
-                        self.settings.view_mode = vn::ViewMode::Pages;
-                    }
-                } else {
-                    if ui
-                        .selectable_label(
-                            self.settings.view_mode == vn::ViewMode::Pages && self.settings.spread,
-                            RichText::new("Two pages").size(14.0),
-                        )
-                        .on_hover_text("Two pages side by side, when the window is wide enough")
-                        .clicked()
-                    {
-                        self.settings.view_mode = vn::ViewMode::Pages;
-                        self.settings.spread = true;
-                    }
-                    if ui
-                        .selectable_label(
-                            self.settings.view_mode == vn::ViewMode::Pages && !self.settings.spread,
-                            RichText::new("One page").size(14.0),
-                        )
-                        .on_hover_text("Show a single page")
-                        .clicked()
-                    {
-                        self.settings.view_mode = vn::ViewMode::Pages;
-                        self.settings.spread = false;
-                    }
-                }
-                if self.settings.view_mode != before_mode {
-                    self.on_view_mode_changed(before_mode);
-                    self.dirty = true;
-                } else if self.settings.spread != before_spread {
-                    self.dirty = true;
-                }
+                self.contents_menu(ui);
                 ui.separator();
                 if let Some(p) = self.progress() {
                     ui.label(RichText::new(crate::progress_percent(p)).color(th.muted))
@@ -3024,7 +2977,7 @@ impl Reader {
                 }
             });
         });
-        (open, play_page)
+        (open && !self.show_activity, play_page)
     }
 
     /// Turn to the sentence read aloud when it leaves the pages shown, if
@@ -3381,11 +3334,6 @@ impl Reader {
             );
             let before_page = (self.settings.page_width, self.settings.page_height);
             let before_para = self.settings.paragraph_spacing;
-            let before_nav = (
-                self.settings.mouse_wheel,
-                self.settings.click_margins,
-                self.settings.bottom_bar,
-            );
             let before_words = self.settings.words.clone();
             let before_mode = self.settings.view_mode;
             let before_vn = self.settings.vn.clone();
@@ -3651,80 +3599,16 @@ impl Reader {
                 if self.settings.view_mode == vn::ViewMode::VisualNovel {
                     self.vn_settings_menu(ui);
                 }
-                ui.label("Page turning");
-                ui.vertical(|ui| {
-                    ui.checkbox(&mut self.settings.mouse_wheel, "Mouse wheel turns pages")
-                        .on_hover_text("Scroll up/down to go back or forward a page (or VN slide)");
-                    ui.add_enabled(
-                        self.settings.view_mode == vn::ViewMode::Pages,
-                        egui::Checkbox::new(
-                            &mut self.settings.click_margins,
-                            "Click margins to turn pages",
-                        ),
-                    )
-                    .on_hover_text("Click to the left or right of the pages to go back or forward")
-                    .on_disabled_hover_text("Visual novel mode has its own Click to advance option above");
-                });
-                ui.end_row();
-                ui.label("Bottom bar");
-                let bb = &mut self.settings.bottom_bar;
-                let before_bb = *bb;
-                egui::Grid::new("reader-bottom-bar-grid")
-                    .num_columns(2)
-                    .spacing([12.0, 4.0])
-                    .show(ui, |ui| {
-                        ui.checkbox(&mut bb.page_number, "Page number")
-                            .on_hover_text("Show current page / slide number");
-                        ui.checkbox(&mut bb.goal_bar, "Daily goal bar")
-                            .on_hover_text("Progress hairline along the foot of the pages");
-                        ui.end_row();
-                        ui.checkbox(&mut bb.session_time, "Session time")
-                            .on_hover_text("Time read (or listening / paused status) in this session");
-                        ui.checkbox(&mut bb.chapter_time_left, "Chapter time left")
-                            .on_hover_text("Estimated time left in the current chapter");
-                        ui.end_row();
-                        ui.checkbox(&mut bb.session_chars, "Session chars")
-                            .on_hover_text("Chinese characters read in this session");
-                        ui.checkbox(&mut bb.book_time_left, "Book time left")
-                            .on_hover_text("Estimated time left in the entire book");
-                        ui.end_row();
-                        ui.checkbox(&mut bb.session_speed, "Reading speed")
-                            .on_hover_text("Characters per minute in this session");
-                        ui.checkbox(&mut bb.chapter_chars, "Chapter chars")
-                            .on_hover_text(
-                                "Chinese characters through this page in the chapter, of the chapter's",
-                            );
-                        ui.end_row();
-                        ui.label("");
-                        ui.checkbox(&mut bb.book_chars, "Book chars")
-                            .on_hover_text(
-                                "Chinese characters through this page in the book, of the book's",
-                            );
-                        ui.end_row();
-                    });
-                let mut after_bb = *bb;
-                after_bb.page_number = before_bb.page_number;
-                // If user turns on a stats item while the legacy stats master switch was off,
-                // turn the master switch back on so the item appears immediately.
-                if after_bb != before_bb
-                    && after_bb.any_stats()
-                    && !self.stats.settings.live_line
-                {
-                    crate::reading_stats::update_meta(|s| s.settings.live_line = true);
-                    if self.should_persist() {
-                        let _ = crate::reading_stats::save();
+                ui.label("Settings");
+                ui.horizontal_wrapped(|ui| {
+                    for (label, page) in [("Page turning & bottom bar…", crate::Preferences::Reader), ("Shortcuts…", crate::Preferences::Shortcuts)] {
+                        if ui.button(label).clicked() {
+                            self.requested_preferences = Some(page);
+                            *app_settings_open = true;
+                            close_menu = true;
+                        }
                     }
-                }
-                ui.end_row();
-                ui.label("Shortcuts");
-                if ui
-                    .button("Customize keyboard shortcuts…")
-                    .on_hover_text("Opens Settings (⚙) → Keyboard shortcuts")
-                    .clicked()
-                {
-                    *app_settings_open = true;
-                    close_menu = true;
-                }
+                });
                 ui.end_row();
             });
             if (
@@ -3749,12 +3633,6 @@ impl Reader {
                 self.settings.spread,
             ) || before_page != (self.settings.page_width, self.settings.page_height)
                 || before_para != self.settings.paragraph_spacing
-                || before_nav
-                    != (
-                        self.settings.mouse_wheel,
-                        self.settings.click_margins,
-                        self.settings.bottom_bar,
-                    )
                 || before_words != self.settings.words
                 || before_mode != self.settings.view_mode
                 || before_vn != self.settings.vn

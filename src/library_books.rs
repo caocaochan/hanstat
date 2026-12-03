@@ -598,7 +598,7 @@ fn selection_tools(
                 "Reset reading stats…",
                 true,
             ),
-            (Act::Recalculate, "Recalculate stats", !busy),
+            (Act::Recalculate, "Reanalyse selected books", !busy),
             (Act::Bulk(BulkAction::Remove), "Remove from Library…", true),
         ];
         for (action, label, enabled) in actions {
@@ -1232,8 +1232,8 @@ impl App {
                                 let has_words = exists.get(&hist.profile(&e.id));
                                 if ui
                                     .add_enabled(has_words, egui::Button::new(icons::glyph(ui.ctx(), CHECK, false).weak()))
-                                    .on_hover_text("Mark read: take it off the reading path, and count its most frequent words as known if you like")
-                                    .on_disabled_hover_text(icons::rich(ui, format!("No word data yet: open the book, or {ARROW_CLOCKWISE} Recalculate library")))
+                                    .on_hover_text("Mark as read: take it off the reading path, and count its most frequent words as known if you like")
+                                    .on_disabled_hover_text(icons::rich(ui, format!("No word data yet: open the book, or {ARROW_CLOCKWISE} Reanalyse all books")))
                                     .clicked()
                                 {
                                     acts.push(Act::MarkRead(e.id.clone()));
@@ -1241,17 +1241,14 @@ impl App {
                             }
                         });
                         row.col(|ui| {
-                            // Apart from ✔, so as not to be hit instead of it.
-                            ui.add_space(6.0);
-                            if ui
-                                .small_button(icons::glyph(ui.ctx(), X, false))
-                                .on_hover_text(
-                                    "Remove from the Library, with 夜读's copy of the book (the file you added it from is not touched); it can be put back for a few seconds",
-                                )
-                                .clicked()
-                            {
+                        let button = egui::Button::new(icons::glyph(ui.ctx(), DOTS_THREE, false)).small();
+                        let (menu, _) = egui::containers::menu::MenuButton::from_button(button).ui(ui, |ui| {
+                            if ui.button("Remove from Library").on_hover_text("Removes the Library copy. The original file is kept. Undo is available briefly.").clicked() {
                                 acts.push(Act::Remove(e.id.clone()));
+                                ui.close();
                             }
+                        });
+                        menu.on_hover_text("Book actions");
                         });
                     });
                 });
