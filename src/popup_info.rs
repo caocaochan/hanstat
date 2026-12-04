@@ -14,7 +14,7 @@ use std::sync::Arc;
 use std::sync::mpsc::{Receiver, channel};
 
 /// The Library's counts: made from which profiles.
-type LibKey = (u64, Vec<String>);
+type LibKey = (bool, u64);
 /// The open book's counts: its id and the profiles' version.
 type BookKey = (String, u64);
 
@@ -61,11 +61,12 @@ impl App {
     /// Once a frame: bring the counts up to date (not while books are being
     /// analysed one after another) and hand the popup what its header shows.
     pub(crate) fn popup_word_info(&mut self, ctx: &egui::Context) {
+        let korean = self.vocabulary_korean();
         let info = &mut self.popup_info;
         if let Some((k, rx)) = &info.lib_job
             && let Ok(c) = rx.try_recv()
         {
-            info.lib = Some((k.clone(), Arc::new(c)));
+            info.lib = Some((*k, Arc::new(c)));
             info.lib_job = None;
         }
         if let Some((k, rx)) = &info.book_job
@@ -77,25 +78,27 @@ impl App {
         // Counted only for the popup: not while it doesn't show them.
         if self.app_dict.settings.show_counts && self.app_dict.has_terms() && self.batch.is_none() {
             let version = self.profiles_version;
-            let have_now = self
-                .popup_info
-                .lib
-                .as_ref()
-                .map(|(k, _)| k.0)
-                .into_iter()
-                .chain(self.popup_info.lib_job.as_ref().map(|(k, _)| k.0))
-                .any(|v| v == version);
+            let key = (korean, version);
+            let have_now = self.popup_info.lib.as_ref().is_some_and(|(k, _)| *k == key)
+                || self
+                    .popup_info
+                    .lib_job
+                    .as_ref()
+                    .is_some_and(|(k, _)| *k == key);
             if !have_now {
-                let ids = self.plan_have();
-                let key: LibKey = (version, ids.clone());
-                let paths = ids.iter().map(|id| self.history.profile(id)).collect();
+                let paths = self
+                    .history
+                    .rows(korean)
+                    .iter()
+                    .map(|e| self.history.profile(&e.id))
+                    .collect();
                 self.popup_info.lib_job = Some((key, count(ctx, paths)));
             }
             let book: Option<BookKey> = self
                 .reader
                 .as_ref()
                 .map(|r| r.book_id().to_owned())
-                .filter(|id| self.history.entries.iter().any(|e| e.id == *id))
+                .filter(|id| self.history.find(id).is_some())
                 .map(|id| (id, version));
             let info = &mut self.popup_info;
             match book {
@@ -118,8 +121,12 @@ impl App {
             .map(|(_, c)| c.clone())
             .filter(|c| c.books > 0);
         self.app_dict.set_word_info(
+            korean,
             self.known.settings.level_lists(),
-            info.lib.as_ref().map(|(_, c)| c.clone()),
+            info.lib
+                .as_ref()
+                .filter(|(k, _)| k.0 == korean)
+                .map(|(_, c)| c.clone()),
             book,
         );
     }
@@ -132,8 +139,8 @@ impl App {
         }
         let now = reading_stats::now() as u64;
         let mut counted = false;
-        for w in &words {
-            counted |= reading_stats::looked_up(w, book, now);
+        for (w, korean) in words {
+            counted |= reading_stats::looked_up(&w, book, now, korean);
         }
         if counted && let Err(e) = reading_stats::save() {
             self.set_error("reading stats", e);
@@ -151,9 +158,18 @@ impl App {
             )
             .weak(),
         );
-        let all = reading_stats::lookups();
-        let known = self.known.merged.clone();
-        let marked = self.known.marked_set.clone();
+        let korean = self.vocabulary_korean();
+        let all = reading_stats::lookups(korean);
+        let known = if korean {
+            &self.known.korean_merged
+        } else {
+            &self.known.merged
+        };
+        let marked = if korean {
+            &self.known.korean_marked
+        } else {
+            &self.known.marked_set
+        };
         let is_known =
             |w: &str| marked.contains(w) || known.as_ref().is_some_and(|k| k.word(w).is_known());
         let st = &mut self.popup_info;
@@ -201,7 +217,7 @@ impl App {
         }
         let titles: std::collections::HashMap<&str, &str> = self
             .history
-            .entries
+            .rows(korean)
             .iter()
             .map(|e| (e.id.as_str(), e.title.as_str()))
             .collect();
@@ -271,10 +287,16 @@ impl App {
             });
         if let Some(w) = mark {
             let fold = self.anki.settings.match_across_scripts;
-            self.edit_known(ctx, |k| k.set_known_by_hand(&w, true, fold));
+            self.edit_known(ctx, |k| {
+                if korean {
+                    k.mark_korean(&w, true)
+                } else {
+                    k.set_known_by_hand(&w, true, fold)
+                }
+            });
         }
         if let Some(w) = forget {
-            reading_stats::forget_lookup(&w);
+            reading_stats::forget_lookup(&w, korean);
             if let Err(e) = reading_stats::save() {
                 self.set_error("reading stats", e);
             }

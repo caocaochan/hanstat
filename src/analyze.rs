@@ -21,6 +21,10 @@ pub struct SectionStats {
     pub class_counts: [u64; 9],
     pub han: HashMap<char, u32>,
     pub words: HashMap<String, u32>,
+    pub grammar: HashMap<String, u32>,
+    pub proper_names: HashMap<String, u32>,
+    pub eojeol: u64,
+    pub hanja: u64,
     /// Name → how many of its occurrences in `words` the segmenter had glued
     /// to another word, over and over ([`lexicon::Resplit::frequent_glued`]).
     /// Word discovery counts them as wrong, and so still finds the name.
@@ -63,6 +67,14 @@ impl SectionStats {
                 self.words.insert(k.clone(), *v);
             }
         }
+        for (k, v) in &o.grammar {
+            *self.grammar.entry(k.clone()).or_default() += v;
+        }
+        for (k, v) in &o.proper_names {
+            *self.proper_names.entry(k.clone()).or_default() += v;
+        }
+        self.eojeol += o.eojeol;
+        self.hanja += o.hanja;
         for (k, v) in &o.unglued {
             *self.unglued.entry(k.clone()).or_default() += v;
         }
@@ -91,6 +103,14 @@ impl SectionStats {
         for (k, v) in o.words {
             *self.words.entry(k).or_default() += v;
         }
+        for (k, v) in o.grammar {
+            *self.grammar.entry(k).or_default() += v;
+        }
+        for (k, v) in o.proper_names {
+            *self.proper_names.entry(k).or_default() += v;
+        }
+        self.eojeol += o.eojeol;
+        self.hanja += o.hanja;
         for (k, v) in o.unglued {
             *self.unglued.entry(k).or_default() += v;
         }
@@ -291,10 +311,16 @@ fn analyze_book_impl(
     cancel: &std::sync::atomic::AtomicBool,
 ) -> Result<Prepared, String> {
     let cancelled = || cancel.load(std::sync::atomic::Ordering::Relaxed);
-    let variant = variant.unwrap_or_else(|| {
-        let (tr, si) = detect_variant(book);
-        script::classify(tr, si)
-    });
+    let korean = book.korean || kind.is_korean();
+    let variant = if korean {
+        Variant::Unknown
+    } else {
+        variant.unwrap_or_else(|| {
+            let (tr, si) = detect_variant(book);
+            script::classify(tr, si)
+        })
+    };
+    let llm_review = options.llm_review && !korean;
     let mut norm_dummy = NormStats::default();
     let words: Vec<String> = user_words
         .iter()
@@ -306,7 +332,7 @@ fn analyze_book_impl(
         .map(|w| chars::normalize(w.trim(), &mut norm_dummy))
         .filter(|w| !w.is_empty())
         .collect();
-    let resolved = kind.resolve(variant);
+    let resolved = kind.for_book(book, variant);
     let total: usize = book.sections.iter().map(|s| s.paragraphs.len()).sum();
     let prepared = |stats: Vec<SectionStats>,
                     auto_names: Vec<String>,
@@ -329,7 +355,7 @@ fn analyze_book_impl(
     let base_key = expected
         .as_deref()
         .map(|model| Key::new(book, variant, resolved, model, &words, &known, ""));
-    let llm_key = if options.llm_review {
+    let llm_key = if llm_review {
         expected.as_deref().map(|model| {
             Key::new(
                 book,
@@ -356,6 +382,27 @@ fn analyze_book_impl(
     if cancelled() {
         return Err(CANCELLED.to_owned());
     }
+    if korean {
+        let analyzer = crate::korean::Analyzer::shared(&words)?;
+        let mut done = 0;
+        let mut stats = Vec::with_capacity(book.sections.len());
+        for section in &book.sections {
+            let mut section_stats = SectionStats::default();
+            for paragraph in &section.paragraphs {
+                if cancelled() {
+                    return Err(CANCELLED.to_owned());
+                }
+                count_korean(&mut section_stats, paragraph, &analyzer)?;
+                done += 1;
+                progress(done, total);
+            }
+            stats.push(section_stats);
+        }
+        if let (Some(cache), Some(key)) = (cache, &base_key) {
+            let _ = cache.put(key, &stats, &[], None);
+        }
+        return Ok(prepared(stats, Vec::new(), false, None));
+    }
 
     let on_starting = || {
         if let Some(cb) = on_llm {
@@ -375,7 +422,7 @@ fn analyze_book_impl(
 
     // Pass 1 (optional LLM): confirm extra book names/terms and veto non-names
     // BEFORE neural segmentation runs, preventing split-name cascades.
-    let (mut auto_names, llm_active, mut llm_note, pre_stats) = if options.llm_review {
+    let (mut auto_names, llm_active, mut llm_note, pre_stats) = if llm_review {
         let pre = crate::discover::pre_discover_candidates(book, &words, cancel)
             .ok_or_else(|| CANCELLED.to_owned())?;
         let mut nd = NormStats::default();
@@ -489,13 +536,66 @@ fn analyze_book_impl(
         {
             let _ = cache.put(lk, &stats, &auto_names, Some(outcome.stats));
         }
-    } else if !options.llm_review
-        && let (Some(cache), Some(bk)) = (cache, &base_key)
-    {
+    } else if !llm_review && let (Some(cache), Some(bk)) = (cache, &base_key) {
         let _ = cache.put(bk, &stats, &auto_names, None);
     }
 
     Ok(prepared(stats, auto_names, false, llm_note))
+}
+
+fn count_korean(
+    stats: &mut SectionStats,
+    text: &str,
+    analyzer: &crate::korean::Analyzer,
+) -> Result<(), String> {
+    use unicode_normalization::UnicodeNormalization;
+    for c in text.nfc() {
+        if crate::korean::is_syllable(c) {
+            stats.class_counts[0] += 1;
+            *stats.han.entry(c).or_default() += 1;
+        } else if chars::is_han(c) {
+            stats.hanja += 1;
+            stats.class_counts[class_index(Class::Letter)] += 1;
+        } else {
+            stats.class_counts[class_index(chars::classify(c))] += 1;
+        }
+    }
+    stats.eojeol += text
+        .split_whitespace()
+        .filter(|w| w.chars().any(char::is_alphanumeric))
+        .count() as u64;
+    let tokens = analyzer.analyze(text)?;
+    if tokens.iter().any(|token| token.lemma().is_some()) {
+        stats.paragraphs += 1;
+        stats.sentences += crate::korean::sentence_starts(text, &tokens).len() as u64;
+    }
+    for form in crate::korean::constructions(&tokens) {
+        *stats
+            .grammar
+            .entry(format!("{form} / construction"))
+            .or_default() += 1;
+    }
+    for token in tokens {
+        if token.grammar() {
+            *stats
+                .grammar
+                .entry(format!("{} / {}", token.form, token.tag))
+                .or_default() += 1;
+        } else if let Some(lemma) = token.lemma() {
+            if token.tag == "NNP" {
+                *stats.proper_names.entry(lemma.clone()).or_default() += 1;
+            }
+            *stats.words.entry(lemma).or_default() += 1;
+        } else if token.tag == "SL" {
+            *stats
+                .foreign_words
+                .entry(token.form.to_lowercase())
+                .or_default() += 1;
+        } else if token.tag == "SN" {
+            stats.numbers += 1;
+        }
+    }
+    Ok(())
 }
 
 /// Split again the tokens the segmenter invented (see [`lexicon::resplit`]).
@@ -665,6 +765,17 @@ pub struct Report {
     pub title: Option<String>,
     pub format: &'static str,
     pub segmenter: SegmenterKind,
+    pub language: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hangul_syllables: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hanja: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub eojeol: Option<u64>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub grammar: Vec<(String, u32)>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub proper_names: Vec<(String, u32)>,
     pub variant: Variant,
     pub folded_for_segmentation: bool,
     /// The Traditional and Simplified forms of a character were counted as
@@ -775,6 +886,8 @@ fn folded_freq(han: &HashMap<char, u32>) -> Vec<(char, u32)> {
 /// (Chinese only; the "Match Traditional ↔ Simplified" option), as known
 /// words and the Library do. Words are counted as written either way.
 pub fn build_report(book: &Book, prep: &Prepared, included: &[bool], fold: bool) -> Report {
+    let korean = prep.segmenter_kind.is_korean();
+    let fold = fold && !korean;
     let mut total = SectionStats::default();
     let mut seen_c: std::collections::HashSet<char> = Default::default();
     let mut seen_w: std::collections::HashSet<&str> = Default::default();
@@ -829,11 +942,21 @@ pub fn build_report(book: &Book, prep: &Prepared, included: &[bool], fold: bool)
     for (w, n) in &word_freq {
         let l = w.chars().count();
         wl[l.clamp(1, 5) - 1] += *n as u64;
-        han_in_words += (w.chars().filter(|c| chars::is_han(*c)).count() as u64) * *n as u64;
+        let count = w
+            .chars()
+            .filter(|&c| {
+                if korean {
+                    crate::korean::is_syllable(c)
+                } else {
+                    chars::is_han(c)
+                }
+            })
+            .count();
+        han_in_words += count as u64 * *n as u64;
     }
 
     let mut notes = book.notes.clone();
-    if total.class_counts[6] > 0 {
+    if total.class_counts[6] > 0 && !korean {
         notes.push(format!(
             "{} Private Use Area characters found. Some Chinese e-books encode rare or anti-copy characters this way and render them with an embedded font; they are NOT counted as Chinese characters.",
             total.class_counts[6]
@@ -863,6 +986,12 @@ pub fn build_report(book: &Book, prep: &Prepared, included: &[bool], fold: bool)
         title: book.title.clone(),
         format: book.format,
         segmenter: prep.segmenter_kind,
+        language: if korean { "Korean" } else { "Chinese" },
+        hangul_syllables: korean.then_some(han_total),
+        hanja: korean.then_some(total.hanja),
+        eojeol: korean.then_some(total.eojeol),
+        grammar: sorted_freq(&total.grammar),
+        proper_names: sorted_freq(&total.proper_names),
         variant: prep.variant,
         folded_for_segmentation: prep.folding_note.is_some(),
         chars_folded: fold,

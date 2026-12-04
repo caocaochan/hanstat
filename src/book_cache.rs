@@ -11,11 +11,12 @@ use std::path::Path;
 
 /// The `epub-text` folder is trimmed to this size after each new entry.
 pub const MAX_BYTES: u64 = 128 * 1024 * 1024;
-const VERSION: &str = "1";
+const VERSION: &str = "2";
 
 #[derive(Deserialize)]
 struct Snapshot {
     title: Option<String>,
+    korean: bool,
     sections: Vec<SavedSection>,
     notes: Vec<String>,
 }
@@ -103,6 +104,7 @@ fn get(path: &Path) -> io::Result<Book> {
     Ok(Book {
         title: snapshot.title,
         format: "EPUB",
+        korean: snapshot.korean,
         sections: snapshot
             .sections
             .into_iter()

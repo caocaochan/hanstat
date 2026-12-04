@@ -12,9 +12,8 @@
 
 use super::audio::{self, Output};
 use super::azure::{Azure, Fail};
-use super::duchinese::{DecodedChapter, DuBook, TimedSentence, align_chapter};
+use super::duchinese::{DecodedChapter, DuBook, TimedSentence};
 use super::{Speech, clip_path, local, opus, saved_clip, sentence_at};
-use crate::duchinese::data::Crd;
 use crate::reader::tree::Chapter;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::ops::Range;
@@ -32,12 +31,11 @@ pub(super) struct Sentence {
     para: usize,
 }
 
-pub(super) fn chapter_sentences(
-    chars: &[char],
-    skip: &[Range<u32>],
-    korean: bool,
-) -> Vec<Sentence> {
-    let ranges = super::sentences_excluding(chars, skip, korean);
+pub(super) fn chapter_sentences(ch: &Chapter) -> Vec<Sentence> {
+    sentences_from_ranges(&ch.chars, super::sentences_of(ch))
+}
+
+pub(super) fn sentences_from_ranges(chars: &[char], ranges: Vec<Range<u32>>) -> Vec<Sentence> {
     let paragraphs = local::paragraphs(chars, &ranges);
     ranges
         .into_iter()
@@ -790,12 +788,12 @@ impl Player {
         }
         let du = self.du.as_ref()?.clone();
         let ch = self.chapter(spine)?;
-        let aligned = du
-            .chapter_files(spine)
-            .and_then(|(crd_path, _)| std::fs::read(crd_path).ok())
-            .and_then(|bytes| Crd::parse(&bytes).ok())
-            .and_then(|crd| align_chapter(&ch, &crd, du.traditional))
-            .map(Arc::new);
+        let aligned = if let Some((timed, decoded)) = du.overlay_audio(spine, &ch) {
+            self.du_decoded = Some((spine, Arc::new(decoded)));
+            Some(Arc::new(timed))
+        } else {
+            du.timed_files(spine, &ch).map(Arc::new)
+        };
         if self.du_aligned.len() > 8 {
             self.du_aligned.clear();
         }
@@ -814,12 +812,16 @@ impl Player {
         {
             return Ok(dec.clone());
         }
-        let (_, audio_path) = self
-            .du
-            .as_ref()
-            .and_then(|d| d.chapter_files(spine))
-            .ok_or_else(|| "DuChinese audio file is missing".to_owned())?;
-        let dec = Arc::new(DecodedChapter::load(&audio_path, timed)?);
+        let du = self.du.as_ref().ok_or("Book audio is unavailable")?;
+        let dec = if let Some((_, audio_path)) = du.chapter_files(spine) {
+            DecodedChapter::load(&audio_path, timed)?
+        } else {
+            let ch = self.chapter(spine).ok_or("Chapter is unavailable")?;
+            du.overlay_audio(spine, &ch)
+                .ok_or("EPUB narration is unavailable")?
+                .1
+        };
+        let dec = Arc::new(dec);
         self.du_decoded = Some((spine, dec.clone()));
         Ok(dec)
     }
@@ -1266,12 +1268,7 @@ impl Player {
                         std::thread::sleep(Duration::from_millis(50));
                     };
                     let Some(ch) = ch else { break };
-                    pool.queue_chapter(
-                        &chapter_sentences(&ch.chars, &ch.spoiler_ranges, ch.korean),
-                        &dir,
-                        &speech,
-                        &batch,
-                    );
+                    pool.queue_chapter(&chapter_sentences(&ch), &dir, &speech, &batch);
                     repaint();
                 }
                 batch.listed.store(true, Ordering::Relaxed);

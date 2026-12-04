@@ -171,6 +171,43 @@ fn native_epub_round_trip_keeps_chapter_audio_and_timing_together() -> Result<()
 }
 
 #[test]
+#[ignore = "requires an original Duru EPUB in HANSTAT_TEST_DURU_EPUB"]
+fn korean_embedded_narration_round_trips_in_hbook() -> Result<()> {
+    let source = PathBuf::from(std::env::var_os("HANSTAT_TEST_DURU_EPUB").unwrap());
+    let work = tempfile::tempdir()?;
+    let target = work.path().join("korean.hbook");
+    let count = export_from(
+        &work.path().join("source-audio"),
+        &source,
+        None,
+        false,
+        true,
+        &target,
+        false,
+    )?;
+    let Imported::Ready {
+        path,
+        count: restored,
+        ..
+    } = import_into(
+        &target,
+        &work.path().join("books"),
+        &work.path().join("audio"),
+        &HashMap::new(),
+        None,
+    )?
+    else {
+        panic!("EPUB with narration was not restored");
+    };
+    assert!(count > 0);
+    assert_eq!(restored, count);
+    assert_eq!(history::file_id(&path)?, history::file_id(&source)?);
+    let epub = std::sync::Arc::new(Epub::open(&path)?);
+    assert_eq!(DuBook::from_overlay(epub).unwrap().coverage().0, count);
+    Ok(())
+}
+
+#[test]
 fn rejected_package_leaves_existing_data_alone() -> Result<()> {
     let work = tempfile::tempdir()?;
     let path = work.path().join("小说.txt");

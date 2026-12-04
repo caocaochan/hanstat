@@ -113,6 +113,8 @@ pub struct Chapter {
     /// Character ranges in [`Chapter::chars`] belonging to DuChinese sentence
     /// translations (excluded from read-aloud / TTS whether blurred or revealed).
     pub spoiler_ranges: Vec<std::ops::Range<u32>>,
+    /// Korean sentence ranges in the original chapter, prepared off the UI thread.
+    pub korean_sentences: Option<Vec<std::ops::Range<u32>>>,
     /// A chapter of a Korean book: [`Chapter::counts`] Hangul syllables.
     pub korean: bool,
 }
@@ -128,7 +130,9 @@ impl Chapter {
 /// Chinese character in any other.
 pub fn counted(korean: bool, c: char) -> bool {
     if korean {
-        hanstat::dict::hangul::is_syllable(c)
+        // A modern decomposed syllable starts with a single choseong.
+        // Count that source position so read and seek offsets remain valid.
+        hanstat::korean::is_syllable(c) || ('\u{1100}'..='\u{1112}').contains(&c)
     } else {
         hanstat::chars::is_han(c)
     }
@@ -330,6 +334,7 @@ pub fn build_doc(doc: &scraper::Html, ua: &RuleSet, author: &RuleSet, source: So
         anchors: b.anchors,
         chars,
         spoiler_ranges,
+        korean_sentences: None,
         korean,
     }
 }
@@ -1174,6 +1179,23 @@ mod tests {
         let zh = build(false);
         assert!(!zh.korean);
         assert_eq!(zh.han_len, 2);
+
+        use unicode_normalization::UnicodeNormalization;
+        let decomposed: String = "책을 읽었다".nfd().collect();
+        let nfd = scraper::Html::parse_document(&format!("<p>{decomposed}</p>"));
+        let nfd = build_doc(
+            &nfd,
+            &ua_rules(),
+            &RuleSet::default(),
+            Source::Epub {
+                base: String::new(),
+                path: String::new(),
+                duchinese: false,
+                korean: true,
+            },
+        );
+        assert_eq!(nfd.han_len, 5);
+        assert!(nfd.chars.contains(&'\u{110e}'));
     }
 
     #[test]

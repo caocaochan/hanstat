@@ -26,6 +26,7 @@ pub(super) struct Request {
     pub range: Range<u32>,
     pub text: String,
     pub context: Option<String>,
+    pub korean: bool,
     pub click_pos: Pos2,
 }
 
@@ -107,6 +108,7 @@ pub(super) fn build_request(
         range,
         text,
         context,
+        korean: ch.korean,
         click_pos,
     })
 }
@@ -115,6 +117,7 @@ pub(super) fn build_request(
 struct CacheKey {
     text: String,
     context: Option<String>,
+    korean: bool,
 }
 
 enum Msg {
@@ -277,6 +280,7 @@ impl Translator {
         let key = CacheKey {
             text: req.text.clone(),
             context: req.context.clone(),
+            korean: req.korean,
         };
         if let Some((text, info)) = self.cache.get(&key).cloned() {
             self.active = Some(Active {
@@ -324,6 +328,7 @@ impl Translator {
         let cancel_bg = cancel.clone();
         let target = req.text.clone();
         let context = req.context.clone();
+        let korean = req.korean;
         let ctx_bg = ctx.clone();
 
         let initial_phase = if download_first {
@@ -357,12 +362,17 @@ impl Translator {
                         return;
                     }
                 }
-                let res =
-                    llm::translate_stream(&target, context.as_deref(), &cancel_bg, |ev| match ev {
+                let res = llm::translate_stream_for(
+                    &target,
+                    context.as_deref(),
+                    korean,
+                    &cancel_bg,
+                    |ev| match ev {
                         TranslateEvent::Starting => send(Msg::Starting),
                         TranslateEvent::Ready(info) => send(Msg::Ready(info)),
                         TranslateEvent::Delta(piece) => send(Msg::Delta(piece)),
-                    });
+                    },
+                );
                 if cancel_bg.load(Ordering::Relaxed) {
                     return;
                 }
@@ -426,6 +436,7 @@ impl Translator {
                         let key = CacheKey {
                             text: active.req.text.clone(),
                             context: active.req.context.clone(),
+                            korean: active.req.korean,
                         };
                         cache_entry = Some((key, text.clone(), Some(info.clone())));
                         active.phase = Phase::Done {
@@ -703,12 +714,14 @@ mod tests {
                 range: 0..1,
                 text: "好".into(),
                 context: None,
+                korean: false,
                 click_pos: anchor,
             };
             translator.cache.insert(
                 CacheKey {
                     text: req.text.clone(),
                     context: None,
+                    korean: false,
                 },
                 (
                     "Long enough to wrap across multiple lines. ".repeat(80),

@@ -1002,7 +1002,8 @@ impl Collection {
         }
 
         // Sentences and long phrases, segmented together afterwards.
-        let fold_on = s.match_across_scripts;
+        let korean = seg.kind.is_korean();
+        let fold_on = !korean && s.match_across_scripts;
         let mut words: HashMap<String, Status> = HashMap::new();
         let mut add = |w: &str, st: Status| {
             let e = words.entry(fold(w, fold_on)).or_default();
@@ -1033,6 +1034,13 @@ impl Collection {
                 for &o in &ords[&mid] {
                     let Some(f) = parts.get(o) else { continue };
                     let text = clean_field(f, &mut norm);
+                    if korean {
+                        if text.chars().any(crate::korean::is_syllable) {
+                            any = true;
+                            to_segment.push((text, ns));
+                        }
+                        continue;
+                    }
                     if han_runs(&text).next().is_none() {
                         continue;
                     }
@@ -1057,7 +1065,15 @@ impl Collection {
                 }
             }
         }
-        if !to_segment.is_empty() {
+        if korean && !to_segment.is_empty() {
+            let analyzer = crate::korean::Analyzer::shared(&seg.user_words)?;
+            for (text, status) in &to_segment {
+                for word in crate::korean::field_lemmas(&analyzer, text)? {
+                    add(&word, *status);
+                }
+            }
+            summary.segmenter = Some(SegmenterKind::Kiwi);
+        } else if !to_segment.is_empty() {
             let t = &*script::TABLES;
             let (mut tr, mut si) = (0u64, 0u64);
             for c in to_segment.iter().flat_map(|(x, _)| x.chars()) {

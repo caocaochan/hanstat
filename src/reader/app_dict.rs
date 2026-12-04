@@ -189,11 +189,12 @@ impl AppDict {
 
     pub(crate) fn set_known(
         &mut self,
+        korean: bool,
         known: Option<Arc<hanstat::anki::Knowledge>>,
         marked: Arc<HashSet<String>>,
     ) {
         if let Some(popup) = &mut self.popup {
-            popup.set_known(known, marked);
+            popup.set_known(korean, known, marked);
         }
     }
 
@@ -201,6 +202,7 @@ impl AppDict {
     /// in use, and the word counts of the Library and of the open book.
     pub(crate) fn set_word_info(
         &mut self,
+        korean: bool,
         level_lists: Vec<hanstat::known::LevelList>,
         library: Option<Arc<super::word_info::WordCounts>>,
         book: Option<Arc<super::word_info::WordCounts>>,
@@ -211,6 +213,7 @@ impl AppDict {
             }
             popup.lib_counts = library;
             popup.book_counts = book;
+            popup.counts_korean = korean;
         }
     }
 
@@ -220,26 +223,26 @@ impl AppDict {
     }
 
     /// Words looked up on the reader's pages since last asked.
-    pub(crate) fn take_looked_up(&mut self) -> Vec<String> {
+    pub(crate) fn take_looked_up(&mut self) -> Vec<(String, bool)> {
         self.popup
             .as_mut()
             .map_or_else(Vec::new, Popup::take_looked_up)
     }
 
-    pub(crate) fn take_known_toggles(&mut self) -> Vec<(String, bool)> {
+    pub(crate) fn take_known_toggles(&mut self) -> Vec<(String, bool, bool)> {
         self.popup
             .as_mut()
             .map_or_else(Vec::new, Popup::take_known_toggles)
     }
 
     /// The app's forced words (its user dictionary), each frame.
-    pub(crate) fn set_forced(&mut self, forced: Arc<HashSet<String>>) {
+    pub(crate) fn set_forced(&mut self, korean: bool, forced: Arc<HashSet<String>>) {
         if let Some(popup) = &mut self.popup {
-            popup.set_forced(forced);
+            popup.set_forced(korean, forced);
         }
     }
 
-    pub(crate) fn take_forced_toggles(&mut self) -> Vec<(String, bool)> {
+    pub(crate) fn take_forced_toggles(&mut self) -> Vec<(String, bool, bool)> {
         self.popup
             .as_mut()
             .map_or_else(Vec::new, Popup::take_forced_toggles)
@@ -751,7 +754,10 @@ mod tests {
             egui::Modifiers::NONE,
             &mut label_rect,
         );
-        assert_eq!(dict.take_known_toggles(), vec![("山川".to_owned(), true)]);
+        assert_eq!(
+            dict.take_known_toggles(),
+            vec![("山川".to_owned(), true, false)]
+        );
 
         // N forces it as a name; again stops forcing it.
         for _ in 0..2 {
@@ -771,7 +777,10 @@ mod tests {
         }
         assert_eq!(
             dict.take_forced_toggles(),
-            vec![("山川".to_owned(), true), ("山川".to_owned(), false)]
+            vec![
+                ("山川".to_owned(), true, false),
+                ("山川".to_owned(), false, false)
+            ]
         );
 
         // Pressing Esc closes the popup.

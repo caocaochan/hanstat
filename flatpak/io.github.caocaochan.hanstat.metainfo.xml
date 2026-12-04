@@ -4,23 +4,23 @@
   <metadata_license>CC0-1.0</metadata_license>
   <project_license>MIT OR Apache-2.0</project_license>
   <name>夜读</name>
-  <summary>Read Chinese books and see how much of each you know</summary>
+  <summary>Read Chinese and Korean books and see how much of each you know</summary>
   <developer id="io.github.caocaochan">
     <name>caocaochan</name>
   </developer>
   <description>
     <p>
-      夜读 (Yedu, formerly hanstat) reads Chinese .epub and .txt files and counts their characters
+      夜读 (Yedu, formerly hanstat) reads Chinese and Korean .epub and .txt files and counts their characters
       and words: totals, unique and once-only characters and words, coverage, per-section breakdowns
       and reading time.
     </p>
     <p>
-      It has a reader with your own dictionaries, shows how much of a book your Anki cards and vocabulary levels (HSK, TOCFL) already
+      It has a reader with your own dictionaries, shows how much of a book your Anki cards and vocabulary levels already
       cover, keeps a Library of the books analysed, and orders them into a reading
       path that teaches the words each next book needs.
     </p>
     <p>
-      The word segmenters (LTP, CKIP) are downloaded on first use.
+      The word segmenters (LTP, CKIP and Kiwi) are downloaded on first use.
     </p>
   </description>
   <launchable type="desktop-id">io.github.caocaochan.hanstat.desktop</launchable>

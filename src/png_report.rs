@@ -742,39 +742,48 @@ impl App {
         let base_style = (*ctx.global_style()).clone();
         let job = match what {
             ImageExport::Library => {
+                let korean = self.settings.library_korean;
+                let rows = self.history.rows(korean);
                 let style_on = self.style_on();
                 let style_scores: HashMap<String, f32> = if style_on {
                     self.style
                         .store
-                        .current()
+                        .current_for(korean)
                         .into_iter()
                         .map(|(k, v)| (k.to_owned(), v))
                         .collect()
                 } else {
                     HashMap::new()
                 };
-                let style_scale = self.style_scale();
+                let style_scale = self.style_scale_for(korean);
                 let mut style_offsets = HashMap::new();
                 if style_on {
-                    for e in &self.history.entries {
+                    for e in rows {
                         let off = self.style_offset(&e.id);
                         if off != 0.0 {
                             style_offsets.insert(e.id.clone(), off);
                         }
                     }
                 }
-                let cover_paths = self
-                    .history
-                    .entries
+                let cover_paths = rows
                     .iter()
                     .map(|e| (e.id.clone(), self.history.cover(&e.id)))
                     .collect();
                 ExportJob::Library {
-                    entries: self.history.entries.clone(),
+                    entries: rows.to_vec(),
                     cover_paths,
                     read_at: self.read_dates(),
-                    counted: self.stats.shown.clone().map(Box::new),
-                    speeds: self.speeds(),
+                    counted: self
+                        .stats
+                        .shown(korean)
+                        .cloned()
+                        .filter(|stats| stats.ids.iter().all(|id| rows.iter().any(|e| &e.id == id)))
+                        .map(Box::new),
+                    speeds: if korean {
+                        f64::from(self.ko_cpm())
+                    } else {
+                        self.speeds()
+                    },
                     style_scores,
                     style_offsets,
                     style_scale,
@@ -784,6 +793,7 @@ impl App {
                 let Some(r) = self.report.clone() else {
                     return;
                 };
+                let korean = r.segmenter.is_korean();
                 let title = r
                     .title
                     .clone()
@@ -797,10 +807,10 @@ impl App {
                     .style_on()
                     .then(|| {
                         let id = self.report_id.as_deref()?;
-                        let s = self.style.store.get(id)?;
+                        let s = self.style.store.get_for(id, korean)?;
                         Some(format!(
                             "Writing style {} · {}",
-                            self.style_scale().pct(s.score),
+                            self.style_scale_for(korean).pct(s.score),
                             s.label()
                         ))
                     })
@@ -809,9 +819,19 @@ impl App {
                     self.included.iter().filter(|x| **x).count(),
                     self.included.len(),
                 );
-                let v = self.cpm.unwrap_or(self.cpm()) as f64;
+                let v = self
+                    .cpm
+                    .unwrap_or_else(|| if korean { self.ko_cpm() } else { self.cpm() })
+                    as f64;
                 let minutes = r.han_total as f64 / v;
-                let speed = format!("{v:.0} characters a minute");
+                let speed = format!(
+                    "{v:.0} {} a minute",
+                    if korean {
+                        "Hangul syllables"
+                    } else {
+                        "characters"
+                    }
+                );
                 let cover_bytes = self.book.as_ref().and_then(|b| b.cover.clone());
                 let cover_path = self.report_id.as_deref().map(|id| self.history.cover(id));
                 ExportJob::Book {
@@ -969,11 +989,22 @@ fn draw_library_page(
 ) {
     page(ui, look, |ui| {
         let books = entries.len();
+        let korean = entries
+            .first()
+            .is_some_and(|e| e.stats.language.is_korean());
+        let analysed = entries
+            .iter()
+            .filter(|e| !e.stats.segmenter.is_empty())
+            .count();
         header(
             ui,
             look,
             "夜读 · Library",
-            "My reading library",
+            if korean {
+                "Korean collection"
+            } else {
+                "Chinese collection"
+            },
             &format!(
                 "{} {}",
                 fmt_int(books as u64),
@@ -994,14 +1025,24 @@ fn draw_library_page(
             .count();
         let mut t = vec![
             tile(
-                "Characters",
+                if korean {
+                    "Hangul syllables"
+                } else {
+                    "Characters"
+                },
                 fmt_int(han),
-                format!("{} per book", fmt_int(han / books.max(1) as u64)),
+                format!(
+                    "{} per analysed book",
+                    fmt_int(han / analysed.max(1) as u64)
+                ),
             ),
             tile(
                 "Words",
                 fmt_int(words),
-                format!("{} per book", fmt_int(words / books.max(1) as u64)),
+                format!(
+                    "{} per analysed book",
+                    fmt_int(words / analysed.max(1) as u64)
+                ),
             ),
             tile(
                 "Reading time",
@@ -1303,7 +1344,12 @@ fn draw_book_card(
     card(p, r, look);
     let s = &e.stats;
     let variant = variant_of(s);
-    let (badge, lang_color) = script_badge(variant);
+    let korean = s.language.is_korean();
+    let (badge, lang_color) = if korean {
+        ("한국어", palette::accent())
+    } else {
+        script_badge(variant)
+    };
     let bx = Rect::from_min_size(r.min + vec2(18.0, 18.0), vec2(86.0, r.height() - 36.0));
     cover(ui, look, bx, tex, &e.title, lang_color);
 
@@ -1350,7 +1396,14 @@ fn draw_book_card(
 
     // Figures along the bottom.
     let figures: Vec<(&str, String)> = vec![
-        ("Characters", fmt_int(s.han_total)),
+        (
+            if korean {
+                "Hangul syllables"
+            } else {
+                "Characters"
+            },
+            fmt_int(s.han_total),
+        ),
         ("Words", fmt_int(s.words_total)),
         ("Unique words", fmt_int(s.words_unique)),
         ("Reading", fmt_time(reading_minutes(s, speeds))),
@@ -1390,7 +1443,12 @@ fn draw_book_page(
     minutes: f64,
     speed: &str,
 ) {
-    let (badge, lang_color) = script_badge(Some(r.variant));
+    let korean = r.segmenter.is_korean();
+    let (badge, lang_color) = if korean {
+        ("한국어", palette::accent())
+    } else {
+        script_badge(Some(r.variant))
+    };
     let cover_at = |cov: &[hanstat::analyze::Coverage], p: f64| {
         cov.iter()
             .find(|c| c.percent == p)
@@ -1464,7 +1522,11 @@ fn draw_book_page(
         // The text.
         section(ui, look, "The text", "");
         let mut t = vec![tile(
-            "Characters",
+            if korean {
+                "Hangul syllables"
+            } else {
+                "Characters"
+            },
             fmt_int(r.han_total),
             format!(
                 "{} unique · {} once",
@@ -1482,7 +1544,11 @@ fn draw_book_page(
             ),
         ));
         t.push(tile(
-            "Characters for 99%",
+            if korean {
+                "Hangul syllables for 99%"
+            } else {
+                "Characters for 99%"
+            },
             fmt_int(cover_at(&r.char_coverage, 99.0)),
             format!("{} for 95%", fmt_int(cover_at(&r.char_coverage, 95.0))),
         ));

@@ -113,7 +113,7 @@ fn render_navigation() {
         // Words looked up in the reader, for the Looked up page.
         for (w, n) in [("踌躇", 5), ("黯然", 3), ("蹙眉", 4), ("高兴", 1)] {
             for i in 0..n {
-                crate::reading_stats::looked_up(w, "ui-test", 1_800_000_000 + i * 7200);
+                crate::reading_stats::looked_up(w, "ui-test", 1_800_000_000 + i * 7200, false);
             }
         }
         for &(page, _) in Vocabulary::PAGES {

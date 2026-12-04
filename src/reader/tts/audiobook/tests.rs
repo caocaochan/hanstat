@@ -19,10 +19,14 @@ fn cover_art_fits_2048_pixels_without_upscaling() {
 }
 
 fn chapter(spine: usize, title: &str, text: &str) -> Chapter {
+    let chars: Vec<_> = text.chars().collect();
     Chapter {
         spine,
         title: title.to_owned(),
-        sentences: chapter_sentences(&text.chars().collect::<Vec<_>>(), &[], false),
+        sentences: super::super::engine::sentences_from_ranges(
+            &chars,
+            super::super::sentences(&chars, false),
+        ),
     }
 }
 

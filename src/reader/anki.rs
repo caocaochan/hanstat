@@ -278,6 +278,26 @@ pub fn sentence_around(chars: &[char], src: usize, korean: bool) -> Option<Sente
         }
         end += 1;
     }
+    sentence_from_range(chars, start..end, src)
+}
+
+pub(super) fn sentence_in_chapter(ch: &super::tree::Chapter, src: usize) -> Option<Sentence> {
+    if let Some(ranges) = &ch.korean_sentences {
+        let index = super::tts::sentence_at(ranges, src as u32);
+        if let Some(range) = ranges.get(index).filter(|r| r.contains(&(src as u32))) {
+            return sentence_from_range(&ch.chars, range.start as usize..range.end as usize, src);
+        }
+    }
+    sentence_around(&ch.chars, src, ch.korean)
+}
+
+fn sentence_from_range(
+    chars: &[char],
+    range: std::ops::Range<usize>,
+    src: usize,
+) -> Option<Sentence> {
+    let start = range.start.max(src.saturating_sub(SIDE));
+    let end = range.end.min(src + SIDE);
     let mut text = chars[start..end].to_vec();
     let mut at = src - start;
     let lead = text

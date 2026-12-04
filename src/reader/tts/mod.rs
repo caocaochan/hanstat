@@ -22,6 +22,7 @@ pub mod key;
 pub mod local;
 mod local_ui;
 pub mod opus;
+mod overlay;
 
 use crate::reader::tree::Chapter;
 use eframe::egui::{self, RichText};
@@ -606,6 +607,10 @@ const HARD: usize = 300;
 /// breaks; without the spaces around them; only those with a letter, digit
 /// or Chinese character to read.
 pub fn sentences(chars: &[char], korean: bool) -> Vec<Range<u32>> {
+    split_sentences(chars, korean, None)
+}
+
+fn split_sentences(chars: &[char], korean: bool, starts: Option<&[u32]>) -> Vec<Range<u32>> {
     let mut out = Vec::new();
     let push = |out: &mut Vec<Range<u32>>, mut a: usize, mut b: usize| {
         let blank = |c: char| c.is_whitespace() || c == '\0';
@@ -630,7 +635,11 @@ pub fn sentences(chars: &[char], korean: bool) -> Vec<Range<u32>> {
         }
         i += 1;
         let len = i - start;
-        if let Some(end) = super::anki::sentence_end(chars, i - 1, korean) {
+        let boundary = match starts {
+            Some(starts) => starts.binary_search(&(i as u32)).ok().map(|_| i),
+            None => super::anki::sentence_end(chars, i - 1, korean),
+        };
+        if let Some(end) = boundary {
             i = end;
             push(&mut out, start, i);
             start = i;
@@ -649,15 +658,58 @@ pub fn sentences(chars: &[char], korean: bool) -> Vec<Range<u32>> {
 /// translations ([`Chapter::spoiler_ranges`]) excluded, whether blurred or
 /// revealed.
 pub fn sentences_of(ch: &Chapter) -> Vec<Range<u32>> {
-    sentences_excluding(&ch.chars, &ch.spoiler_ranges, ch.korean)
+    if let Some(ranges) = &ch.korean_sentences {
+        return ranges.clone();
+    }
+    let mut out = sentences(&ch.chars, ch.korean);
+    exclude_spoilers(&mut out, &ch.spoiler_ranges);
+    out
 }
 
-fn sentences_excluding(chars: &[char], skip: &[Range<u32>], korean: bool) -> Vec<Range<u32>> {
-    let mut out = sentences(chars, korean);
+fn exclude_spoilers(out: &mut Vec<Range<u32>>, skip: &[Range<u32>]) {
     if !skip.is_empty() {
         out.retain(|r| !skip.iter().any(|s| r.start < s.end && s.start < r.end));
     }
-    out
+}
+
+/// Prepare the same source ranges for playback, seek, highlighting and cards.
+/// A reader opened before its model is installed can still use punctuation.
+pub(super) fn prepare_sentences(ch: &mut Chapter) {
+    if !ch.korean || !hanstat::models::KIWI.is_some_and(|model| model.is_cached()) {
+        return;
+    }
+    let Ok(analyzer) = hanstat::korean::Analyzer::shared(&[]) else {
+        return;
+    };
+    let mut offset = 0u32;
+    let mut out = Vec::new();
+    for paragraph in ch.chars.split(|&c| c == '\0' || c == '\n') {
+        let ranges = if paragraph.is_empty() || paragraph.len() > 16_000 {
+            sentences(paragraph, true)
+        } else {
+            let text: String = paragraph.iter().collect();
+            let starts = analyzer.analyze(&text).ok().map(|tokens| {
+                let mut offsets = text.char_indices().map(|(byte, _)| byte).peekable();
+                let mut index = 0;
+                hanstat::korean::sentence_starts(&text, &tokens)
+                    .into_iter()
+                    .map(|byte| {
+                        while offsets.peek().is_some_and(|&offset| offset < byte) {
+                            offsets.next();
+                            index += 1;
+                        }
+                        index
+                    })
+                    .skip(1)
+                    .collect::<Vec<u32>>()
+            });
+            split_sentences(paragraph, true, starts.as_deref())
+        };
+        out.extend(ranges.into_iter().map(|r| offset + r.start..offset + r.end));
+        offset += paragraph.len() as u32 + 1;
+    }
+    exclude_spoilers(&mut out, &ch.spoiler_ranges);
+    ch.korean_sentences = Some(out);
 }
 
 /// The sentence holding character `src`, or the first after it (`len` past
@@ -1544,7 +1596,7 @@ impl Tts {
                             ui.label(
                                 RichText::new(match st {
                                     State::Loading if self.now.using_duchinese => {
-                                        "Loading DuChinese audio…"
+                                        "Loading book narration…"
                                     }
                                     State::Loading if s.source == Source::Local => {
                                         if local::loaded(s.local.mode(), s.local.parallel) {
@@ -1555,7 +1607,7 @@ impl Tts {
                                     }
                                     State::Loading => "Waiting for Azure…",
                                     State::Paused => "Paused",
-                                    _ if self.now.using_duchinese => "DuChinese audio",
+                                    _ if self.now.using_duchinese => self.du.as_ref().map_or("Book narration", |du| du.label()),
                                     _ => "Reading",
                                 })
                                 .weak(),
@@ -1581,21 +1633,21 @@ impl Tts {
                     && have > 0
                 {
                     ui.separator();
+                    let source = self.du.as_ref().map_or("book narration", |du| du.label());
                     let label = if have >= total {
-                        "Use DuChinese audio".to_owned()
+                        format!("Use {source}")
                     } else {
-                        format!("Use DuChinese audio ({have} of {total} chapters)")
+                        format!("Use {source} ({have} of {total} chapters)")
                     };
                     ui.checkbox(&mut s.prefer_duchinese_audio, label)
                         .on_hover_text(
-                            "Play DuChinese's downloaded native narration synced to the text \
-                             instead of TTS, and use it for Anki card sentence audio. \
-                             Chapters without downloaded audio fall back to TTS.",
+                            "Play the book's narration synced to the text and use it for Anki sentence audio. \
+                             Chapters without narration fall back to text-to-speech.",
                         );
                     if self.du_active_at(spine, s) {
                         ui.label(
                             RichText::new(
-                                "DuChinese's native narration is active for this chapter. \
+                                "The book's narration is active for this chapter. \
                                  Uncheck above to use Azure or local TTS instead.",
                             )
                             .size(12.0)
@@ -1942,7 +1994,7 @@ impl Tts {
         if self.voice_slot != VoiceSlot::Korean {
             ui.checkbox(
                 &mut s.prefer_duchinese_audio,
-                "Prefer DuChinese recordings when available",
+                "Prefer recorded book narration when available",
             );
         }
         if s.source == Source::Azure {
@@ -2579,7 +2631,7 @@ mod tests {
             ["小猫", "这是一只猫。", "它很可爱。", "它喜欢吃鱼。"]
         );
 
-        let audio = engine::chapter_sentences(&ch.chars, &ch.spoiler_ranges, ch.korean);
+        let audio = engine::chapter_sentences(&ch);
         let audio_texts: Vec<&str> = audio.iter().map(|s| s.text.as_str()).collect();
         assert_eq!(
             audio_texts,

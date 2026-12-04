@@ -1193,7 +1193,7 @@ impl App {
                     && c.segmenter == segmenter
                     && c.catalogue_gen == catalogue_gen
             });
-            if !unchanged && let Some(lang) = self.lang_inputs() {
+            if !unchanged && let Some(lang) = self.lang_inputs(false) {
                 // Estimates from older versions always counted single-occurrence words.
                 let key = if skip_hapax {
                     format!("hapax-v2:{}", lang.joined())

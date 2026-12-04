@@ -55,10 +55,17 @@ pub struct Epub {
     /// A Korean book ([`hanstat::extract::epub::is_korean`]): read, not
     /// analysed, with the Chinese-only reading aids off.
     pub korean: bool,
+    /// EPUB 3 media overlay document keyed by its spine document.
+    pub(super) overlays: HashMap<String, String>,
 }
 
 impl Epub {
     pub fn open(path: &std::path::Path) -> Result<Epub, String> {
+        Self::open_for_id(path, None)
+    }
+
+    pub fn open_for_id(path: &std::path::Path, id: Option<&str>) -> Result<Epub, String> {
+        let input = hanstat::settings::Settings::load().inputs_for(path, id);
         let bytes =
             std::fs::read(path).map_err(|e| format!("Cannot read {}: {e}", path.display()))?;
         // As `hanstat::extract::load` decides.
@@ -71,7 +78,7 @@ impl Epub {
                 .file_stem()
                 .map(|s| s.to_string_lossy().into_owned())
                 .unwrap_or_default();
-            return Ok(Self::from_text(&bytes, &stem));
+            return Ok(Self::from_text_with_input(&bytes, &stem, input));
         }
         let zip =
             zip::ZipArchive::new(Cursor::new(bytes)).map_err(|e| format!("Not an EPUB: {e}"))?;
@@ -89,8 +96,10 @@ impl Epub {
             toc: Vec::new(),
             duchinese: false,
             korean: false,
+            overlays: HashMap::new(),
         };
         epub.read_package()?;
+        epub.korean = input.language.korean(epub.korean);
         if epub.title.is_empty()
             && let Some(stem) = path.file_stem()
         {
@@ -122,9 +131,19 @@ impl Epub {
     /// one document, its heading drawn as one; a chapter longer than
     /// [`PART_CHARS`] is cut at paragraphs into several, so that no page
     /// layout has to take in a whole book that has no headings.
-    pub fn from_text(bytes: &[u8], stem: &str) -> Epub {
+    #[cfg(test)]
+    fn from_text(bytes: &[u8], stem: &str) -> Epub {
+        Self::from_text_with_input(bytes, stem, Default::default())
+    }
+
+    fn from_text_with_input(
+        bytes: &[u8],
+        stem: &str,
+        input: hanstat::extract::InputOptions,
+    ) -> Epub {
         const PART_CHARS: usize = 20_000;
-        let book = hanstat::extract::txt::load(bytes, hanstat::extract::EncodingChoice::Auto);
+        let book = hanstat::extract::txt::load(bytes, input.encoding);
+        let korean = input.language.korean(book.korean);
         let title = stem.trim().to_owned();
         let mut chapters: Vec<(Vec<String>, bool)> = Vec::new();
         let mut spine: Vec<String> = Vec::new();
@@ -187,7 +206,8 @@ impl Epub {
             spine,
             toc,
             duchinese: false,
-            korean: false,
+            korean,
+            overlays: HashMap::new(),
         }
     }
 
@@ -249,6 +269,14 @@ impl Epub {
                         n.attribute("properties").unwrap_or(""),
                     ),
                 );
+            }
+        }
+        for n in doc.descendants().filter(|n| n.tag_name().name() == "item") {
+            if let Some((page, _, _)) = n.attribute("id").and_then(|id| manifest.get(id))
+                && let Some((smil, "application/smil+xml", _)) =
+                    n.attribute("media-overlay").and_then(|id| manifest.get(id))
+            {
+                self.overlays.insert(page.clone(), smil.clone());
             }
         }
         let spine_node = doc.descendants().find(|n| n.tag_name().name() == "spine");
@@ -409,7 +437,7 @@ fn chapter_xhtml(title: &str, paragraphs: &[String], heading: bool) -> String {
     out
 }
 
-fn xml_opts<'a>() -> roxmltree::ParsingOptions<'a> {
+pub(super) fn xml_opts<'a>() -> roxmltree::ParsingOptions<'a> {
     roxmltree::ParsingOptions {
         allow_dtd: true,
         ..Default::default()

@@ -61,7 +61,7 @@ impl Book {
         cover: Option<Vec<u8>>,
         thumbnail: Option<PathBuf>,
     ) -> Result<Form, String> {
-        let epub = Epub::open(&source.path)?;
+        let epub = Epub::open_for_id(&source.path, Some(&source.id))?;
         let voice_slot = VoiceSlot::for_book(source.traditional, epub.korean);
         let settings = Settings::load().tts.for_language(voice_slot);
         let local_voices = local::VoiceStore::default()
@@ -112,9 +112,9 @@ impl Book {
             .iter()
             .enumerate()
             .filter_map(|(i, path)| {
-                let chapter = tree::build(epub, path, &mut sheets);
-                let sentences =
-                    chapter_sentences(&chapter.chars, &chapter.spoiler_ranges, chapter.korean);
+                let mut chapter = tree::build(epub, path, &mut sheets);
+                super::prepare_sentences(&mut chapter);
+                let sentences = chapter_sentences(&chapter);
                 (!sentences.is_empty()).then(|| Chapter {
                     spine: i,
                     title: if labels[i].is_empty() {

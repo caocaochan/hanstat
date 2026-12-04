@@ -150,6 +150,22 @@ pub fn char_stats(profiles: &[Profile], k: Option<&Knowledge>, fold: bool) -> Ch
             }
         }
     }
+    count_chars(counts, k)
+}
+
+/// Count syllables in the original text, including inflected forms and
+/// particles absent from the lemma frequencies.
+pub fn hangul_stats(profiles: &[Profile], k: Option<&Knowledge>) -> CharStats {
+    let mut counts = FxHashMap::default();
+    for (c, n) in profiles.iter().filter_map(|p| p.chars.as_ref()).flatten() {
+        if crate::korean::is_syllable(*c) {
+            *counts.entry(*c).or_default() += u64::from(*n);
+        }
+    }
+    count_chars(counts, k)
+}
+
+fn count_chars(counts: FxHashMap<char, u64>, k: Option<&Knowledge>) -> CharStats {
     let known = k.map_or(0, |k| {
         counts.keys().filter(|&&c| k.char(c).is_known()).count()
     });

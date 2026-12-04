@@ -161,7 +161,7 @@ pub(crate) struct ReadingView {
     /// A day in the period shown; `None`: today.
     anchor: Option<i32>,
     scroll_to_books: bool,
-    cache: Option<(u64, i32, Arc<Summary>, rs::TrackerSettings)>,
+    cache: Option<(u64, i32, bool, Arc<Summary>, rs::TrackerSettings)>,
     pub(crate) remove: Option<(String, String)>,
 }
 
@@ -172,24 +172,24 @@ impl ReadingView {
         self.scroll_to_books = true;
     }
 
-    fn summary(&mut self) -> (Arc<Summary>, rs::TrackerSettings) {
+    fn summary(&mut self, korean: bool) -> (Arc<Summary>, rs::TrackerSettings) {
         let now = rs::now();
         let rev = rs::revision();
         let today = rs::with(|s| rs::local_day(now, s.settings.day_start_hour));
-        if let Some((r, t, s, set)) = &self.cache
+        if let Some((r, t, ko, s, set)) = &self.cache
             && *r == rev
             && *t == today
+            && *ko == korean
         {
             return (s.clone(), set.clone());
         }
-        // Library Stats is the Chinese reading's: Korean books are left
-        // out of its book lists as they are of its figures.
         let (sum, set) = rs::with(|s| {
-            let mut sum = s.summary(today);
-            sum.books.retain(|(_, b)| !b.korean);
-            (Arc::new(sum), s.settings.clone())
+            (
+                Arc::new(s.summary_for(today, Some(korean))),
+                s.settings.clone(),
+            )
         });
-        self.cache = Some((rev, today, sum.clone(), set.clone()));
+        self.cache = Some((rev, today, korean, sum.clone(), set.clone()));
         (sum, set)
     }
 }
@@ -241,7 +241,7 @@ pub(crate) fn day_level(v: &Day) -> u8 {
 }
 
 pub(crate) fn day_hover(day: i32, d: &Day, goal: bool) -> String {
-    span_hover(rs::long_date(day), d, goal)
+    span_hover(rs::long_date(day), d, goal, "characters")
 }
 
 /// A day of Chinese reading `zh` and Korean reading `ko`, added up for
@@ -294,10 +294,10 @@ pub(crate) fn day_hover_split(day: i32, zh: Option<&Day>, ko: Option<&Day>, goal
     t
 }
 
-fn span_hover(mut t: String, d: &Day, goal: bool) -> String {
+fn span_hover(mut t: String, d: &Day, goal: bool, unit: &str) -> String {
     if d.read_secs >= 1.0 || d.read_chars > 0 {
         t.push_str(&format!(
-            "\n{} reading, {} characters",
+            "\n{} reading, {} {unit}",
             mins(d.read_secs),
             fmt_int(d.read_chars)
         ));
@@ -309,7 +309,7 @@ fn span_hover(mut t: String, d: &Day, goal: bool) -> String {
     }
     if d.listen_secs >= 1.0 {
         t.push_str(&format!(
-            "\n{} listening, {} characters",
+            "\n{} listening, {} {unit}",
             mins(d.listen_secs),
             fmt_int(d.listen_chars)
         ));
@@ -334,7 +334,13 @@ impl App {
     /// Library Stats › Reading: all time, or the day, week, month or year
     /// picked, stepped through with ‹ and ›.
     pub(crate) fn reading_section(&mut self, ui: &mut egui::Ui) {
-        let (sum, set) = self.reading_view.summary();
+        let korean = self.settings.library_korean;
+        let heading = if korean {
+            "Korean reading activity"
+        } else {
+            "Chinese reading activity"
+        };
+        let (sum, set) = self.reading_view.summary(korean);
         let first_day = sum.days.keys().next().copied().unwrap_or(sum.today);
         let view = &mut self.reading_view;
         let period = Period::of(view.unit, view.anchor.unwrap_or(sum.today));
@@ -342,7 +348,7 @@ impl App {
             if sum.books.is_empty() && std::mem::take(&mut view.scroll_to_books) {
                 ui.scroll_to_cursor(Some(egui::Align::TOP));
             }
-            ui.label(RichText::new("Reading").size(18.0).strong());
+            ui.label(RichText::new(heading).size(18.0).strong());
             ui.label(RichText::new("No reading timed yet. Open a book in the reader to record reading time, speed and streaks.").weak());
             if let Some(problem) = rs::problem() {
                 ui.colored_label(palette::warn(), problem);
@@ -357,7 +363,7 @@ impl App {
             return;
         }
         ui.horizontal_wrapped(|ui| {
-            ui.label(RichText::new("Reading").size(18.0).strong());
+            ui.label(RichText::new(heading).size(18.0).strong());
             ui.add_space(16.0);
             let before = view.unit;
             for (u, name) in [
@@ -421,7 +427,7 @@ impl App {
         if period != before {
             self.reading_view.year = None;
         }
-        reading_tiles(ui, &sum, &set, period);
+        reading_tiles(ui, &sum, &set, period, korean);
         self.reading_calendar(ui, &sum, period);
         ui.add_space(8.0);
         if period.is_none_or(|p| p.unit != Unit::Day) {
@@ -430,7 +436,7 @@ impl App {
             }
             self.reading_amounts(ui, &sum, period);
             ui.add_space(8.0);
-            reading_speeds(ui, &sum, period);
+            reading_speeds(ui, &sum, period, korean);
             ui.add_space(8.0);
         }
         self.reading_books(ui, &sum, &set, period);
@@ -509,7 +515,11 @@ impl App {
                     level,
                     ring: goal,
                     hover: if want_hover {
-                        day_hover(d, v, goal)
+                        if self.settings.library_korean {
+                            day_hover_split(d, None, Some(v), goal)
+                        } else {
+                            day_hover(d, v, goal)
+                        }
                     } else {
                         String::new()
                     },
@@ -566,6 +576,12 @@ impl App {
     /// Time or characters read: a day at a time (the last 30 or 90 days,
     /// a month or a week), or a month at a time over a year.
     fn reading_amounts(&mut self, ui: &mut egui::Ui, sum: &Summary, period: Option<Period>) {
+        let korean = self.settings.library_korean;
+        let unit = if korean {
+            "Hangul syllables"
+        } else {
+            "characters"
+        };
         let v = &mut self.reading_view;
         let color = palette::cat().blue;
         // (days a..b, label, hover title).
@@ -620,7 +636,7 @@ impl App {
                         Measure::Chars => day.read_chars as f64,
                     },
                     color,
-                    hover: span_hover(title.clone(), &day, goal),
+                    hover: span_hover(title.clone(), &day, goal, unit),
                 }
             })
             .collect();
@@ -628,8 +644,10 @@ impl App {
         let by_month = period.is_some_and(|p| p.unit == Unit::Year);
         let title = match (v.measure, by_month) {
             (Measure::Time, false) => "Minutes read a day",
+            (Measure::Chars, false) if korean => "Hangul syllables read a day",
             (Measure::Chars, false) => "Characters read a day",
             (Measure::Time, true) => "Minutes read a month",
+            (Measure::Chars, true) if korean => "Hangul syllables read a month",
             (Measure::Chars, true) => "Characters read a month",
         };
         let sub = match period {
@@ -639,7 +657,15 @@ impl App {
         card(ui, title, &sub, |ui| {
             ui.horizontal(|ui| {
                 ui.selectable_value(&mut v.measure, Measure::Time, "Time");
-                ui.selectable_value(&mut v.measure, Measure::Chars, "Characters");
+                ui.selectable_value(
+                    &mut v.measure,
+                    Measure::Chars,
+                    if korean {
+                        "Hangul syllables"
+                    } else {
+                        "Characters"
+                    },
+                );
                 if period.is_none() {
                     ui.separator();
                     ui.selectable_value(&mut v.long, false, "30 days");
@@ -657,6 +683,12 @@ impl App {
         set: &rs::TrackerSettings,
         period: Option<Period>,
     ) {
+        let korean = self.settings.library_korean;
+        let unit = if korean {
+            "Hangul syllables"
+        } else {
+            "characters"
+        };
         if std::mem::take(&mut self.reading_view.scroll_to_books) {
             ui.scroll_to_cursor(Some(egui::Align::TOP));
         }
@@ -679,7 +711,7 @@ impl App {
             None => "Most recently read first. Right-click a title to remove its reading stats."
                 .to_owned(),
             Some(p) => format!(
-                "Time, characters and speed {} {}. Right-click a title to remove its reading stats.",
+                "Time, {unit} and speed {} {}. Right-click a title to remove its reading stats.",
                 p.prep(),
                 p.label()
             ),
@@ -699,8 +731,15 @@ impl App {
                             for (h, tip) in [
                                 ("Book", ""),
                                 ("Time", "Reading time, listening left out"),
-                                ("Characters", "Chinese characters paged past"),
-                                ("Speed", "Characters a minute of reading"),
+                                (
+                                    if korean {
+                                        "Hangul syllables"
+                                    } else {
+                                        "Characters"
+                                    },
+                                    "Text paged past",
+                                ),
+                                ("Speed", "Text paged past per minute of reading"),
                                 ("Started", "The first day read"),
                                 ("Finished", "Paged past its last page"),
                                 ("Read", "Position in the book. Finished books show 100%."),
@@ -723,11 +762,7 @@ impl App {
                                 } else {
                                     title.to_owned()
                                 };
-                                let entry = self
-                                    .history
-                                    .entries
-                                    .iter()
-                                    .find(|e| e.id.as_str() == id.as_str());
+                                let entry = self.history.find(id);
                                 let title_response = if let Some(entry) = entry {
                                     let response = ui.link(short).on_hover_text(title);
                                     if response.clicked() {
@@ -850,6 +885,7 @@ fn reading_tiles(
     sum: &Summary,
     set: &rs::TrackerSettings,
     period: Option<Period>,
+    korean: bool,
 ) {
     let read_day = |d: i32| {
         sum.days
@@ -878,9 +914,13 @@ fn reading_tiles(
         )
         .hover("Time timed in the reader, idle stretches and listening left out"),
         Tile::new(
-            "Characters read",
+            if korean {
+                "Hangul syllables read"
+            } else {
+                "Characters read"
+            },
             RichText::new(fmt_int(t.read_chars)),
-            "Chinese characters paged past".to_owned(),
+            "Text paged past".to_owned(),
         )
         .hover("Paging back takes characters off again; jumps (contents, links) don't count"),
     ];
@@ -984,7 +1024,14 @@ fn reading_tiles(
             Tile::new(
                 "Listening",
                 RichText::new(mins(t.listen_secs)),
-                plural(t.listen_chars, "character"),
+                plural(
+                    t.listen_chars,
+                    if korean {
+                        "Hangul syllable"
+                    } else {
+                        "character"
+                    },
+                ),
             )
             .hover("While read aloud played: kept apart from reading"),
         );
@@ -1146,7 +1193,7 @@ impl App {
             self.home = false;
             return;
         }
-        if let Some(e) = self.history.entries.iter().find(|e| e.id == id)
+        if let Some(e) = self.history.find(id)
             && e.path.exists()
         {
             self.open(e.path.clone(), ctx);
@@ -1157,9 +1204,7 @@ impl App {
     /// the background `exists` cache so rendering never hits disk per frame).
     fn book_path(&self, id: &str) -> Option<&std::path::Path> {
         self.history
-            .entries
-            .iter()
-            .find(|e| e.id == id)
+            .find(id)
             .map(|e| e.path.as_path())
             .filter(|p| self.exists.get(p))
     }
@@ -1170,12 +1215,13 @@ impl App {
             .settings
             .read
             .iter()
+            .filter(|m| m.korean == self.settings.library_korean)
             .filter(|m| m.started.is_some() || m.finished.is_some())
             .filter_map(|m| {
                 let han = if m.han > 0 {
                     m.han
                 } else {
-                    let e = self.history.entries.iter().find(|e| e.id == m.id)?;
+                    let e = self.history.find(&m.id)?;
                     e.stats.han_total
                 };
                 let marked = rs::local_day(m.read as f64, day_start_hour);
@@ -1223,9 +1269,16 @@ impl App {
             set.day_start_hour.hash(&mut h);
             sum.today.hash(&mut h);
             period.map(|p| (p.start, p.end)).hash(&mut h);
-            self.history.entries.len().hash(&mut h);
-            self.known.settings.read.len().hash(&mut h);
-            for m in &self.known.settings.read {
+            let korean = self.settings.library_korean;
+            korean.hash(&mut h);
+            self.profiles_version.hash(&mut h);
+            for m in self
+                .known
+                .settings
+                .read
+                .iter()
+                .filter(|m| m.korean == korean)
+            {
                 m.id.hash(&mut h);
                 m.started.hash(&mut h);
                 m.finished.hash(&mut h);
@@ -1441,7 +1494,12 @@ impl App {
 
 /// Reading speed by week (the last half year, or a year's weeks) or by
 /// day (a month or a week).
-fn reading_speeds(ui: &mut egui::Ui, sum: &Summary, period: Option<Period>) {
+fn reading_speeds(ui: &mut egui::Ui, sum: &Summary, period: Option<Period>, korean: bool) {
+    let letters = if korean {
+        "Hangul syllables"
+    } else {
+        "Characters"
+    };
     const WEEKS: i32 = 26;
     let week_label = |w: i32| {
         let (_, m, d) = rs::civil(w as i64);
@@ -1531,7 +1589,7 @@ fn reading_speeds(ui: &mut egui::Ui, sum: &Summary, period: Option<Period>) {
         ("Reading speed by week", "weeks")
     };
     let mut sub = format!(
-        "Characters a minute, {unit} with {} min of reading or more",
+        "{letters} a minute, {unit} with {} min of reading or more",
         min_secs as u32 / 60
     );
     if let Some(p) = period {

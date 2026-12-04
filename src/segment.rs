@@ -61,6 +61,7 @@ pub fn model_for(kind: SegmenterKind) -> Option<&'static models::Model> {
         SegmenterKind::Ltp | SegmenterKind::Auto => Some(&models::LTP),
         SegmenterKind::Ckip => Some(&models::CKIP),
         SegmenterKind::Jieba => None,
+        SegmenterKind::Kiwi => models::KIWI.as_ref(),
     }
 }
 
@@ -90,6 +91,7 @@ fn folding(kind: SegmenterKind, variant: Variant) -> (bool, bool) {
     let trad_like = matches!(variant, Variant::Traditional | Variant::Mixed);
     match kind {
         SegmenterKind::Ckip => (false, variant != Variant::Traditional),
+        SegmenterKind::Kiwi => (false, false),
         _ => (trad_like, false),
     }
 }
@@ -116,6 +118,7 @@ pub enum SegmenterKind {
     Ckip,
     Ltp,
     Jieba,
+    Kiwi,
 }
 
 impl SegmenterKind {
@@ -127,6 +130,7 @@ impl SegmenterKind {
             Self::Ckip => "CKIP BERT",
             Self::Ltp => "LTP perceptron",
             Self::Jieba => "jieba",
+            Self::Kiwi => "Kiwi CoNg",
         }
     }
     pub fn description(self) -> &'static str {
@@ -143,6 +147,7 @@ impl SegmenterKind {
             Self::Jieba => {
                 "jieba dictionary segmentation (HMM off). Fastest, least accurate (SIGHAN F1 81–84); merges many compounds."
             }
+            Self::Kiwi => "Korean morphology and dictionary forms with Kiwi 0.24.1 CoNg.",
         }
     }
     /// The concrete model `Auto` stands for, given the detected script.
@@ -152,6 +157,18 @@ impl SegmenterKind {
             Self::Auto => Self::Ltp,
             k => k,
         }
+    }
+
+    pub fn for_book(self, book: &crate::extract::Book, variant: Variant) -> Self {
+        if book.korean {
+            Self::Kiwi
+        } else {
+            self.resolve(variant)
+        }
+    }
+
+    pub fn is_korean(self) -> bool {
+        self == Self::Kiwi
     }
 }
 
@@ -187,6 +204,7 @@ impl Segmenter {
             SegmenterKind::Ltp | SegmenterKind::Auto => Backend::Ltp(ltp_model()?),
             SegmenterKind::Ckip => Backend::Ckip(ckip_model()?),
             SegmenterKind::Jieba => Backend::Jieba(crate::lexicon::jieba()),
+            SegmenterKind::Kiwi => return Err("Korean requires the morphology analyzer".into()),
         };
         let words: Vec<&str> = user_words
             .iter()

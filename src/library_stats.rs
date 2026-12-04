@@ -177,6 +177,7 @@ type Toggle = (String, String, bool);
 
 /// Layout of the saved stats; others are ignored and counted again.
 const FORMAT: u32 = 4;
+const KOREAN_FORMAT: u32 = 5;
 
 /// The Library's vocabulary stats as last counted. Saved in
 /// `library-stats.json` so the tab is filled at start, before they are
@@ -184,6 +185,8 @@ const FORMAT: u32 = 4;
 #[derive(Clone, Serialize, Deserialize)]
 pub(crate) struct Counted {
     format: u32,
+    #[serde(default)]
+    korean: bool,
     /// Traditional and Simplified spellings were one word.
     pub(crate) fold: bool,
     skip_hapax: bool,
@@ -196,18 +199,23 @@ pub(crate) struct Counted {
 }
 
 impl Counted {
-    fn path() -> PathBuf {
-        hanstat::models::app_dir().join("library-stats.json")
+    fn path(korean: bool) -> PathBuf {
+        hanstat::models::app_dir().join(if korean {
+            "library-stats-ko.json"
+        } else {
+            "library-stats.json"
+        })
     }
 
-    fn load() -> Option<Counted> {
-        let c: Counted = serde_json::from_slice(&std::fs::read(Self::path()).ok()?).ok()?;
-        (c.format == FORMAT).then_some(c)
+    fn load(korean: bool) -> Option<Counted> {
+        let c: Counted = serde_json::from_slice(&std::fs::read(Self::path(korean)).ok()?).ok()?;
+        let format = if korean { KOREAN_FORMAT } else { FORMAT };
+        (c.format == format && c.korean == korean).then_some(c)
     }
 
     /// Write under a temporary name, then rename.
     fn save(&self) -> Result<(), String> {
-        let path = Self::path();
+        let path = Self::path(self.korean);
         let tmp = path.with_extension(format!("json.{}.tmp", std::process::id()));
         serde_json::to_vec(self)
             .map_err(|e| e.to_string())
@@ -231,23 +239,27 @@ pub(crate) struct Done {
 /// ready.
 #[derive(Default)]
 pub(crate) struct StatsState {
-    pub(crate) shown: Option<Counted>,
+    shown: [Option<Counted>; 2],
     /// The library and the known words (`Arc` address; 0: none) of the
     /// running job, or of the last count.
-    inputs: Option<(LibKey, usize)>,
-    job: Option<Receiver<Done>>,
+    inputs: [Option<(LibKey, usize)>; 2],
+    job: Option<(bool, Receiver<Done>)>,
     /// The library last built, for the next count to reuse.
     lib: Option<(LibKey, Arc<plan::Library>)>,
-    error: Option<String>,
+    error: [Option<String>; 2],
 }
 
 impl StatsState {
     /// The counts saved by the last run.
     pub(crate) fn load() -> StatsState {
         StatsState {
-            shown: Counted::load(),
+            shown: [Counted::load(false), Counted::load(true)],
             ..Default::default()
         }
+    }
+
+    pub(crate) fn shown(&self, korean: bool) -> Option<&Counted> {
+        self.shown[usize::from(korean)].as_ref()
     }
 }
 
@@ -257,6 +269,67 @@ fn known_source(k: &Knowledge) -> String {
         (true, false) => format!("Anki + {}", k.listed.source),
         (false, _) => k.listed.source.clone(),
     }
+}
+
+#[derive(Debug, PartialEq)]
+struct Collection<'a> {
+    books: usize,
+    analysed: usize,
+    read: usize,
+    han: u64,
+    words: u64,
+    minutes: f64,
+    known: Option<f64>,
+    longest: Option<&'a str>,
+    longest_len: u64,
+}
+
+fn collection<'a>(
+    history: &'a history::History,
+    read: &[hanstat::known::ReadBook],
+    korean: bool,
+    speed: f64,
+) -> Collection<'a> {
+    let rows = history.rows(korean);
+    let read_ids: std::collections::HashSet<_> = read.iter().map(|b| b.id.as_str()).collect();
+    let read = rows
+        .iter()
+        .filter(|e| read_ids.contains(e.id.as_str()))
+        .count();
+    let mut totals = Collection {
+        books: rows.len(),
+        analysed: 0,
+        read,
+        han: 0,
+        words: 0,
+        minutes: 0.0,
+        known: None,
+        longest: None,
+        longest_len: 0,
+    };
+    let (mut known_of, mut known) = (0.0, 0.0);
+    for e in rows.iter().filter(|e| !e.stats.segmenter.is_empty()) {
+        let s = &e.stats;
+        totals.analysed += 1;
+        totals.han += s.han_total;
+        totals.words += s.words_total;
+        totals.minutes += reading_minutes(s, speed);
+        if totals.longest_len <= length(s) {
+            totals.longest = Some(&e.title);
+            totals.longest_len = length(s);
+        }
+        if let Some(k) = &s.known {
+            let weight = if korean {
+                k.running_total.unwrap_or(s.words_total)
+            } else {
+                s.words_total
+            };
+            known_of += weight as f64;
+            known += weight as f64 * k.running_words / 100.0;
+        }
+    }
+    totals.known = (known_of > 0.0).then(|| known * 100.0 / known_of);
+    totals
 }
 
 impl App {
@@ -275,21 +348,21 @@ impl App {
         }
         let have = self.plan_have();
         let key = self.lib_key(have);
-        let k = self.known.merged.clone();
+        let korean = key.korean;
+        let slot = usize::from(korean);
+        let k = self.library_knowledge().cloned();
         let knowledge = k.as_ref().map_or(0, |k| Arc::as_ptr(k) as usize);
-        if self
-            .stats
-            .inputs
+        if self.stats.inputs[slot]
             .as_ref()
             .is_some_and(|(lk, kn)| *lk == key && *kn == knowledge)
         {
             return;
         }
-        self.stats.inputs = Some((key.clone(), knowledge));
+        self.stats.inputs[slot] = Some((key.clone(), knowledge));
         if key.ids.is_empty() {
-            self.stats.shown = None;
-            self.stats.job = None;
-            let _ = std::fs::remove_file(Counted::path());
+            self.stats.shown[slot] = None;
+            self.stats.error[slot] = None;
+            let _ = std::fs::remove_file(Counted::path(korean));
             return;
         }
         let cached = [
@@ -302,7 +375,7 @@ impl App {
         .map(|(_, l)| l.clone());
         let titles: HashMap<&str, &str> = self
             .history
-            .entries
+            .rows(korean)
             .iter()
             .map(|e| (e.id.as_str(), e.title.as_str()))
             .collect();
@@ -328,14 +401,19 @@ impl App {
                     profiles.push(p);
                 }
             }
-            let chars = plan::stats::char_stats(&profiles, k.as_deref(), key.fold);
+            let chars = if korean {
+                plan::stats::hangul_stats(&profiles, k.as_deref())
+            } else {
+                plan::stats::char_stats(&profiles, k.as_deref(), key.fold)
+            };
             let lib = cached.unwrap_or_else(|| {
                 let books: Vec<(String, Profile)> = titles.into_iter().zip(profiles).collect();
                 Arc::new(plan::Library::build(key.fold, key.skip_hapax, books))
             });
             let words = lib.stats(&lib.known(k.as_deref()), WIDESPREAD);
             let counted = Counted {
-                format: FORMAT,
+                format: if korean { KOREAN_FORMAT } else { FORMAT },
+                korean,
                 fold: lib.fold,
                 skip_hapax: key.skip_hapax,
                 ids: lib.books.iter().map(|b| b.id.clone()).collect(),
@@ -351,20 +429,21 @@ impl App {
             });
             ctx.request_repaint();
         });
-        self.stats.job = Some(rx);
+        self.stats.job = Some((korean, rx));
     }
 
     pub(crate) fn poll_stats(&mut self, ctx: &egui::Context) {
-        let Some(rx) = &self.stats.job else {
+        let Some((korean, rx)) = &self.stats.job else {
             return;
         };
+        let slot = usize::from(*korean);
         match rx.try_recv() {
             Ok(d) => {
                 // Not for the reading path, which needs where words occur
                 // (this library is built without them).
                 self.stats.lib = Some(d.lib);
-                self.stats.error = d.saved.err();
-                self.stats.shown = Some(d.counted);
+                self.stats.error[slot] = d.saved.err();
+                self.stats.shown[slot] = Some(d.counted);
                 self.stats.job = None;
             }
             Err(std::sync::mpsc::TryRecvError::Empty) => {
@@ -375,7 +454,7 @@ impl App {
     }
 
     pub(crate) fn stats_view(&mut self, ui: &mut egui::Ui) {
-        if self.history.entries.is_empty() {
+        if self.history.rows(self.settings.library_korean).is_empty() {
             ui.centered_and_justified(|ui| {
                 ui.label(
                     RichText::new(if crate::drop_works() {
@@ -415,7 +494,11 @@ impl App {
         // As + and − in the Words tab: the word joins the marked words, and
         // leaves the list when the stats are next counted, a moment later.
         if let Some((w, shown, on)) = toggle
-            && self.known.settings.set_marked(&w, on)
+            && if self.settings.library_korean {
+                self.known.settings.mark_korean(&w, on)
+            } else {
+                self.known.settings.set_marked(&w, on)
+            }
         {
             let msg = if on {
                 format!("Marked {shown} as known")
@@ -429,36 +512,36 @@ impl App {
 
     /// Every book, from the History.
     fn library_totals(&self, ui: &mut egui::Ui) {
-        let speeds = self.speeds();
-        let (mut han, mut words, mut minutes) = (0u64, 0u64, 0.0f64);
-        // Running words of the books with a known share, and the known ones among them.
-        let (mut known_of, mut known) = (0.0f64, 0.0f64);
-        for e in &self.history.entries {
-            let s = &e.stats;
-            han += s.han_total;
-            words += s.words_total;
-            minutes += reading_minutes(s, speeds);
-            if let Some(k) = &s.known {
-                known_of += s.words_total as f64;
-                known += s.words_total as f64 * k.running_words / 100.0;
-            }
-        }
-        let books = self.history.entries.len();
-        let read_ids: std::collections::HashSet<&str> = self
-            .known
-            .settings
-            .read
-            .iter()
-            .map(|b| b.id.as_str())
-            .collect();
-        let read = self
-            .history
-            .entries
-            .iter()
-            .filter(|e| read_ids.contains(e.id.as_str()))
-            .count();
+        let korean = self.settings.library_korean;
+        let speeds = if korean {
+            f64::from(self.ko_cpm())
+        } else {
+            self.speeds()
+        };
+        let Collection {
+            books,
+            analysed,
+            read,
+            han,
+            words,
+            minutes,
+            known,
+            longest,
+            longest_len,
+        } = collection(&self.history, &self.known.settings.read, korean, speeds);
 
-        ui.label(RichText::new("Whole library").size(18.0).strong());
+        ui.label(
+            RichText::new(if korean {
+                "Korean collection"
+            } else {
+                "Chinese collection"
+            })
+            .size(18.0)
+            .strong(),
+        );
+        if books > analysed {
+            ui.weak(crate::plural((books - analysed) as u64, "book") + " awaiting analysis");
+        }
         ui.add_space(4.0);
         let mut tiles = vec![
             Tile::new(
@@ -471,11 +554,22 @@ impl App {
                 },
             ),
             Tile::new(
-                "Characters",
+                if korean {
+                    "Hangul syllables"
+                } else {
+                    "Characters"
+                },
                 RichText::new(fmt_int(han)),
-                format!("{} per book", fmt_int(han / books.max(1) as u64)),
+                format!(
+                    "{} per analysed book",
+                    fmt_int(han / analysed.max(1) as u64)
+                ),
             )
-            .hover("Every Script=Han character of every book's included sections, counted as on the Overview."),
+            .hover(if korean {
+                "Hangul syllables in the included sections of analysed Korean books."
+            } else {
+                "Han characters in the included sections of analysed Chinese books."
+            }),
             Tile::new(
                 "Words",
                 RichText::new(fmt_int(words)),
@@ -484,30 +578,41 @@ impl App {
             Tile::new(
                 "Reading time",
                 RichText::new(fmt_time(minutes)),
-                format!("{} at 1 h a day", crate::plural((minutes / 60.0).round() as u64, "day")),
+                format!(
+                    "{} at 1 h a day",
+                    crate::plural((minutes / 60.0).round() as u64, "day")
+                ),
             )
-            .hover("At your speed measured in the reader (unless set by hand in Settings, \u{e270})"),
+            .hover(
+                "At your speed measured in the reader (unless set by hand in Settings, \u{e270})",
+            ),
         ];
-        if known_of > 0.0 {
-            let p = known * 100.0 / known_of;
+        if let Some(p) = known {
             let d = Difficulty::from_percent(p);
             tiles.push(
                 Tile::new(
                     "Known",
                     RichText::new(format!("{p:.1}%")).color(difficulty_color(d)),
-                    d.label().to_owned(),
+                    if korean { format!("{} · provisional", d.label()) } else { d.label().to_owned() },
                 )
                 .hover("Share of words known at each book's last analysis. Longer books count more. Names are excluded."),
             );
         }
-        if let Some(e) = self.history.entries.iter().max_by_key(|e| length(&e.stats)) {
+        if let Some(title) = longest {
             tiles.push(
                 Tile::new(
                     "Longest book",
-                    RichText::new(&e.title),
-                    crate::plural(length(&e.stats), "character"),
+                    RichText::new(title),
+                    crate::plural(
+                        longest_len,
+                        if korean {
+                            "Hangul syllable"
+                        } else {
+                            "character"
+                        },
+                    ),
                 )
-                .hover(&e.title),
+                .hover(title),
             );
         }
         tile_grid(ui, tiles);
@@ -516,26 +621,38 @@ impl App {
     /// The books against what is known now. Returns a word to mark known or
     /// unmark.
     fn vocabulary_stats(&self, ui: &mut egui::Ui) -> Option<Toggle> {
-        let entries: Vec<&history::Entry> = self.history.entries.iter().collect();
+        let korean = self.settings.library_korean;
+        let slot = usize::from(korean);
+        let counting = self
+            .stats
+            .job
+            .as_ref()
+            .is_some_and(|(lang, _)| *lang == korean);
+        let entries: Vec<_> = self.history.rows(korean).iter().collect();
         ui.horizontal(|ui| {
             ui.label(RichText::new("Vocabulary").size(18.0).strong());
-            if self.stats.job.is_some() {
+            if counting {
                 crate::palette::spinner(ui).on_hover_text(
                     "Counting again; the figures shown are from the last count until it is done",
                 );
             }
         });
-        if let Some(e) = &self.stats.error {
+        if let Some(e) = &self.stats.error[slot] {
             ui.label(icons::rich(
                 ui,
                 RichText::new(format!("{WARNING} {e}")).color(crate::palette::warn()),
             ));
         }
         // The last count, until a newer one is ready.
-        let res = self.stats.shown.as_ref();
+        let res = self.stats.shown(korean).filter(|result| {
+            result
+                .ids
+                .iter()
+                .all(|id| entries.iter().any(|entry| &entry.id == id))
+        });
         let source = res.and_then(|r| r.source.as_ref());
         let profiled = res.map_or(0, |r| r.ids.len());
-        if profiled == 0 && self.stats.job.is_none() {
+        if profiled == 0 && !counting {
             ui.label(RichText::new("Vocabulary statistics need word data. Use Reading path to reanalyse books without it.").weak());
         } else if res.is_some() && profiled < entries.len() {
             ui.label(
@@ -601,11 +718,13 @@ impl App {
             ];
             tiles.push(
                 Tile::new(
-                    "Unique characters",
+                    if korean { "Unique Hangul syllables" } else { "Unique characters" },
                     RichText::new(fmt_int(c.unique as u64)),
                     format!("{} in all", fmt_int(c.total)),
                 )
-                .hover(if r.fold {
+                .hover(if korean {
+                    "Hangul syllables in the analysed books' text, including particles and endings"
+                } else if r.fold {
                     "Characters of the books' words; Traditional and Simplified forms are one character, as for your known words"
                 } else {
                     "Characters of the books' words, as written"
@@ -626,7 +745,11 @@ impl App {
                     Tile::new(
                         "Words known (with repeats)",
                         RichText::new(format!("{p:.1}%")).color(difficulty_color(d)),
-                        format!("{}, across every book", d.label()),
+                        if korean {
+                            format!("{} · provisional", d.label())
+                        } else {
+                            format!("{}, across every book", d.label())
+                        },
                     )
                     .hover(&format!(
                         "From {src}, now; names are left out, as on the Overview"
@@ -646,7 +769,11 @@ impl App {
                 );
                 tiles.push(
                     Tile::new(
-                        "Characters known",
+                        if korean {
+                            "Hangul syllables known"
+                        } else {
+                            "Characters known"
+                        },
                         RichText::new(format!("{:.1}%", pct(c.known, c.unique))),
                         format!(
                             "{} of {}",
@@ -674,11 +801,18 @@ impl App {
                 .into_iter()
                 .map(|d| (counts[d as usize], difficulty_fill(d), d.label().to_owned()))
                 .collect();
-                ui.label(RichText::new("Difficulty now").weak());
+                ui.label(
+                    RichText::new(if korean {
+                        "Difficulty now (provisional)"
+                    } else {
+                        "Difficulty now"
+                    })
+                    .weak(),
+                );
                 charts::stacked_bar(ui, &parts);
                 ui.add_space(8.0);
             }
-        } else if self.stats.job.is_some() || self.anki.rx.is_some() || self.batch.is_some() {
+        } else if counting || self.anki.rx.is_some() || self.batch.is_some() {
             ui.label(RichText::new("Counting the vocabulary…").weak());
         }
 
@@ -711,7 +845,13 @@ impl App {
         if let Some(r) = res
             && source.is_some()
         {
-            let marked = |w: &str| self.known.settings.is_marked(w);
+            let marked = |w: &str| {
+                if korean {
+                    self.known.korean_marked.contains(w)
+                } else {
+                    self.known.settings.is_marked(w)
+                }
+            };
             toggle = widespread_table(ui, r, &marked);
         }
         toggle
@@ -723,14 +863,23 @@ impl App {
         entries: &[&history::Entry],
         known_now: &std::collections::HashMap<&str, f64>,
     ) {
-        let mut rows: Vec<&&history::Entry> = entries.iter().collect();
+        let korean = self.settings.library_korean;
+        let unit = if korean {
+            "Hangul syllable"
+        } else {
+            "character"
+        };
+        let mut rows: Vec<&&history::Entry> = entries
+            .iter()
+            .filter(|e| !e.stats.segmenter.is_empty())
+            .collect();
         rows.sort_by_key(|e| std::cmp::Reverse(length(&e.stats)));
         let bars: Vec<Bar> = rows
             .iter()
             .map(|e| {
                 let len = length(&e.stats);
                 let now = known_now.get(e.id.as_str()).copied();
-                let mut hover = format!("{}\n{}", e.title, crate::plural(len, "character"));
+                let mut hover = format!("{}\n{}", e.title, crate::plural(len, unit));
                 let color = match now {
                     Some(p) => {
                         let offset = self.style_offset(&e.id);
@@ -752,9 +901,18 @@ impl App {
         } else {
             "Longest first, coloured by how hard each is now".to_owned()
         };
-        card(ui, "Book lengths (characters)", &sub, |ui| {
-            charts::columns(ui, &bars, None, CHART_HEIGHT, &charts::compact);
-        });
+        card(
+            ui,
+            if korean {
+                "Book lengths (Hangul syllables)"
+            } else {
+                "Book lengths (characters)"
+            },
+            &sub,
+            |ui| {
+                charts::columns(ui, &bars, None, CHART_HEIGHT, &charts::compact);
+            },
+        );
     }
 
     fn scatter_chart(
@@ -763,6 +921,12 @@ impl App {
         entries: &[&history::Entry],
         known_now: &std::collections::HashMap<&str, f64>,
     ) {
+        let korean = self.settings.library_korean;
+        let unit = if korean {
+            "Hangul syllable"
+        } else {
+            "character"
+        };
         let points: Vec<Point> = entries
             .iter()
             .filter_map(|e| {
@@ -778,7 +942,7 @@ impl App {
                     hover: format!(
                         "{}\n{} · {}",
                         e.title,
-                        crate::plural(len, "character"),
+                        crate::plural(len, unit),
                         coverage_hover(p, offset)
                     ),
                 })
@@ -809,7 +973,11 @@ impl App {
             if self.style_on() {
                 "Share of words you know now, adjusted for writing style, by book length in characters (log scale)"
             } else {
-                "Share of words you know now by book length in characters (log scale)"
+                if korean {
+                    "Share of words you know now by book length in Hangul syllables (log scale)"
+                } else {
+                    "Share of words you know now by book length in characters (log scale)"
+                }
             },
             |ui| charts::scatter(ui, &points, &bands, (y_lo, 100.0), CHART_HEIGHT),
         );
@@ -1001,7 +1169,8 @@ mod tests {
     fn counted_round_trips() {
         let lib = plan::Library::build(false, false, Vec::new());
         let c = Counted {
-            format: FORMAT,
+            format: KOREAN_FORMAT,
+            korean: true,
             fold: false,
             skip_hapax: false,
             ids: Vec::new(),
@@ -1010,7 +1179,93 @@ mod tests {
             chars: plan::stats::char_stats(&[], None, false),
         };
         let back: Counted = serde_json::from_slice(&serde_json::to_vec(&c).unwrap()).unwrap();
+        assert!(back.korean);
         assert_eq!(back.source.as_deref(), Some("Anki"));
         assert_eq!(back.words.known_running, 100.0);
+    }
+
+    #[test]
+    fn mixing_collections_preserves_each_language_and_excludes_pending_lengths() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("history.json");
+        let (mut h, warning) = history::History::load_from(path.clone());
+        assert!(warning.is_none());
+        let make = |id: &str, korean: bool, known: f64, han: u64, words: u64, eligible| {
+            let mut stats = history::Stats::korean("TXT");
+            if !korean {
+                stats.language = Default::default();
+            }
+            if han > 0 {
+                stats.segmenter = if korean { "Kiwi CoNg" } else { "jieba" }.into();
+                stats.han_total = han;
+                stats.words_total = words;
+                stats.known = Some(history::Known {
+                    source: "Fixture".into(),
+                    running_words: known,
+                    running_total: Some(eligible),
+                    unique_words: known,
+                    unique_chars: known,
+                    unknown_words: 1,
+                });
+            }
+            history::Entry {
+                id: id.into(),
+                path: dir.path().join(format!("{id}.txt")),
+                title: id.into(),
+                analysed: 1,
+                stats,
+                sections: None,
+                inputs: String::new(),
+            }
+        };
+        let marked = [
+            hanstat::known::ReadBook {
+                id: "first zh".into(),
+                ..Default::default()
+            },
+            hanstat::known::ReadBook {
+                id: "long ko".into(),
+                korean: true,
+                ..Default::default()
+            },
+        ];
+        h.record(make("first zh", false, 93.0, 900, 600, 500), true)
+            .unwrap();
+        let zh = collection(&h, &marked, false, 300.0);
+        assert_eq!(
+            (zh.books, zh.read, zh.han, zh.words, zh.minutes, zh.known),
+            (1, 1, 900, 600, 3.0, Some(93.0))
+        );
+        h.record(make("long ko", true, 80.0, 3000, 2000, 1500), true)
+            .unwrap();
+        h.record(make("short ko", true, 100.0, 500, 300, 100), true)
+            .unwrap();
+        h.record(make("pending ko", true, 0.0, 0, 0, 0), true)
+            .unwrap();
+        let ko = collection(&h, &marked, true, 500.0);
+        assert_eq!(
+            (
+                ko.books,
+                ko.analysed,
+                ko.read,
+                ko.han,
+                ko.words,
+                ko.minutes,
+                ko.known,
+                ko.longest
+            ),
+            (3, 2, 1, 3500, 2300, 7.0, Some(81.25), Some("long ko"))
+        );
+        assert_eq!(
+            collection(&h, &marked, false, 300.0).longest,
+            Some("first zh")
+        );
+        let (reopened, warning) = history::History::load_from(path);
+        assert!(warning.is_none());
+        let expected = collection(&reopened, &marked, true, 500.0);
+        assert_eq!(expected, ko);
+        h.record(make("another zh", false, 98.0, 3200, 2500, 2000), true)
+            .unwrap();
+        assert_eq!(collection(&h, &marked, true, 500.0), expected);
     }
 }

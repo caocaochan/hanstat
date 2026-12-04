@@ -242,7 +242,7 @@ pub fn is_korean<'a>(
     for t in tags {
         let t = t.trim().to_ascii_lowercase();
         match t.split(['-', '_']).next().unwrap_or("") {
-            "ko" | "kor" => return true,
+            "ko" | "kor" | "kr" => return true,
             "zh" | "chi" | "zho" | "ja" | "jpn" => other = true,
             _ => {}
         }
@@ -251,12 +251,13 @@ pub fn is_korean<'a>(
 }
 
 /// Hangul is over half the CJK letters (Hangul syllables, Han, kana) of
-/// `docs`, read until 2,000 such letters or 20 documents (at least 50
+/// `docs`, read until 2,000 such letters or 20 documents (at least 3
 /// letters to tell). Markup is ASCII, so raw documents can be counted.
 pub fn mostly_hangul(docs: impl IntoIterator<Item = String>) -> bool {
+    use unicode_normalization::UnicodeNormalization;
     let (mut hangul, mut cjk) = (0usize, 0usize);
     for text in docs.into_iter().take(20) {
-        for c in text.chars() {
+        for c in text.nfc() {
             if ('\u{AC00}'..='\u{D7A3}').contains(&c) {
                 hangul += 1;
                 cjk += 1;
@@ -268,7 +269,7 @@ pub fn mostly_hangul(docs: impl IntoIterator<Item = String>) -> bool {
             break;
         }
     }
-    cjk >= 50 && hangul * 2 > cjk
+    cjk >= 3 && hangul * 2 > cjk
 }
 
 pub fn load(bytes: Vec<u8>) -> Result<Book, String> {
@@ -492,10 +493,16 @@ pub fn load(bytes: Vec<u8>) -> Result<Book, String> {
     }
 
     let cover = find_cover(&mut z, &opf, &manifest, &spine, &opf_dir);
+    let languages = metadata(&opf, "language");
+    let korean = is_korean(
+        languages,
+        sections.iter().map(|section| section.paragraphs.join("\n")),
+    );
 
     Ok(Book {
         title,
         format: "EPUB",
+        korean,
         sections,
         notes,
         cover,

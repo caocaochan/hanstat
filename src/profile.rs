@@ -383,9 +383,11 @@ pub fn analyse_file(
     let never = std::sync::atomic::AtomicBool::new(false);
     analyse_file_ext(
         path,
+        crate::extract::InputOptions::default(),
         kind,
         included,
         words,
+        &[],
         known,
         crate::analyze::AnalysisOptions::default(),
         cache,
@@ -397,36 +399,42 @@ pub fn analyse_file(
 #[allow(clippy::too_many_arguments)]
 pub fn analyse_file_ext(
     path: &Path,
+    input: crate::extract::InputOptions,
     kind: crate::segment::SegmenterKind,
     included: Option<&[bool]>,
     words: &[String],
+    korean_names: &[String],
     known: &[String],
     options: crate::analyze::AnalysisOptions,
     cache: Option<&crate::cache::Cache>,
     fold_chars: bool,
     cancel: &std::sync::atomic::AtomicBool,
 ) -> Result<Analysed, String> {
-    use crate::{analyze, discover, extract};
-    let book = crate::book_cache::load(path, extract::EncodingChoice::Auto, cache)?;
+    use crate::{analyze, discover};
+    let book = input.load(path, cache)?;
     let (tr, si) = analyze::detect_variant(&book);
     let variant = crate::script::classify(tr, si);
-    if let Some(m) = crate::segment::model_for(kind.resolve(variant))
+    if let Some(m) = crate::segment::model_for(kind.for_book(&book, variant))
         && !m.is_cached()
     {
         m.ensure(&|_, _| {})?;
     }
-    if options.llm_review && crate::seg_llm::supported() && !crate::seg_llm::models_ready() {
+    if options.llm_review
+        && !book.korean
+        && crate::seg_llm::supported()
+        && !crate::seg_llm::models_ready()
+    {
         // Best-effort download in background batch; if offline, seg_llm::review
         // falls back gracefully to baseline segmentation.
         let _ = crate::seg_llm::ensure_models(&|_, _| {});
     }
-    let user = words.to_vec();
+    let user = if book.korean { korean_names } else { words }.to_vec();
     let prep = analyze::analyze_book_with_variant_ext(
         &book,
         kind,
         variant,
         &user,
-        known,
+        if book.korean { &[] } else { known },
         options,
         cache,
         &|_, _| {},
@@ -442,18 +450,20 @@ pub fn analyse_file_ext(
     have.extend(report.auto_names.iter().cloned());
     let mut names = user;
     names.extend(report.auto_names.iter().cloned());
-    names.extend(
-        discover::discover(
-            &book,
-            &included,
-            &report.word_freq,
-            &have,
-            &discover::Options::for_report(&report),
-        )
-        .into_iter()
-        .filter(|c| c.recommended)
-        .map(|c| c.word),
-    );
+    if !book.korean {
+        names.extend(
+            discover::discover(
+                &book,
+                &included,
+                &report.word_freq,
+                &have,
+                &discover::Options::for_report(&report),
+            )
+            .into_iter()
+            .filter(|c| c.recommended)
+            .map(|c| c.word),
+        );
+    }
     Ok(Analysed {
         file_id: crate::history::file_id(path).ok(),
         book,
@@ -519,6 +529,7 @@ mod tests {
             crate::extract::Book {
                 title: None,
                 format: "epub",
+                korean: false,
                 sections,
                 notes: Vec::new(),
                 cover: None,

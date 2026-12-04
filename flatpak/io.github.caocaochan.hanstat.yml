@@ -86,6 +86,7 @@ modules:
       - install -Dm644 data/OpenCC-LICENSE.txt /app/share/licenses/io.github.caocaochan.hanstat/LICENSE-OpenCC-data.txt
       - install -Dm644 data/HSK-LICENSE.txt /app/share/licenses/io.github.caocaochan.hanstat/LICENSE-HSK-data.txt
       - install -Dm644 data/CEDICT-LICENSE.txt /app/share/licenses/io.github.caocaochan.hanstat/LICENSE-CEDICT-data.txt
+      - install -Dm644 -t /app/share/licenses/io.github.caocaochan.hanstat data/Korean-curriculum-LICENSE.txt data/Kiwi-NOTICE.txt data/Duru-catalogue-NOTICE.txt
       - install -Dm644 assets/fonts/LXGWWenKai-LICENSE.txt /app/share/licenses/io.github.caocaochan.hanstat/LICENSE-LXGWWenKai-font.txt
       - install -Dm644 assets/fonts/Inter-LICENSE.txt /app/share/licenses/io.github.caocaochan.hanstat/LICENSE-Inter-font.txt
     sources:

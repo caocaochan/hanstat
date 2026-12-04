@@ -1933,7 +1933,7 @@ fn popup_chinese_dicts() {
     let mut known = hanstat::anki::Knowledge::empty(false);
     known.add_listed(["隧道"], "HSK".into());
     d.popup_mut()
-        .set_known(Some(Arc::new(known)), Arc::default());
+        .set_known(false, Some(Arc::new(known)), Arc::default());
     let word = displayed_char(&r, 0).center();
     let shift = egui::Modifiers::SHIFT;
     let since = Instant::now();
@@ -2155,7 +2155,7 @@ fn unlisted_words() {
     d.popup_mut().toggle_first_known();
     assert_eq!(
         d.popup_mut().take_known_toggles(),
-        [("林黛玉".to_owned(), true)]
+        [("林黛玉".to_owned(), true, false)]
     );
     // The name button, left of ✓, forces it; a second click takes it back.
     d.idle(&mut r, 2);
@@ -2168,7 +2168,10 @@ fn unlisted_words() {
     d.click(&mut r, name);
     assert_eq!(
         d.popup_mut().take_forced_toggles(),
-        [("林黛玉".to_owned(), true), ("林黛玉".to_owned(), false)]
+        [
+            ("林黛玉".to_owned(), true, false),
+            ("林黛玉".to_owned(), false, false)
+        ]
     );
     // Forced words given to the open book cut its pages again: 日月都好,
     // which the segmenter splits, is then one word in the popup.
@@ -2338,7 +2341,7 @@ fn split_words() {
     d.popup_mut().toggle_first_known();
     assert_eq!(
         d.popup_mut().take_known_toggles(),
-        [("说梦话".to_owned(), true)]
+        [("说梦话".to_owned(), true, false)]
     );
 
     // 帮了我一个忙: 帮忙 across four words. (The popup closed first: it
@@ -2444,6 +2447,7 @@ fn popup_header_info() {
     let mut this = super::word_info::WordCounts::default();
     this.add(&[("高兴".into(), 2)]);
     d.dict.set_word_info(
+        false,
         vec![
             hanstat::known::LevelList::Hsk,
             hanstat::known::LevelList::Tocfl,
@@ -2452,9 +2456,9 @@ fn popup_header_info() {
         Some(Arc::new(this)),
     );
     // Looked up three times before.
-    crate::reading_stats::looked_up("高兴", "ui-test", 1_000_000);
-    crate::reading_stats::looked_up("高兴", "ui-test", 1_000_000 + 7200);
-    crate::reading_stats::looked_up("高兴", "ui-test", 1_000_000 + 14400);
+    crate::reading_stats::looked_up("高兴", "ui-test", 1_000_000, false);
+    crate::reading_stats::looked_up("高兴", "ui-test", 1_000_000 + 7200, false);
+    crate::reading_stats::looked_up("高兴", "ui-test", 1_000_000 + 14400, false);
     d.frame(&mut r, vec![]);
 
     let chars = r.chapter(0).unwrap().chars.clone();
@@ -2496,7 +2500,7 @@ fn popup_header_info() {
     // Shown a second: counted once as 高兴.
     d.idle(&mut r, 70);
     d.snap("header-doubled");
-    assert_eq!(d.dict.take_looked_up(), ["高兴"]);
+    assert_eq!(d.dict.take_looked_up(), [("高兴".to_owned(), false)]);
     d.idle(&mut r, 70);
     assert!(d.dict.take_looked_up().is_empty());
 

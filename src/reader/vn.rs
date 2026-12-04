@@ -763,6 +763,7 @@ pub(super) fn slice_chapter(ch: &Chapter, range: Range<u32>) -> Chapter {
         anchors: Vec::new(),
         chars: Vec::new(),
         spoiler_ranges: Vec::new(),
+        korean_sentences: None,
         korean: ch.korean,
     }
 }
@@ -790,6 +791,7 @@ pub(super) fn slice_spoilers(ch: &Chapter, spoiler_ids: &[u32]) -> Chapter {
         anchors: Vec::new(),
         chars: Vec::new(),
         spoiler_ranges: Vec::new(),
+        korean_sentences: None,
         korean: ch.korean,
     }
 }
@@ -2341,7 +2343,7 @@ impl Reader {
             };
             let word = self.popup_word_here(src);
             if let Some(dict) = app_dict.popup_mut() {
-                dict.point(spot, &ch.chars, lookup_key, now, ctx, word);
+                dict.point(spot, &ch, lookup_key, now, ctx, word);
             }
         }
         // Off the text with the key held: auto-hide's count (the popup

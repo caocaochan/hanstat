@@ -81,6 +81,7 @@ const NOT_ANALYSIS: &[&str] = &[
     "src/reading_stats.rs",
     "src/dict",
     "src/duchinese",
+    "src/duru.rs",
     "src/secret.rs",
     "src/startup.rs",
     "src/window_frame.rs",
@@ -98,6 +99,11 @@ const NOT_ANALYSIS_DATA: &[&str] = &[
     "data/HSK20-2012.tsv",
     "data/TOCFL-2024.tsv",
     "data/separable-words.txt",
+    "data/Duru-catalogue.tsv",
+    "data/Duru-catalogue-NOTICE.txt",
+    "data/Kiwi-NOTICE.txt",
+    "data/Korean-curriculum-words.tsv",
+    "data/Korean-curriculum-grammar.tsv",
 ];
 
 /// `HANSTAT_ANALYSIS_FINGERPRINT`: a hash of the analysis sources, the

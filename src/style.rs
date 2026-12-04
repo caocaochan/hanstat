@@ -44,7 +44,7 @@
 //! and answers, and the reason for every failure) goes to `style.log` next
 //! to it, written anew each time a [`Rater`] starts ([`Log`]).
 
-use crate::extract::{Book, EncodingChoice, SectionKind};
+use crate::extract::{Book, SectionKind};
 use crate::llm::{self, PoolCall, Running, Task};
 pub use crate::llm::{
     FreeMemory, Mode, Server, free_memory, list_devices, memory_needed, supported,
@@ -78,6 +78,15 @@ pub fn method() -> &'static str {
     METHOD.get_or_init(|| format!("{}/v{VERSION}", STYLE_LLM.id))
 }
 
+pub fn method_for(korean: bool) -> &'static str {
+    static KOREAN: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    if korean {
+        KOREAN.get_or_init(|| format!("{}/ko/v1", STYLE_LLM.id))
+    } else {
+        method()
+    }
+}
+
 fn is_han(c: char) -> bool {
     matches!(c, '\u{4e00}'..='\u{9fff}' | '\u{3400}'..='\u{4dbf}')
 }
@@ -91,10 +100,10 @@ fn han(s: &str) -> usize {
 const OVERSHOOT: usize = 1000;
 
 /// The start of `s` up to its `n`th Chinese character.
-fn han_prefix(s: &str, n: usize) -> &str {
+fn script_prefix(s: &str, n: usize, letter: fn(char) -> bool) -> &str {
     let mut seen = 0;
     for (i, c) in s.char_indices() {
-        if is_han(c) {
+        if letter(c) {
             if seen == n {
                 return &s[..i];
             }
@@ -109,6 +118,12 @@ fn han_prefix(s: &str, n: usize) -> &str {
 /// text (the sections in reading order, after any short ones at the start:
 /// cover, contents, blurb). `None` if the body is shorter than [`MIN_HAN`].
 pub fn samples(book: &Book) -> Option<Vec<String>> {
+    let letter: fn(char) -> bool = if book.korean {
+        crate::korean::is_syllable
+    } else {
+        is_han
+    };
+    let count = |s: &str| s.chars().filter(|&c| letter(c)).count();
     let body: Vec<&Vec<String>> = book
         .sections
         .iter()
@@ -117,14 +132,14 @@ pub fn samples(book: &Book) -> Option<Vec<String>> {
         .collect();
     let start = body
         .iter()
-        .position(|ps| ps.iter().map(|p| han(p)).sum::<usize>() >= 1000)
+        .position(|ps| ps.iter().map(|p| count(p)).sum::<usize>() >= 1000)
         .unwrap_or(0);
     let paras: Vec<&str> = body[start..]
         .iter()
         .flat_map(|ps| ps.iter().map(|p| p.trim()))
         .filter(|p| !p.is_empty())
         .collect();
-    let counts: Vec<usize> = paras.iter().map(|p| han(p)).collect();
+    let counts: Vec<usize> = paras.iter().map(|p| count(p)).collect();
     let total: usize = counts.iter().sum();
     if total < MIN_HAN {
         return None;
@@ -147,7 +162,7 @@ pub fn samples(book: &Book) -> Option<Vec<String>> {
                     if counts[i] > left + OVERSHOOT {
                         // A whole chapter as one paragraph: cut it, so that
                         // the sample fits the model's context.
-                        out.push(han_prefix(paras[i], left));
+                        out.push(script_prefix(paras[i], left, letter));
                         break;
                     }
                     out.push(paras[i]);
@@ -201,7 +216,11 @@ impl Rating {
     /// A word for where the rating falls among the 20 novels measured (5.4
     /// to 6.6): 5 of them plain, 7 typical, 4 literary, 4 very literary.
     pub fn label(&self) -> &'static str {
-        label(self.score)
+        if self.method == method_for(true) {
+            "Korean prose"
+        } else {
+            label(self.score)
+        }
     }
 }
 
@@ -241,8 +260,15 @@ impl Store {
 
     /// The book's rating, if made with the current [`method`].
     pub fn get(&self, id: &str) -> Option<&Rating> {
-        let m = method();
-        self.books.get(id).filter(|r| r.method == m)
+        self.books
+            .get(id)
+            .filter(|r| r.method == method() || r.method == method_for(true))
+    }
+
+    pub fn get_for(&self, id: &str, korean: bool) -> Option<&Rating> {
+        self.books
+            .get(id)
+            .filter(|r| r.method == method_for(korean))
     }
 
     pub fn insert(&mut self, id: String, r: Rating) {
@@ -250,11 +276,10 @@ impl Store {
     }
 
     /// Ratings of the current method, by id.
-    pub fn current(&self) -> HashMap<&str, f32> {
-        let m = method();
+    pub fn current_for(&self, korean: bool) -> HashMap<&str, f32> {
         self.books
             .iter()
-            .filter(|(_, r)| r.method == m)
+            .filter(|(_, r)| r.method == method_for(korean))
             .map(|(id, r)| (id.as_str(), r.score))
             .collect()
     }
@@ -366,11 +391,38 @@ const QUESTIONS: [&str; 5] = [
 
 /// The request for one question about a sample. The sample comes before the
 /// question, so the server reuses its processed prompt for the next question.
-fn request(sample: &str, question: &str) -> serde_json::Value {
+const KOREAN_SYSTEM: &str = "당신은 한국어를 제2언어로 읽는 성인을 위한 문체 평가자입니다. 독자가 본문의 모든 어휘 뜻을 안다고 가정하세요. 단어의 희귀함, 주제 전문성, 글자 수 자체를 근거로 삼지 마세요. 요청받은 요소를 1에서 9까지 평가하고 답은 아라비아 숫자 한 자리만 쓰세요.
+1 일상에서 바로 이해되는 말투, 짧고 직접적인 구조. 예: “지금 집에 가요. 내일 봐요.”
+3 사건이나 설명이 순서대로 이어지는 평이한 글. 예: “아침에 늦게 일어나서 지하철을 놓쳤다. 다음 차를 기다렸다.”
+5 보통의 문어체. 절과 수식이 조금 복잡하거나 문맥으로 알아낼 것이 있다. 예: “오래 비어 있던 방을 치우고 나니 생각보다 시간이 많이 흘러 있었다.”
+7 여러 겹의 절이나 간접 표현 때문에 독자가 관계를 복원해야 하는 글. 예: “내가 떠난 뒤에도 그곳에 남으리라 믿었던 사람 가운데 내게 작별을 고한 이는 없었다.”
+9 복잡한 문체와 생략 또는 비유가 겹쳐 독자가 뜻을 여러 단계로 복원해야 하는 글. 예: “발자국 하나 남기지 못하였거늘, 돌아갈 곳이라 여겼던 그 적막은 누구의 몫이던가.”
+발췌문이 짧아도 판단할 수 있는 범위에서만 평가하세요. 2, 4, 6, 8은 중간일 때 사용하세요.";
+
+const KOREAN_QUESTIONS: [&str; 5] = [
+    "전체적으로 문체를 이해하기가 얼마나 어려운가요?",
+    "절이 겹치는 구조, 수식 관계, 문장 연결을 파악하기가 얼마나 어려운가요?",
+    "높임, 말투, 문어적 표현과 문법 형식을 이해하기가 얼마나 어려운가요?",
+    "비유나 간접 표현의 뜻을 이해하기가 얼마나 어려운가요?",
+    "생략된 주체, 사건의 순서, 직접 드러나지 않은 내용을 추론하기가 얼마나 어려운가요?",
+];
+
+fn request(sample: &str, question: &str, korean: bool) -> serde_json::Value {
+    let (system, prompt) = if korean {
+        (
+            KOREAN_SYSTEM,
+            format!("본문：\n{sample}\n\n{question} 숫자 한 자리만 출력하세요."),
+        )
+    } else {
+        (
+            SYSTEM,
+            format!("原文：\n{sample}\n\n{question}只输出一个数字。"),
+        )
+    };
     serde_json::json!({
         "messages": [
-            {"role": "system", "content": SYSTEM},
-            {"role": "user", "content": format!("原文：\n{sample}\n\n{question}只输出一个数字。")},
+            {"role": "system", "content": system},
+            {"role": "user", "content": prompt},
         ],
         "max_tokens": 1,
         "temperature": 0,
@@ -422,10 +474,33 @@ fn expected_digit(resp: &serde_json::Value) -> Result<f32, String> {
 impl Server {
     /// One sample's rating, 1 to 9: the mean answer to [`QUESTIONS`].
     pub fn rate(&self, sample: &str) -> Result<f32, String> {
-        let mut answers = Vec::with_capacity(QUESTIONS.len());
-        for (k, q) in QUESTIONS.iter().enumerate() {
+        self.rate_for(sample, false)
+    }
+
+    fn rate_for(&self, mut sample: &str, korean: bool) -> Result<f32, String> {
+        if korean {
+            // Reserve room for the rubric, chat template, and question.
+            loop {
+                let count = self.token_count(sample)?;
+                if count <= 6_000 {
+                    break;
+                }
+                let mut end = sample.len() * 6_000 / count;
+                while !sample.is_char_boundary(end) {
+                    end -= 1;
+                }
+                sample = &sample[..end];
+            }
+        }
+        let questions = if korean {
+            &KOREAN_QUESTIONS
+        } else {
+            &QUESTIONS
+        };
+        let mut answers = Vec::with_capacity(questions.len());
+        for (k, q) in questions.iter().enumerate() {
             let v = self
-                .chat_json(&request(sample, q))
+                .chat_json(&request(sample, q, korean))
                 .map_err(|e| format!("Question {}: {e}", k + 1))?;
             answers.push(expected_digit(&v).map_err(|e| format!("Question {}: {e}", k + 1))?);
         }
@@ -449,18 +524,21 @@ impl Server {
         let mut scores = Vec::with_capacity(samples.len());
         for (k, s) in samples.iter().enumerate() {
             log_sample(&self.log, k, samples.len(), s);
-            scores.push(self.rate(s)?);
+            scores.push(self.rate_for(s, book.korean)?);
         }
         Ok(Some(Rating {
             score: scores.iter().sum::<f32>() / scores.len() as f32,
             samples: scores,
-            method: method().to_owned(),
+            method: method_for(book.korean).to_owned(),
             rated: crate::history::now(),
         }))
     }
 }
 
 fn prepare_samples(book: &Book, log: &Log) -> Option<Vec<String>> {
+    if book.korean {
+        return samples(book);
+    }
     let body: Vec<_> = book
         .sections
         .iter()
@@ -504,6 +582,7 @@ pub struct Job {
     pub id: String,
     pub path: PathBuf,
     pub title: String,
+    pub korean: bool,
 }
 
 /// What became of a job.
@@ -758,9 +837,14 @@ fn run(
 
         // Extract samples off-lock so we don't block interactive reader translations.
         let extracted = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            crate::extract::load(&job.path, EncodingChoice::Auto)
+            crate::settings::Settings::load()
+                .inputs_for(&job.path, Some(&job.id))
+                .load(&job.path, None)
                 .map_err(|e| format!("Cannot read the book: {e}"))
-                .map(|book| prepare_samples(&book, &log))
+                .map(|mut book| {
+                    book.korean = job.korean;
+                    prepare_samples(&book, &log)
+                })
         }))
         .unwrap_or_else(|p| {
             let msg = p
@@ -774,7 +858,12 @@ fn run(
         let samples = match extracted {
             Ok(Some(s)) => s,
             Ok(None) => {
-                let why = format!("Fewer than {MIN_HAN} Chinese characters in the body text");
+                let unit = if job.korean {
+                    "Hangul syllables"
+                } else {
+                    "Chinese characters"
+                };
+                let why = format!("Fewer than {MIN_HAN} {unit} in the body text");
                 log.line(format!("  not rated: {why}"));
                 let mut st = m.lock().unwrap();
                 st.out.push(Outcome::Skipped(job.id, why));
@@ -827,7 +916,7 @@ fn run(
                     drop(st);
                     notify();
                 },
-                |srv| srv.rate(sample),
+                |srv| srv.rate_for(sample, job.korean),
             );
             owns_server.store(false, Ordering::Release);
 
@@ -883,7 +972,7 @@ fn run(
                 let r = Rating {
                     score: scores.iter().sum::<f32>() / scores.len() as f32,
                     samples: scores,
-                    method: method().to_owned(),
+                    method: method_for(job.korean).to_owned(),
                     rated: crate::history::now(),
                 };
                 log.line(format!(
@@ -930,6 +1019,7 @@ mod tests {
         Book {
             title: None,
             format: "TXT",
+            korean: false,
             sections: vec![
                 Section {
                     label: "cover".into(),
@@ -972,8 +1062,8 @@ mod tests {
         for s in samples(&book(paras)).unwrap() {
             assert_eq!(han(&s), SAMPLE_HAN);
         }
-        assert_eq!(han_prefix("一a二b三", 2), "一a二b");
-        assert_eq!(han_prefix("一二", 5), "一二");
+        assert_eq!(script_prefix("一a二b三", 2, is_han), "一a二b");
+        assert_eq!(script_prefix("一二", 5, is_han), "一二");
     }
 
     #[test]

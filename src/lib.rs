@@ -13,6 +13,7 @@ pub mod extract;
 pub mod gpu;
 pub mod history;
 pub mod known;
+pub mod korean;
 pub mod lexicon;
 pub mod llm;
 pub mod models;

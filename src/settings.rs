@@ -1,13 +1,18 @@
 //! Settings that apply everywhere, from the Settings window (⚙): `settings.json` in
 //! [`crate::models::app_dir`].
 
+use crate::extract::InputOptions;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
+    /// Language selected in this profile's Library.
+    pub library_korean: bool,
+    /// Overrides keyed by the original bytes' library ID.
+    pub book_inputs: BTreeMap<String, InputOptions>,
     /// Rate the writing style of Chinese books with a local language model
     /// ([`crate::style`]) and count it toward their difficulty and the
     /// reading path.
@@ -184,6 +189,8 @@ impl DuChinese {
 impl Default for Settings {
     fn default() -> Self {
         Settings {
+            library_korean: false,
+            book_inputs: BTreeMap::new(),
             writing_style: false,
             style_weight: crate::style::DEFAULT_WEIGHT,
             skip_hapax: false,
@@ -269,6 +276,29 @@ impl Settings {
     /// ([`crate::saver::load_json`]).
     pub fn load() -> Self {
         crate::saver::load_json(&Self::path()).unwrap_or_default()
+    }
+
+    pub fn inputs_for(&self, path: &Path, id: Option<&str>) -> InputOptions {
+        if self.book_inputs.is_empty() {
+            return InputOptions::default();
+        }
+        let owned;
+        let id = match id {
+            Some(id) => id,
+            None => {
+                owned = crate::history::file_id(path).ok();
+                owned.as_deref().unwrap_or_default()
+            }
+        };
+        self.book_inputs.get(id).copied().unwrap_or_default()
+    }
+
+    pub fn set_inputs_for(&mut self, id: &str, options: InputOptions) {
+        if options == InputOptions::default() {
+            self.book_inputs.remove(id);
+        } else {
+            self.book_inputs.insert(id.to_owned(), options);
+        }
     }
 
     pub fn save(&self) -> Result<(), String> {

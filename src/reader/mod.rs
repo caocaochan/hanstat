@@ -606,7 +606,7 @@ impl Reader {
         start: Option<(usize, &tts::Speech)>,
         ctx: &egui::Context,
     ) -> Result<Reader, String> {
-        let epub = Arc::new(Epub::open(path)?);
+        let epub = Arc::new(Epub::open_for_id(path, book_id)?);
         let voice_slot = tts::VoiceSlot::for_book(traditional, epub.korean);
         let settings = Settings::load();
         let book_id = book_id
@@ -673,7 +673,8 @@ impl Reader {
                                 })
                         };
                         let Some(i) = next else { return };
-                        let ch = tree::build(&epub, &epub.spine[i], &mut sheets);
+                        let mut ch = tree::build(&epub, &epub.spine[i], &mut sheets);
+                        tts::prepare_sentences(&mut ch);
                         chapters.lock().unwrap()[i] = Some(Arc::new(ch));
                         chapters_built.fetch_add(1, Ordering::Release);
                         if (i as isize - want.load(Ordering::Relaxed) as isize).abs() <= 1 {
@@ -686,7 +687,8 @@ impl Reader {
         let toc_labels = toc_labels(&epub.toc);
         let du_audio = epub
             .duchinese
-            .then(|| tts::duchinese::DuBook::open(path, &epub.spine, traditional, &audio_dir));
+            .then(|| tts::duchinese::DuBook::open(path, &epub.spine, traditional, &audio_dir))
+            .or_else(|| tts::duchinese::DuBook::from_overlay(epub.clone()));
         let tts = tts::Tts::new(
             chapters.clone(),
             chapter_labels(&epub, &toc_labels),
@@ -712,13 +714,12 @@ impl Reader {
         search.keep_open = settings.search_keep_open;
         let dirty = crate::reading_stats::is_hidden_recent(&book_id);
         let chapter_names = chapter_labels(&epub, &toc_labels);
-        // A Korean book is never cut into words: no marks, no segmenter.
         let words = words::Words::new(chapters.clone(), chapters_built.clone(), traditional, ctx)
-            .off(epub.korean);
+            .korean(epub.korean);
         let popup_words =
             words::Words::new(chapters.clone(), chapters_built.clone(), traditional, ctx)
                 .without_ckip()
-                .off(epub.korean);
+                .korean(epub.korean);
         Ok(Reader {
             words,
             popup_words,
@@ -2352,7 +2353,7 @@ impl Reader {
                     src,
                 };
                 let word = self.popup_word_here(src);
-                dict.point(spot, &ch.chars, lookup_key, now, &ctx, word);
+                dict.point(spot, &ch, lookup_key, now, &ctx, word);
             }
             // Off the text with the key held: auto-hide's count (the popup
             // itself isn't under `resp`).

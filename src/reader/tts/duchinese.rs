@@ -39,16 +39,17 @@ pub fn lesson_from_spine(spine_path: &str) -> Option<String> {
 }
 
 /// Per-book resolver for downloaded DuChinese chapter audio and `.crd` files.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct DuBook {
     cache_root: PathBuf,
     /// Chapter audio restored from a portable book, scoped to that book.
     imported: Option<PathBuf>,
-    pub traditional: bool,
+    traditional: bool,
     /// Lesson id per spine index (`None` for non-lesson spine items).
     lessons: Vec<Option<String>>,
     /// Known `(crd_hash, audio_hash)` per lesson from `duchinese.json`.
     hashes: HashMap<String, (String, String)>,
+    overlay: Option<Arc<crate::reader::epub::Epub>>,
 }
 
 impl DuBook {
@@ -69,6 +70,29 @@ impl DuBook {
             traditional,
             lessons,
             hashes,
+            overlay: None,
+        }
+    }
+
+    pub fn from_overlay(epub: Arc<crate::reader::epub::Epub>) -> Option<DuBook> {
+        if epub.overlays.is_empty() || !epub.korean {
+            return None;
+        }
+        Some(Self {
+            cache_root: super::cache_root(),
+            imported: None,
+            traditional: false,
+            lessons: Vec::new(),
+            hashes: HashMap::new(),
+            overlay: Some(epub),
+        })
+    }
+
+    pub fn label(&self) -> &'static str {
+        if self.overlay.is_some() {
+            "EPUB narration"
+        } else {
+            "DuChinese audio"
         }
     }
 
@@ -85,6 +109,7 @@ impl DuBook {
             traditional,
             lessons,
             hashes,
+            overlay: None,
         }
     }
 
@@ -116,6 +141,15 @@ impl DuBook {
 
     /// `(chapters_with_audio, total_chapters)`.
     pub fn coverage(&self) -> (usize, usize) {
+        if let Some(epub) = &self.overlay {
+            return (
+                epub.spine
+                    .iter()
+                    .filter(|page| epub.overlays.contains_key(*page))
+                    .count(),
+                epub.spine.len(),
+            );
+        }
         let have = (0..self.lessons.len())
             .filter(|&i| self.chapter_files(i).is_some())
             .count();
@@ -123,7 +157,27 @@ impl DuBook {
     }
 
     pub fn chapter_has_audio(&self, spine: usize) -> bool {
+        if let Some(epub) = &self.overlay {
+            return epub
+                .spine
+                .get(spine)
+                .is_some_and(|page| epub.overlays.contains_key(page));
+        }
         self.chapter_files(spine).is_some()
+    }
+
+    pub(super) fn overlay_audio(
+        &self,
+        spine: usize,
+        ch: &Chapter,
+    ) -> Option<(Vec<TimedSentence>, DecodedChapter)> {
+        super::overlay::prepare(self.overlay.as_deref()?, spine, ch)
+    }
+
+    pub(super) fn timed_files(&self, spine: usize, ch: &Chapter) -> Option<Vec<TimedSentence>> {
+        let (crd, _) = self.chapter_files(spine)?;
+        let bytes = std::fs::read(crd).ok()?;
+        align_chapter(ch, &Crd::parse(&bytes).ok()?, self.traditional)
     }
 }
 
@@ -222,6 +276,13 @@ pub struct DecodedChapter {
 }
 
 impl DecodedChapter {
+    pub(super) fn with_cuts(samples: Vec<f32>, rate: u32, cuts: Vec<Range<usize>>) -> Self {
+        Self {
+            samples,
+            rate,
+            cuts,
+        }
+    }
     /// Decode `audio_path` (MP3) and compute per-sentence cuts from `sentences`.
     pub fn load(audio_path: &Path, sentences: &[TimedSentence]) -> Result<DecodedChapter, String> {
         let bytes =
@@ -330,8 +391,7 @@ pub struct CardClip {
 
 struct CachedChapter {
     spine: usize,
-    crd_path: PathBuf,
-    audio_path: PathBuf,
+    files: Option<(PathBuf, PathBuf)>,
     timed: Vec<TimedSentence>,
     decoded: DecodedChapter,
 }
@@ -373,8 +433,7 @@ impl CardAudio {
             chapters: Arc::new(Mutex::new(Vec::new())),
             cache: Mutex::new(Some(CachedChapter {
                 spine,
-                crd_path,
-                audio_path,
+                files: Some((crd_path, audio_path)),
                 timed,
                 decoded,
             })),
@@ -391,29 +450,37 @@ impl CardAudio {
         src: u32,
         sentence_range: Option<Range<u32>>,
     ) -> Result<Option<CardClip>, String> {
-        let Some((crd_path, audio_path)) = self.du.chapter_files(spine) else {
+        if !self.du.chapter_has_audio(spine) {
             return Ok(None);
-        };
+        }
+        let files = self.du.chapter_files(spine);
         let (pcm, rate) = {
             let mut cache = self.cache.lock().unwrap();
-            let hit = cache.as_ref().is_some_and(|c| {
-                c.spine == spine && c.crd_path == crd_path && c.audio_path == audio_path
-            });
+            let hit = cache
+                .as_ref()
+                .is_some_and(|c| c.spine == spine && c.files == files);
             if !hit {
                 let Some(ch) = self.chapters.lock().unwrap().get(spine).cloned().flatten() else {
                     return Ok(None);
                 };
-                let crd_bytes = std::fs::read(&crd_path)
-                    .map_err(|e| format!("Cannot read DuChinese timing: {e}"))?;
-                let crd = Crd::parse(&crd_bytes)?;
-                let Some(timed) = align_chapter(&ch, &crd, self.du.traditional) else {
-                    return Ok(None);
+                let (timed, decoded) = if let Some((crd, audio)) = &files {
+                    let crd_bytes = std::fs::read(crd)
+                        .map_err(|e| format!("Cannot read DuChinese timing: {e}"))?;
+                    let crd = Crd::parse(&crd_bytes)?;
+                    let Some(timed) = align_chapter(&ch, &crd, self.du.traditional) else {
+                        return Ok(None);
+                    };
+                    let decoded = DecodedChapter::load(audio, &timed)?;
+                    (timed, decoded)
+                } else {
+                    let Some(prepared) = self.du.overlay_audio(spine, &ch) else {
+                        return Ok(None);
+                    };
+                    prepared
                 };
-                let decoded = DecodedChapter::load(&audio_path, &timed)?;
                 *cache = Some(CachedChapter {
                     spine,
-                    crd_path,
-                    audio_path,
+                    files,
                     timed,
                     decoded,
                 });

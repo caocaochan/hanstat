@@ -12,7 +12,7 @@ use hanstat::anki::{self, BookCoverage, ByStatus, Difficulty, Status};
 use hanstat::books;
 use hanstat::cache::Cache;
 use hanstat::discover::{self, Candidate};
-use hanstat::extract::{Book, EncodingChoice, SectionKind};
+use hanstat::extract::{Book, EncodingChoice, InputOptions, LanguageChoice, SectionKind};
 use hanstat::history::{self, History};
 use hanstat::known;
 use hanstat::plan;
@@ -34,6 +34,7 @@ mod book_transfer;
 mod chapter_lengths;
 mod charts;
 mod duchinese;
+mod duru;
 mod home;
 mod icons;
 mod library_books;
@@ -497,6 +498,7 @@ impl Tab {
 
 struct Loaded {
     book: Arc<Book>,
+    input: InputOptions,
     prep: Arc<Prepared>,
     included: Vec<bool>,
     built: BuiltReport,
@@ -830,7 +832,7 @@ struct App {
     path: Option<PathBuf>,
     /// The segmenter choice.
     segmenter: SegmenterKind,
-    encoding: EncodingChoice,
+    book_input: InputOptions,
     /// Forced words, saved in `dictionary.txt`
     /// (see [`hanstat::user_dict_path`]).
     user_words: Vec<String>,
@@ -973,7 +975,6 @@ struct App {
     pending_open: Option<PendingOpen>,
     /// Files being opened, sorted on a thread into Korean books (added to
     /// the Library at once, not analysed) and the rest.
-    sorting_open: Option<Receiver<Vec<SortedFile>>>,
     /// Sort column and direction (descending) of the Characters, Words,
     /// Sections and Suggested words tables.
     char_sort: (CharCol, bool),
@@ -998,7 +999,7 @@ struct App {
     last_inner: Option<egui::Vec2>,
     /// [`App::lang_inputs`], with a quick hash of what they were made from
     /// and the known words they were made with.
-    inputs_memo: Option<(u64, Option<Arc<anki::Knowledge>>, Inputs)>,
+    inputs_memo: [Option<InputsMemo>; 2],
     /// Keyboard shortcuts ([`shortcuts`]), from `settings.shortcuts`.
     shortcuts: Shortcuts,
     /// Reader keyboard shortcuts, from `settings.reader_shortcuts`.
@@ -1024,6 +1025,7 @@ struct App {
     transfer: book_transfer::Transfer,
     /// DuChinese stories: the window, imports and their updates.
     du: duchinese::DuState,
+    duru: duru::State,
 }
 
 /// The floating windows, which the Close-window shortcut closes.
@@ -1120,6 +1122,12 @@ struct Inputs {
     coverage: String,
 }
 
+struct InputsMemo {
+    quick: u64,
+    knowledge: Option<Arc<anki::Knowledge>>,
+    inputs: Inputs,
+}
+
 impl Inputs {
     /// As kept in a Library entry.
     fn joined(&self) -> String {
@@ -1192,59 +1200,6 @@ fn speed_row(
     ui.label(RichText::new(note).weak().small());
     ui.end_row();
     changed
-}
-
-/// A file being opened, sorted ([`App::open_files`]).
-enum SortedFile {
-    /// A Korean EPUB, copied into the Library: its row.
-    Korean(Box<history::Entry>),
-    /// Anything else: analysed.
-    Other(PathBuf),
-    /// A Korean EPUB that could not be copied.
-    Failed(String),
-}
-
-/// Sort a file being opened: a Korean EPUB is copied into the Library
-/// (`books`), its covers saved, and its row made; anything else, or an EPUB
-/// that can't be read (the analysis reports why), is analysed.
-fn sort_open_file(books: &Path, path: PathBuf) -> SortedFile {
-    let epub = path
-        .extension()
-        .is_some_and(|e| e.eq_ignore_ascii_case("epub"));
-    let Some(pkg) = epub
-        .then(|| std::fs::read(&path).ok())
-        .flatten()
-        .and_then(|b| hanstat::extract::epub::package(b).ok())
-        .filter(|p| p.korean)
-    else {
-        return SortedFile::Other(path);
-    };
-    let imported = match books::import(books, &path, None) {
-        Ok(i) => i,
-        Err(e) => return SortedFile::Failed(e),
-    };
-    if let Some(cover) = &pkg.cover {
-        let dest = history::cover_path(&imported.id);
-        if !dest.is_file() {
-            let _ = history::save_cover(cover, &dest);
-        }
-        let large = history::large_cover_path(&imported.id);
-        if !large.is_file() {
-            let _ = history::save_large_cover(cover, &large);
-        }
-    }
-    SortedFile::Korean(Box::new(history::Entry {
-        id: imported.id,
-        title: pkg
-            .title
-            .filter(|t| !t.trim().is_empty())
-            .unwrap_or_else(|| file_stem(&path)),
-        path: imported.path,
-        analysed: history::now(),
-        stats: history::Stats::korean("EPUB"),
-        sections: None,
-        inputs: String::new(),
-    }))
 }
 
 /// The book the toolbar's 📕 Reader opens ([`App::last_read`]).
@@ -1442,10 +1397,10 @@ struct AutoRefresh {
     /// Next time to look (seconds of `egui` time).
     next_scan: f64,
     /// The inputs ([`App::lang_inputs`]) as last seen, and when they last changed.
-    seen: Option<Inputs>,
+    seen: Option<[Inputs; 2]>,
     changed_at: f64,
     /// Stopped by the user with these inputs: not started again until they change.
-    paused: Option<Inputs>,
+    paused: Option<[Inputs; 2]>,
     /// Books that could not be analysed (or are missing), by path, with the
     /// inputs tried: not tried again until those change.
     failed: HashMap<PathBuf, Inputs>,
@@ -1472,10 +1427,10 @@ struct PlanState {
     settings_dragged: bool,
     error: Option<String>,
     /// History ids of the books with a profile, and what they were listed for.
-    have: Option<((u64, usize), Vec<String>)>,
+    have: Option<((bool, u64, usize), Vec<String>)>,
     /// History ids of the books with a profile but no word positions beside
     /// it, and what they were listed for.
-    no_positions: Option<((u64, usize), HashSet<String>)>,
+    no_positions: Option<((bool, u64, usize), HashSet<String>)>,
     /// History ids of the DuChinese imports kept off the path, and what they
     /// were listed for (records, profiles, History length, the setting).
     du_out: Option<(DuOutKey, HashSet<String>)>,
@@ -1525,7 +1480,9 @@ fn plan_library(
     old: Option<PlanLib>,
     cancel: &AtomicBool,
 ) -> Option<PlanLib> {
-    let old = old.filter(|o| o.key.fold == key.fold && o.key.skip_hapax == key.skip_hapax);
+    let old = old.filter(|o| {
+        o.key.korean == key.korean && o.key.fold == key.fold && o.key.skip_hapax == key.skip_hapax
+    });
     let index: HashMap<&str, usize> = old.as_ref().map_or_else(HashMap::new, |o| {
         o.lib
             .books
@@ -1602,7 +1559,7 @@ struct StyleState {
     store: style::Store,
     rater: Option<style::Rater>,
     /// Books queued this session (rated, skipped or waiting): each is asked once.
-    asked: HashSet<String>,
+    asked: HashSet<(String, bool)>,
     /// Why a book was not rated, by History id.
     skipped: HashMap<String, String>,
     /// Bumped when a rating arrives.
@@ -1633,6 +1590,7 @@ impl StyleState {
 
 #[derive(Clone, PartialEq)]
 struct LibKey {
+    korean: bool,
     fold: bool,
     /// [`Settings::skip_hapax`].
     skip_hapax: bool,
@@ -1672,7 +1630,7 @@ struct PlanPlace {
 impl PlanPlace {
     fn running_word(&self, book: &plan::LibBook) -> Option<u64> {
         if !self.plain_text && book.has_positions() {
-            let epub = reader::epub::Epub::open(&self.path).ok()?;
+            let epub = reader::epub::Epub::open_for_id(&self.path, Some(&self.id)).ok()?;
             let href = epub.spine.get(self.at.spine as usize)?;
             let len = reader::chapter_text_len(&epub, href).max(1);
             return book.running_word_at(href, self.at.offset as f64 / len as f64);
@@ -1680,7 +1638,7 @@ impl PlanPlace {
         // TXT profiles have no hrefs, and one TXT section can span several
         // reader chapters. Approximate from the reader's whole-book position.
         let lengths = chapter_lengths::get(&self.id).or_else(|| {
-            let book = reader::epub::Epub::open(&self.path).ok()?;
+            let book = reader::epub::Epub::open_for_id(&self.path, Some(&self.id)).ok()?;
             Some(chapter_lengths::of_open(&self.id, &book))
         })?;
         Some(book.running_word_at_progress(chapter_lengths::through(&lengths, self.at)))
@@ -1702,7 +1660,7 @@ impl PlanInputs {
             read_counts,
             series,
         } = self;
-        (lib.fold, lib.skip_hapax) == (o.lib.fold, o.lib.skip_hapax)
+        (lib.korean, lib.fold, lib.skip_hapax) == (o.lib.korean, o.lib.fold, o.lib.skip_hapax)
             && *knowledge == o.knowledge
             && *params == o.params
             && *manual == o.manual
@@ -1734,7 +1692,7 @@ struct PlanDone {
 struct Batch {
     mode: BatchMode,
     /// The inputs ([`App::lang_inputs`]) the books are analysed with.
-    inputs: Option<Inputs>,
+    inputs: Option<[Inputs; 2]>,
     rx: Receiver<BatchMsg>,
     done: Arc<AtomicUsize>,
     /// Including `then_open`.
@@ -1786,6 +1744,7 @@ enum BatchMsg {
 struct ExistingBook {
     id: String,
     title: String,
+    korean: bool,
     format: String,
     han_total: u64,
     analysed: u64,
@@ -1975,7 +1934,10 @@ fn plan_left_out(ui: &mut egui::Ui, books: &[(String, String)], action: &mut Opt
 
 enum AnkiMsg {
     Opened(Result<anki::Collection, String>),
-    Built(Box<Result<anki::Knowledge, String>>),
+    Built {
+        chinese: Box<Result<anki::Knowledge, String>>,
+        korean: Option<Box<Result<anki::Knowledge, String>>>,
+    },
 }
 
 #[derive(Default)]
@@ -1985,6 +1947,7 @@ struct AnkiState {
     col: Option<Arc<Mutex<anki::Collection>>>,
     info: Option<Arc<anki::CollectionInfo>>,
     knowledge: Option<Arc<anki::Knowledge>>,
+    korean: Option<Arc<anki::Knowledge>>,
     /// One background job at a time (open or classify).
     rx: Option<Receiver<AnkiMsg>>,
     busy: &'static str,
@@ -2005,6 +1968,8 @@ struct KnownState {
     window: bool,
     /// Anki (if on) plus these lists: what the book is compared with.
     merged: Option<Arc<anki::Knowledge>>,
+    korean_merged: Option<Arc<anki::Knowledge>>,
+    korean_import: Option<Receiver<Vec<Result<known::WordList, String>>>>,
     /// What `merged` was made from, so it is made again only when that
     /// changes: everything keyed by it (the Library's rows, the reading path,
     /// the statistics) is then left alone.
@@ -2012,6 +1977,8 @@ struct KnownState {
     /// `settings.marked` as a set, for the reader's popup (made again when
     /// `merged` is).
     marked_set: Arc<HashSet<String>>,
+    korean_marked: Arc<HashSet<String>>,
+    korean_names: Arc<HashSet<String>>,
 }
 
 /// What [`KnownState::merged`] is made from (see [`read_books::merged_knowledge`]).
@@ -2019,6 +1986,7 @@ struct KnownState {
 struct MergedFrom {
     /// The Anki classification in use (none while Anki is off).
     anki: Option<Arc<anki::Knowledge>>,
+    korean_anki: Option<Arc<anki::Knowledge>>,
     match_across_scripts: bool,
     known: known::Settings,
 }
@@ -2030,7 +1998,10 @@ impl PartialEq for MergedFrom {
             (None, None) => true,
             _ => false,
         };
-        same_anki && self.match_across_scripts == o.match_across_scripts && self.known == o.known
+        same_anki
+            && self.korean_anki.as_ref().map(Arc::as_ptr) == o.korean_anki.as_ref().map(Arc::as_ptr)
+            && self.match_across_scripts == o.match_across_scripts
+            && self.known == o.known
     }
 }
 
@@ -2129,7 +2100,7 @@ impl Default for App {
         Self {
             path: None,
             segmenter: SegmenterKind::Auto,
-            encoding: EncodingChoice::Auto,
+            book_input: InputOptions::default(),
             user_words: Vec::new(),
             forced_set: Arc::default(),
             force_input: String::new(),
@@ -2217,7 +2188,6 @@ impl Default for App {
             frame_pacer: startup::FramePacer::default(),
             reset_stats: false,
             pending_open: None,
-            sorting_open: None,
             char_sort: (CharCol::Rank, false),
             word_sort: (WordCol::Rank, false),
             section_sort: (SectionCol::Index, false),
@@ -2230,7 +2200,7 @@ impl Default for App {
             window_placed: false,
             window_settle_until: 0.0,
             last_inner: None,
-            inputs_memo: None,
+            inputs_memo: Default::default(),
             shortcuts: Shortcuts::default(),
             reader_shortcuts: ReaderShortcuts::default(),
             shortcut_capture: None,
@@ -2244,6 +2214,7 @@ impl Default for App {
             audiobook: None,
             transfer: Default::default(),
             du: duchinese::DuState::default(),
+            duru: duru::State::default(),
         }
     }
 }
@@ -2282,15 +2253,16 @@ impl App {
         let stage = Arc::new(Mutex::new("Reading file…".to_owned()));
         let cancel = Arc::new(AtomicBool::new(false));
         let (d2, t2, s2, c3) = (done.clone(), total.clone(), stage.clone(), cancel.clone());
-        let (kind, enc) = (self.segmenter, self.encoding);
+        let kind = self.segmenter;
+        let settings = self.settings.clone();
         let cache = self.cache.clone();
         let words = self.user_words.clone();
+        let korean_names = self.known.settings.korean.names.clone();
         // Imported word lists join words the segmenter split.
         let known_words = self.known.settings.segmenter_words();
         let saved_sections: HashMap<_, _> = self
             .history
-            .entries
-            .iter()
+            .all()
             .filter_map(|e| e.sections.clone().map(|s| (e.id.clone(), s)))
             .collect();
         let fold = self.fold_chars();
@@ -2298,13 +2270,14 @@ impl App {
         let books_dir = self.history.books();
         std::thread::spawn(move || {
             let res = (|| {
+                let input = settings.inputs_for(&path, None);
                 let book = match cached {
                     Some(b) => b,
-                    None => Arc::new(hanstat::book_cache::load(&path, enc, cache.as_ref())?),
+                    None => Arc::new(input.load(&path, cache.as_ref())?),
                 };
                 // First use of a model: download it (pinned + checksummed) with visible progress.
                 let (tr, si) = analyze::detect_variant(&book);
-                let resolved = kind.resolve(hanstat::script::classify(tr, si));
+                let resolved = kind.for_book(&book, hanstat::script::classify(tr, si));
                 if let Some(m) = hanstat::segment::model_for(resolved)
                     && !m.is_cached()
                 {
@@ -2321,7 +2294,7 @@ impl App {
                     })?;
                     d2.store(0, Ordering::Relaxed);
                 }
-                if llm_review && hanstat::seg_llm::supported() {
+                if llm_review && !resolved.is_korean() && hanstat::seg_llm::supported() {
                     let dl = hanstat::seg_llm::download_size();
                     if dl > 0 {
                         *s2.lock().unwrap() = format!(
@@ -2370,8 +2343,8 @@ impl App {
                 let prep = analyze::analyze_book_ext(
                     &book,
                     kind,
-                    &words,
-                    &known_words,
+                    if book.korean { &korean_names } else { &words },
+                    if book.korean { &[] } else { &known_words },
                     analyze::AnalysisOptions { llm_review },
                     cache.as_ref(),
                     &|d, _| {
@@ -2418,6 +2391,7 @@ impl App {
                 let built = BuiltReport::new(&book, &prep, &included, fold);
                 Ok(Loaded {
                     book,
+                    input,
                     prep: Arc::new(prep),
                     included,
                     built,
@@ -2475,7 +2449,7 @@ impl App {
         self.suggest_rx = None;
         self.suggestions = None;
         self.selected.clear();
-        self.encoding = EncodingChoice::Auto;
+        self.book_input = InputOptions::default();
     }
 
     /// Close the book being shown or analysed if it is `entry`'s. A removed
@@ -2592,6 +2566,26 @@ impl App {
         let (Some(book), Some(r)) = (&self.book, &self.report) else {
             return;
         };
+        if r.segmenter.is_korean() {
+            self.suggestions = Some(
+                r.proper_names
+                    .iter()
+                    .filter(|(word, _)| !self.known.korean_names.contains(word))
+                    .map(|(word, n)| discover::Candidate {
+                        word: word.clone(),
+                        occurrences: *n,
+                        kept_whole: *n,
+                        cohesion: 0.0,
+                        dependency: 0.0,
+                        left_entropy: 0.0,
+                        right_entropy: 0.0,
+                        in_dictionary: false,
+                        recommended: false,
+                    })
+                    .collect(),
+            );
+            return;
+        }
         let (tx, rx) = channel();
         let (book, included, word_freq) =
             (book.clone(), self.included.clone(), r.word_freq.clone());
@@ -2672,7 +2666,10 @@ impl App {
     fn anki_seg_config(&self) -> anki::SegConfig {
         anki::SegConfig::new(
             self.segmenter,
-            self.prep.as_ref().map(|p| p.segmenter_kind),
+            self.prep
+                .as_ref()
+                .map(|p| p.segmenter_kind)
+                .filter(|k| !k.is_korean()),
             &self.user_words,
         )
     }
@@ -2687,18 +2684,28 @@ impl App {
         };
         if !self.anki.settings.has_selection() {
             self.anki.knowledge = None;
+            self.anki.korean = None;
             self.refresh_anki_coverage(ctx);
             return;
         }
         self.anki.busy = "Classifying Anki notes…";
         let s = self.anki.settings.clone();
         let seg = self.anki_seg_config();
+        let korean_names = self.known.settings.korean.names.clone();
+        let korean_ready = hanstat::models::KIWI.is_some_and(|model| model.is_cached());
         self.anki.built_with = Some(seg.clone());
         let (tx, rx) = channel();
         let ctx = ctx.clone();
         std::thread::spawn(move || {
             let col = col.lock().unwrap_or_else(|e| e.into_inner());
-            let _ = tx.send(AnkiMsg::Built(Box::new(col.knowledge(&s, &seg))));
+            let chinese = Box::new(col.knowledge(&s, &seg));
+            let korean = korean_ready.then(|| {
+                Box::new(col.knowledge(
+                    &s,
+                    &anki::SegConfig::new(SegmenterKind::Kiwi, None, &korean_names),
+                ))
+            });
+            let _ = tx.send(AnkiMsg::Built { chinese, korean });
             ctx.request_repaint();
         });
         self.anki.rx = Some(rx);
@@ -2758,16 +2765,22 @@ impl App {
                 self.anki.col = Some(Arc::new(Mutex::new(c)));
                 self.anki_rebuild(ctx);
             }
-            AnkiMsg::Built(b) => match *b {
-                Ok(k) => {
-                    self.anki.knowledge = Some(Arc::new(k));
-                    self.refresh_anki_coverage(ctx);
-                    if std::mem::take(&mut self.anki.dirty) {
-                        self.anki_rebuild(ctx);
+            AnkiMsg::Built { chinese, korean } => {
+                match *chinese {
+                    Ok(k) => self.anki.knowledge = Some(Arc::new(k)),
+                    Err(e) => self.anki.error = Some(e),
+                }
+                if let Some(result) = korean {
+                    match *result {
+                        Ok(k) => self.anki.korean = Some(Arc::new(k)),
+                        Err(e) => self.anki.error = Some(e),
                     }
                 }
-                Err(e) => self.anki.error = Some(e),
-            },
+                self.refresh_anki_coverage(ctx);
+                if std::mem::take(&mut self.anki.dirty) {
+                    self.anki_rebuild(ctx);
+                }
+            }
             AnkiMsg::Opened(Err(e)) => self.anki.error = Some(e),
         }
     }
@@ -2781,6 +2794,11 @@ impl App {
                 .knowledge
                 .clone()
                 .filter(|_| self.anki.settings.enabled),
+            korean_anki: self
+                .anki
+                .korean
+                .clone()
+                .filter(|_| self.anki.settings.enabled),
             match_across_scripts: self.anki.settings.match_across_scripts,
             known: self.known.settings.clone(),
         };
@@ -2789,33 +2807,86 @@ impl App {
         }
         self.known.breakdown = None;
         self.known.merged = read_books::merged_knowledge(&self.anki, &self.known.settings);
+        self.known.korean_merged = self
+            .known
+            .settings
+            .korean_knowledge(from.korean_anki.as_deref())
+            .map(Arc::new);
         self.known.merged_from = Some(from);
         self.known.marked_set = Arc::new(self.known.settings.marked.iter().cloned().collect());
+        self.known.korean_marked =
+            Arc::new(self.known.settings.korean.marked.iter().cloned().collect());
+        self.known.korean_names =
+            Arc::new(self.known.settings.korean.names.iter().cloned().collect());
+    }
+
+    fn poll_korean_lists(&mut self, ctx: &egui::Context) {
+        let Some(rx) = &self.known.korean_import else {
+            return;
+        };
+        let result = match rx.try_recv() {
+            Ok(result) => result,
+            Err(TryRecvError::Empty) => return,
+            Err(TryRecvError::Disconnected) => {
+                self.known.korean_import = None;
+                return;
+            }
+        };
+        self.known.korean_import = None;
+        let mut errors = Vec::new();
+        let mut changed = false;
+        for list in result {
+            match list {
+                Ok(list) => {
+                    let lists = &mut self.known.settings.korean.lists;
+                    lists.retain(|l| l.path != list.path);
+                    lists.push(list);
+                    changed = true;
+                }
+                Err(e) => errors.push(e),
+            }
+        }
+        self.known.error = (!errors.is_empty()).then(|| errors.join("\n"));
+        if changed {
+            self.known_changed(ctx);
+        }
     }
 
     fn refresh_anki_coverage(&mut self, ctx: &egui::Context) {
         self.update_merged();
         // Names don't count against the difficulty: the user dictionary plus
         // the recommended Suggested words (once discovery has finished).
-        let mut names: HashSet<String> = self.user_words.iter().cloned().collect();
+        let korean = self
+            .report
+            .as_ref()
+            .is_some_and(|r| r.segmenter.is_korean());
+        let mut names = if korean {
+            (*self.known.korean_names).clone()
+        } else {
+            (*self.forced_set).clone()
+        };
         if let Some(r) = &self.report {
             names.extend(r.auto_names.iter().cloned());
         }
-        names.extend(
-            self.suggestions
-                .iter()
-                .flatten()
-                .filter(|c| c.recommended)
-                .map(|c| c.word.clone()),
-        );
+        if !korean {
+            names.extend(
+                self.suggestions
+                    .iter()
+                    .flatten()
+                    .filter(|c| c.recommended)
+                    .map(|c| c.word.clone()),
+            );
+        }
         let skip_hapax = self.settings.skip_hapax;
         let Some(r) = &mut self.report else { return };
         self.report_gen += 1;
-        r.anki = self
-            .known
-            .merged
-            .as_ref()
-            .map(|k| BookCoverage::compute(k, &r.char_freq, &r.word_freq, &names, skip_hapax));
+        r.anki = if korean {
+            &self.known.korean_merged
+        } else {
+            &self.known.merged
+        }
+        .as_ref()
+        .map(|k| BookCoverage::compute(k, &r.char_freq, &r.word_freq, &names, skip_hapax));
         if r.anki.is_none() {
             self.anki_filter = AnkiFilter::All;
         }
@@ -2904,7 +2975,10 @@ impl App {
             inputs: String::new(),
         };
         let mut entry = entry;
-        entry.inputs = self.lang_inputs().map(|i| i.joined()).unwrap_or_default();
+        entry.inputs = self
+            .lang_inputs(entry.stats.language.is_korean())
+            .map(|i| i.joined())
+            .unwrap_or_default();
         let touch = std::mem::take(&mut self.history_touch);
         if let Err(e) = self.history.record(entry, touch) {
             self.history_error = Some(e);
@@ -3233,7 +3307,11 @@ impl App {
 
     /// Add the selected suggestions to the forced words and re-segment.
     fn apply_selected(&mut self, ctx: &egui::Context) {
-        let mut words = self.user_words.clone();
+        let korean = self
+            .report
+            .as_ref()
+            .is_some_and(|r| r.segmenter.is_korean());
+        let mut words = self.names_for(korean).to_vec();
         let have: HashSet<String> = words.iter().cloned().collect();
         let mut new: Vec<String> = self
             .selected
@@ -3243,7 +3321,32 @@ impl App {
             .collect();
         new.sort();
         words.extend(new);
-        self.set_user_words(words, ctx);
+        self.set_names_for(words, korean, ctx);
+    }
+
+    fn names_for(&self, korean: bool) -> &[String] {
+        if korean {
+            &self.known.settings.korean.names
+        } else {
+            &self.user_words
+        }
+    }
+
+    fn set_names_for(&mut self, words: Vec<String>, korean: bool, ctx: &egui::Context) {
+        if !korean {
+            self.set_user_words(words, ctx);
+        } else if words != self.known.settings.korean.names {
+            if let Some(r) = &mut self.reader
+                && r.is_korean()
+            {
+                r.set_user_words(&words);
+            }
+            self.known.settings.korean.names = words;
+            self.known_changed(ctx);
+            if self.book.as_ref().is_some_and(|b| b.korean) {
+                self.rerun(ctx, false);
+            }
+        }
     }
 
     /// Replace the forced words, save them, and re-segment the open book.
@@ -3255,10 +3358,14 @@ impl App {
         self.forced_set = Arc::new(self.user_words.iter().cloned().collect());
         self.dict_error = hanstat::save_user_dict(&self.user_words).err();
         // The open book's pages (marks, the popup's words) are cut again too.
-        if let Some(r) = &mut self.reader {
+        if let Some(r) = &mut self.reader
+            && !r.is_korean()
+        {
             r.set_user_words(&self.user_words);
         }
-        self.rerun(ctx, false);
+        if self.book.as_ref().is_some_and(|b| !b.korean) {
+            self.rerun(ctx, false);
+        }
     }
 
     /// Words forced (true) or unforced in the dictionary popup: saved, and
@@ -3269,14 +3376,36 @@ impl App {
             return;
         }
         ctx.request_repaint();
-        let mut words = self.user_words.clone();
-        for (w, on) in toggles {
-            words.retain(|x| *x != w);
-            if on {
-                words.push(w);
+        for korean in [false, true] {
+            let mut words = self.names_for(korean).to_vec();
+            for (w, on, _) in toggles.iter().filter(|(_, _, lang)| *lang == korean) {
+                words.retain(|x| x != w);
+                if *on {
+                    words.push(w.clone());
+                }
             }
+            self.set_names_for(words, korean, ctx);
         }
-        self.set_user_words(words, ctx);
+    }
+
+    fn apply_popup_known_toggles(&mut self, ctx: &egui::Context) {
+        let toggles = self.app_dict.take_known_toggles();
+        if toggles.is_empty() {
+            return;
+        }
+        ctx.request_repaint();
+        let fold = self.anki.settings.match_across_scripts;
+        self.edit_known(ctx, |k| {
+            let mut changed = false;
+            for (word, on, korean) in toggles {
+                changed |= if korean {
+                    k.mark_korean(&word, on)
+                } else {
+                    k.set_known_by_hand(&word, on, fold)
+                };
+            }
+            changed
+        });
     }
 
     /// Words typed in the "Force a word" box: separated by spaces, commas or
@@ -3290,14 +3419,14 @@ impl App {
     }
 
     /// Edit the dictionary shared by all analyses.
-    fn forced_words_ui(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+    fn forced_words_ui(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, korean: bool) {
         let busy = self.job.is_some();
-        let mut words = self.user_words.clone();
+        let mut words = self.names_for(korean).to_vec();
         ui.horizontal_wrapped(|ui| {
             ui.label("Add a name:");
             let r = ui.add(
                 egui::TextEdit::singleline(&mut self.force_input)
-                    .hint_text("蒋舸")
+                    .hint_text(if korean { "민지" } else { "蒋舸" })
                     .desired_width(160.0),
             );
             let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
@@ -3326,11 +3455,11 @@ impl App {
                 }
             }
         });
-        if !self.user_words.is_empty() {
+        if !self.names_for(korean).is_empty() {
             ui.horizontal_wrapped(|ui| {
-                let n = self.user_words.len();
+                let n = self.names_for(korean).len();
                 ui.label(format!("Names & terms ({n}):"));
-                for w in &self.user_words {
+                for w in self.names_for(korean) {
                     let b = egui::Button::new(icons::rich(ui, format!("{w} {X}"))).small();
                     if ui
                         .add_enabled(!busy, b)
@@ -3345,24 +3474,39 @@ impl App {
         if let Some(e) = &self.dict_error {
             ui.colored_label(palette::error(), e);
         }
-        self.set_user_words(words, ctx);
+        self.set_names_for(words, korean, ctx);
     }
 
     fn names_page(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
-        ui.heading("Names & terms");
-        if !self.user_words.is_empty()
+        let korean = self.vocabulary_korean();
+        ui.heading(if korean {
+            "Korean names & terms"
+        } else {
+            "Chinese names & terms"
+        });
+        if !self.names_for(korean).is_empty()
             && ui.button("Export dictionary (TXT)…").clicked()
-            && let Some(message) = save("dictionary.txt", "txt", self.user_words.join("\n") + "\n")
+            && let Some(message) = save(
+                if korean {
+                    "korean-dictionary.txt"
+                } else {
+                    "dictionary.txt"
+                },
+                "txt",
+                self.names_for(korean).join("\n") + "\n",
+            )
         {
             self.toast = Some((message, ui.input(|i| i.time) + 3.0));
         }
-        ui.label(
+        ui.label(if korean {
+            "Saved names count as one word and are excluded from difficulty in Korean books. Kiwi proposes proper names in the open book's Name suggestions tab."
+        } else {
                     "Each name always counts as one word and is left out of the difficulty, in every book. \
                      Add the names and terms 夜读 cuts apart or glues to the next word (蒋舸没, 蒋舸问). \
-                     The Name suggestions tab suggests them for the open book. Saved between runs.",
-                );
+                     The Name suggestions tab suggests them for the open book. Saved between runs."
+        });
         ui.add_space(4.0);
-        self.forced_words_ui(ui, ctx);
+        self.forced_words_ui(ui, ctx, korean);
     }
 
     /// Status-bar part of the updater: download progress, then a restart button.
@@ -3489,10 +3633,15 @@ impl App {
     /// running words known for its difficulty, and adds to its target in the
     /// reading path; 0 while ratings are off or the book isn't rated.
     fn style_offset(&self, id: &str) -> f64 {
-        if !self.style_on() {
+        if !self.style_on()
+            || self
+                .history
+                .find(id)
+                .is_some_and(|e| e.stats.language.is_korean())
+        {
             return 0.0;
         }
-        self.style.store.get(id).map_or(0.0, |r| {
+        self.style.store.get_for(id, false).map_or(0.0, |r| {
             style::target_offset(r.score, self.settings.style_weight)
         })
     }
@@ -3526,8 +3675,8 @@ impl App {
             st.error = st.store.save().err();
         }
         if let (Some(id), Some(r), Some(path)) = (&self.report_id, &self.report, &self.path)
-            && st.store.get(id).is_none()
-            && st.asked.insert(id.clone())
+            && st.store.get_for(id, r.segmenter.is_korean()).is_none()
+            && st.asked.insert((id.clone(), r.segmenter.is_korean()))
         {
             let title = r
                 .title
@@ -3539,12 +3688,15 @@ impl App {
                     id: id.clone(),
                     path: path.clone(),
                     title,
+                    korean: r.segmenter.is_korean(),
                 },
                 true,
             );
         }
-        for e in &self.history.entries {
-            if st.store.get(&e.id).is_some() || !st.asked.insert(e.id.clone()) {
+        for e in self.history.all() {
+            let korean = e.stats.language.is_korean();
+            if st.store.get_for(&e.id, korean).is_some() || !st.asked.insert((e.id.clone(), korean))
+            {
                 continue;
             }
             if e.path.is_file() {
@@ -3553,6 +3705,7 @@ impl App {
                         id: e.id.clone(),
                         path: e.path.clone(),
                         title: e.title.clone(),
+                        korean,
                     },
                     false,
                 );
@@ -4163,16 +4316,18 @@ impl App {
                 }
             });
             ui.separator();
-            let books = &self.history.entries;
-            let rated = books
-                .iter()
-                .filter(|e| self.style.store.get(&e.id).is_some())
-                .count();
-            ui.label(format!(
-                "Books rated: {} of {}",
-                fmt_int(rated as u64),
-                fmt_int(books.len() as u64)
-            ));
+            for (korean, name) in [(false, "Chinese"), (true, "Korean")] {
+                let books = self.history.rows(korean);
+                let rated = books
+                    .iter()
+                    .filter(|e| self.style.store.get_for(&e.id, korean).is_some())
+                    .count();
+                ui.label(format!(
+                    "{name} books rated · {} of {}",
+                    fmt_int(rated as u64),
+                    fmt_int(books.len() as u64)
+                ));
+            }
             if let Some(place) = self.style.rater.as_ref().and_then(|r| r.placement()) {
                 ui.label(RichText::new(format!("The model runs with {place}.")).weak())
                         .on_hover_text(
@@ -4208,8 +4363,9 @@ impl App {
                          Seen with AMD's Vulkan driver on an RX 7600 XT.",
                 );
             }
-            let skipped: Vec<String> = books
-                .iter()
+            let skipped: Vec<String> = self
+                .history
+                .all()
                 .filter_map(|e| {
                     self.style
                         .skipped
@@ -4235,7 +4391,16 @@ impl App {
             if let Some(style::Phase::Failed(e) | style::Phase::Paused(e)) = &phase {
                 ui.colored_label(palette::warn(), e);
             }
-            let unrated = books.len() - rated;
+            let unrated = self
+                .history
+                .all()
+                .filter(|e| {
+                    self.style
+                        .store
+                        .get_for(&e.id, e.stats.language.is_korean())
+                        .is_none()
+                })
+                .count();
             // Busy: the books without a rating are already waiting their turn.
             // (Downloading or starting counts too: stopping then would wait for it.)
             let busy =
@@ -4258,7 +4423,7 @@ impl App {
                         "Start the rater afresh, with a new log, and try every book in the Library \
                              that has no rating yet, those that failed included.",
                     )
-                    .on_disabled_hover_text(if books.is_empty() {
+                    .on_disabled_hover_text(if self.history.all().next().is_none() {
                         "Add a book to the Library first."
                     } else if busy {
                         "Still rating: the books without a rating are waiting their turn."
@@ -4457,9 +4622,7 @@ impl App {
                             .as_ref()
                             .and_then(|id| {
                                 self.history
-                                    .entries
-                                    .iter()
-                                    .find(|e| &e.id == id)
+                                    .find(id)
                                     .and_then(|e| e.sections_for(l.book.sections.len()))
                             })
                             .unwrap_or(&l.included)
@@ -4468,6 +4631,7 @@ impl App {
                     if !same_book {
                         self.cpm = None;
                     }
+                    self.book_input = l.input;
                     self.book = Some(l.book);
                     self.prep = Some(l.prep);
                     // The old report is not this book's.
@@ -4486,7 +4650,8 @@ impl App {
                     }
                     self.history_touch = true;
                     if self.included == l.included
-                        && l.built.report.chars_folded == self.fold_chars()
+                        && l.built.report.chars_folded
+                            == (self.fold_chars() && !l.built.report.segmenter.is_korean())
                     {
                         self.publish_report(l.built, ctx);
                     } else {
@@ -4494,7 +4659,12 @@ impl App {
                     }
                     // Anki sentences must be segmented like this book.
                     if self.anki.col.is_some()
-                        && self.anki.built_with.as_ref() != Some(&self.anki_seg_config())
+                        && (self.anki.built_with.as_ref() != Some(&self.anki_seg_config())
+                            || self.anki.korean.is_none()
+                                && self
+                                    .prep
+                                    .as_ref()
+                                    .is_some_and(|p| p.segmenter_kind.is_korean()))
                     {
                         self.anki_rebuild(ctx);
                     }
@@ -4588,7 +4758,6 @@ impl eframe::App for App {
             self.refresh_stats(&ctx);
         }
         self.poll_batch(&ctx);
-        self.poll_sorting_open(&ctx);
         self.poll_pending_open(&ctx);
         self.poll_book_transfer(&ctx);
         self.poll_moves(&ctx);
@@ -4597,8 +4766,7 @@ impl eframe::App for App {
         if self.reader.is_none() {
             use std::hash::{Hash, Hasher};
             let mut h = std::collections::hash_map::DefaultHasher::new();
-            self.history.entries.len().hash(&mut h);
-            for e in &self.history.entries {
+            for e in self.history.all() {
                 if e.stats.format == "EPUB" {
                     e.id.hash(&mut h);
                 }
@@ -4609,8 +4777,7 @@ impl eframe::App for App {
                 ctx.data_mut(|d| d.insert_temp(id, key));
                 book_series::want(
                     self.history
-                        .entries
-                        .iter()
+                        .all()
                         .filter(|e| e.stats.format == "EPUB")
                         .map(|e| (e.id.as_str(), e.path.as_path())),
                     &ctx,
@@ -4622,8 +4789,7 @@ impl eframe::App for App {
             let hist = &self.history;
             self.exists.refresh(
                 || {
-                    hist.entries
-                        .iter()
+                    hist.all()
                         .flat_map(|e| [e.path.clone(), hist.profile(&e.id)])
                         .collect()
                 },
@@ -4658,6 +4824,7 @@ impl eframe::App for App {
         }
         self.style_tick(&ctx);
         self.du_tick(&ctx);
+        self.poll_duru(&ctx);
 
         let dropped: Vec<PathBuf> = ctx.input(|i| {
             i.raw
@@ -4692,9 +4859,19 @@ impl eframe::App for App {
         if self.known.marked_set.len() != self.known.settings.marked.len() {
             self.known.marked_set = Arc::new(self.known.settings.marked.iter().cloned().collect());
         }
+        self.app_dict.set_known(
+            false,
+            self.known.merged.clone(),
+            self.known.marked_set.clone(),
+        );
+        self.app_dict.set_known(
+            true,
+            self.known.korean_merged.clone(),
+            self.known.korean_marked.clone(),
+        );
+        self.app_dict.set_forced(false, self.forced_set.clone());
         self.app_dict
-            .set_known(self.known.merged.clone(), self.known.marked_set.clone());
-        self.app_dict.set_forced(self.forced_set.clone());
+            .set_forced(true, self.known.korean_names.clone());
         self.popup_word_info(&ctx);
         if self.reader.is_some() && self.shortcut_capture.is_some() {
             // While rebinding a shortcut in Settings over the reader, capture keys
@@ -4708,17 +4885,36 @@ impl eframe::App for App {
             if r.shortcuts != self.reader_shortcuts {
                 r.shortcuts = self.reader_shortcuts.clone();
             }
-            r.set_known(self.known.merged.as_ref());
+            let korean = r.is_korean();
+            r.set_known(if korean {
+                self.known.korean_merged.as_ref()
+            } else {
+                self.known.merged.as_ref()
+            });
             let anki_on = self.anki.settings.enabled;
+            let anki_knowledge = if korean {
+                &self.anki.korean
+            } else {
+                &self.anki.knowledge
+            };
             r.set_anki(
-                self.anki.knowledge.as_ref().filter(|_| anki_on),
-                anki_on && self.anki.knowledge.is_none() && self.anki.rx.is_some(),
+                anki_knowledge.as_ref().filter(|_| anki_on),
+                anki_on && anki_knowledge.is_none() && self.anki.rx.is_some(),
             );
             if r.wants_word_setup() {
                 r.set_word_setup(reader::WordSetup {
+                    korean,
                     profile: self.history.profile(r.book_id()),
-                    user_words: self.user_words.clone(),
-                    known_words: self.known.settings.segmenter_words(),
+                    user_words: if korean {
+                        self.known.settings.korean.names.clone()
+                    } else {
+                        self.user_words.clone()
+                    },
+                    known_words: if korean {
+                        Vec::new()
+                    } else {
+                        self.known.settings.segmenter_words()
+                    },
                 });
             }
             self.reader_preferences = None;
@@ -4748,20 +4944,7 @@ impl eframe::App for App {
             if let Some(err) = self.app_dict.save_if_dirty(&ctx) {
                 self.set_error("dictionary", err);
             }
-            let toggles = self.app_dict.take_known_toggles();
-            if !toggles.is_empty() {
-                // Marked in the popup: saved, and coverage brought up to date
-                // (the marks on the pages too, next frame).
-                ctx.request_repaint();
-                let fold = self.anki.settings.match_across_scripts;
-                self.edit_known(&ctx, |k| {
-                    let mut changed = false;
-                    for (w, on) in &toggles {
-                        changed |= k.set_known_by_hand(w, *on, fold);
-                    }
-                    changed
-                });
-            }
+            self.apply_popup_known_toggles(&ctx);
             self.apply_forced_toggles(&ctx);
             let Some(r) = &mut self.reader else { return };
             if r.take_notice_click() {
@@ -4777,7 +4960,7 @@ impl eframe::App for App {
             let finished = r.take_finished().then(|| r.book_id().to_owned());
             // A Library book read to the end: offer Mark read, unless it is.
             if let Some(id) = finished
-                && self.history.entries.iter().any(|e| e.id == id)
+                && self.history.all().any(|e| e.id == id)
                 && !self.read_dates().contains_key(&id)
             {
                 self.open_read_dialog(&id);
@@ -4900,7 +5083,7 @@ impl eframe::App for App {
                     }
                 } else if let Some(p) = &self.path && !self.show_history && !self.on_home() {
                     ui.label(file_name(p)).on_hover_text(p.display().to_string());
-                } else if self.history.entries.is_empty() {
+                } else if self.history.all().next().is_none() {
                     ui.label("Add books to start reading.");
                 }
                 if let Some(f) = &self.models {
@@ -5025,6 +5208,7 @@ impl eframe::App for App {
         self.replace_window(&ctx);
         self.read_window(&ctx);
         self.du_windows(&ctx);
+        self.duru_window(&ctx);
         if let Some(w) = &mut self.whats_new
             && !whats_new::window(&ctx, w)
         {
@@ -5046,18 +5230,7 @@ impl eframe::App for App {
         self.app_dict.cards_window(&ctx);
         self.app_dict
             .finish_app_frame(&ctx, self.shortcut_capture.is_none());
-        let toggles = self.app_dict.take_known_toggles();
-        if !toggles.is_empty() {
-            ctx.request_repaint();
-            let fold = self.anki.settings.match_across_scripts;
-            self.edit_known(&ctx, |k| {
-                let mut changed = false;
-                for (w, on) in &toggles {
-                    changed |= k.set_known_by_hand(w, *on, fold);
-                }
-                changed
-            });
-        }
+        self.apply_popup_known_toggles(&ctx);
         self.apply_forced_toggles(&ctx);
         if let Some(err) = self.app_dict.save_if_dirty(&ctx) {
             self.set_error("dictionary", err);
@@ -5992,12 +6165,30 @@ impl App {
         }
     }
 
+    fn vocabulary_korean(&self) -> bool {
+        self.reader
+            .as_ref()
+            .map(|r| r.is_korean())
+            .unwrap_or_else(|| {
+                if self.show_history || self.home {
+                    self.settings.library_korean
+                } else {
+                    self.report
+                        .as_ref()
+                        .map_or(self.settings.library_korean, |r| r.segmenter.is_korean())
+                }
+            })
+    }
+
     fn vocabulary_page(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) -> bool {
+        if self.vocabulary_korean() {
+            return self.korean_vocabulary_page(ui, ctx);
+        }
         match self.vocabulary {
             Vocabulary::Overview => {
                 self.vocabulary_overview(ui);
                 ui.separator();
-                self.read_books_page(ui)
+                self.read_books_page(ui, false)
             }
             Vocabulary::Levels => self.levels_page(ui),
             Vocabulary::Lists => self.lists_page(ui),
@@ -6029,6 +6220,94 @@ impl App {
                 unreachable!("these pages manage their own scrolling")
             }
         }
+    }
+
+    fn korean_vocabulary_page(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) -> bool {
+        self.poll_korean_lists(ctx);
+        ui.heading("Korean vocabulary");
+        let mut changed = false;
+        match self.vocabulary {
+            Vocabulary::Levels => {
+                ui.strong("National Institute of Korean Language curriculum");
+                ui.hyperlink_to("Vocabulary and grammar levels", "https://www.korean.go.kr/front/reportData/reportDataView.do?mn_id=45&pageIndex=1&report_seq=932");
+                ui.horizontal_wrapped(|ui| {
+                    for level in hanstat::korean::LEVELS {
+                        let levels = &mut self.known.settings.korean.levels;
+                        let mut on = levels.contains(&level);
+                        if ui.checkbox(&mut on, format!("Level {level}")).changed() {
+                            levels.retain(|&l| l != level);
+                            if on {
+                                levels.push(level);
+                                levels.sort_unstable();
+                            }
+                            changed = true;
+                        }
+                    }
+                });
+            }
+            Vocabulary::Lists => {
+                if ui
+                    .add_enabled(
+                        self.known.korean_import.is_none(),
+                        egui::Button::new("Import Korean lists…"),
+                    )
+                    .clicked()
+                    && let Some(paths) = rfd::FileDialog::new()
+                        .add_filter("Word lists", &["txt", "csv", "tsv"])
+                        .pick_files()
+                {
+                    let (tx, rx) = channel();
+                    let ctx = ctx.clone();
+                    std::thread::spawn(move || {
+                        let _ = tx.send(
+                            paths
+                                .iter()
+                                .map(|path| known::read_korean_list(path))
+                                .collect(),
+                        );
+                        ctx.request_repaint();
+                    });
+                    self.known.korean_import = Some(rx);
+                }
+                if self.known.korean_import.is_some() {
+                    ui.spinner();
+                }
+                self.known.settings.korean.lists.retain(|list| {
+                    let mut remove = false;
+                    ui.horizontal(|ui| {
+                        ui.label(format!("{} · {} words", list.name, list.words.len()));
+                        remove = ui.small_button("Remove").clicked();
+                    });
+                    changed |= remove;
+                    !remove
+                });
+            }
+            Vocabulary::Manual => {
+                self.known.settings.korean.marked.retain(|word| {
+                    let mut remove = false;
+                    ui.horizontal(|ui| {
+                        ui.label(word);
+                        remove = ui.small_button("Remove").clicked();
+                    });
+                    changed |= remove;
+                    !remove
+                });
+            }
+            Vocabulary::Names => {
+                self.names_page(ui, ctx);
+            }
+            _ => {
+                let knowledge = self.known.korean_merged.as_ref();
+                ui.label(format!(
+                    "{} known Korean headwords",
+                    knowledge.map_or(0, |k| k.words.values().filter(|s| s.is_known()).count())
+                ));
+                if self.vocabulary == Vocabulary::Overview {
+                    changed |= self.read_books_page(ui, true);
+                }
+            }
+        }
+        changed
     }
 
     fn levels_page(&mut self, ui: &mut egui::Ui) -> bool {
@@ -6401,14 +6680,17 @@ impl App {
         changed
     }
 
-    fn read_books_page(&mut self, ui: &mut egui::Ui) -> bool {
+    fn read_books_page(&mut self, ui: &mut egui::Ui, korean: bool) -> bool {
         let k = &mut self.known;
         let mut changed = false;
-        ui.strong(format!(
-            "Books read ({})",
-            fmt_int(k.settings.read.len() as u64)
-        ));
-        if !k.settings.read.is_empty() {
+        let count = k
+            .settings
+            .read
+            .iter()
+            .filter(|b| b.korean == korean)
+            .count();
+        ui.strong(format!("Books read ({})", fmt_int(count as u64)));
+        if count > 0 {
             ui.label(
                 RichText::new(
                     "Review or exclude individual words under Words learned from reading.",
@@ -6417,7 +6699,7 @@ impl App {
                 .small(),
             );
         }
-        if k.settings.read.is_empty() {
+        if count == 0 {
             ui.label(icons::rich(
                         ui,
                         RichText::new(format!("Mark a book read with {CHECK} in the Library to count its most frequent words as known."))
@@ -6430,7 +6712,7 @@ impl App {
                         .max_height(100.0)
                         .show(ui, |ui| {
                             ui.horizontal_wrapped(|ui| {
-                                for b in k.settings.read.iter().rev() {
+                                for b in k.settings.read.iter().rev().filter(|b| b.korean == korean) {
                                     let hover = if b.no_words {
                                         format!("None of its words counted as known, marked read {}. Click to unmark the book.", history::date(b.read))
                                     } else {
@@ -6471,10 +6753,10 @@ impl App {
     /// than the current ones.
     fn known_resegment_due(&self) -> bool {
         self.job.is_none()
-            && self
-                .prep
-                .as_ref()
-                .is_some_and(|p| p.known_words != self.known.settings.segmenter_words())
+            && self.prep.as_ref().is_some_and(|p| {
+                !p.segmenter_kind.is_korean()
+                    && p.known_words != self.known.settings.segmenter_words()
+            })
     }
 }
 
@@ -6556,7 +6838,11 @@ fn title_key(title: &str) -> String {
 /// when it exists on disk, its title matches an entry already in the Library,
 /// and its SHA-256 is not already in the Library (i.e. it is a different file
 /// with the same title).
-fn check_open_files(files: Vec<PathBuf>, library: &[ExistingBook]) -> Vec<CheckedFile> {
+fn check_open_files(
+    files: Vec<PathBuf>,
+    library: &[ExistingBook],
+    settings: &Settings,
+) -> Vec<CheckedFile> {
     let mut by_title: HashMap<String, Vec<usize>> = HashMap::new();
     let mut known_ids: HashSet<&str> = HashSet::with_capacity(library.len());
     for (i, e) in library.iter().enumerate() {
@@ -6577,16 +6863,34 @@ fn check_open_files(files: Vec<PathBuf>, library: &[ExistingBook]) -> Vec<Checke
             let Some(matches) = (!key.is_empty()).then(|| by_title.get(&key)).flatten() else {
                 return CheckedFile::Ready(path);
             };
-            if history::file_id(&path)
-                .ok()
-                .is_some_and(|id| known_ids.contains(id.as_str()))
-            {
+            let id = history::file_id(&path).ok();
+            if id.as_deref().is_some_and(|id| known_ids.contains(id)) {
+                return CheckedFile::Ready(path);
+            }
+            let input = settings.inputs_for(&path, id.as_deref());
+            let korean = input
+                .load(&path, None)
+                .map(|book| book.korean)
+                .unwrap_or_else(|_| {
+                    let from_package = std::fs::read(&path)
+                        .ok()
+                        .and_then(|bytes| hanstat::extract::epub::package(bytes).ok())
+                        .is_some_and(|pkg| pkg.korean);
+                    input.language.korean(from_package)
+                });
+            let existing: Vec<_> = matches
+                .iter()
+                .map(|&i| &library[i])
+                .filter(|entry| entry.korean == korean)
+                .cloned()
+                .collect();
+            if existing.is_empty() {
                 return CheckedFile::Ready(path);
             }
             CheckedFile::Conflict(TitleConflict {
                 path,
                 title,
-                existing: matches.iter().map(|&i| library[i].clone()).collect(),
+                existing,
             })
         })
         .collect()
@@ -6706,13 +7010,25 @@ impl App {
     /// The writing-style scale fitted to the rated books of the Library
     /// ([`style_scale`]).
     fn style_scale(&self) -> StyleScale {
+        self.style_scale_for(self.settings.library_korean)
+    }
+
+    fn style_scale_for(&self, korean: bool) -> StyleScale {
+        if korean {
+            return StyleScale::fit(
+                self.history
+                    .korean
+                    .iter()
+                    .filter_map(|e| self.style.store.get_for(&e.id, true).map(|r| r.score)),
+            );
+        }
         let key = (self.style.version, self.history.entries.len());
         if let Some((v, n, s)) = *self.style.scale_cache.borrow()
             && (v, n) == key
         {
             return s;
         }
-        let rated = self.style.store.current();
+        let rated = self.style.store.current_for(false);
         let scale = StyleScale::fit(
             self.history
                 .entries
@@ -6772,15 +7088,20 @@ impl App {
             }
             ui.add_space(4.0);
         }
-        let default_cpm = self.cpm();
         let r = self.report.as_ref().unwrap();
+        let korean = r.segmenter.is_korean();
+        let default_cpm = if korean { self.ko_cpm() } else { self.cpm() };
         // Writing style, while ratings are on: (rating, hover). Shown in the
         // difficulty tile, which it counts toward; a tile of its own when
         // nothing is marked known.
         let style_info: Option<(String, String)> = self.style_on().then(|| {
             let id = self.report_id.as_deref().unwrap_or("");
-            let scale = self.style_scale();
-            match self.style.store.get(id) {
+            let scale = self.style_scale_for(korean);
+            match self.style.store.get_for(id, korean) {
+                Some(s) if korean => (
+                    format!("{} · Korean prose", scale.pct(s.score)),
+                    format!("Prose rating {:.2}/9, compared with {} rated Korean books. Korean prose ratings are shown for comparison while calibration is pending.", s.score, scale.books),
+                ),
                 Some(s) => (
                     format!("{} · {}", scale.pct(s.score), s.label()),
                     format!(
@@ -6830,7 +7151,7 @@ impl App {
                 }
             });
         let ctx = ui.ctx().clone();
-        let mut analysis = (self.segmenter, self.encoding);
+        let mut analysis = (self.segmenter, self.book_input);
         let title = r
             .title
             .as_deref()
@@ -6917,7 +7238,9 @@ impl App {
                         Self::analysis_options(ui, &mut analysis, r.format == "TXT", &mut self.tab, &mut self.preferences, &mut self.settings_window);
             });
             let (included, sections) = (self.included.iter().filter(|x| **x).count(), self.included.len());
-            ui.label(format!(
+            if korean {
+                ui.label(format!("{} · Korean · {} of {} included", r.format, fmt_int(included as u64), plural(sections as u64, "section")));
+            } else { ui.label(format!(
                 "{} · {:?} Chinese (traditional-only chars: {}, simplified-only: {}) · {} of {} included",
                 r.format,
                 r.variant,
@@ -6925,17 +7248,30 @@ impl App {
                 fmt_int(r.simp_marks),
                 fmt_int(included as u64),
                 plural(sections as u64, "section")
-            ));
+            )); }
+            if let Some(edition) = self.report_id.as_deref().and_then(duru::by_hash) {
+                ui.horizontal_wrapped(|ui| {
+                    ui.hyperlink_to(format!("두루책방 · Level {}", edition.tier), edition.source());
+                    ui.weak(edition.credits);
+                });
+            }
             ui.add_space(8.0);
             use library_stats::{Tile, tile_grid};
             let once = |n| format!("{} occur{} only once", fmt_int(n), if n == 1 { "s" } else { "" });
-            let word_counts = "In 我喜欢你，你喜欢我, there are 6 words in total but only 3 unique words (我, 喜欢, 你). Repeated words count each time towards the total.";
+            let word_counts = if korean {
+                "Inflected forms count under their dictionary headwords. Particles and endings are tracked as grammar."
+            } else {
+                "In 我喜欢你，你喜欢我, there are 6 words in total but only 3 unique words (我, 喜欢, 你). Repeated words count each time towards the total."
+            };
             let mut overview_tiles = vec![
-                Tile::new("Chinese characters (total)", RichText::new(fmt_int(r.han_total)), once(r.han_hapax as u64)),
+                Tile::new(if korean { "Hangul syllables" } else { "Chinese characters (total)" }, RichText::new(fmt_int(r.han_total)), once(r.han_hapax as u64)),
                 Tile::new("Unique characters", RichText::new(fmt_int(r.han_unique as u64)), format!("{} needed for 99% coverage", fmt_int(r.char_coverage.iter().find(|c| c.percent == 99.0).map_or(0, |c| c.items as u64)))),
                 Tile::new("Total words", RichText::new(fmt_int(r.words_total)), format!("Segmenter: {}", r.segmenter.label())).hover(word_counts),
                 Tile::new("Unique words", RichText::new(fmt_int(r.words_unique as u64)), once(r.words_hapax as u64)).hover(word_counts),
             ];
+            if korean {
+                overview_tiles.push(Tile::new("Spacing units", RichText::new(fmt_int(r.eojeol.unwrap_or(0))), format!("{} Hanja", fmt_int(r.hanja.unwrap_or(0)))));
+            }
             let style_explain = |ui: &mut egui::Ui| {
                 if let Some((_, hover)) = &style_info {
                     ui.label(hover);
@@ -6947,6 +7283,14 @@ impl App {
                 overview_tiles.push(Tile::new("Writing style", RichText::new(value), "Against your Library: 50% is its median".to_owned()).info(&style_explain));
             }
             tile_grid(ui, overview_tiles);
+            if korean && !r.grammar.is_empty() {
+                ui.collapsing("Korean particles and endings", |ui| {
+                    for (form, count) in &r.grammar {
+                        let level = form.split_once(" / ").and_then(|(form, tag)| hanstat::korean::grammar_level(form, tag));
+                        ui.label(format!("{form}  ·  {}{}", fmt_int(*count as u64), level.map(|l| format!("  ·  Curriculum {l}")).unwrap_or_default()));
+                    }
+                });
+            }
             ui.add_space(10.0);
 
             if let Some(c) = &r.anki {
@@ -7059,7 +7403,7 @@ impl App {
                         );
                     };
                     tiles.push(Tile::new(
-                        "Difficulty for you",
+                        if korean { "Difficulty for you (provisional)" } else { "Difficulty for you" },
                         RichText::new(d.label()).color(difficulty_color(d)),
                         sub.replace('\n', " · "),
                     ).info(&explain));
@@ -7204,9 +7548,15 @@ impl App {
                 });
             self.package_dialog &= open;
         }
-        if analysis != (self.segmenter, self.encoding) {
-            let extract = analysis.1 != self.encoding;
-            (self.segmenter, self.encoding) = analysis;
+        if analysis != (self.segmenter, self.book_input) {
+            let extract = analysis.1 != self.book_input;
+            (self.segmenter, self.book_input) = analysis;
+            if extract && let Some(id) = &self.book_id {
+                self.settings.set_inputs_for(id, self.book_input);
+                if let Err(e) = self.settings.save() {
+                    self.set_error("settings", e);
+                }
+            }
             self.rerun(&ctx, extract);
         }
         if export_hbook && let Some(path) = self.path.clone() {
@@ -7529,7 +7879,12 @@ impl App {
         }
         let status = r.anki.as_ref().map(|c| &c.word_status);
         let total = r.words_total.max(1) as f64;
-        let marked = &*self.known.marked_set;
+        let korean = r.segmenter.is_korean();
+        let marked = if korean {
+            &self.known.korean_marked
+        } else {
+            &self.known.marked_set
+        };
         let sort_now = self.word_sort;
         let mut sort = None;
         // (word, mark) from a +/− click or A, applied after the table.
@@ -7655,6 +8010,9 @@ impl App {
                         0.0
                     }))
                     .column(Column::remainder().at_least(80.0));
+                if korean {
+                    table = table.column(Column::exact(fit(100.0)));
+                }
                 if moved && let Some(p) = pos {
                     table = table.scroll_to_row(p, None);
                 }
@@ -7712,6 +8070,13 @@ impl App {
                                 }
                             });
                         }
+                        if korean {
+                            h.col(|ui| {
+                                ui.strong("Curriculum").on_hover_text(
+                                    "National Institute of Korean Language vocabulary levels",
+                                );
+                            });
+                        }
                     })
                     .body(|body| {
                         body.rows(fit(ROW_H), rows.len(), |mut row| {
@@ -7765,6 +8130,15 @@ impl App {
                             row.col(|ui| {
                                 ui.label(w.chars().count().to_string());
                             });
+                            if korean {
+                                row.col(|ui| {
+                                    if let Some(level) = hanstat::korean::curriculum_level(w) {
+                                        ui.label(format!("Level {level}"));
+                                    } else {
+                                        ui.weak("Ungraded");
+                                    }
+                                });
+                            }
                             if row.response().clicked() {
                                 clicked = Some(row.index());
                             }
@@ -7795,6 +8169,16 @@ impl App {
 
     /// Mark `w` known (or unmark it) from the Words or Suggested words tab.
     fn mark_known(&mut self, w: &str, on: bool, ui: &egui::Ui) {
+        if self
+            .report
+            .as_ref()
+            .is_some_and(|r| r.segmenter.is_korean())
+        {
+            if self.known.settings.mark_korean(w, on) {
+                self.known_changed(ui.ctx());
+            }
+            return;
+        }
         if !self.known.settings.set_marked(w, on) {
             return;
         }
@@ -8022,6 +8406,11 @@ impl App {
     }
 
     fn suggestions_tab(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        let korean = self
+            .report
+            .as_ref()
+            .is_some_and(|r| r.segmenter.is_korean());
+        let saved_names = self.names_for(korean).len() as u64;
         ui.horizontal_wrapped(|ui| {
             ui.label("Review suggested names. Saved terms count as one word and are excluded from difficulty in every book.")
                 .on_hover_text("Preselected suggestions are already excluded from this book’s difficulty. Saving them also tells the analyser to count each name as one word.");
@@ -8070,10 +8459,10 @@ impl App {
                 "{} best {}{}",
                 fmt_int(guesses),
                 if guesses == 1 { "guess" } else { "guesses" },
-                if self.user_words.is_empty() {
+                if saved_names == 0 {
                     String::new()
                 } else {
-                    format!(" · {} added", plural(self.user_words.len() as u64, "name"))
+                    format!(" · {} added", plural(saved_names, "name"))
                 }
             ));
             ui.checkbox(&mut self.suggest_details, "Show details")
@@ -8106,8 +8495,16 @@ impl App {
         let mut toggles: Vec<String> = Vec::new();
         // (word, mark) from a +/− click, applied after the table.
         let mut mark: Option<(String, bool)> = None;
-        let marked = &*self.known.marked_set;
-        let merged = self.known.merged.as_deref();
+        let marked = if korean {
+            &self.known.korean_marked
+        } else {
+            &self.known.marked_set
+        };
+        let merged = if korean {
+            self.known.korean_merged.as_deref()
+        } else {
+            self.known.merged.as_deref()
+        };
         let sort_now = self.suggest_sort;
         let rows: Arc<Vec<usize>> = {
             use std::hash::{Hash, Hasher};
@@ -8533,7 +8930,21 @@ impl App {
                 });
             }
             ui.add_space(8.0);
-            if self.history.entries.is_empty() { return; }
+            let before = self.settings.library_korean;
+            ui.selectable_value(&mut self.settings.library_korean, false, "Chinese");
+            ui.selectable_value(&mut self.settings.library_korean, true, "Korean");
+            if before != self.settings.library_korean
+                && let Err(e) = self.settings.save()
+            {
+                self.set_error("settings", e);
+            }
+            if self.settings.library_korean && self.history_tab == HistTab::Books
+                && ui.button("Graded books…").clicked()
+            {
+                self.duru.open = true;
+            }
+            let rows = self.history.rows(self.settings.library_korean);
+            if rows.is_empty() { return; }
             if self.history_tab != HistTab::Stats {
                 let r = ui.add(
                     egui::TextEdit::singleline(&mut self.library_filter)
@@ -8559,17 +8970,17 @@ impl App {
             }
             if self.history_tab == HistTab::Books {
                 ui.menu_button(icons::rich(ui, format!("More {CARET_DOWN}")), |ui| {
-                    if ui.add_enabled(!self.image_busy() && !self.history.entries.is_empty(), egui::Button::new("Export library image (PNG)…")).clicked() {
+                    if ui.add_enabled(!self.image_busy(), egui::Button::new("Export library image (PNG)…")).clicked() {
                         self.export_image(ctx, png_report::ImageExport::Library);
                         ui.close();
                     }
                 let can = self
                     .history
-                    .entries
+                    .rows(self.settings.library_korean)
                     .iter()
                     .filter(|e| self.exists.get(&e.path))
                     .count();
-                let missing = self.history.entries.len() - can;
+                let missing = self.history.rows(self.settings.library_korean).len() - can;
                 let mut hover = String::from(
                     "Analyse every book in the Library again in the background, with the current known words, user dictionary and settings, \
                      each with the sections and segmenter it was last analysed with. \
@@ -8615,10 +9026,14 @@ impl App {
             }
         }
         ui.separator();
-        if self.history.entries.is_empty() {
+        if self.history.rows(self.settings.library_korean).is_empty() {
             ui.vertical_centered(|ui| {
                 ui.add_space(ui.available_height() * 0.32);
-                ui.heading("Your library is empty");
+                ui.heading(if self.settings.library_korean {
+                    "No Korean books"
+                } else {
+                    "No Chinese books"
+                });
                 ui.add_space(10.0);
                 if home::primary(ui, &format!("{FOLDER_OPEN}  Add books…")).clicked() {
                     self.open_dialog(ctx);
@@ -8703,7 +9118,7 @@ impl App {
                     .removed
                     .as_mut()
                     .and_then(|r| r.entries.iter_mut().find(|(_, e)| e.id == *id));
-                let kept = self.history.entries.iter().any(|e| e.id == *id) || pending.is_some();
+                let kept = self.history.find(id).is_some() || pending.is_some();
                 if let Some((_, entry)) = pending {
                     entry.path.clone_from(path);
                 }
@@ -8900,12 +9315,22 @@ fn info_button(ui: &mut egui::Ui, content: impl FnOnce(&mut egui::Ui)) -> egui::
 impl App {
     /// The library of the books `have` (with a profile), folded as the
     /// known words need.
+    fn library_knowledge(&self) -> Option<&Arc<anki::Knowledge>> {
+        if self.settings.library_korean {
+            self.known.korean_merged.as_ref()
+        } else {
+            self.known.merged.as_ref()
+        }
+    }
+
     fn lib_key(&self, have: Vec<String>) -> LibKey {
         LibKey {
-            fold: plan::Library::fold_for(
-                self.known.merged.as_deref(),
-                self.anki.settings.match_across_scripts,
-            ),
+            korean: self.settings.library_korean,
+            fold: !self.settings.library_korean
+                && plan::Library::fold_for(
+                    self.known.merged.as_deref(),
+                    self.anki.settings.match_across_scripts,
+                ),
             skip_hapax: self.settings.skip_hapax,
             ids: have,
             version: self.profiles_version,
@@ -8914,15 +9339,18 @@ impl App {
 
     /// History ids of the books that have a profile.
     fn plan_have(&mut self) -> Vec<String> {
-        let key = (self.profiles_version, self.history.entries.len());
+        let rows = self.history.rows(self.settings.library_korean);
+        let key = (
+            self.settings.library_korean,
+            self.profiles_version,
+            rows.len(),
+        );
         if let Some((k, ids)) = &self.plan.have
             && *k == key
         {
             return ids.clone();
         }
-        let ids: Vec<String> = self
-            .history
-            .entries
+        let ids: Vec<String> = rows
             .iter()
             .filter(|e| {
                 let path = self.history.profile(&e.id);
@@ -8937,7 +9365,7 @@ impl App {
     /// History ids of the DuChinese imports the reading path leaves out
     /// ([`plan::Settings::duchinese_out`]).
     fn plan_du_out(&mut self) -> HashSet<String> {
-        if !self.du_ready() {
+        if self.settings.library_korean || !self.du_ready() {
             return HashSet::new();
         }
         let out = self.plan.settings.duchinese_out;
@@ -8969,7 +9397,11 @@ impl App {
     /// History ids of the books with a profile but no [`profile::Positions`]
     /// file beside it (analysed before they were kept).
     fn plan_no_positions(&mut self) -> HashSet<String> {
-        let key = (self.profiles_version, self.history.entries.len());
+        let key = (
+            self.settings.library_korean,
+            self.profiles_version,
+            self.history.rows(self.settings.library_korean).len(),
+        );
         if let Some((k, ids)) = &self.plan.no_positions
             && *k == key
         {
@@ -9003,7 +9435,7 @@ impl App {
         let old = self.plan.lib.clone();
         let titles: HashMap<&str, &str> = self
             .history
-            .entries
+            .rows(inputs.lib.korean)
             .iter()
             .map(|e| (e.id.as_str(), e.title.as_str()))
             .collect();
@@ -9018,7 +9450,7 @@ impl App {
                 )
             })
             .collect();
-        let k = self.known.merged.clone();
+        let k = self.library_knowledge().cloned();
         let read_counts = self.across.counts.clone();
         let history_path = History::path();
         let cancel = Arc::new(AtomicBool::new(false));
@@ -9174,87 +9606,7 @@ impl App {
     /// Once confirmed, one file is opened as usual; of several, all but the
     /// last are analysed in the background and recorded in the History, then
     /// the last is opened, so the book shown is the last one analysed.
-    /// Open or add `files`: Korean EPUBs are added to the Library as they
-    /// are (read, not analysed; one alone opens in the reader), the rest are
-    /// analysed ([`App::open_analysed_files`]). Telling them apart reads
-    /// each EPUB's package document, so it is done on a thread.
     fn open_files(&mut self, files: Vec<PathBuf>, ctx: &egui::Context) {
-        if files.is_empty() {
-            return;
-        }
-        if self.sorting_open.is_some() || self.pending_open.is_some() {
-            self.toast = Some((
-                "Still opening the books chosen before.".into(),
-                ctx.input(|i| i.time) + 4.0,
-            ));
-            return;
-        }
-        let books_dir = self.history.books();
-        let (tx, rx) = channel();
-        let c = ctx.clone();
-        std::thread::spawn(move || {
-            let sorted = files
-                .into_iter()
-                .map(|f| sort_open_file(&books_dir, f))
-                .collect();
-            let _ = tx.send(sorted);
-            c.request_repaint();
-        });
-        self.sorting_open = Some(rx);
-    }
-
-    /// Take in the sorted files: record the Korean books, analyse the rest.
-    fn poll_sorting_open(&mut self, ctx: &egui::Context) {
-        let Some(rx) = &self.sorting_open else { return };
-        let sorted = match rx.try_recv() {
-            Ok(s) => s,
-            Err(TryRecvError::Empty) => return,
-            Err(TryRecvError::Disconnected) => {
-                self.sorting_open = None;
-                return;
-            }
-        };
-        self.sorting_open = None;
-        let mut others = Vec::new();
-        let mut korean: Vec<history::Entry> = Vec::new();
-        for f in sorted {
-            match f {
-                SortedFile::Korean(e) => korean.push(*e),
-                SortedFile::Other(p) => others.push(p),
-                SortedFile::Failed(e) => self.set_error("open", e),
-            }
-        }
-        for e in &korean {
-            if let Err(err) = self.history.record_korean(e.clone()) {
-                self.history_error = Some(err);
-            }
-        }
-        if !korean.is_empty() {
-            self.profiles_version += 1;
-        }
-        match (korean.as_slice(), others.is_empty()) {
-            // One Korean book alone: read it.
-            ([e], true) => match reader::Reader::open(&e.path, Some(&e.id), false, ctx) {
-                Ok(r) => self.reader = Some(r),
-                Err(err) => self.set_error("reader", err),
-            },
-            ([], _) => {}
-            (k, _) => {
-                self.toast = Some((
-                    format!(
-                        "Added {} to the Library",
-                        plural(k.len() as u64, "Korean book")
-                    ),
-                    ctx.input(|i| i.time) + 4.0,
-                ));
-            }
-        }
-        self.open_analysed_files(others, ctx);
-    }
-
-    /// Open `files` to be analysed (Chinese books), asking first about any
-    /// that would replace a Library book.
-    fn open_analysed_files(&mut self, files: Vec<PathBuf>, ctx: &egui::Context) {
         if files.is_empty() {
             return;
         }
@@ -9277,7 +9629,7 @@ impl App {
             ));
             return;
         }
-        if self.history.entries.is_empty() {
+        if self.history.all().next().is_none() {
             let ready = files
                 .into_iter()
                 .map(|path| OpenFile {
@@ -9290,11 +9642,11 @@ impl App {
         }
         let library: Vec<ExistingBook> = self
             .history
-            .entries
-            .iter()
+            .all()
             .map(|e| ExistingBook {
                 id: e.id.clone(),
                 title: e.title.clone(),
+                korean: e.stats.language.is_korean(),
                 format: e.stats.format.clone(),
                 han_total: e.stats.han_total,
                 analysed: e.analysed,
@@ -9303,8 +9655,9 @@ impl App {
             .collect();
         let (tx, rx) = channel();
         let ctx = ctx.clone();
+        let settings = self.settings.clone();
         std::thread::spawn(move || {
-            let checked = check_open_files(files, &library);
+            let checked = check_open_files(files, &library, &settings);
             let _ = tx.send(checked);
             ctx.request_repaint();
         });
@@ -9501,7 +9854,7 @@ impl App {
     fn replace_library_books(&mut self, old_ids: &[String], new_id: &str, ctx: &egui::Context) {
         let old_ids: Vec<String> = old_ids
             .iter()
-            .filter(|id| id.as_str() != new_id && self.history.entries.iter().any(|e| e.id == **id))
+            .filter(|id| id.as_str() != new_id && self.history.find(id).is_some())
             .cloned()
             .collect();
         if old_ids.is_empty() {
@@ -9595,8 +9948,7 @@ impl App {
         let abs = std::path::absolute(&path).unwrap_or_else(|_| path.clone());
         let sections = self
             .history
-            .entries
-            .iter()
+            .all()
             .find(|e| e.path == abs)
             .and_then(|e| e.sections.clone());
         BatchItem {
@@ -9634,8 +9986,10 @@ impl App {
     fn recalculate_library(&mut self, selected: Option<&BTreeSet<String>>, ctx: &egui::Context) {
         let todo: Vec<BatchItem> = self
             .history
-            .entries
-            .iter()
+            .all()
+            .filter(|e| {
+                selected.is_some() || e.stats.language.is_korean() == self.settings.library_korean
+            })
             .filter(|e| selected.is_none_or(|ids| ids.contains(&e.id)))
             .filter(|e| e.path.is_file())
             .map(Self::library_item)
@@ -9655,9 +10009,16 @@ impl App {
     /// (for the segmenter and for coverage) and the settings, as a digest.
     /// `None` while the Anki cards are still being read, when a row could not
     /// be computed right.
-    fn lang_inputs(&mut self) -> Option<Inputs> {
+    fn lang_inputs(&mut self, korean: bool) -> Option<Inputs> {
         use sha2::{Digest, Sha256};
-        let (user_words, anki, known) = (&self.user_words, &self.anki, &self.known);
+        let anki = &self.anki;
+        let known = &self.known;
+        let (user_words, merged) = if korean {
+            (&known.settings.korean.names, &known.korean_merged)
+        } else {
+            (&self.user_words, &known.merged)
+        };
+        let slot = usize::from(korean);
         let anki_pending = anki.rx.is_some()
             || anki.dirty
             || (anki.settings.enabled
@@ -9667,34 +10028,32 @@ impl App {
             return None;
         }
         // Character folding changes a book's character counts.
-        let fold = anki.settings.match_across_scripts;
+        let fold = !korean && anki.settings.match_across_scripts;
+        let llm = !korean && self.settings.llm_segmentation;
         // Asked every second: made again only when what it is made from changed.
         let quick = {
             use std::hash::{Hash, Hasher};
             let mut h = std::hash::DefaultHasher::new();
             user_words.hash(&mut h);
-            for l in &known.settings.lists {
-                l.words.hash(&mut h);
+            if !korean {
+                for l in &known.settings.lists {
+                    l.words.hash(&mut h);
+                }
             }
-            (
-                self.settings.skip_hapax,
-                self.settings.llm_segmentation,
-                fold,
-            )
-                .hash(&mut h);
+            (self.settings.skip_hapax, llm, fold).hash(&mut h);
             h.finish()
         };
-        if let Some((q, m, i)) = &self.inputs_memo
-            && *q == quick
-            && match (m, &known.merged) {
+        if let Some(memo) = &self.inputs_memo[slot]
+            && memo.quick == quick
+            && match (&memo.knowledge, merged) {
                 (Some(a), Some(b)) => Arc::ptr_eq(a, b),
                 (None, None) => true,
                 _ => false,
             }
         {
-            return Some(i.clone());
+            return Some(memo.inputs.clone());
         }
-        let knowledge = match &known.merged {
+        let knowledge = match merged {
             None => String::new(),
             Some(k) => match self.auto.knowledge.iter().find(|(a, _)| Arc::ptr_eq(a, k)) {
                 Some((_, d)) => d.clone(),
@@ -9721,21 +10080,24 @@ impl App {
         };
         let mut h = Sha256::new();
         text(&mut h, env!("HANSTAT_LIBRARY_FINGERPRINT"));
+        if korean {
+            text(
+                &mut h,
+                &hanstat::segment::model_identity(SegmenterKind::Kiwi),
+            );
+        }
         h.update([u8::from(fold)]);
-        text(
-            &mut h,
-            if self.settings.llm_segmentation {
-                hanstat::seg_llm::method()
-            } else {
-                ""
-            },
-        );
+        text(&mut h, if llm { hanstat::seg_llm::method() } else { "" });
         h.update((user_words.len() as u64).to_le_bytes());
         for w in user_words {
             text(&mut h, w);
         }
         // Word lists join the segmenter's tokens.
-        let seg = known.settings.segmenter_words();
+        let seg = if korean {
+            Vec::new()
+        } else {
+            known.settings.segmenter_words()
+        };
         h.update((seg.len() as u64).to_le_bytes());
         for w in &seg {
             text(&mut h, w);
@@ -9749,8 +10111,16 @@ impl App {
             analysis,
             coverage: hex(h),
         };
-        self.inputs_memo = Some((quick, known.merged.clone(), inputs.clone()));
+        self.inputs_memo[slot] = Some(InputsMemo {
+            quick,
+            knowledge: merged.clone(),
+            inputs: inputs.clone(),
+        });
         Some(inputs)
+    }
+
+    fn all_inputs(&mut self) -> Option<[Inputs; 2]> {
+        Some([self.lang_inputs(false)?, self.lang_inputs(true)?])
     }
 
     /// Analyse again, in the background, the Library books whose rows were
@@ -9765,7 +10135,7 @@ impl App {
         }
         self.auto.next_scan = now + 1.0;
         // As start_batch takes them, so the two compare.
-        let inputs = self.lang_inputs();
+        let inputs = self.all_inputs();
         if inputs != self.auto.seen {
             self.auto.seen = inputs.clone();
             self.auto.changed_at = now;
@@ -9783,7 +10153,7 @@ impl App {
         if self.batch.is_some() || self.job.is_some() {
             return;
         }
-        let Some(d) = inputs else {
+        let Some(inputs) = inputs else {
             return;
         };
         let wait = self.auto.changed_at + AUTO_REFRESH_DELAY - now;
@@ -9791,23 +10161,24 @@ impl App {
             ctx.request_repaint_after(std::time::Duration::from_secs_f64(wait.min(1.0)));
             return;
         }
-        if self.auto.paused.as_ref() == Some(&d) {
+        if self.auto.paused.as_ref() == Some(&inputs) {
             return;
         }
         self.auto.paused = None;
-        let no_positions = self.plan_no_positions();
         let open = self.book_id.as_deref();
         // Rows of which only the known words changed first: they take
         // milliseconds each, the others an analysis.
         let (mut todo, mut full) = (Vec::new(), Vec::new());
-        for e in &self.history.entries {
-            if Some(e.id.as_str()) == open || self.auto.failed.get(&e.path) == Some(&d) {
+        for e in self.history.all() {
+            let d = &inputs[usize::from(e.stats.language.is_korean())];
+            if Some(e.id.as_str()) == open || self.auto.failed.get(&e.path) == Some(d) {
                 continue;
             }
             if e.inputs == d.joined() {
                 // Analysed before word positions were kept: again, which
                 // mostly reads the analysis cache.
-                if no_positions.contains(&e.id) && e.path.is_file() {
+                let path = self.history.positions(&e.id);
+                if !hanstat::saver::is_pending(&path) && !path.is_file() && e.path.is_file() {
                     full.push(Self::library_item(e));
                 }
                 continue;
@@ -9845,7 +10216,9 @@ impl App {
         let words = self.user_words.clone();
         let known_words = self.known.settings.segmenter_words();
         let knowledge = self.known.merged.clone();
-        let inputs = self.lang_inputs();
+        let korean_knowledge = self.known.korean_merged.clone();
+        let korean_names = self.known.settings.korean.names.clone();
+        let inputs = self.all_inputs();
         let thread_inputs = inputs.clone();
         let cache = self.cache.clone();
         let skip_hapax = self.settings.skip_hapax;
@@ -9853,13 +10226,13 @@ impl App {
         let fold_chars = self.fold_chars();
         let history_path = History::path();
         let books_dir = self.history.books();
+        let settings = self.settings.clone();
         let profile_writes = self.profile_writes.clone();
         // Books opened again keep the sections chosen for them, found by id
         // (the entry's path is the Library's copy, not the file opened).
         let saved_sections: HashMap<String, Vec<bool>> = if mode == BatchMode::Open {
             self.history
-                .entries
-                .iter()
+                .all()
                 .filter_map(|e| e.sections.clone().map(|s| (e.id.clone(), s)))
                 .collect()
         } else {
@@ -9895,12 +10268,19 @@ impl App {
                     saved_sections.get(&id).cloned()
                 });
                 if let Some(e) = refresh.and_then(|e| {
+                    let korean = e.stats.language.is_korean();
                     coverage_only(
                         &e,
-                        knowledge.as_deref(),
+                        if korean {
+                            korean_knowledge.as_deref()
+                        } else {
+                            knowledge.as_deref()
+                        },
                         skip_hapax,
                         &history_path,
-                        thread_inputs.as_ref(),
+                        thread_inputs
+                            .as_ref()
+                            .map(|inputs| &inputs[usize::from(korean)]),
                     )
                 }) {
                     let _ = tx.send(BatchMsg::Book(Box::new(e), false, Vec::new()));
@@ -9909,9 +10289,11 @@ impl App {
                 }
                 let res = profile::analyse_file_ext(
                     &path,
+                    settings.inputs_for(&path, None),
                     kind,
                     sections.as_deref(),
                     &words,
+                    &korean_names,
                     &known_words,
                     analyze::AnalysisOptions { llm_review },
                     cache.as_ref(),
@@ -9924,7 +10306,11 @@ impl App {
                         .ok_or_else(|| format!("cannot read {}", path.display()))?;
                     let mut r = a.report;
                     let names: HashSet<String> = a.names.into_iter().collect();
-                    if let Some(k) = &knowledge {
+                    if let Some(k) = if r.segmenter.is_korean() {
+                        &korean_knowledge
+                    } else {
+                        &knowledge
+                    } {
                         r.anki = Some(BookCoverage::compute(
                             k,
                             &r.char_freq,
@@ -9985,7 +10371,7 @@ impl App {
                             sections: Some(r.sections.iter().map(|s| s.included).collect()),
                             inputs: thread_inputs
                                 .as_ref()
-                                .map(Inputs::joined)
+                                .map(|inputs| inputs[usize::from(r.segmenter.is_korean())].joined())
                                 .unwrap_or_default(),
                             stats: history::Stats::from_report(&r),
                         },
@@ -10033,15 +10419,13 @@ impl App {
                 BatchMsg::Book(e, changed, replace) => books_done.push((e, changed, replace)),
                 BatchMsg::Failed(label, path, e) => {
                     if mode == BatchMode::Auto
-                        && let Some(d) = self
-                            .history
-                            .entries
-                            .iter()
-                            .any(|x| x.path == path)
-                            .then(|| b.inputs.clone())
-                            .flatten()
+                        && let Some(entry) = self.history.all().find(|x| x.path == path)
+                        && let Some(inputs) = &b.inputs
                     {
-                        self.auto.failed.insert(path, d);
+                        self.auto.failed.insert(
+                            path,
+                            inputs[usize::from(entry.stats.language.is_korean())].clone(),
+                        );
                     }
                     b.failed.push(format!("{label}: {e}"));
                 }
@@ -10308,7 +10692,7 @@ impl App {
         let have_set: HashSet<&str> = have.iter().map(String::as_str).collect();
         let missing: Vec<(String, PathBuf)> = self
             .history
-            .entries
+            .rows(self.settings.library_korean)
             .iter()
             .filter(|e| !have_set.contains(e.id.as_str()) && !du_out.contains(&e.id))
             .map(|e| (e.title.clone(), e.path.clone()))
@@ -10325,11 +10709,11 @@ impl App {
         };
         let by_id_map: HashMap<&str, &history::Entry> = self
             .history
-            .entries
+            .rows(self.settings.library_korean)
             .iter()
             .map(|e| (e.id.as_str(), e))
             .collect();
-        let k = self.known.merged.clone();
+        let k = self.library_knowledge().cloned();
         let all_series: Arc<std::collections::BTreeMap<String, hanstat::series::Meta>> = {
             let rev = book_series::revision();
             let id = egui::Id::unique("plan_book_series_all");
@@ -10359,7 +10743,7 @@ impl App {
                 })
                 .cloned()
                 .collect(),
-            manual: st.manual_order().cloned(),
+            manual: st.manual_order(self.settings.library_korean).cloned(),
             offsets,
             // Not in the other mode, where places don't count: no replanning
             // after each page read.
@@ -10410,7 +10794,11 @@ impl App {
                 self.start_plan(inputs, ctx);
             }
         }
-        let entries: Vec<&history::Entry> = self.history.entries.iter().collect();
+        let entries: Vec<&history::Entry> = self
+            .history
+            .rows(self.settings.library_korean)
+            .iter()
+            .collect();
 
         let mut act: Option<PlanAction> = None;
         // Books without word data.
@@ -10454,7 +10842,12 @@ impl App {
                     .map(|e| (id.clone(), e.title.clone()))
             })
             .collect();
-        let Some(res) = &self.plan.result else {
+        let Some(res) = self
+            .plan
+            .result
+            .as_ref()
+            .filter(|r| r.key.korean == self.settings.library_korean)
+        else {
             ui.add_space(20.0);
             ui.vertical_centered(|ui| {
                 ui.label(
@@ -10635,7 +11028,7 @@ impl App {
         ui.add_space(4.0);
 
         let style_scores: HashMap<&str, f32> = if style_on {
-            self.style.store.current()
+            self.style.store.current_for(self.settings.library_korean)
         } else {
             HashMap::new()
         };
@@ -11013,7 +11406,7 @@ impl App {
                     .collect();
                 let j = (i as isize + d) as usize;
                 ids.swap(i, j);
-                st.set_manual_order(ids);
+                st.set_manual_order(self.settings.library_korean, ids);
             }
             PlanAction::LeaveOut(id) => {
                 if !st.left_out.contains(&id) {
@@ -11026,7 +11419,7 @@ impl App {
                 self.open_read_dialog(&id);
             }
             PlanAction::Optimise => {
-                st.clear_manual_order();
+                st.clear_manual_order(self.settings.library_korean);
             }
             PlanAction::SaveList(i) => {
                 save_settings = false;
@@ -11075,7 +11468,7 @@ impl App {
                 let du_out = self.plan_du_out();
                 let todo: Vec<BatchItem> = self
                     .history
-                    .entries
+                    .rows(self.settings.library_korean)
                     .iter()
                     .filter(|e| !have.contains(&e.id) || no_positions.contains(&e.id))
                     .filter(|e| !du_out.contains(&e.id))
@@ -11772,6 +12165,7 @@ mod sort_tests {
         let library = vec![ExistingBook {
             id: orig_id,
             title: "三体".into(),
+            korean: false,
             format: "TXT".into(),
             han_total: 5,
             analysed: 100,
@@ -11787,6 +12181,7 @@ mod sort_tests {
                 missing.clone(),
             ],
             &library,
+            &Settings::default(),
         );
 
         // Identical file (same SHA-256): no conflict.
@@ -11814,6 +12209,7 @@ mod sort_tests {
         let existing = |id: &str, title: &str| ExistingBook {
             id: id.into(),
             title: title.into(),
+            korean: false,
             format: "EPUB".into(),
             han_total: 100,
             analysed: 1,

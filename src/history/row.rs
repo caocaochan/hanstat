@@ -41,8 +41,7 @@ impl Entry {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Stats {
     pub format: String,
-    /// Chinese for an analysed book; Korean for a Korean book, which is read
-    /// but not analysed (its counts are zero and not shown). Japanese rows,
+    /// Chinese or Korean. Japanese rows,
     /// recorded by earlier builds, are dropped when the Library is read
     /// (`History::load_from`).
     #[serde(default)]
@@ -110,10 +109,19 @@ impl Stats {
     /// From the report the Overview shows.
     pub fn from_report(r: &Report) -> Stats {
         let known = r.anki.as_ref().map(Known::from_coverage);
+        let korean = r.segmenter.is_korean();
         Stats {
             format: r.format.to_owned(),
-            language: RowLanguage::default(),
-            variant: format!("{:?}", r.variant),
+            language: if korean {
+                RowLanguage::korean()
+            } else {
+                RowLanguage::default()
+            },
+            variant: if korean {
+                String::new()
+            } else {
+                format!("{:?}", r.variant)
+            },
             segmenter: r.segmenter.label().to_owned(),
             sections_included: r.sections.iter().filter(|s| s.included).count(),
             sections_total: r.sections.len(),

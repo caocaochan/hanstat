@@ -191,14 +191,13 @@ pub struct Settings {
     pub left_out: Vec<String>,
     /// DuChinese imports kept off the path altogether.
     pub duchinese_out: DuChineseOut,
-    /// The reading order set by hand (History ids), under the key
-    /// [`MANUAL_KEY`] (files from builds that also read Korean and Japanese
-    /// books kept one per language); without one the planner orders the books.
+    /// The reading order set by hand (History ids), one per language.
     pub manual: HashMap<String, Vec<String>>,
 }
 
-/// The key of the hand-set order in [`Settings::manual`].
-const MANUAL_KEY: &str = "Chinese";
+fn manual_key(korean: bool) -> &'static str {
+    if korean { "Korean" } else { "Chinese" }
+}
 
 impl Default for Settings {
     fn default() -> Self {
@@ -266,16 +265,16 @@ impl Settings {
     }
 
     /// The hand-set order, if any.
-    pub fn manual_order(&self) -> Option<&Vec<String>> {
-        self.manual.get(MANUAL_KEY)
+    pub fn manual_order(&self, korean: bool) -> Option<&Vec<String>> {
+        self.manual.get(manual_key(korean))
     }
 
-    pub fn set_manual_order(&mut self, ids: Vec<String>) {
-        self.manual.insert(MANUAL_KEY.to_owned(), ids);
+    pub fn set_manual_order(&mut self, korean: bool, ids: Vec<String>) {
+        self.manual.insert(manual_key(korean).to_owned(), ids);
     }
 
-    pub fn clear_manual_order(&mut self) {
-        self.manual.remove(MANUAL_KEY);
+    pub fn clear_manual_order(&mut self, korean: bool) {
+        self.manual.remove(manual_key(korean));
     }
 }
 

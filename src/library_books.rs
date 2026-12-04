@@ -247,13 +247,11 @@ impl Data<'_> {
         let r = self.reading.get(&e.id);
         let num = |x: u64| Val::Num(x as f64);
         let opt = |x: Option<f64>| x.map_or(Val::None, Val::Num);
-        // A Korean book is read, not analysed: nothing counted. Its reading
-        // time is from the reader's syllable count, once it has one.
         if s.language.is_korean() {
             match c {
                 HistCol::Language => return Val::Choice("한국어".to_owned(), 1.0),
                 HistCol::Time => {
-                    return match r.map_or(0, |r| r.letters) {
+                    return match s.han_total.max(r.map_or(0, |r| r.letters)) {
                         0 => Val::None,
                         n => Val::Num(n as f64 / self.ko_cpm / 60.0),
                     };
@@ -270,7 +268,11 @@ impl Data<'_> {
                 | HistCol::Unknown
                 | HistCol::KnownChars
                 | HistCol::Segmenter
-                | HistCol::Sections => return Val::None,
+                | HistCol::Sections
+                    if s.segmenter.is_empty() =>
+                {
+                    return Val::None;
+                }
                 _ => {}
             }
         }
@@ -782,20 +784,24 @@ impl App {
         }
         let (col, desc) = self.history_sort;
         let style_scores: HashMap<&str, f32> = if style_on {
-            self.style.store.current()
+            self.style.store.current_for(self.settings.library_korean)
         } else {
             HashMap::new()
         };
         let style_scale = self.style_scale();
         let style_off: HashMap<&str, f64> = self
             .history
-            .entries
+            .rows(self.settings.library_korean)
             .iter()
             .map(|e| (e.id.as_str(), self.style_offset(&e.id)))
             .collect();
         let reading = self.columns.reading();
         let cols = &self.columns.cols;
-        let all: Vec<&history::Entry> = self.history.all().collect();
+        let all: Vec<&history::Entry> = self
+            .history
+            .rows(self.settings.library_korean)
+            .iter()
+            .collect();
         let entries = all.as_slice();
         // Which columns need what: work is only done for those in use.
         let used = |c: HistCol| cols.is_shown(c) || cols.filter(c).is_some() || col == c;
@@ -1156,7 +1162,10 @@ impl App {
                     for (c, _) in shown.iter().copied().chain([(HistCol::Read, mark_col)]) {
                         h.col(|ui| {
                             let name = cols.name(c);
+                            let korean = self.settings.library_korean;
                             let hover = match c {
+                                HistCol::Chars if korean => "Hangul syllables in the included sections".to_owned(),
+                                HistCol::Difficulty if korean => "Provisional difficulty based on Korean lemma coverage".to_owned(),
                                 HistCol::Field(_) => {
                                     let ty = cols.field(match c {
                                         HistCol::Field(id) => id,
@@ -1169,7 +1178,11 @@ impl App {
                                 }
                                 c => lc::hover(c).to_owned(),
                             };
-                            let label = if c == HistCol::Read { "Read" } else { name.as_str() };
+                            let label = match c {
+                                HistCol::Read => "Read",
+                                HistCol::Chars if korean => "Hangul syllables",
+                                _ => name.as_str(),
+                            };
                             if let Some(s) = sort_header(ui, label, &hover, c, (col, desc), c.first_desc(&cols.fields)) {
                                 acts.push(Act::Sort(s));
                             }
@@ -1721,9 +1734,9 @@ fn book_cell(
     }
     ui.add_space(6.0);
     let korean = s.language.is_korean();
-    let mut hover = if korean {
+    let mut hover = if korean && s.segmenter.is_empty() {
         format!(
-            "{}\n{} · Korean: read in the reader, not analysed",
+            "{}\n{} · Korean analysis pending",
             e.path.display(),
             s.format
         )
@@ -1772,12 +1785,7 @@ fn book_cell(
         ui.add_space(((ui.available_height() - height) / 2.0).max(0.0));
         if there {
             if ui.link(&e.title).on_hover_text(hover).clicked() {
-                // A Korean book has no Overview: it opens in the reader.
-                acts.push(if korean {
-                    Act::Read(e.path.clone(), e.id.clone(), false)
-                } else {
-                    Act::Open(e.path.clone())
-                });
+                acts.push(Act::Open(e.path.clone()));
             }
         } else {
             ui.label(RichText::new(&e.title).weak())
@@ -1833,8 +1841,7 @@ fn cell(
         HistCol::Language if s.language.is_korean() => {
             ui.label("한국어");
         }
-        // Not analysed: nothing to show, nothing to rate.
-        HistCol::Style | HistCol::Sections if s.language.is_korean() => {
+        HistCol::Style | HistCol::Sections if s.language.is_korean() && s.segmenter.is_empty() => {
             ui.label(dash());
         }
         HistCol::Language => {

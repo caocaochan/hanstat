@@ -141,6 +141,14 @@ struct Section {
     words: Vec<u32>,
     unglued: Vec<u32>,
     foreign_words: Vec<u32>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    grammar: Vec<u32>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    proper_names: Vec<u32>,
+    #[serde(default)]
+    eojeol: u64,
+    #[serde(default)]
+    hanja: u64,
 }
 
 /// Gives each distinct string a number, in order of first use.
@@ -199,6 +207,10 @@ fn pack(
                 words: it.pairs(&s.words),
                 unglued: it.pairs(&s.unglued),
                 foreign_words: it.pairs(&s.foreign_words),
+                grammar: it.pairs(&s.grammar),
+                proper_names: it.pairs(&s.proper_names),
+                eojeol: s.eojeol,
+                hanja: s.hanja,
             }
         })
         .collect();
@@ -237,6 +249,10 @@ fn unpack(e: Entry) -> Option<CachedAnalysis> {
                 words: pairs(&s.words)?,
                 unglued: pairs(&s.unglued)?,
                 foreign_words: pairs(&s.foreign_words)?,
+                grammar: pairs(&s.grammar)?,
+                proper_names: pairs(&s.proper_names)?,
+                eojeol: s.eojeol,
+                hanja: s.hanja,
                 numbers: s.numbers,
                 norm: s.norm.clone(),
                 paragraphs: s.paragraphs,
@@ -422,6 +438,7 @@ mod tests {
         Book {
             title: None,
             format: "TXT",
+            korean: false,
             sections: sections
                 .iter()
                 .map(|ps| Section {

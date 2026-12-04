@@ -713,10 +713,22 @@ impl Server {
 
     /// Send a non-streaming `/v1/chat/completions` JSON request and parse the JSON response.
     pub(crate) fn chat_json(&self, req: &serde_json::Value) -> Result<serde_json::Value, String> {
+        self.post_json("/v1/chat/completions", req)
+    }
+
+    pub(crate) fn token_count(&self, text: &str) -> Result<usize, String> {
+        self.post_json("/tokenize", &serde_json::json!({ "content": text }))?
+            .get("tokens")
+            .and_then(serde_json::Value::as_array)
+            .map(Vec::len)
+            .ok_or_else(|| "llama.cpp did not return tokens".to_owned())
+    }
+
+    fn post_json(&self, path: &str, req: &serde_json::Value) -> Result<serde_json::Value, String> {
         let body = serde_json::to_vec(req).unwrap();
         let (status, text) = self
             .agent
-            .post(format!("{}/v1/chat/completions", self.url))
+            .post(format!("{}{path}", self.url))
             .header("Content-Type", "application/json")
             .send(&body[..])
             .and_then(|mut r| Ok((r.status(), r.body_mut().read_to_string()?)))
@@ -1265,13 +1277,39 @@ pub(crate) fn with_shared_server<T>(
 /// Build the `/v1/chat/completions` JSON request for translating `target`
 /// (with optional preceding context from the same chapter).
 pub fn translation_request(target: &str, context: Option<&str>, stream: bool) -> serde_json::Value {
-    let user = match context.map(str::trim).filter(|c| !c.is_empty()) {
-        Some(ctx) => {
+    let korean = target
+        .chars()
+        .chain(context.into_iter().flat_map(str::chars))
+        .any(crate::korean::is_syllable);
+    translation_request_for(target, context, stream, korean)
+}
+
+fn translation_request_for(
+    target: &str,
+    context: Option<&str>,
+    stream: bool,
+    korean: bool,
+) -> serde_json::Value {
+    let context = context.map(str::trim).filter(|c| !c.is_empty());
+    let user = if korean {
+        if let Some(ctx) = context {
             format!(
-                "〖背景信息〗\n{ctx}\n\n请参考背景，将待翻译文本忠实地翻译成自然的英语，只输出译文。\n〖待翻译文本〗\n{target}"
+                "[Background Information]\n{ctx}\n\nTranslate only the [Source Text] from Korean into English. Output the translation only.\n\n[Source Text]\n{target}"
+            )
+        } else {
+            format!(
+                "Translate the following Korean text into natural English. Output only the translation.\n{target}"
             )
         }
-        None => format!("将以下文本忠实地翻译成自然的英语，只输出译文。\n{target}"),
+    } else {
+        match context {
+            Some(ctx) => {
+                format!(
+                    "〖背景信息〗\n{ctx}\n\n请参考背景，将待翻译文本忠实地翻译成自然的英语，只输出译文。\n〖待翻译文本〗\n{target}"
+                )
+            }
+            None => format!("将以下文本忠实地翻译成自然的英语，只输出译文。\n{target}"),
+        }
     };
     // Generous token ceiling: ~3 English tokens per Chinese character, clamped.
     let chars = target.chars().count();
@@ -1307,10 +1345,24 @@ pub fn translate_stream(
     cancel: &AtomicBool,
     on_event: impl Fn(TranslateEvent),
 ) -> Result<(String, RunInfo), String> {
+    let korean = target
+        .chars()
+        .chain(context.into_iter().flat_map(str::chars))
+        .any(crate::korean::is_syllable);
+    translate_stream_for(target, context, korean, cancel, on_event)
+}
+
+pub fn translate_stream_for(
+    target: &str,
+    context: Option<&str>,
+    korean: bool,
+    cancel: &AtomicBool,
+    on_event: impl Fn(TranslateEvent),
+) -> Result<(String, RunInfo), String> {
     if !supported() {
         return Err("Local translation is not available on this platform.".into());
     }
-    let req = translation_request(target, context, true);
+    let req = translation_request_for(target, context, true, korean);
     let log = crate::style::Log::default();
     match with_shared_server(
         Task::Translation,
@@ -1614,5 +1666,34 @@ mod tests {
         let user = with_ctx["messages"][0]["content"].as_str().unwrap();
         assert!(user.contains("〖背景信息〗\n林小雨看着他。"));
         assert!(user.contains("〖待翻译文本〗\n她笑了。"));
+
+        let korean = translation_request_for(
+            "민지가 창문을 열었다.",
+            Some("밖에는 비가 내렸다."),
+            false,
+            true,
+        );
+        let user = korean["messages"][0]["content"].as_str().unwrap();
+        assert!(user.contains("[Background Information]\n밖에는 비가 내렸다."));
+        assert!(user.ends_with("[Source Text]\n민지가 창문을 열었다."));
+    }
+
+    #[test]
+    #[ignore = "requires cached llama.cpp and Hy-MT3-1.8B"]
+    fn translates_only_the_korean_selection() {
+        let cancel = AtomicBool::new(false);
+        let result = translate_stream_for(
+            "민지가 창문을 열었다.",
+            Some("밖에는 비가 내렸다."),
+            true,
+            &cancel,
+            |_| {},
+        );
+        shutdown();
+        let (text, _) = result.unwrap();
+        println!("{text}");
+        let lower = text.to_lowercase();
+        assert!(lower.contains("window") && lower.contains("open"), "{text}");
+        assert!(!lower.contains("rain"), "{text}");
     }
 }

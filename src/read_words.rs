@@ -88,12 +88,19 @@ pub(crate) fn rows(
     s: &known::Settings,
     book: &[(String, u32)],
     fold: bool,
+    korean: bool,
     other: impl Fn(&str) -> Other,
 ) -> Vec<Row> {
     // Folded word → its row.
     let mut at: HashMap<String, usize> = HashMap::new();
     let mut all: Vec<Row> = Vec::new();
-    for (i, m) in s.read.iter().enumerate().rev().filter(|(_, m)| !m.no_words) {
+    for (i, m) in s
+        .read
+        .iter()
+        .enumerate()
+        .rev()
+        .filter(|(_, m)| !m.no_words && m.korean == korean)
+    {
         for w in &m.words {
             let k = anki::fold(w, fold);
             match at.get(&k) {
@@ -116,7 +123,7 @@ pub(crate) fn rows(
             }
         }
     }
-    for w in &s.across {
+    for w in if korean { &s.korean.across } else { &s.across } {
         let k = anki::fold(w, fold);
         if let Some(&r) = at.get(&k) {
             all[r].across = true;
@@ -159,7 +166,11 @@ pub(crate) fn rows(
         }
     };
     for r in &mut out {
-        r.back = s.is_taken_back(&r.word, fold);
+        r.back = if korean {
+            s.korean.taken_back.contains(&r.word)
+        } else {
+            s.is_taken_back(&r.word, fold)
+        };
         r.other = other(&r.word);
     }
     out
@@ -169,9 +180,13 @@ impl App {
     /// The learned words page can open before the first book is loaded.
     pub(crate) fn read_words_tab(&mut self, ui: &mut egui::Ui) {
         const ROW_H: f32 = 26.0;
-        let report = self.report.as_ref();
-        let fold = self.anki.settings.match_across_scripts;
-        let id = self.report_id.clone();
+        let korean = self.vocabulary_korean();
+        let report = self
+            .report
+            .as_ref()
+            .filter(|r| r.segmenter.is_korean() == korean);
+        let fold = !korean && self.anki.settings.match_across_scripts;
+        let id = report.and(self.report_id.clone());
         let mark = id
             .as_deref()
             .and_then(|id| self.known.settings.read_book(id))
@@ -188,20 +203,28 @@ impl App {
             let mut h = std::hash::DefaultHasher::new();
             (
                 scope,
+                korean,
                 &id,
                 self.report_gen,
                 fold,
-                s.across.len(),
-                &s.taken_back,
-                &s.marked,
+                if korean { &s.korean.across } else { &s.across },
+                if korean {
+                    &s.korean.taken_back
+                } else {
+                    &s.taken_back
+                },
+                if korean { &s.korean.marked } else { &s.marked },
                 s.levels.len() + s.hsk2021.len() + s.hsk2.len() + s.tocfl.len() + s.lists.len(),
-                self.known
-                    .merged
-                    .as_ref()
-                    .map(|k| std::sync::Arc::as_ptr(k) as usize),
+                (if korean {
+                    &self.known.korean_merged
+                } else {
+                    &self.known.merged
+                })
+                .as_ref()
+                .map(|k| std::sync::Arc::as_ptr(k) as usize),
             )
                 .hash(&mut h);
-            for m in &s.read {
+            for m in s.read.iter().filter(|m| m.korean == korean) {
                 (&m.id, m.read, m.words.len(), m.no_words).hash(&mut h);
             }
             h.finish()
@@ -215,11 +238,29 @@ impl App {
                 hsk2021: s.hsk2021.clone(),
                 hsk2: s.hsk2.clone(),
                 tocfl: s.tocfl.clone(),
+                korean: known::KoreanSettings {
+                    levels: s.korean.levels.clone(),
+                    lists: s.korean.lists.clone(),
+                    ..Default::default()
+                },
                 ..Default::default()
             };
-            let elsewhere: Option<std::sync::Arc<Knowledge>> = merged_knowledge(&self.anki, &rest);
+            let elsewhere: Option<std::sync::Arc<Knowledge>> = if korean {
+                let base = self
+                    .anki
+                    .korean
+                    .as_deref()
+                    .filter(|_| self.anki.settings.enabled);
+                rest.korean_knowledge(base).map(std::sync::Arc::new)
+            } else {
+                merged_knowledge(&self.anki, &rest)
+            };
             let other = |w: &str| {
-                if s.is_marked(w) {
+                if if korean {
+                    s.korean.marked.iter().any(|entry| entry == w)
+                } else {
+                    s.is_marked(w)
+                } {
                     return Other::Marked;
                 }
                 match elsewhere.as_ref().map(|k| k.word(w)) {
@@ -233,6 +274,7 @@ impl App {
                 s,
                 report.map_or(&[], |r| r.word_freq.as_slice()),
                 fold,
+                korean,
                 other,
             );
             self.read_words.cache = Some(Cache { key, rows });
@@ -532,16 +574,32 @@ impl App {
             self.open_read_dialog(id);
         }
         if let Some((words, back)) = act {
-            self.take_back(ui.ctx(), &words, back);
+            self.take_back(ui.ctx(), &words, back, korean);
         }
     }
 
     /// Take `words` back from the books read (`back`: and unmark a + mark),
     /// or restore them, and say what came of it.
-    fn take_back(&mut self, ctx: &egui::Context, words: &[String], back: bool) {
+    fn take_back(&mut self, ctx: &egui::Context, words: &[String], back: bool, korean: bool) {
         let fold = self.anki.settings.match_across_scripts;
         let mut unmarked = 0;
         self.edit_known(ctx, |k| {
+            if korean {
+                let mut changed = false;
+                for w in words {
+                    let had = k.korean.taken_back.contains(w);
+                    if back && !had {
+                        k.korean.taken_back.push(w.clone());
+                    } else if !back && had {
+                        k.korean.taken_back.retain(|entry| entry != w);
+                    }
+                    changed |= back != had;
+                    if back {
+                        unmarked += k.mark_korean(w, false) as usize;
+                    }
+                }
+                return changed || unmarked > 0;
+            }
             let n = k.set_taken_back(words.iter().map(String::as_str), back, fold);
             if back {
                 for w in words {
@@ -552,11 +610,13 @@ impl App {
         });
         let msg = match (words, back) {
             ([w], true) => {
-                let still = self
-                    .known
-                    .merged
-                    .as_ref()
-                    .is_some_and(|k| k.word(w).is_known());
+                let still = (if korean {
+                    &self.known.korean_merged
+                } else {
+                    &self.known.merged
+                })
+                .as_ref()
+                .is_some_and(|k| k.word(w).is_known());
                 if still {
                     format!("{w} still counts as known through a level, word list or Anki.")
                 } else if unmarked > 0 {
@@ -610,7 +670,7 @@ mod tests {
     fn all_books_newest_first_then_across_folded_once() {
         let s = settings();
         let book = [("朋友".to_owned(), 7)];
-        let r = rows(Scope::All, &s, &book, true, |_| Other::None);
+        let r = rows(Scope::All, &s, &book, true, false, |_| Other::None);
         assert_eq!(words(&r), ["学习", "朋友", "他们", "老师", "学校"]);
         // 学习 and 學習 are one word, taken by both books (newest first).
         assert_eq!(r[0].books, [2, 0]);
@@ -618,7 +678,7 @@ mod tests {
         assert_eq!(r[2].here, None);
         assert!(r[3].across && r[3].books.is_empty());
         // Unfolded they are two.
-        let r = rows(Scope::All, &s, &book, false, |_| Other::None);
+        let r = rows(Scope::All, &s, &book, false, false, |_| Other::None);
         assert_eq!(words(&r), ["学习", "朋友", "他们", "學習", "老师", "学校"]);
     }
 
@@ -632,7 +692,7 @@ mod tests {
             ("學習".to_owned(), 9),
             ("朋友".to_owned(), 3),
         ];
-        let r = rows(Scope::Book, &s, &book, true, |w| {
+        let r = rows(Scope::Book, &s, &book, true, false, |w| {
             if w == "朋友" {
                 Other::Marked
             } else {

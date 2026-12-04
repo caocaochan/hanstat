@@ -1,0 +1,13 @@
+두루책방 (Duru Bookshop)
+Published by Enuma, Inc. and the Foundation SeeArt for Book Culture.
+Catalogue snapshot collected December 4, 2026 from http://두루책방.com/.
+The TSV records the original EPUB's title and creator/contributor credits,
+the publisher's tier and viewer ID, and the exact original download's size and SHA-256.
+
+The publisher's guide and the sampled EPUB's copyright page state CC BY 4.0.
+The OPF metadata in the 124 downloaded EPUBs declares CC BY-NC-SA 4.0.
+The app fetches the provider files without modification, with their original
+metadata, credit and copyright pages intact. The catalogue ships no EPUB or audio.
+
+Publisher: https://see-art.org/두루책방/
+Download guide: https://www.edu4mc.or.kr/usr/upload/repository/note/20200708095901293.pdf#page=3

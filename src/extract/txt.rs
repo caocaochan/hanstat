@@ -110,6 +110,8 @@ fn strip_bom<'a>(bytes: &'a [u8], enc: &'static Encoding) -> &'a [u8] {
 
 pub fn load(bytes: &[u8], choice: EncodingChoice) -> Book {
     let (text, enc, how, _) = decode(bytes, choice);
+    let korean = enc == encoding_rs::EUC_KR
+        || super::epub::mostly_hangul(std::iter::once(text.chars().take(16_384).collect()));
     let decode_errors = text.chars().filter(|&c| c == '\u{FFFD}').count() as u64;
     let mut notes = vec![format!("Encoding: {} ({how}).", enc.name())];
     if decode_errors > 0 {
@@ -211,6 +213,7 @@ pub fn load(bytes: &[u8], choice: EncodingChoice) -> Book {
     Book {
         title: None,
         format: "TXT",
+        korean,
         sections,
         notes,
         cover: None,

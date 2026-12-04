@@ -342,6 +342,8 @@ pub struct WordList {
 pub struct ReadBook {
     /// The History entry's id (the SHA-256 of the book's file).
     pub id: String,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub korean: bool,
     /// The book's title when it was marked, shown once it has left the Library.
     pub title: String,
     /// When it was marked read, in seconds since the Unix epoch.
@@ -441,6 +443,7 @@ pub enum WordSource {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
+    pub korean: KoreanSettings,
     /// Ticked HSK 3.0 bands (see [`BANDS`]). Saved as `hsk` in old files.
     #[serde(alias = "hsk")]
     pub levels: Vec<u8>,
@@ -477,6 +480,64 @@ pub struct Settings {
     /// still does (the popup can't change Anki).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub unknown: Vec<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct KoreanSettings {
+    pub levels: Vec<u8>,
+    pub lists: Vec<WordList>,
+    pub marked: Vec<String>,
+    pub unknown: Vec<String>,
+    pub across: Vec<String>,
+    pub names: Vec<String>,
+    pub taken_back: Vec<String>,
+}
+
+impl Settings {
+    pub fn korean_knowledge(&self, base: Option<&Knowledge>) -> Option<Knowledge> {
+        let ko = &self.korean;
+        let unknown: HashSet<&str> = ko.unknown.iter().map(String::as_str).collect();
+        let taken_back: HashSet<&str> = ko.taken_back.iter().map(String::as_str).collect();
+        let reading = self
+            .read
+            .iter()
+            .filter(|b| b.korean && !b.no_words)
+            .flat_map(|b| &b.words)
+            .chain(&ko.across)
+            .map(String::as_str)
+            .filter(|w| !taken_back.contains(w));
+        let words: Vec<&str> = crate::korean::curriculum_words()
+            .filter(|(level, _)| ko.levels.contains(level))
+            .map(|(_, lemma)| lemma)
+            .chain(
+                ko.lists
+                    .iter()
+                    .flat_map(|l| l.words.iter().map(String::as_str)),
+            )
+            .chain(ko.marked.iter().map(String::as_str))
+            .chain(reading)
+            .filter(|w| !unknown.contains(w))
+            .collect();
+        if words.is_empty() {
+            return base.cloned();
+        }
+        let mut knowledge = base.cloned().unwrap_or_else(|| Knowledge::empty(false));
+        knowledge.add_listed(words, "Korean vocabulary".to_owned());
+        Some(knowledge)
+    }
+
+    pub fn mark_korean(&mut self, word: &str, on: bool) -> bool {
+        let words = &mut self.korean.marked;
+        let had = words.iter().any(|w| w == word);
+        if on && !had {
+            words.push(word.to_owned());
+            self.korean.unknown.retain(|w| w != word);
+        } else if !on && had {
+            words.retain(|w| w != word);
+        }
+        had != on
+    }
 }
 
 impl Settings {
@@ -757,6 +818,7 @@ impl Settings {
             .chain(
                 self.read
                     .iter()
+                    .filter(|b| !b.korean)
                     .flat_map(|b| b.words.iter())
                     .chain(self.across.iter())
                     .map(String::as_str)
@@ -805,7 +867,12 @@ impl Settings {
         if !self.marked.is_empty() {
             parts.push(format!("{} marked", self.marked.len()));
         }
-        match self.read.iter().filter(|b| !b.no_words).count() {
+        match self
+            .read
+            .iter()
+            .filter(|b| !b.korean && !b.no_words)
+            .count()
+        {
             0 => {}
             1 => parts.push("1 book read".to_owned()),
             n => parts.push(format!("{n} books read")),
@@ -850,6 +917,43 @@ pub fn read_word_list(path: &Path) -> Result<WordList, String> {
             .file_name()
             .map(|s| s.to_string_lossy().into_owned())
             .unwrap_or_default(),
+        path: path.to_owned(),
+        words,
+    })
+}
+
+pub fn read_korean_list(path: &Path) -> Result<WordList, String> {
+    let bytes = std::fs::read(path).map_err(|e| format!("Cannot read {}: {e}", path.display()))?;
+    let (text, _, _, _) = crate::extract::txt::decode(&bytes, crate::extract::EncodingChoice::Auto);
+    let analyzer = crate::korean::Analyzer::shared(&[])?;
+    let mut words = Vec::new();
+    let mut seen = HashSet::new();
+    let mut norm = chars::NormStats::default();
+    for line in text
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.starts_with('#'))
+    {
+        let item = line.split(['\t', ',', ';']).next().unwrap_or_default();
+        let cleaned = anki::clean_field(item, &mut norm);
+        if !cleaned.chars().any(crate::korean::is_syllable) {
+            continue;
+        }
+        for word in crate::korean::field_lemmas(&analyzer, &cleaned)? {
+            if seen.insert(word.clone()) {
+                words.push(word);
+            }
+        }
+    }
+    if words.is_empty() {
+        return Err(format!("No Korean words found in {}", path.display()));
+    }
+    Ok(WordList {
+        name: path
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned(),
         path: path.to_owned(),
         words,
     })

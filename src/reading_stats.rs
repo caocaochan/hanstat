@@ -418,12 +418,25 @@ pub struct BookRow {
 
 impl ReadingStats {
     pub fn summary(&self, today: i32) -> Summary {
-        let days = self.days();
+        self.summary_for(today, None)
+    }
+
+    pub fn summary_for(&self, today: i32, language: Option<bool>) -> Summary {
+        let korean = language.unwrap_or(false);
+        let days = if korean {
+            self.days_of(true)
+        } else {
+            self.days()
+        };
         let mut totals = Day::default();
         for d in days.values() {
             totals.add(d);
         }
-        let ko_days = self.days_of(true);
+        let ko_days = if language.is_none() {
+            self.days_of(true)
+        } else {
+            BTreeMap::new()
+        };
         let mut ko_totals = Day::default();
         for d in ko_days.values() {
             ko_totals.add(d);
@@ -446,6 +459,7 @@ impl ReadingStats {
         let mut books: Vec<(String, BookRow)> = self
             .books
             .iter()
+            .filter(|(_, b)| language.is_none_or(|ko| b.korean == ko))
             .filter(|(_, b)| !b.totals().is_empty() || b.finished.is_some())
             .map(|(id, b)| {
                 (
@@ -469,7 +483,7 @@ impl ReadingStats {
             books_finished: self
                 .books
                 .values()
-                .filter(|b| !b.korean && b.finished.is_some())
+                .filter(|b| b.korean == korean && b.finished.is_some())
                 .count(),
             days_read: days.values().filter(|d| d.read_secs >= 1.0).count(),
             read_streak: streaks(&both, today, read),
@@ -478,18 +492,24 @@ impl ReadingStats {
             goals: self.goals.clone(),
             goal_days,
             goal_listening: self.settings.goal_listening,
-            speed: self.measured_speed(today),
+            speed: self.measured_speed_of(today, korean),
             days,
             books,
             korean: LanguageSummary {
                 days: ko_days,
                 totals: ko_totals,
-                speed: self.measured_speed_of(today, true),
-                books_finished: self
-                    .books
-                    .values()
-                    .filter(|b| b.korean && b.finished.is_some())
-                    .count(),
+                speed: language
+                    .is_none()
+                    .then(|| self.measured_speed_of(today, true))
+                    .flatten(),
+                books_finished: if language.is_none() {
+                    self.books
+                        .values()
+                        .filter(|b| b.korean && b.finished.is_some())
+                        .count()
+                } else {
+                    0
+                },
             },
         }
     }
@@ -795,11 +815,11 @@ pub fn measured_now_of(korean: bool) -> Option<f64> {
 /// `word` (as the book wrote it) was looked up in book `book` at `now`
 /// (Unix time), its popup shown for a second ([`crate::reader`] decides):
 /// counted. False for an empty word.
-pub fn looked_up(word: &str, book: &str, now: u64) -> bool {
-    let key = hanstat::script::fold_t2s(word);
-    if key.is_empty() {
+pub fn looked_up(word: &str, book: &str, now: u64, korean: bool) -> bool {
+    if word.is_empty() {
         return false;
     }
+    let key = lookup_key(word, korean);
     let mut s = store();
     let e = s.stats.lookups.entry(key.clone()).or_default();
     if e.count == 0 {
@@ -815,23 +835,42 @@ pub fn looked_up(word: &str, book: &str, now: u64) -> bool {
     true
 }
 
-/// How often `word` was looked up, in either script.
-pub fn lookup_of(word: &str) -> Option<LookedUp> {
+const KOREAN_LOOKUP_PREFIX: &str = "\0ko:";
+
+fn lookup_key(word: &str, korean: bool) -> String {
+    if korean {
+        format!("{KOREAN_LOOKUP_PREFIX}{word}")
+    } else {
+        hanstat::script::fold_t2s(word)
+    }
+}
+
+/// How often `word` was looked up in this language.
+pub fn lookup_of(word: &str, korean: bool) -> Option<LookedUp> {
     store()
         .stats
         .lookups
-        .get(&hanstat::script::fold_t2s(word))
+        .get(&lookup_key(word, korean))
         .cloned()
 }
 
 /// Every word looked up.
-pub fn lookups() -> Vec<LookedUp> {
-    store().stats.lookups.values().cloned().collect()
+pub fn lookups(korean: bool) -> Vec<LookedUp> {
+    store()
+        .stats
+        .lookups
+        .iter()
+        .filter(|(key, value)| {
+            key.starts_with(KOREAN_LOOKUP_PREFIX) == korean
+                && (korean || !value.word.chars().any(hanstat::korean::is_syllable))
+        })
+        .map(|(_, value)| value.clone())
+        .collect()
 }
 
 /// Forget a word's lookups.
-pub fn forget_lookup(word: &str) {
-    let key = hanstat::script::fold_t2s(word);
+pub fn forget_lookup(word: &str, korean: bool) {
+    let key = lookup_key(word, korean);
     let mut s = store();
     if s.stats.lookups.remove(&key).is_some() {
         s.lookups_dirty.remove(&key);
@@ -1790,6 +1829,16 @@ mod tests {
         // Both books are listed, each with its language.
         assert_eq!(sum.books.len(), 2);
         assert!(sum.books.iter().any(|(id, b)| id == "ko" && b.korean));
+        let zh_only = s.summary_for(100, Some(false));
+        assert_eq!(zh_only.totals, day(20.0, 6000));
+        assert_eq!(zh_only.read_streak, (1, 1));
+        assert_eq!(zh_only.books.len(), 1);
+        assert_eq!(zh_only.books[0].0, "zh");
+        let ko_only = s.summary_for(100, Some(true));
+        assert_eq!(ko_only.totals, day(20.0, 10_000));
+        assert_eq!(ko_only.read_streak, (2, 2));
+        assert_eq!(ko_only.books.len(), 1);
+        assert_eq!(ko_only.books[0].0, "ko");
         // No Korean reading: empty.
         s.books.remove("ko");
         assert!(s.summary(100).korean.is_empty());
@@ -2021,21 +2070,26 @@ mod tests {
     fn every_lookup_counts_in_either_script() {
         // Words of their own: the store is shared with other tests.
         let t = 1_800_000_000;
-        assert!(looked_up("鬱悶測試", "book-a", t));
+        assert!(looked_up("鬱悶測試", "book-a", t, false));
         assert!(
-            looked_up("郁闷测试", "book-a", t + 60),
+            looked_up("郁闷测试", "book-a", t + 60, false),
             "a minute later too"
         );
-        assert!(looked_up("郁闷测试", "book-b", t + 61));
-        assert!(!looked_up("", "book-b", t + 62));
-        let l = lookup_of("鬱悶測試").unwrap();
+        assert!(looked_up("郁闷测试", "book-b", t + 61, false));
+        assert!(!looked_up("", "book-b", t + 62, false));
+        let l = lookup_of("鬱悶測試", false).unwrap();
         assert_eq!(
             (l.word.as_str(), l.count, l.first, l.last, l.book.as_str()),
             ("郁闷测试", 3, t, t + 61, "book-b")
         );
-        assert!(lookups().iter().any(|l| l.word == "郁闷测试"));
-        forget_lookup("郁闷测试");
-        assert!(lookup_of("郁闷测试").is_none());
+        assert!(lookups(false).iter().any(|l| l.word == "郁闷测试"));
+        assert!(looked_up("鬱悶測試", "ko-book", t + 62, true));
+        assert_eq!(lookup_of("鬱悶測試", true).unwrap().count, 1);
+        assert_eq!(lookup_of("鬱悶測試", false).unwrap().count, 3);
+        forget_lookup("郁闷测试", false);
+        assert!(lookup_of("郁闷测试", false).is_none());
+        assert!(lookup_of("鬱悶測試", true).is_some());
+        forget_lookup("鬱悶測試", true);
     }
 
     #[test]

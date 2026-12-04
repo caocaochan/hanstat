@@ -335,6 +335,30 @@ impl Engine {
         Some(Arc::new(l))
     }
 
+    pub fn lookup_korean_lemma(&mut self, text: &str, lemma: &str, len: usize) -> Arc<Lookup> {
+        let surface = self.lookup(text);
+        let mut result = (*surface).clone();
+        if result.groups.iter().any(|g| g.headword == lemma) {
+            // Existing matches carry the deinflection trace from the source.
+            result.groups.sort_by_key(|g| g.headword != lemma);
+        } else {
+            let dictionary = self.lookup(lemma);
+            let mut matching: Vec<_> = dictionary
+                .groups
+                .iter()
+                .filter(|g| g.headword == lemma)
+                .cloned()
+                .map(|mut g| {
+                    g.matched = len;
+                    g
+                })
+                .collect();
+            matching.append(&mut result.groups);
+            result.groups = matching;
+        }
+        Arc::new(result)
+    }
+
     /// `result`, the lookup of `text`, with the listed words written apart
     /// from its first character ([`super::split`]) as entries of their own,
     /// first (they cover the most text), and the word of a doubled or

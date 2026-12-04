@@ -35,23 +35,25 @@ pub(crate) struct Across {
     pub(crate) counts: Arc<HashMap<String, Counts>>,
     /// Books marked read with no word counts: marked before copies were
     /// kept, and no longer in the Library.
-    pub(crate) missing: usize,
+    missing: [usize; 2],
 }
 
 struct AcrossDone {
     counts: HashMap<String, Counts>,
-    missing: usize,
+    missing: [usize; 2],
     words: Vec<String>,
+    korean: Vec<String>,
 }
 
 /// Of `marks`, those with word counts that count as known, as [`known::across_books`] takes them.
 pub(crate) fn across_input<'a>(
     marks: &'a [ReadBook],
     counts: &'a HashMap<String, Counts>,
+    korean: bool,
 ) -> Vec<known::ReadCounts<'a>> {
     marks
         .iter()
-        .filter(|m| !m.no_words)
+        .filter(|m| !m.no_words && m.korean == korean)
         .filter_map(|m| counts.get(&m.id).map(|c| (&c[..], &m.words[..])))
         .collect()
 }
@@ -170,54 +172,42 @@ impl App {
         let read = history::now();
         let mut marks = Vec::new();
         let mut missing = Vec::new();
-        // Korean books: marked read, with no words (they have none).
-        for entry in &self.history.korean {
+        for entry in self.history.all() {
             if !ids.contains(&entry.id) || marked.contains_key(&entry.id) {
                 continue;
             }
-            marks.push(ReadBook {
-                id: entry.id.clone(),
-                title: entry.title.clone(),
-                read,
-                percent,
-                min_count,
-                words: Vec::new(),
-                no_words: true,
-                added: 0,
-                started: None,
-                finished: None,
-                han: 0,
-            });
-        }
-        for entry in &self.history.entries {
-            if !ids.contains(&entry.id) || marked.contains_key(&entry.id) {
-                continue;
-            }
-            let Some(profile) = Profile::load(&self.history.profile(&entry.id)) else {
+            let korean = entry.stats.language.is_korean();
+            let profile = Profile::load(&self.history.profile(&entry.id));
+            if profile.is_none() && !korean {
                 missing.push(entry.title.clone());
                 continue;
-            };
-            let words: Vec<_> = known::read_selection(&profile.words, percent, min_count)
+            }
+            let counts = profile.as_ref().map_or(&[][..], |p| p.words.as_slice());
+            let words: Vec<_> = known::read_selection(counts, percent, min_count)
                 .into_iter()
                 .map(|(word, _)| word.clone())
                 .collect();
             let added = words
                 .iter()
                 .filter(|word| {
-                    self.known
-                        .merged
-                        .as_ref()
-                        .is_none_or(|k| !k.word(word).is_known())
+                    if korean {
+                        &self.known.korean_merged
+                    } else {
+                        &self.known.merged
+                    }
+                    .as_ref()
+                    .is_none_or(|k| !k.word(word).is_known())
                 })
                 .count();
             marks.push(ReadBook {
                 id: entry.id.clone(),
+                korean,
                 title: entry.title.clone(),
                 read,
                 percent,
                 min_count,
                 words,
-                no_words: false,
+                no_words: profile.is_none(),
                 added,
                 started: None,
                 finished: None,
@@ -284,22 +274,30 @@ impl App {
         };
         let title = e.title.clone();
         let korean = e.stats.language.is_korean();
-        // A Korean book is read, not analysed: no words to count.
-        let words = if korean {
-            Vec::new()
-        } else {
-            let Some(p) = Profile::load(&self.history.profile(id)) else {
+        let words = match Profile::load(&self.history.profile(id)) {
+            Some(p) => p.words,
+            None if korean => Vec::new(),
+            None => {
                 self.history_error = Some(format!(
                     "{title} has no word data yet: open it (or recalculate the Library) first."
                 ));
                 return;
-            };
-            p.words
+            }
         };
         let mut k = self.known.settings.clone();
         let mark = k.read_book(id).cloned();
         k.unset_read(id);
-        let before = merged_knowledge(&self.anki, &k);
+        let before = if korean {
+            k.korean_knowledge(
+                self.anki
+                    .korean
+                    .as_deref()
+                    .filter(|_| self.anki.settings.enabled),
+            )
+            .map(Arc::new)
+        } else {
+            merged_knowledge(&self.anki, &k)
+        };
         let note = (self.anki.rx.is_some() || self.anki.dirty).then(|| {
             "Anki is still loading. Some words you know may appear as unknown.".to_owned()
         });
@@ -323,7 +321,7 @@ impl App {
         let others: Vec<(Counts, Vec<String>)> = k
             .read
             .iter()
-            .filter(|m| !m.no_words)
+            .filter(|m| !m.no_words && m.korean == korean)
             .filter_map(|m| {
                 self.across
                     .counts
@@ -331,14 +329,20 @@ impl App {
                     .map(|c| (c.clone(), m.words.clone()))
             })
             .collect();
-        let across_now: HashSet<String> = self.known.settings.across.iter().cloned().collect();
+        let across_words = if korean {
+            &self.known.settings.korean.across
+        } else {
+            &self.known.settings.across
+        };
+        let across_now: HashSet<String> = across_words.iter().cloned().collect();
+        let count_words = !words.is_empty() && mark.as_ref().is_none_or(|m| !m.no_words);
         self.read_dialog = Some(ReadDialog {
             id: id.to_owned(),
             title,
             korean,
             words: Arc::new(words),
             running,
-            count_words: !korean && mark.as_ref().is_none_or(|m| !m.no_words),
+            count_words,
             percent: mark
                 .as_ref()
                 .map_or(self.plan.settings.read_percent, |m| m.percent),
@@ -375,7 +379,7 @@ impl App {
             .collapsible(false)
             .default_width(520.0_f32.min(max_inner.x))
             .show(ctx, |ui| {
-                if !d.korean {
+                if !d.words.is_empty() {
                 ui.horizontal_wrapped(|ui| {
                     ui.checkbox(&mut d.count_words, "Count as known the").on_hover_text(
                         "Untick to mark the book read without counting any of its words as known",
@@ -401,10 +405,7 @@ impl App {
                 ui.add_space(4.0);
                 }
                 ui.label(
-                    RichText::new(if d.korean {
-                        "The book is marked read, with the days it was read if given. \
-                         Korean books are read, not analysed: no words count as known because of it."
-                    } else if d.count_words {
+                    RichText::new(if d.count_words {
                         "These words count as known (\"Word list\") in every book, and the book leaves the reading path; \
                          it stays in the Library and its statistics. They don't change how books are segmented. \
                          Unmarking the book takes them back, except where something else marks them known."
@@ -454,6 +455,7 @@ impl App {
                         }
                         act = Some(ReadAct::Mark(ReadBook {
                             id: d.id.clone(),
+                            korean: d.korean,
                             title: d.title.clone(),
                             read: d.marked.unwrap_or_else(history::now),
                             percent: d.percent,
@@ -547,6 +549,7 @@ impl App {
                     m.percent,
                     m.min_count,
                     m.no_words,
+                    m.korean,
                     m.words.len(),
                 )
                     .hash(&mut h);
@@ -574,9 +577,11 @@ impl App {
             self.across.counts = Arc::new(done.counts);
             self.across.missing = done.missing;
             let words = done.words;
+            let korean = done.korean;
             self.edit_known(ctx, |k| {
-                let changed = k.across != words;
+                let changed = k.across != words || k.korean.across != korean;
                 k.across = words;
+                k.korean.across = korean;
                 changed
             });
             return;
@@ -589,7 +594,7 @@ impl App {
         std::thread::spawn(move || {
             let hist = history::History::path();
             let mut counts: HashMap<String, Counts> = HashMap::new();
-            let mut missing = 0;
+            let mut missing = [0; 2];
             for m in marks.iter().filter(|m| !m.no_words) {
                 if let Some(c) = had.get(&m.id) {
                     counts.insert(m.id.clone(), c.clone());
@@ -608,14 +613,17 @@ impl App {
                     Some(p) => {
                         counts.insert(m.id.clone(), Arc::new(p.words));
                     }
-                    None => missing += 1,
+                    None => missing[usize::from(m.korean)] += 1,
                 }
             }
-            let words = known::across_books(&across_input(&marks, &counts), min_count, fold);
+            let words = known::across_books(&across_input(&marks, &counts, false), min_count, fold);
+            let korean =
+                known::across_books(&across_input(&marks, &counts, true), min_count, false);
             let _ = tx.send(AcrossDone {
                 counts,
                 missing,
                 words,
+                korean,
             });
             ctx.request_repaint();
         });
@@ -624,7 +632,14 @@ impl App {
 
     /// Library Stats: the books marked read.
     pub(crate) fn read_section(&self, ui: &mut egui::Ui, entries: &[&history::Entry]) {
-        let marks = self.known.settings.read.as_slice();
+        let korean = self.settings.library_korean;
+        let marks: Vec<_> = self
+            .known
+            .settings
+            .read
+            .iter()
+            .filter(|m| m.korean == korean)
+            .collect();
         ui.add_space(10.0);
         ui.label(RichText::new("Books read").size(16.0).strong());
         if marks.is_empty() {
@@ -641,7 +656,11 @@ impl App {
             .iter()
             .filter_map(|m| by_id.get(m.id.as_str()).copied())
             .collect();
-        let speeds = self.speeds();
+        let speeds = if korean {
+            f64::from(self.ko_cpm())
+        } else {
+            self.speeds()
+        };
         let len = |s: &history::Stats| s.han_total;
         let read_len: u64 = in_lib.iter().map(|e| len(&e.stats)).sum();
         let all_len: u64 = entries.iter().map(|e| len(&e.stats)).sum();
@@ -653,13 +672,13 @@ impl App {
             use std::hash::{Hash, Hasher};
             let mut h = std::collections::hash_map::DefaultHasher::new();
             marks.len().hash(&mut h);
-            for m in marks {
+            for m in &marks {
                 m.id.hash(&mut h);
                 m.read.hash(&mut h);
                 m.words.len().hash(&mut h);
             }
             let key = h.finish();
-            let id = egui::Id::unique("read_books_distinct_words");
+            let id = egui::Id::unique(("read_books_distinct_words", korean));
             if let Some((k, n)) = ui.ctx().data(|d| d.get_temp::<(u64, usize)>(id))
                 && k == key
             {
@@ -692,9 +711,9 @@ impl App {
                     format!("of the {}", crate::plural(entries.len() as u64, "book")),
                 ),
                 Tile::new(
-                    "Characters read",
+                    if korean { "Hangul syllables read" } else { "Characters read" },
                     RichText::new(fmt_int(read_len)),
-                    format!("{:.1}% of the books' characters", pct(read_len, all_len)),
+                    format!("{:.1}% of the collection's length", pct(read_len, all_len)),
                 )
                 .hover("Of the books marked read that are still in the Library"),
                 Tile::new(
@@ -710,19 +729,24 @@ impl App {
                 .hover("Unique words counted as known from each book marked as read. A word that is new in two books counts once for each book."),
                 Tile::new(
                     "Across books",
-                    RichText::new(fmt_int(self.known.settings.across.len() as u64)),
+                    RichText::new(fmt_int(if korean {
+                        self.known.settings.korean.across.len()
+                    } else {
+                        self.known.settings.across.len()
+                    } as u64)),
                     format!("met {}+ times in two or more", self.plan.settings.read_min_count),
                 )
                 .hover("Words none of the books took on its own that count as known because the books read use them, together, often enough"),
             ],
         );
-        if self.across.missing > 0 {
+        let missing = self.across.missing[usize::from(korean)];
+        if missing > 0 {
             ui.label(
                 RichText::new(format!(
                     "{} {} marked read before word counts were kept with the mark and no longer in the Library: {} words count, but not towards words across books.",
-                    fmt_int(self.across.missing as u64),
-                    if self.across.missing == 1 { "book was" } else { "books were" },
-                    if self.across.missing == 1 { "its" } else { "their" },
+                    fmt_int(missing as u64),
+                    if missing == 1 { "book was" } else { "books were" },
+                    if missing == 1 { "its" } else { "their" },
                 ))
                 .weak(),
             );
@@ -937,7 +961,7 @@ mod tests {
         let counts: HashMap<String, Counts> = ["a", "b"]
             .map(|id| (id.to_owned(), Arc::new(vec![("书".to_owned(), 9)])))
             .into();
-        let input = across_input(&marks, &counts);
+        let input = across_input(&marks, &counts, false);
         assert_eq!(input.len(), 1);
         assert!(known::across_books(&input, 10, false).is_empty());
     }

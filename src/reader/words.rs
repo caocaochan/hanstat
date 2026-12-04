@@ -89,6 +89,7 @@ fn index(s: Status) -> Option<usize> {
 /// What the app knows of the open book, asked for once.
 #[derive(Clone, Default)]
 pub struct Setup {
+    pub korean: bool,
     /// The book's word data ([`Profile`]).
     pub profile: PathBuf,
     /// The user dictionary, and the word lists given to the segmenter.
@@ -120,6 +121,7 @@ type WordAsked = (usize, u32, u64, u64);
 /// The book's word around a character, as [`Words::word_here`] finds it.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct WordHere {
+    pub lemma: Option<String>,
     /// Its characters.
     pub range: Range<u32>,
     /// Where the words end from the character asked on (the word's own end
@@ -197,8 +199,7 @@ pub(super) struct Words {
     /// Cut with LTP where the book was cut with CKIP (the popup's words:
     /// CKIP is too slow to cut while the reader points).
     no_ckip: bool,
-    /// Never cut (a Korean book: no segmenter, no marks).
-    off: bool,
+    korean: bool,
     /// The last [`Words::word_around`] asked, and its answer.
     last_word: std::cell::Cell<Option<(WordAsked, Option<WordHere>)>>,
     #[cfg(test)]
@@ -237,7 +238,7 @@ impl Words {
             pages: Vec::new(),
             frame: 0,
             no_ckip: false,
-            off: false,
+            korean: false,
             last_word: std::cell::Cell::new(None),
             #[cfg(test)]
             built_meshes: 0,
@@ -250,15 +251,14 @@ impl Words {
         self
     }
 
-    /// Words that are never cut: a Korean book's.
-    pub(super) fn off(mut self, off: bool) -> Words {
-        self.off = off;
+    pub(super) fn korean(mut self, korean: bool) -> Words {
+        self.korean = korean;
         self
     }
 
     /// The app hasn't said yet how to segment the book.
     pub(super) fn needs_setup(&self) -> bool {
-        !self.off && self.setup.is_none()
+        self.setup.is_none()
     }
 
     /// Start cutting words (once the app has said how), marks or not: for
@@ -269,7 +269,7 @@ impl Words {
     }
 
     fn start(&mut self) {
-        if self.started || self.off {
+        if self.started {
             return;
         }
         let Some(setup) = self.setup.clone() else {
@@ -342,6 +342,7 @@ impl Words {
                     found = Some(WordHere {
                         range: t.start..end,
                         ends: vec![(end - src) as usize],
+                        lemma: self.korean.then(|| b.words[t.word as usize].0.to_string()),
                     });
                 }
                 None => {}
@@ -355,7 +356,7 @@ impl Words {
 
     /// Marks are on, and the app hasn't said yet how to segment the book.
     pub(super) fn wants_setup(&self, mode: Mode) -> bool {
-        !self.off && mode != Mode::Off && self.setup.is_none()
+        mode != Mode::Off && self.setup.is_none()
     }
 
     pub(super) fn set_setup(&mut self, s: Setup) {
@@ -453,7 +454,6 @@ impl Words {
             self.generation += 1;
         }
         let on = !self.pending
-            && !self.off
             && match s.mode {
                 Mode::Off => false,
                 Mode::Unknown => self.known.is_some(),
@@ -578,6 +578,10 @@ impl Words {
     fn word_at(&self, b: &Block, i: usize, joined: &mut String) -> (usize, Option<usize>) {
         let first = b.tokens[i];
         let word = |t: &Token| &b.words[t.word as usize];
+        if self.korean {
+            let (lemma, name) = word(&first);
+            return (1, self.mark(lemma, *name));
+        }
         // The longest word of the user's own the segmenter split here.
         let mut n = 1;
         let mut end = first.end;
@@ -812,7 +816,10 @@ fn work(
         if engine.is_none() {
             match Engine::new(setup, traditional, no_ckip) {
                 Ok(e) => {
-                    shared.state.lock().unwrap().kind = Some(e.seg.kind);
+                    shared.state.lock().unwrap().kind = Some(match &e.backend {
+                        Backend::Chinese(seg) => seg.kind,
+                        Backend::Korean(_) => SegmenterKind::Kiwi,
+                    });
                     engine = Some(e);
                 }
                 Err(e) => {
@@ -892,12 +899,17 @@ fn segmenter_kind(label: Option<&str>, variant: Variant, no_ckip: bool) -> Segme
 
 /// The book's segmenter and what it needs to cut as the analysis did.
 struct Engine {
-    seg: Segmenter,
+    backend: Backend,
     /// The book's words and their counts; `None`: the book has no word data.
     counts: Option<HashMap<String, u32>>,
     /// The user dictionary and known words (Simplified): never split.
     protected: HashSet<String>,
     names: Option<aho_corasick::AhoCorasick>,
+}
+
+enum Backend {
+    Chinese(Segmenter),
+    Korean(Arc<hanstat::korean::Analyzer>),
 }
 
 impl Engine {
@@ -932,7 +944,11 @@ impl Engine {
             .cloned()
             .collect();
         let forced: Vec<String> = user.iter().chain(&profile_names).cloned().collect();
-        let seg = Segmenter::new(kind, &forced, variant)?.with_known(&known)?;
+        let backend = if setup.korean || kind.is_korean() {
+            Backend::Korean(hanstat::korean::Analyzer::shared(&forced)?)
+        } else {
+            Backend::Chinese(Segmenter::new(kind, &forced, variant)?.with_known(&known)?)
+        };
         // The profile's names hold the user's words as they were when the
         // book was analysed; one forced since (from the popup) is a name too.
         let mut name_list: Vec<&String> = profile_names
@@ -945,7 +961,7 @@ impl Engine {
             .then(|| aho_corasick::AhoCorasick::new(&name_list).ok())
             .flatten();
         Ok(Engine {
-            seg,
+            backend,
             protected: forced
                 .iter()
                 .chain(&known)
@@ -958,9 +974,13 @@ impl Engine {
 
     /// The words of `chars[range]`.
     fn cut(&self, chars: &[char], range: Range<u32>) -> Block {
+        let seg = match &self.backend {
+            Backend::Chinese(seg) => seg,
+            Backend::Korean(analyzer) => return self.cut_korean(chars, range, analyzer),
+        };
         let texts = chunks(chars, &range);
         let refs: Vec<&str> = texts.iter().map(|c| c.text.as_str()).collect();
-        let toks = self.seg.cut_many(&refs);
+        let toks = seg.cut_many(&refs);
         // (chunk, first and last character in it, the word)
         let mut found: Vec<(u32, u32, &str)> = Vec::new();
         for (c, toks) in texts.iter().zip(&toks) {
@@ -1009,6 +1029,54 @@ impl Engine {
             tokens,
             words,
         }
+    }
+
+    fn cut_korean(
+        &self,
+        chars: &[char],
+        range: Range<u32>,
+        analyzer: &hanstat::korean::Analyzer,
+    ) -> Block {
+        let mut block = Block {
+            range: range.clone(),
+            tokens: Vec::new(),
+            words: Vec::new(),
+        };
+        let mut ids = HashMap::<String, u32>::new();
+        let mut at = range.start;
+        for paragraph in
+            chars[range.start as usize..range.end as usize].split(|c| matches!(c, '\0' | '\n'))
+        {
+            let text: String = paragraph.iter().collect();
+            let mut offsets: Vec<usize> = text.char_indices().map(|(byte, _)| byte).collect();
+            offsets.push(text.len());
+            if let Ok(analysis) = analyzer.analyze(&text) {
+                for token in analysis {
+                    let Some(lemma) = token.lemma() else { continue };
+                    let (Ok(first), Ok(last)) = (
+                        offsets.binary_search(&token.bytes.start),
+                        offsets.binary_search(&token.bytes.end),
+                    ) else {
+                        continue;
+                    };
+                    let (start, end) = (at + first as u32, at + last as u32);
+                    if start >= end || block.tokens.last().is_some_and(|t| start < t.end) {
+                        continue;
+                    }
+                    let word = *ids.entry(lemma.clone()).or_insert_with(|| {
+                        let name = self.names.as_ref().is_some_and(|a| {
+                            a.find_iter(&lemma)
+                                .any(|m| m.start() == 0 && m.end() == lemma.len())
+                        });
+                        block.words.push((lemma.into(), name));
+                        block.words.len() as u32 - 1
+                    });
+                    block.tokens.push(Token { start, end, word });
+                }
+            }
+            at += paragraph.len() as u32 + 1;
+        }
+        block
     }
 
     /// How to split the tokens the book's analysis split again: those its

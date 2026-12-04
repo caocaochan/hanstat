@@ -12,6 +12,9 @@ pub struct Known {
     pub source: String,
     /// Percent of running words (names left out) that are known.
     pub running_words: f64,
+    /// Word occurrences eligible for coverage, after name and frequency exclusions.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub running_total: Option<u64>,
     pub unique_words: f64,
     pub unique_chars: f64,
     pub unknown_words: u64,
@@ -32,6 +35,7 @@ impl Known {
                 (false, _) => lists.clone(),
             },
             running_words: c.running_words.percent(),
+            running_total: Some(c.running_words.total),
             unique_words: c.unique_words.percent(),
             unique_chars: c.unique_chars.percent(),
             unknown_words: c.unique_words.not_known(),

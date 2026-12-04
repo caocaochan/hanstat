@@ -234,7 +234,7 @@ impl App {
 
     pub(super) fn analysis_options(
         ui: &mut egui::Ui,
-        analysis: &mut (SegmenterKind, EncodingChoice),
+        analysis: &mut (SegmenterKind, InputOptions),
         txt: bool,
         tab: &mut Tab,
         preferences: &mut Preferences,
@@ -243,7 +243,12 @@ impl App {
         ui.menu_button(
             icons::rich(ui, format!("Analysis options {CARET_DOWN}")),
             |ui| {
-                ui.strong("Segmenter for this book");
+                ui.strong("Book language");
+                for language in LanguageChoice::ALL {
+                    ui.selectable_value(&mut analysis.1.language, language, language.label());
+                }
+                ui.separator();
+                ui.strong("Chinese segmenter");
                 for k in SegmenterKind::ALL {
                     ui.selectable_value(&mut analysis.0, k, k.label())
                         .on_hover_text(k.description());
@@ -252,7 +257,7 @@ impl App {
                     ui.separator();
                     ui.strong("Text encoding");
                     for enc in EncodingChoice::ALL {
-                        ui.selectable_value(&mut analysis.1, enc, enc.label());
+                        ui.selectable_value(&mut analysis.1.encoding, enc, enc.label());
                     }
                 }
                 ui.separator();

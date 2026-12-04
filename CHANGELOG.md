@@ -1,5 +1,15 @@
 # Changelog
 
+## [2026.12.04.02] - 2026-12-04
+
+### Added
+
+- **Korean book analysis.** Kiwi CoNg analyses Korean EPUB and TXT files locally. The Overview shows Hangul syllables, Hanja, vocabulary by dictionary form, and common particles, endings and constructions. Set a book's language or TXT encoding under **Analysis options**.
+- **Separate Chinese and Korean Library views.** The Library remembers the selected language across Books, Reading path and Statistics. Each collection has its own totals, known vocabulary, reading activity and exports.
+- **Korean learning tools.** Use NIKL curriculum levels, imported lists, Anki and words learned from reading to measure coverage. The reader highlights Kiwi's word spans, offers the contextual dictionary form, and uses Korean sentence boundaries for read-aloud.
+- **Korean prose ratings and translation.** Qwen3.5 rates Korean prose separately. Korean difficulty bands are provisional, and the prose rating is displayed independently of difficulty and the reading path. Hy-MT3 translates Korean reader selections into English.
+- **Korean graded books.** Browse 124 두루책방 editions across six levels from **Library → Books → Korean → Graded books…**. Estimate coverage or import the original EPUBs in bulk. Embedded narration plays with the text and stays with the EPUB in a book audio package.
+
 ## [2026.12.04.01] - 2026-12-04
 
 ### Changed

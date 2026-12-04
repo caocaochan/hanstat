@@ -58,6 +58,98 @@ pub struct Model {
     pub files: &'static [ModelFile],
 }
 
+macro_rules! kiwi_url {
+    ($name:literal) => {
+        concat!(
+            "https://github.com/bab2min/Kiwi/releases/download/v0.24.1/",
+            $name
+        )
+    };
+}
+
+macro_rules! kiwi_weights {
+    ($($name:literal = $size:literal),+ $(,)?) => {
+        ModelFile {
+            name: "kiwi_model_v0.24.1_base.tgz",
+            url: kiwi_url!("kiwi_model_v0.24.1_base.tgz"),
+            sha256: "50d163e1af817444ef21f7ec5ea07ef69fb347282d57a6b49260f2039d4dc346",
+            size: 87_967_233,
+            unpack: Unpack::TarGz(&[$(Member {
+                path: concat!("models/cong/base/", $name), name: $name, size: $size,
+            }),+]),
+        }
+    };
+}
+
+const KIWI_WEIGHTS: ModelFile = kiwi_weights! {
+    "sj.morph" = 8_462_892,
+    "default.dict" = 3_090_954,
+    "dialect.dict" = 644,
+    "multi.dict" = 12_064_440,
+    "typo.dict" = 395,
+    "combiningRule.txt" = 3611,
+    "cong.mdl" = 75_854_705,
+    "extract.mdl" = 17_370,
+    "nounchr.mdl" = 9_734_234,
+};
+
+#[cfg(all(windows, target_arch = "x86_64"))]
+const KIWI_RUNTIME: Option<ModelFile> = Some(ModelFile {
+    name: "kiwi_win_x64_v0.24.1.zip",
+    url: kiwi_url!("kiwi_win_x64_v0.24.1.zip"),
+    sha256: "857576c5e8492ec66f8327e35572b20f286b092a8e760fe780ace1a99afc3b30",
+    size: 38_261_195,
+    unpack: Unpack::Zip(&[Member {
+        path: "lib/kiwi.dll",
+        name: "kiwi.dll",
+        size: 23_307_264,
+    }]),
+});
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+const KIWI_RUNTIME: Option<ModelFile> = Some(ModelFile {
+    name: "kiwi_lnx_x86_64_v0.24.1.tgz",
+    url: kiwi_url!("kiwi_lnx_x86_64_v0.24.1.tgz"),
+    sha256: "534f3b507784ea0f2c26884a13c22f2bfa573f86b6c20b9856feb9050a88f47a",
+    size: 75_394_334,
+    unpack: Unpack::TarGz(&[Member {
+        path: "lib/libkiwi.so.0.24.1",
+        name: "libkiwi.so",
+        size: 58_594_768,
+    }]),
+});
+
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+const KIWI_RUNTIME: Option<ModelFile> = Some(ModelFile {
+    name: "kiwi_mac_arm64_v0.24.1.tgz",
+    url: kiwi_url!("kiwi_mac_arm64_v0.24.1.tgz"),
+    sha256: "510680643980c4af94bee57151020b6373a098bac809084e7cb26080fc5bd9b9",
+    size: 41_371_847,
+    unpack: Unpack::TarGz(&[Member {
+        path: "lib/libkiwi.0.24.1.dylib",
+        name: "libkiwi.dylib",
+        size: 28_742_272,
+    }]),
+});
+
+#[cfg(not(any(
+    all(windows, target_arch = "x86_64"),
+    all(target_os = "linux", target_arch = "x86_64"),
+    all(target_os = "macos", target_arch = "aarch64")
+)))]
+const KIWI_RUNTIME: Option<ModelFile> = None;
+
+pub const KIWI: Option<Model> = match KIWI_RUNTIME {
+    Some(runtime) => Some(Model {
+        id: "kiwi-cong-0.24.1",
+        title: "Kiwi CoNg 0.24.1",
+        licence: "Apache-2.0",
+        homepage: "https://github.com/bab2min/Kiwi/releases/tag/v0.24.1",
+        files: &[runtime, KIWI_WEIGHTS],
+    }),
+    None => None,
+};
+
 pub const LTP: Model = Model {
     id: "ltp-legacy",
     title: "LTP legacy CWS model (HIT-SCIR)",

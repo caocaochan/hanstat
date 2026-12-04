@@ -1,8 +1,8 @@
 [package]
 name = "hanstat"
-version = "2026.1204.1"
+version = "2026.1204.2"
 edition = "2024"
-description = "Accurate character/word statistics for Chinese EPUB and TXT files"
+description = "Reading and vocabulary analysis for Chinese and Korean EPUB and TXT files"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/caocaochan/hanstat"
 readme = "README.md"

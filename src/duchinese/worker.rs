@@ -1479,6 +1479,7 @@ pub fn known_share(text: &Text, inputs: &EstimateInputs) -> Result<f64, String> 
     let book = Book {
         title: None,
         format: "EPUB",
+        korean: false,
         sections: vec![Section {
             label: "1".into(),
             href: None,

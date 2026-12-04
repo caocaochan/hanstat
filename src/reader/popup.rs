@@ -384,19 +384,19 @@ pub struct Popup {
     pub theme: String,
     /// Known words: Anki and the word lists merged (the app's), and the
     /// words marked known one by one, as the book wrote them.
-    pub known: Option<Arc<hanstat::anki::Knowledge>>,
-    pub marked: Arc<HashSet<String>>,
+    known: [Option<Arc<hanstat::anki::Knowledge>>; 2],
+    marked: [Arc<HashSet<String>>; 2],
     /// Marked or unmarked here since `marked` was last set (shown at once,
     /// before the app has saved them).
-    marked_here: HashMap<String, bool>,
+    marked_here: [HashMap<String, bool>; 2],
     /// Words marked (true) or unmarked here, for the app to save.
-    pub known_toggles: Vec<(String, bool)>,
+    known_toggles: Vec<(String, bool, bool)>,
     /// The app's forced words (names, its user dictionary), as saved.
-    forced: Arc<HashSet<String>>,
+    forced: [Arc<HashSet<String>>; 2],
     /// Forced or unforced here since `forced` was last set.
-    forced_here: HashMap<String, bool>,
+    forced_here: [HashMap<String, bool>; 2],
     /// Words forced (true) or unforced here, for the app to save.
-    forced_toggles: Vec<(String, bool)>,
+    forced_toggles: Vec<(String, bool, bool)>,
     /// The reading and definition typed for words no dictionary has, by
     /// word (kept while the app runs).
     pub typed: HashMap<String, Typed>,
@@ -418,9 +418,10 @@ pub struct Popup {
     /// How often the Library's books, and the open one, use each word.
     pub lib_counts: Option<Arc<super::word_info::WordCounts>>,
     pub book_counts: Option<Arc<super::word_info::WordCounts>>,
+    pub counts_korean: bool,
     /// Words looked up on the page (the first entry's, as the book wrote
     /// it), for the reader to count ([`crate::reading_stats::looked_up`]).
-    pub looked_up: Vec<String>,
+    looked_up: Vec<(String, bool)>,
     /// The page lookup shown now: its [`Self::lookup_rev`], since when, and
     /// whether it was counted (once shown [`DWELL`] seconds).
     dwell: Option<(u64, f64, bool)>,
@@ -682,7 +683,11 @@ fn known_of(
 /// The text of the book (or popup) an entry matched: what is marked known,
 /// as the book wrote it (not the dictionary's headword).
 fn book_word(l: &Lookup, g: &hanstat::dict::lookup::Group) -> String {
-    g.book_word(&l.text)
+    if g.is_korean() {
+        g.headword.clone()
+    } else {
+        g.book_word(&l.text)
+    }
 }
 
 /// A click on an entry's Anki button.
@@ -758,12 +763,12 @@ impl Popup {
             build_until: std::time::Instant::now(),
             built: 0,
             theme: SAME_AS_PAGES.to_owned(),
-            known: None,
-            marked: Arc::new(HashSet::new()),
-            marked_here: HashMap::new(),
+            known: Default::default(),
+            marked: Default::default(),
+            marked_here: Default::default(),
             known_toggles: Vec::new(),
-            forced: Arc::new(HashSet::new()),
-            forced_here: HashMap::new(),
+            forced: Default::default(),
+            forced_here: Default::default(),
             forced_toggles: Vec::new(),
             typed: HashMap::new(),
             typed_ids: Vec::new(),
@@ -776,6 +781,7 @@ impl Popup {
             level_lists: vec![hanstat::known::LevelList::Hsk],
             lib_counts: None,
             book_counts: None,
+            counts_korean: false,
             looked_up: Vec::new(),
             dwell: None,
         }
@@ -784,72 +790,82 @@ impl Popup {
     /// The app's known words, each frame: what the ✓ buttons show.
     pub fn set_known(
         &mut self,
+        korean: bool,
         known: Option<Arc<hanstat::anki::Knowledge>>,
         marked: Arc<HashSet<String>>,
     ) {
-        if !Arc::ptr_eq(&marked, &self.marked) {
-            self.marked_here.clear();
+        let slot = usize::from(korean);
+        if !Arc::ptr_eq(&marked, &self.marked[slot]) {
+            self.marked_here[slot].clear();
         }
-        self.known = known;
-        self.marked = marked;
+        self.known[slot] = known;
+        self.marked[slot] = marked;
     }
 
     /// Where `word` (as the book wrote it) stands, for its ✓ button.
-    fn known_state(&self, word: &str) -> KnownButton {
-        known_of(&self.marked_here, &self.marked, self.known.as_deref(), word)
+    fn known_state(&self, word: &str, korean: bool) -> KnownButton {
+        let slot = usize::from(korean);
+        known_of(
+            &self.marked_here[slot],
+            &self.marked[slot],
+            self.known[slot].as_deref(),
+            word,
+        )
     }
 
     /// Mark `word` known (or unmark it): shown at once, saved by the app.
-    fn toggle_known(&mut self, word: String) {
-        let state = self.known_state(&word);
+    fn toggle_known(&mut self, word: String, korean: bool) {
+        let state = self.known_state(&word, korean);
         if !state.clickable() {
             return;
         }
         let on = state == KnownButton::Unknown;
-        self.marked_here.insert(word.clone(), on);
-        self.known_toggles.push((word, on));
+        self.marked_here[usize::from(korean)].insert(word.clone(), on);
+        self.known_toggles.push((word, on, korean));
     }
 
     /// A: the top popup's first entry's ✓ button.
     pub fn toggle_first_known(&mut self) {
         let Some(l) = self.levels.last() else { return };
-        let Some(g) = l.result.groups.first().filter(|g| !g.is_korean()) else {
+        let Some(g) = l.result.groups.first() else {
             return;
         };
         let w = book_word(&l.result, g);
         if !w.is_empty() {
-            self.toggle_known(w);
+            self.toggle_known(w, g.is_korean());
         }
     }
 
     /// The words marked or unmarked since last asked.
-    pub fn take_known_toggles(&mut self) -> Vec<(String, bool)> {
+    pub fn take_known_toggles(&mut self) -> Vec<(String, bool, bool)> {
         std::mem::take(&mut self.known_toggles)
     }
 
     /// The app's forced words, each frame: what the name buttons show.
-    pub fn set_forced(&mut self, forced: Arc<HashSet<String>>) {
-        if !Arc::ptr_eq(&forced, &self.forced) {
-            self.forced_here.clear();
+    pub fn set_forced(&mut self, korean: bool, forced: Arc<HashSet<String>>) {
+        let slot = usize::from(korean);
+        if !Arc::ptr_eq(&forced, &self.forced[slot]) {
+            self.forced_here[slot].clear();
         }
-        self.forced = forced;
+        self.forced[slot] = forced;
     }
 
     /// Whether `word` (as the book wrote it) is forced: changed here (not
     /// saved yet) first, then the app's list.
-    fn is_forced(&self, word: &str) -> bool {
-        self.forced_here
+    fn is_forced(&self, word: &str, korean: bool) -> bool {
+        let slot = usize::from(korean);
+        self.forced_here[slot]
             .get(word)
             .copied()
-            .unwrap_or_else(|| self.forced.contains(word))
+            .unwrap_or_else(|| self.forced[slot].contains(word))
     }
 
     /// Force `word` as one word, a name (or stop forcing it): shown at
     /// once, saved by the app.
-    fn toggle_forced(&mut self, word: String) {
-        let on = !self.is_forced(&word);
-        self.forced_here.insert(word.clone(), on);
-        self.forced_toggles.push((word, on));
+    fn toggle_forced(&mut self, word: String, korean: bool) {
+        let on = !self.is_forced(&word, korean);
+        self.forced_here[usize::from(korean)].insert(word.clone(), on);
+        self.forced_toggles.push((word, on, korean));
     }
 
     /// N: the top popup's first entry's name button.
@@ -859,13 +875,13 @@ impl Popup {
             return;
         };
         let w = book_word(&l.result, g);
-        if !w.is_empty() && g.is_whole() && !g.is_korean() {
-            self.toggle_forced(w);
+        if !w.is_empty() && g.is_whole() {
+            self.toggle_forced(w, g.is_korean());
         }
     }
 
     /// The words forced or unforced since last asked.
-    pub fn take_forced_toggles(&mut self) -> Vec<(String, bool)> {
+    pub fn take_forced_toggles(&mut self) -> Vec<(String, bool, bool)> {
         std::mem::take(&mut self.forced_toggles)
     }
 
@@ -943,7 +959,7 @@ impl Popup {
                 id,
                 result,
                 micros,
-                unlisted,
+                at_word_start,
             } => {
                 #[cfg(test)]
                 {
@@ -971,7 +987,7 @@ impl Popup {
                 // (the pointer may be inside it): its entries, highlight and
                 // sentence start there.
                 let (origin, sentence) = match (a.origin, a.word_start) {
-                    (Origin::Page(s), Some(start)) if unlisted && start < s.src => {
+                    (Origin::Page(s), Some(start)) if at_word_start && start < s.src => {
                         let back = (s.src - start) as usize;
                         let sentence = a.sentence.as_ref().map(|x| {
                             Arc::new(Sentence {
@@ -1176,7 +1192,7 @@ impl Popup {
     pub fn point(
         &mut self,
         spot: Spot,
-        chars: &[char],
+        ch: &super::tree::Chapter,
         key: LookupKey,
         now: f64,
         ctx: &egui::Context,
@@ -1185,6 +1201,7 @@ impl Popup {
         if self.typing(ctx) {
             return;
         }
+        let chars = &ch.chars;
         self.off_text = None;
         let origin = Origin::Page(spot);
         let word =
@@ -1214,21 +1231,26 @@ impl Popup {
         if !text.is_empty() {
             // The sentence only if cards are made (a scan of a few hundred
             // characters at most).
-            let korean = chars
-                .get(spot.src as usize)
-                .copied()
-                .is_some_and(hangul::is_hangul);
-            let sentence = (self.cards.shown() && self.cards.cfg.ready(korean))
-                .then(|| super::anki::sentence_around(chars, spot.src as usize, korean))
+            let sentence = (self.cards.shown() && self.cards.cfg.ready(ch.korean))
+                .then(|| super::anki::sentence_in_chapter(ch, spot.src as usize))
                 .flatten()
                 .map(Arc::new);
             let ends = word.as_ref().map(|w| w.ends.clone());
             let word = word.map(|w| {
+                let lemma = w.lemma;
                 let w = w.range;
                 let len = (w.end - w.start) as usize;
                 let text = scan_text(chars, w.start as usize, self.scan_len.max(len));
                 let back = (spot.src - w.start) as usize;
-                (w.start, BookWord { text, len, back })
+                (
+                    w.start,
+                    BookWord {
+                        text,
+                        len,
+                        back,
+                        lemma,
+                    },
+                )
             });
             self.ask_word(text, origin, None, sentence, word, ends);
         }
@@ -1603,21 +1625,20 @@ impl Popup {
         };
         let mut want = None;
         let mut card_click = None;
-        let mut known_click: Option<String> = None;
-        let mut forced_click: Option<String> = None;
-        // Known marks and names are the Chinese books' lists: a Korean
-        // entry has neither button.
-        let known_states: Vec<Option<KnownButton>> = result
+        let mut known_click = None;
+        let mut forced_click = None;
+        let known_states: Vec<KnownButton> = result
             .groups
             .iter()
-            .map(|g| (!g.is_korean()).then(|| self.known_state(&book_word(&result, g))))
+            .map(|g| self.known_state(&book_word(&result, g), g.is_korean()))
             .collect();
         // A word written apart is no name: it has no name button.
         let forced_states: Vec<Option<bool>> = result
             .groups
             .iter()
             .map(|g| {
-                (g.is_whole() && !g.is_korean()).then(|| self.is_forced(&book_word(&result, g)))
+                g.is_whole()
+                    .then(|| self.is_forced(&book_word(&result, g), g.is_korean()))
             })
             .collect();
         let infos: Vec<HeaderInfo> = result
@@ -1744,7 +1765,7 @@ impl Popup {
                                     size,
                                     show_freq,
                                     card,
-                                    known_states[gi],
+                                    Some(known_states[gi]),
                                     forced_states[gi],
                                     (topmost && gi == 0).then_some(keys),
                                     &infos[gi],
@@ -1755,10 +1776,10 @@ impl Popup {
                                     card_click = h.card;
                                 }
                                 if h.known {
-                                    known_click = Some(book_word(&result, g));
+                                    known_click = Some((book_word(&result, g), g.is_korean()));
                                 }
                                 if h.forced {
-                                    forced_click = Some(book_word(&result, g));
+                                    forced_click = Some((book_word(&result, g), g.is_korean()));
                                 }
                                 #[cfg(test)]
                                 drawn.0.extend(_button);
@@ -2003,11 +2024,11 @@ impl Popup {
             Some(CardClick::Setup) => self.cards.open_setup(),
             None => {}
         }
-        if let Some(w) = known_click.filter(|w| !w.is_empty()) {
-            self.toggle_known(w);
+        if let Some((w, korean)) = known_click.filter(|(w, _)| !w.is_empty()) {
+            self.toggle_known(w, korean);
         }
-        if let Some(w) = forced_click.filter(|w| !w.is_empty()) {
-            self.toggle_forced(w);
+        if let Some((w, korean)) = forced_click.filter(|(w, _)| !w.is_empty()) {
+            self.toggle_forced(w, korean);
         }
         let l = &mut self.levels[level];
         l.fresh = false;
@@ -2327,7 +2348,7 @@ impl Popup {
             Some((i, since, false)) if i == id => {
                 if now - since >= DWELL {
                     let w = book_word(&l.result, g);
-                    self.looked_up.push(w);
+                    self.looked_up.push((w, g.is_korean()));
                     self.dwell = Some((id, since, true));
                 } else {
                     ctx.request_repaint_after(Duration::from_secs_f64(DWELL - (now - since)));
@@ -2341,26 +2362,38 @@ impl Popup {
     }
 
     /// The words looked up on the page since last asked.
-    pub fn take_looked_up(&mut self) -> Vec<String> {
+    pub fn take_looked_up(&mut self) -> Vec<(String, bool)> {
         std::mem::take(&mut self.looked_up)
     }
 
     fn header_info(&self, g: &hanstat::dict::lookup::Group, book_word: &str) -> HeaderInfo {
         let head = g.headword.as_str();
-        let levels = self
-            .level_lists
-            .iter()
-            .filter_map(|l| {
-                l.level(head).map(|n| {
-                    let (list, level) = l.parts(n);
-                    (list, level, l.name())
+        let korean = g.is_korean();
+        let levels = if korean {
+            hanstat::korean::curriculum_level(head)
+                .map(|n| {
+                    (
+                        "NIKL",
+                        n.to_string(),
+                        "National Institute of Korean Language curriculum",
+                    )
                 })
-            })
-            .collect();
+                .into_iter()
+                .collect()
+        } else {
+            self.level_lists
+                .iter()
+                .filter_map(|l| {
+                    l.level(head).map(|n| {
+                        let (list, level) = l.parts(n);
+                        (list, level, l.name())
+                    })
+                })
+                .collect()
+        };
         let count =
             |c: &Option<Arc<super::word_info::WordCounts>>| c.as_ref().and_then(|c| c.get(head));
-        let counts = self
-            .show_counts
+        let counts = (self.show_counts && self.counts_korean == korean)
             .then(|| {
                 super::word_info::counts_line(
                     count(&self.book_counts).map(|c| c.0),
@@ -2369,10 +2402,11 @@ impl Popup {
             })
             .flatten();
         let looked_up = (self.show_lookups && !book_word.is_empty())
-            .then(|| crate::reading_stats::lookup_of(book_word))
+            .then(|| crate::reading_stats::lookup_of(book_word, korean))
             .flatten()
             .filter(|l| l.count >= 2);
-        let tones = ((self.tone_colors || self.tone_colors_word)
+        let tones = (!korean
+            && (self.tone_colors || self.tone_colors_word)
             && !g.reading.is_empty()
             && g.reading != g.headword)
             .then(|| {
@@ -3073,7 +3107,7 @@ mod tests {
         assert!(i.levels.is_empty() && i.counts.is_none() && i.looked_up.is_none());
         // Counts and lookups each hidden by their own setting.
         for t in [1, 2] {
-            crate::reading_stats::looked_up("嘟囔", "ui-test", 1_700_000_000 + t);
+            crate::reading_stats::looked_up("嘟囔", "ui-test", 1_700_000_000 + t, false);
         }
         let shown = |p: &Popup| {
             let i = p.header_info(&group("說話", "shuōhuà"), "嘟囔");
@@ -3161,7 +3195,7 @@ mod tests {
         p.note_dwell(&ctx, 10.5);
         assert!(p.take_looked_up().is_empty(), "not yet");
         p.note_dwell(&ctx, 11.0);
-        assert_eq!(p.take_looked_up(), ["说话"]);
+        assert_eq!(p.take_looked_up(), [("说话".to_owned(), false)]);
         p.note_dwell(&ctx, 15.0);
         assert!(p.take_looked_up().is_empty(), "once per showing");
         // Another lookup starts again.
@@ -3171,7 +3205,7 @@ mod tests {
         });
         p.note_dwell(&ctx, 16.0);
         p.note_dwell(&ctx, 17.5);
-        assert_eq!(p.take_looked_up(), ["话"]);
+        assert_eq!(p.take_looked_up(), [("话".to_owned(), false)]);
     }
 
     #[test]

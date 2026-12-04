@@ -20,6 +20,8 @@ pub struct BookWord {
     pub len: usize,
     /// Characters from its start to the one looked up (the pointer's).
     pub back: usize,
+    /// Contextual Korean dictionary form, when morphology has run.
+    pub lemma: Option<String>,
 }
 
 /// Where the book's words end in the text looked up (in characters from
@@ -50,9 +52,8 @@ pub enum Reply {
         id: u64,
         result: Arc<Lookup>,
         micros: u64,
-        /// No dictionary has the [`BookWord`] asked with it: `result` is
-        /// the lookup of its text, with the word as an entry of its own.
-        unlisted: bool,
+        /// The lookup started at the analyzed word, which can precede the pointer.
+        at_word_start: bool,
     },
     /// The dictionaries now loaded (after start, a reload or an unload).
     Loaded {
@@ -236,6 +237,24 @@ fn worker(
                         continue;
                     }
                     let t = std::time::Instant::now();
+                    if let Some(word) = word.as_ref()
+                        && let Some(lemma) = word.lemma.as_deref()
+                    {
+                        let result = engine.lookup_korean_lemma(&word.text, lemma, word.len);
+                        if tx
+                            .send(Reply::Lookup {
+                                id,
+                                result,
+                                micros: t.elapsed().as_micros() as u64,
+                                at_word_start: true,
+                            })
+                            .is_err()
+                        {
+                            return;
+                        }
+                        wake();
+                        continue;
+                    }
                     let back = word.as_ref().map_or(0, |w| w.back);
                     let unlisted = word.and_then(|w| engine.lookup_unlisted(&w.text, w.len));
                     let (mut result, unlisted) = match unlisted {
@@ -253,7 +272,7 @@ fn worker(
                         id,
                         result,
                         micros: t.elapsed().as_micros() as u64,
-                        unlisted,
+                        at_word_start: unlisted,
                     }
                 }
                 Request::Reload { .. } | Request::Refresh => {

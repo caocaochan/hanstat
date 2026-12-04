@@ -13,11 +13,7 @@
 //! sections included then, the segmenter used, and the known-word coverage
 //! from the Anki cards and word lists in use at the time.
 //!
-//! Korean books are read, not analysed. Their rows ([`Stats::korean`]) are
-//! saved in the same file but kept apart, in [`History::korean`]: the
-//! Chinese views (totals, known words, the reading path, ...) read
-//! [`History::entries`] and never see them, while the Library and Home show
-//! both.
+//! Chinese and Korean rows share a file and are kept in language-specific lists.
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -44,7 +40,7 @@ struct File {
 pub struct History {
     /// Chinese books, analysed.
     pub entries: Vec<Entry>,
-    /// Korean books, read but not analysed, newest first.
+    /// Korean books, including older rows awaiting analysis, newest first.
     pub korean: Vec<Entry>,
     path: PathBuf,
     /// The file is of a later layout, or unreadable: it is left alone.
@@ -83,10 +79,11 @@ impl History {
                         .into_iter()
                         .filter(|e| e.stats.language.is_korean())
                         .map(|mut e| {
-                            // A row of a build that still analysed Korean.
-                            e.stats = Stats::korean(&e.stats.format);
-                            e.sections = None;
-                            e.inputs.clear();
+                            if e.stats.segmenter != crate::segment::SegmenterKind::Kiwi.label() {
+                                e.stats = Stats::korean(&e.stats.format);
+                                e.sections = None;
+                                e.inputs.clear();
+                            }
                             e
                         })
                         .collect();
@@ -121,7 +118,7 @@ impl History {
         self.keep_own_path(&mut entry);
         let same = |e: &Entry| e.id == entry.id || same_path(&e.path, &entry.path);
         if !touch
-            && let Some(e) = self.entries.iter().find(|e| same(e))
+            && let Some(e) = self.all().find(|e| same(e))
             && e.id == entry.id
             && e.stats == entry.stats
             && e.title == entry.title
@@ -133,11 +130,12 @@ impl History {
         }
         // A replaced entry of another file (same path, changed contents) takes
         // its cover and vocabulary profile with it.
-        for old in self.entries.iter().filter(|e| same(e) && e.id != entry.id) {
+        for old in self.all().filter(|e| same(e) && e.id != entry.id) {
             self.delete_files(&old.id);
         }
         self.entries.retain(|e| !same(e));
-        self.entries.insert(0, entry);
+        self.korean.retain(|e| !same(e));
+        self.list_for(&entry).insert(0, entry);
         self.save().map(|_| true)
     }
 
@@ -147,19 +145,23 @@ impl History {
     pub fn refresh(&mut self, mut entry: Entry) -> Result<bool, String> {
         self.keep_own_path(&mut entry);
         let same = |e: &Entry| e.id == entry.id || same_path(&e.path, &entry.path);
-        let Some(i) = self.entries.iter().position(same) else {
+        let korean = entry.stats.language.is_korean();
+        let Some(i) = self.rows(korean).iter().position(same) else {
+            if self.all().any(same) {
+                return self.record(entry, false);
+            }
             return Ok(false);
         };
         // Other entries of the same file or path (a book changed in place:
         // its old contents) go, with their covers and word data.
         let stale: Vec<String> = self
-            .entries
+            .rows(korean)
             .iter()
             .filter(|e| same(e) && e.id != entry.id)
             .map(|e| e.id.clone())
             .collect();
         let mut k = 0;
-        self.entries.retain(|e| {
+        self.list_for(&entry).retain(|e| {
             k += 1;
             k - 1 == i || !same(e)
         });
@@ -169,9 +171,10 @@ impl History {
             }
         }
         // Only the first match is left, so it is still the first.
-        let i = self.entries.iter().position(same).unwrap();
-        entry.analysed = self.entries[i].analysed;
-        self.entries[i] = entry;
+        let list = self.list_for(&entry);
+        let i = list.iter().position(same).unwrap();
+        entry.analysed = list[i].analysed;
+        list[i] = entry;
         self.save().map(|_| true)
     }
 
@@ -200,6 +203,10 @@ impl History {
     /// Library, Home, covers, copies).
     pub fn all(&self) -> impl Iterator<Item = &Entry> {
         self.entries.iter().chain(&self.korean)
+    }
+
+    pub fn rows(&self, korean: bool) -> &[Entry] {
+        if korean { &self.korean } else { &self.entries }
     }
 
     pub fn remove(&mut self, id: &str) -> Result<(), String> {
@@ -383,7 +390,7 @@ impl History {
     /// analysis started before the copy was) keeps the copy its entry has.
     fn keep_own_path(&self, entry: &mut Entry) {
         let app = self.path.parent().unwrap_or(&self.path);
-        if let Some(e) = self.entries.iter().find(|e| e.id == entry.id)
+        if let Some(e) = self.find(&entry.id)
             && crate::books::is_own_in(app, &e.path)
             && !crate::books::is_own_in(app, &entry.path)
         {

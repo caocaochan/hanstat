@@ -173,7 +173,12 @@ fn export_from(
             }
         }
     }
-    let count = files.keys().filter(|name| !name.ends_with(".json")).count();
+    let count = files.keys().filter(|name| !name.ends_with(".json")).count()
+        + if include {
+            embedded_narration(&epub)
+        } else {
+            0
+        };
     if count == 0 {
         return Err("This book has no saved audio to export.".into());
     }
@@ -201,6 +206,20 @@ fn export_from(
     }
     write_bundle(dest, &manifest, &files, replace)?;
     Ok(count)
+}
+
+fn embedded_narration(epub: &Epub) -> usize {
+    if !epub.korean {
+        return 0;
+    }
+    epub.spine
+        .iter()
+        .filter(|page| {
+            epub.overlays
+                .get(*page)
+                .is_some_and(|smil| epub.read_text(smil).is_some())
+        })
+        .count()
 }
 
 fn write_bundle(
@@ -310,8 +329,12 @@ fn import_into(
     let mut members = Vec::new();
     let mut recordings = HashSet::new();
     let mut timings = HashSet::new();
-    let mut count = 0;
     let epub = Epub::open(source)?;
+    let mut count = if manifest.includes_book {
+        embedded_narration(&epub)
+    } else {
+        0
+    };
     for i in 0..zip.len() {
         let entry = zip.by_index(i)?;
         let name = entry.name()?.into_owned();
