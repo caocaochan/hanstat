@@ -1,5 +1,11 @@
 # Changelog
 
+## [2026.12.05.00] - 2026-12-05
+
+### Changed
+
+- **Desktop app maintenance.** Moved Settings, analysis views, and book import into separate modules.
+
 ## [2026.12.04.08] - 2026-12-04
 
 ### Fixed
