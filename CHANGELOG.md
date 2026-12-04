@@ -1,5 +1,11 @@
 # Changelog
 
+## [2026.12.04.04] - 2026-12-04
+
+### Fixed
+
+- **Excluded books on the reading path.** The table now leaves room for the lines below it, so an opened **Excluded books** list no longer goes behind the status bar.
+
 ## [2026.12.04.03] - 2026-12-04
 
 ### Fixed

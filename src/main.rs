@@ -11060,13 +11060,19 @@ impl App {
             .iter()
             .filter(|b| by_id.contains_key(b.id.as_str()))
             .count();
-        let table_h = (ui.available_height()
-            - if left_out.is_empty() && read_here == 0 {
+        // Everything but the table's rows (its header, scrollbar, and the
+        // lines below it) as measured last frame, so the excluded books stay
+        // on screen however tall they get.
+        let overhead_id = egui::Id::new("plan-table-overhead");
+        let top = ui.cursor().top();
+        let overhead = ctx.data(|d| d.get_temp::<f32>(overhead_id)).unwrap_or(
+            if left_out.is_empty() && read_here == 0 {
                 0.0
             } else {
                 72.0
-            })
-        .max(120.0);
+            },
+        );
+        let table_h = (ui.available_height() - overhead).max(120.0);
         // The other columns: #, the writing style, five or six figures, and the
         // buttons' least width (with room on the right for the vertical scrollbar).
         let figures = if fixed { 5 } else { 6 };
@@ -11082,7 +11088,7 @@ impl App {
             others,
             2 + figures + style_on as usize,
         );
-        egui::ScrollArea::horizontal()
+        let rows_h = egui::ScrollArea::horizontal()
             .id_salt("plan-table-horizontal")
             .auto_shrink([false, true])
             .show(ui, |ui| {
@@ -11364,8 +11370,11 @@ impl App {
                         }
                     });
                 });
-            });
-        });
+            })
+        })
+        .inner
+        .inner_rect
+        .height();
         if read_here > 0 {
             ui.separator();
             ui.horizontal_wrapped(|ui| {
@@ -11384,6 +11393,11 @@ impl App {
             });
         }
         plan_left_out(ui, &left_out, &mut act);
+        let measured = (ui.cursor().top() - top - rows_h).max(0.0);
+        if (measured - overhead).abs() > 0.5 {
+            ctx.data_mut(|d| d.insert_temp(overhead_id, measured));
+            ctx.request_repaint();
+        }
         self.apply_plan_action(act, ui, ctx);
     }
 
