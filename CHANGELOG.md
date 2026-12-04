@@ -1,5 +1,11 @@
 # Changelog
 
+## [2026.12.04.03] - 2026-12-04
+
+### Fixed
+
+- **Overview for Korean books on Home.** Korean books on Home now have the same **Overview** buttons as Chinese books: beside **Continue reading**, on the cover when pointed at, and in the cover's **⋯** menu.
+
 ## [2026.12.04.02] - 2026-12-04
 
 ### Added

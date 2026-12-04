@@ -128,7 +128,7 @@ struct Shown {
     path: PathBuf,
     readable: bool,
     traditional: bool,
-    /// A Korean book: read, not analysed (no Overview).
+    /// A Korean book (its counts are Hangul syllables).
     korean: bool,
     /// Its Chinese characters; a Korean book's Hangul syllables as the
     /// reader counted them (0 until it has).
@@ -936,10 +936,6 @@ impl App {
                     Err(e) => self.set_error("reader", e),
                 }
             }
-            // A Korean book has no Overview: read it.
-            Some(Act::Overview(i)) if books.get(i).is_some_and(|b| b.korean) => {
-                self.home_act_books(Some(Act::Read(i)), books, ctx);
-            }
             Some(Act::Overview(i)) => {
                 let Some(b) = books.get(i) else { return };
                 if self.report.is_some() && self.report_id.as_deref() == Some(b.id.as_str()) {
@@ -1222,11 +1218,10 @@ fn cover_menu_button(
     }
     egui::Popup::menu(&btn).id(popup_id).show(|ui| {
         ui.set_min_width(200.0);
-        if !b.korean
-            && ui
-                .button(icons::rich(ui, format!("{BOOK_OPEN}  Overview")))
-                .on_hover_text("The book's figures and words")
-                .clicked()
+        if ui
+            .button(icons::rich(ui, format!("{BOOK_OPEN}  Overview")))
+            .on_hover_text("The book's figures and words")
+            .clicked()
         {
             *act = Some(Act::Overview(index));
             ui.close();
@@ -1428,10 +1423,9 @@ fn hero_text(
             if primary(ui, &label).clicked() {
                 *act = Some(Act::Read(0));
             }
-            if !b.korean
-                && secondary(ui, "Overview")
-                    .on_hover_text("The book's figures and words")
-                    .clicked()
+            if secondary(ui, "Overview")
+                .on_hover_text("The book's figures and words")
+                .clicked()
             {
                 *act = Some(Act::Overview(0));
             }
@@ -1627,8 +1621,7 @@ fn shelf_row<'a>(
         let menu_open = egui::Popup::is_id_open(ui.ctx(), popup_id);
         // The Overview, on the cover while it is pointed at.
         let mut overview_clicked = false;
-        // A Korean book has no Overview.
-        if hovered && !menu_open && !b.korean {
+        if hovered && !menu_open {
             let pill = Rect::from_center_size(
                 pos2(drawn.center().x, drawn.max.y - 22.0),
                 vec2(
