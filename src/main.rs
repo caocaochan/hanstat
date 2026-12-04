@@ -106,9 +106,13 @@ fn main() -> std::process::ExitCode {
     let app_dir = hanstat::models::app_dir();
     startup::install_panic_hook(&app_dir);
     paths.retain(|p| !books::is_gone_in(&app_dir, p));
-    // What UiState keeps between runs, the window's size among it (its
-    // place is not kept: it opens centred; see `App::place_window`).
+    // What UiState keeps between runs, the window's size and maximised state
+    // among it (its place is not kept: it opens centred; see
+    // `App::place_window`). Read before the window exists, so it is created at
+    // that size straight away, maximised while still hidden: opening at
+    // 1180x800 and resizing once shown is a visible flash.
     let window_file = app_dir.join("window.ron");
+    let saved_window = window_frame::saved_window(&window_file);
     let icon = eframe::icon_data::from_png_bytes(include_bytes!("../assets/icon.png"))
         .expect("bundled icon is a valid PNG");
     // History, profiles and known words are written in the background.
@@ -124,7 +128,14 @@ fn main() -> std::process::ExitCode {
         let options = eframe::NativeOptions {
             viewport: egui::ViewportBuilder::default()
                 .with_title("夜读")
-                .with_inner_size([1180.0, 800.0])
+                .with_inner_size(
+                    saved_window
+                        .and_then(|saved| saved.size)
+                        .unwrap_or([1180.0, 800.0]),
+                )
+                // egui-winit maximises a hidden window under a DWM cloak, so
+                // the first frame is already full size.
+                .with_maximized(saved_window.is_some_and(|saved| saved.maximized))
                 .with_min_inner_size([760.0, 520.0])
                 .with_drag_and_drop(true)
                 // On Windows the toolbar is the title bar (`window_frame`).
@@ -139,7 +150,8 @@ fn main() -> std::process::ExitCode {
             // uncapped redraws can make a GPU whine); fallback attempts switch
             // backends, relax device limits, and fall back to software rendering.
             wgpu_options: attempt.to_wgpu_configuration(),
-            // Centred on the primary monitor, then sized on the first frame.
+            // Centred on the primary monitor at the saved size, otherwise at
+            // 1180x800 and sized on the first frame (`place_window`).
             centered: true,
             persist_window: false,
             persistence_path: Some(window_file.clone()),
@@ -5459,10 +5471,17 @@ impl App {
         self.show_history = false;
     }
 
-    /// At startup, centre the window on the screen at the size chosen by hand
-    /// (or three quarters of the screen), or maximise it as it was; then
-    /// remember a size or maximised state the user picks. Its place is not
-    /// kept: it always opens centred.
+    /// At startup, open the window at the size chosen by hand, centred, or
+    /// maximised as it was closed; then remember a size or maximised state the
+    /// user picks. Its place is not kept: it always opens centred.
+    ///
+    /// The builder already asked eframe for the saved size and maximised state
+    /// ([`window_frame::saved_window`]), so a window opening at a size that
+    /// fits is left alone: no size or position is sent unless it is off, lest
+    /// it visibly jump just after being shown. What the builder cannot know is
+    /// corrected here: a saved size too big for the screen, or one whose
+    /// centring would put it over the taskbar. A maximised window that is not
+    /// maximised (a saved state the builder missed) is maximised here instead.
     fn place_window(&mut self, ctx: &egui::Context, now: f64) {
         let (inner, outer, monitor, maxed, full) = ctx.input(|i| {
             let v = i.viewport();
@@ -5480,26 +5499,37 @@ impl App {
         if !self.window_placed {
             self.window_placed = true;
             self.window_settle_until = now + 1.5;
-            let chrome = (outer.size() - inner.size()).max(egui::Vec2::ZERO);
-            // Leave room for the Windows taskbar so an unmaximised window does
-            // not open behind it.
-            let work = egui::vec2(
-                monitor.x,
-                if cfg!(windows) {
-                    (monitor.y - 48.0).max(200.0)
-                } else {
-                    monitor.y
-                },
-            );
-            let fits = (work - chrome).max(egui::vec2(200.0, 200.0));
-            let size = self.window_size.unwrap_or(work * 0.75 - chrome).min(fits);
-            // Centred on the primary monitor, where eframe opened it (origin 0, 0).
-            let pos = ((work - size - chrome) * 0.5).max(egui::Vec2::ZERO);
-            ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(size));
-            ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(pos.to_pos2()));
-            // Restoring it later gives that size, centred.
-            if self.window_maximized {
-                ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(true));
+            // Already maximised: any size or position would fight the system's
+            // own maximised placement (and unmaximise it to apply it).
+            if !maxed {
+                let chrome = (outer.size() - inner.size()).max(egui::Vec2::ZERO);
+                // Leave room for the Windows taskbar so an unmaximised window
+                // does not open behind it.
+                let work = egui::vec2(
+                    monitor.x,
+                    if cfg!(windows) {
+                        (monitor.y - 48.0).max(200.0)
+                    } else {
+                        monitor.y
+                    },
+                );
+                let fits = (work - chrome).max(egui::vec2(200.0, 200.0));
+                let size = self.window_size.unwrap_or(work * 0.75 - chrome).min(fits);
+                // Centred on the full monitor, as eframe centred the window
+                // when it made it, so a size that fits needs no move (and the
+                // taskbar is dealt with next rather than by shifting it up).
+                let mut pos = ((monitor - size) * 0.5).max(egui::Vec2::ZERO);
+                pos.y = pos.y.min((work.y - size.y - chrome.y).max(0.0));
+                if (size - inner.size()).length() > 1.0 {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(size));
+                }
+                if (pos - outer.min.to_vec2()).length() > 1.0 {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(pos.to_pos2()));
+                }
+                // Restoring it later gives that size, centred.
+                if self.window_maximized {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(true));
+                }
             }
             ctx.request_repaint_after(std::time::Duration::from_secs_f64(1.6));
             return;

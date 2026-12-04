@@ -13,9 +13,11 @@
 //!
 //! Elsewhere (macOS, Linux) the system's title bar stays.
 
+use crate::UI_KEY;
 use crate::icons;
 use eframe::egui::{self, Color32, CursorIcon, Rect, Sense, Vec2, pos2, vec2};
 use egui::viewport::ResizeDirection;
+use std::path::Path;
 
 /// Whether the window draws its own title bar.
 pub(crate) const fn custom() -> bool {
@@ -30,6 +32,188 @@ const BUTTON_W: f32 = 40.0;
 const ICON_SIZE: f32 = 15.0;
 /// Windows' close-button red, on hover.
 const CLOSE_RED: Color32 = Color32::from_rgb(0xC4, 0x2B, 0x1C);
+
+/// The window's geometry as kept between runs.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct SavedWindow {
+    /// The window's inner size in points, once sized by hand.
+    pub(crate) size: Option<[f32; 2]>,
+    /// Maximised when last closed.
+    pub(crate) maximized: bool,
+}
+
+/// The geometry saved in eframe's storage file at `path`, or `None` when the
+/// file is missing, unreadable or says nothing usable: the window then opens
+/// as on a first run.
+///
+/// Read before the window exists, so it can be created at its saved size
+/// straight away (and maximised while still hidden, which is flash-free),
+/// rather than opened small and resized once shown.
+pub(crate) fn saved_window(path: &Path) -> Option<SavedWindow> {
+    saved_geometry(&std::fs::read_to_string(path).ok()?)
+}
+
+/// [`saved_window`] on the file's text. eframe writes a RON map of string keys
+/// to string values, our `UiState` under `"hanstat-ui"` as a RON struct, so
+/// both are picked apart by hand: the crate has no `ron` dependency.
+pub(crate) fn saved_geometry(ron_text: &str) -> Option<SavedWindow> {
+    let state = map_string(ron_text, UI_KEY)?;
+    let maximized = match field(&state, "window_maximized") {
+        Some(value) => bool_value(value)?,
+        None => false,
+    };
+    let size = match field(&state, "window_size") {
+        Some(value) => size_value(value)?,
+        None => None,
+    };
+    Some(SavedWindow { size, maximized })
+}
+
+/// The decoded value of the top-level string key `key` in a RON map of
+/// strings.
+fn map_string(text: &str, key: &str) -> Option<String> {
+    let mut rest = text.trim_start().strip_prefix('{')?;
+    loop {
+        rest = rest.trim_start();
+        let (raw_key, after) = literal(rest)?;
+        rest = after.trim_start().strip_prefix(':')?;
+        let (raw_value, after) = literal(rest.trim_start())?;
+        if raw_key == key {
+            return Some(unescape(raw_value));
+        }
+        rest = after.trim_start();
+        // The last entry may leave out the comma.
+        match rest.strip_prefix(',') {
+            Some(after) => rest = after,
+            None => {
+                rest.strip_prefix('}')?;
+                return None;
+            }
+        }
+    }
+}
+
+/// The raw text between the quotes of the RON string literal starting `text`,
+/// and what follows its closing quote.
+fn literal(text: &str) -> Option<(&str, &str)> {
+    let rest = text.strip_prefix('"')?;
+    let mut escaped = false;
+    for (i, c) in rest.char_indices() {
+        if escaped {
+            escaped = false;
+        } else if c == '\\' {
+            escaped = true;
+        } else if c == '"' {
+            return Some((&rest[..i], &rest[i + 1..]));
+        }
+    }
+    None
+}
+
+/// The text of a RON string literal with its escapes resolved (`\"` and `\\`
+/// are what eframe's output actually contains; the rest for completeness).
+fn unescape(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut chars = raw.chars();
+    while let Some(c) = chars.next() {
+        if c != '\\' {
+            out.push(c);
+            continue;
+        }
+        match chars.next() {
+            Some('n') => out.push('\n'),
+            Some('t') => out.push('\t'),
+            Some('r') => out.push('\r'),
+            Some(other) => out.push(other),
+            None => out.push('\\'),
+        }
+    }
+    out
+}
+
+/// The text after the top-level `name:` of the RON struct in `text`: fields
+/// only, not matches inside a string or a nested value.
+fn field<'a>(text: &'a str, name: &str) -> Option<&'a str> {
+    let mut depth = 0u32;
+    let mut in_string = false;
+    let mut escaped = false;
+    let mut prev: Option<char> = None;
+    for (i, c) in text.char_indices() {
+        if in_string {
+            if escaped {
+                escaped = false;
+            } else if c == '\\' {
+                escaped = true;
+            } else if c == '"' {
+                in_string = false;
+            }
+            prev = Some(c);
+            continue;
+        }
+        match c {
+            '"' => in_string = true,
+            '(' | '[' | '{' => depth += 1,
+            ')' | ']' | '}' => depth = depth.saturating_sub(1),
+            // The struct's own parens are one level: its fields sit at one.
+            _ if depth <= 1 && prev.is_none_or(|p| !(p.is_alphanumeric() || p == '_')) => {
+                if let Some(after) = text[i..].strip_prefix(name) {
+                    let after = after.trim_start();
+                    if let Some(value) = after.strip_prefix(':') {
+                        return Some(value);
+                    }
+                }
+            }
+            _ => {}
+        }
+        prev = Some(c);
+    }
+    None
+}
+
+/// `None`, or `Some((w, h))` from the text after `window_size:`. The outer
+/// `Option` is for text that is neither; a size that is not a pair of finite,
+/// positive numbers counts as no size at all, leaving the maximised state.
+fn size_value(value: &str) -> Option<Option<[f32; 2]>> {
+    let value = value.trim_start();
+    if value.starts_with("None") {
+        return Some(None);
+    }
+    let rest = value.strip_prefix("Some")?.trim_start();
+    let rest = rest.strip_prefix('(')?.trim_start();
+    let rest = rest.strip_prefix('(')?.trim_start();
+    let (w, rest) = number(rest)?;
+    let rest = rest.trim_start().strip_prefix(',')?.trim_start();
+    let (h, rest) = number(rest)?;
+    let rest = rest.trim_start().strip_prefix(')')?.trim_start();
+    rest.strip_prefix(')')?;
+    let size = [w, h];
+    Some(
+        size.iter()
+            .all(|v| v.is_finite() && *v > 0.0)
+            .then_some(size),
+    )
+}
+
+/// A leading RON float and what follows it.
+fn number(text: &str) -> Option<(f32, &str)> {
+    let end = text
+        .find(|c: char| !matches!(c, '0'..='9' | '+' | '-' | '.' | 'e' | 'E'))
+        .unwrap_or(text.len());
+    let (number, rest) = text.split_at(end);
+    Some((number.parse().ok()?, rest))
+}
+
+/// `true` or `false`, from the text after `window_maximized:`.
+fn bool_value(value: &str) -> Option<bool> {
+    let value = value.trim_start();
+    if value.starts_with("true") {
+        Some(true)
+    } else if value.starts_with("false") {
+        Some(false)
+    } else {
+        None
+    }
+}
 
 fn maximized(ctx: &egui::Context) -> bool {
     ctx.input(|i| i.viewport().maximized == Some(true))
@@ -210,5 +394,137 @@ pub(crate) fn resize_edges(ctx: &egui::Context) {
                         .send_viewport_cmd(egui::ViewportCommand::BeginResize(dir));
                 }
             });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// What eframe writes for `window.ron`: a RON map of string keys to
+    /// string values, pretty-printed like the real file.
+    const REAL: &str = r#"{
+    "hanstat-ui": "(tab:Overview,default_segmenter:\"Auto (by script)\",history_tab:Books,history_sort:(Analysed,true),char_sort:(Rank,false),word_sort:(Rank,false),section_sort:(Index,false),suggest_sort:(Note,false),window_size:None,window_maximized:true)",
+    "egui": "(options:(theme_preference:Dark,zoom_factor:1.0),areas:(()))",
+}"#;
+
+    #[test]
+    fn maximised_without_size() {
+        assert_eq!(
+            saved_geometry(REAL),
+            Some(SavedWindow {
+                size: None,
+                maximized: true,
+            })
+        );
+    }
+
+    #[test]
+    fn size_saved_unmaximised() {
+        let text = r#"{
+    "hanstat-ui": "(window_size:Some((1530.5,980.0)),window_maximized:false)",
+}"#;
+        assert_eq!(
+            saved_geometry(text),
+            Some(SavedWindow {
+                size: Some([1530.5, 980.0]),
+                maximized: false,
+            })
+        );
+    }
+
+    #[test]
+    fn whitespace_around_values_is_fine() {
+        let text = r#"{
+    "hanstat-ui": "( window_size : Some( ( 1400.0 , 900.0 ) ) , window_maximized : true )",
+}"#;
+        assert_eq!(
+            saved_geometry(text),
+            Some(SavedWindow {
+                size: Some([1400.0, 900.0]),
+                maximized: true,
+            })
+        );
+    }
+
+    #[test]
+    fn fields_inside_strings_are_not_geometry() {
+        let text = r#"{
+    "egui": "(ron:\"window_maximized:true\",window_size:Some((10.0,10.0)))",
+    "hanstat-ui": "(note:\"window_size:Some((5.0,5.0)),window_maximized:true\",default_segmenter:\"say \\\"hi\\\"\",window_size:None,window_maximized:false)",
+}"#;
+        assert_eq!(
+            saved_geometry(text),
+            Some(SavedWindow {
+                size: None,
+                maximized: false,
+            })
+        );
+    }
+
+    #[test]
+    fn a_missing_key_is_no_geometry() {
+        assert_eq!(saved_geometry(r#"{"egui": "(options:())"}"#), None);
+        assert_eq!(saved_geometry("{}"), None);
+    }
+
+    #[test]
+    fn garbage_is_no_geometry() {
+        for text in [
+            "",
+            "not a map",
+            r#"{"hanstat-ui": 42}"#,
+            r#"{"hanstat-ui": "(window_maximized:true)"#,
+            r#"{"hanstat-ui": "(window_size:Some((1530.5)),window_maximized:false)"}"#,
+            r#"{"hanstat-ui": "(window_maximized:yes)"}"#,
+        ] {
+            assert_eq!(saved_geometry(text), None, "{text:?}");
+        }
+    }
+
+    #[test]
+    fn missing_fields_take_their_defaults() {
+        assert_eq!(
+            saved_geometry(r#"{"hanstat-ui": "(window_maximized:true)"}"#),
+            Some(SavedWindow {
+                size: None,
+                maximized: true,
+            })
+        );
+        assert_eq!(
+            saved_geometry(r#"{"hanstat-ui": "(window_size:Some((1530.5,980.0)))"}"#),
+            Some(SavedWindow {
+                size: Some([1530.5, 980.0]),
+                maximized: false,
+            })
+        );
+    }
+
+    #[test]
+    fn unusable_sizes_are_dropped_but_maximising_kept() {
+        for size in [
+            "Some((0.0,900.0))",
+            "Some((-5.0,900.0))",
+            "Some((1530.5,0.0))",
+        ] {
+            let text = format!(r#"{{"hanstat-ui": "(window_size:{size},window_maximized:true)"}}"#);
+            assert_eq!(
+                saved_geometry(&text),
+                Some(SavedWindow {
+                    size: None,
+                    maximized: true,
+                }),
+                "{size}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_missing_file_is_no_geometry() {
+        let path = std::env::temp_dir().join(format!(
+            "hanstat-window-frame-test-{}-absent.ron",
+            std::process::id()
+        ));
+        assert_eq!(saved_window(&path), None);
     }
 }

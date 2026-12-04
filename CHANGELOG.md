@@ -1,5 +1,11 @@
 # Changelog
 
+## [2026.12.04.08] - 2026-12-04
+
+### Fixed
+
+- **Window at startup.** The window opens straight at its saved size, or maximised if it was closed maximised, instead of appearing smaller first and then resizing.
+
 ## [2026.12.04.07] - 2026-12-04
 
 ### Added
