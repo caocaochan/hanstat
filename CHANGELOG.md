@@ -1,5 +1,16 @@
 # Changelog
 
+## [2026.12.04.00] - 2026-12-04
+
+### Changed
+
+- **Read aloud by language.** Simplified Chinese, Traditional Chinese, and Korean each remember their engine, voice, synthesis rate, and playback speed. Existing settings carry over automatically. The Azure key and region are shared.
+
+### Fixed
+
+- **Body weight is always visible.** **Aa → Body weight** shows the weight of single-weight fonts and lets you choose a weight for families that offer more than one.
+- **Linux user fonts.** The reader scans user font directories and Flatpak’s host font mounts. Fonts with Chinese or Korean glyphs can appear even if their coverage flags are missing.
+
 ## [2026.12.03.13] - 2026-12-03
 
 ### Added

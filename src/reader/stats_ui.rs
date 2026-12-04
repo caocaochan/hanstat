@@ -424,7 +424,7 @@ impl Reader {
                 self.stats_save(now);
             }
         }
-        if let Some(left) = self.tts.sound_pause(now, &self.settings.tts) {
+        if let Some(left) = self.tts.sound_pause(now, &self.tts_settings) {
             ctx.request_repaint_after(std::time::Duration::from_secs_f64(left + 0.01));
         }
         // A minutes goal is met by time going by, with no input to draw a
@@ -1408,7 +1408,7 @@ impl Reader {
                             (text_changed, text_focused) = self.stats.sound.rows(
                                 ui,
                                 &mut set,
-                                &self.settings.tts.local,
+                                &self.tts_settings.local,
                                 muted,
                                 th.red,
                             );

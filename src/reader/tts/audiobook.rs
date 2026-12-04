@@ -62,7 +62,8 @@ impl Book {
         thumbnail: Option<PathBuf>,
     ) -> Result<Form, String> {
         let epub = Epub::open(&source.path)?;
-        let settings = Settings::load().tts;
+        let voice_slot = VoiceSlot::for_book(source.traditional, epub.korean);
+        let settings = Settings::load().tts.for_language(voice_slot);
         let local_voices = local::VoiceStore::default()
             .list_voices()
             .unwrap_or_default();
@@ -78,7 +79,7 @@ impl Book {
         let selected = vec![true; book.chapters.len()];
         Ok(Form {
             book: Arc::new(book),
-            voice_slot: VoiceSlot::for_book(source.traditional, epub.korean),
+            voice_slot,
             coverage,
             selected,
             settings,
@@ -785,7 +786,7 @@ impl Form {
             let current = self.settings.voice(self.voice_slot);
             let can_fetch =
                 self.fetching.is_none() && azure::valid_region(self.settings.region.trim());
-            let slot = self.settings.voice_slot(self.voice_slot);
+            let voice_name = &mut self.settings.voice;
             let korean = self.voice_slot == VoiceSlot::Korean;
             let mut fetch = false;
             ui.horizontal(|ui| {
@@ -794,7 +795,7 @@ impl Form {
                     .show_ui(ui, |ui| {
                         let default = self.voice_slot.default_voice();
                         if ui.selectable_label(current == default, default).clicked() {
-                            slot.clear();
+                            voice_name.clear();
                         }
                         for voice in self
                             .azure_voices
@@ -805,7 +806,7 @@ impl Form {
                                 .selectable_label(current == voice.short_name, voice.label())
                                 .clicked()
                             {
-                                slot.clone_from(&voice.short_name);
+                                voice_name.clone_from(&voice.short_name);
                             }
                         }
                     });

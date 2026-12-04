@@ -31,7 +31,7 @@ pub(super) struct FamilyInfo {
     /// The Chinese name, if the font has one that differs.
     local: Option<String>,
     faces: Vec<Face>,
-    /// It draws Chinese (a face has 我的国).
+    /// It draws Chinese (a face has 我的国 or 我的國).
     chinese: bool,
     /// It draws Hangul (a face has 가한글): Korean fonts, whose Hanja
     /// (KS X 1001) has no simplified forms, are kept for Korean books.
@@ -246,18 +246,11 @@ fn font_dirs() -> Vec<PathBuf> {
     }
     #[cfg(not(any(windows, target_os = "macos")))]
     {
-        for d in [
-            "/usr/share/fonts",
-            "/usr/local/share/fonts",
-            "/run/host/fonts",
-            "/run/host/user-fonts",
-        ] {
-            dirs.push(PathBuf::from(d));
-        }
-        if let Some(h) = std::env::var_os("HOME") {
-            dirs.push(PathBuf::from(&h).join(".local/share/fonts"));
-            dirs.push(PathBuf::from(&h).join(".fonts"));
-        }
+        dirs.extend(unix_font_dirs(
+            std::env::var_os("HOME").as_deref().map(Path::new),
+            std::env::var_os("XDG_DATA_HOME").as_deref().map(Path::new),
+            std::env::var_os("XDG_DATA_DIRS").as_deref(),
+        ));
         if let Some(d) = std::env::var_os("HANSTAT_FONT_DIR") {
             dirs.push(PathBuf::from(d));
         } else if let Ok(exe) = std::env::current_exe()
@@ -265,6 +258,41 @@ fn font_dirs() -> Vec<PathBuf> {
         {
             dirs.push(p.join("share/hanstat/fonts"));
         }
+    }
+    dirs
+}
+
+#[cfg(any(test, not(any(windows, target_os = "macos"))))]
+fn unix_font_dirs(
+    home: Option<&Path>,
+    data_home: Option<&Path>,
+    data_dirs: Option<&std::ffi::OsStr>,
+) -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    if let Some(data_home) = data_home.filter(|d| d.is_absolute()) {
+        dirs.push(data_home.join("fonts"));
+    }
+    if let Some(home) = home.filter(|h| h.is_absolute()) {
+        dirs.push(home.join(".local/share/fonts"));
+        dirs.push(home.join(".fonts"));
+    }
+    dirs.extend(
+        [
+            "/run/host/user-fonts",
+            "/run/host/user-fonts-legacy",
+            "/run/host/local-fonts",
+            "/run/host/fonts",
+            "/usr/local/share/fonts",
+            "/usr/share/fonts",
+        ]
+        .map(PathBuf::from),
+    );
+    if let Some(data_dirs) = data_dirs {
+        dirs.extend(
+            std::env::split_paths(data_dirs)
+                .filter(|d| d.is_absolute())
+                .map(|d| d.join("fonts")),
+        );
     }
     dirs
 }
@@ -279,8 +307,17 @@ fn scan() -> Vec<FamilyInfo> {
             collect(&font.model.dir(), &mut files, 0);
         }
     }
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::fs::MetadataExt;
+        // Flatpak can expose the same files at both their home and host paths.
+        let mut seen = std::collections::HashSet::new();
+        files.retain(|p| {
+            std::fs::metadata(p).is_ok_and(|m| m.is_file() && seen.insert((m.dev(), m.ino())))
+        });
+    }
     let mut out = families_of(files);
-    out.push(FamilyInfo {
+    let bundled = FamilyInfo {
         name: BUNDLED.into(),
         local: Some("霞鹜文楷 (bundled)".into()),
         chinese: true,
@@ -292,8 +329,8 @@ fn scan() -> Vec<FamilyInfo> {
             italic: false,
             axis: None,
         }],
-    });
-    out.sort_by_key(|f| f.name.to_lowercase());
+    };
+    merge(&mut out, vec![bundled]);
     out
 }
 
@@ -435,19 +472,6 @@ fn read_face(f: &mut File, off: u64) -> Option<FaceInfo> {
             let t = read_at(f, o, l.min(100))?;
             let weight = be16(&t, 4).unwrap_or(400);
             let fs_sel = be16(&t, 62).unwrap_or(0);
-            // CJK Unified Ideographs (bit 59), Hangul Syllables (bit 56),
-            // or the GB2312 / Korean Wansung / Big5 / Johab code pages.
-            let ur2 = be32(&t, 46).unwrap_or(0);
-            let cp1 = if be16(&t, 0).unwrap_or(0) >= 1 {
-                be32(&t, 78).unwrap_or(0)
-            } else {
-                0
-            };
-            let cjk_hint = ur2 & ((1 << 27) | (1 << 24)) != 0
-                || cp1 & ((1 << 18) | (1 << 19) | (1 << 20) | (1 << 21)) != 0;
-            if !cjk_hint {
-                return None;
-            }
             (weight, fs_sel & 1 != 0)
         }
         None => (400, false),
@@ -455,7 +479,12 @@ fn read_face(f: &mut File, off: u64) -> Option<FaceInfo> {
     let &(co, cl) = tables.get(&b"cmap"[..])?;
     let cmap = read_at(f, co, cl)?;
     let has = |cs: [char; 3]| cs.iter().all(|c| cmap_has(&cmap, *c as u32));
-    let scripts = (has(['我', '的', '国']), has(['가', '한', '글']));
+    // Some fonts omit the OS/2 coverage flags. Inspect the glyph map itself,
+    // including the Traditional form of 國 in fonts without 国.
+    let scripts = (
+        has(['我', '的', '国']) || has(['我', '的', '國']),
+        has(['가', '한', '글']),
+    );
     if scripts == (false, false) {
         return None;
     }
@@ -1461,6 +1490,36 @@ mod tests {
         for u in ui {
             assert_eq!(export.font_data[u], base.font_data[u]);
         }
+    }
+
+    #[test]
+    fn finds_user_fonts_without_os2_coverage_bits() {
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path();
+        let data = home.join("custom-data");
+        let font_dir = home.join(".local/share/fonts");
+        let dirs = super::unix_font_dirs(Some(home), Some(&data), None);
+        assert_eq!(dirs[0], data.join("fonts"));
+        assert!(dirs.contains(&font_dir));
+        assert!(dirs.contains(&std::path::PathBuf::from("/run/host/user-fonts")));
+
+        let mut font = crate::png_report::WENKAI.to_vec();
+        let os2 = super::table_records(&font)
+            .into_iter()
+            .find(|&r| &font[r..r + 4] == b"OS/2")
+            .map(|r| super::be32(&font, r + 8).unwrap() as usize)
+            .unwrap();
+        font[os2 + 42..os2 + 58].fill(0);
+        font[os2 + 78..os2 + 86].fill(0);
+        std::fs::create_dir_all(&font_dir).unwrap();
+        std::fs::write(font_dir.join("WenKai.ttf"), font).unwrap();
+
+        let mut files = Vec::new();
+        super::collect(&font_dir, &mut files, 0);
+        let fonts = super::families_of(files);
+        assert_eq!(fonts.len(), 1);
+        assert_eq!(fonts[0].name, super::BUNDLED);
+        assert!(fonts[0].fits(false));
     }
 
     #[test]

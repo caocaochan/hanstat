@@ -262,6 +262,12 @@ impl Tts {
         self.local.designer.open
     }
 
+    pub(in crate::reader) fn can_switch_language(&self) -> bool {
+        // Saving a designed voice also selects it in the current profile.
+        let designer = &self.local.designer;
+        !designer.open && designer.op.is_none()
+    }
+
     pub fn close_design_window(&mut self) {
         self.local.designer.open = false;
         self.local.designer.edit = None;

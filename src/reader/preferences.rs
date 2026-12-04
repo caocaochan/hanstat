@@ -4,6 +4,7 @@ use super::*;
 pub(crate) struct Preferences {
     settings: Settings,
     tts: tts::Tts,
+    voice_slot: tts::VoiceSlot,
 }
 
 impl Preferences {
@@ -18,26 +19,47 @@ impl Preferences {
                 "",
                 ctx,
             ),
+            voice_slot: tts::VoiceSlot::Simplified,
         }
     }
 
     pub(crate) fn show(&mut self, ui: &mut egui::Ui, audio: bool) -> Result<(), String> {
-        let changed = if audio {
-            self.tts.poll(&self.settings.tts);
-            self.tts.preferences_ui(ui, &mut self.settings.tts, false)
-        } else {
-            navigation_ui(ui, &mut self.settings, true)
-        };
-        if changed {
+        if audio {
+            let before = self.settings.tts.for_language(self.voice_slot);
+            let mut current = before.clone();
+            self.tts.poll(&current);
+            ui.heading("Read aloud");
+            let mut selected = self.voice_slot;
+            ui.horizontal(|ui| {
+                ui.label("Language");
+                ui.add_enabled_ui(self.tts.can_switch_language(), |ui| {
+                    egui::ComboBox::from_id_salt("read-aloud-language")
+                        .selected_text(selected.label())
+                        .show_ui(ui, |ui| {
+                            for slot in tts::VoiceSlot::ALL {
+                                ui.selectable_value(&mut selected, slot, slot.label());
+                            }
+                        });
+                });
+            });
+            if self.tts.preferences_ui(ui, &mut current, false) {
+                let mut saved = Settings::load();
+                saved.tts.update(self.voice_slot, &before, &current);
+                saved.save()?;
+                self.settings.tts = saved.tts;
+            }
+            if selected != self.voice_slot {
+                self.voice_slot = selected;
+                self.tts.set_voice_slot(selected);
+                self.settings.tts = Settings::load().tts;
+                ui.ctx().request_repaint();
+            }
+        } else if navigation_ui(ui, &mut self.settings, true) {
             // Reading positions can be reset from another window while this one is open.
             let mut saved = Settings::load();
-            if audio {
-                saved.tts.clone_from(&self.settings.tts);
-            } else {
-                saved.mouse_wheel = self.settings.mouse_wheel;
-                saved.click_margins = self.settings.click_margins;
-                saved.bottom_bar = self.settings.bottom_bar;
-            }
+            saved.mouse_wheel = self.settings.mouse_wheel;
+            saved.click_margins = self.settings.click_margins;
+            saved.bottom_bar = self.settings.bottom_bar;
             saved.save()?;
         }
         Ok(())
@@ -48,10 +70,12 @@ impl Reader {
     pub(crate) fn preferences_ui(&mut self, ui: &mut egui::Ui, audio: bool) {
         let persist = self.should_persist();
         self.dirty |= if audio {
+            ui.heading("Read aloud");
+            ui.weak(tts::VoiceSlot::for_book(self.traditional, self.epub.korean).label());
             if self.imported_voice.is_some() {
                 ui.weak("This book has an imported voice. Choosing another voice replaces that selection.");
             }
-            self.tts.preferences_ui(ui, &mut self.settings.tts, true)
+            self.tts.preferences_ui(ui, &mut self.tts_settings, true)
         } else {
             navigation_ui(ui, &mut self.settings, persist)
         };

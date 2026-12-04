@@ -1503,12 +1503,12 @@ impl Reader {
         if !self.settings.vn.voice_on_step {
             return;
         }
-        if !self.tts.can_speak(self.spine, &self.settings.tts) {
+        if !self.tts.can_speak(self.spine, &self.tts_settings) {
             return;
         }
         if let Some(src) = vn.slides.get(slide_idx).and_then(|s| s.text_src()) {
             self.tts
-                .play_until(self.spine, src.start, src.end, &self.settings.tts);
+                .play_until(self.spine, src.start, src.end, &self.tts_settings);
         }
     }
 
@@ -1520,7 +1520,7 @@ impl Reader {
         if let Some(src) = vn.slides.get(self.vn.slide).and_then(|s| s.text_src()) {
             self.peek_keep();
             self.tts
-                .play_until(self.spine, src.start, src.end, &self.settings.tts);
+                .play_until(self.spine, src.start, src.end, &self.tts_settings);
         }
     }
 
@@ -1709,11 +1709,11 @@ impl Reader {
             if self.settings.vn.voice_on_step {
                 if let Some(src) = slide.text_src() {
                     self.tts
-                        .play_until(self.spine, src.start, src.end, &self.settings.tts);
+                        .play_until(self.spine, src.start, src.end, &self.tts_settings);
                 }
             } else {
                 let src = self.tts.page_src;
-                self.tts.play_from(self.spine, src, &self.settings.tts);
+                self.tts.play_from(self.spine, src, &self.tts_settings);
             }
         }
 
@@ -2719,7 +2719,7 @@ impl Reader {
                 }
 
                 // Replay voice button (R) when TTS can speak or is active.
-                if self.tts.active() || self.tts.can_speak(self.spine, &self.settings.tts) {
+                if self.tts.active() || self.tts.can_speak(self.spine, &self.tts_settings) {
                     let rr = place_btn(&mut btn_x);
                     let r_resp = ui
                         .interact(rr, egui::Id::unique("vn-btn-replay"), egui::Sense::click())
@@ -3028,7 +3028,7 @@ impl Reader {
         let h = (area.height() - 72.0).clamp(220.0, 560.0);
         let scroll_bottom = std::mem::take(&mut self.vn.backlog_scroll_bottom);
         let count = (self.vn.slide + 1).min(vn.slides.len());
-        let can_speak = self.tts.active() || self.tts.can_speak(self.spine, &self.settings.tts);
+        let can_speak = self.tts.active() || self.tts.can_speak(self.spine, &self.tts_settings);
 
         egui::Area::new(egui::Id::unique("reader-vn-backlog-panel"))
             .order(egui::Order::Foreground)
@@ -3174,7 +3174,7 @@ impl Reader {
 
         if let Some(range) = replay_range {
             self.tts
-                .play_until(self.spine, range.start, range.end, &self.settings.tts);
+                .play_until(self.spine, range.start, range.end, &self.tts_settings);
         }
         if let Some(idx) = jump_to {
             self.vn.backlog_open = false;

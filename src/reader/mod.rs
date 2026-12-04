@@ -241,7 +241,7 @@ struct Settings {
     positions: HashMap<String, Position>,
     translation_popup_size: Option<[f32; 2]>,
     /// Reading aloud.
-    tts: tts::TtsSettings,
+    tts: tts::TtsProfiles,
     /// The search sidebar's width.
     search_width: f32,
     /// The search sidebar stays open after going to a result.
@@ -290,7 +290,7 @@ impl Default for Settings {
             words: words::MarkSettings::default(),
             positions: HashMap::new(),
             translation_popup_size: None,
-            tts: tts::TtsSettings::default(),
+            tts: tts::TtsProfiles::default(),
             search_width: 340.0,
             search_keep_open: false,
             quote_layout: quote::QuoteLayout::default(),
@@ -435,8 +435,10 @@ pub struct Reader {
     book_id: String,
     traditional: bool,
     settings: Settings,
-    /// Global voice settings before opening a book with its own voice.
-    session_tts_default: Option<tts::TtsSettings>,
+    tts_settings: tts::TtsSettings,
+    saved_tts: tts::TtsSettings,
+    /// Opening a cached audio profile applies it for this session.
+    temporary_tts: bool,
     imported_voice: Option<tts::Speech>,
     /// Chapters built by the worker, by spine index.
     chapters: Arc<Mutex<Vec<Option<Arc<Chapter>>>>>,
@@ -606,7 +608,7 @@ impl Reader {
     ) -> Result<Reader, String> {
         let epub = Arc::new(Epub::open(path)?);
         let voice_slot = tts::VoiceSlot::for_book(traditional, epub.korean);
-        let mut settings = Settings::load();
+        let settings = Settings::load();
         let book_id = book_id
             .map(str::to_owned)
             .unwrap_or_else(|| path.display().to_string());
@@ -616,14 +618,11 @@ impl Reader {
         } else {
             None
         };
-        let session_tts_default = start
-            .map(|(_, speech)| speech)
-            .or(imported_voice.as_ref())
-            .map(|speech| {
-                let previous = settings.tts.clone();
-                settings.tts.use_speech(speech, voice_slot);
-                previous
-            });
+        let saved_tts = settings.tts.for_language(voice_slot);
+        let mut tts_settings = saved_tts.clone();
+        if let Some(speech) = start.map(|(_, speech)| speech).or(imported_voice.as_ref()) {
+            tts_settings.use_speech(speech);
+        }
         let pos = if let Some((spine, _)) = start {
             Position { spine, offset: 0 }
         } else {
@@ -748,7 +747,9 @@ impl Reader {
             book_id,
             traditional,
             settings,
-            session_tts_default,
+            tts_settings,
+            saved_tts,
+            temporary_tts: start.is_some(),
             imported_voice,
             chapters,
             chapters_built,
@@ -951,40 +952,36 @@ impl Reader {
     }
 
     fn save_settings(&mut self) {
+        let slot = tts::VoiceSlot::for_book(self.traditional, self.epub.korean);
         // A deliberate voice change in the reader supersedes the imported selection.
-        let current = &self.settings.tts;
+        let current = &self.tts_settings;
         if let Some(voice) = &self.imported_voice
-            && *voice
-                != current.speech(
-                    current.source,
-                    tts::VoiceSlot::for_book(self.traditional, self.epub.korean),
-                )
+            && *voice != current.speech(current.source, slot)
         {
             if let Err(e) = hbook::forget_voice(&tts::book_dir(&self.epub.title, &self.book_id)) {
                 self.error = Some(e.to_string());
                 return;
             }
             self.imported_voice = None;
-            self.session_tts_default = None;
         }
-        let result = if let Some(default) = &self.session_tts_default {
-            let mut tts = default.clone();
+        let mut profiles = Settings::load().tts;
+        let mut to_save = self.saved_tts.clone();
+        if !self.temporary_tts {
             if self.imported_voice.is_some() {
-                tts.region.clone_from(&current.region);
-                tts.playback = current.playback;
-                tts.pause_for_popup = current.pause_for_popup;
-                tts.prefer_duchinese_audio = current.prefer_duchinese_audio;
+                to_save.region.clone_from(&current.region);
+                to_save.playback = current.playback;
+                to_save.pause_for_popup = current.pause_for_popup;
+                to_save.prefer_duchinese_audio = current.prefer_duchinese_audio;
+            } else {
+                to_save.clone_from(current);
             }
-            Settings {
-                tts,
-                ..self.settings.clone()
-            }
-            .save()
-        } else {
-            self.settings.save()
-        };
-        if let Err(e) = result {
+            profiles.update(slot, &self.saved_tts, &to_save);
+        }
+        self.settings.tts = profiles;
+        if let Err(e) = self.settings.save() {
             self.error = Some(e);
+        } else {
+            self.saved_tts = to_save;
         }
     }
 
@@ -1738,7 +1735,7 @@ impl Reader {
             .map_or((false, false, false), |menu| menu.inner);
         if play && let Some(spot) = menu.target {
             self.peek_keep();
-            self.tts.play_from(spot.spine, spot.src, &self.settings.tts);
+            self.tts.play_from(spot.spine, spot.src, &self.tts_settings);
         }
         if translate {
             let range = self
@@ -1817,7 +1814,7 @@ impl Reader {
         }
         self.translator.poll();
         self.translator.anchor = None;
-        self.tts.poll(&self.settings.tts);
+        self.tts.poll(&self.tts_settings);
         // Anki cards' audio is said by read aloud's voice (with downloaded
         // DuChinese native audio used for sentences when available): the key
         // is looked for once cards with audio are set up, and the voice handed
@@ -1827,15 +1824,15 @@ impl Reader {
             && dict.cards.cfg.ready(self.epub.korean)
             && dict.cards.wants_audio()
         {
-            if self.settings.tts.source == tts::Source::Azure
+            if self.tts_settings.source == tts::Source::Azure
                 && (dict.cards.wants_word_audio()
-                    || !self.tts.du_active_at(self.spine, &self.settings.tts))
+                    || !self.tts.du_active_at(self.spine, &self.tts_settings))
             {
                 self.tts.prepare_key();
             }
             if dict.is_open() {
-                dict.cards.voice = self.tts.card_voice(&self.settings.tts);
-                dict.cards.du_audio = self.tts.card_du_audio(&self.settings.tts);
+                dict.cards.voice = self.tts.card_voice(&self.tts_settings);
+                dict.cards.du_audio = self.tts.card_du_audio(&self.tts_settings);
             }
         }
         // Dictionaries dropped on the reader are imported.
@@ -2147,7 +2144,7 @@ impl Reader {
             if play_page {
                 self.peek_keep();
                 let src = l.page_first_src(self.page).unwrap_or(0);
-                self.tts.play_from(self.spine, src, &self.settings.tts);
+                self.tts.play_from(self.spine, src, &self.tts_settings);
             }
             let resp = ui.interact(
                 area,
@@ -2584,7 +2581,7 @@ impl Reader {
                 } else if let Some((src, _, _)) = hit_text(p) {
                     if self.tts.active() {
                         self.peek_keep();
-                        self.tts.play_from(self.spine, src, &self.settings.tts);
+                        self.tts.play_from(self.spine, src, &self.tts_settings);
                     }
                 } else if self.settings.click_margins {
                     // Only a click beside the pages turns them: left of them
@@ -2868,7 +2865,7 @@ impl Reader {
                 self.translator.close();
             }
         }
-        self.tts.popup(app_dict.is_open(), &self.settings.tts);
+        self.tts.popup(app_dict.is_open(), &self.tts_settings);
         if let Some(mut dlg) = self.quote_export.take() {
             let before_layout = dlg.card.layout;
             let before_direction = dlg.card.direction;
@@ -3092,11 +3089,11 @@ impl Reader {
                 }
                 self.settings_menu(ui, app_settings_open);
                 self.stats_menu(ui);
-                let before = self.settings.tts.clone();
-                let read = self.tts.bar(ui, &mut self.settings.tts, &self.shortcuts);
+                let before = self.tts_settings.clone();
+                let read = self.tts.bar(ui, &mut self.tts_settings, &self.shortcuts);
                 match self
                     .tts
-                    .panel(&read, &mut self.settings.tts, self.spine, &self.shortcuts)
+                    .panel(&read, &mut self.tts_settings, self.spine, &self.shortcuts)
                 {
                     Some(tts::Action::PlayPage) => play_page = true,
                     Some(tts::Action::Preferences) => {
@@ -3105,7 +3102,7 @@ impl Reader {
                     }
                     None => {}
                 }
-                if self.settings.tts != before {
+                if self.tts_settings != before {
                     self.dirty = true;
                 }
                 if ui
@@ -3750,39 +3747,7 @@ impl Reader {
                 .response
                 .on_hover_text("For text whose book doesn't name a font");
                 ui.end_row();
-                if let Some(fams) = fams.as_ref() {
-                    let serif = !self.settings.sans_default;
-                    let name = self.font_choice(fams, if serif { FontSlot::Serif } else { FontSlot::Sans });
-                    if let Some(family) = fams.iter().find(|f| f.name.eq_ignore_ascii_case(&name)) {
-                        let weights = family.weights();
-                        if weights.len() > 1 {
-                            ui.label("Body weight").on_hover_text(format!("Normal text in {name}. Bold and other book weights are preserved."));
-                            let old = self.settings.body_weights.get(&name).copied();
-                            let mut value = old;
-                            ui.horizontal(|ui| {
-                                if weights.len() > 20 {
-                                    let mut w = old.unwrap_or(400);
-                                    if ui.add(egui::Slider::new(&mut w, weights[0]..=weights[weights.len()-1])).changed() {
-                                        value = weights.iter().copied().min_by_key(|x| x.abs_diff(w));
-                                    }
-                                } else {
-                                    egui::ComboBox::from_id_salt("body-weight")
-                                        .selected_text(old.map_or_else(|| "Auto".into(), |w|w.to_string()))
-                                        .show_ui(ui, |ui| {
-                                            for w in weights { ui.selectable_value(&mut value,Some(w),w.to_string()); }
-                                        });
-                                }
-                                if ui.add_enabled(old.is_some(), egui::Button::new("Reset")).clicked() { value = None; }
-                            });
-                            if value != old {
-                                if let Some(w) = value { self.settings.body_weights.insert(name,w); }
-                                else { self.settings.body_weights.remove(&name); }
-                                changed = true;
-                            }
-                            ui.end_row();
-                        }
-                    }
-                }
+                changed |= self.body_weight_row(ui, fams.as_deref().map(Vec::as_slice));
                 if self.epub.korean {
                     ui.label("Line breaks");
                     egui::ComboBox::from_id_salt("ko-breaks")
@@ -4008,6 +3973,79 @@ impl Reader {
         if changed {
             self.dirty = true;
         }
+    }
+
+    fn body_weight_row(
+        &mut self,
+        ui: &mut egui::Ui,
+        families: Option<&[fonts::FamilyInfo]>,
+    ) -> bool {
+        ui.label("Body weight")
+            .on_hover_text("Weight of normal text in the selected body font");
+        let Some(families) = families else {
+            ui.weak("Looking for fonts…");
+            ui.end_row();
+            return false;
+        };
+        let slot = if self.settings.sans_default {
+            FontSlot::Sans
+        } else {
+            FontSlot::Serif
+        };
+        let name = self.font_choice(families, slot);
+        let weights = families
+            .iter()
+            .find(|f| f.name.eq_ignore_ascii_case(&name))
+            .map_or_else(Vec::new, fonts::FamilyInfo::weights);
+        let old = self.settings.body_weights.get(&name).copied();
+        let mut value = old;
+        ui.horizontal(|ui| match weights.as_slice() {
+            [] => {
+                ui.weak("Auto")
+                    .on_hover_text("Choose a body font with multiple weights to adjust it");
+            }
+            [weight] => {
+                ui.weak(format!("{weight} (only weight)"))
+                    .on_hover_text(format!("{name} has one upright weight"));
+            }
+            _ if weights.len() > 20 => {
+                let min = weights[0];
+                let max = weights[weights.len() - 1];
+                let mut weight = weights
+                    .iter()
+                    .copied()
+                    .min_by_key(|w| w.abs_diff(old.unwrap_or(400)))
+                    .unwrap();
+                if ui.add(egui::Slider::new(&mut weight, min..=max)).changed() {
+                    value = weights.iter().copied().min_by_key(|w| w.abs_diff(weight));
+                }
+                if ui
+                    .add_enabled(old.is_some(), egui::Button::new("Reset"))
+                    .clicked()
+                {
+                    value = None;
+                }
+            }
+            _ => {
+                egui::ComboBox::from_id_salt(("body-weight", &name))
+                    .selected_text(old.map_or_else(|| "Auto".into(), |w| w.to_string()))
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(&mut value, None, "Auto");
+                        for weight in &weights {
+                            ui.selectable_value(&mut value, Some(*weight), weight.to_string());
+                        }
+                    });
+            }
+        });
+        ui.end_row();
+        if value == old {
+            return false;
+        }
+        match value {
+            Some(weight) => self.settings.body_weights.insert(name, weight),
+            None => self.settings.body_weights.remove(&name),
+        };
+        true
     }
 }
 

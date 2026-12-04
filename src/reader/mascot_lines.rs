@@ -191,7 +191,9 @@ struct Voices {
 
 /// Look the voices up (slow: reads the key, may ask Azure for its list).
 fn find_voices(refresh: bool) -> Voices {
-    let tts = super::Settings::load().tts;
+    let tts = super::Settings::load()
+        .tts
+        .for_language(super::tts::VoiceSlot::Simplified);
     let region = tts.region.trim().to_owned();
     let key = key::load();
     let azure = match &key {

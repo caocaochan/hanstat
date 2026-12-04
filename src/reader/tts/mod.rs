@@ -34,17 +34,15 @@ use std::sync::atomic::Ordering;
 use std::sync::mpsc::{Receiver, channel};
 use std::sync::{Arc, Mutex};
 
-/// Read-aloud settings, kept in the reader's settings file (the key is not:
-/// see [`key`]).
+/// Read-aloud settings for one book language (see [`TtsProfiles`]).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct TtsSettings {
-    /// The Azure Speech resource's region (`eastus`, `westeurope`, …).
+    /// Supplied by the shared Azure Speech configuration.
+    #[serde(skip)]
     pub region: String,
-    /// Azure voices by book language. An empty slot uses its default voice.
+    /// An empty Azure voice uses the language's default voice.
     pub voice: String,
-    pub voice_trad: String,
-    pub voice_ko: String,
     /// Azure's speed change in percent (part of the audio: changing it
     /// makes the sentences again).
     pub rate: i32,
@@ -59,6 +57,84 @@ pub struct TtsSettings {
     /// Who reads: Azure or the local voice.
     pub source: Source,
     pub local: local::LocalSettings,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(from = "SavedTtsProfiles")]
+pub(super) struct TtsProfiles {
+    region: String,
+    simplified: TtsSettings,
+    traditional: TtsSettings,
+    korean: TtsSettings,
+}
+
+/// Older settings had separate Azure voice names and shared everything else.
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct SavedTtsProfiles {
+    region: String,
+    simplified: Option<TtsSettings>,
+    traditional: Option<TtsSettings>,
+    korean: Option<TtsSettings>,
+    voice_trad: String,
+    voice_ko: String,
+    #[serde(flatten)]
+    legacy: TtsSettings,
+}
+
+impl From<SavedTtsProfiles> for TtsProfiles {
+    fn from(saved: SavedTtsProfiles) -> Self {
+        Self {
+            region: saved.region,
+            simplified: saved.simplified.unwrap_or_else(|| saved.legacy.clone()),
+            traditional: saved.traditional.unwrap_or_else(|| TtsSettings {
+                voice: saved.voice_trad,
+                ..saved.legacy.clone()
+            }),
+            korean: saved.korean.unwrap_or(TtsSettings {
+                voice: saved.voice_ko,
+                ..saved.legacy
+            }),
+        }
+    }
+}
+
+impl TtsProfiles {
+    pub(super) fn for_language(&self, slot: VoiceSlot) -> TtsSettings {
+        let profile = match slot {
+            VoiceSlot::Simplified => &self.simplified,
+            VoiceSlot::Traditional => &self.traditional,
+            VoiceSlot::Korean => &self.korean,
+        };
+        TtsSettings {
+            region: self.region.clone(),
+            ..profile.clone()
+        }
+    }
+
+    pub(super) fn update(
+        &mut self,
+        slot: VoiceSlot,
+        previous: &TtsSettings,
+        current: &TtsSettings,
+    ) {
+        if current.region != previous.region {
+            self.region.clone_from(&current.region);
+        }
+        let profile = match slot {
+            VoiceSlot::Simplified => &mut self.simplified,
+            VoiceSlot::Traditional => &mut self.traditional,
+            VoiceSlot::Korean => &mut self.korean,
+        };
+        let mut current = current.clone();
+        let mut previous = previous.clone();
+        current.region.clear();
+        previous.region.clear();
+        // A region edit alone must not replace the language's saved choices.
+        if current != previous {
+            *profile = current;
+        }
+    }
 }
 
 /// Who reads aloud.
@@ -78,6 +154,16 @@ pub(super) enum VoiceSlot {
 }
 
 impl VoiceSlot {
+    pub(super) const ALL: [Self; 3] = [Self::Simplified, Self::Traditional, Self::Korean];
+
+    pub(super) fn label(self) -> &'static str {
+        match self {
+            Self::Simplified => "Simplified Chinese",
+            Self::Traditional => "Traditional Chinese",
+            Self::Korean => "Korean",
+        }
+    }
+
     pub(super) fn for_book(traditional: bool, korean: bool) -> Self {
         match (traditional, korean) {
             (_, true) => Self::Korean,
@@ -100,8 +186,6 @@ impl Default for TtsSettings {
         TtsSettings {
             region: String::new(),
             voice: String::new(),
-            voice_trad: String::new(),
-            voice_ko: String::new(),
             rate: 0,
             playback: 1.0,
             pause_for_popup: true,
@@ -114,23 +198,10 @@ impl Default for TtsSettings {
 
 impl TtsSettings {
     pub(super) fn voice(&self, slot: VoiceSlot) -> String {
-        let v = match slot {
-            VoiceSlot::Simplified => &self.voice,
-            VoiceSlot::Traditional => &self.voice_trad,
-            VoiceSlot::Korean => &self.voice_ko,
-        };
-        if v.is_empty() {
+        if self.voice.is_empty() {
             slot.default_voice().to_owned()
         } else {
-            v.clone()
-        }
-    }
-
-    fn voice_slot(&mut self, slot: VoiceSlot) -> &mut String {
-        match slot {
-            VoiceSlot::Simplified => &mut self.voice,
-            VoiceSlot::Traditional => &mut self.voice_trad,
-            VoiceSlot::Korean => &mut self.voice_ko,
+            self.voice.clone()
         }
     }
 
@@ -156,7 +227,7 @@ impl TtsSettings {
         }
     }
 
-    pub(super) fn use_speech(&mut self, speech: &Speech, slot: VoiceSlot) {
+    pub(super) fn use_speech(&mut self, speech: &Speech) {
         if let Some(local) = &speech.local {
             self.source = Source::Local;
             self.local = local.clone();
@@ -164,7 +235,7 @@ impl TtsSettings {
         } else {
             self.source = Source::Azure;
             self.rate = speech.rate;
-            self.voice_slot(slot).clone_from(&speech.voice);
+            self.voice.clone_from(&speech.voice);
         }
     }
 }
@@ -741,6 +812,11 @@ impl Tts {
             paused_by_popup: false,
             paused_until: None,
         }
+    }
+
+    pub(super) fn set_voice_slot(&mut self, slot: VoiceSlot) {
+        self.stop_preview();
+        self.voice_slot = slot;
     }
 
     /// Attach a DuChinese native-audio resolver for this book.
@@ -1650,7 +1726,7 @@ impl Tts {
                     }
                 });
             if let Some(v) = chosen {
-                *s.voice_slot(self.voice_slot) = if v == self.voice_slot.default_voice() {
+                s.voice = if v == self.voice_slot.default_voice() {
                     String::new()
                 } else {
                     v
@@ -1858,13 +1934,12 @@ impl Tts {
     ) -> bool {
         let before = s.clone();
         self.local.apply_pending_designed(&mut s.local);
-        ui.heading("Read aloud");
-        if !in_book {
-            ui.horizontal_wrapped(|ui| {
-                ui.label("Playback speed");
-                self.playback_slider(ui, s, 120.0);
-            });
-            ui.checkbox(&mut s.pause_for_popup, "Pause while the popup is open");
+        ui.horizontal_wrapped(|ui| {
+            ui.label("Playback speed");
+            self.playback_slider(ui, s, 120.0);
+        });
+        ui.checkbox(&mut s.pause_for_popup, "Pause while the popup is open");
+        if self.voice_slot != VoiceSlot::Korean {
             ui.checkbox(
                 &mut s.prefer_duchinese_audio,
                 "Prefer DuChinese recordings when available",
@@ -1876,18 +1951,6 @@ impl Tts {
                 && (matches!(self.voices, Voices::None) || self.voices_region != s.region.trim())
             {
                 self.fetch_voices(s, false);
-            }
-            if !in_book {
-                ui.horizontal(|ui| {
-                    ui.label("Voice for");
-                    ui.selectable_value(&mut self.voice_slot, VoiceSlot::Simplified, "Simplified");
-                    ui.selectable_value(
-                        &mut self.voice_slot,
-                        VoiceSlot::Traditional,
-                        "Traditional",
-                    );
-                    ui.selectable_value(&mut self.voice_slot, VoiceSlot::Korean, "Korean");
-                });
             }
         }
         ui.horizontal(|ui| {
@@ -2343,20 +2406,65 @@ mod tests {
     }
 
     #[test]
-    fn korean_voice_is_saved_separately_and_local_clips_use_language_in_the_key() {
-        let mut settings: TtsSettings = serde_json::from_str(
-            r#"{"voice":"zh-CN-YunxiNeural","voice_trad":"zh-TW-YunJheNeural"}"#,
+    fn legacy_tts_settings_migrate_to_independent_language_profiles() {
+        let mut profiles: TtsProfiles = serde_json::from_str(
+            r#"{
+                "region":"westeurope",
+                "voice":"zh-CN-YunxiNeural",
+                "voice_trad":"zh-TW-YunJheNeural",
+                "rate":-15,
+                "playback":1.25,
+                "pause_for_popup":false,
+                "prefer_duchinese_audio":false,
+                "source":"Local",
+                "local":{"speaker":"serena","designed":"saved-voice"}
+            }"#,
         )
         .unwrap();
-        assert_eq!(settings.voice(VoiceSlot::Korean), "ko-KR-SunHiNeural");
-        assert_eq!(settings.voice(VoiceSlot::Traditional), "zh-TW-YunJheNeural");
-        let mut speech = settings.speech(Source::Azure, VoiceSlot::Korean);
+        for (slot, voice) in VoiceSlot::ALL.into_iter().zip([
+            "zh-CN-YunxiNeural",
+            "zh-TW-YunJheNeural",
+            "ko-KR-SunHiNeural",
+        ]) {
+            let settings = profiles.for_language(slot);
+            assert_eq!(settings.voice(slot), voice);
+            assert_eq!(settings.region, "westeurope");
+            assert_eq!(settings.rate, -15);
+            assert_eq!(settings.playback, 1.25);
+            assert!(!settings.pause_for_popup);
+            assert!(!settings.prefer_duchinese_audio);
+            assert_eq!(settings.source, Source::Local);
+            assert_eq!(settings.local.speaker, "serena");
+            assert_eq!(settings.local.designed.as_deref(), Some("saved-voice"));
+        }
+
+        let slot = VoiceSlot::Korean;
+        let before = profiles.for_language(slot);
+        let mut settings = before.clone();
+        let mut speech = settings.speech(Source::Azure, slot);
         speech.voice = "ko-KR-InJoonNeural".into();
-        settings.use_speech(&speech, VoiceSlot::Korean);
-        assert_eq!(settings.voice(VoiceSlot::Korean), "ko-KR-InJoonNeural");
-        assert_eq!(settings.voice(VoiceSlot::Simplified), "zh-CN-YunxiNeural");
-        let chinese = settings.speech(Source::Local, VoiceSlot::Traditional);
-        let korean = settings.speech(Source::Local, VoiceSlot::Korean);
+        speech.rate = 20;
+        settings.use_speech(&speech);
+        settings.playback = 0.9;
+        settings.local.designed = None;
+        settings.region = "eastus".into();
+        profiles.update(slot, &before, &settings);
+
+        let json = serde_json::to_string(&profiles).unwrap();
+        let reloaded: TtsProfiles = serde_json::from_str(&json).unwrap();
+        assert_eq!(reloaded, profiles);
+        assert_eq!(reloaded.for_language(slot), settings);
+        for other in [VoiceSlot::Simplified, VoiceSlot::Traditional] {
+            let chinese = reloaded.for_language(other);
+            assert_eq!(chinese.region, "eastus");
+            assert_eq!(chinese.rate, -15);
+            assert_eq!(chinese.playback, 1.25);
+            assert_eq!(chinese.source, Source::Local);
+            assert_eq!(chinese.local.designed.as_deref(), Some("saved-voice"));
+        }
+
+        let chinese = before.speech(Source::Local, VoiceSlot::Traditional);
+        let korean = before.speech(Source::Local, VoiceSlot::Korean);
         assert!(korean.local.as_ref().unwrap().korean);
         assert_ne!(chinese.key("123"), korean.key("123"));
     }

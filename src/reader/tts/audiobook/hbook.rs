@@ -1,7 +1,7 @@
 //! Portable, versioned read-aloud audio. Archive paths never select a library or cache directory.
 use super::{Book, SourceBook, cached_azure_voices};
 use crate::reader::tts::{
-    MP3, OPUS, Speech, book_folder, cache_root, duchinese::DuBook, legacy_path_in, local,
+    MP3, OPUS, Speech, VoiceSlot, book_folder, cache_root, duchinese::DuBook, legacy_path_in, local,
 };
 use crate::reader::{Settings, epub::Epub};
 use hanstat::{books, history};
@@ -113,7 +113,9 @@ fn export_from(
         traditional,
     };
     let epub = Epub::open(path)?;
-    let settings = Settings::load().tts;
+    let settings = Settings::load()
+        .tts
+        .for_language(VoiceSlot::for_book(traditional, epub.korean));
     let book = Book::scan(
         &epub,
         &source,

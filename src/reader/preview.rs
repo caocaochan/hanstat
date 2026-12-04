@@ -741,8 +741,8 @@ fn reader_text_menu_playback() {
     let (mut r, left) = selection_book(&mut d, temp.path());
     r.tts.set_test_cache_dir(temp.path().to_owned());
     r.tts.use_key("");
-    r.settings.tts.voice = "zh-CN-YunxiNeural".into();
-    r.settings.tts.rate = -15;
+    r.tts_settings.voice = "zh-CN-YunxiNeural".into();
+    r.tts_settings.rate = -15;
     let ch = r.chapter(0).unwrap();
     let sentences = tts::sentences(&ch.chars, ch.korean);
     let target = sentences[sentences.len() - 2].clone();
@@ -755,7 +755,7 @@ fn reader_text_menu_playback() {
 
     // These clips exist only for the voice and speed in effect when Play is pressed.
     let speech = tts::Speech {
-        voice: r.settings.tts.voice.clone(),
+        voice: r.tts_settings.voice.clone(),
         rate: 23,
         local: None,
     };
@@ -785,7 +785,7 @@ fn reader_text_menu_playback() {
 
     let [_, play] = d.text_menu(&mut r, clicked_text);
     d.frame(&mut r, vec![egui::Event::PointerMoved(play)]);
-    r.settings.tts.rate = speech.rate;
+    r.tts_settings.rate = speech.rate;
     d.click(&mut r, play);
 
     let wait_for = |d: &mut Driver, r: &mut Reader, sentence: &Range<u32>| {
@@ -847,6 +847,20 @@ fn drive_ui() {
     );
     assert!(!d.key(&mut r, Key::Escape), "Esc closes");
     r.close(&d.ctx);
+}
+
+#[test]
+fn body_weight_is_visible_with_fallback_font() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut d = Driver::new();
+    let (mut r, _) = selection_book(&mut d, temp.path());
+    r.settings.serif = Some("Missing font for test".into());
+    r.settings.sans_default = false;
+    d.ready(&mut r);
+    let aa = r.probe.aa.expect("Aa drawn");
+    d.click(&mut r, aa.center());
+    d.idle(&mut r, 3);
+    assert!(text_center(&d, "Body weight").is_some());
 }
 
 /// The settings panel used with the mouse: the Aa button opens it, the
@@ -3051,7 +3065,7 @@ fn read_aloud() {
     tts::audio::MUTE.store(true, Relaxed);
     let mut d = Driver::new();
     let mut r = d.open(&book);
-    r.settings.tts.region = region.to_owned();
+    r.tts_settings.region = region.to_owned();
     r.tts.use_key(key);
     r.spine = env("READER_SPINE")
         .and_then(|v| v.parse().ok())
@@ -3088,7 +3102,7 @@ fn read_aloud() {
     let first = l.page_first_src(page).unwrap();
     let i0 = tts::sentence_at(&sents, first);
     let t = Instant::now();
-    r.tts.play_from(spine, first, &r.settings.tts);
+    r.tts.play_from(spine, first, &r.tts_settings);
     wait(&mut d, &mut r, 30, "starts", &|r| {
         r.tts.state() == PlayState::Playing
     });
@@ -3175,7 +3189,7 @@ fn read_aloud() {
         r.tts.state() == PlayState::Playing
     });
     // Not with the setting off.
-    r.settings.tts.pause_for_popup = false;
+    r.tts_settings.pause_for_popup = false;
     d.frame_with(&mut r, vec![egui::Event::PointerMoved(at)], shift);
     for _ in 0..5 {
         d.frame_with(&mut r, vec![], shift);
@@ -3184,7 +3198,7 @@ fn read_aloud() {
     assert!(d.popup().is_open());
     assert_ne!(r.tts.state(), PlayState::Paused, "the setting is off");
     d.key(&mut r, Key::Escape);
-    r.settings.tts.pause_for_popup = true;
+    r.tts_settings.pause_for_popup = true;
 
     // The page turns with the reading: from the last sentence starting on it.
     let step = if r.last_geom.is_some_and(|g| g.spread) {
@@ -3199,7 +3213,7 @@ fn read_aloud() {
                 .is_some_and(|p| p < page + step)
         })
         .unwrap();
-    r.tts.play_from(spine, sents[last].start, &r.settings.tts);
+    r.tts.play_from(spine, sents[last].start, &r.tts_settings);
     wait(&mut d, &mut r, 90, "the page follows", &|r| {
         (r.spine, r.page) > (spine, page) && r.target.is_none()
     });
@@ -3249,7 +3263,7 @@ fn read_aloud() {
         .min()
         .unwrap()
         .1;
-    let s = r.settings.tts.clone();
+    let s = r.tts_settings.clone();
     r.tts.pregenerate(&s, vec![target], "test chapter");
     let b = r.tts.batch().unwrap();
     wait(&mut d, &mut r, 300, "made ahead", &|_| b.finished());
@@ -3323,7 +3337,7 @@ fn read_aloud_turns_within_sentence() {
     assert!(tts::local::downloaded(), "CustomVoice in HANSTAT_MODEL_DIR");
     let mut d = Driver::new();
     let mut r = d.open(&book);
-    r.settings.tts.source = tts::Source::Local;
+    r.tts_settings.source = tts::Source::Local;
     r.spine = env("READER_SPINE")
         .and_then(|v| v.parse().ok())
         .unwrap_or(2);
@@ -3357,7 +3371,7 @@ fn read_aloud_turns_within_sentence() {
     d.ready(&mut r);
     assert_eq!(r.page, page);
 
-    r.tts.play_from(spine, s.start, &r.settings.tts);
+    r.tts.play_from(spine, s.start, &r.tts_settings);
     let t = Instant::now();
     let mut clock = None;
     while r.page == page {
@@ -3418,7 +3432,7 @@ fn read_aloud_into_vn_mode() {
     assert!(tts::local::downloaded(), "CustomVoice in HANSTAT_MODEL_DIR");
     let mut d = Driver::new();
     let mut r = d.open(&book);
-    r.settings.tts.source = tts::Source::Local;
+    r.tts_settings.source = tts::Source::Local;
     r.settings.vn.typewriter = false;
     r.settings.vn.grouping = vn::VnGrouping::TwoSentences;
     r.spine = env("READER_SPINE")
@@ -3496,7 +3510,7 @@ fn read_aloud_into_vn_mode() {
                     &sents[..sents.len().min(12)]
                 )
             });
-        r.tts.play_from(spine, sents[i].start, &r.settings.tts);
+        r.tts.play_from(spine, sents[i].start, &r.tts_settings);
         wait(d, r, 120, "first sentence", &|r| {
             r.tts.state() == PlayState::Playing
                 && r.tts.at().is_some_and(|a| a.1.start == sents[i].start)
@@ -3621,7 +3635,7 @@ fn check_local_read_aloud(designed: bool) {
     );
     let mut d = Driver::new();
     let mut r = d.open(&book);
-    r.settings.tts.source = tts::Source::Local;
+    r.tts_settings.source = tts::Source::Local;
     r.spine = env("READER_SPINE")
         .and_then(|v| v.parse().ok())
         .unwrap_or(if designed { 5 } else { 2 });
@@ -3663,7 +3677,7 @@ fn check_local_read_aloud(designed: bool) {
         let id = tts::local::VoiceStore::default()
             .save_voice("Late-night radio", description, text, seed, &sample.wav)
             .unwrap();
-        r.settings.tts.local.designed = Some(id);
+        r.tts_settings.local.designed = Some(id);
         r.tts.open_design_window();
         d.idle(&mut r, 30);
         d.snap("tts-design-window");
@@ -3673,7 +3687,7 @@ fn check_local_read_aloud(designed: bool) {
         let start = Instant::now();
         tts::local::server(
             tts::local::Mode::Base,
-            r.settings.tts.local.parallel,
+            r.tts_settings.local.parallel,
             |_| (),
         )
         .unwrap();
@@ -3692,7 +3706,7 @@ fn check_local_read_aloud(designed: bool) {
     d.idle(&mut r, 2);
 
     // Base's first preview registers the kept sample.
-    let s = r.settings.tts.local.clone();
+    let s = r.tts_settings.local.clone();
     let t = Instant::now();
     let pcm = tts::local::preview("这是一段试听。我们听听现在的设置。", &s).unwrap();
     eprintln!(
@@ -3708,7 +3722,7 @@ fn check_local_read_aloud(designed: bool) {
     assert!(pcm.len() > 24_000);
 
     // The chapter, ahead of time.
-    let tset = r.settings.tts.clone();
+    let tset = r.tts_settings.clone();
     let t = Instant::now();
     r.tts.pregenerate(&tset, vec![spine], "test chapter");
     let b = r.tts.batch().unwrap();
@@ -3779,7 +3793,7 @@ fn check_local_read_aloud(designed: bool) {
         })
         .expect("a later chapter");
     let t = Instant::now();
-    r.tts.play_from(next, 0, &r.settings.tts);
+    r.tts.play_from(next, 0, &r.tts_settings);
     wait(&mut d, &mut r, 120, "starts", &|r| {
         r.tts.state() == PlayState::Playing
     });
@@ -3820,7 +3834,7 @@ fn check_local_read_aloud(designed: bool) {
     // A saved sentence plays at once.
     let mid = sents.len() / 2;
     let t = Instant::now();
-    r.tts.play_from(spine, sents[mid].start, &r.settings.tts);
+    r.tts.play_from(spine, sents[mid].start, &r.tts_settings);
     // Still playing the other chapter for a frame or two: wait for this one.
     let want = Some((spine, sents[mid].clone()));
     wait(&mut d, &mut r, 10, "a saved sentence", &|r| {
