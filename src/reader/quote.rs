@@ -818,7 +818,7 @@ fn format_book_title(title: &str) -> String {
 }
 
 /// Derived harmonious colour roles from the reader's [`Theme`], guaranteed to
-/// keep depth and legibility across all 16 themes (including monochrome Ecru
+/// keep depth and legibility across the themes (including monochrome Ecru
 /// and pure-black Black).
 struct CardPalette {
     mat_tl: Color32,

@@ -4,7 +4,8 @@
 //! Palettes: Solarized (Ethan Schoonover); Catppuccin 1.8.0 and Rosé Pine as
 //! published in their `palette.json`; Ecru from ttsu reader's
 //! `theme-option.ts`; Gruvbox, Nord and Tokyo Night from their authors'
-//! palettes. Paper and Black are hanstat's own.
+//! palettes. Paper and Black are hanstat's own, and Paper (dark) draws on
+//! a screenshot of the Furoshiki popup.
 //!
 //! The theme in use is kept in the egui context, so each window (and each
 //! test's context) has its own.
@@ -84,10 +85,10 @@ const fn theme(
 
 /// Light themes first, then dark; the chooser lists them in this order.
 ///
-/// Every colour is the palette's own, unchanged (some are low in contrast by
-/// design); only which palette colour plays which part is chosen here.
+/// Published palettes keep their original colours where provided. Paper (dark)
+/// extends the screenshot colours for reader and dictionary states.
 #[rustfmt::skip]
-pub(super) static THEMES: [Theme; 16] = [
+pub(super) static THEMES: [Theme; 17] = [
     // Solarized: base3 page, base2 desk and bar; base00 body text, base01
     // emphasised (the title, menus), base1 secondary.
     theme("solarized-light", "Solarized Light", false, [
@@ -125,6 +126,12 @@ pub(super) static THEMES: [Theme; 16] = [
         0xfbf1c7, 0xebdbb2, 0xf2e5bc, 0x3c3836, 0x3c3836, 0x665c54,
         0x928374, 0x076678, 0xd79921, 0x689d6a, 0x9d0006, 0xaf3a03,
     ], [0x9d0006, 0x076678, 0xd79921, 0x689d6a, 0x79740e]),
+    // Espresso and ivory from the Furoshiki reference, with brass for lookup
+    // and muted clay, slate and sage for reader and dictionary states.
+    theme("paper-dark", "Paper (dark)", true, [
+        0x2c1f1b, 0x211713, 0x3d3324, 0xede6d3, 0xede6d3, 0xc4b8a5,
+        0xae9d87, 0xd4ad75, 0xc19753, 0xa9b5a0, 0xd78a80, 0xd3956d,
+    ], [0xd78a80, 0x9fb3c1, 0xc19753, 0x8db8ad, 0xb2b988]),
     // Solarized: base03 page, base02 desk and bar; base0 body text, base1
     // emphasised, base01 secondary.
     theme("solarized-dark", "Solarized Dark", true, [

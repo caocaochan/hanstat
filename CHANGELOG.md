@@ -1,5 +1,11 @@
 # Changelog
 
+## [2026.12.04.07] - 2026-12-04
+
+### Added
+
+- **Paper (dark).** An espresso-brown theme with ivory text and muted brass accents, available under **Aa → Theme** and **Settings → Dictionary → Popup theme**.
+
 ## [2026.12.04.06] - 2026-12-04
 
 ### Added

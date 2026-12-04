@@ -5,7 +5,7 @@
 //! Each slide slices the chapter's styled [`tree::Chapter`] while preserving
 //! every surviving character's original `src` index in [`Chapter::chars`], then
 //! lays it out lazily through [`layout::layout`]. That way East Asian line
-//! breaking, ruby/pinyin, all 16 themes, word marks, popup dictionary lookup,
+//! breaking, ruby/pinyin, reader themes, word marks, popup dictionary lookup,
 //! drag selection, quote PNG export, DuChinese spoilers, search highlights,
 //! TTS and reading stats all work identically to paginated mode.
 
