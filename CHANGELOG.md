@@ -1,5 +1,12 @@
 # Changelog
 
+## [2026.12.04.05] - 2026-12-04
+
+### Fixed
+
+- **Read aloud in DuChinese and 두루책방 books.** Playback uses the book’s recordings and skips passages and chapters without usable audio.
+- **Excluded books on the reading path.** The expanded list stays above the status bar. This fix was also listed in the unpublished 2026.12.04.04 build.
+
 ## [2026.12.04.04] - 2026-12-04
 
 ### Fixed

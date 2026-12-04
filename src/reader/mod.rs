@@ -607,6 +607,14 @@ impl Reader {
         ctx: &egui::Context,
     ) -> Result<Reader, String> {
         let epub = Arc::new(Epub::open_for_id(path, book_id)?);
+        let duru = match book_id {
+            Some(id) => crate::duru::by_hash(id).is_some(),
+            None => {
+                epub.korean
+                    && hanstat::history::file_id(path)
+                        .is_ok_and(|id| crate::duru::by_hash(&id).is_some())
+            }
+        };
         let voice_slot = tts::VoiceSlot::for_book(traditional, epub.korean);
         let settings = Settings::load();
         let book_id = book_id
@@ -685,10 +693,18 @@ impl Reader {
                 .map_err(|e| e.to_string())?;
         }
         let toc_labels = toc_labels(&epub.toc);
-        let du_audio = epub
-            .duchinese
-            .then(|| tts::duchinese::DuBook::open(path, &epub.spine, traditional, &audio_dir))
-            .or_else(|| tts::duchinese::DuBook::from_overlay(epub.clone()));
+        let du_audio = if epub.duchinese {
+            Some(tts::duchinese::DuBook::open(
+                path,
+                &epub.spine,
+                traditional,
+                &audio_dir,
+            ))
+        } else if duru || epub.korean {
+            tts::duchinese::DuBook::from_overlay(epub.clone())
+        } else {
+            None
+        };
         let tts = tts::Tts::new(
             chapters.clone(),
             chapter_labels(&epub, &toc_labels),
@@ -697,7 +713,7 @@ impl Reader {
             &book_id,
             ctx,
         )
-        .with_duchinese(du_audio);
+        .with_narration(du_audio, epub.duchinese || duru);
         fonts::prefetch();
         if epub.korean {
             fonts::want_korean_font(ctx);
@@ -1827,7 +1843,7 @@ impl Reader {
         {
             if self.tts_settings.source == tts::Source::Azure
                 && (dict.cards.wants_word_audio()
-                    || !self.tts.du_active_at(self.spine, &self.tts_settings))
+                    || !self.tts.card_du_active_at(self.spine, &self.tts_settings))
             {
                 self.tts.prepare_key();
             }

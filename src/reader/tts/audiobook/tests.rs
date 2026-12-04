@@ -487,6 +487,7 @@ fn multi_hour_opus_keeps_chapters_and_subtitles_on_one_timeline() {
 #[ignore = "requires a sound device"]
 fn reader_plays_the_cached_sentence_before_requesting_setup() {
     use crate::reader::tts::audio::MUTE;
+    use crate::reader::tts::engine::Narration;
     let temp = tempfile::tempdir().unwrap();
     let speech = TtsSettings::default().speech(Source::Local, VoiceSlot::Simplified);
     let clip = opus::encode(&vec![0; opus::RATE as usize]).unwrap();
@@ -511,7 +512,7 @@ fn reader_plays_the_cached_sentence_before_requesting_setup() {
         temp.path().to_owned(),
         speech,
         None,
-        false,
+        Narration::Synthesized,
         Arc::new(|| {}),
     );
     engine.send(Cmd::Availability(Availability::Setup(

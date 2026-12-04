@@ -27,7 +27,7 @@ mod overlay;
 use crate::reader::tree::Chapter;
 use eframe::egui::{self, RichText};
 pub use engine::State as PlayState;
-use engine::{Availability, Batch, Chapters, Cmd, Engine, Now, Repaint, State};
+use engine::{Availability, Batch, Chapters, Cmd, Engine, Narration, Now, Repaint, State};
 use serde::{Deserialize, Serialize};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
@@ -52,8 +52,7 @@ pub struct TtsSettings {
     pub playback: f32,
     /// The dictionary popup pauses reading while it is open.
     pub pause_for_popup: bool,
-    /// Play downloaded DuChinese native chapter audio instead of TTS when
-    /// available for a DuChinese book.
+    /// Prefer recorded sentence audio for Anki and recorded playback when optional.
     pub prefer_duchinese_audio: bool,
     /// Who reads: Azure or the local voice.
     pub source: Source,
@@ -760,8 +759,9 @@ pub struct Tts {
     sent_speech: Option<Speech>,
     sent_client: Option<(String, String)>,
     sent_availability: Availability,
-    sent_prefer_du: Option<bool>,
-    /// Native DuChinese chapter audio resolver (for DuChinese EPUBs).
+    sent_narration: Option<Narration>,
+    recorded_only: bool,
+    /// Recorded chapter audio from DuChinese or EPUB media overlays.
     du: Option<Arc<duchinese::DuBook>>,
     /// Cached `(chapters_with_audio, total_chapters)` for `du`.
     du_coverage: Option<(usize, usize)>,
@@ -838,7 +838,8 @@ impl Tts {
             sent_speech: None,
             sent_client: None,
             sent_availability: Availability::Waiting,
-            sent_prefer_du: None,
+            sent_narration: None,
+            recorded_only: false,
             du: None,
             du_coverage: None,
             batch: None,
@@ -871,14 +872,25 @@ impl Tts {
         self.voice_slot = slot;
     }
 
-    /// Attach a DuChinese native-audio resolver for this book.
-    pub fn with_duchinese(mut self, du: Option<duchinese::DuBook>) -> Self {
+    /// Attach the book's recorded audio and set whether it permits synthesized playback.
+    pub fn with_narration(mut self, du: Option<duchinese::DuBook>, recorded_only: bool) -> Self {
         self.du_coverage = du.as_ref().map(duchinese::DuBook::coverage);
         self.du = du.map(Arc::new);
+        self.recorded_only = recorded_only;
         self
     }
 
-    pub fn du_active_at(&self, spine: usize, s: &TtsSettings) -> bool {
+    fn narration(&self, s: &TtsSettings) -> Narration {
+        if self.recorded_only {
+            Narration::RecordedOnly
+        } else if s.prefer_duchinese_audio && self.du.is_some() {
+            Narration::PreferRecorded
+        } else {
+            Narration::Synthesized
+        }
+    }
+
+    pub fn card_du_active_at(&self, spine: usize, s: &TtsSettings) -> bool {
         s.prefer_duchinese_audio && self.du.as_ref().is_some_and(|d| d.chapter_has_audio(spine))
     }
 
@@ -962,18 +974,19 @@ impl Tts {
 
     fn engine(&mut self, s: &TtsSettings) -> &Engine {
         if self.engine.is_none() {
+            let narration = self.narration(s);
             self.engine = Some(Engine::start(
                 self.chapters.clone(),
                 self.dir.clone(),
                 self.speech(s),
                 self.du.clone(),
-                s.prefer_duchinese_audio,
+                narration,
                 self.repaint.clone(),
             ));
             self.sent_speech = Some(self.speech(s));
             self.sent_client = None;
             self.sent_availability = Availability::Waiting;
-            self.sent_prefer_du = Some(s.prefer_duchinese_audio);
+            self.sent_narration = Some(narration);
             let e = self.engine.as_ref().unwrap();
             e.send(Cmd::Playback(playback_speed(s.playback)));
             self.sent_playback = Some(s.playback);
@@ -1033,6 +1046,7 @@ impl Tts {
             self.book_estimate = Some((*rate, sent, billed));
             self.book_estimate_job = None;
         }
+        let narration = self.narration(s);
         let Some(engine) = &self.engine else { return };
         let now = engine.now();
         if (now.needs_setup && !self.now.needs_setup)
@@ -1041,18 +1055,21 @@ impl Tts {
             self.panel_open = true;
         }
         self.now = now;
+        if !self.playback_dragging && self.sent_playback != Some(s.playback) {
+            engine.send(Cmd::Playback(playback_speed(s.playback)));
+            self.sent_playback = Some(s.playback);
+        }
+        if self.recorded_only {
+            return;
+        }
         let speech = self.speech(s);
         if self.sent_speech.as_ref() != Some(&speech) {
             engine.send(Cmd::Speech(speech.clone()));
             self.sent_speech = Some(speech);
         }
-        if self.sent_prefer_du != Some(s.prefer_duchinese_audio) {
-            engine.send(Cmd::PreferDu(s.prefer_duchinese_audio));
-            self.sent_prefer_du = Some(s.prefer_duchinese_audio);
-        }
-        if !self.playback_dragging && self.sent_playback != Some(s.playback) {
-            engine.send(Cmd::Playback(playback_speed(s.playback)));
-            self.sent_playback = Some(s.playback);
+        if self.sent_narration != Some(narration) {
+            engine.send(Cmd::Narration(narration));
+            self.sent_narration = Some(narration);
         }
         let client = self
             .the_key()
@@ -1144,18 +1161,21 @@ impl Tts {
         }
     }
 
-    /// Whether a voice or DuChinese native audio is ready to speak `spine`
-    /// without opening a setup prompt.
+    /// Whether the chapter can play without opening a setup prompt.
     pub fn can_speak(&self, spine: usize, s: &TtsSettings) -> bool {
-        self.du_active_at(spine, s) || self.client_ready(s)
+        if self.recorded_only {
+            self.du.as_ref().is_some_and(|d| d.chapter_has_audio(spine))
+        } else {
+            self.card_du_active_at(spine, s) || self.client_ready(s)
+        }
     }
 
     fn play_impl(&mut self, spine: usize, src: u32, stop_at: Option<u32>, s: &TtsSettings) {
         self.paused_by_popup = false;
         self.paused_until = None;
-        if s.source == Source::Azure && !self.du_active_at(spine, s) {
+        if s.source == Source::Azure && !self.recorded_only && !self.card_du_active_at(spine, s) {
             self.load_key();
-        } else if s.source != Source::Azure {
+        } else {
             self.stop_preview();
         }
         self.engine(s);
@@ -1461,14 +1481,15 @@ impl Tts {
             label = label.color(crate::reader::theme::get(ui.ctx()).red);
         }
         let b = ui.selectable_label(self.panel_open, label).on_hover_text(
-            self.now
-                .error
-                .as_deref()
-                .unwrap_or("Have the book read to you by an Azure voice or one on this computer"),
+            self.now.error.as_deref().unwrap_or(if self.recorded_only {
+                "Play the book's recorded narration"
+            } else {
+                "Have the book read to you by an Azure voice or one on this computer"
+            }),
         );
         if b.clicked() {
             self.panel_open = !self.panel_open;
-            if self.panel_open {
+            if self.panel_open && !self.recorded_only {
                 self.load_key();
             }
         }
@@ -1560,10 +1581,10 @@ impl Tts {
         let ctx = button.ctx.clone();
         let mut open = self.panel_open;
         let design_was_open = self.design_window_open();
-        if open {
+        if open && !self.recorded_only {
             self.load_key();
         }
-        let ready = self.client_ready(s);
+        let ready = !self.recorded_only && self.client_ready(s);
         if open
             && ready
             && (matches!(self.voices, Voices::None) || self.voices_region != s.region.trim())
@@ -1595,7 +1616,7 @@ impl Tts {
                             self.transport(ui, 16.0, keys);
                             ui.label(
                                 RichText::new(match st {
-                                    State::Loading if self.now.using_duchinese => {
+                                    State::Loading if self.recorded_only || self.now.using_duchinese => {
                                         "Loading book narration…"
                                     }
                                     State::Loading if s.source == Source::Local => {
@@ -1629,6 +1650,14 @@ impl Tts {
                 if let Some(e) = &self.now.error {
                     ui.colored_label(crate::reader::theme::get(ui.ctx()).red, e);
                 }
+                if self.recorded_only {
+                    if self.du_coverage.is_some_and(|(have, _)| have > 0) {
+                        ui.weak("Playback skips text without recorded narration.");
+                    } else {
+                        ui.weak("No recorded narration is available for this book.");
+                    }
+                    return;
+                }
                 if let Some((have, total)) = self.du_coverage
                     && have > 0
                 {
@@ -1644,7 +1673,7 @@ impl Tts {
                             "Play the book's narration synced to the text and use it for Anki sentence audio. \
                              Chapters without narration fall back to text-to-speech.",
                         );
-                    if self.du_active_at(spine, s) {
+                    if self.card_du_active_at(spine, s) {
                         ui.label(
                             RichText::new(
                                 "The book's narration is active for this chapter. \
@@ -1994,7 +2023,7 @@ impl Tts {
         if self.voice_slot != VoiceSlot::Korean {
             ui.checkbox(
                 &mut s.prefer_duchinese_audio,
-                "Prefer recorded book narration when available",
+                "Prefer recorded narration for Anki sentences",
             );
         }
         if s.source == Source::Azure {

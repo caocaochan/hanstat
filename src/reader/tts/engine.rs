@@ -529,11 +529,17 @@ pub enum Cmd {
     /// The playback speed (1.0: as made).
     Playback(f32),
     Speech(Speech),
-    /// Whether to use downloaded DuChinese chapter audio when present.
-    PreferDu(bool),
+    Narration(Narration),
     Client(Option<Arc<Azure>>),
     Availability(Availability),
     Pregenerate(Vec<usize>, Arc<Batch>),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Narration {
+    Synthesized,
+    PreferRecorded,
+    RecordedOnly,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -595,7 +601,7 @@ impl Engine {
         dir: PathBuf,
         speech: Speech,
         du: Option<Arc<DuBook>>,
-        prefer_du: bool,
+        narration: Narration,
         repaint: Repaint,
     ) -> Engine {
         let (tx, rx) = channel();
@@ -605,7 +611,7 @@ impl Engine {
             let _ = std::thread::Builder::new()
                 .name("tts-player".into())
                 .spawn(move || {
-                    let mut p = Player::new(chapters, dir, speech, du, prefer_du, now, repaint);
+                    let mut p = Player::new(chapters, dir, speech, du, narration, now, repaint);
                     p.run(rx);
                 });
         }
@@ -694,9 +700,9 @@ struct Player {
     needs_setup: bool,
     sentences: HashMap<usize, Arc<Vec<Range<u32>>>>,
     paras: HashMap<usize, Arc<Vec<usize>>>,
-    /// Native DuChinese chapter audio resolver (for DuChinese EPUBs).
+    /// Recorded chapter audio from DuChinese or EPUB media overlays.
     du: Option<Arc<DuBook>>,
-    prefer_du: bool,
+    narration: Narration,
     /// Aligned DuChinese sentence timing per spine (`None`: unavailable/invalid).
     du_aligned: HashMap<usize, Option<Arc<Vec<TimedSentence>>>>,
     /// Most recently decoded DuChinese chapter MP3 and its sentence cuts.
@@ -740,7 +746,7 @@ impl Player {
         dir: PathBuf,
         speech: Speech,
         du: Option<Arc<DuBook>>,
-        prefer_du: bool,
+        narration: Narration,
         now: Arc<Mutex<Now>>,
         repaint: Repaint,
     ) -> Player {
@@ -766,7 +772,7 @@ impl Player {
             sentences: HashMap::new(),
             paras: HashMap::new(),
             du,
-            prefer_du,
+            narration,
             du_aligned: HashMap::new(),
             du_decoded: None,
             closing: None,
@@ -777,10 +783,9 @@ impl Player {
         }
     }
 
-    /// DuChinese synced sentences for chapter `spine`, if enabled and both the
-    /// `.crd` and `.mp3` are cached on disk and align with the chapter's text.
+    /// Recorded sentences for chapter `spine`, when the audio has usable timing.
     fn du_sentences(&mut self, spine: usize) -> Option<Arc<Vec<TimedSentence>>> {
-        if !self.prefer_du {
+        if self.narration == Narration::Synthesized {
             return None;
         }
         if let Some(cached) = self.du_aligned.get(&spine) {
@@ -842,6 +847,8 @@ impl Player {
         let ch = self.chapter(spine)?;
         let s = if let Some(timed) = self.du_sentences(spine) {
             Arc::new(timed.iter().map(|t| t.range.clone()).collect())
+        } else if self.narration == Narration::RecordedOnly {
+            Arc::new(Vec::new())
         } else {
             Arc::new(super::sentences_of(&ch))
         };
@@ -983,9 +990,9 @@ impl Player {
                 // cloned sentence is ready. Buffer a few seconds first
                 // (not needed when playing local DuChinese chapter audio or a
                 // single VN slide).
-                let using_du = self.du_sentences(spine).is_some();
                 self.buffering = stop_at.is_none()
-                    && !using_du
+                    && self.narration != Narration::RecordedOnly
+                    && self.du_sentences(spine).is_none()
                     && self
                         .speech
                         .local
@@ -1047,6 +1054,7 @@ impl Player {
                     // Heard from the current sentence again in the new voice
                     // (unless the current chapter is playing DuChinese audio).
                     if matches!(self.state, State::Loading | State::Playing | State::Paused)
+                        && self.narration != Narration::RecordedOnly
                         && let Some((spine, idx)) = self.heard.or(self.cursor)
                         && self.du_sentences(spine).is_none()
                         && let Some(s) = self.sentences(spine)
@@ -1064,8 +1072,8 @@ impl Player {
                     }
                 }
             }
-            Cmd::PreferDu(prefer) => {
-                if prefer != self.prefer_du {
+            Cmd::Narration(narration) => {
+                if narration != self.narration {
                     let restart =
                         matches!(self.state, State::Loading | State::Playing | State::Paused)
                             .then(|| {
@@ -1074,11 +1082,11 @@ impl Player {
                                 Some((spine, r.start, self.state == State::Paused))
                             })
                             .flatten();
-                    self.prefer_du = prefer;
+                    self.narration = narration;
                     self.sentences.clear();
                     self.paras.clear();
                     self.du_aligned.clear();
-                    if !prefer {
+                    if narration == Narration::Synthesized {
                         self.du_decoded = None;
                     }
                     if let Some((spine, src, paused)) = restart {
@@ -1368,15 +1376,14 @@ impl Player {
             if self.past_stop(at) {
                 // Still prefetch the upcoming sentences into the cache so
                 // the next VN step speaks instantaneously.
-                if self.availability == Availability::Ready && !self.pool.workers.is_empty() {
+                if self.narration != Narration::RecordedOnly
+                    && self.availability == Availability::Ready
+                    && !self.pool.workers.is_empty()
+                {
                     self.ask(at);
                 }
                 self.cursor = None;
                 return;
-            }
-            if out.queued().is_empty() {
-                // Nothing playing: the sentence waited for is shown.
-                self.heard = Some(at);
             }
             if let Some(timed) = self.du_sentences(at.0) {
                 if out.ahead() >= QUEUED_SECONDS || out.queued().len() >= 3 {
@@ -1384,6 +1391,9 @@ impl Player {
                 }
                 match self.du_chapter(at.0, &timed) {
                     Ok(dec) => {
+                        if out.queued().is_empty() {
+                            self.heard = Some(at);
+                        }
                         let samples = dec.slice(at.1);
                         let rate = dec.rate;
                         let id = self.next_id;
@@ -1406,7 +1416,7 @@ impl Player {
                         continue;
                     }
                     Err(_) => {
-                        // Missing or unreadable MP3: fall back to TTS for this chapter.
+                        // Rebuild the chapter's sentence list with the recording unavailable.
                         let src = timed.get(at.1).map(|t| t.range.start).unwrap_or(0);
                         self.du_aligned.insert(at.0, None);
                         self.sentences.remove(&at.0);
@@ -1420,6 +1430,15 @@ impl Player {
                         continue;
                     }
                 }
+            }
+            if self.narration == Narration::RecordedOnly {
+                // Timing can become unavailable after the sentence ranges were cached.
+                self.sentences.remove(&at.0);
+                continue;
+            }
+            if out.queued().is_empty() {
+                // Nothing playing: the sentence waited for is shown.
+                self.heard = Some(at);
             }
             if self.availability == Availability::Ready && !self.pool.workers.is_empty() {
                 self.ask(at);
@@ -1632,7 +1651,7 @@ impl Player {
     fn publish(&mut self) {
         let using_duchinese = self.state != State::Stopped
             && self.heard.or(self.cursor).is_some_and(|(spine, _)| {
-                self.prefer_du
+                self.narration != Narration::Synthesized
                     && self
                         .du_aligned
                         .get(&spine)
@@ -1672,6 +1691,67 @@ impl Player {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn recorded_only_skips_text_without_narration() {
+        use crate::reader::{epub::Epub, tree};
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("book.txt");
+        std::fs::write(&path, "前言。正文。后记。").unwrap();
+        let epub = Epub::open(&path).unwrap();
+        let ch = Arc::new(tree::build(
+            &epub,
+            &epub.spine[0],
+            &mut tree::SheetCache::default(),
+        ));
+        let text_ranges = super::super::sentences_of(&ch);
+        assert_eq!(text_ranges.len(), 3);
+        let spoken = text_ranges[1].clone();
+        let mut player = Player::new(
+            Arc::new(Mutex::new(vec![
+                Some(ch.clone()),
+                Some(ch.clone()),
+                Some(ch),
+            ])),
+            dir.path().to_owned(),
+            Speech {
+                voice: String::new(),
+                rate: 0,
+                local: Some(local::LocalSettings::default()),
+            },
+            None,
+            Narration::RecordedOnly,
+            Arc::default(),
+            Arc::new(|| {}),
+        );
+        player.du_aligned.insert(
+            1,
+            Some(Arc::new(vec![TimedSentence {
+                range: spoken.clone(),
+                start_secs: 0.0,
+            }])),
+        );
+
+        assert_eq!(player.normalise((0, 0)), Some(Some((1, 0))));
+        let ranges = player.sentences(1).unwrap();
+        assert_eq!(ranges.as_slice(), std::slice::from_ref(&spoken));
+        assert_eq!(sentence_at(&ranges, 0), 0);
+        assert_eq!(sentence_at(&ranges, spoken.end), 1);
+        assert_eq!(player.normalise((1, 1)), Some(None));
+        player.stop_at = Some((0, text_ranges[0].end));
+        assert!(player.past_stop((1, 0)));
+        player.stop_at = Some((1, spoken.start));
+        assert!(player.past_stop((1, 0)));
+
+        player.command(Cmd::Narration(Narration::PreferRecorded));
+        assert_eq!(
+            player.sentences(0).unwrap().as_slice(),
+            text_ranges.as_slice()
+        );
+        player.command(Cmd::Narration(Narration::RecordedOnly));
+        assert_eq!(player.normalise((0, 0)), Some(None));
+    }
 
     #[test]
     fn steps_cross_chapters_and_skip_empty_ones() {

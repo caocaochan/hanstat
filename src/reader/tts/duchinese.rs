@@ -75,7 +75,7 @@ impl DuBook {
     }
 
     pub fn from_overlay(epub: Arc<crate::reader::epub::Epub>) -> Option<DuBook> {
-        if epub.overlays.is_empty() || !epub.korean {
+        if epub.overlays.is_empty() {
             return None;
         }
         Some(Self {

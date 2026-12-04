@@ -11063,7 +11063,7 @@ impl App {
         // Everything but the table's rows (its header, scrollbar, and the
         // lines below it) as measured last frame, so the excluded books stay
         // on screen however tall they get.
-        let overhead_id = egui::Id::new("plan-table-overhead");
+        let overhead_id = egui::Id::unique("plan-table-overhead");
         let top = ui.cursor().top();
         let overhead = ctx.data(|d| d.get_temp::<f32>(overhead_id)).unwrap_or(
             if left_out.is_empty() && read_here == 0 {
