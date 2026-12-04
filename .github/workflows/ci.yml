@@ -238,11 +238,18 @@ jobs:
           cp -a "$dir" "$dir.copy"
           rm -rf "$dir"
           mv "$dir.copy" "$dir"
-          flatpak update --system --noninteractive -y
+          flatpak update --system --noninteractive --no-static-deltas -y
+
+      # Flathub can serve the signed commits while a static delta is unavailable.
+      # Install the extension explicitly so flatpak-builder does not fetch deltas.
+      - name: Install Flatpak Rust SDK extension
+        run: |
+          flatpak install --system --noninteractive --no-static-deltas -y \
+            flathub org.freedesktop.Sdk.Extension.rust-stable//26.08
 
       - name: Build Flatpak
         run: |
-          flatpak-builder --force-clean --install-deps-from=flathub \
+          flatpak-builder --force-clean \
             --disable-rofiles-fuse --default-branch=stable --repo=repo \
             build flatpak/io.github.caocaochan.hanstat.yml
           ostree refs --repo=repo
