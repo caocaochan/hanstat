@@ -18,6 +18,7 @@ use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::hash::{Hash, Hasher};
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::mpsc::TryRecvError;
 
 /// Imported books are checked for new chapters this often (seconds).
 const CHECK_EVERY: f64 = 12.0 * 3600.0;
@@ -91,6 +92,7 @@ struct RowsKey {
 
 pub struct DuState {
     pub open: bool,
+    loaded: bool,
     worker: Option<Worker>,
     records: Records,
     records_gen: u64,
@@ -157,8 +159,9 @@ impl Default for DuState {
     fn default() -> Self {
         DuState {
             open: false,
+            loaded: false,
             worker: None,
-            records: Records::load(),
+            records: Records::default(),
             records_gen: 0,
             account: Account::default(),
             catalogue: Vec::new(),
@@ -166,7 +169,7 @@ impl Default for DuState {
             catalogue_asked: None,
             catalogue_busy: false,
             catalogue_error: None,
-            estimates: store::load_estimates(&store::cache_root()),
+            estimates: BTreeMap::new(),
             estimates_gen: 0,
             estimates_asked: None,
             estimate_check: None,
@@ -294,6 +297,52 @@ impl DuState {
 }
 
 impl App {
+    pub(crate) fn du_ready(&self) -> bool {
+        self.settings.duchinese.enabled
+            && self.du.loaded
+            && !self.du.worker.as_ref().is_some_and(Worker::is_stopping)
+    }
+
+    pub(crate) fn du_stop(&mut self) {
+        if let Some(worker) = &self.du.worker {
+            worker.stop();
+        }
+        let old = std::mem::take(&mut self.du);
+        self.du = DuState {
+            loaded: old.loaded,
+            worker: old.worker,
+            records: old.records,
+            records_gen: old.records_gen,
+            estimates: old.estimates,
+            library: old.library,
+            ..DuState::default()
+        };
+    }
+
+    fn du_finish_stopping(&mut self, ctx: &egui::Context) {
+        if !self.du.worker.as_ref().is_some_and(Worker::is_stopping) {
+            return;
+        }
+        loop {
+            let result = self.du.worker.as_ref().unwrap().rx.try_recv();
+            match result {
+                // A write that already committed still needs its Library records.
+                Ok(e @ (Event::Built { .. } | Event::AudioDownloaded { .. })) => {
+                    self.du_event(e, ctx);
+                }
+                Ok(_) => {}
+                Err(TryRecvError::Disconnected) => {
+                    self.du.worker = None;
+                    return;
+                }
+                Err(TryRecvError::Empty) => {
+                    ctx.request_repaint_after(std::time::Duration::from_millis(250));
+                    return;
+                }
+            }
+        }
+    }
+
     /// Whether Anki knowledge is still loading/rebuilding.
     fn du_anki_pending(&self) -> bool {
         let anki = &self.anki;
@@ -323,6 +372,16 @@ impl App {
     /// Every frame: events from the worker, checks for new chapters, books
     /// waiting to be analysed or rebuilt.
     pub(crate) fn du_tick(&mut self, ctx: &egui::Context) {
+        self.du_finish_stopping(ctx);
+        if self.settings.duchinese.enabled && !self.du.loaded {
+            self.du.records = Records::load();
+            self.du.estimates = store::load_estimates(&store::cache_root());
+            self.du.loaded = true;
+        }
+        if !self.du_ready() {
+            self.du_index_ready(ctx);
+            return;
+        }
         if !self.du.open && !self.du.covers.is_empty() {
             self.du.clear_covers();
         }
@@ -389,7 +448,11 @@ impl App {
             self.du.building.insert(r.course.id);
             self.du.push(ctx, Task::Build { before: r, lessons });
         }
-        // Books to analyse, once nothing else is being analysed.
+        self.du_index_ready(ctx);
+    }
+
+    /// Analyse books already written to disk, once nothing else is being analysed.
+    fn du_index_ready(&mut self, ctx: &egui::Context) {
         if !self.du.library.is_empty()
             && self
                 .batch
@@ -429,6 +492,9 @@ impl App {
 
     /// The DuChinese windows, when open (not over the reader).
     pub(crate) fn du_windows(&mut self, ctx: &egui::Context) {
+        if !self.du_ready() {
+            return;
+        }
         if self.du.open {
             self.du_window(ctx);
         }
@@ -569,7 +635,9 @@ impl App {
                 self.du.records_gen = self.du.records_gen.wrapping_add(1);
                 self.du.audio_counts.remove(&course);
                 self.du_save();
-                if let Some(title) = title {
+                if self.du_ready()
+                    && let Some(title) = title
+                {
                     let n = chapters.len();
                     let msg = format!(
                         "{title}: audio downloaded for {n} chapter{}",
@@ -703,6 +771,9 @@ impl App {
         self.du_save();
         let new = before.is_none() || old_id.is_none();
         self.du.library.push((path.clone(), new));
+        if !self.du_ready() {
+            return;
+        }
         let msg = match (&before, added) {
             (None, _) => format!("{title} imported: it is being added to the Library"),
             (Some(_), 0) => format!("{title} updated"),
@@ -782,6 +853,9 @@ impl App {
 
     /// The notice the reader shows for an imported book, if any.
     pub(crate) fn du_reader_notice(&self, book_id: &str, last_chapter: bool) -> Option<Notice> {
+        if !self.du_ready() {
+            return None;
+        }
         let e = self.history.entries.iter().find(|e| e.id == book_id)?;
         let r = self.du.records.by_path(&e.path)?;
         if let Some(p) = &r.pending {
@@ -837,6 +911,9 @@ impl App {
 
     /// The reader's Reload: close the book and open it again rebuilt.
     pub(crate) fn du_reload(&mut self, ctx: &egui::Context) {
+        if !self.du_ready() {
+            return;
+        }
         let Some(id) = self.reader.as_ref().map(|r| r.book_id().to_owned()) else {
             return;
         };
@@ -867,6 +944,9 @@ impl App {
 
     /// Ask for the catalogue and the account's state (the window opened).
     pub(crate) fn du_open(&mut self, ctx: &egui::Context) {
+        if !self.du_ready() {
+            return;
+        }
         self.du.open = true;
         self.du.file_exists.clear();
         self.du.audio_counts.clear();

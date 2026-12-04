@@ -1,5 +1,11 @@
 # Changelog
 
+## [2026.12.04.01] - 2026-12-04
+
+### Changed
+
+- **DuChinese is off by default.** Turn it on in **Settings → System → Enable DuChinese** to browse the catalogue, import books and receive chapter updates. Existing EPUBs and downloaded audio remain available offline.
+
 ## [2026.12.04.00] - 2026-12-04
 
 ### Changed

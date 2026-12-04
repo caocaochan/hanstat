@@ -4036,6 +4036,9 @@ impl App {
 
     fn path_preferences(&mut self, ui: &mut egui::Ui) {
         self.learning_defaults(ui);
+        if !self.settings.duchinese.enabled {
+            return;
+        }
         ui.separator();
         ui.strong("Reading path");
         ui.horizontal_wrapped(|ui| {
@@ -4299,6 +4302,19 @@ impl App {
     fn system_preferences(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         let now_t = ui.input(|i| i.time);
         ui.strong("System");
+        if ui
+            .checkbox(&mut self.settings.duchinese.enabled, "Enable DuChinese")
+            .on_hover_text("Browse and import DuChinese books and receive chapter updates")
+            .changed()
+        {
+            if !self.settings.duchinese.enabled {
+                self.du_stop();
+            }
+            if let Err(e) = self.settings.save() {
+                self.set_error("settings", e);
+            }
+            ctx.request_repaint();
+        }
         if ui
             .checkbox(&mut self.settings.vsync, "Vertical sync (vsync)")
             .on_hover_text(
@@ -5145,7 +5161,11 @@ impl App {
                             ui.close();
                             self.open_dialog(&ctx);
                         }
-                        if ui.button("DuChinese…").clicked() {
+                        if self.settings.duchinese.enabled
+                            && ui.add_enabled(self.du_ready(), egui::Button::new("DuChinese…"))
+                                .on_disabled_hover_text("Waiting for the previous DuChinese work to stop")
+                                .clicked()
+                        {
                             ui.close();
                             self.du_open(&ctx);
                         }
@@ -8917,6 +8937,9 @@ impl App {
     /// History ids of the DuChinese imports the reading path leaves out
     /// ([`plan::Settings::duchinese_out`]).
     fn plan_du_out(&mut self) -> HashSet<String> {
+        if !self.du_ready() {
+            return HashSet::new();
+        }
         let out = self.plan.settings.duchinese_out;
         let key = (
             self.du.records_gen(),

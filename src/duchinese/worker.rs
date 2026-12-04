@@ -17,7 +17,6 @@ use hanstat::segment::SegmenterKind;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
@@ -243,6 +242,7 @@ impl Shared {
 
     /// A chapter's text: from the cache, or fetched and kept.
     fn crd(&self, l: &Lesson) -> Result<Crd, Error> {
+        self.client.check_running()?;
         let url = l
             .crd_url
             .as_deref()
@@ -267,6 +267,7 @@ impl Shared {
     /// A chapter's native MP3 audio: kept in the cache if present, or fetched.
     /// Returns its hash (`None` if the lesson has no audio URL).
     fn audio(&self, l: &Lesson) -> Result<Option<String>, Error> {
+        self.client.check_running()?;
         let Some(url) = l.audio_url.as_deref().filter(|u| !u.is_empty()) else {
             return Ok(None);
         };
@@ -406,20 +407,31 @@ pub struct Worker {
     covers: Arc<(Mutex<VecDeque<Course>>, Condvar)>,
     estimates: EstimateQueue,
     client: Client,
-    stop: Arc<AtomicBool>,
     pub rx: Receiver<Event>,
 }
 
 impl Drop for Worker {
     fn drop(&mut self) {
-        self.stop.store(true, Ordering::Relaxed);
-        self.tasks.1.notify_all();
-        self.covers.1.notify_all();
-        self.estimates.1.notify_all();
+        self.stop();
     }
 }
 
 impl Worker {
+    pub fn stop(&self) {
+        self.client.stop();
+        // Take each queue's lock so its waiter can't miss the shutdown signal.
+        self.tasks.0.lock().unwrap().clear();
+        self.tasks.1.notify_all();
+        self.covers.0.lock().unwrap().clear();
+        self.covers.1.notify_all();
+        *self.estimates.0.lock().unwrap() = Estimates::default();
+        self.estimates.1.notify_all();
+    }
+
+    pub fn is_stopping(&self) -> bool {
+        self.client.is_stopped()
+    }
+
     pub fn start(ctx: &egui::Context) -> Worker {
         let (tx, rx) = channel();
         let shared = Arc::new(Shared {
@@ -433,19 +445,21 @@ impl Worker {
         let tasks: Arc<(Mutex<VecDeque<Task>>, Condvar)> = Arc::default();
         let covers: Arc<(Mutex<VecDeque<Course>>, Condvar)> = Arc::default();
         let estimates: EstimateQueue = Arc::default();
-        let stop = Arc::new(AtomicBool::new(false));
         {
-            let (shared, tasks, stop) = (shared.clone(), tasks.clone(), stop.clone());
+            let (shared, tasks) = (shared.clone(), tasks.clone());
             std::thread::Builder::new()
                 .name("hanstat-duchinese".into())
                 .spawn(move || {
+                    if shared.client.is_stopped() {
+                        return;
+                    }
                     load_session(&shared);
                     let background = shared.background();
                     loop {
                         let task = {
                             let mut q = tasks.0.lock().unwrap();
                             loop {
-                                if stop.load(Ordering::Relaxed) {
+                                if shared.client.is_stopped() {
                                     return;
                                 }
                                 // Interleave what nobody waits on behind user actions.
@@ -472,8 +486,7 @@ impl Worker {
                 .expect("cannot start the DuChinese thread");
         }
         {
-            let (shared, covers, tasks, stop) =
-                (shared.clone(), covers.clone(), tasks.clone(), stop.clone());
+            let (shared, covers, tasks) = (shared.clone(), covers.clone(), tasks.clone());
             std::thread::Builder::new()
                 .name("hanstat-duchinese-covers".into())
                 .spawn(move || {
@@ -481,7 +494,7 @@ impl Worker {
                         let c = {
                             let mut q = covers.0.lock().unwrap();
                             loop {
-                                if stop.load(Ordering::Relaxed) {
+                                if shared.client.is_stopped() {
                                     return;
                                 }
                                 if let Some(c) = q.pop_front() {
@@ -502,10 +515,10 @@ impl Worker {
                 .expect("cannot start the DuChinese cover thread");
         }
         {
-            let (estimates, stop) = (estimates.clone(), stop.clone());
+            let estimates = estimates.clone();
             std::thread::Builder::new()
                 .name("hanstat-duchinese-fit".into())
-                .spawn(move || estimate_loop(&shared, &estimates, &stop))
+                .spawn(move || estimate_loop(&shared, &estimates))
                 .expect("cannot start the DuChinese thread");
         }
         Worker {
@@ -513,7 +526,6 @@ impl Worker {
             covers,
             estimates,
             client,
-            stop,
             rx,
         }
     }
@@ -592,6 +604,7 @@ fn load_session(s: &Shared) {
 }
 
 fn save_session(s: &Shared) -> Result<(), String> {
+    s.client.check_running().map_err(|e| e.to_string())?;
     let x = s.client.session();
     if x.cookies.is_empty() {
         SESSION.store("")
@@ -609,6 +622,9 @@ impl Task {
 
 /// Do `task`; returns what is left of it, to do after anything else.
 fn run(s: &Shared, task: Task) -> Option<Task> {
+    if s.client.is_stopped() {
+        return None;
+    }
     match task {
         Task::Catalogue(request) => return catalogue(s, request).map(Task::ArticlePage),
         Task::ArticlePage(mut scan) => match scan.next_page(s) {
@@ -753,7 +769,7 @@ fn run(s: &Shared, task: Task) -> Option<Task> {
 fn stops(e: &Error) -> bool {
     matches!(
         e,
-        Error::Offline(_) | Error::SignedOut | Error::Blocked { .. }
+        Error::Stopped | Error::Offline(_) | Error::SignedOut | Error::Blocked { .. }
     )
 }
 
@@ -880,7 +896,7 @@ fn catalogue(s: &Shared, request: CatalogueRequest) -> Option<Box<ArticleScan>> 
             return None;
         }
     }
-    let result = super::api::published_catalogue().and_then(|published| {
+    let result = s.client.published_catalogue().and_then(|published| {
         let cat = merge_published(published, cached, now);
         let saved = cat.save(&s.root);
         show_catalogue(s, cat.courses, now);
@@ -1241,6 +1257,9 @@ fn build(
             .collect(),
     })
     .map_err(Error::Other)?;
+    // Once the file write starts, report a successful commit even during shutdown
+    // so the app can keep the Library and reading position in sync.
+    s.client.check_running()?;
     let path = match before {
         Some(b) => b.path.clone(),
         None => free_path(
@@ -1302,7 +1321,7 @@ fn free_path(folder: &std::path::Path, name: &str, course: u64) -> PathBuf {
     folder.join(format!("{stem} [{course}].epub"))
 }
 
-fn estimate_loop(s: &Shared, queue: &EstimateQueue, stop: &AtomicBool) {
+fn estimate_loop(s: &Shared, queue: &EstimateQueue) {
     let slow = s.background();
     let mut all = store::load_estimates(&s.root);
     // Not yet saved, and what can't be made this round.
@@ -1314,7 +1333,8 @@ fn estimate_loop(s: &Shared, queue: &EstimateQueue, stop: &AtomicBool) {
         let (course, how, inputs, left) = {
             let mut q = queue.0.lock().unwrap();
             loop {
-                if stop.load(Ordering::Relaxed) {
+                if s.client.is_stopped() {
+                    drop(q);
                     if unsaved > 0 {
                         let _ = store::save_estimates(&s.root, &all);
                     }

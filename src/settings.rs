@@ -139,6 +139,8 @@ impl MascotDesign {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct DuChinese {
+    /// Enable the DuChinese catalogue, imports, and chapter updates.
+    pub enabled: bool,
     /// Where imported books are saved; `None`: `DuChinese books` in the app folder
     /// (`duchinese` there is the cache).
     pub folder: Option<PathBuf>,
@@ -159,6 +161,7 @@ pub struct DuChinese {
 impl Default for DuChinese {
     fn default() -> Self {
         DuChinese {
+            enabled: false,
             folder: None,
             traditional: false,
             translations: false,
@@ -276,6 +279,18 @@ impl Settings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn duchinese_requires_opt_in_even_with_existing_preferences() {
+        assert!(!Settings::default().duchinese.enabled);
+        let mut old: Settings =
+            serde_json::from_str(r#"{"duchinese":{"auto_update":true,"fit_all":true}}"#).unwrap();
+        assert!(!old.duchinese.enabled);
+        assert!(old.duchinese.auto_update && old.duchinese.fit_all);
+        old.duchinese.enabled = true;
+        let json = serde_json::to_string(&old).unwrap();
+        assert_eq!(serde_json::from_str::<Settings>(&json).unwrap(), old);
+    }
 
     #[test]
     fn theme_and_night_default_and_are_kept() {

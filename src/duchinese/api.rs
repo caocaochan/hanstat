@@ -12,11 +12,12 @@
 //! [`BACKGROUND_GAP`]) so that fetching a whole story doesn't hammer the
 //! site. When it refuses them ([`Error::Blocked`]), it is left alone for a
 //! while. The catalogue comes from hanstat's own repository
-//! ([`published_catalogue`]), not from the site.
+//! ([`Client::published_catalogue`]), not from the site.
 
 use super::data::{ArticleListing, Course, Lesson};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -93,6 +94,8 @@ pub const SESSION_COOKIE: &str = "_reader-server_session";
 
 #[derive(Debug)]
 pub enum Error {
+    /// The integration was turned off.
+    Stopped,
     /// No network, or the site didn't answer.
     Offline(String),
     /// Signed in no longer (or never): the site asked for a sign-in.
@@ -110,6 +113,7 @@ pub enum Error {
 impl std::fmt::Display for Error {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            Error::Stopped => f.write_str("DuChinese was turned off"),
             Error::Offline(e) => write!(f, "DuChinese can't be reached ({e})"),
             Error::SignedOut => write!(f, "Your DuChinese session expired: sign in again"),
             Error::Blocked { status, wait } => {
@@ -142,6 +146,7 @@ pub struct Client {
     session: Arc<Mutex<Session>>,
     last: Arc<Mutex<Option<Instant>>>,
     hold: Arc<Mutex<Option<Hold>>>,
+    stopped: Arc<AtomicBool>,
     background: bool,
 }
 
@@ -162,6 +167,7 @@ impl Client {
             session: Arc::new(Mutex::new(session)),
             last: Arc::default(),
             hold: Arc::default(),
+            stopped: Arc::default(),
             background: false,
         }
     }
@@ -183,21 +189,37 @@ impl Client {
         *self.session.lock().unwrap() = s;
     }
 
+    pub fn stop(&self) {
+        self.stopped.store(true, Ordering::Relaxed);
+    }
+
+    pub fn is_stopped(&self) -> bool {
+        self.stopped.load(Ordering::Relaxed)
+    }
+
+    pub fn check_running(&self) -> Result<(), Error> {
+        if self.is_stopped() {
+            return Err(Error::Stopped);
+        }
+        Ok(())
+    }
+
     /// Wait so that requests are at least [`GAP`] apart ([`BACKGROUND_GAP`]
     /// in the background, giving way to others meanwhile).
-    fn pace(&self) {
+    fn pace(&self) -> Result<(), Error> {
         let gap = if self.background {
             BACKGROUND_GAP + spread()
         } else {
             GAP
         };
         loop {
+            self.check_running()?;
             let left = {
                 let mut last = self.last.lock().unwrap();
                 let left = last.map_or(Duration::ZERO, |t| gap.saturating_sub(t.elapsed()));
                 if left.is_zero() {
                     *last = Some(Instant::now());
-                    return;
+                    return Ok(());
                 }
                 left
             };
@@ -270,7 +292,7 @@ impl Client {
             if let Some(e) = self.held() {
                 return Err(e);
             }
-            self.pace();
+            self.pace()?;
             let mut req = self.agent.get(&url);
             if on_site(&url) {
                 let cookie = self.session.lock().unwrap().header();
@@ -279,7 +301,9 @@ impl Client {
                 }
                 req = req.header("Accept", accept);
             }
+            self.check_running()?;
             let mut resp = req.call().map_err(offline)?;
+            self.check_running()?;
             if on_site(&url) {
                 self.absorb(&resp);
             }
@@ -303,6 +327,7 @@ impl Client {
                 .limit(50 << 20)
                 .read_to_vec()
                 .map_err(offline)?;
+            self.check_running()?;
             return Ok((status, body, url));
         }
         Err(Error::Other(format!(
@@ -431,8 +456,9 @@ impl Client {
         let token = form_token(&page).ok_or_else(|| {
             Error::Other("DuChinese's sign-in page has changed: 夜读 can't sign in".to_owned())
         })?;
-        self.pace();
+        self.pace()?;
         let cookie = self.session.lock().unwrap().header();
+        self.check_running()?;
         let resp = self
             .agent
             .post(format!("{BASE}/accounts/sign_in"))
@@ -468,12 +494,10 @@ impl Client {
         self.session.lock().unwrap().email = email.trim().to_owned();
         Ok(())
     }
-}
 
-/// The published catalogue, as of when it was read from the site: one
-/// request to GitHub, with nothing of the session.
-pub fn published_catalogue() -> Result<(u64, Vec<Course>), String> {
-    let fetch = || -> Result<Vec<u8>, ureq::Error> {
+    /// The published catalogue, as of when it was read from the site: one
+    /// request to GitHub, with nothing of the session.
+    pub fn published_catalogue(&self) -> Result<(u64, Vec<Course>), String> {
         let agent: ureq::Agent = ureq::Agent::config_builder()
             .https_only(true)
             .timeout_connect(Some(Duration::from_secs(10)))
@@ -481,16 +505,22 @@ pub fn published_catalogue() -> Result<(u64, Vec<Course>), String> {
             .user_agent(USER_AGENT)
             .build()
             .into();
-        agent
+        let check = || self.check_running().map_err(|e| e.to_string());
+        check()?;
+        let mut response = agent
             .get(PUBLISHED)
-            .call()?
+            .call()
+            .map_err(|e| format!("The catalogue can't be fetched from GitHub ({e})"))?;
+        check()?;
+        let body = response
             .body_mut()
             .with_config()
             .limit(20 << 20)
             .read_to_vec()
-    };
-    let body = fetch().map_err(|e| format!("The catalogue can't be fetched from GitHub ({e})"))?;
-    parse_published(&body)
+            .map_err(|e| format!("The catalogue can't be fetched from GitHub ({e})"))?;
+        check()?;
+        parse_published(&body)
+    }
 }
 
 fn parse_published(body: &[u8]) -> Result<(u64, Vec<Course>), String> {
@@ -694,13 +724,26 @@ mod tests {
         }
         let c = Client::new(Session::default());
         let bg = c.background();
-        bg.pace();
+        bg.pace().unwrap();
         let t = Instant::now();
-        c.pace();
+        c.pace().unwrap();
         assert!(t.elapsed() >= GAP - Duration::from_millis(50) && t.elapsed() < BACKGROUND_GAP);
         let t = Instant::now();
-        bg.pace();
+        bg.pace().unwrap();
         assert!(t.elapsed() >= BACKGROUND_GAP - Duration::from_millis(50));
+    }
+
+    #[test]
+    fn stopping_the_client_blocks_requests_from_all_clones() {
+        let client = Client::new(Session::default());
+        let background = client.background();
+        client.stop();
+        assert!(matches!(background.latest(), Err(Error::Stopped)));
+        assert!(matches!(client.sign_in("", ""), Err(Error::Stopped)));
+        assert_eq!(
+            client.published_catalogue().unwrap_err(),
+            Error::Stopped.to_string()
+        );
     }
 
     #[test]
@@ -733,7 +776,9 @@ mod tests {
     #[test]
     #[ignore = "reads the published catalogue from GitHub"]
     fn published_live() {
-        let (fetched, c) = published_catalogue().unwrap();
+        let (fetched, c) = Client::new(Session::default())
+            .published_catalogue()
+            .unwrap();
         let articles = c.iter().filter(|c| c.article.is_some()).count();
         println!(
             "{} series, {articles} articles, {fetched}",

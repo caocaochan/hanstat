@@ -1124,6 +1124,7 @@ impl App {
             let exists = &self.exists;
             let hist = &self.history;
             let du = &self.du;
+            let du_enabled = self.settings.duchinese.enabled;
             let edit = &mut self.columns.edit;
             let table_x = ui.available_rect_before_wrap().x_range();
             let mut tb = TableBuilder::new(ui)
@@ -1209,7 +1210,8 @@ impl App {
                         let checked = selected.contains(&e.id);
                         row.col(|ui| {
                             let tex = covers.get_or_request(ctx, &e.id, hist.cover(&e.id));
-                            book_cell(ui, i, tex, exists.get(&e.path), du.library_tag(&e.path, data.now), &data, &mut acts);
+                            let du_tag = du_enabled.then(|| du.library_tag(&e.path, data.now)).flatten();
+                            book_cell(ui, i, tex, exists.get(&e.path), du_tag, &data, &mut acts);
                         });
                         row.col(|ui| {
                             let y = ui.max_rect().y_range().intersection(ui.clip_rect().y_range());
