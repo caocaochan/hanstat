@@ -238,14 +238,21 @@ jobs:
           cp -a "$dir" "$dir.copy"
           rm -rf "$dir"
           mv "$dir.copy" "$dir"
-          flatpak update --system --noninteractive --no-static-deltas -y
 
-      # Flathub can serve the signed commits while a static delta is unavailable.
-      # Install the extension explicitly so flatpak-builder does not fetch deltas.
-      - name: Install Flatpak Rust SDK extension
+      # Some Flathub CDN snapshots have missing objects or deltas. Only the
+      # runner's remote URL changes on retry, so Flatpak still verifies signatures.
+      - name: Install Flatpak SDK dependencies
         run: |
-          flatpak install --system --noninteractive --no-static-deltas -y \
-            flathub org.freedesktop.Sdk.Extension.rust-stable//26.08
+          install_sdk() {
+            "$@" flatpak update --system --noninteractive -y &&
+              "$@" flatpak install --system --noninteractive -y \
+                flathub org.freedesktop.Sdk.Extension.rust-stable//26.08
+          }
+          if ! install_sdk timeout --kill-after=10s 3m; then
+            echo "Retrying the SDK setup with the SJTU Flathub mirror"
+            flatpak remote-modify --system --url=https://mirror.sjtu.edu.cn/flathub flathub
+            install_sdk timeout --kill-after=10s 12m
+          fi
 
       - name: Build Flatpak
         run: |
