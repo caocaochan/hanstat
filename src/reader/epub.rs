@@ -52,6 +52,7 @@ pub struct Epub {
     pub toc: Vec<TocEntry>,
     /// Imported from DuChinese (`urn:hanstat:duchinese:…`).
     pub duchinese: bool,
+    pub slow_chinese: bool,
     /// A Korean book ([`hanstat::extract::epub::is_korean`]): read, not
     /// analysed, with the Chinese-only reading aids off.
     pub korean: bool,
@@ -95,6 +96,7 @@ impl Epub {
             spine: Vec::new(),
             toc: Vec::new(),
             duchinese: false,
+            slow_chinese: false,
             korean: false,
             overlays: HashMap::new(),
         };
@@ -206,6 +208,7 @@ impl Epub {
             spine,
             toc,
             duchinese: false,
+            slow_chinese: false,
             korean,
             overlays: HashMap::new(),
         }
@@ -251,12 +254,17 @@ impl Epub {
             .trim()
             .to_owned();
         self.author = extract_author(&doc);
-        self.duchinese = doc.descendants().any(|n| {
-            n.tag_name().name() == "identifier"
-                && n.ancestors().any(|a| a.tag_name().name() == "metadata")
-                && n.text()
-                    .is_some_and(|t| t.trim().starts_with("urn:hanstat:duchinese:"))
-        });
+        for identifier in doc
+            .descendants()
+            .filter(|n| {
+                n.tag_name().name() == "identifier"
+                    && n.ancestors().any(|a| a.tag_name().name() == "metadata")
+            })
+            .filter_map(|n| n.text().map(str::trim))
+        {
+            self.duchinese |= identifier.starts_with("urn:hanstat:duchinese:");
+            self.slow_chinese |= identifier.starts_with(crate::slow_chinese::EPUB_ID_PREFIX);
+        }
         // id → (path, media type, properties)
         let mut manifest: HashMap<&str, (String, &str, &str)> = HashMap::new();
         for n in doc.descendants().filter(|n| n.tag_name().name() == "item") {

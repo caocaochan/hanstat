@@ -1,5 +1,11 @@
 # Changelog
 
+## [2026.12.04.06] - 2026-12-04
+
+### Added
+
+- **Slow Chinese (慢速中文).** Use **Add books → Slow Chinese…** to download podcast transcripts and original recordings as offline EPUBs. 夜读 includes sentence timing for 175 episodes. The other 28 episodes with transcripts play as a single track. A transcript-only download is also available.
+
 ## [2026.12.04.05] - 2026-12-04
 
 ### Fixed

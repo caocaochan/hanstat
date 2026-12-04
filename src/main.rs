@@ -54,6 +54,7 @@ mod reader;
 mod reading_stats;
 mod secret;
 mod shortcuts;
+mod slow_chinese;
 mod startup;
 mod style_scale;
 mod whats_new;
@@ -1026,6 +1027,7 @@ struct App {
     /// DuChinese stories: the window, imports and their updates.
     du: duchinese::DuState,
     duru: duru::State,
+    slow_chinese: slow_chinese::State,
 }
 
 /// The floating windows, which the Close-window shortcut closes.
@@ -2215,6 +2217,7 @@ impl Default for App {
             transfer: Default::default(),
             du: duchinese::DuState::default(),
             duru: duru::State::default(),
+            slow_chinese: slow_chinese::State::default(),
         }
     }
 }
@@ -4825,6 +4828,7 @@ impl eframe::App for App {
         self.style_tick(&ctx);
         self.du_tick(&ctx);
         self.poll_duru(&ctx);
+        self.poll_slow_chinese(&ctx);
 
         let dropped: Vec<PathBuf> = ctx.input(|i| {
             i.raw
@@ -5209,6 +5213,7 @@ impl eframe::App for App {
         self.read_window(&ctx);
         self.du_windows(&ctx);
         self.duru_window(&ctx);
+        self.slow_chinese_window(&ctx);
         if let Some(w) = &mut self.whats_new
             && !whats_new::window(&ctx, w)
         {
@@ -5341,6 +5346,10 @@ impl App {
                         {
                             ui.close();
                             self.du_open(&ctx);
+                        }
+                        if ui.button("Slow Chinese…").clicked() {
+                            ui.close();
+                            self.open_slow_chinese(&ctx);
                         }
                         if ui.add_enabled(!self.transfer.busy(), egui::Button::new("Import audio package…"))
                             .on_hover_text("Import a .hbook package with or without the book").clicked() {

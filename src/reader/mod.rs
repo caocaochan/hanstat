@@ -42,6 +42,14 @@ pub(crate) use stats_ui::mins as stats_mins;
 pub(crate) use tts::audiobook::hbook;
 pub(crate) use tts::audiobook::{Action as AudiobookAction, Audiobook};
 
+pub(crate) fn recording_duration_ms(mp3: &[u8]) -> Result<usize, String> {
+    let (samples, rate) = tts::audio::decode_mp3(mp3.to_vec())?;
+    if samples.is_empty() || rate == 0 {
+        return Err("The MP3 has no playable audio".into());
+    }
+    Ok(((samples.len() as u64 * 1000) / u64::from(rate)).max(1) as usize)
+}
+
 use eframe::egui::{self, Color32, Key, Pos2, Rect, RichText, Vec2, pos2, vec2};
 use epub::Epub;
 use layout::{ChapterLayout, Item, Params};
@@ -700,11 +708,12 @@ impl Reader {
                 traditional,
                 &audio_dir,
             ))
-        } else if duru || epub.korean {
+        } else if duru || epub.korean || epub.slow_chinese {
             tts::duchinese::DuBook::from_overlay(epub.clone())
         } else {
             None
         };
+        let recorded_only = epub.duchinese || duru || (epub.slow_chinese && du_audio.is_some());
         let tts = tts::Tts::new(
             chapters.clone(),
             chapter_labels(&epub, &toc_labels),
@@ -713,7 +722,7 @@ impl Reader {
             &book_id,
             ctx,
         )
-        .with_narration(du_audio, epub.duchinese || duru);
+        .with_narration(du_audio, recorded_only);
         fonts::prefetch();
         if epub.korean {
             fonts::want_korean_font(ctx);
