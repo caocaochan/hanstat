@@ -25,7 +25,7 @@ use std::ops::Range;
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Condvar, Mutex, RwLock};
+use std::sync::{Arc, Condvar, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
 pub use hanstat::gpu;
@@ -863,9 +863,10 @@ fn too_little_memory(tail: &str) -> String {
     )
 }
 
-/// qwentts.cpp's server with the model loaded, on a free local port.
+/// qwentts.cpp's server with the model loaded, on a free local port. Its
+/// process is stopped when the server is dropped.
 pub struct Server {
-    child: Mutex<Child>,
+    child: Arc<Mutex<Child>>,
     url: String,
     agent: ureq::Agent,
     mode: Mode,
@@ -888,6 +889,13 @@ pub struct Server {
 /// Workers share a read guard while synthesising. Switching models takes a
 /// write guard, so a running request gets to finish before the server stops.
 static SERVER: RwLock<Option<Server>> = RwLock::new(None);
+
+/// The current child, published before the model starts loading so app
+/// shutdown can stop it without waiting for the `SERVER` write lock.
+static ACTIVE_CHILD: Mutex<Option<Arc<Mutex<Child>>>> = Mutex::new(None);
+
+/// Once the app starts closing, a worker must not spawn another server.
+static CLOSING: AtomicBool = AtomicBool::new(false);
 
 /// What the server is doing, for the panel.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -923,8 +931,22 @@ pub fn unload() {
         && let Some(s) = g.take()
     {
         s.kill();
+        *ACTIVE_CHILD.lock().unwrap() = None;
         hanstat::llm::set_external_vram(0);
     }
+}
+
+/// Stop the child at app exit, including while it loads or answers a request.
+/// Unlike `unload`, this cannot wait for workers: macOS has no parent-death
+/// guard, so returning without killing the child would leave it orphaned.
+pub fn shutdown() {
+    CLOSING.store(true, Ordering::Relaxed);
+    if let Some(c) = ACTIVE_CHILD.lock().unwrap().take() {
+        let mut c = c.lock().unwrap();
+        let _ = c.kill();
+        let _ = c.wait();
+    }
+    hanstat::llm::set_external_vram(0);
 }
 
 /// VoiceDesign makes one sample at a time.
@@ -940,6 +962,9 @@ fn asked(mode: Mode, parallel: usize) -> usize {
 /// alive through the request and any retries, even if another window needs
 /// a different model or batch size.
 pub fn server<T>(mode: Mode, parallel: usize, f: impl FnOnce(&Server) -> T) -> Result<T, String> {
+    if CLOSING.load(Ordering::Relaxed) {
+        return Err("The app is closing.".into());
+    }
     let asked = asked(mode, parallel);
     let matches = |s: &&Server| s.mode == mode && s.asked == asked && s.alive();
     loop {
@@ -1093,6 +1118,13 @@ impl Server {
             use std::os::windows::process::CommandExt;
             cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
         }
+        // Hold this lock from the closing check until the child is published:
+        // shutdown sets CLOSING before taking the same lock, so it either
+        // prevents this spawn or sees and kills the resulting child.
+        let mut active = ACTIVE_CHILD.lock().unwrap();
+        if CLOSING.load(Ordering::Relaxed) {
+            return Err("The app is closing.".into());
+        }
         let mut guard_error = None;
         let mut child = hanstat::child_guard::spawn(&mut cmd, |error| guard_error = Some(error))
             .map_err(|e| format!("Cannot start {}: {e}", exe.display()))?;
@@ -1101,8 +1133,11 @@ impl Server {
             let _ = child.wait();
             return Err(error.into());
         }
+        let child = Arc::new(Mutex::new(child));
+        *active = Some(child.clone());
+        drop(active);
         let s = Server {
-            child: Mutex::new(child),
+            child,
             url: format!("http://127.0.0.1:{port}"),
             agent: ureq::Agent::config_builder()
                 .timeout_global(Some(Duration::from_secs(900)))
@@ -1316,6 +1351,12 @@ impl Server {
             ));
         }
         Ok(bytes)
+    }
+}
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        self.kill();
     }
 }
 
@@ -1713,6 +1754,30 @@ mod tests {
             t.elapsed().as_secs_f64()
         );
         unload();
+    }
+
+    #[test]
+    fn shutdown_kills_the_active_child_and_prevents_restart() {
+        #[cfg(windows)]
+        let child = {
+            let mut cmd = Command::new("cmd");
+            cmd.args(["/C", "ping -n 30 127.0.0.1 >NUL"]);
+            cmd.spawn().unwrap()
+        };
+        #[cfg(unix)]
+        let child = Command::new("sleep").arg("30").spawn().unwrap();
+
+        let child = Arc::new(Mutex::new(child));
+        *ACTIVE_CHILD.lock().unwrap() = Some(child.clone());
+        shutdown();
+        let stopped = child.lock().unwrap().try_wait().unwrap().is_some();
+        let unpublished = ACTIVE_CHILD.lock().unwrap().is_none();
+        let refused = server(Mode::Custom, 1, |_| ()).unwrap_err();
+        CLOSING.store(false, Ordering::Relaxed);
+
+        assert!(stopped, "shutdown did not reap the child");
+        assert!(unpublished);
+        assert_eq!(refused, "The app is closing.");
     }
 
     #[test]

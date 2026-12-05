@@ -3562,6 +3562,7 @@ impl eframe::App for App {
     }
 
     fn on_exit(&mut self) {
+        reader::shutdown_tts();
         if let Some(r) = &mut self.reader {
             r.end_stats();
             r.save();

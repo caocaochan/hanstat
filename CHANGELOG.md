@@ -1,5 +1,11 @@
 # Changelog
 
+## [2026.12.05.03] - 2026-12-05
+
+### Fixed
+
+- **Local read-aloud server on macOS.** Closing 夜读 now stops `tts-server`, including while the model is loading or making audio, instead of leaving it running and holding graphics memory.
+
 ## [2026.12.05.02] - 2026-12-05
 
 ### Fixed
