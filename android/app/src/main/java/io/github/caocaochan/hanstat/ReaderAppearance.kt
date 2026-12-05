@@ -1,0 +1,184 @@
+package io.github.caocaochan.hanstat
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Button
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderState
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.listSaver
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.unit.dp
+
+internal enum class ReaderFont(val title: String, val css: String) {
+    Serif("Serif", "serif"), Sans("Sans serif", "sans-serif"),
+}
+
+internal enum class ReaderSpacing(val title: String, val lines: Float, val paragraphs: Float) {
+    Compact("Compact", 1.6f, .58f),
+    Standard("Standard", 1.82f, .84f),
+    Open("Open", 2.05f, 1.1f),
+}
+
+internal enum class ReaderMargins(val title: String, val horizontal: Int, val vertical: Int) {
+    Narrow("Narrow", 12, 12), Standard("Standard", 20, 18), Wide("Wide", 32, 24),
+}
+
+internal data class ReaderLayout(
+    val fontSize: Float = 22f,
+    val vertical: Boolean = false,
+    val spread: Boolean = false,
+    val showRuby: Boolean = true,
+    val font: ReaderFont = ReaderFont.Serif,
+    val spacing: ReaderSpacing = ReaderSpacing.Standard,
+    val margins: ReaderMargins = ReaderMargins.Standard,
+)
+
+internal val ReaderLayoutSaver = listSaver<ReaderLayout, Any>(
+    save = { listOf(it.fontSize, it.vertical, it.spread, it.showRuby, it.font.name, it.spacing.name, it.margins.name) },
+    restore = {
+        ReaderLayout(
+            it[0] as Float, it[1] as Boolean, it[2] as Boolean, it[3] as Boolean,
+            ReaderFont.valueOf(it[4] as String), ReaderSpacing.valueOf(it[5] as String), ReaderMargins.valueOf(it[6] as String),
+        )
+    },
+)
+
+internal enum class ReaderTheme(val title: String) {
+    FollowApp("Follow app"), Paper("Paper"), DarkPaper("Paper (dark)"), Custom("Custom"),
+}
+
+internal fun ReaderTheme.palette(app: YeduPalette, custom: String, ink: String): YeduPalette = when (this) {
+    ReaderTheme.FollowApp -> app
+    ReaderTheme.Paper -> app.copy(
+        dark = false, base = Color(0xFFFDFDFC), mantle = Color(0xFFFDFDFC),
+        text = Color(0xFF1B1B1B), muted = Color(0xFF5C5C5C), accent = Color(0xFF1F6FEB),
+        teal = Color(0xFF2A9D9D), border = Color(0xFFE6E6E3),
+    )
+    ReaderTheme.DarkPaper -> app.copy(
+        dark = true, base = Color(0xFF2C1F1B), mantle = Color(0xFF2C1F1B),
+        text = Color(0xFFEDE6D3), muted = Color(0xFFC4B8A5), accent = Color(0xFFD4AD75),
+        teal = Color(0xFFA9B5A0), border = Color(0xFF756658),
+    )
+    ReaderTheme.Custom -> {
+        val paper = parsePageColor(custom) ?: app.base
+        val text = parsePageColor(ink) ?: app.text
+        app.copy(
+            dark = paper.luminance() < 0.4f, base = paper, mantle = paper,
+            text = text, muted = lerp(paper, text, .76f), border = lerp(paper, text, .22f),
+        )
+    }
+}
+
+private val HexColor = Regex("#?[0-9a-fA-F]{6}")
+private fun parsePageColor(value: String): Color? {
+    val text = value.trim()
+    if (!HexColor.matches(text)) return null
+    return Color(0xFF000000.toInt() or text.removePrefix("#").toInt(16))
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun ReadingAppearancePanel(
+    layout: ReaderLayout,
+    onLayout: (ReaderLayout) -> Unit,
+    theme: ReaderTheme,
+    onTheme: () -> Unit,
+    tapToToggle: Boolean,
+    onTapToToggle: (Boolean) -> Unit,
+) {
+    SectionHeading("Reading appearance")
+    val size = remember { SliderState(layout.fontSize, steps = 18, trackRange = 16f..35f) }
+    Text("Text size · ${size.value.toInt()}", style = MaterialTheme.typography.labelLarge)
+    Slider(
+        state = size,
+        onValueChange = { size.value = it },
+        onValueChangeFinished = { onLayout(layout.copy(fontSize = size.value)) },
+    )
+    Row(horizontalArrangement = Arrangement.spacedBy(9.dp)) {
+        FilterChip(!layout.vertical, { onLayout(layout.copy(vertical = false)) }, { Text("Horizontal") })
+        FilterChip(layout.vertical, { onLayout(layout.copy(vertical = true)) }, { Text("Vertical") })
+    }
+    ReaderSwitch("Two pages on wide screens", layout.spread, { onLayout(layout.copy(spread = it)) }, enabled = !layout.vertical)
+    ReaderSwitch("Show pronunciation guides", layout.showRuby, { onLayout(layout.copy(showRuby = it)) })
+    ReaderSwitch("Tap blank space to show or hide controls", tapToToggle, onTapToToggle)
+    ActionRow("Page colours", theme.title, Glyph.Layout, onTheme)
+    AnalysisChoices("Typeface", ReaderFont.entries.map { it.title }, layout.font.title) { label ->
+        onLayout(layout.copy(font = ReaderFont.entries.first { it.title == label }))
+    }
+    AnalysisChoices("Spacing", ReaderSpacing.entries.map { it.title }, layout.spacing.title) { label ->
+        onLayout(layout.copy(spacing = ReaderSpacing.entries.first { it.title == label }))
+    }
+    AnalysisChoices("Margins", ReaderMargins.entries.map { it.title }, layout.margins.title) { label ->
+        onLayout(layout.copy(margins = ReaderMargins.entries.first { it.title == label }))
+    }
+}
+
+@Composable
+internal fun ReaderThemePanel(
+    selected: ReaderTheme,
+    pageColor: String,
+    textColor: String,
+    sample: String,
+    onTheme: (ReaderTheme) -> Unit,
+    onColors: (String, String) -> Unit,
+    onBack: () -> Unit,
+) {
+    val app = LocalYedu.current
+    var paper by rememberSaveable { mutableStateOf(pageColor) }
+    var ink by rememberSaveable { mutableStateOf(textColor) }
+    SectionHeading("Page colours", "Back", onBack)
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        ReaderTheme.entries.forEach { theme ->
+            FilterChip(selected == theme, { onTheme(theme) }, { Text(theme.title) })
+        }
+    }
+    val palette = selected.palette(app, paper, ink)
+    Column(Modifier.fillMaxWidth().background(palette.base, RoundedCornerShape(12.dp)).padding(18.dp)) {
+        Text(sample, color = palette.text, style = MaterialTheme.typography.bodyLarge)
+    }
+    if (selected == ReaderTheme.Custom) {
+        AnalysisSearch("Paper color (#RRGGBB)", paper, { paper = it })
+        AnalysisSearch("Text color (#RRGGBB)", ink, { ink = it })
+        Button(
+            enabled = parsePageColor(paper) != null && parsePageColor(ink) != null,
+            onClick = { onColors(paper.trim(), ink.trim()) },
+        ) { Text("Apply colours") }
+    }
+}
+
+@Composable
+private fun ReaderSwitch(label: String, checked: Boolean, onChange: (Boolean) -> Unit, enabled: Boolean = true) {
+    val p = LocalYedu.current
+    Row(
+        Modifier.fillMaxWidth().toggleable(checked, enabled = enabled, role = Role.Switch, onValueChange = onChange)
+            .padding(vertical = 8.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(label, Modifier.weight(1f), color = if (enabled) p.text else p.muted)
+        Switch(checked, onCheckedChange = null, enabled = enabled)
+    }
+}

@@ -15,9 +15,77 @@ const QR_ROWS: [u32; 21] = [
 #[derive(Clone, Copy)]
 enum Phase {
     Scan,
+    Expired,
     Review,
+    Conflict,
     Transfer { started: f64 },
+    Interrupted,
     Done,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Scenario {
+    Standard,
+    Conflict,
+    Interrupted,
+}
+
+#[derive(Clone, Copy)]
+enum PositionChoice {
+    Desktop,
+    Phone,
+    Both,
+}
+
+const BOOKS: [&str; 3] = ["雾渡", "紙上花園", "겨울 바다"];
+const READING_POSITIONS: usize = 2;
+const DATA: [(&str, bool); 7] = [
+    ("Book files", true),
+    ("Shelf metadata", true),
+    ("Reading positions", true),
+    ("Reading direction", false),
+    ("Typography and spacing", false),
+    ("Active reader theme", false),
+    ("Per-book language and encoding", true),
+];
+
+#[derive(Clone, Copy)]
+struct Dialog {
+    phase: Phase,
+    scenario: Scenario,
+    books: [bool; BOOKS.len()],
+    data: [bool; DATA.len()],
+    position: Option<PositionChoice>,
+}
+
+impl Default for Dialog {
+    fn default() -> Self {
+        Self {
+            phase: Phase::Scan,
+            scenario: Scenario::Standard,
+            books: [true; BOOKS.len()],
+            data: [true, true, true, true, true, false, true],
+            position: None,
+        }
+    }
+}
+
+impl Dialog {
+    fn selected_data(&self) -> impl Iterator<Item = &'static str> + '_ {
+        let has_books = self.books.contains(&true);
+        DATA.into_iter()
+            .zip(self.data)
+            .filter(move |((_, per_book), selected)| *selected && (has_books || !per_book))
+            .map(|((label, _), _)| label)
+    }
+
+    fn syncs_books(&self) -> bool {
+        self.books.contains(&true)
+            && DATA
+                .into_iter()
+                .zip(self.data)
+                .any(|((_, per_book), selected)| per_book && selected)
+    }
 }
 
 pub(crate) fn enabled() -> bool {
@@ -26,7 +94,7 @@ pub(crate) fn enabled() -> bool {
 }
 
 pub(crate) fn open(ctx: &egui::Context) {
-    ctx.data_mut(|data| data.insert_temp(Id::unique(WINDOW_ID), Phase::Scan));
+    ctx.data_mut(|data| data.insert_temp(Id::unique(WINDOW_ID), Dialog::default()));
 }
 
 pub(crate) fn show(ctx: &egui::Context) {
@@ -34,7 +102,7 @@ pub(crate) fn show(ctx: &egui::Context) {
         return;
     }
     let id = Id::unique(WINDOW_ID);
-    let Some(mut phase) = ctx.data(|data| data.get_temp::<Phase>(id)) else {
+    let Some(mut dialog) = ctx.data(|data| data.get_temp::<Dialog>(id)) else {
         return;
     };
     let mut close = false;
@@ -44,40 +112,143 @@ pub(crate) fn show(ctx: &egui::Context) {
         ui.heading("Sync with Android");
         ui.weak("Pairing preview");
         ui.add_space(12.0);
-        match phase {
+        match dialog.phase {
             Phase::Scan => {
                 ui.label("Open Sync with desktop in 夜读 on your phone, then scan this code.");
                 ui.add_space(8.0);
                 ui.vertical_centered(draw_qr);
                 ui.add_space(8.0);
                 if ui.button("Use sample handset").clicked() {
-                    phase = Phase::Review;
+                    dialog.scenario = Scenario::Standard;
+                    dialog.phase = Phase::Review;
+                }
+                ui.collapsing("Other preview scenarios", |ui| {
+                    if ui.button("Expired QR code").clicked() {
+                        dialog.phase = Phase::Expired;
+                    }
+                    for (label, scenario) in [
+                        ("Conflicting reading positions", Scenario::Conflict),
+                        ("Interrupted transfer", Scenario::Interrupted),
+                    ] {
+                        if ui.button(label).clicked() {
+                            dialog.scenario = scenario;
+                            dialog.phase = Phase::Review;
+                        }
+                    }
+                });
+            }
+            Phase::Expired => {
+                ui.strong("QR code expired");
+                ui.label("Display a new code and scan it on your phone.");
+                if ui.button("Show a new code").clicked() {
+                    dialog.phase = Phase::Scan;
                 }
             }
             Phase::Review => {
                 ui.strong("Pixel 8 Pro");
-                ui.label("Send 3 books, reader settings, and reading positions.");
-                if ui.button("Confirm sync").clicked() {
-                    phase = Phase::Transfer { started: now };
+                ui.label("Books to sync");
+                for (title, checked) in BOOKS.into_iter().zip(&mut dialog.books) {
+                    ui.checkbox(checked, title);
+                }
+                ui.add_space(6.0);
+                ui.label("What to sync");
+                for ((label, _), checked) in DATA.into_iter().zip(&mut dialog.data) {
+                    ui.checkbox(checked, label);
+                }
+                let can_sync = dialog.selected_data().next().is_some();
+                if ui
+                    .add_enabled(can_sync, egui::Button::new("Confirm sync"))
+                    .clicked()
+                {
+                    dialog.position = None;
+                    let position_conflict = dialog.scenario == Scenario::Conflict
+                        && dialog.books[0]
+                        && dialog.data[READING_POSITIONS];
+                    dialog.phase = if position_conflict {
+                        Phase::Conflict
+                    } else {
+                        Phase::Transfer { started: now }
+                    };
+                }
+            }
+            Phase::Conflict => {
+                ui.strong("Choose a reading position");
+                ui.label(BOOKS[0]);
+                for (label, chapter, choice) in [
+                    (
+                        "Use desktop position",
+                        "第三章 · 河灯",
+                        PositionChoice::Desktop,
+                    ),
+                    (
+                        "Use phone position",
+                        "第二章 · 雾里的人",
+                        PositionChoice::Phone,
+                    ),
+                    (
+                        "Keep both for now",
+                        "Review the passages later",
+                        PositionChoice::Both,
+                    ),
+                ] {
+                    ui.label(chapter);
+                    if ui.button(label).clicked() {
+                        dialog.position = Some(choice);
+                        dialog.phase = Phase::Transfer { started: now };
+                    }
+                }
+                if ui.button("Back to review").clicked() {
+                    dialog.phase = Phase::Review;
                 }
             }
             Phase::Transfer { started } => {
-                ui.label("Sending books to Pixel 8 Pro…");
+                ui.label("Syncing with Pixel 8 Pro…");
                 let progress = ((now - started) / 1.8).clamp(0.0, 1.0) as f32;
                 ui.add(egui::ProgressBar::new(progress).show_percentage());
-                if progress >= 1.0 {
-                    phase = Phase::Done;
+                if dialog.scenario == Scenario::Interrupted && progress >= 0.6 {
+                    dialog.phase = Phase::Interrupted;
+                } else if progress >= 1.0 {
+                    dialog.phase = Phase::Done;
+                } else {
+                    ctx.request_repaint_after_secs(0.08);
                 }
-                ctx.request_repaint_after_secs(0.08);
+                if ui.button("Cancel transfer").clicked() {
+                    dialog.phase = Phase::Review;
+                }
+            }
+            Phase::Interrupted => {
+                ui.strong("Connection lost");
+                ui.label("Reconnect the phone to the same network to retry.");
+                if ui.button("Retry").clicked() {
+                    dialog.scenario = Scenario::Standard;
+                    dialog.phase = Phase::Transfer { started: now };
+                }
             }
             Phase::Done => {
                 ui.strong("Sync complete");
-                ui.label("3 books and reader settings sent to Pixel 8 Pro in this preview.");
+                ui.label("Sample transfer with Pixel 8 Pro");
+                if dialog.syncs_books() {
+                    for (title, checked) in BOOKS.into_iter().zip(dialog.books) {
+                        if checked {
+                            ui.label(title);
+                        }
+                    }
+                }
+                for label in dialog.selected_data() {
+                    ui.label(label);
+                }
+                if let Some(position) = dialog.position {
+                    ui.weak(match position {
+                        PositionChoice::Desktop => "Kept the desktop reading position.",
+                        PositionChoice::Phone => "Kept the phone reading position.",
+                        PositionChoice::Both => "Both sample positions are available to review.",
+                    });
+                }
             }
         }
         ui.add_space(6.0);
         close = ui
-            .button(if matches!(phase, Phase::Done) {
+            .button(if matches!(dialog.phase, Phase::Done) {
                 "Done"
             } else {
                 "Cancel"
@@ -87,9 +258,9 @@ pub(crate) fn show(ctx: &egui::Context) {
     let close = close || response.should_close();
     ctx.data_mut(|data| {
         if close {
-            data.remove::<Phase>(id);
+            data.remove::<Dialog>(id);
         } else {
-            data.insert_temp(id, phase);
+            data.insert_temp(id, dialog);
         }
     });
 }

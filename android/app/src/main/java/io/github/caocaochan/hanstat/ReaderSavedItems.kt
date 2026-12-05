@@ -1,0 +1,216 @@
+package io.github.caocaochan.hanstat
+
+import android.util.AtomicFile
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONException
+import org.json.JSONObject
+import java.io.File
+import java.io.FileNotFoundException
+import java.io.IOException
+import java.util.UUID
+
+internal data class ReaderSavedItem(
+    val position: ReaderPosition,
+    val endOffset: Int = position.offset,
+    val passage: String? = null,
+    val note: String = "",
+    val id: String = UUID.randomUUID().toString(),
+) {
+    val label: String get() = if (passage == null) "Bookmark" else "Saved passage"
+
+    fun matchesSelection(location: ReaderPosition, end: Int, text: String): Boolean =
+        position == location && endOffset == end && passage == text
+
+    fun matchesItem(other: ReaderSavedItem): Boolean =
+        id == other.id || position == other.position && endOffset == other.endOffset && passage == other.passage
+}
+
+internal class ReaderSavedItems(private val file: AtomicFile, private val scope: CoroutineScope) {
+    var items by mutableStateOf<List<ReaderSavedItem>?>(null)
+        private set
+    var busy by mutableStateOf(false)
+        private set
+    var error by mutableStateOf<String?>(null)
+        private set
+
+    val canEdit get() = items != null && !busy
+
+    fun reload() {
+        run("Couldn’t load saved items.", { read() })
+    }
+
+    fun add(item: ReaderSavedItem, onSuccess: () -> Unit = {}) {
+        edit({ entries -> if (entries.any(item::matchesItem)) entries else entries + item }, onSuccess)
+    }
+
+    fun saveNote(item: ReaderSavedItem, note: String, onSuccess: () -> Unit) {
+        edit({ entries ->
+            val existing = entries.firstOrNull(item::matchesItem)
+            if (existing == null) entries + item.copy(note = note)
+            else entries.map { if (it.id == existing.id) it.copy(note = note) else it }
+        }, onSuccess)
+    }
+
+    fun remove(id: String, onSuccess: () -> Unit) {
+        edit({ entries -> entries.filterNot { it.id == id } }, onSuccess)
+    }
+
+    private fun edit(transform: (List<ReaderSavedItem>) -> List<ReaderSavedItem>, onSuccess: () -> Unit) {
+        if (!canEdit) return
+        run("Couldn’t save changes. Try again.", {
+            val existing = read()
+            val updated = transform(existing)
+            if (updated != existing) write(updated)
+            updated
+        }, onSuccess)
+    }
+
+    private fun run(failureText: String, operation: () -> List<ReaderSavedItem>, onSuccess: () -> Unit = {}) {
+        if (busy) return
+        busy = true
+        error = null
+        scope.launch {
+            try {
+                items = withContext(Dispatchers.IO) { fileLock.withLock { operation() } }
+            } catch (_: IOException) {
+                error = failureText
+            } catch (_: JSONException) {
+                error = failureText
+            } finally {
+                busy = false
+            }
+            if (error == null) onSuccess()
+        }
+    }
+
+    private fun read(): List<ReaderSavedItem> {
+        val bytes = try {
+            file.readFully()
+        } catch (missing: FileNotFoundException) {
+            if (file.baseFile.exists()) throw missing
+            return emptyList()
+        }
+        val document = JSONObject(bytes.toString(Charsets.UTF_8))
+        if (document.getInt("version") != 1) throw IOException("Unsupported saved-item format")
+        val entries = document.getJSONArray("items")
+        return List(entries.length()) { index ->
+            val entry = entries.getJSONObject(index)
+            val chapter = entry.getInt("chapter")
+            val offset = entry.getInt("offset")
+            val end = entry.getInt("end")
+            if (chapter < 0 || offset < 0 || end < offset) throw IOException("Invalid saved position")
+            ReaderSavedItem(
+                position = ReaderPosition(chapter, offset),
+                endOffset = end,
+                passage = if (entry.isNull("passage")) null else entry.getString("passage"),
+                note = entry.getString("note"),
+                id = entry.getString("id"),
+            )
+        }
+    }
+
+    private fun write(items: List<ReaderSavedItem>) {
+        val entries = JSONArray()
+        for (item in items) {
+            entries.put(JSONObject()
+                .put("id", item.id)
+                .put("chapter", item.position.chapter)
+                .put("offset", item.position.offset)
+                .put("end", item.endOffset)
+                .put("passage", item.passage ?: JSONObject.NULL)
+                .put("note", item.note))
+        }
+        val bytes = JSONObject().put("version", 1).put("items", entries).toString().toByteArray(Charsets.UTF_8)
+        val output = file.startWrite()
+        try {
+            output.write(bytes)
+        } catch (failure: IOException) {
+            file.failWrite(output)
+            throw failure
+        }
+        file.finishWrite(output)
+    }
+
+    private companion object {
+        val fileLock = Mutex()
+    }
+}
+
+@Composable
+internal fun rememberReaderSavedItems(bookId: String): ReaderSavedItems {
+    val context = LocalContext.current.applicationContext
+    val scope = rememberCoroutineScope()
+    val saved = remember(context, bookId, scope) {
+        ReaderSavedItems(AtomicFile(File(context.filesDir, "reader-saved/$bookId.json")), scope)
+    }
+    LaunchedEffect(saved) { saved.reload() }
+    return saved
+}
+
+@Composable
+internal fun ReaderSavedItemsStatus(saved: ReaderSavedItems) {
+    val p = LocalYedu.current
+    val error = saved.error
+    if (error != null) {
+        Text(error, color = p.red)
+        if (saved.items == null) TextButton(onClick = saved::reload) { Text("Retry") }
+    } else if (saved.items == null) {
+        Text("Loading saved items…", color = p.muted)
+    }
+}
+
+@Composable
+internal fun ReaderSavedItemsList(
+    book: LibraryBook,
+    saved: ReaderSavedItems,
+    query: String,
+    onQuery: (String) -> Unit,
+    onOpen: (ReaderSavedItem) -> Unit,
+) {
+    val p = LocalYedu.current
+    SectionHeading("Saved passages and bookmarks")
+    ReaderSavedItemsStatus(saved)
+    val items = saved.items ?: return
+    if (items.isEmpty()) {
+        Text("No saved items in this book yet", color = p.muted)
+        return
+    }
+    OutlinedTextField(
+        query, onQuery, Modifier.fillMaxWidth(), singleLine = true,
+        label = { Text("Search saved items") },
+    )
+    val term = query.trim()
+    val matching = items.asReversed().filter { item ->
+        val chapter = book.chapters.getOrNull(item.position.chapter)?.title.orEmpty()
+        (item.passage ?: item.label).contains(term, ignoreCase = true) ||
+            chapter.contains(term, ignoreCase = true) || item.note.contains(term, ignoreCase = true)
+    }
+    if (matching.isEmpty()) Text("No matching saved items", color = p.muted)
+    matching.forEach { item ->
+        val chapter = book.chapters.getOrNull(item.position.chapter)?.title.orEmpty()
+        val preview = item.passage?.replace('\n', ' ') ?: item.label
+        val detail = if (item.note.isBlank()) chapter else "$chapter · ${item.note.take(90)}"
+        ActionRow(if (preview.length > 120) preview.take(119) + "…" else preview, detail, Glyph.Bookmark) {
+            onOpen(item)
+        }
+    }
+}

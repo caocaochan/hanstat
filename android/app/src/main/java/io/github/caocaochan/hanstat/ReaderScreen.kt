@@ -1,220 +1,653 @@
 package io.github.caocaochan.hanstat
 
-import android.webkit.WebView
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.systemBarsIgnoringVisibility
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderState
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.hideFromAccessibility
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.viewinterop.AndroidView
-import androidx.core.text.htmlEncode
-import java.util.Locale
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
+import kotlinx.coroutines.delay
 
-private enum class ReaderPanel { Contents, Find, Appearance, Actions }
+// Offsets in the preview are UTF-16 indices in the chapter's paragraph text.
+internal data class ReaderPosition(val chapter: Int, val offset: Int = 0)
+
+private enum class ReaderPanel {
+    Contents, Find, Appearance, Actions, Selection, Lookup, SavedItems, SavedItem, Note, RemoveSavedItem, Quote,
+    Novel, Backlog, Playback, Translation, Session, Theme, Anki,
+}
+private data class SearchHit(val position: ReaderPosition, val excerpt: String)
+
+private val PositionSaver = listSaver<ReaderPosition?, Int>(
+    save = { it?.let { listOf(it.chapter, it.offset) } ?: emptyList() },
+    restore = { if (it.isEmpty()) null else ReaderPosition(it[0], it[1]) },
+)
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-internal fun ReaderScreen(book: LibraryBook, initialChapter: Int, onBack: () -> Unit, onProgress: (Int) -> Unit) {
+internal fun ReaderScreen(
+    book: LibraryBook,
+    position: ReaderPosition,
+    fullscreen: Boolean,
+    tapToToggle: Boolean,
+    defaultVertical: Boolean,
+    knownWords: Set<String>,
+    onKnownWord: (PreviewWord, Boolean) -> Unit,
+    cards: List<PreviewAnkiCard>,
+    onAddCard: (PreviewAnkiCard) -> Unit,
+    onFullscreen: (Boolean) -> Unit,
+    onTapToToggle: (Boolean) -> Unit,
+    onBack: () -> Unit,
+    onProgress: (ReaderPosition) -> Unit,
+) {
     val p = LocalYedu.current
-    val lastChapter = book.chapters.lastIndex
-    var chapter by rememberSaveable(book.id) { mutableIntStateOf(initialChapter.coerceIn(0, lastChapter)) }
-    var peek by rememberSaveable(book.id) { mutableStateOf<Int?>(null) }
+    var peek by rememberSaveable(stateSaver = PositionSaver) { mutableStateOf<ReaderPosition?>(null) }
+    var searchHit by rememberSaveable(stateSaver = PositionSaver) { mutableStateOf<ReaderPosition?>(null) }
+    var matchLength by rememberSaveable { mutableStateOf(0) }
     var panel by rememberSaveable { mutableStateOf<ReaderPanel?>(null) }
-    var fontSize by rememberSaveable { mutableFloatStateOf(22f) }
-    var vertical by rememberSaveable { mutableStateOf(false) }
-    var bookmarked by rememberSaveable(book.id) { mutableStateOf<Int?>(null) }
-    var query by rememberSaveable(book.id) { mutableStateOf("") }
-    val visible = peek ?: chapter
-    val entry = book.chapters[visible]
-    val turn: (Int) -> Unit = { next ->
-        if (peek == null) {
-            chapter = next.coerceIn(0, lastChapter)
-            onProgress(chapter)
-        } else peek = next.coerceIn(0, lastChapter)
-    }
+    var layout by rememberSaveable(stateSaver = ReaderLayoutSaver) { mutableStateOf(ReaderLayout(vertical = defaultVertical)) }
+    var theme by rememberSaveable { mutableStateOf(ReaderTheme.FollowApp) }
+    var pageColor by rememberSaveable { mutableStateOf("#F6EEE3") }
+    var textColor by rememberSaveable { mutableStateOf("#302723") }
+    val pagePalette = theme.palette(p, pageColor, textColor)
+    val saved = rememberReaderSavedItems(book.id)
+    var savedQuery by rememberSaveable { mutableStateOf("") }
+    var savedPreviewLabel by rememberSaveable { mutableStateOf<String?>(null) }
+    var activeItemId by rememberSaveable { mutableStateOf<String?>(null) }
+    var noteDraft by rememberSaveable { mutableStateOf("") }
+    var detailReturn by rememberSaveable { mutableStateOf(ReaderPanel.SavedItems) }
+    var editReturn by rememberSaveable { mutableStateOf(ReaderPanel.SavedItem) }
+    var quoteReturn by rememberSaveable { mutableStateOf(ReaderPanel.Selection) }
+    var quoteText by rememberSaveable { mutableStateOf("") }
+    var quoteChapter by rememberSaveable { mutableStateOf("") }
+    var cardText by rememberSaveable { mutableStateOf("") }
+    var cardReturn by rememberSaveable { mutableStateOf(ReaderPanel.Selection) }
+    var selectedText by rememberSaveable { mutableStateOf("") }
+    var selectionPosition by rememberSaveable(stateSaver = PositionSaver) { mutableStateOf<ReaderPosition?>(null) }
+    var selectionEnd by rememberSaveable { mutableStateOf(0) }
+    var query by rememberSaveable { mutableStateOf("") }
+    val sentences by remember(book) { lazy { book.readerSentences() } }
+    var novelIndex by rememberSaveable { mutableIntStateOf(-1) }
+    var novelHistory by rememberSaveable { mutableStateOf(intArrayOf()) }
+    var playbackIndex by rememberSaveable { mutableIntStateOf(-1) }
+    var playbackStarted by rememberSaveable { mutableStateOf(false) }
+    var playing by rememberSaveable { mutableStateOf(false) }
+    var playbackRate by rememberSaveable { mutableFloatStateOf(1f) }
+    var translationIndex by rememberSaveable { mutableIntStateOf(-1) }
+    var readingSeconds by rememberSaveable { mutableIntStateOf(0) }
+    var pageTurns by rememberSaveable { mutableIntStateOf(0) }
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
 
-    Column(Modifier.fillMaxSize().background(p.base)) {
-        Row(Modifier.fillMaxWidth().padding(horizontal = 3.dp), verticalAlignment = Alignment.CenterVertically) {
-            GlyphButton(Glyph.Back, "Back", onBack)
-            Column(Modifier.weight(1f)) {
-                Text(book.title, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text(entry.title, style = MaterialTheme.typography.bodySmall, color = p.muted, maxLines = 1)
-            }
-            GlyphButton(Glyph.Contents, "Contents") { panel = ReaderPanel.Contents }
-            TextButton(onClick = { panel = ReaderPanel.Appearance }) { Text("Aa") }
-            GlyphButton(Glyph.More, "Reading tools") { panel = ReaderPanel.Actions }
+    val visible = peek ?: position
+    val entry = book.chapters[visible.chapter]
+    val items = saved.items.orEmpty()
+    val activeItem = items.firstOrNull { it.id == activeItemId }
+    val selectedItem = selectionPosition?.let { location ->
+        items.firstOrNull { it.matchesSelection(location, selectionEnd, selectedText) }
+    }
+    val highlights = remember(items, visible.chapter) {
+        items.filter { it.passage != null && it.position.chapter == visible.chapter && it.endOffset > it.position.offset }
+            .map { it.position.offset until it.endOffset }
+    }
+    val spoken = if (playbackStarted) sentences.getOrNull(playbackIndex) else null
+    var page by remember(visible, layout) { mutableStateOf<ReaderPage?>(null) }
+    val startOfPage = visible.copy(offset = page?.start ?: visible.offset)
+    val match = searchHit?.takeIf { it.chapter == visible.chapter }?.offset?.let { it until it + matchLength }
+    val previous = page?.let {
+        when {
+            it.previous != null -> visible.copy(offset = it.previous)
+            visible.chapter > 0 -> ReaderPosition(visible.chapter - 1, Int.MAX_VALUE)
+            else -> null
         }
-        HorizontalDivider(color = p.border.copy(alpha = 0.6f))
-        if (peek != null) {
-            Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text("Search result", Modifier.weight(1f), color = p.muted, style = MaterialTheme.typography.bodySmall)
-                TextButton(onClick = { peek = null; query = "" }) { Text("Back to place") }
-                TextButton(onClick = { chapter = visible; peek = null; query = ""; onProgress(chapter) }) { Text("Read here") }
-            }
+    }
+    val next = page?.let {
+        when {
+            it.next != null -> visible.copy(offset = it.next)
+            visible.chapter < book.chapters.lastIndex -> ReaderPosition(visible.chapter + 1)
+            else -> null
         }
-        ChapterViewport(
-            book.language.tag, entry, fontSize.toInt(), vertical, p.base, p.text, p.muted,
-            if (peek != null) query.trim() else "", Modifier.weight(1f).fillMaxWidth(),
-        )
-        HorizontalDivider(color = p.border.copy(alpha = 0.6f))
-        Row(
-            Modifier.fillMaxWidth().padding(horizontal = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(3.dp),
-        ) {
-            GlyphButton(Glyph.Previous, "Previous chapter") { turn(visible - 1) }
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                    Text("Chapter ${visible + 1} of ${book.chapters.size}", color = p.muted, style = MaterialTheme.typography.bodySmall)
-                    Text("${(visible + 1) * 100 / book.chapters.size}%", color = p.accentText, style = MaterialTheme.typography.labelSmall)
+    }
+    val progress = (visible.chapter + (page?.let { (it.lastIndex + 1f) / it.count } ?: 0f)) / book.chapters.size
+    val stopPlayback = {
+        playing = false
+        playbackStarted = false
+    }
+    val clearPeek = {
+        stopPlayback()
+        peek = null
+        searchHit = null
+        savedPreviewLabel = null
+        query = ""
+    }
+    val move: (ReaderPosition) -> Unit = { target ->
+        if (peek == null) onProgress(target) else peek = target
+    }
+    val turnPage: (ReaderPosition) -> Unit = { target ->
+        if (peek == null) pageTurns++
+        playing = false
+        move(target)
+    }
+    val openSavedLocation: (ReaderSavedItem) -> Unit = {
+        clearPeek()
+        savedPreviewLabel = it.label
+        peek = it.position
+        panel = null
+        if (fullscreen) onFullscreen(false)
+    }
+    val openQuote: (String, ReaderPosition, ReaderPanel) -> Unit = { text, location, from ->
+        quoteText = text
+        quoteChapter = book.chapters.getOrNull(location.chapter)?.title.orEmpty()
+        quoteReturn = from
+        panel = ReaderPanel.Quote
+    }
+    val openAnkiCard: (String, ReaderPanel) -> Unit = { text, from ->
+        cardText = text
+        cardReturn = from
+        panel = ReaderPanel.Anki
+    }
+    val openNovelCard: (Int) -> Unit = { index ->
+        if (index in sentences.indices) {
+            novelIndex = index
+            if (index !in novelHistory) novelHistory = novelHistory + index
+            panel = ReaderPanel.Novel
+        }
+    }
+    val beginPlaybackAt: (Int) -> Unit = { index ->
+        sentences.getOrNull(index)?.let { sentence ->
+            playbackIndex = index
+            playbackStarted = true
+            searchHit = null
+            savedPreviewLabel = "Read-aloud preview"
+            peek = sentence.position
+        }
+    }
+    val openPlayback: (ReaderPosition) -> Unit = { location ->
+        playbackIndex = sentences.near(location)
+        panel = ReaderPanel.Playback
+    }
+    val openTranslation: (ReaderPosition) -> Unit = { location ->
+        translationIndex = sentences.near(location)
+        panel = ReaderPanel.Translation
+    }
+    LaunchedEffect(lifecycle, panel, peek != null) {
+        if (panel == null && peek == null) {
+            lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+                while (true) {
+                    delay(1_000)
+                    readingSeconds++
                 }
-                ProgressLine((visible + 1f) / book.chapters.size, p.accent, Modifier.fillMaxWidth())
             }
-            GlyphButton(Glyph.Next, "Next chapter") { turn(visible + 1) }
+        }
+    }
+    LaunchedEffect(lifecycle, playing, playbackIndex, playbackRate, panel) {
+        if (playing && spoken != null && panel == null) {
+            lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+                delay(((spoken.text.length * 140).coerceIn(2_000, 6_000) / playbackRate).toLong())
+                if (playbackIndex < sentences.lastIndex) beginPlaybackAt(playbackIndex + 1)
+                else playing = false
+            }
         }
     }
 
-    val activePanel = panel
-    if (activePanel != null) {
-        ModalBottomSheet(onDismissRequest = { panel = null }) {
-            Column(
-                Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(start = 22.dp, end = 22.dp, bottom = 22.dp),
-                verticalArrangement = Arrangement.spacedBy(9.dp),
-            ) {
-                when (activePanel) {
-                    ReaderPanel.Contents -> {
-                        SectionHeading("Contents")
-                        book.chapters.forEachIndexed { index, item ->
-                            ActionRow(item.title, if (index == chapter) "Current chapter" else null) {
-                                chapter = index
-                                peek = null
-                                onProgress(index)
+    val toggleControls = { onFullscreen(!fullscreen) }
+    val overlayControls = tapToToggle || fullscreen
+    val slide = animateFloatAsState(if (fullscreen) 1f else 0f, tween(180), label = "Reader controls")
+    BackHandler(enabled = fullscreen || peek != null) {
+        if (fullscreen) onFullscreen(false) else clearPeek()
+    }
+    Layout(
+        modifier = Modifier.fillMaxSize().background(p.base),
+        content = {
+            SlidingReaderControls(slide, fullscreen, overlayControls, towardTop = true) {
+                Row(Modifier.fillMaxWidth().padding(horizontal = 3.dp), verticalAlignment = Alignment.CenterVertically) {
+                    GlyphButton(Glyph.Back, "Back", onClick = if (peek != null) clearPeek else onBack)
+                    Column(Modifier.weight(1f)) {
+                        Text(book.title, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(entry.title, style = MaterialTheme.typography.bodySmall, color = p.muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                    GlyphButton(Glyph.Contents, "Contents") { panel = ReaderPanel.Contents }
+                    TextButton(
+                        onClick = { panel = ReaderPanel.Appearance },
+                        modifier = Modifier.semantics { contentDescription = "Reading appearance" },
+                    ) { Text("Aa") }
+                    GlyphButton(Glyph.More, "Reading tools") { panel = ReaderPanel.Actions }
+                }
+                HorizontalDivider(color = p.border.copy(alpha = 0.6f))
+                if (peek != null) {
+                    Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            if (searchHit != null) "Search result" else savedPreviewLabel ?: "Chapter preview",
+                            Modifier.weight(1f), color = p.muted, style = MaterialTheme.typography.bodySmall,
+                        )
+                        TextButton(onClick = clearPeek) { Text("Back to place") }
+                        TextButton(onClick = { onProgress(visible); clearPeek() }) { Text("Read here") }
+                    }
+                }
+            }
+            ReaderViewport(
+                language = book.language,
+                chapter = entry,
+                offset = visible.offset,
+                match = match,
+                savedHighlights = highlights,
+                spokenHighlight = spoken?.takeIf { it.position.chapter == visible.chapter }?.range,
+                layout = layout,
+                palette = pagePalette,
+                onPage = { measured ->
+                    page = measured
+                    if (visible.offset == Int.MAX_VALUE) move(visible.copy(offset = measured.start))
+                },
+                onSelection = { selection ->
+                    if (selection.text.isNotBlank()) {
+                        selectedText = selection.text
+                        selectionPosition = visible.copy(offset = selection.offset)
+                        selectionEnd = selection.endOffset
+                        panel = ReaderPanel.Selection
+                    }
+                },
+                onBlankTap = toggleControls.takeIf { tapToToggle || fullscreen },
+                onPageSwipe = { forward -> (if (forward) next else previous)?.let(turnPage) },
+                modifier = Modifier.semantics {
+                    if (tapToToggle || fullscreen) {
+                        customActions = listOf(CustomAccessibilityAction(
+                            if (fullscreen) "Show reading controls" else "Hide reading controls",
+                        ) {
+                            toggleControls()
+                            true
+                        })
+                    }
+                },
+            )
+            SlidingReaderControls(slide, fullscreen, overlayControls, towardTop = false) {
+                HorizontalDivider(color = p.border.copy(alpha = 0.6f))
+                if (spoken != null) {
+                    PreviewPlaybackControls(
+                        playing = playing,
+                        hasPrevious = playbackIndex > 0,
+                        hasNext = playbackIndex < sentences.lastIndex,
+                        onPrevious = { beginPlaybackAt(playbackIndex - 1) },
+                        onPlayPause = {
+                            if (!playing) beginPlaybackAt(playbackIndex)
+                            playing = !playing
+                        },
+                        onNext = { beginPlaybackAt(playbackIndex + 1) },
+                        onSettings = { panel = ReaderPanel.Playback },
+                        onStop = clearPeek,
+                    )
+                }
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(3.dp),
+                ) {
+                    GlyphButton(Glyph.Previous, "Previous page", enabled = previous != null) { previous?.let(turnPage) }
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            Text("Chapter ${visible.chapter + 1} of ${book.chapters.size}", color = p.muted, style = MaterialTheme.typography.bodySmall)
+                            page?.let {
+                                val label = if (it.firstIndex == it.lastIndex) {
+                                    "Page ${it.firstIndex + 1} of ${it.count}"
+                                } else {
+                                    "Pages ${it.firstIndex + 1}–${it.lastIndex + 1} of ${it.count}"
+                                }
+                                Text(label, color = p.accentText, style = MaterialTheme.typography.labelSmall)
+                            }
+                        }
+                        ProgressLine(progress, p.accent, Modifier.fillMaxWidth())
+                    }
+                    GlyphButton(Glyph.Next, "Next page", enabled = next != null) { next?.let(turnPage) }
+                }
+            }
+        },
+    ) { children, constraints ->
+        val (toolbar, viewport, progressBar) = children
+        val barConstraints = constraints.copy(minHeight = 0)
+        val top = toolbar.measure(barConstraints)
+        val bottom = progressBar.measure(barConstraints)
+        val pageTop = if (overlayControls) 0 else top.height
+        val pageBottom = if (overlayControls) 0 else bottom.height
+        val pageHeight = (constraints.maxHeight - pageTop - pageBottom).coerceAtLeast(0)
+        val pageView = viewport.measure(Constraints.fixed(constraints.maxWidth, pageHeight))
+        layout(constraints.maxWidth, constraints.maxHeight) {
+            pageView.placeRelative(0, pageTop)
+            top.placeRelative(0, 0, zIndex = 1f)
+            bottom.placeRelative(0, constraints.maxHeight - bottom.height, zIndex = 1f)
+        }
+    }
+
+    val activePanel = panel ?: return
+    ModalBottomSheet(onDismissRequest = { panel = null }) {
+        Column(
+            Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(start = 22.dp, end = 22.dp, bottom = 22.dp),
+            verticalArrangement = Arrangement.spacedBy(9.dp),
+        ) {
+            when (activePanel) {
+                ReaderPanel.Contents -> {
+                    SectionHeading("Contents")
+                    book.chapters.forEachIndexed { index, item ->
+                        ActionRow(item.title, if (index == position.chapter) "Current chapter" else null) {
+                            clearPeek()
+                            peek = ReaderPosition(index)
+                            panel = null
+                        }
+                    }
+                }
+                ReaderPanel.Find -> {
+                    SectionHeading("Find in book")
+                    OutlinedTextField(query, { query = it }, Modifier.fillMaxWidth(), singleLine = true, label = { Text("Search text") })
+                    val term = query.trim()
+                    if (term.isNotEmpty()) {
+                        val hits = remember(book, term) { book.search(term) }
+                        if (hits.isEmpty()) Text("No matches", color = p.muted)
+                        hits.forEach { hit ->
+                            ActionRow(book.chapters[hit.position.chapter].title, hit.excerpt) {
+                                stopPlayback()
+                                savedPreviewLabel = null
+                                peek = hit.position
+                                searchHit = hit.position
+                                matchLength = term.length
                                 panel = null
                             }
                         }
                     }
-                    ReaderPanel.Find -> {
-                        SectionHeading("Find in book")
-                        OutlinedTextField(query, { query = it }, Modifier.fillMaxWidth(), singleLine = true, label = { Text("Search text") })
-                        val term = query.trim()
-                        if (term.isNotEmpty()) {
-                            val hits = book.chapters.mapIndexedNotNull { index, item ->
-                                item.paragraphs.firstOrNull { it.contains(term, ignoreCase = true) }?.let { index to it }
+                }
+                ReaderPanel.Appearance -> {
+                    ReadingAppearancePanel(
+                        layout, { layout = it }, theme, { panel = ReaderPanel.Theme }, tapToToggle, onTapToToggle,
+                    )
+                }
+                ReaderPanel.Theme -> ReaderThemePanel(
+                    theme, pageColor, textColor, entry.paragraphs.firstOrNull()?.take(65) ?: entry.title, { theme = it },
+                    onColors = { paper, ink ->
+                        pageColor = paper
+                        textColor = ink
+                    },
+                    onBack = { panel = ReaderPanel.Appearance },
+                )
+                ReaderPanel.Actions -> {
+                    SectionHeading("Reading tools")
+                    ActionRow("Find in book", glyph = Glyph.Search) { panel = ReaderPanel.Find }
+                    ReaderSavedItemsStatus(saved)
+                    val bookmarks = items.filter { it.passage == null && it.position.chapter in book.chapters.indices }
+                    val currentBookmark = page?.let { measured ->
+                        bookmarks.lastOrNull {
+                            it.position.chapter == visible.chapter && it.position.offset >= measured.start &&
+                                (measured.next == null || it.position.offset < measured.next)
+                        }
+                    }
+                    if (saved.canEdit && page != null) {
+                        if (currentBookmark != null) {
+                            ActionRow("Manage bookmark", glyph = Glyph.Bookmark) {
+                                activeItemId = currentBookmark.id
+                                detailReturn = ReaderPanel.Actions
+                                panel = ReaderPanel.SavedItem
                             }
-                            if (hits.isEmpty()) Text("No matches", color = p.muted)
-                            hits.forEach { (index, excerpt) ->
-                                ActionRow(book.chapters[index].title, excerpt.take(72)) { peek = index; panel = null }
+                        } else {
+                            ActionRow("Bookmark this page", glyph = Glyph.Bookmark) {
+                                val bookmark = ReaderSavedItem(startOfPage)
+                                saved.add(bookmark) { panel = null }
                             }
                         }
                     }
-                    ReaderPanel.Appearance -> {
-                        SectionHeading("Reading appearance")
-                        val sizeControl = remember { SliderState(fontSize, steps = 18, trackRange = 16f..35f) }
-                        Text("Text size · ${sizeControl.value.toInt()}", style = MaterialTheme.typography.labelLarge)
-                        Slider(
-                            state = sizeControl,
-                            onValueChange = { sizeControl.value = it },
-                            onValueChangeFinished = { fontSize = sizeControl.value },
-                        )
-                        Row(horizontalArrangement = Arrangement.spacedBy(9.dp)) {
-                            FilterChip(!vertical, { vertical = false }, { Text("Horizontal") })
-                            FilterChip(vertical, { vertical = true }, { Text("Vertical") })
+                    bookmarks.lastOrNull()?.let { bookmark ->
+                        ActionRow("Go to bookmark", book.chapters[bookmark.position.chapter].title) {
+                            openSavedLocation(bookmark)
                         }
                     }
-                    ReaderPanel.Actions -> {
-                        SectionHeading("Reading tools")
-                        ActionRow("Find in book", glyph = Glyph.Search) { panel = ReaderPanel.Find }
-                        ActionRow(if (bookmarked == visible) "Remove bookmark" else "Bookmark this chapter", glyph = Glyph.Bookmark) {
-                            bookmarked = if (bookmarked == visible) null else visible
+                    ActionRow("Saved passages and bookmarks", glyph = Glyph.Books) { panel = ReaderPanel.SavedItems }
+                    if (entry.paragraphs.isNotEmpty()) {
+                        ActionRow("Visual Novel") { openNovelCard(sentences.near(visible)) }
+                        ActionRow("Read aloud", glyph = Glyph.Play) { openPlayback(visible) }
+                        ActionRow("Translate this sentence") { openTranslation(visible) }
+                    }
+                    ActionRow("Reading session", glyph = Glyph.Today) { panel = ReaderPanel.Session }
+                }
+                ReaderPanel.Selection -> {
+                    SectionHeading("Selected text")
+                    Text(selectedText, color = p.muted)
+                    ActionRow("Look up selection", glyph = Glyph.Search) { panel = ReaderPanel.Lookup }
+                    ReaderSavedItemsStatus(saved)
+                    selectionPosition?.let { location ->
+                        if (selectedItem == null && saved.canEdit) {
+                            ActionRow("Save passage", glyph = Glyph.Bookmark) {
+                                val item = ReaderSavedItem(location, selectionEnd, selectedText)
+                                saved.add(item)
+                            }
+                        } else if (selectedItem != null) {
+                            ActionRow("Passage saved", glyph = Glyph.Bookmark) {
+                                activeItemId = selectedItem.id
+                                detailReturn = ReaderPanel.Selection
+                                panel = ReaderPanel.SavedItem
+                            }
                         }
-                        val saved = bookmarked
-                        if (saved != null) ActionRow("Go to bookmark", book.chapters[saved].title) { turn(saved); panel = null }
+                        if (saved.canEdit) {
+                            ActionRow(if (selectedItem?.note.isNullOrBlank()) "Add note" else "Edit note") {
+                                activeItemId = selectedItem?.id
+                                noteDraft = selectedItem?.note.orEmpty()
+                                editReturn = ReaderPanel.Selection
+                                panel = ReaderPanel.Note
+                            }
+                        }
+                        ActionRow("Export quote", glyph = Glyph.Export) {
+                            openQuote(selectedText, location, ReaderPanel.Selection)
+                        }
+                        ActionRow("Create Anki card") { openAnkiCard(selectedText, ReaderPanel.Selection) }
+                        if (entry.paragraphs.isNotEmpty()) {
+                            ActionRow("Read aloud from here", glyph = Glyph.Play) { openPlayback(location) }
+                            ActionRow("Translate sentence") { openTranslation(location) }
+                        }
                     }
                 }
+                ReaderPanel.Lookup -> {
+                    SectionHeading("Dictionary")
+                    Text(selectedText, style = MaterialTheme.typography.titleMedium)
+                    val entries = PreviewWords.filter { it.language == book.language && selectedText.contains(it.term) }
+                    entries.forEach { word ->
+                        val known = word.id in knownWords
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                            Text("${word.term} · ${word.gloss}", Modifier.weight(1f))
+                            TextButton(onClick = { onKnownWord(word, !known) }) { Text(if (known) "Known" else "Mark known") }
+                        }
+                    }
+                    if (entries.isEmpty()) Text("No entry in the sample dictionary", color = p.muted)
+                }
+                ReaderPanel.SavedItems -> {
+                    ReaderSavedItemsList(book, saved, savedQuery, { savedQuery = it }) {
+                        activeItemId = it.id
+                        detailReturn = ReaderPanel.SavedItems
+                        panel = ReaderPanel.SavedItem
+                    }
+                }
+                ReaderPanel.SavedItem -> {
+                    SectionHeading(activeItem?.label ?: "Saved item", "Back") { panel = detailReturn }
+                    ReaderSavedItemsStatus(saved)
+                    activeItem?.let { item ->
+                        val chapter = book.chapters.getOrNull(item.position.chapter)
+                        chapter?.let { Text(it.title, color = p.muted) }
+                        item.passage?.let { Text(it, style = MaterialTheme.typography.bodyLarge) }
+                        if (item.note.isNotBlank()) Text(item.note, color = p.muted)
+                        if (chapter != null) {
+                            ActionRow("Open in reader", glyph = Glyph.Open) { openSavedLocation(item) }
+                        }
+                        if (saved.canEdit) {
+                            ActionRow(if (item.note.isEmpty()) "Add note" else "Edit note") {
+                                noteDraft = item.note
+                                editReturn = ReaderPanel.SavedItem
+                                panel = ReaderPanel.Note
+                            }
+                            TextButton(onClick = { panel = ReaderPanel.RemoveSavedItem }) {
+                                Text("Remove saved item", color = p.red)
+                            }
+                        }
+                        item.passage?.let { text ->
+                            ActionRow("Export quote", glyph = Glyph.Export) {
+                                openQuote(text, item.position, ReaderPanel.SavedItem)
+                            }
+                            ActionRow("Create Anki card") { openAnkiCard(text, ReaderPanel.SavedItem) }
+                        }
+                    }
+                }
+                ReaderPanel.Note -> {
+                    val original = activeItem?.note.orEmpty()
+                    val note = noteDraft.trim()
+                    SectionHeading(if (original.isEmpty()) "Add note" else "Edit note", "Cancel") { panel = editReturn }
+                    ReaderSavedItemsStatus(saved)
+                    val attachedText = activeItem?.passage ?: selectedText.takeIf { editReturn == ReaderPanel.Selection }
+                    attachedText?.let { Text(it, color = p.muted) }
+                    OutlinedTextField(
+                        noteDraft, { noteDraft = it }, Modifier.fillMaxWidth(), minLines = 3,
+                        label = { Text("Private note") },
+                    )
+                    Button(
+                        enabled = saved.canEdit && note != original && (activeItem != null || selectionPosition != null),
+                        onClick = {
+                            val item = activeItem ?: selectionPosition?.let { ReaderSavedItem(it, selectionEnd, selectedText) }
+                            item?.let { saved.saveNote(it, note) { panel = editReturn } }
+                        },
+                    ) { Text("Save note") }
+                }
+                ReaderPanel.RemoveSavedItem -> {
+                    SectionHeading("Remove saved item?")
+                    ReaderSavedItemsStatus(saved)
+                    if (!activeItem?.note.isNullOrEmpty()) Text("The attached note will be removed too.", color = p.muted)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        TextButton(onClick = { panel = ReaderPanel.SavedItem }) { Text("Cancel") }
+                        Button(
+                            enabled = saved.canEdit && activeItem != null,
+                            onClick = {
+                                activeItemId?.let { saved.remove(it) { panel = detailReturn } }
+                            },
+                        ) { Text("Remove") }
+                    }
+                }
+                ReaderPanel.Quote -> QuoteExportPanel(quoteText, book, quoteChapter, pagePalette) { panel = quoteReturn }
+                ReaderPanel.Anki -> AnkiCardPreview(cardText, book, cards, onAddCard) { panel = cardReturn }
+                ReaderPanel.Novel -> sentences.getOrNull(novelIndex)?.let { sentence ->
+                    VisualNovelCard(
+                        sentence, book.chapters[sentence.position.chapter].title, novelIndex, sentences.size,
+                        onPrevious = { openNovelCard(novelIndex - 1) },
+                        onNext = { openNovelCard(novelIndex + 1) },
+                        onBacklog = { panel = ReaderPanel.Backlog },
+                        onContinue = {
+                            clearPeek()
+                            onProgress(sentence.position)
+                            panel = null
+                        },
+                    )
+                }
+                ReaderPanel.Backlog -> NovelBacklog(book, sentences, novelHistory, { panel = ReaderPanel.Novel }, openNovelCard)
+                ReaderPanel.Playback -> sentences.getOrNull(playbackIndex)?.let { sentence ->
+                    ReadAloudPreview(sentence, playbackRate, { playbackRate = it }) {
+                        beginPlaybackAt(playbackIndex)
+                        playing = true
+                        panel = null
+                    }
+                }
+                ReaderPanel.Translation -> sentences.getOrNull(translationIndex)?.let { sentence ->
+                    ReaderTranslationPreview(sentence) {
+                        clearPeek()
+                        savedPreviewLabel = "Translation source"
+                        peek = sentence.position
+                        panel = null
+                    }
+                }
+                ReaderPanel.Session -> ReaderSessionStats(readingSeconds, pageTurns, position.chapter, book.chapters.size)
             }
         }
     }
 }
 
-private class ChapterWebView(context: android.content.Context) : WebView(context) {
-    var pageHtml: String? = null
-    var searchText = ""
-}
-
 @Composable
-private fun ChapterViewport(
-    language: String, chapter: ReaderChapter, fontSize: Int, vertical: Boolean, paper: Color,
-    ink: Color, muted: Color, search: String, modifier: Modifier,
+private fun SlidingReaderControls(
+    slide: State<Float>,
+    hidden: Boolean,
+    overlay: Boolean,
+    towardTop: Boolean,
+    content: @Composable ColumnScope.() -> Unit,
 ) {
-    val html = remember(language, chapter, fontSize, vertical, paper, ink, muted) {
-        val flow = if (vertical) "writing-mode: vertical-rl; height: 100%;" else ""
-        val text = chapter.paragraphs.joinToString("") { "<p>${it.htmlEncode()}</p>" }
-        """<!doctype html><html lang="$language"><head><meta charset="utf-8">
-            <meta name="viewport" content="width=device-width, initial-scale=1">
-            <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'">
-            <style>
-                html { height: 100%; background: ${paper.cssHex()}; color: ${ink.cssHex()}; }
-                body { box-sizing: border-box; margin: auto; max-width: 46rem; padding: 21px 24px 24px;
-                       font: ${fontSize}px/1.82 serif; overflow-wrap: anywhere; $flow }
-                h1 { font-size: .73em; color: ${muted.cssHex()}; margin: 0 0 1.15em; font-weight: normal; }
-                p { margin: 0 0 .84em; text-indent: 2em; }
-            </style></head><body><h1>${chapter.title.htmlEncode()}</h1>$text</body></html>""".trimIndent()
+    val backdrop = if (overlay) {
+        val verticalInset = if (towardTop) WindowInsetsSides.Top else WindowInsetsSides.Bottom
+        Modifier.background(LocalYedu.current.base.copy(alpha = 0.96f)).windowInsetsPadding(
+            WindowInsets.systemBarsIgnoringVisibility.only(WindowInsetsSides.Horizontal + verticalInset),
+        )
+    } else {
+        Modifier
     }
-    AndroidView(
-        factory = { context ->
-            ChapterWebView(context).apply {
-                settings.allowFileAccess = false
-                settings.allowContentAccess = false
-                settings.blockNetworkLoads = true
-                webViewClient = object : android.webkit.WebViewClient() {
-                    override fun onPageFinished(view: WebView, url: String?) {
-                        if (searchText.isNotEmpty()) view.findAllAsync(searchText)
-                    }
-                }
-            }
-        },
-        modifier = modifier,
-        onRelease = { it.destroy() },
-        update = { view ->
-            view.setBackgroundColor(paper.toArgb())
-            val searchChanged = view.searchText != search
-            view.searchText = search
-            if (view.pageHtml != html) {
-                view.pageHtml = html
-                view.loadDataWithBaseURL("https://reader.yedu.invalid/", html, "text/html", "UTF-8", null)
-            } else if (searchChanged) {
-                if (search.isBlank()) view.clearMatches() else view.findAllAsync(search)
-            }
-        },
-    )
+    Box(Modifier.fillMaxWidth().clipToBounds()) {
+        val accessibility = if (hidden) {
+            Modifier.clearAndSetSemantics { hideFromAccessibility() }
+        } else {
+            Modifier
+        }
+        Column(
+            Modifier.fillMaxWidth().graphicsLayer {
+                val distance = size.height * slide.value
+                translationY = if (towardTop) -distance else distance
+            }.then(backdrop).then(accessibility),
+            content = content,
+        )
+    }
 }
 
-private fun Color.cssHex(): String = String.format(Locale.ROOT, "#%06x", toArgb() and 0xffffff)
+private fun LibraryBook.search(term: String): List<SearchHit> = buildList {
+    chapters.forEachIndexed { chapter, entry ->
+        entry.forEachParagraph { _, start, paragraph ->
+            var found = paragraph.indexOf(term, ignoreCase = true)
+            while (found >= 0) {
+                val excerptStart = (found - 18).coerceAtLeast(0)
+                val excerptEnd = (found + term.length + 36).coerceAtMost(paragraph.length)
+                val excerpt = paragraph.substring(excerptStart, excerptEnd)
+                add(SearchHit(ReaderPosition(chapter, start + found), excerpt))
+                found = paragraph.indexOf(term, startIndex = found + term.length, ignoreCase = true)
+            }
+        }
+    }
+}

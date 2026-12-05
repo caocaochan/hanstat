@@ -26,6 +26,7 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -43,6 +44,7 @@ import androidx.compose.ui.unit.sp
 @Composable
 internal fun HomeScreen(
     library: LibraryReader,
+    readingGoal: Int,
     onContinue: (LibraryBook) -> Unit,
     onBook: (LibraryBook) -> Unit,
     onLibrary: () -> Unit,
@@ -62,7 +64,7 @@ internal fun HomeScreen(
                     if (wide) {
                         Row(horizontalArrangement = Arrangement.spacedBy(20.dp)) {
                             ContinueCard(current, { onContinue(current) }, Modifier.weight(1.35f))
-                            TodayCard(onActivity, Modifier.weight(1f))
+                            TodayCard(readingGoal, onActivity, Modifier.weight(1f))
                         }
                     } else ContinueCard(current, { onContinue(current) })
                 }
@@ -75,7 +77,7 @@ internal fun HomeScreen(
                     }
                 }
             }
-            if (!wide && current != null) item { TodayCard(onActivity) }
+            if (!wide && current != null) item { TodayCard(readingGoal, onActivity) }
             if (library.books.isNotEmpty()) item {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     SectionHeading("Recent books", "Library", onLibrary)
@@ -136,30 +138,42 @@ private fun ContinueCard(book: LibraryBook, onContinue: () -> Unit, modifier: Mo
 }
 
 @Composable
-private fun TodayCard(onActivity: () -> Unit, modifier: Modifier = Modifier) {
+private fun TodayCard(goal: Int, onActivity: () -> Unit, modifier: Modifier = Modifier) {
     val p = LocalYedu.current
     val shape = RoundedCornerShape(18.dp)
     Column(modifier.fillMaxWidth().clip(shape).background(p.mantle).border(1.dp, p.border.copy(alpha = 0.65f), shape).padding(horizontal = 16.dp, vertical = 10.dp)) {
         SectionHeading("Today", "Activity", onActivity)
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-            Metric("18 min", "of 25 min goal", Modifier.weight(1f))
+            Metric("18 min", "of $goal min goal", Modifier.weight(1f))
             Metric("2,460", "characters", Modifier.weight(1f))
             Metric("5 days", "streak", Modifier.weight(1f), p.tealText)
         }
         Spacer(Modifier.height(13.dp))
-        ProgressLine(18f / 25f, p.teal, Modifier.fillMaxWidth())
+        ProgressLine(18f / goal, p.teal, Modifier.fillMaxWidth())
         Spacer(Modifier.height(7.dp))
     }
 }
 
 @Composable
-internal fun LibraryScreen(library: LibraryReader, onBook: (LibraryBook) -> Unit) {
+internal fun LibraryScreen(
+    library: LibraryReader,
+    sort: ShelfSort,
+    columns: Set<ShelfColumn>,
+    series: Map<String, String>,
+    onBook: (LibraryBook) -> Unit,
+) {
     val p = LocalYedu.current
     var query by rememberSaveable { mutableStateOf("") }
     var language by rememberSaveable { mutableStateOf<BookLanguage?>(null) }
-    val visible = library.books.filter { book ->
+    val filtered = library.books.filter { book ->
         (language == null || book.language == language) &&
-            (book.title.contains(query, true) || book.subtitle.contains(query, true))
+            (book.title.contains(query, true) || book.subtitle.contains(query, true) || series[book.id]?.contains(query, true) == true)
+    }
+    val visible = when (sort) {
+        ShelfSort.Recent -> filtered
+        ShelfSort.Title -> filtered.sortedBy { it.title }
+        ShelfSort.Coverage -> filtered.sortedByDescending { it.coverageValue() }
+        ShelfSort.Progress -> filtered.sortedByDescending { it.progress }
     }
     LazyColumn(
         Modifier.fillMaxSize(),
@@ -191,7 +205,16 @@ internal fun LibraryScreen(library: LibraryReader, onBook: (LibraryBook) -> Unit
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text(book.title, style = MaterialTheme.typography.titleMedium)
                     Text(book.subtitle, color = p.muted, style = MaterialTheme.typography.bodySmall)
-                    Text("${book.language.label} · ${book.progress}% read", color = p.accentText, style = MaterialTheme.typography.labelMedium)
+                    val details = columns.mapNotNull { column ->
+                        when (column) {
+                            ShelfColumn.Language -> book.language.label
+                            ShelfColumn.Format -> book.format
+                            ShelfColumn.Progress -> "${book.progress}% read"
+                            ShelfColumn.Coverage -> "${book.coverage} coverage"
+                            ShelfColumn.Series -> series[book.id]
+                        }
+                    }.joinToString(" · ")
+                    if (details.isNotEmpty()) Text(details, color = p.accentText, style = MaterialTheme.typography.labelMedium)
                 }
                 Symbol(Glyph.Next, p.muted, 19)
             }
@@ -200,8 +223,18 @@ internal fun LibraryScreen(library: LibraryReader, onBook: (LibraryBook) -> Unit
 }
 
 @Composable
-internal fun BookScreen(book: LibraryBook, onRead: () -> Unit) {
+internal fun BookScreen(
+    book: LibraryBook,
+    series: String,
+    fileName: String?,
+    onSeries: (String) -> Unit,
+    onAnalysis: () -> Unit,
+    onRead: () -> Unit,
+    onReplace: () -> Unit,
+) {
     val p = LocalYedu.current
+    var editingSeries by rememberSaveable(book.id) { mutableStateOf(false) }
+    var seriesDraft by rememberSaveable(book.id) { mutableStateOf("") }
     LazyColumn(contentPadding = PaddingValues(22.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
         item {
             Row(horizontalArrangement = Arrangement.spacedBy(18.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -215,7 +248,7 @@ internal fun BookScreen(book: LibraryBook, onRead: () -> Unit) {
         }
         item { Button(onRead, Modifier.fillMaxWidth(), shape = RoundedCornerShape(12.dp)) { Text("Continue reading") } }
         item {
-            SectionHeading("Overview")
+            SectionHeading("Overview", "Analysis", onAnalysis)
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 Metric(book.coverage, "Vocabulary coverage", Modifier.weight(1f), p.tealText)
                 Metric("${book.progress}%", "Book progress", Modifier.weight(1f))
@@ -226,5 +259,22 @@ internal fun BookScreen(book: LibraryBook, onRead: () -> Unit) {
                 Text("${book.chapters.size} chapters · ${book.duration}", color = p.muted)
             }
         }
+        item {
+            if (editingSeries) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    AnalysisSearch("Series", seriesDraft, { seriesDraft = it })
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(onClick = { onSeries(seriesDraft.trim()); editingSeries = false }) { Text("Save series") }
+                        TextButton(onClick = { editingSeries = false }) { Text("Cancel") }
+                    }
+                }
+            } else {
+                ActionRow("Series", series.takeIf { it.isNotEmpty() } ?: "Add to a series") {
+                    seriesDraft = series
+                    editingSeries = true
+                }
+            }
+        }
+        item { ActionRow("Replace book file", fileName, Glyph.Import, onReplace) }
     }
 }

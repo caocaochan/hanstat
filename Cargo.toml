@@ -1,6 +1,6 @@
 [package]
 name = "hanstat"
-version = "2026.1205.5"
+version = "2026.1205.6"
 edition = "2024"
 description = "Reading and vocabulary analysis for Chinese and Korean EPUB and TXT files"
 license = "MIT OR Apache-2.0"

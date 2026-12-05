@@ -1,5 +1,13 @@
 # Changelog
 
+## [2026.12.05.06] - 2026-12-05
+
+### Added
+
+- **Android reader preview.** Horizontal and vertical pagination, two-page spreads on wide screens, pronunciation guides, offline illustrations, and fullscreen controls that slide over the page. The preview includes local bookmarks and private notes, PNG quote cards, Visual Novel cards, and sample read-aloud, translation, and Anki workflows.
+- **Android library and settings previews.** Explore sample book analysis, vocabulary, reading paths, activity calendars, catalogues, audio packages, and reader settings. Study lists can be saved as text. The preview uses bundled books and sample services.
+- **Selective sync previews.** Android and desktop can review individual books, data categories, and position conflicts. Android also previews per-book Dropbox upload choices, on-demand downloads, and recovery after interruption.
+
 ## [2026.12.05.05] - 2026-12-05
 
 ### Fixed

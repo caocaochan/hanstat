@@ -66,10 +66,10 @@ internal fun Symbol(glyph: Glyph, color: Color, size: Int = 22, filled: Boolean 
 }
 
 @Composable
-internal fun GlyphButton(glyph: Glyph, description: String, onClick: () -> Unit) {
+internal fun GlyphButton(glyph: Glyph, description: String, enabled: Boolean = true, onClick: () -> Unit) {
     val p = LocalYedu.current
-    IconButton(onClick, modifier = Modifier.semantics { contentDescription = description }) {
-        Symbol(glyph, p.text)
+    IconButton(onClick, enabled = enabled, modifier = Modifier.semantics { contentDescription = description }) {
+        Symbol(glyph, if (enabled) p.text else p.muted.copy(alpha = 0.45f))
     }
 }
 

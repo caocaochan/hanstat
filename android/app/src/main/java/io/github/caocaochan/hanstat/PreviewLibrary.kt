@@ -1,5 +1,6 @@
 package io.github.caocaochan.hanstat
 
+import androidx.annotation.DrawableRes
 import androidx.compose.ui.graphics.Color
 
 internal enum class BookLanguage(val label: String, val tag: String) {
@@ -8,7 +9,24 @@ internal enum class BookLanguage(val label: String, val tag: String) {
     Korean("Korean", "ko"),
 }
 
-internal data class ReaderChapter(val title: String, val paragraphs: List<String>)
+internal data class ReaderRuby(val base: String, val reading: String)
+
+internal data class ReaderIllustration(@DrawableRes val drawable: Int, val description: String)
+
+internal data class ReaderChapter(
+    val title: String,
+    val paragraphs: List<String> = emptyList(),
+    val rubyByParagraph: Map<Int, List<ReaderRuby>> = emptyMap(),
+    val fullPageIllustration: ReaderIllustration? = null,
+) {
+    fun forEachParagraph(action: (index: Int, start: Int, paragraph: String) -> Unit) {
+        var start = 0
+        paragraphs.forEachIndexed { index, paragraph ->
+            action(index, start, paragraph)
+            start += paragraph.length + 1
+        }
+    }
+}
 
 internal data class LibraryBook(
     val id: String,
@@ -44,11 +62,28 @@ internal object PreviewLibrary : LibraryReader {
             "船夫没有问她去哪里。她把竹篮挪到膝上，摸到篮底一根松开的篾条。小时候，父亲也用这样的篮子给她带过一河的莲藕。",
             "直到对岸露出一根旧缆桩，船夫才开口：「等上了岸，沿着有灯的那条路走。」",
             "她点了点头。缆桩上挂着一片纸，边角已经被雨磨白。纸上只有两个字：『回来』。",
+            "她踏上石阶，把空竹篮放在脚边，蹲下来系松开的鞋带。身后响起一声水响。她回头时，小船已经掉过头去，灯笼隔着薄雾照亮了船夫的半张脸。",
+            "上岸以后，她才发觉这里比镇上冷。沿石阶走了二十多步，那片低低的屋顶就露了出来。门前晾着一双小鞋，鞋尖上积着细细的水珠。",
+            "她本来打算敲门，走近了才看见门上没有锁。她推开一条缝，屋里一盏灯摆在窗下，旁边搁着两只碗。一只碗已经空了，另一只盛着半碗温水。",
+            "窗上缺了一小块纸。有人用一片干叶遮住了那块空缺，叶柄朝下。风一吹，那片叶子就颤动一下，灯光也跟着落到桌脚。",
+            "竹篮里传来一阵轻响。阿棠把篮子提起来，却发现声音是从桌下传来的。那儿横着一根旧竹篙，尖头挂了一串用细线拴住的铜钱。",
+            "后窗外是一条窄窄的石板路。雨水沿着路中间的凹槽往下流，拐角处立着一棵榆树。树下有间没关窗的屋子，透出来的光正好落在阿棠脚边。",
+            "她提着竹篮往那间屋子走。走到门口，她听见里面有人用小刀刮着竹片，停一停，又刮两下。那是她从小时候就熟悉的声音。",
+        ), rubyByParagraph = mapOf(
+            0 to listOf(ReaderRuby("河堤", "hédī"), ReaderRuby("竹篙", "zhúgāo")),
+            1 to listOf(ReaderRuby("篾条", "miètiáo")),
+            2 to listOf(ReaderRuby("缆桩", "lǎnzhuāng")),
         )),
         ReaderChapter("第三章 · 河灯", listOf(
             "天还没亮，村里的人已经把灯放进河里。最小的一盏绕着石桥打转，像是舍不得跟上前面的灯。",
             "阿棠沿着岸走了很久，直到看见远处的屋檐。雾渐渐散开，露出路旁的水田，和水田里一整个浅蓝色的清晨。",
         )),
+        ReaderChapter(
+            "插图 · 雾渡",
+            fullPageIllustration = ReaderIllustration(
+                R.drawable.cover_mist, "一艘小船载着灯笼，在月光下的群山之间渡江。",
+            ),
+        ),
     )
 
     override val books = listOf(
@@ -62,7 +97,7 @@ internal object PreviewLibrary : LibraryReader {
                 ReaderChapter("第一章 · 紙窗", listOf(
                     "院子裡的桂花還沒開，風已經帶著一點甜味了。她搬來一張矮凳，在窗紙上描下一枝越過牆頭的葉子。",
                     "祖母以前總說，紙上畫出來的東西能記得人。她想了想，又在葉子底下畫了一扇門，留出一條細細的縫。",
-                )),
+                ), rubyByParagraph = mapOf(0 to listOf(ReaderRuby("桂花", "ㄍㄨㄟˋ ㄏㄨㄚ")))),
                 ReaderChapter("第二章 · 秋色", listOf("午後的陽光落進院子。她把畫過的紙收好，帶到街尾那家快要打烊的書店。")),
             ),
         ),
