@@ -1,5 +1,11 @@
 # Changelog
 
+## [2026.12.05.05] - 2026-12-05
+
+### Fixed
+
+- **Dictionary list in Settings.** The horizontal scrollbar no longer covers the last dictionary's controls.
+
 ## [2026.12.05.04] - 2026-12-05
 
 ### Added

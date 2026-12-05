@@ -786,6 +786,9 @@ impl Manager {
                             }
                             }
                         });
+                    // Floating scroll bars cover the bottom of the content. Keep
+                    // their full interaction height clear of the last row's controls.
+                    ui.add_space(ui.spacing().scroll.bar_width);
                 });
         }
         // Jobs.
