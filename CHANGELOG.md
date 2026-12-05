@@ -1,5 +1,11 @@
 # Changelog
 
+## [2026.12.05.02] - 2026-12-05
+
+### Fixed
+
+- **Korean character counts in Visual Novel mode.** The chapter and book counters now count Hangul syllables and update as you advance or go back a slide.
+
 ## [2026.12.05.01] - 2026-12-05
 
 ### Added

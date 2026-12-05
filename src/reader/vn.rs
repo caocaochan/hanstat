@@ -149,7 +149,7 @@ pub(super) struct VnSlide {
     pub(super) kind: SlideKind,
     /// Non-space, non-null text characters before this slide (matches `Position::offset`).
     pub(super) text_before: usize,
-    /// Chinese characters (`is_han`) before this slide (matches `tracker::Place::han`).
+    /// Counted letters ([`Chapter::counts`]) before this slide, as in `tracker::Place::han`.
     pub(super) han_before: u32,
     /// True if a horizontal rule / scene break immediately preceded this slide.
     pub(super) scene_break: bool,
@@ -238,7 +238,7 @@ impl VnChapter {
             if c != '\0' && c != ' ' {
                 t_acc += 1;
             }
-            if hanstat::chars::is_han(c) {
+            if ch.counts(c) {
                 h_acc += 1;
             }
             text_prefix.push(t_acc);
@@ -3477,6 +3477,35 @@ mod tests {
         assert_eq!(vn.slide_of_src(last_src.start), Some(2));
         assert_eq!(vn.slide_of_offset(vn.slides[2].text_before), 2);
         let _ = Color32::WHITE;
+    }
+
+    #[test]
+    fn korean_slide_counts_match_chapter_counts() {
+        use unicode_normalization::UnicodeNormalization;
+
+        let decomposed: String = "읽었다".nfd().collect();
+        let doc = scraper::Html::parse_document(&format!(
+            "<h2>2. 이중 던전</h2><p>옆에서 물었다.</p><p>{decomposed} (漢字) ㅋㅋ.</p>"
+        ));
+        let ch = tree::build_doc(
+            &doc,
+            &tree::ua_rules(),
+            &super::super::css::RuleSet::default(),
+            Source::Epub {
+                base: String::new(),
+                path: "test.xhtml".into(),
+                duchinese: false,
+                korean: true,
+            },
+        );
+        let vn = VnChapter::build(&ch, VnSettings::default().slice_opts());
+
+        assert_eq!(vn.slides.len(), 3);
+        assert_eq!(vn.slide_han(0), 0);
+        assert_eq!(vn.slide_han(1), 4);
+        assert_eq!(vn.slide_han(2), 10);
+        assert_eq!(vn.slide_han(3), 13);
+        assert_eq!(vn.han_total, ch.han_len);
     }
 
     #[test]
