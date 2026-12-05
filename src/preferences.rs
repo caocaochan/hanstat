@@ -32,6 +32,7 @@ impl App {
                     .show(ui, |ui| self.preference_page(ui, ctx));
             });
         self.settings_window &= open;
+        crate::android_sync_preview::show(ctx);
     }
 
     fn preference_page(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
@@ -695,6 +696,9 @@ impl App {
     fn system_preferences(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         let now_t = ui.input(|i| i.time);
         ui.strong("System");
+        if crate::android_sync_preview::enabled() && ui.button("Sync with Android…").clicked() {
+            crate::android_sync_preview::open(ctx);
+        }
         if ui
             .checkbox(&mut self.settings.duchinese.enabled, "Enable DuChinese")
             .on_hover_text("Browse and import DuChinese books and receive chapter updates")

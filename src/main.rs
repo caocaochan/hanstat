@@ -30,6 +30,7 @@ use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use std::sync::{Arc, Mutex};
 
 mod analysis_view;
+mod android_sync_preview;
 mod book_import;
 mod book_series;
 mod book_transfer;

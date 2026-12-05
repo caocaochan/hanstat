@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">夜读</string>
+    <style name="Theme.Yedu" parent="android:style/Theme.Material.NoActionBar">
+        <item name="android:windowBackground">#1E1E2E</item>
+        <item name="android:windowActionModeOverlay">true</item>
+        <item name="android:colorAccent">#89B4FA</item>
+    </style>
+</resources>

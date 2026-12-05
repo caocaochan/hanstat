@@ -33,6 +33,7 @@ fn icon() {
 /// here, including a file added later, is part of the fingerprint.
 const NOT_ANALYSIS: &[&str] = &[
     "src/main.rs",
+    "src/android_sync_preview.rs",
     "src/lib.rs",
     "src/bin",
     "src/history.rs",

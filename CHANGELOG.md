@@ -1,5 +1,11 @@
 # Changelog
 
+## [2026.12.05.01] - 2026-12-05
+
+### Added
+
+- **Android Stage 0 preview.** Download `hanstat-android.apk` to try the Home screen, library, and reader with sample Chinese and Korean books. The interface follows your system theme using Catppuccin Mocha and Latte. Book import and desktop sync are preview flows driven by sample data. The signed APK includes an in-app GitHub release check under **Settings → About & updates**.
+
 ## [2026.12.05.00] - 2026-12-05
 
 ### Changed

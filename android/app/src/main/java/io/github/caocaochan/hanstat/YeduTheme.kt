@@ -1,0 +1,148 @@
+package io.github.caocaochan.hanstat
+
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.material3.LocalContentColor
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Typography
+import androidx.compose.material3.darkColorScheme
+import androidx.compose.material3.lightColorScheme
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.Font
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.sp
+
+internal enum class Appearance(val title: String) { System("System"), Light("Light"), Dark("Dark") }
+
+internal data class YeduPalette(
+    val dark: Boolean,
+    val base: Color,
+    val mantle: Color,
+    val crust: Color,
+    val surface: Color,
+    val border: Color,
+    val text: Color,
+    val muted: Color,
+    val accent: Color,
+    val onAccent: Color,
+    val teal: Color,
+    val mauve: Color,
+    val red: Color,
+) {
+    // Latte's Blue and Teal work for icons and graphics. Use Text for small labels.
+    val accentText: Color get() = if (dark) accent else text
+    val tealText: Color get() = if (dark) teal else text
+}
+
+// Color tokens from https://catppuccin.com/palette/. Contrast comes from role choices.
+private val Mocha = YeduPalette(
+    true, Color(0xFF1E1E2E), Color(0xFF181825), Color(0xFF11111B),
+    Color(0xFF313244), Color(0xFF45475A), Color(0xFFCDD6F4), Color(0xFFBAC2DE),
+    Color(0xFF89B4FA), Color(0xFF11111B), Color(0xFF94E2D5), Color(0xFFCBA6F7),
+    Color(0xFFF38BA8),
+)
+private val Latte = YeduPalette(
+    false, Color(0xFFEFF1F5), Color(0xFFE6E9EF), Color(0xFFDCE0E8),
+    Color(0xFFCCD0DA), Color(0xFFBCC0CC), Color(0xFF4C4F69), Color(0xFF5C5F77),
+    Color(0xFF1E66F5), Color(0xFFEFF1F5), Color(0xFF179299), Color(0xFF8839EF),
+    Color(0xFFD20F39),
+)
+
+internal val LocalYedu = staticCompositionLocalOf { Mocha }
+
+internal val Inter = FontFamily(
+    Font(R.font.inter_regular), Font(R.font.inter_semibold, FontWeight.SemiBold),
+)
+
+private fun textStyle(size: Int, line: Int, weight: FontWeight = FontWeight.Normal) =
+    TextStyle(fontFamily = Inter, fontSize = size.sp, lineHeight = line.sp, fontWeight = weight)
+
+private val YeduType = Typography(
+    displaySmall = textStyle(34, 42, FontWeight.SemiBold),
+    headlineMedium = textStyle(28, 36, FontWeight.SemiBold),
+    headlineSmall = textStyle(24, 32, FontWeight.SemiBold),
+    titleLarge = textStyle(21, 28, FontWeight.SemiBold),
+    titleMedium = textStyle(16, 23, FontWeight.SemiBold),
+    titleSmall = textStyle(14, 20, FontWeight.SemiBold),
+    bodyLarge = textStyle(16, 24),
+    bodyMedium = textStyle(14, 21),
+    bodySmall = textStyle(12, 18),
+    labelLarge = textStyle(14, 20, FontWeight.SemiBold),
+    labelMedium = textStyle(12, 16, FontWeight.SemiBold),
+    labelSmall = textStyle(11, 16, FontWeight.SemiBold),
+)
+
+private val MochaScheme by lazy { colorScheme(Mocha) }
+private val LatteScheme by lazy { colorScheme(Latte) }
+
+private fun colorScheme(p: YeduPalette) =
+    (if (p.dark) darkColorScheme() else lightColorScheme()).copy(
+        primary = p.accentText,
+        onPrimary = p.onAccent,
+        primaryContainer = p.surface,
+        onPrimaryContainer = p.accentText,
+        inversePrimary = p.base,
+        secondary = p.tealText,
+        onSecondary = p.onAccent,
+        secondaryContainer = p.surface,
+        onSecondaryContainer = p.text,
+        tertiary = p.mauve,
+        onTertiary = p.onAccent,
+        tertiaryContainer = p.surface,
+        onTertiaryContainer = p.text,
+        background = p.base,
+        onBackground = p.text,
+        surface = p.mantle,
+        onSurface = p.text,
+        surfaceVariant = p.surface,
+        onSurfaceVariant = p.muted,
+        surfaceTint = p.accent,
+        inverseSurface = p.text,
+        inverseOnSurface = p.base,
+        surfaceBright = p.surface,
+        surfaceDim = p.crust,
+        surfaceContainer = p.mantle,
+        surfaceContainerHigh = p.surface,
+        surfaceContainerHighest = p.surface,
+        surfaceContainerLow = p.base,
+        surfaceContainerLowest = p.crust,
+        outline = p.border,
+        outlineVariant = p.border,
+        error = p.red,
+        onError = p.onAccent,
+        errorContainer = p.surface,
+        onErrorContainer = p.text,
+        scrim = Mocha.crust,
+        primaryFixed = Mocha.accent,
+        primaryFixedDim = Mocha.accent,
+        onPrimaryFixed = Mocha.crust,
+        onPrimaryFixedVariant = Mocha.base,
+        secondaryFixed = Mocha.teal,
+        secondaryFixedDim = Mocha.teal,
+        onSecondaryFixed = Mocha.crust,
+        onSecondaryFixedVariant = Mocha.base,
+        tertiaryFixed = Mocha.mauve,
+        tertiaryFixedDim = Mocha.mauve,
+        onTertiaryFixed = Mocha.crust,
+        onTertiaryFixedVariant = Mocha.base,
+    )
+
+@Composable
+internal fun YeduTheme(appearance: Appearance = Appearance.System, content: @Composable () -> Unit) {
+    val dark = when (appearance) {
+        Appearance.System -> isSystemInDarkTheme()
+        Appearance.Light -> false
+        Appearance.Dark -> true
+    }
+    val p = if (dark) Mocha else Latte
+    val scheme = if (dark) MochaScheme else LatteScheme
+    CompositionLocalProvider(LocalYedu provides p) {
+        MaterialTheme(colorScheme = scheme, typography = YeduType) {
+            CompositionLocalProvider(LocalContentColor provides p.text, content = content)
+        }
+    }
+}

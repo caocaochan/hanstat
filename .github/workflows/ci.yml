@@ -4,7 +4,8 @@ name: CI
 # packaged for Windows, macOS and (as a Flatpak) Linux. On a push to main
 # whose Cargo.toml version has no tag yet, publish-flatpak updates the Flatpak
 # OSTree repository (caocaochan/yedu-flatpak) and publish tags yyyy.mm.dd.nn
-# and creates a GitHub release with the Windows/macOS zips and hanstat.flatpakref.
+# and creates a GitHub release with the Windows/macOS zips, hanstat.flatpakref,
+# and the signed Android APK.
 # Pushes that don't bump the version are tested only.
 
 on:
@@ -211,6 +212,76 @@ jobs:
       - name: Korean morphology with Kiwi
         run: cargo test --release --locked --lib matching_spans_lemmas_sentences_and_curriculum -- --ignored
 
+  android:
+    name: Android
+    needs: version
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: gradle
+          cache-dependency-path: |
+            android/**/*.gradle.kts
+            android/gradle/wrapper/gradle-wrapper.properties
+      - name: Install Android SDK packages
+        run: sdkmanager --install 'platforms;android-37.1' 'build-tools;36.0.0'
+      - name: Build and lint the Android preview
+        working-directory: android
+        run: bash ./gradlew --no-daemon :app:assembleDebug :app:lintDebug
+      - uses: actions/upload-artifact@v7
+        with:
+          name: yedu-android-preview
+          path: android/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+          retention-days: 7
+      - name: Build release APK
+        if: needs.version.outputs.release == 'true'
+        working-directory: android
+        env:
+          YEDU_RELEASE_TAG: ${{ needs.version.outputs.tag }}
+        run: bash ./gradlew --no-daemon :app:assembleRelease
+      - name: Sign release APK
+        if: needs.version.outputs.release == 'true'
+        shell: pwsh
+        env:
+          YEDU_ANDROID_SIGNING: ${{ secrets.YEDU_ANDROID_SIGNING }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if (-not $env:YEDU_ANDROID_SIGNING) { throw 'Set the YEDU_ANDROID_SIGNING repository secret.' }
+          $signing = ConvertFrom-Json $env:YEDU_ANDROID_SIGNING
+          Remove-Item Env:YEDU_ANDROID_SIGNING
+          $env:YEDU_SIGN_STORE_PASS = $signing.password
+          $store = Join-Path $env:RUNNER_TEMP 'yedu-android-signing.p12'
+          $apksigner = Join-Path $env:ANDROID_HOME 'build-tools/36.0.0/apksigner'
+          $zipalign = Join-Path $env:ANDROID_HOME 'build-tools/36.0.0/zipalign'
+          New-Item -ItemType Directory -Force android/release | Out-Null
+          try {
+            [IO.File]::WriteAllBytes($store, [Convert]::FromBase64String($signing.keystore))
+            & $apksigner sign --ks $store --ks-key-alias yedu --ks-pass env:YEDU_SIGN_STORE_PASS `
+              --out android/release/hanstat-android.apk android/app/build/outputs/apk/release/app-release-unsigned.apk
+            if ($LASTEXITCODE -ne 0) { throw 'Android signing failed.' }
+            $certs = & $apksigner verify --print-certs android/release/hanstat-android.apk
+            $expected = '287b89997a9f304ee52eb7d340234b257cfc6bf2dc9cda6390a79fecca7540be'
+            if ($LASTEXITCODE -ne 0 -or $certs -notcontains "Signer #1 certificate SHA-256 digest: $expected") {
+              throw 'Android APK did not verify against the Yedu release certificate.'
+            }
+            & $zipalign -c -P 16 4 android/release/hanstat-android.apk
+            if ($LASTEXITCODE -ne 0) { throw 'Android APK failed its 16 KB zip alignment check.' }
+          } finally {
+            Remove-Item Env:YEDU_SIGN_STORE_PASS -ErrorAction SilentlyContinue
+            Remove-Item -LiteralPath $store -ErrorAction SilentlyContinue
+          }
+      - uses: actions/upload-artifact@v7
+        if: needs.version.outputs.release == 'true'
+        with:
+          name: hanstat-android
+          path: android/release/hanstat-android.apk
+          if-no-files-found: error
+          retention-days: 14
+
   # The Linux release: flatpak/io.github.caocaochan.hanstat.yml built in the
   # freedesktop SDK into an unsigned OSTree repo. On releases, publish-flatpak
   # signs and pushes it to caocaochan/yedu-flatpak (GitHub Pages) and produces
@@ -276,7 +347,7 @@ jobs:
 
   publish-flatpak:
     name: Publish Flatpak repo
-    needs: [version, windows, macos, linux, flatpak]
+    needs: [version, windows, macos, linux, flatpak, android]
     if: needs.version.outputs.release == 'true'
     runs-on: ubuntu-latest
     steps:
@@ -309,7 +380,7 @@ jobs:
 
   publish:
     name: Publish release
-    needs: [version, windows, macos, linux, flatpak, publish-flatpak]
+    needs: [version, windows, macos, linux, flatpak, publish-flatpak, android]
     if: needs.version.outputs.release == 'true'
     runs-on: ubuntu-latest
     permissions:
