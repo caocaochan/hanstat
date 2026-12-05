@@ -1187,8 +1187,9 @@ impl Popup {
     /// The pointer is on `spot` of the page with the lookup key held (`chars`
     /// its chapter's text; `word`: the characters of the word there, as the
     /// book's segmenter cut it, if it has). Asks a lookup when the text there
-    /// is new, or when the word was cut since. If no dictionary has the word,
-    /// the popup shows it from its first character, as an entry of its own.
+    /// is new, or when the word was cut since. If no dictionary has the word
+    /// and the pointer is at its first character, the popup shows the whole
+    /// word as an entry of its own; farther inside, it shows the character.
     pub fn point(
         &mut self,
         spot: Spot,

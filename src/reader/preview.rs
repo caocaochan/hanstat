@@ -1971,12 +1971,12 @@ fn popup_heads(p: &popup::Popup) -> Heads {
 }
 
 /// Words no dictionary has: the book's segmenter (jieba here: no model to
-/// download) cuts the name 林黛玉 as one word. Pointed at anywhere in it, the
-/// popup shows it from its first character as an entry of its own, above
-/// the dictionary's 林, with boxes for a reading and a definition that go
-/// into its Anki card (and ✓ marks it known); while a box has the keyboard,
-/// Shift looks nothing up. A word a dictionary has shows as before. One PNG
-/// in `READER_OUT`.
+/// download) cuts the name 林黛玉 as one word. Pointed at its first character,
+/// the popup shows the whole name as an entry of its own, above the
+/// dictionary's 林, with boxes for a reading and a definition that go into its
+/// Anki card (and ✓ marks it known). Farther inside, the character pointed at
+/// is looked up instead. While a box has the keyboard, Shift looks nothing up.
+/// A word a dictionary has shows as before. One PNG in `READER_OUT`.
 #[test]
 #[ignore = "opens the reader with the system fonts and dictionary settings"]
 fn unlisted_words() {
@@ -2031,7 +2031,7 @@ fn unlisted_words() {
             ),
             (
                 "term_bank_1.json",
-                r#"[["林","lín","","",1,["forest"],1,""],["笑","xiào","","",1,["to laugh"],2,""],["山川","shānchuān","","",1,["mountains and rivers"],3,""]]"#,
+                r#"[["林","lín","","",1,["forest"],1,""],["黛","dài","","",1,["dark pigment"],2,""],["笑","xiào","","",1,["to laugh"],3,""],["山川","shānchuān","","",1,["mountains and rivers"],4,""]]"#,
             ),
         ],
     );
@@ -2093,8 +2093,14 @@ fn unlisted_words() {
         h.first().is_some_and(|g| g.0 == "山川")
     });
     assert!(heads.iter().all(|g| !g.1), "{heads:?}");
-    // 黛, inside 林黛玉: the name from its first character, then 林.
-    let heads = point(&mut d, &mut r, 1, &|h| h.first().is_some_and(|g| g.1));
+    // 黛, inside 林黛玉: the character pointed at, not the whole unlisted name.
+    let heads = point(&mut d, &mut r, 1, &|h| {
+        h.first().is_some_and(|g| g.0 == "黛")
+    });
+    assert_eq!(heads, [("黛".to_owned(), false)]);
+    assert_eq!(d.popup().highlight(0), Some((1, 1)));
+    // At 林, the name's first character: the name as an entry of its own.
+    let heads = point(&mut d, &mut r, 0, &|h| h.first().is_some_and(|g| g.1));
     assert_eq!(
         heads,
         [("林黛玉".to_owned(), true), ("林".to_owned(), false)]
@@ -2178,7 +2184,11 @@ fn unlisted_words() {
     let before = point(&mut d, &mut r, 8, &|h| !h.is_empty());
     assert_ne!(before[0].0, "日月都好", "{before:?}");
     r.set_user_words(&["林黛玉".into(), "日月都好".into()]);
-    let heads = point(&mut d, &mut r, 9, &|h| {
+    // Move away and back: a new lookup at the same spot isn't asked again.
+    point(&mut d, &mut r, 6, &|h| {
+        h.first().is_some_and(|g| g.0 == "山川")
+    });
+    let heads = point(&mut d, &mut r, 8, &|h| {
         h.first().is_some_and(|g| g.0 == "日月都好")
     });
     assert!(heads[0].1, "{heads:?}");

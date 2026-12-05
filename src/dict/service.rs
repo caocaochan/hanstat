@@ -102,10 +102,10 @@ impl Service {
         self.lookup_word(text, None, None)
     }
 
-    /// Ask for a lookup of `text`, or of `word` if no dictionary has it
-    /// (see [`Engine::lookup_unlisted`]), with the words written apart from
-    /// its first character if `ends` are given (see [`Engine::with_split`]);
-    /// its reply carries the returned id.
+    /// Ask for a lookup of `text`, or of `word` if no dictionary has it and
+    /// the pointer is at its first character (see [`Engine::lookup_unlisted`]),
+    /// with the words written apart from its first character if `ends` are
+    /// given (see [`Engine::with_split`]); its reply carries the returned id.
     pub fn lookup_word(
         &mut self,
         text: String,
@@ -255,17 +255,17 @@ fn worker(
                         wake();
                         continue;
                     }
-                    let back = word.as_ref().map_or(0, |w| w.back);
-                    let unlisted = word.and_then(|w| engine.lookup_unlisted(&w.text, w.len));
+                    // At an unlisted word's start, offer the whole word for
+                    // Anki. Farther inside it, look up the character pointed
+                    // at, just as for a word a dictionary has.
+                    let unlisted = word
+                        .filter(|w| w.back == 0)
+                        .and_then(|w| engine.lookup_unlisted(&w.text, w.len));
                     let (mut result, unlisted) = match unlisted {
                         Some(r) => (r, true),
                         None => (engine.lookup(&text), false),
                     };
-                    // Not when the popup moves back to an unlisted word's
-                    // start: the verb is the character pointed at.
-                    if let Some(ends) = ends
-                        && !(unlisted && back > 0)
-                    {
+                    if let Some(ends) = ends {
                         result = engine.with_split(result, &text, &ends);
                     }
                     Reply::Lookup {

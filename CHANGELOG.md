@@ -1,5 +1,11 @@
 # Changelog
 
+## [2026.12.05.07] - 2026-12-05
+
+### Fixed
+
+- **Characters inside unlisted words.** Holding Shift over a later character of a word missing from every dictionary now looks up that character instead of always showing the whole word. The whole-word entry, with its optional reading and definition for Anki, remains available at the word's first character.
+
 ## [2026.12.05.06] - 2026-12-05
 
 ### Added
