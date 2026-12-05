@@ -1092,32 +1092,70 @@ impl App {
         }
         ui.heading("Models");
         let now_t = ui.input(|i| i.time);
-        for (mi, m) in [&hanstat::models::LTP, &hanstat::models::CKIP]
-            .into_iter()
-            .enumerate()
+        let models_uid = egui::Id::unique("storage_downloaded_models");
+        let models = match ui
+            .ctx()
+            .data(|d| d.get_temp::<(f64, Vec<&'static hanstat::models::Model>)>(models_uid))
         {
-            let cid = egui::Id::unique(("notes_model_cached", mi));
-            let cached = match ui.ctx().data(|d| d.get_temp::<(f64, bool)>(cid)) {
-                Some((t, v)) if now_t - t < 2.0 => v,
-                _ => {
-                    let v = m.is_cached();
-                    ui.ctx().data_mut(|d| d.insert_temp(cid, (now_t, v)));
-                    v
-                }
-            };
+            Some((t, models)) if now_t - t < 2.0 => models,
+            _ => {
+                let models = hanstat::models::downloaded();
+                ui.ctx()
+                    .data_mut(|d| d.insert_temp(models_uid, (now_t, models.clone())));
+                models
+            }
+        };
+        if models.is_empty() {
+            ui.label(RichText::new("No models downloaded yet.").weak());
+        }
+        let mut delete = None;
+        for m in models {
             ui.horizontal_wrapped(|ui| {
-                ui.label(format!(
-                    "• {} — {}",
-                    m.title,
-                    if cached {
-                        "downloaded"
-                    } else {
-                        "not downloaded yet"
-                    }
-                ));
+                ui.label(format!("• {}", m.title));
                 ui.hyperlink_to("source", m.homepage);
+                let button = ui.add(egui::Button::new("Delete…").small());
+                if palette::confirm_action(
+                    &button,
+                    format!(
+                        "Delete {}?\n\nIt will be downloaded again if you use its feature.",
+                        m.title
+                    ),
+                    "Delete",
+                ) {
+                    delete = Some(m);
+                }
             });
+            ui.label(RichText::new(format!("   {}", m.description)).weak());
             ui.label(RichText::new(format!("   Licence: {}", m.licence)).weak());
+        }
+        if let Some(m) = delete {
+            if [
+                hanstat::models::LLAMA_CPP.id,
+                hanstat::models::STYLE_LLM.id,
+                hanstat::models::TRANSLATION_LLM.id,
+            ]
+            .contains(&m.id)
+            {
+                hanstat::llm::shutdown();
+            }
+            if [
+                hanstat::models::QWEN_TTS.id,
+                hanstat::models::QWEN_TTS_MODEL.id,
+                hanstat::models::QWEN_TTS_DESIGN.id,
+            ]
+            .contains(&m.id)
+            {
+                reader::unload_tts();
+            }
+            match m.delete() {
+                Ok(()) => {
+                    self.clear_error("models");
+                    ui.ctx().data_mut(|d| {
+                        d.remove_temp::<(f64, Vec<&'static hanstat::models::Model>)>(models_uid)
+                    });
+                }
+                Err(e) => self.set_error("models", e),
+            }
         }
         ui.label(
             RichText::new(format!(

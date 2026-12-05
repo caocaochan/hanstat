@@ -1,5 +1,11 @@
 # Changelog
 
+## [2026.12.05.04] - 2026-12-05
+
+### Added
+
+- **Downloaded model management.** Settings → Storage & models lists every downloaded segmentation, local AI and read-aloud model and Korean font with a short description and source link. Delete individual models you no longer need; they are downloaded again only if you use their feature.
+
 ## [2026.12.05.03] - 2026-12-05
 
 ### Fixed

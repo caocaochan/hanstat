@@ -192,6 +192,7 @@ mod windows {
     pub(super) const PACKAGE: Model = Model {
         id: "ffmpeg-9.0.2",
         title: "FFmpeg 9.0.2 Essentials (Gyan)",
+        description: "Converts reader audio into exported audiobook files.",
         licence: "GPL-3.0",
         homepage: "https://www.gyan.dev/ffmpeg/builds/",
         files: &[ModelFile {

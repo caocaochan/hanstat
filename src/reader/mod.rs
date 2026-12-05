@@ -42,6 +42,7 @@ pub(crate) use stats_ui::mins as stats_mins;
 pub(crate) use tts::audiobook::hbook;
 pub(crate) use tts::audiobook::{Action as AudiobookAction, Audiobook};
 pub(crate) use tts::local::shutdown as shutdown_tts;
+pub(crate) use tts::local::unload as unload_tts;
 
 pub(crate) fn recording_duration_ms(mp3: &[u8]) -> Result<usize, String> {
     let (samples, rate) = tts::audio::decode_mp3(mp3.to_vec())?;

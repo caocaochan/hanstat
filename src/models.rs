@@ -53,6 +53,7 @@ impl ModelFile {
 pub struct Model {
     pub id: &'static str,
     pub title: &'static str,
+    pub description: &'static str,
     pub licence: &'static str,
     pub homepage: &'static str,
     pub files: &'static [ModelFile],
@@ -143,6 +144,7 @@ pub const KIWI: Option<Model> = match KIWI_RUNTIME {
     Some(runtime) => Some(Model {
         id: "kiwi-cong-0.24.1",
         title: "Kiwi CoNg 0.24.1",
+        description: "Korean word segmentation for analysis and read-aloud.",
         licence: "Apache-2.0",
         homepage: "https://github.com/bab2min/Kiwi/releases/tag/v0.24.1",
         files: &[runtime, KIWI_WEIGHTS],
@@ -153,6 +155,7 @@ pub const KIWI: Option<Model> = match KIWI_RUNTIME {
 pub const LTP: Model = Model {
     id: "ltp-legacy",
     title: "LTP legacy CWS model (HIT-SCIR)",
+    description: "The default Chinese word segmenter for text analysis.",
     licence: "LTP licence: free for universities, research institutes and individual researchers; commercial use requires a paid licence from HIT-SCIR.",
     homepage: "https://huggingface.co/LTP/legacy",
     files: &[ModelFile {
@@ -173,6 +176,7 @@ macro_rules! ckip_url {
 pub const CKIP: Model = Model {
     id: "ckip-bert-tiny-chinese-ws",
     title: "CKIP bert-tiny-chinese-ws (Academia Sinica CKIP Lab)",
+    description: "An alternative Chinese word segmenter using a compact BERT model.",
     licence: "GPL-3.0",
     homepage: "https://huggingface.co/ckiplab/bert-tiny-chinese-ws",
     files: &[
@@ -357,6 +361,7 @@ pub const LLAMA_SERVER: Option<&str> = llama_bin::SERVER;
 pub const LLAMA_CPP: Model = Model {
     id: "llama.cpp-b12464",
     title: "llama.cpp b12464 server (ggml-org)",
+    description: "Runs the local AI models for writing-style analysis and reader translation.",
     licence: "MIT (LLVM OpenMP on Windows: Apache-2.0 with LLVM exception)",
     homepage: "https://github.com/ggml-org/llama.cpp",
     files: llama_bin::FILES,
@@ -368,6 +373,7 @@ pub const LLAMA_CPP: Model = Model {
 pub const STYLE_LLM: Model = Model {
     id: "qwen3.5-4b-q4km",
     title: "Qwen3.5-4B, Q4_K_M (Alibaba Qwen; GGUF by Unsloth)",
+    description: "Rates writing style and reviews Chinese word segmentation locally.",
     licence: "Apache-2.0",
     homepage: "https://huggingface.co/Qwen/Qwen3.5-4B",
     files: &[ModelFile {
@@ -383,6 +389,7 @@ pub const STYLE_LLM: Model = Model {
 pub const TRANSLATION_LLM: Model = Model {
     id: "hy-mt3-1.8b-q4km",
     title: "Hy-MT3-1.8B, Q4_K_M (Tencent)",
+    description: "Translates text locally in the reader.",
     licence: "Apache-2.0",
     homepage: "https://huggingface.co/tencent/Hy-MT3-1.8B-GGUF",
     files: &[ModelFile {
@@ -526,6 +533,7 @@ macro_rules! nanum_url {
 pub const NANUM_MYEONGJO: Model = Model {
     id: "nanum-myeongjo-2.032",
     title: "Nanum Myeongjo 2.032 (Sandoll Communication, NHN)",
+    description: "The default serif font for Korean books in the reader.",
     licence: "OFL-1.1",
     homepage: "https://github.com/google/fonts/tree/main/ofl/nanummyeongjo",
     files: &[
@@ -563,6 +571,7 @@ pub const NANUM_MYEONGJO: Model = Model {
 pub const GOWUN_BATANG: Model = Model {
     id: "gowun-batang-2.000",
     title: "Gowun Batang 2.000",
+    description: "An optional serif font for Korean books in the reader.",
     licence: "OFL-1.1",
     homepage: "https://github.com/google/fonts/tree/main/ofl/gowunbatang",
     files: &[
@@ -593,6 +602,7 @@ pub const GOWUN_BATANG: Model = Model {
 pub const NOTO_SERIF_KR: Model = Model {
     id: "noto-serif-kr-2.003",
     title: "Noto Serif KR 2.003",
+    description: "An optional serif font for Korean books in the reader.",
     licence: "OFL-1.1",
     homepage: "https://github.com/google/fonts/tree/main/ofl/notoserifkr",
     files: &[
@@ -616,6 +626,7 @@ pub const NOTO_SERIF_KR: Model = Model {
 pub const HAHMLET: Model = Model {
     id: "hahmlet-1.002",
     title: "Hahmlet 1.002",
+    description: "An optional serif font for Korean books in the reader.",
     licence: "OFL-1.1",
     homepage: "https://github.com/google/fonts/tree/main/ofl/hahmlet",
     files: &[
@@ -641,6 +652,7 @@ pub const HAHMLET: Model = Model {
 pub const RIDI_BATANG: Model = Model {
     id: "ridi-batang-1.0.1",
     title: "RIDIBatang 1.0.1 (RIDI & Sandoll)",
+    description: "An optional serif font for Korean books in the reader.",
     licence: "OFL-1.1",
     homepage: "https://ridicorp.com/ridibatang/",
     files: &[ModelFile {
@@ -655,6 +667,7 @@ pub const RIDI_BATANG: Model = Model {
 pub const PRETENDARD: Model = Model {
     id: "pretendard-1.3.9",
     title: "Pretendard 1.3.9",
+    description: "An optional sans-serif font for Korean books in the reader.",
     licence: "OFL-1.1",
     homepage: "https://github.com/orioncactus/pretendard/tree/v1.3.9",
     files: &[
@@ -678,6 +691,7 @@ pub const PRETENDARD: Model = Model {
 pub const QWEN_TTS: Model = Model {
     id: "qwentts.cpp-2edb35f",
     title: "qwentts.cpp 2edb35f tts-server (ServeurpersoCom)",
+    description: "Runs the local read-aloud voices in the reader.",
     licence: "MIT",
     homepage: "https://github.com/ServeurpersoCom/qwentts.cpp",
     files: qwentts_bin::FILES,
@@ -699,6 +713,7 @@ const QWEN_TTS_CODEC_FILE: ModelFile = ModelFile {
 pub const QWEN_TTS_MODEL: Model = Model {
     id: "qwen3-tts-1.7b-customvoice-q8_0",
     title: "Qwen3-TTS 12Hz 1.7B CustomVoice, Q8_0 (Alibaba Qwen; GGUF by Serveurperso)",
+    description: "Reads books aloud locally with nine named speakers and style instructions.",
     licence: "Apache-2.0",
     homepage: "https://huggingface.co/Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice",
     files: &[
@@ -715,6 +730,8 @@ pub const QWEN_TTS_MODEL: Model = Model {
 
 /// The same tokenizer and cache path, for voices that don't need CustomVoice.
 pub const QWEN_TTS_CODEC: Model = Model {
+    title: "Qwen3-TTS 12Hz audio tokenizer, Q8_0 (Alibaba Qwen; GGUF by Serveurperso)",
+    description: "The shared audio tokenizer used by the local read-aloud voices.",
     files: &[QWEN_TTS_CODEC_FILE],
     ..QWEN_TTS_MODEL
 };
@@ -723,6 +740,7 @@ pub const QWEN_TTS_CODEC: Model = Model {
 pub const QWEN_TTS_DESIGN: Model = Model {
     id: "qwen3-tts-1.7b-design-base-q8_0",
     title: "Qwen3-TTS 12Hz 1.7B VoiceDesign and Base, Q8_0 (Alibaba Qwen; GGUF by Serveurperso)",
+    description: "Creates a local read-aloud voice from a description and uses it for books.",
     licence: "Apache-2.0",
     homepage: "https://huggingface.co/Serveurperso/Qwen3-TTS-GGUF",
     files: &[
@@ -742,6 +760,55 @@ pub const QWEN_TTS_DESIGN: Model = Model {
         },
     ],
 };
+
+/// Every downloadable model supported on this platform, in display order.
+/// Some entries are runtimes or fonts rather than model weights; they share
+/// the same verified-download cache and are managed in the same place.
+pub fn all() -> Vec<&'static Model> {
+    let mut models = vec![&LTP, &CKIP];
+    if let Some(kiwi) = KIWI.as_ref() {
+        models.push(kiwi);
+    }
+    models.extend([
+        &LLAMA_CPP,
+        &STYLE_LLM,
+        &TRANSLATION_LLM,
+        &NANUM_MYEONGJO,
+        &GOWUN_BATANG,
+        &NOTO_SERIF_KR,
+        &HAHMLET,
+        &RIDI_BATANG,
+        &PRETENDARD,
+        &QWEN_TTS,
+        &QWEN_TTS_MODEL,
+        &QWEN_TTS_CODEC,
+        &QWEN_TTS_DESIGN,
+    ]);
+    models
+}
+
+/// Fully downloaded models, with one entry per cache directory.
+///
+/// CustomVoice and its codec share an ID. CustomVoice comes first, so it is
+/// shown when complete; the codec entry represents their folder when only the
+/// codec needed by VoiceDesign is installed.
+pub fn downloaded() -> Vec<&'static Model> {
+    unique_by_id(
+        all()
+            .into_iter()
+            .filter(|model| !model.files.is_empty() && model.is_cached()),
+    )
+}
+
+fn unique_by_id<'a>(models: impl IntoIterator<Item = &'a Model>) -> Vec<&'a Model> {
+    let mut unique: Vec<&Model> = Vec::new();
+    for model in models {
+        if !unique.iter().any(|other| other.id == model.id) {
+            unique.push(model);
+        }
+    }
+    unique
+}
 
 /// hanstat's per-user folder for saved settings and the Library
 /// (`%LOCALAPPDATA%\hanstat`, on macOS `~/Library/Application Support/hanstat`,
@@ -804,6 +871,33 @@ impl Model {
     /// Check the installed files in a caller-chosen directory.
     pub fn is_present_at(&self, dir: &Path) -> bool {
         self.files.iter().all(|f| f.is_present(dir))
+    }
+
+    /// Delete this model's cache directory. It is downloaded again on next use.
+    pub fn delete(&self) -> Result<(), String> {
+        self.delete_at(&self.dir())
+    }
+
+    /// Delete a caller-chosen model directory without waiting for a download.
+    pub fn delete_at(&self, dir: &Path) -> Result<(), String> {
+        let _guard = match DOWNLOAD_LOCK.try_lock() {
+            Ok(guard) => guard,
+            Err(std::sync::TryLockError::Poisoned(e)) => e.into_inner(),
+            Err(std::sync::TryLockError::WouldBlock) => {
+                return Err(
+                    "A model download is in progress. Try again when it has finished.".into(),
+                );
+            }
+        };
+        match std::fs::remove_dir_all(dir) {
+            Ok(()) => Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(format!(
+                "Cannot delete {} from {}: {e}",
+                self.title,
+                dir.display()
+            )),
+        }
     }
 
     /// Download any missing files. `progress(done_bytes, total_bytes)`.
@@ -964,5 +1058,61 @@ fn download(f: &ModelFile, dest: &std::path::Path, progress: &dyn Fn(u64)) -> Re
             Ok(())
         }
         Err(e) => Err(e.to_string()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn test_model() -> Model {
+        Model {
+            id: "test-model",
+            title: "Test model",
+            description: "Used to test model deletion.",
+            licence: "MIT",
+            homepage: "https://example.com",
+            files: &[ModelFile {
+                name: "weights.bin",
+                url: "",
+                sha256: "",
+                size: 4,
+                unpack: Unpack::Keep,
+            }],
+        }
+    }
+
+    #[test]
+    fn catalog_describes_every_model_and_prefers_customvoice_to_its_codec_alias() {
+        for model in all() {
+            assert!(!model.id.is_empty());
+            assert!(!model.title.is_empty());
+            assert!(!model.description.is_empty(), "{}", model.id);
+        }
+        assert_eq!(QWEN_TTS_MODEL.id, QWEN_TTS_CODEC.id);
+        let shared = unique_by_id([&QWEN_TTS_MODEL, &QWEN_TTS_CODEC]);
+        assert_eq!(shared.len(), 1);
+        assert_eq!(shared[0].title, QWEN_TTS_MODEL.title);
+        let codec_only = unique_by_id([&QWEN_TTS_CODEC]);
+        assert_eq!(codec_only[0].title, QWEN_TTS_CODEC.title);
+    }
+
+    #[test]
+    fn delete_removes_only_the_selected_model_and_is_idempotent() {
+        let temp = tempfile::tempdir().unwrap();
+        let selected = temp.path().join("selected");
+        let other = temp.path().join("other");
+        std::fs::create_dir_all(selected.join("nested")).unwrap();
+        std::fs::create_dir(&other).unwrap();
+        std::fs::write(selected.join("weights.bin"), b"data").unwrap();
+        std::fs::write(selected.join("nested/partial.download"), b"partial").unwrap();
+        std::fs::write(other.join("weights.bin"), b"keep").unwrap();
+
+        let model = test_model();
+        assert!(model.is_present_at(&selected));
+        model.delete_at(&selected).unwrap();
+        assert!(!selected.exists());
+        assert_eq!(std::fs::read(other.join("weights.bin")).unwrap(), b"keep");
+        model.delete_at(&selected).unwrap();
     }
 }
