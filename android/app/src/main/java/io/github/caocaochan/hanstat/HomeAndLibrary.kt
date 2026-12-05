@@ -30,6 +30,8 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -40,10 +42,13 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 @Composable
 internal fun HomeScreen(
     library: LibraryReader,
+    position: ReaderPosition?,
     readingGoal: Int,
     onContinue: (LibraryBook) -> Unit,
     onBook: (LibraryBook) -> Unit,
@@ -63,10 +68,10 @@ internal fun HomeScreen(
                 item {
                     if (wide) {
                         Row(horizontalArrangement = Arrangement.spacedBy(20.dp)) {
-                            ContinueCard(current, { onContinue(current) }, Modifier.weight(1.35f))
+                            ContinueCard(current, position, { onContinue(current) }, Modifier.weight(1.35f))
                             TodayCard(readingGoal, onActivity, Modifier.weight(1f))
                         }
-                    } else ContinueCard(current, { onContinue(current) })
+                    } else ContinueCard(current, position, { onContinue(current) })
                 }
             } else {
                 item {
@@ -100,7 +105,7 @@ internal fun HomeScreen(
 }
 
 @Composable
-private fun ContinueCard(book: LibraryBook, onContinue: () -> Unit, modifier: Modifier = Modifier) {
+private fun ContinueCard(book: LibraryBook, position: ReaderPosition?, onContinue: () -> Unit, modifier: Modifier = Modifier) {
     val p = LocalYedu.current
     val shape = RoundedCornerShape(22.dp)
     Column(
@@ -115,7 +120,9 @@ private fun ContinueCard(book: LibraryBook, onContinue: () -> Unit, modifier: Mo
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text(book.language.label, color = p.accentText, style = MaterialTheme.typography.labelMedium)
                 Text(book.title, fontFamily = FontFamily.Serif, fontSize = 34.sp, lineHeight = 42.sp)
-                Text(book.chapters[1.coerceAtMost(book.chapters.lastIndex)].title, color = p.text, style = MaterialTheme.typography.bodyMedium)
+                book.chapters.getOrNull(position?.chapter ?: 0)?.let { chapter ->
+                    Text(chapter.title, color = p.text, style = MaterialTheme.typography.bodyMedium)
+                }
                 Text(book.duration, color = p.muted, style = MaterialTheme.typography.bodySmall)
             }
         }
@@ -165,15 +172,9 @@ internal fun LibraryScreen(
     val p = LocalYedu.current
     var query by rememberSaveable { mutableStateOf("") }
     var language by rememberSaveable { mutableStateOf<BookLanguage?>(null) }
-    val filtered = library.books.filter { book ->
-        (language == null || book.language == language) &&
-            (book.title.contains(query, true) || book.subtitle.contains(query, true) || series[book.id]?.contains(query, true) == true)
-    }
-    val visible = when (sort) {
-        ShelfSort.Recent -> filtered
-        ShelfSort.Title -> filtered.sortedBy { it.title }
-        ShelfSort.Coverage -> filtered.sortedByDescending { it.coverageValue() }
-        ShelfSort.Progress -> filtered.sortedByDescending { it.progress }
+    val filter = remember(library, sort, query, language, series) { ShelfFilter(library.books, sort, query, language, series) }
+    val matches by produceState<Pair<ShelfFilter, List<LibraryBook>>?>(null, filter) {
+        value = filter to withContext(Dispatchers.Default) { filter.apply() }
     }
     LazyColumn(
         Modifier.fillMaxSize(),
@@ -193,8 +194,10 @@ internal fun LibraryScreen(
                 }
             }
         }
-        if (visible.isEmpty()) item { Text("No matching books", color = p.muted) }
-        items(visible, key = { it.id }) { book ->
+        val visible = matches?.takeIf { it.first == filter }?.second
+        if (visible == null) item { Text("Loading books…", color = p.muted) }
+        else if (visible.isEmpty()) item { Text("No matching books", color = p.muted) }
+        items(visible.orEmpty(), key = { it.id }) { book ->
             val shape = RoundedCornerShape(14.dp)
             Row(
                 Modifier.fillMaxWidth().clip(shape).background(p.mantle).clickable { onBook(book) }.padding(12.dp),
@@ -218,6 +221,27 @@ internal fun LibraryScreen(
                 }
                 Symbol(Glyph.Next, p.muted, 19)
             }
+        }
+    }
+}
+
+private data class ShelfFilter(
+    val books: List<LibraryBook>,
+    val sort: ShelfSort,
+    val query: String,
+    val language: BookLanguage?,
+    val series: Map<String, String>,
+) {
+    fun apply(): List<LibraryBook> {
+        val filtered = books.filter { book ->
+            (language == null || book.language == language) &&
+                (book.title.contains(query, true) || book.subtitle.contains(query, true) || series[book.id]?.contains(query, true) == true)
+        }
+        return when (sort) {
+            ShelfSort.Recent -> filtered
+            ShelfSort.Title -> filtered.sortedBy { it.title }
+            ShelfSort.Coverage -> filtered.sortedByDescending { it.coverageValue() }
+            ShelfSort.Progress -> filtered.sortedByDescending { it.progress }
         }
     }
 }

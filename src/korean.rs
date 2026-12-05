@@ -233,9 +233,7 @@ impl Analyzer {
     }
 }
 
-pub fn is_syllable(c: char) -> bool {
-    ('\u{ac00}'..='\u{d7a3}').contains(&c)
-}
+pub use crate::chars::is_hangul_syllable as is_syllable;
 
 pub const LEVELS: [u8; 6] = [1, 2, 3, 4, 5, 6];
 

@@ -1,11 +1,15 @@
 package io.github.caocaochan.hanstat
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
@@ -18,6 +22,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -43,6 +48,9 @@ internal fun ShelfToolsPreview(
     columns: Set<ShelfColumn>,
     onSort: (ShelfSort) -> Unit,
     onColumns: (ShelfColumn, Boolean) -> Unit,
+    largeShelf: Boolean,
+    loadingSamples: Boolean,
+    onLargeShelf: (Boolean) -> Unit,
     onOpen: (LibraryTool) -> Unit,
 ) {
     PreviewPanel {
@@ -50,6 +58,12 @@ internal fun ShelfToolsPreview(
         ActionRow("Collection", "Compare Chinese and Korean shelves", Glyph.Books) { onOpen(LibraryTool.Collection) }
         ActionRow("Catalogues", "Browse sample readings and import them", Glyph.Search) { onOpen(LibraryTool.Catalogues) }
         ActionRow("Book audio", "Audio packages and downloads", Glyph.Play) { onOpen(LibraryTool.Audio) }
+        AnalysisCheckRow(
+            "Include large sample shelf",
+            if (loadingSamples) "Preparing sample books…" else "$LargeShelfSize books including a large volume",
+            largeShelf,
+            onLargeShelf,
+        )
         HorizontalDivider()
         AnalysisChoices("Sort books", ShelfSort.entries.map { it.label }, sort.label) { label ->
             onSort(ShelfSort.entries.first { it.label == label })
@@ -65,20 +79,28 @@ internal fun ShelfToolsPreview(
 internal fun CollectionPreview(books: List<LibraryBook>, onOpenBook: (LibraryBook) -> Unit, onActivity: () -> Unit) {
     val p = LocalYedu.current
     var group by rememberSaveable { mutableStateOf("Chinese") }
-    val selected = books.filter { (it.language == BookLanguage.Korean) == (group == "Korean") }
-    PreviewPanel {
-        AnalysisChoices("Reading language", listOf("Chinese", "Korean"), group) { group = it }
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            Metric(selected.size.toString(), "Books", Modifier.weight(1f))
-            Metric(selected.sumOf { it.chapters.size }.toString(), "Chapters", Modifier.weight(1f))
+    val selected = remember(books, group) { books.filter { (it.language == BookLanguage.Korean) == (group == "Korean") } }
+    val reading = remember(selected) { selected.filter { it.progress in 1..99 } }
+    LazyColumn(
+        contentPadding = PaddingValues(22.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp),
+    ) {
+        item {
+            Column(verticalArrangement = Arrangement.spacedBy(9.dp)) {
+                AnalysisChoices("Reading language", listOf("Chinese", "Korean"), group) { group = it }
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Metric(selected.size.toString(), "Books", Modifier.weight(1f))
+                    Metric(selected.sumOf { it.chapters.size }.toString(), "Chapters", Modifier.weight(1f))
+                }
+                ActionRow("Reading activity", glyph = Glyph.Today, onClick = onActivity)
+                CollectionImageExport(group, selected)
+                SectionHeading("In progress")
+            }
         }
-        val reading = selected.filter { it.progress in 1..99 }
-        SectionHeading("In progress")
-        if (reading.isEmpty()) Text("No books in progress", color = p.muted)
-        reading.forEach { book ->
+        if (reading.isEmpty()) item { Text("No books in progress", color = p.muted) }
+        items(reading, key = { it.id }) { book ->
             ActionRow(book.title, "${book.progress}% read", Glyph.Books) { onOpenBook(book) }
         }
-        ActionRow("Reading activity", glyph = Glyph.Today, onClick = onActivity)
     }
 }
 
@@ -95,33 +117,45 @@ internal fun ReadingPathPreview(
     var mode by rememberSaveable { mutableStateOf("Learn while reading") }
     var target by rememberSaveable { mutableStateOf("95%") }
     var studyBook by rememberSaveable { mutableStateOf<String?>(null) }
-    val included = books.filter { (it.language == BookLanguage.Korean) == (group == "Korean") && it.progress < 100 }
-    val ordered = included.sortedWith(
-        compareByDescending<LibraryBook> { mode == "Learn while reading" && it.id == current?.id }
-            .thenByDescending { it.coverageValue() },
-    )
-    PreviewPanel {
-        AnalysisChoices("Reading language", listOf("Chinese", "Korean"), group) { group = it; studyBook = null }
-        AnalysisChoices("Plan", listOf("Learn while reading", "Study before each book"), mode) { mode = it; studyBook = null }
-        if (mode == "Study before each book") {
-            AnalysisChoices("Target coverage", listOf("90%", "95%", "98%"), target) { target = it }
-        }
-        if (ordered.isEmpty()) Text("No unread books in this language", color = p.muted)
-        ordered.forEach { book ->
-            ActionRow(book.title, listOfNotNull("${book.coverage} sample coverage", series[book.id]).joinToString(" · "), Glyph.Books) {
-                if (mode == "Study before each book") studyBook = book.id else onOpenBook(book)
+    val studyFirst = mode == "Study before each book"
+    val ordered = remember(books, group, studyFirst, current?.id) {
+        books.filter { (it.language == BookLanguage.Korean) == (group == "Korean") && it.progress < 100 }
+            .sortedWith(compareByDescending<LibraryBook> { !studyFirst && it.id == current?.id }.thenByDescending { it.coverageValue() })
+    }
+    LazyColumn(contentPadding = PaddingValues(22.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        item {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                AnalysisChoices("Reading language", listOf("Chinese", "Korean"), group) {
+                    group = it
+                    studyBook = null
+                }
+                AnalysisChoices("Plan", listOf("Learn while reading", "Study before each book"), mode) {
+                    mode = it
+                    studyBook = null
+                }
+                if (studyFirst) AnalysisChoices("Target coverage", listOf("90%", "95%", "98%"), target) { target = it }
             }
-            if (studyBook == book.id && mode == "Study before each book") {
-                val upcoming = PreviewWords.filter {
-                    it.language == book.language && it.id !in known && book.chapters.any { section ->
-                        section.paragraphs.any { paragraph -> paragraph.contains(it.term) }
+        }
+        if (ordered.isEmpty()) item { Text("No unread books in this language", color = p.muted) }
+        items(ordered, key = { it.id }) { book ->
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                ActionRow(book.title, listOfNotNull("${book.coverage} sample coverage", series[book.id]).joinToString(" · "), Glyph.Books) {
+                    if (studyFirst) studyBook = book.id else onOpenBook(book)
+                }
+                if (studyFirst && studyBook == book.id) {
+                    val upcoming = remember(book, known, target) {
+                        PreviewWords.filter {
+                            it.language == book.language && it.id !in known && book.chapters.any { section ->
+                                section.paragraphs.any { paragraph -> paragraph.contains(it.term) }
+                            }
+                        }.take(if (target == "90%") 2 else if (target == "95%") 4 else 6)
                     }
-                }.take(if (target == "90%") 2 else if (target == "95%") 4 else 6)
-                Text("Sample study list", style = MaterialTheme.typography.titleSmall)
-                if (upcoming.isEmpty()) Text("No unmarked sample terms", color = p.muted)
-                upcoming.forEach { Text("${it.term} · ${it.gloss}", color = p.muted) }
-                if (upcoming.isNotEmpty()) StudyListExport(book, upcoming)
-                TextButton(onClick = { onOpenBook(book) }) { Text("Open book") }
+                    Text("Sample study list", style = MaterialTheme.typography.titleSmall)
+                    if (upcoming.isEmpty()) Text("No unmarked sample terms", color = p.muted)
+                    upcoming.forEach { Text("${it.term} · ${it.gloss}", color = p.muted) }
+                    if (upcoming.isNotEmpty()) StudyListExport(book, upcoming)
+                    TextButton(onClick = { onOpenBook(book) }) { Text("Open book") }
+                }
             }
         }
     }
@@ -173,8 +207,11 @@ internal fun CataloguePreview(
     var source by rememberSaveable { mutableStateOf(CatalogueSource.DuChinese) }
     var query by rememberSaveable { mutableStateOf("") }
     var account by rememberSaveable { mutableStateOf(false) }
+    var sessionExpired by rememberSaveable { mutableStateOf(false) }
     var withAudio by rememberSaveable { mutableStateOf(true) }
     var pending by rememberSaveable { mutableStateOf<String?>(null) }
+    var failedImport by rememberSaveable { mutableStateOf<String?>(null) }
+    var interruptImport by rememberSaveable { mutableStateOf(false) }
     var result by rememberSaveable { mutableStateOf<String?>(null) }
     var unavailable by rememberSaveable { mutableStateOf(false) }
     val entries = catalogues.getValue(source)
@@ -183,9 +220,14 @@ internal fun CataloguePreview(
     LaunchedEffect(importing) {
         if (importing != null) {
             delay(550)
-            onImport(importing)
-            val contents = if (withAudio) "with sample audio" else "as transcript only"
-            result = "${importing.book.title} added to your preview library $contents"
+            if (interruptImport) {
+                failedImport = importing.id
+                interruptImport = false
+            } else {
+                onImport(importing)
+                val contents = if (withAudio) "with sample audio" else "as transcript only"
+                result = "${importing.book.title} added to your preview library $contents"
+            }
             pending = null
         }
     }
@@ -197,6 +239,7 @@ internal fun CataloguePreview(
                     query = ""
                     result = null
                     unavailable = false
+                    failedImport = null
                 }, { Text(option.label) }, enabled = importing == null)
             }
         }
@@ -207,12 +250,26 @@ internal fun CataloguePreview(
         } else {
             AnalysisSearch("Search catalogue", query, { query = it })
             if (source == CatalogueSource.DuChinese) {
-                TextButton(onClick = { account = !account }, enabled = importing == null) {
-                    Text(if (account) "Disconnect sample account" else "Use sample account")
+                if (sessionExpired) OperationStatus("Sample account authorization expired", failed = true)
+                TextButton(onClick = {
+                    account = !account
+                    sessionExpired = false
+                }, enabled = importing == null) {
+                    Text(when {
+                        account -> "Disconnect sample account"
+                        sessionExpired -> "Reconnect sample account"
+                        else -> "Use sample account"
+                    })
+                }
+                if (account) TextButton(onClick = {
+                    account = false
+                    sessionExpired = true
+                }, enabled = importing == null) {
+                    Text("Preview expired account")
                 }
             }
             if (importing == null) AnalysisCheckRow("Include sample audio", null, withAudio) { withAudio = it }
-            result?.let { Text(it, color = p.tealText) }
+            result?.let { OperationStatus(it, failed = false) }
             if (filtered.isEmpty()) Text("No matching readings", color = p.muted)
             filtered.forEach { entry ->
                 Column(Modifier.fillMaxWidth().padding(vertical = 5.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -222,21 +279,37 @@ internal fun CataloguePreview(
                     if (entry.id in imported) {
                         TextButton(onClick = { onOpenBook(entry.book) }) { Text("Open imported book") }
                     } else {
+                        val retry = entry.id == failedImport
+                        if (retry) OperationStatus("Sample import interrupted", failed = true)
                         Button(
-                            onClick = { pending = entry.id; result = null },
+                            onClick = {
+                                pending = entry.id
+                                result = null
+                                failedImport = null
+                            },
                             enabled = importing == null && (!entry.premium || account),
-                        ) { Text(if (pending == entry.id) "Importing…" else "Import sample") }
+                        ) { Text(when {
+                            pending == entry.id -> "Importing…"
+                            retry -> "Retry import"
+                            else -> "Import sample"
+                        }) }
                     }
                 }
                 HorizontalDivider()
             }
             if (importing != null) TextButton(onClick = { pending = null }) { Text("Cancel import") }
-            else TextButton(onClick = { unavailable = true }) { Text("Preview unavailable catalogue") }
+            else {
+                AnalysisCheckRow("Interrupt the next sample import", null, interruptImport) { interruptImport = it }
+                TextButton(onClick = { unavailable = true }) { Text("Preview unavailable catalogue") }
+            }
         }
     }
 }
 
-private enum class AudioPreviewStep { Library, Download, Package, Done }
+private enum class AudioPreviewStep { Library, Download, DownloadInterrupted, Export, Import, MissingBook, InvalidPackage, Done }
+private enum class AudioPackageSample(val label: String) {
+    Full("Book and audio"), Matching("Audio with a matching book"), Missing("Audio without a matching book"), Damaged("Damaged package"),
+}
 
 @Composable
 internal fun BookAudioPreview(books: List<LibraryBook>) {
@@ -244,15 +317,35 @@ internal fun BookAudioPreview(books: List<LibraryBook>) {
     var step by rememberSaveable { mutableStateOf(AudioPreviewStep.Library) }
     var bookId by rememberSaveable { mutableStateOf(books.firstOrNull()?.id) }
     var progress by rememberSaveable { mutableFloatStateOf(0f) }
+    var interrupt by rememberSaveable { mutableStateOf(false) }
     var includeBook by rememberSaveable { mutableStateOf(false) }
     var message by rememberSaveable { mutableStateOf("") }
+    var downloaded by rememberSaveable { mutableStateOf(arrayListOf<String>()) }
+    var pickingBook by rememberSaveable { mutableStateOf(false) }
+    var packageSample by rememberSaveable { mutableStateOf(AudioPackageSample.Full) }
     val book = books.firstOrNull { it.id == bookId }
+    val startDownload: (Boolean) -> Unit = {
+        interrupt = it
+        progress = 0f
+        step = AudioPreviewStep.Download
+    }
+    BackHandler(enabled = step != AudioPreviewStep.Library) {
+        step = when (step) {
+            AudioPreviewStep.MissingBook, AudioPreviewStep.InvalidPackage -> AudioPreviewStep.Import
+            else -> AudioPreviewStep.Library
+        }
+    }
     LaunchedEffect(step) {
         if (step == AudioPreviewStep.Download) {
             while (progress < 1f) {
                 delay(110)
                 progress = (progress + 0.1f).coerceAtMost(1f)
+                if (interrupt && progress >= .5f) {
+                    step = AudioPreviewStep.DownloadInterrupted
+                    return@LaunchedEffect
+                }
             }
+            if (book != null && book.id !in downloaded) downloaded = ArrayList(downloaded + book.id)
             message = "Sample chapter audio is available offline"
             step = AudioPreviewStep.Done
         }
@@ -261,27 +354,34 @@ internal fun BookAudioPreview(books: List<LibraryBook>) {
         when (step) {
             AudioPreviewStep.Library -> {
                 SectionHeading("Downloads and packages")
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                if (books.size > 8) ActionRow("Choose a book", book?.title, Glyph.Books) { pickingBook = true }
+                else FlowRow(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
                     books.forEach { item -> FilterChip(item.id == bookId, { bookId = item.id }, { Text(item.title) }) }
                 }
                 if (book != null) {
-                    ActionRow("Download sample audio", book.title, Glyph.Import) {
-                        progress = 0f
-                        step = AudioPreviewStep.Download
+                    if (book.id in downloaded) {
+                        OperationStatus("Sample audio available offline", failed = false)
+                        TextButton(onClick = { downloaded = ArrayList(downloaded - book.id) }) { Text("Remove download") }
+                    } else {
+                        ActionRow("Download sample audio", book.title, Glyph.Import) { startDownload(false) }
+                        TextButton(onClick = { startDownload(true) }) { Text("Preview interrupted download") }
                     }
-                    ActionRow("Export audio package", book.title, Glyph.Export) { step = AudioPreviewStep.Package }
+                    ActionRow("Export audio package", book.title, Glyph.Export) { step = AudioPreviewStep.Export }
                 }
-                ActionRow("Import sample audio package", ".hbook", Glyph.Import) {
-                    message = "Sample package matched an existing book"
-                    step = AudioPreviewStep.Done
-                }
+                ActionRow("Import sample audio package", ".hbook", Glyph.Import) { step = AudioPreviewStep.Import }
             }
             AudioPreviewStep.Download -> {
                 SectionHeading("Downloading sample audio")
                 LinearProgressIndicator(progress = { progress }, modifier = Modifier.fillMaxWidth())
                 TextButton(onClick = { step = AudioPreviewStep.Library }) { Text("Cancel download") }
             }
-            AudioPreviewStep.Package -> {
+            AudioPreviewStep.DownloadInterrupted -> {
+                SectionHeading("Audio download interrupted")
+                OperationStatus("The sample audio is unavailable offline until the download finishes.", failed = true)
+                Button(onClick = { startDownload(false) }) { Text("Retry download") }
+                TextButton(onClick = { step = AudioPreviewStep.Library }) { Text("Cancel") }
+            }
+            AudioPreviewStep.Export -> {
                 SectionHeading("Export audio package")
                 Text(book?.title.orEmpty(), color = p.muted)
                 AnalysisCheckRow("Include the book file", null, includeBook) { includeBook = it }
@@ -291,10 +391,55 @@ internal fun BookAudioPreview(books: List<LibraryBook>) {
                 }) { Text("Prepare sample package") }
                 TextButton(onClick = { step = AudioPreviewStep.Library }) { Text("Cancel") }
             }
+            AudioPreviewStep.Import -> {
+                SectionHeading("Import sample audio package")
+                AnalysisChoices("Sample package", AudioPackageSample.entries.map { it.label }, packageSample.label) { label ->
+                    packageSample = AudioPackageSample.entries.first { it.label == label }
+                }
+                Button(onClick = {
+                    step = when (packageSample) {
+                        AudioPackageSample.Missing -> AudioPreviewStep.MissingBook
+                        AudioPackageSample.Damaged -> AudioPreviewStep.InvalidPackage
+                        AudioPackageSample.Matching -> {
+                            if (book == null) AudioPreviewStep.MissingBook else {
+                                if (book.id !in downloaded) downloaded = ArrayList(downloaded + book.id)
+                                message = "Sample package matched ${book.title}"
+                                AudioPreviewStep.Done
+                            }
+                        }
+                        AudioPackageSample.Full -> {
+                            message = "Sample package with book and audio imported"
+                            AudioPreviewStep.Done
+                        }
+                    }
+                }) { Text("Review sample package") }
+                TextButton(onClick = { step = AudioPreviewStep.Library }) { Text("Cancel") }
+            }
+            AudioPreviewStep.MissingBook -> {
+                SectionHeading("Matching book required")
+                Text("Choose the matching EPUB or TXT to attach the audio.", color = p.muted)
+                Button(onClick = {
+                    message = "Matching sample book found and audio attached"
+                    if (book != null && book.id !in downloaded) downloaded = ArrayList(downloaded + book.id)
+                    step = AudioPreviewStep.Done
+                }) { Text("Use matching sample book") }
+                TextButton(onClick = { step = AudioPreviewStep.Import }) { Text("Choose another package") }
+            }
+            AudioPreviewStep.InvalidPackage -> {
+                SectionHeading("Audio package could not be opened")
+                OperationStatus("Sample package verification failed.", failed = true)
+                Button(onClick = { step = AudioPreviewStep.Import }) { Text("Choose another package") }
+            }
             AudioPreviewStep.Done -> {
                 Text(message, style = MaterialTheme.typography.titleMedium)
                 Button(onClick = { step = AudioPreviewStep.Library }) { Text("Done") }
             }
+        }
+    }
+    if (pickingBook) PreviewBookPicker("Choose a book", books, { pickingBook = false }) { item ->
+        ActionRow(item.title, item.language.label) {
+            bookId = item.id
+            pickingBook = false
         }
     }
 }

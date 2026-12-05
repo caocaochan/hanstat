@@ -1,7 +1,10 @@
 package io.github.caocaochan.hanstat
 
+import android.content.ActivityNotFoundException
 import android.os.Bundle
 import android.provider.OpenableColumns
+import android.view.KeyEvent
+import android.view.Window
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.LocalOnBackPressedDispatcherOwner
@@ -40,6 +43,7 @@ import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.listSaver
@@ -63,16 +67,35 @@ import kotlinx.coroutines.withContext
 import java.util.UUID
 
 internal class MainActivity : ComponentActivity() {
+    private val readerKeyInput = ReaderKeyInput()
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        val activityCallback = window.callback
+        // Let reader commands reach both the Compose controls and the focused WebView.
+        window.callback = object : Window.Callback by activityCallback {
+            override fun dispatchKeyEvent(event: KeyEvent): Boolean =
+                readerKeyInput.handle?.invoke(event) == true || activityCallback.dispatchKeyEvent(event)
+        }
         enableEdgeToEdge()
         val readerPreferences = getSharedPreferences("reader", MODE_PRIVATE)
         val insets = WindowCompat.getInsetsController(window, window.decorView)
         setContent {
             var appearance by rememberSaveable { mutableStateOf(Appearance.System) }
             var tapToToggle by remember { mutableStateOf(false) }
+            var shortcuts by remember { mutableStateOf(DefaultReaderKeymap) }
             LaunchedEffect(Unit) {
-                tapToToggle = withContext(Dispatchers.IO) { readerPreferences.getBoolean("tap_to_toggle_controls", false) }
+                val (savedToggle, savedShortcuts, savedAppearance) = withContext(Dispatchers.IO) {
+                    val theme = readerPreferences.getString("app_appearance", null)
+                    Triple(
+                        readerPreferences.getBoolean("tap_to_toggle_controls", false),
+                        loadReaderKeymap(readerPreferences),
+                        Appearance.entries.firstOrNull { it.name == theme } ?: Appearance.System,
+                    )
+                }
+                tapToToggle = savedToggle
+                shortcuts = savedShortcuts
+                appearance = savedAppearance
             }
             YeduTheme(appearance) {
                 val dark = LocalYedu.current.dark
@@ -85,11 +108,20 @@ internal class MainActivity : ComponentActivity() {
                 YeduApp(
                     library = PreviewLibrary,
                     appearance = appearance,
-                    onAppearance = { appearance = it },
+                    onAppearance = {
+                        appearance = it
+                        readerPreferences.edit { putString("app_appearance", it.name) }
+                    },
                     tapToToggle = tapToToggle,
                     onTapToToggle = {
                         tapToToggle = it
                         readerPreferences.edit { putBoolean("tap_to_toggle_controls", it) }
+                    },
+                    readerKeyInput = readerKeyInput,
+                    shortcuts = shortcuts,
+                    onShortcuts = {
+                        shortcuts = it
+                        saveReaderKeymap(readerPreferences, it)
                     },
                     onFullscreen = { fullscreen ->
                         if (fullscreen) {
@@ -149,22 +181,30 @@ private fun YeduApp(
     onAppearance: (Appearance) -> Unit,
     tapToToggle: Boolean,
     onTapToToggle: (Boolean) -> Unit,
+    readerKeyInput: ReaderKeyInput,
+    shortcuts: ReaderKeymap,
+    onShortcuts: (ReaderKeymap) -> Unit,
     onFullscreen: (Boolean) -> Unit,
 ) {
     val p = LocalYedu.current
     val context = LocalContext.current
     val backDispatcher = LocalOnBackPressedDispatcherOwner.current?.onBackPressedDispatcher
     val scope = rememberCoroutineScope()
+    val readerPerformance = remember { ReaderPerformance() }
     var tab by rememberSaveable { mutableStateOf(Destination.Home) }
     var detail by rememberSaveable { mutableStateOf<DetailScreen?>(null) }
     var bookId by rememberSaveable { mutableStateOf(library.continuingBook?.id) }
     val screenState = rememberSaveableStateHolder()
     var positions by rememberSaveable(stateSaver = ReadingPositionsSaver) {
-        mutableStateOf(library.continuingBook?.let { mapOf(it.id to ReaderPosition(1)) }.orEmpty())
+        mutableStateOf(library.continuingBook?.let { mapOf(it.id to ReaderPosition(1.coerceAtMost(it.chapters.lastIndex))) }.orEmpty())
     }
+    var recentBooks by rememberSaveable { mutableStateOf(ArrayList(listOfNotNull(library.continuingBook?.id))) }
     var returnToBook by rememberSaveable { mutableStateOf(false) }
+    var bookParent by rememberSaveable { mutableStateOf<DetailScreen?>(null) }
     var fullscreen by rememberSaveable { mutableStateOf(false) }
     var selectedFile by rememberSaveable { mutableStateOf<String?>(null) }
+    var filePickerError by rememberSaveable { mutableStateOf<String?>(null) }
+    var readingFileName by remember { mutableStateOf(false) }
     var pendingReplacement by rememberSaveable { mutableStateOf<String?>(null) }
     var importLanguage by rememberSaveable { mutableStateOf(BookLanguage.Simplified) }
     var imports by rememberSaveable(stateSaver = ImportedBooksSaver) { mutableStateOf(emptyList<ImportedPreview>()) }
@@ -174,8 +214,10 @@ private fun YeduApp(
     }
     var knownNames by rememberSaveable { mutableStateOf<List<String>>(arrayListOf()) }
     var sampleCards by rememberSaveable(stateSaver = SampleCardsSaver) { mutableStateOf(emptyList<PreviewAnkiCard>()) }
+    var ankiAccess by rememberSaveable { mutableStateOf(AnkiPreviewAccess.Disconnected) }
     var shelfTool by rememberSaveable { mutableStateOf(LibraryTool.Tools) }
     var shelfSort by rememberSaveable { mutableStateOf(ShelfSort.Recent) }
+    var largeShelf by rememberSaveable { mutableStateOf(false) }
     var shelfColumns by rememberSaveable { mutableStateOf<List<ShelfColumn>>(arrayListOf(ShelfColumn.Language, ShelfColumn.Progress)) }
     var series by rememberSaveable { mutableStateOf<Map<String, String>>(hashMapOf()) }
     var catalogueImports by rememberSaveable { mutableStateOf<List<String>>(arrayListOf()) }
@@ -184,20 +226,28 @@ private fun YeduApp(
     var settingsGroup by rememberSaveable { mutableStateOf(SettingsGroup.Reader) }
     var defaultVertical by rememberSaveable { mutableStateOf(false) }
     var readingGoal by rememberSaveable { mutableIntStateOf(25) }
-    val visibleLibrary = remember(library, catalogueImports, imports) {
+    val extraBooks by produceState(emptyList<LibraryBook>(), largeShelf) {
+        value = if (largeShelf) withContext(Dispatchers.Default) { buildLargePreviewShelf() } else emptyList()
+    }
+    val fixtureBooks = if (largeShelf) extraBooks else emptyList()
+    val visibleLibrary = remember(library, catalogueImports, imports, recentBooks, fixtureBooks) {
+        val allBooks = library.books + importedCatalogueBooks(catalogueImports) + imports.map { (id, name, language) ->
+            val sample = PreviewLibrary.books.first { it.language == language }
+            sample.copy(
+                id = id,
+                title = name.substringBeforeLast('.', name).ifBlank { name },
+                subtitle = "Imported preview",
+                format = if (name.endsWith(".txt", ignoreCase = true)) "TXT" else "EPUB",
+                progress = 0,
+                chapters = sample.chapters.take(1),
+            )
+        } + fixtureBooks
+        val byId = allBooks.associateBy { it.id }
+        val recent = recentBooks.mapNotNull(byId::get)
+        val recentIds = recentBooks.toSet()
         object : LibraryReader {
-            override val books = library.books + importedCatalogueBooks(catalogueImports) + imports.map { (id, name, language) ->
-                val sample = PreviewLibrary.books.first { it.language == language }
-                sample.copy(
-                    id = id,
-                    title = name.substringBeforeLast('.', name).ifBlank { name },
-                    subtitle = "Imported preview",
-                    format = if (name.endsWith(".txt", ignoreCase = true)) "TXT" else "EPUB",
-                    progress = 0,
-                    chapters = sample.chapters.take(1),
-                )
-            }
-            override val continuingBook = library.continuingBook
+            override val books = recent + allBooks.filterNot { it.id in recentIds }
+            override val continuingBook = recent.firstOrNull() ?: library.continuingBook
         }
     }
     val wordIds = remember(knownWords) { knownWords.toSet() }
@@ -209,26 +259,37 @@ private fun YeduApp(
     val setNames: (Set<String>) -> Unit = { knownNames = ArrayList(it) }
     val selectedBook = visibleLibrary.books.firstOrNull { it.id == bookId }
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null) scope.launch {
-            selectedFile = withContext(Dispatchers.IO) {
+        if (uri != null) {
+            readingFileName = true
+            scope.launch {
                 try {
-                    context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
-                        if (cursor.moveToFirst()) cursor.getString(0) else null
+                    selectedFile = withContext(Dispatchers.IO) {
+                        context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+                            if (cursor.moveToFirst()) cursor.getString(0)?.takeIf(String::isNotBlank) else null
+                        } ?: uri.lastPathSegment?.substringAfterLast('/')?.takeIf(String::isNotBlank)
                     }
+                    if (selectedFile == null) filePickerError = "Android did not return a name for this document. Choose another file."
                 } catch (_: SecurityException) {
-                    null
-                } ?: uri.lastPathSegment
+                    filePickerError = "Android did not grant access to this document. Choose another file."
+                } catch (_: IllegalArgumentException) {
+                    filePickerError = "The file provider could not open this document. Choose another file."
+                } finally {
+                    readingFileName = false
+                }
             }
         } else {
             pendingReplacement = null
         }
     }
     val openReader: (LibraryBook) -> Unit = {
+        readerPerformance.begin("Yedu.reader.open")
         returnToBook = detail == DetailScreen.Book
+        recentBooks = ArrayList((listOf(it.id) + recentBooks.filterNot { id -> id == it.id }).take(24))
         bookId = it.id
         detail = DetailScreen.Reader
     }
     val openBook: (LibraryBook) -> Unit = {
+        bookParent = detail
         bookId = it.id
         detail = DetailScreen.Book
     }
@@ -237,6 +298,7 @@ private fun YeduApp(
         detail = when {
             detail == DetailScreen.Analysis -> DetailScreen.Book
             detail == DetailScreen.Reader && returnToBook -> DetailScreen.Book
+            detail == DetailScreen.Book -> bookParent
             detail == DetailScreen.Activity && activityFromCollection -> DetailScreen.ShelfTools
             detail == DetailScreen.ShelfTools && shelfFromSettings -> null
             detail == DetailScreen.ShelfTools && shelfTool != LibraryTool.Tools -> {
@@ -247,8 +309,15 @@ private fun YeduApp(
         }
     }
     val pickBook: (String?) -> Unit = { replace ->
-        pendingReplacement = replace
-        picker.launch(arrayOf("application/epub+zip", "text/plain"))
+        if (!readingFileName) {
+            pendingReplacement = replace
+            filePickerError = null
+            try {
+                picker.launch(arrayOf("application/epub+zip", "text/plain"))
+            } catch (_: ActivityNotFoundException) {
+                filePickerError = "No Android file picker is available."
+            }
+        }
     }
 
     val immersive = fullscreen && detail == DetailScreen.Reader
@@ -268,9 +337,14 @@ private fun YeduApp(
                     fullscreen = fullscreen,
                     tapToToggle = tapToToggle,
                     defaultVertical = defaultVertical,
+                    keyInput = readerKeyInput,
+                    shortcuts = shortcuts,
+                    performance = readerPerformance,
                     knownWords = wordIds,
                     onKnownWord = setKnown,
                     cards = sampleCards,
+                    ankiAccess = ankiAccess,
+                    onAnkiAccess = { ankiAccess = it },
                     onAddCard = { card ->
                         if (sampleCards.none { it.front == card.front && it.deck == card.deck }) sampleCards = sampleCards + card
                     },
@@ -364,6 +438,9 @@ private fun YeduApp(
                                             { column, enabled ->
                                                 shelfColumns = ArrayList(if (enabled) shelfColumns + column else shelfColumns - column)
                                             },
+                                            largeShelf,
+                                            largeShelf && fixtureBooks.isEmpty(),
+                                            { largeShelf = it },
                                             { shelfTool = it },
                                         )
                                         LibraryTool.Collection -> CollectionPreview(visibleLibrary.books, openBook) {
@@ -387,20 +464,22 @@ private fun YeduApp(
                                         settingsGroup, tapToToggle, onTapToToggle,
                                         defaultVertical, { defaultVertical = it },
                                         readingGoal, { readingGoal = it },
+                                        shortcuts, onShortcuts,
                                     )
                                 }
                                 DetailScreen.Updates -> UpdatesScreen()
                                 DetailScreen.Reader -> Unit
                                 null -> when (tab) {
                                     Destination.Home -> HomeScreen(
-                                        visibleLibrary, readingGoal, openReader, openBook, { tab = Destination.Library },
+                                        visibleLibrary, visibleLibrary.continuingBook?.let { positions[it.id] },
+                                        readingGoal, openReader, openBook, { tab = Destination.Library },
                                         { activityFromCollection = false; detail = DetailScreen.Activity }, { pickBook(null) },
                                     )
                                     Destination.Library -> screenState.SaveableStateProvider("library") {
                                         LibraryScreen(visibleLibrary, shelfSort, shelfColumns.toSet(), series, openBook)
                                     }
                                     Destination.Vocabulary -> screenState.SaveableStateProvider("vocabulary") {
-                                        VocabularyPreview(wordIds, names, sampleCards, setKnown, setNames)
+                                        VocabularyPreview(wordIds, names, sampleCards, ankiAccess, { ankiAccess = it }, setKnown, setNames)
                                     }
                                     Destination.Settings -> SettingsPreview(
                                         appearance, onAppearance,
@@ -435,6 +514,21 @@ private fun YeduApp(
             }
         }
     }
+    filePickerError?.let { error ->
+        val dismiss = {
+            filePickerError = null
+            pendingReplacement = null
+        }
+        AlertDialog(
+            onDismissRequest = dismiss,
+            title = { Text("Couldn’t open a file") },
+            text = { Text(error) },
+            confirmButton = {
+                TextButton(onClick = { pickBook(pendingReplacement) }) { Text("Choose a file") }
+            },
+            dismissButton = { TextButton(onClick = dismiss) { Text("Cancel") } },
+        )
+    }
     selectedFile?.let { name ->
         val replacement = pendingReplacement
         val dismiss = {
@@ -460,6 +554,7 @@ private fun YeduApp(
                     if (replacement == null) {
                         val id = "import-${UUID.randomUUID()}"
                         imports = imports + ImportedPreview(id, name, importLanguage)
+                        bookParent = detail
                         bookId = id
                         detail = DetailScreen.Book
                     } else {

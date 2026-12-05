@@ -5,10 +5,8 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.Typeface
-import android.text.Layout
 import android.text.StaticLayout
 import android.text.TextPaint
-import android.text.TextUtils
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
@@ -20,6 +18,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -39,39 +38,86 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.IOException
+import java.io.Serializable
 import java.util.Locale
 
-private enum class QuoteLayout(val label: String, val width: Int, val height: Int) {
+internal enum class QuoteLayout(val label: String, val width: Int, val height: Int) {
     Square("Square", 1024, 1024),
     Landscape("Landscape", 1024, 640),
     Portrait("Portrait", 640, 1024),
 }
 
-private data class QuoteColors(val paper: Int, val ink: Int, val muted: Int, val accent: Int, val border: Int)
+internal enum class QuoteDirection(val label: String) {
+    Reader("Follow reader"), Horizontal("Horizontal"), Vertical("Vertical"),
+}
+
+internal enum class QuoteTheme(val label: String) {
+    Reader("Reader page"), Paper("Light paper"), DarkPaper("Dark paper"),
+}
+
+internal data class QuoteOptions(
+    val layout: QuoteLayout = QuoteLayout.Square,
+    val direction: QuoteDirection = QuoteDirection.Reader,
+    val theme: QuoteTheme = QuoteTheme.Reader,
+    val font: ReaderFont? = null,
+    val titleFont: ReaderFont = ReaderFont.Serif,
+    val showChapter: Boolean = true,
+) : Serializable
+
+private data class QuoteColors(val paper: Int, val ink: Int, val muted: Int, val accent: Int, val border: Int) : Serializable
+
+private data class QuoteStyle(
+    val layout: QuoteLayout,
+    val vertical: Boolean,
+    val colors: QuoteColors,
+    val font: ReaderFont,
+    val titleFont: ReaderFont,
+    val showChapter: Boolean,
+) : Serializable
 
 private data class QuoteCard(
     val text: String,
     val book: String,
     val chapter: String,
     val language: BookLanguage,
-    val layout: QuoteLayout,
-    val colors: QuoteColors,
+    val style: QuoteStyle,
 )
 
 private data class QuotePreview(val card: QuoteCard, val bitmap: Bitmap?)
 
 @Composable
-internal fun QuoteExportPanel(text: String, book: LibraryBook, chapter: String, page: YeduPalette, onBack: () -> Unit) {
+internal fun QuoteExportPanel(
+    text: String,
+    book: LibraryBook,
+    chapter: String,
+    page: YeduPalette,
+    readerLayout: ReaderLayout,
+    options: QuoteOptions,
+    onOptions: (QuoteOptions) -> Unit,
+    onBack: () -> Unit,
+) {
     val p = LocalYedu.current
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    var layout by rememberSaveable { mutableStateOf(QuoteLayout.Square) }
-    var pending by rememberSaveable { mutableStateOf<IntArray?>(null) }
+    var pending by rememberSaveable { mutableStateOf<QuoteStyle?>(null) }
+    var showOptions by rememberSaveable { mutableStateOf(false) }
     var status by rememberSaveable { mutableStateOf<String?>(null) }
     var exportFailed by rememberSaveable { mutableStateOf(false) }
     var saving by remember { mutableStateOf(false) }
-    val colors = QuoteColors(page.mantle.toArgb(), page.text.toArgb(), page.muted.toArgb(), page.accentText.toArgb(), page.border.toArgb())
-    val request = QuoteCard(text, book.title, chapter, book.language, layout, colors)
+    val palette = when (options.theme) {
+        QuoteTheme.Reader -> page
+        QuoteTheme.Paper -> ReaderTheme.Paper.palette(p, "", "")
+        QuoteTheme.DarkPaper -> ReaderTheme.DarkPaper.palette(p, "", "")
+    }
+    val colors = QuoteColors(palette.mantle.toArgb(), palette.text.toArgb(), palette.muted.toArgb(), palette.accentText.toArgb(), palette.border.toArgb())
+    val vertical = when (options.direction) {
+        QuoteDirection.Reader -> readerLayout.vertical
+        QuoteDirection.Horizontal -> false
+        QuoteDirection.Vertical -> true
+    }
+    val layout = options.layout
+    val style = QuoteStyle(layout, vertical, colors, options.font ?: readerLayout.font, options.titleFont, options.showChapter)
+    val request = QuoteCard(text, book.title, chapter, book.language, style)
     val preview by produceState<QuotePreview?>(null, request) {
         value = withContext(Dispatchers.Default) { QuotePreview(request, renderQuote(request)) }
     }
@@ -80,22 +126,14 @@ internal fun QuoteExportPanel(text: String, book: LibraryBook, chapter: String, 
         val settings = pending
         pending = null
         if (uri != null && settings != null) {
-            val savedRequest = request.copy(
-                layout = QuoteLayout.entries[settings[0]],
-                colors = QuoteColors(settings[1], settings[2], settings[3], settings[4], settings[5]),
-            )
+            val savedRequest = request.copy(style = settings)
             val readyBitmap = current?.takeIf { it.card == savedRequest }?.bitmap
             saving = true
             scope.launch {
                 try {
                     val bitmap = readyBitmap ?: withContext(Dispatchers.Default) { renderQuote(savedRequest) }
                         ?: throw IOException("The quote does not fit on the card")
-                    withContext(Dispatchers.IO) {
-                        val output = context.contentResolver.openOutputStream(uri) ?: throw IOException("File unavailable")
-                        output.use {
-                            if (!bitmap.compress(Bitmap.CompressFormat.PNG, 100, it)) throw IOException("PNG write failed")
-                        }
-                    }
+                    writePng(context.contentResolver, uri, bitmap)
                     status = "PNG saved"
                     exportFailed = false
                 } catch (_: IOException) {
@@ -112,32 +150,53 @@ internal fun QuoteExportPanel(text: String, book: LibraryBook, chapter: String, 
     }
 
     SectionHeading("Export quote", "Back", onBack)
+    val canEdit = !saving && pending == null
+    val changeOptions: (QuoteOptions) -> Unit = {
+        status = null
+        onOptions(it)
+    }
     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         QuoteLayout.entries.forEach { choice ->
-            FilterChip(layout == choice, {
-                status = null
-                layout = choice
-            }, { Text(choice.label) }, enabled = !saving && pending == null)
+            FilterChip(layout == choice, { changeOptions(options.copy(layout = choice)) }, { Text(choice.label) }, enabled = canEdit)
         }
+    }
+    TextButton(onClick = { showOptions = !showOptions }, enabled = canEdit) {
+        Text(if (showOptions) "Hide card options" else "Card options")
+    }
+    if (showOptions && canEdit) {
+        AnalysisChoices("Text direction", QuoteDirection.entries.map { it.label }, options.direction.label) { label ->
+            changeOptions(options.copy(direction = QuoteDirection.entries.first { it.label == label }))
+        }
+        AnalysisChoices("Card theme", QuoteTheme.entries.map { it.label }, options.theme.label) { label ->
+            changeOptions(options.copy(theme = QuoteTheme.entries.first { it.label == label }))
+        }
+        val fonts = ReaderFont.entries.map { it.title }
+        AnalysisChoices("Quote font", listOf("Reader font") + fonts, options.font?.title ?: "Reader font") { label ->
+            changeOptions(options.copy(font = ReaderFont.entries.firstOrNull { it.title == label }))
+        }
+        AnalysisChoices("Book title font", fonts, options.titleFont.title) { label ->
+            changeOptions(options.copy(titleFont = ReaderFont.entries.first { it.title == label }))
+        }
+        AnalysisCheckRow("Include chapter title", null, options.showChapter) { changeOptions(options.copy(showChapter = it)) }
     }
     val bitmap = current?.bitmap
     when {
         current == null -> Text("Preparing quote card…", color = p.muted)
-        bitmap == null -> Text("This passage is too long for this layout. Choose a taller card or a shorter passage.", color = p.muted)
+        bitmap == null -> Text("This passage is too long for this card. Choose a different layout or a shorter passage.", color = p.muted)
         else -> {
             Text("${layout.width} × ${layout.height} px", color = p.muted)
             Image(
-                bitmap.asImageBitmap(), "Quote card preview",
+                bitmap.asImageBitmap(), if (vertical) "Vertical quote card preview" else "Quote card preview",
                 Modifier.widthIn(max = 480.dp).fillMaxWidth().aspectRatio(layout.width.toFloat() / layout.height),
             )
         }
     }
-    status?.let { Text(it, color = if (exportFailed) p.red else p.tealText) }
+    status?.let { OperationStatus(it, exportFailed) }
     Button(
         enabled = bitmap != null && !saving && pending == null,
         onClick = {
             status = null
-            pending = intArrayOf(layout.ordinal, colors.paper, colors.ink, colors.muted, colors.accent, colors.border)
+            pending = style
             try {
                 save.launch("Yedu quote.png")
             } catch (_: ActivityNotFoundException) {
@@ -150,31 +209,32 @@ internal fun QuoteExportPanel(text: String, book: LibraryBook, chapter: String, 
 }
 
 private fun renderQuote(card: QuoteCard): Bitmap? {
-    val width = card.layout.width
-    val height = card.layout.height
+    val style = card.style
+    val width = style.layout.width
+    val height = style.layout.height
     val margin = 64
     val bodyWidth = width - 2 * margin
-    val bodyTop = 126
-    val footerLine = height - 146
+    val bodyTop = if (style.vertical) 78 else 126
+    val showChapter = style.showChapter && card.chapter.isNotBlank()
+    val footerLine = height - if (showChapter) 146 else 110
     val bodyHeight = footerLine - bodyTop - 34
     val locale = Locale.forLanguageTag(card.language.tag)
     val paint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = card.colors.ink
-        typeface = Typeface.SERIF
+        color = style.colors.ink
+        typeface = style.font.typeface()
         textLocale = locale
     }
 
+    val vertical = if (style.vertical) VerticalQuote(card.text, card.language) else null
     var low = 20
     var high = 52
-    var best: StaticLayout? = null
+    var best: ((Canvas) -> Unit)? = null
     while (low <= high) {
         val size = (low + high) / 2
         paint.textSize = size.toFloat()
-        val candidate = StaticLayout.Builder.obtain(card.text, 0, card.text.length, TextPaint(paint), bodyWidth)
-            .setLineSpacing(0f, 1.26f)
-            .setUseLineSpacingFromFallbacks(true)
-            .build()
-        if (candidate.height <= bodyHeight) {
+        val candidate = if (vertical != null) vertical.layout(paint, bodyWidth, bodyHeight)
+        else horizontalQuote(card.text, paint, bodyWidth, bodyHeight)
+        if (candidate != null) {
             best = candidate
             low = size + 1
         } else {
@@ -184,35 +244,40 @@ private fun renderQuote(card: QuoteCard): Bitmap? {
     val body = best ?: return null
     val bitmap = createBitmap(width, height)
     val canvas = Canvas(bitmap)
-    canvas.drawColor(card.colors.paper)
+    canvas.drawColor(style.colors.paper)
     val frame = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = card.colors.border
-        style = Paint.Style.STROKE
+        color = style.colors.border
+        this.style = Paint.Style.STROKE
         strokeWidth = 2f
     }
     canvas.drawRoundRect(26f, 26f, width - 26f, height - 26f, 24f, 24f, frame)
     canvas.drawLine(margin.toFloat(), footerLine.toFloat(), width - margin.toFloat(), footerLine.toFloat(), frame)
-    paint.color = card.colors.accent
-    paint.textSize = 76f
-    canvas.drawText("“", margin.toFloat(), 121f, paint)
-    canvas.withTranslation(margin.toFloat(), bodyTop + (bodyHeight - body.height) / 2f) {
-        body.draw(this)
+    if (!style.vertical) {
+        paint.color = style.colors.accent
+        paint.textSize = 76f
+        canvas.drawText("“", margin.toFloat(), 121f, paint)
     }
+    canvas.withTranslation(margin.toFloat(), bodyTop.toFloat()) { body(this) }
 
-    paint.color = card.colors.ink
+    paint.color = style.colors.ink
+    paint.typeface = style.titleFont.typeface()
     paint.textSize = 34f
-    drawQuoteCaption(canvas, card.book, paint, margin, footerLine + 16, bodyWidth)
-    paint.color = card.colors.muted
-    paint.textSize = 25f
-    drawQuoteCaption(canvas, card.chapter, paint, margin, footerLine + 63, bodyWidth)
+    drawImageLabel(canvas, card.book, paint, margin, footerLine + 16, bodyWidth)
+    if (showChapter) {
+        paint.color = style.colors.muted
+        paint.textSize = 25f
+        drawImageLabel(canvas, card.chapter, paint, margin, footerLine + 63, bodyWidth)
+    }
     return bitmap
 }
 
-private fun drawQuoteCaption(canvas: Canvas, text: String, paint: TextPaint, x: Int, y: Int, width: Int) {
+private fun horizontalQuote(text: String, paint: TextPaint, width: Int, height: Int): ((Canvas) -> Unit)? {
     val layout = StaticLayout.Builder.obtain(text, 0, text.length, TextPaint(paint), width)
-        .setAlignment(Layout.Alignment.ALIGN_NORMAL)
-        .setMaxLines(1)
-        .setEllipsize(TextUtils.TruncateAt.END)
+        .setLineSpacing(0f, 1.26f)
+        .setUseLineSpacingFromFallbacks(true)
         .build()
-    canvas.withTranslation(x.toFloat(), y.toFloat()) { layout.draw(this) }
+    if (layout.height > height) return null
+    return { canvas -> canvas.withTranslation(0f, (height - layout.height) / 2f) { layout.draw(this) } }
 }
+
+private fun ReaderFont.typeface(): Typeface = if (this == ReaderFont.Serif) Typeface.SERIF else Typeface.SANS_SERIF

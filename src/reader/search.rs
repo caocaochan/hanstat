@@ -18,8 +18,7 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-/// At most this many results are listed.
-pub const MAX_HITS: usize = 1000;
+pub use hanstat_reading_core::search::{MAX_HITS, find, norm_query};
 
 /// Characters of the sentence shown on either side of a match, at most.
 const CONTEXT: usize = 50;
@@ -33,51 +32,6 @@ pub struct Hit {
     pub before: String,
     pub text: String,
     pub after: String,
-}
-
-/// A character as matching sees it; `None`: left out.
-fn norm(c: char) -> Option<char> {
-    if c == '\0' || c.is_whitespace() {
-        return None;
-    }
-    let c = hanstat::anki::fold_char(c, true);
-    Some(if c.is_ascii() {
-        c.to_ascii_lowercase()
-    } else {
-        c
-    })
-}
-
-/// The query as matching sees it.
-pub fn norm_query(q: &str) -> Vec<char> {
-    q.chars().filter_map(norm).collect()
-}
-
-/// Every match of `q` (from [`norm_query`]) in `chars`: their ranges.
-pub fn find(chars: &[char], q: &[char], max: usize) -> Vec<Range<u32>> {
-    let mut out = Vec::new();
-    if q.is_empty() {
-        return out;
-    }
-    // The text as matching sees it, with where each character was.
-    let mut text = Vec::with_capacity(chars.len());
-    let mut at = Vec::with_capacity(chars.len());
-    for (i, &c) in chars.iter().enumerate() {
-        if let Some(n) = norm(c) {
-            text.push(n);
-            at.push(i as u32);
-        }
-    }
-    let mut i = 0;
-    while i + q.len() <= text.len() && out.len() < max {
-        if text[i] == q[0] && text[i..i + q.len()] == *q {
-            out.push(at[i]..at[i + q.len() - 1] + 1);
-            i += q.len();
-        } else {
-            i += 1;
-        }
-    }
-    out
 }
 
 /// `chars[range]` with its sentence around it, cut to [`CONTEXT`] a side.

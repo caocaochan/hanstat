@@ -405,9 +405,9 @@ fn import_into(
         imported.path
     };
     let title = if path.file_stem() != source.file_stem() {
-        Epub::open(&path)?.title
+        Epub::open(&path)?.title.clone()
     } else {
-        epub.title
+        epub.title.clone()
     };
     let dir = root.join(book_folder(&title, &manifest.book_id));
     // Publish the entire cache at once on a fresh instance. Merge by immutable clip key

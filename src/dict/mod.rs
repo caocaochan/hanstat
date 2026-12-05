@@ -26,7 +26,7 @@ pub mod store;
 #[cfg(test)]
 mod tests;
 pub mod update;
-pub mod xxh64;
+pub use hanstat_reading_core::xxh64;
 
 /// Where the dictionaries are kept: `dictionaries/` in the app folder.
 pub fn root() -> std::path::PathBuf {

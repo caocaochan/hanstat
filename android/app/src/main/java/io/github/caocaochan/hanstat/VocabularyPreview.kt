@@ -33,6 +33,8 @@ internal fun VocabularyPreview(
     known: Set<String>,
     names: Set<String>,
     cards: List<PreviewAnkiCard>,
+    ankiAccess: AnkiPreviewAccess,
+    onAnkiAccess: (AnkiPreviewAccess) -> Unit,
     onKnown: (PreviewWord, Boolean) -> Unit,
     onNames: (Set<String>) -> Unit,
 ) {
@@ -47,7 +49,6 @@ internal fun VocabularyPreview(
     var termInput by rememberSaveable { mutableStateOf("") }
     var matchScripts by rememberSaveable { mutableStateOf(true) }
     var matchInflections by rememberSaveable { mutableStateOf(true) }
-    var ankiConnected by rememberSaveable { mutableStateOf(false) }
     var ankiDeck by rememberSaveable { mutableStateOf("Reading") }
     var ankiField by rememberSaveable { mutableStateOf("Expression") }
 
@@ -136,9 +137,8 @@ internal fun VocabularyPreview(
             }
             VocabularyTab.Anki -> {
                 SectionHeading("AnkiDroid")
-                if (!ankiConnected) {
-                    Text("No collection connected", color = p.muted)
-                    Button(onClick = { ankiConnected = true }) { Text("Use sample collection") }
+                if (ankiAccess != AnkiPreviewAccess.Ready) {
+                    AnkiConnectionPreview(ankiAccess, onAnkiAccess)
                 } else {
                     AnalysisChoices("Deck", listOf("Reading", "Vocabulary"), ankiDeck) { ankiDeck = it }
                     AnalysisChoices("Word field", listOf("Expression", "Front"), ankiField) { ankiField = it }
@@ -149,7 +149,7 @@ internal fun VocabularyPreview(
                         Text(card.back, color = p.muted)
                         if (card.includeAudio) Text("Sample sentence audio", color = p.muted, style = MaterialTheme.typography.bodySmall)
                     }
-                    TextButton(onClick = { ankiConnected = false }) { Text("Disconnect sample collection") }
+                    TextButton(onClick = { onAnkiAccess(AnkiPreviewAccess.Disconnected) }) { Text("Disconnect sample collection") }
                 }
             }
         }

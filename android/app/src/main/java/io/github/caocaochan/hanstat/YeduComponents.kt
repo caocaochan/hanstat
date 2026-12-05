@@ -29,9 +29,14 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.ProgressBarRangeInfo
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.progressBarRangeInfo
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
@@ -119,8 +124,11 @@ internal fun Cover(book: LibraryBook, modifier: Modifier = Modifier) {
 @Composable
 internal fun ProgressLine(value: Float, color: Color, modifier: Modifier = Modifier) {
     val p = LocalYedu.current
-    Box(modifier.height(4.dp).clip(CircleShape).background(p.border)) {
-        Box(Modifier.fillMaxWidth(value.coerceIn(0f, 1f)).height(4.dp).background(color, CircleShape))
+    val progress = value.coerceIn(0f, 1f)
+    Box(modifier.height(4.dp).clip(CircleShape).background(p.border).semantics {
+        progressBarRangeInfo = ProgressBarRangeInfo(progress, 0f..1f)
+    }) {
+        Box(Modifier.fillMaxWidth(progress).height(4.dp).background(color, CircleShape))
     }
 }
 
@@ -128,7 +136,7 @@ internal fun ProgressLine(value: Float, color: Color, modifier: Modifier = Modif
 internal fun ActionRow(title: String, detail: String? = null, glyph: Glyph? = null, onClick: () -> Unit) {
     val p = LocalYedu.current
     Row(
-        Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).clickable(onClick = onClick)
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).clickable(role = Role.Button, onClick = onClick)
             .padding(horizontal = 14.dp, vertical = 13.dp),
         horizontalArrangement = Arrangement.spacedBy(14.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -140,6 +148,12 @@ internal fun ActionRow(title: String, detail: String? = null, glyph: Glyph? = nu
         }
         Symbol(Glyph.Next, p.muted, 17)
     }
+}
+
+@Composable
+internal fun OperationStatus(message: String, failed: Boolean) {
+    val p = LocalYedu.current
+    Text(message, Modifier.semantics { liveRegion = LiveRegionMode.Polite }, color = if (failed) p.red else p.tealText)
 }
 
 @Composable

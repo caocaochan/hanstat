@@ -1,5 +1,18 @@
 # Changelog
 
+## [2026.12.05.08] - 2026-12-05
+
+### Added
+
+- **Android image exports.** Save a collection report as PNG or customize a quote card with vertical text, its own theme and fonts, and optional chapter attribution.
+- **Android reader controls.** Assign physical keyboard shortcuts and preview unknown-word and Anki highlights as underlines or coloured backgrounds. The app remembers the appearance and shortcut choices.
+- **Android recovery previews.** Exercise interrupted catalogue and model downloads, unavailable voices and translation models, audio package errors, and denied or unavailable AnkiDroid access.
+
+### Changed
+
+- **Android reading and browsing.** Home resumes the most recently opened sample book. Chapter preparation and book search run off the main thread. A 600-book sample shelf is available in Library tools.
+- **Shared reading core.** The desktop reader and the opt-in Android development build share Rust EPUB and TXT parsing, CJK search, and chapter positions.
+
 ## [2026.12.05.07] - 2026-12-05
 
 ### Fixed

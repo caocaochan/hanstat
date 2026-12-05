@@ -15,12 +15,17 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import java.text.BreakIterator
 import java.util.Locale
 
@@ -28,31 +33,39 @@ internal data class ReaderSentence(val position: ReaderPosition, val text: Strin
     val range: IntRange get() = position.offset until position.offset + text.length
 }
 
-internal fun LibraryBook.readerSentences(): List<ReaderSentence> = buildList {
+internal suspend fun LibraryBook.readerSentences(): List<ReaderSentence> {
+    val context = currentCoroutineContext()
     val splitter = BreakIterator.getSentenceInstance(Locale.forLanguageTag(language.tag))
-    chapters.forEachIndexed { chapter, entry ->
-        entry.forEachParagraph { _, sourceStart, paragraph ->
-            splitter.setText(paragraph)
-            var start = splitter.first()
-            var end = splitter.next()
-            while (end != BreakIterator.DONE) {
-                val part = paragraph.substring(start, end)
-                val leading = part.indexOfFirst { !it.isWhitespace() }
-                if (leading >= 0) {
-                    add(ReaderSentence(ReaderPosition(chapter, sourceStart + start + leading), part.trim()))
+    return buildList {
+        chapters.forEachIndexed { chapter, entry ->
+            entry.forEachParagraph { _, sourceStart, paragraph ->
+                context.ensureActive()
+                splitter.setText(paragraph)
+                var start = splitter.first()
+                var end = splitter.next()
+                while (end != BreakIterator.DONE) {
+                    val part = paragraph.substring(start, end)
+                    val leading = part.indexOfFirst { !it.isWhitespace() }
+                    if (leading >= 0) {
+                        add(ReaderSentence(ReaderPosition(chapter, sourceStart + start + leading), part.trim()))
+                    }
+                    start = end
+                    end = splitter.next()
                 }
-                start = end
-                end = splitter.next()
             }
         }
     }
 }
 
 internal fun List<ReaderSentence>.near(position: ReaderPosition): Int {
-    val preceding = indexOfLast { it.position.chapter == position.chapter && it.position.offset <= position.offset }
-    if (preceding >= 0) return preceding
-    val following = indexOfFirst { it.position.chapter >= position.chapter }
-    return if (following >= 0) following else lastIndex
+    val result = binarySearch {
+        val chapter = it.position.chapter.compareTo(position.chapter)
+        if (chapter == 0) it.position.offset.compareTo(position.offset) else chapter
+    }
+    if (result >= 0) return result
+    val next = -result - 1
+    if (getOrNull(next - 1)?.position?.chapter == position.chapter) return next - 1
+    return next.coerceAtMost(lastIndex)
 }
 
 @Composable
@@ -109,15 +122,23 @@ internal fun ReadAloudPreview(
     onPlay: () -> Unit,
 ) {
     val p = LocalYedu.current
+    var unavailable by rememberSaveable { mutableStateOf(false) }
     SectionHeading("Read aloud")
     Text("Sample playback", style = MaterialTheme.typography.labelLarge, color = p.accentText)
     Text(sentence.text)
+    if (unavailable) {
+        OperationStatus("The sample voice is unavailable", failed = true)
+        Text("Reconnect to use the online voice, or choose another voice in Settings.", color = p.muted)
+        Button(onClick = { unavailable = false }) { Text("Retry sample playback") }
+        return
+    }
     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         listOf(0.75f, 1f, 1.25f, 1.5f).forEach { rate ->
             FilterChip(speed == rate, { onSpeed(rate) }, { Text("${rate.toString().removeSuffix(".0")}×") })
         }
     }
     Button(onClick = onPlay) { Text("Play preview") }
+    TextButton(onClick = { unavailable = true }) { Text("Preview unavailable voice") }
 }
 
 @Composable
@@ -155,19 +176,27 @@ private val SampleTranslations = mapOf(
 @Composable
 internal fun ReaderTranslationPreview(sentence: ReaderSentence, onOpen: () -> Unit) {
     val p = LocalYedu.current
-    val ready by produceState(false, sentence) {
+    var unavailable by rememberSaveable(sentence.position.chapter, sentence.position.offset) { mutableStateOf(false) }
+    val ready by produceState(false, sentence, unavailable) {
         value = false
-        delay(300)
-        value = true
+        if (!unavailable) {
+            delay(300)
+            value = true
+        }
     }
     SectionHeading("Sentence translation")
     Text(sentence.text, color = p.muted)
     val translation = SampleTranslations[sentence.text]
     when {
+        unavailable -> {
+            OperationStatus("The sample translation model is unavailable", failed = true)
+            TextButton(onClick = { unavailable = false }) { Text("Retry sample translation") }
+        }
         !ready -> Text("Preparing translation…", color = p.muted)
         translation == null -> Text("No sample translation for this sentence.", color = p.muted)
         else -> Text(translation, style = MaterialTheme.typography.bodyLarge)
     }
+    if (ready && !unavailable) TextButton(onClick = { unavailable = true }) { Text("Preview missing model") }
     ActionRow("Open in reader", glyph = Glyph.Open, onClick = onOpen)
 }
 

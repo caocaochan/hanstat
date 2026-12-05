@@ -17,7 +17,7 @@ for (const paragraph of flow.querySelectorAll("[data-start]")) {
 
 const lastRun = runs[runs.length - 1];
 const lastOffset = lastRun ? lastRun.start + lastRun.node.length - 1 : 0;
-const gap = Number.parseFloat(getComputedStyle(flow).columnGap);
+const gap = Number.parseFloat(getComputedStyle(flow).columnGap) || 0;
 let width = 0;
 let height = 0;
 let stride = 0;
@@ -39,7 +39,7 @@ function findRunIndex(offset) {
 function pageForOffset(offset, origin) {
     if (runs.length === 0) return 0;
     const { node, start } = runs[findRunIndex(offset)];
-    const index = Math.min(offset - start, node.length - 1);
+    const index = Math.max(0, Math.min(offset - start, node.length - 1));
     range.setStart(node, index);
     range.setEnd(node, index + 1);
     const rect = range.getBoundingClientRect();
@@ -49,8 +49,9 @@ function pageForOffset(offset, origin) {
 
 function measurePages() {
     const rect = viewport.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return false;
     const columnCount = Number.parseInt(getComputedStyle(flow).columnCount, 10) || 1;
-    if (rect.width === width && rect.height === height && pagesPerView === columnCount) return;
+    if (rect.width === width && rect.height === height && pagesPerView === columnCount) return true;
     width = rect.width;
     height = rect.height;
     pagesPerView = columnCount;
@@ -70,13 +71,14 @@ function measurePages() {
         }
         pageStarts.push(low);
     }
+    return true;
 }
 
 function showReaderPage(offset) {
     readerOffset = offset;
-    measurePages();
+    if (!measurePages()) return null;
     let page = pageStarts.findIndex(start => start > offset) - 1;
-    if (page < 0) page = pageStarts.length - 1;
+    if (page < 0) page = offset < 0 ? 0 : pageStarts.length - 1;
     const first = page - page % pagesPerView;
     const last = Math.min(first + pagesPerView - 1, pageStarts.length - 1);
     const shift = -first * stride;
@@ -86,14 +88,23 @@ function showReaderPage(offset) {
 
 window.addEventListener("resize", () => showReaderPage(readerOffset));
 
-function showReaderHighlights(saved, spoken) {
+function showReaderHighlights(saved, spoken, decoration, vocabulary) {
     if (!CSS.highlights || !window.Highlight) return;
     registerReaderHighlight("saved-passages", saved);
     registerReaderHighlight("spoken-sentence", spoken);
+    document.documentElement.dataset.vocabularyDecoration = decoration;
+    for (const name of ["yedu-vocab-unseen", "yedu-vocab-card", "yedu-vocab-known"]) {
+        registerReaderHighlight(name, vocabulary[name] || [], -1);
+    }
 }
 
-function registerReaderHighlight(name, spans) {
+function registerReaderHighlight(name, spans, priority = 0) {
+    if (!spans.length) {
+        CSS.highlights.delete(name);
+        return;
+    }
     const highlight = new Highlight();
+    highlight.priority = priority;
     for (const [start, end] of spans) {
         for (let i = findRunIndex(start); i < runs.length && runs[i].start < end; i++) {
             const run = runs[i];

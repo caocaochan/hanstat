@@ -312,12 +312,20 @@ private fun SyncSelectionPanel(
     onChange: (SyncSelection) -> Unit,
     individualUploads: Boolean = false,
 ) {
+    var picker by rememberSaveable { mutableStateOf<SyncBookChoice?>(null) }
+    val selectedBooks = books.filter { it.id in selection.books }
+    val chooseBook: (LibraryBook, Boolean) -> Unit = { book, checked ->
+        onChange(selection.copy(books = selection.books.withSelection(book.id, checked)))
+    }
+    val chooseUpload: (LibraryBook, Boolean) -> Unit = { book, checked ->
+        onChange(selection.copy(uploads = selection.uploads.withSelection(book.id, checked)))
+    }
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(5.dp)) {
         SectionHeading("Books to sync")
-        books.forEach { book ->
-            SyncCheckbox(book.title, book.id in selection.books) { checked ->
-                onChange(selection.copy(books = selection.books.withSelection(book.id, checked)))
-            }
+        if (books.size > 8) {
+            ActionRow("Select books", "${selectedBooks.size} selected", Glyph.Books) { picker = SyncBookChoice.Share }
+        } else books.forEach { book ->
+            SyncCheckbox(book.title, book.id in selection.books) { chooseBook(book, it) }
         }
         SectionHeading("What to sync")
         SharedData.entries.forEach { category ->
@@ -329,14 +337,26 @@ private fun SyncSelectionPanel(
         }
         if (individualUploads && selection.books.isNotEmpty()) {
             SectionHeading("Upload book files")
-            books.filter { it.id in selection.books }.forEach { book ->
-                SyncCheckbox(book.title, book.id in selection.uploads) { checked ->
-                    onChange(selection.copy(uploads = selection.uploads.withSelection(book.id, checked)))
-                }
+            if (selectedBooks.size > 8) {
+                val count = selectedBooks.count { it.id in selection.uploads }
+                ActionRow("Select uploads", "$count selected", Glyph.Books) { picker = SyncBookChoice.Upload }
+            } else selectedBooks.forEach { book ->
+                SyncCheckbox(book.title, book.id in selection.uploads) { chooseUpload(book, it) }
             }
         }
     }
+    picker?.let { mode ->
+        val upload = mode == SyncBookChoice.Upload
+        val available = if (upload) selectedBooks else books
+        val checked = if (upload) selection.uploads else selection.books
+        val toggle = if (upload) chooseUpload else chooseBook
+        PreviewBookPicker(if (upload) "Select uploads" else "Select books to sync", available, { picker = null }) { book ->
+            SyncCheckbox(book.title, book.id in checked) { toggle(book, it) }
+        }
+    }
 }
+
+private enum class SyncBookChoice { Share, Upload }
 
 private fun <T> Set<T>.withSelection(item: T, checked: Boolean) = if (checked) this + item else this - item
 

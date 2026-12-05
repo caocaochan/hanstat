@@ -16,6 +16,7 @@ mod mascot_lines;
 pub(crate) use crate::icons;
 mod images;
 mod layout;
+#[cfg(test)]
 mod markup;
 mod pinyin;
 mod popup;
@@ -5129,6 +5130,20 @@ mod position_tests {
             r.next(&g);
         }
         assert!(r.page >= 3 && r.offset > 500);
+
+        // A WebView UTF-16 position can return to this passage after desktop reflow.
+        let chapter = r.chapter(1).unwrap();
+        let offsets = hanstat_reading_core::position::ChapterOffsets::new(&chapter.chars);
+        let source = r.layouts[&1].page_first_src(r.page).unwrap();
+        let phone_offset = offsets.to_utf16(source).unwrap();
+        let returned_source = offsets.to_source(phone_offset).unwrap();
+        r.settings.sans_default = false;
+        r.go_chapter(1, Target::Src(returned_source));
+        time += 0.5;
+        run_frames(&ctx, &mut r, size, &mut time, 4);
+        wait_ready(&ctx, &mut r, size, &mut time);
+        assert!(r.layouts[&1].page_src(r.page).contains(&source));
+
         r.go_chapter(1, Target::Offset(0));
         assert_eq!(r.offset, 0);
         assert_eq!(

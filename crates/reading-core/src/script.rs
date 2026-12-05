@@ -4,8 +4,8 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::LazyLock;
 
-static TS_TXT: &str = include_str!("../data/TSCharacters.txt");
-static ST_TXT: &str = include_str!("../data/STCharacters.txt");
+static TS_TXT: &str = include_str!("../../../data/TSCharacters.txt");
+static ST_TXT: &str = include_str!("../../../data/STCharacters.txt");
 
 pub struct Tables {
     /// Traditional char -> first simplified candidate (always a single char).
@@ -94,7 +94,7 @@ static S2T: LazyLock<HashMap<char, char>> = LazyLock::new(|| {
         .collect()
 });
 
-static ST_PHRASES_TXT: &str = include_str!("../data/STPhrases.txt");
+static ST_PHRASES_TXT: &str = include_str!("../../../data/STPhrases.txt");
 /// Same-length OpenCC S→T phrase table, and the longest key in chars.
 static ST_PHRASES: LazyLock<(HashMap<&'static str, &'static str>, usize)> = LazyLock::new(|| {
     let mut m = HashMap::new();

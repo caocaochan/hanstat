@@ -45,7 +45,7 @@ jobs:
           # text, which put .10 between .2 and .1). Cargo.toml can't hold
           # leading zeros, so it has yyyy.Mdd.n (2026.1115.0 -> 2026.11.15.00);
           # src/update.rs decodes and formats it the same way.
-          $v = (cargo metadata --no-deps --format-version 1 | ConvertFrom-Json).packages[0].version
+          $v = ((cargo metadata --no-deps --format-version 1 | ConvertFrom-Json).packages | Where-Object name -eq 'hanstat').version
           if ($v -notmatch '^(\d{4})\.(\d{3,4})\.(\d+)$') { throw "Cargo.toml version $v is not yyyy.Mdd.n" }
           $md = [int]$Matches[2]
           $tag = '{0}.{1:D2}.{2:D2}.{3:D2}' -f $Matches[1], [int][math]::Floor($md / 100), ($md % 100), [int]$Matches[3]
@@ -102,6 +102,9 @@ jobs:
 
       - name: Test
         run: cargo test --release --locked
+
+      - name: Test shared reading core
+        run: cargo test --release --locked -p hanstat-reading-core
 
       - name: Korean morphology with Kiwi
         run: cargo test --release --locked --lib matching_spans_lemmas_sentences_and_curriculum -- --ignored

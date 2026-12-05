@@ -1,0 +1,22 @@
+[package]
+name = "hanstat-android-reader"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[features]
+bindgen = ["uniffi/cli"]
+
+[[bin]]
+name = "hanstat-reader-bindgen"
+path = "src/bindgen.rs"
+required-features = ["bindgen"]
+
+[dependencies]
+hanstat-reading-core = { path = "../reading-core" }
+thiserror = "2"
+uniffi = "=0.32.2"

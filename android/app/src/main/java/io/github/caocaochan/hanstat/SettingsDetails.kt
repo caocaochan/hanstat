@@ -2,11 +2,9 @@ package io.github.caocaochan.hanstat
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.material3.Button
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -31,7 +29,7 @@ internal enum class SettingsGroup(val title: String, val detail: String) {
     Analysis("Analysis options", "Segmenters and writing style"),
     Voices("Read-aloud voices", "Sample voices and voice profiles"),
     Storage("Storage & models", "Download and remove sample models"),
-    Shortcuts("Shortcuts", "Keyboard command presets"),
+    Shortcuts("Shortcuts", "Reader keyboard controls"),
 }
 
 @Composable
@@ -43,6 +41,8 @@ internal fun SettingsDetail(
     onDefaultVertical: (Boolean) -> Unit,
     goal: Int,
     onGoal: (Int) -> Unit,
+    shortcuts: ReaderKeymap,
+    onShortcuts: (ReaderKeymap) -> Unit,
 ) {
     PreviewPanel {
         when (group) {
@@ -60,11 +60,10 @@ internal fun SettingsDetail(
             SettingsGroup.Analysis -> AnalysisDefaultsPreview()
             SettingsGroup.Voices -> VoiceSettingsPreview()
             SettingsGroup.Storage -> ModelSettingsPreview()
-            SettingsGroup.Shortcuts -> ShortcutPreview()
+            SettingsGroup.Shortcuts -> ReaderShortcutSettings(shortcuts, onShortcuts)
         }
     }
 }
-
 @Composable
 private fun DictionaryPreview() {
     val p = LocalYedu.current
@@ -157,16 +156,30 @@ private fun ModelSettingsPreview() {
     val p = LocalYedu.current
     var installed by rememberSaveable { mutableStateOf<List<String>>(arrayListOf("Chinese segmenter")) }
     var pending by rememberSaveable { mutableStateOf<String?>(null) }
+    var failed by rememberSaveable { mutableStateOf<String?>(null) }
+    var interrupt by rememberSaveable { mutableStateOf(false) }
     var progress by rememberSaveable { mutableFloatStateOf(0f) }
     LaunchedEffect(pending) {
         pending?.let { model ->
             while (progress < 1f) {
                 delay(110)
                 progress = (progress + .1f).coerceAtMost(1f)
+                if (interrupt && progress >= .5f) {
+                    interrupt = false
+                    failed = model
+                    pending = null
+                    return@LaunchedEffect
+                }
             }
+            interrupt = false
             installed = ArrayList(installed + model)
             pending = null
         }
+    }
+    val start: (String) -> Unit = {
+        progress = 0f
+        failed = null
+        pending = it
     }
     SectionHeading("Sample models")
     Text("${installed.size} sample models available", color = p.muted)
@@ -179,27 +192,23 @@ private fun ModelSettingsPreview() {
                     LinearProgressIndicator(progress = { progress }, modifier = Modifier.fillMaxWidth())
                     TextButton(onClick = { pending = null }) { Text("Cancel download") }
                 }
+                failed == model -> {
+                    OperationStatus("Sample download interrupted. Retry to finish downloading.", failed = true)
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        TextButton(onClick = { start(model) }) { Text("Retry download") }
+                        TextButton(onClick = { failed = null }) { Text("Dismiss") }
+                    }
+                }
                 model in installed -> TextButton(onClick = { installed = ArrayList(installed - model) }) { Text("Remove sample model") }
                 else -> TextButton(
                     enabled = pending == null,
-                    onClick = { progress = 0f; pending = model },
+                    onClick = { start(model) },
                 ) { Text("Download sample model") }
             }
         }
         HorizontalDivider(color = p.border)
     }
-}
-
-@Composable
-private fun ShortcutPreview() {
-    val p = LocalYedu.current
-    var arrows by rememberSaveable { mutableStateOf(true) }
-    SectionHeading("Sample keyboard preset")
-    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        FilterChip(arrows, { arrows = true }, { Text("Arrow keys") })
-        FilterChip(!arrows, { arrows = false }, { Text("Page keys") })
+    if (pending == null) {
+        AnalysisCheckRow("Interrupt the next sample download", null, interrupt) { interrupt = it }
     }
-    Text(if (arrows) "Previous page · Left arrow" else "Previous page · Page Up", color = p.muted)
-    Text(if (arrows) "Next page · Right arrow" else "Next page · Page Down", color = p.muted)
-    Text("Return from preview · Android Back", color = p.muted)
 }

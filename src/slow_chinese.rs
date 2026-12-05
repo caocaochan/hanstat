@@ -2,7 +2,7 @@
 
 mod epub;
 
-pub(crate) const EPUB_ID_PREFIX: &str = "urn:hanstat:slow-chinese:";
+pub(crate) use hanstat_reading_core::epub::SLOW_CHINESE_ID_PREFIX as EPUB_ID_PREFIX;
 
 use crate::App;
 use eframe::egui;

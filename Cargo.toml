@@ -1,6 +1,6 @@
 [package]
 name = "hanstat"
-version = "2026.1205.7"
+version = "2026.1205.8"
 edition = "2024"
 description = "Reading and vocabulary analysis for Chinese and Korean EPUB and TXT files"
 license = "MIT OR Apache-2.0"
@@ -8,6 +8,11 @@ repository = "https://github.com/caocaochan/hanstat"
 readme = "README.md"
 keywords = ["chinese", "epub", "word-segmentation", "text-analysis", "hsk"]
 default-run = "hanstat"
+
+[workspace]
+members = ["crates/android-reader", "crates/reading-core"]
+default-members = ["."]
+resolver = "3"
 
 [[bin]]
 name = "hanstat"
@@ -30,6 +35,7 @@ ego-tree = "0.11"
 egui_extras = { version = "0.37.0", features = ["datepicker", "serde"] }
 encoding_rs = "0.8.44"
 flate2 = { version = "1.1.11", default-features = false, features = ["zlib-rs"] }
+hanstat-reading-core = { path = "crates/reading-core" }
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
 jieba-rs = "0.11.0"
 # Library user columns of dates: the day type of egui_extras' date picker.

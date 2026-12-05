@@ -3,6 +3,7 @@ package io.github.caocaochan.hanstat
 import android.annotation.SuppressLint
 import android.content.Context
 import android.content.res.Resources
+import android.graphics.Canvas
 import android.util.Base64
 import android.view.ActionMode
 import android.view.GestureDetector
@@ -15,7 +16,6 @@ import android.webkit.WebViewClient
 import androidx.compose.foundation.layout.Box
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.key
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
@@ -47,8 +47,10 @@ internal fun ReaderViewport(
     match: IntRange?,
     savedHighlights: List<IntRange>,
     spokenHighlight: IntRange?,
+    vocabulary: VocabularyOverlay,
     layout: ReaderLayout,
     palette: YeduPalette,
+    performance: ReaderPerformance,
     onPage: (ReaderPage) -> Unit,
     onSelection: (ViewportSelection) -> Unit,
     onBlankTap: (() -> Unit)?,
@@ -67,19 +69,20 @@ internal fun ReaderViewport(
         return
     }
     val textSize = layout.fontSize.toInt() * LocalDensity.current.fontScale
-    val illustration = chapter.fullPageIllustration
     val resources = LocalResources.current
-    val image = key(illustration) {
-        val encoded by produceState<String?>(null, illustration, resources) {
-            if (illustration != null) {
-                value = withContext(Dispatchers.IO) { resources.encodeIllustration(illustration) }
-            }
+    val source = remember(language, chapter, match, textSize, layout, palette) {
+        ReaderDocument(language, chapter, match, textSize, layout, palette)
+    }
+    val prepared by produceState<Pair<ReaderDocument, String>?>(null, source, pager, resources) {
+        val illustration = source.chapter.fullPageIllustration?.let {
+            withContext(Dispatchers.IO) { resources.encodeIllustration(it) }
         }
-        encoded
+        val html = withContext(Dispatchers.Default) {
+            readerHtml(source.language, source.chapter, source.match, source.textSize, source.layout, source.palette, pager, illustration)
+        }
+        value = source to html
     }
-    val html = remember(language, chapter, match, textSize, layout, palette, pager, image) {
-        readerHtml(language, chapter, match, textSize, layout, palette, pager, image)
-    }
+    val html = prepared?.takeIf { it.first == source }?.second
     AndroidView(
         factory = ::ChapterWebView,
         modifier = modifier,
@@ -89,11 +92,22 @@ internal fun ReaderViewport(
             view.onSelection = onSelection
             view.onBlankTap = onBlankTap
             view.onPageSwipe = onPageSwipe
+            view.performance = performance
             view.setBackgroundColor(palette.base.toArgb())
-            view.show(html, offset, savedHighlights, spokenHighlight)
+            if (html != null) view.show(html, offset, savedHighlights, spokenHighlight, vocabulary)
+            else view.pausePage()
         },
     )
 }
+
+private data class ReaderDocument(
+    val language: BookLanguage,
+    val chapter: ReaderChapter,
+    val match: IntRange?,
+    val textSize: Float,
+    val layout: ReaderLayout,
+    val palette: YeduPalette,
+)
 
 // Resources.openRawResource also accepts file-backed drawables such as the shared WebP artwork.
 @SuppressLint("ResourceType")
@@ -108,31 +122,36 @@ private class ChapterWebView(context: Context) : WebView(context) {
     var onSelection: (ViewportSelection) -> Unit = {}
     var onBlankTap: (() -> Unit)? = null
     var onPageSwipe: (Boolean) -> Unit = {}
+    var performance: ReaderPerformance? = null
     private var document: String? = null
     private var documentVersion = 0
     private val readerUrl get() = "https://reader.yedu.invalid/$documentVersion/"
     private var ready = false
+    private var presenting = false
     private var offset = 0
     private var savedHighlights = emptyList<IntRange>()
     private var spokenHighlight: IntRange? = null
+    private var vocabularyHighlights = VocabularyOverlay()
     private var request = 0
+    private var drawnRequest = 0
+    private var drawTrace: Int? = null
     private var selectionMode: ActionMode? = null
     private val gestures = GestureDetector(context, object : GestureDetector.SimpleOnGestureListener() {
         override fun onDown(event: MotionEvent) = true
 
         override fun onSingleTapUp(event: MotionEvent): Boolean {
-            if (onBlankTap == null || !ready || selectionMode != null || width == 0 || height == 0) return false
+            if (onBlankTap == null || !ready || !presenting || selectionMode != null || width == 0 || height == 0) return false
             val x = event.x / width
             val y = event.y / height
             val version = documentVersion
             evaluateJavascript("isBlankReaderTap($x, $y)") { result ->
-                if (ready && documentVersion == version && result == "true") onBlankTap?.invoke()
+                if (ready && presenting && documentVersion == version && result == "true") onBlankTap?.invoke()
             }
             return true
         }
 
         override fun onFling(start: MotionEvent?, end: MotionEvent, velocityX: Float, velocityY: Float): Boolean {
-            if (start == null || !ready || selectionMode != null) return false
+            if (start == null || !ready || !presenting || selectionMode != null) return false
             val distance = end.x - start.x
             val verticalDistance = abs(end.y - start.y)
             if (abs(distance) < width * 0.16f || abs(distance) < 1.5f * verticalDistance) return false
@@ -163,12 +182,15 @@ private class ChapterWebView(context: Context) : WebView(context) {
         }
     }
 
-    fun show(html: String, sourceOffset: Int, highlights: List<IntRange>, spoken: IntRange?) {
+    fun show(html: String, sourceOffset: Int, highlights: List<IntRange>, spoken: IntRange?, vocabulary: VocabularyOverlay) {
+        val resumed = !presenting
+        presenting = true
         val moved = offset != sourceOffset
-        val highlightsChanged = savedHighlights != highlights || spokenHighlight != spoken
+        val highlightsChanged = savedHighlights != highlights || spokenHighlight != spoken || vocabularyHighlights != vocabulary
         offset = sourceOffset
         savedHighlights = highlights
         spokenHighlight = spoken
+        vocabularyHighlights = vocabulary
         if (document != html) {
             selectionMode?.finish()
             ready = false
@@ -176,19 +198,29 @@ private class ChapterWebView(context: Context) : WebView(context) {
             documentVersion++
             loadDataWithBaseURL(readerUrl, html, "text/html", "UTF-8", null)
         } else {
-            if (moved) {
+            if (moved || resumed) {
                 selectionMode?.finish()
                 showPage()
             }
-            if (highlightsChanged) showHighlights()
+            if (highlightsChanged || resumed) showHighlights()
         }
+    }
+
+    fun pausePage() {
+        if (!presenting) return
+        presenting = false
+        request++
+        selectionMode?.finish()
     }
 
     private fun showHighlights() {
         if (!ready) return
-        val saved = savedHighlights.joinToString(prefix = "[", postfix = "]") { "[${it.first},${it.last + 1}]" }
-        val spoken = spokenHighlight?.let { "[[${it.first},${it.last + 1}]]" } ?: "[]"
-        evaluateJavascript("showReaderHighlights($saved, $spoken)", null)
+        val saved = savedHighlights.toReaderRanges()
+        val spoken = listOfNotNull(spokenHighlight).toReaderRanges()
+        val vocabulary = vocabularyHighlights.ranges.entries.joinToString(prefix = "{", postfix = "}") { (kind, spans) ->
+            "\"${kind.wireName}\":${spans.toReaderRanges()}"
+        }
+        evaluateJavascript("showReaderHighlights($saved,$spoken,\"${vocabularyHighlights.decoration.wireName}\",$vocabulary)", null)
     }
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
@@ -199,15 +231,25 @@ private class ChapterWebView(context: Context) : WebView(context) {
     // WebView handles text clicks. The reader exposes the fullscreen action through Compose semantics.
     @SuppressLint("ClickableViewAccessibility")
     override fun onTouchEvent(event: MotionEvent): Boolean {
+        if (!presenting) return false
         gestures.onTouchEvent(event)
         return super.onTouchEvent(event)
     }
 
+    override fun onDraw(canvas: Canvas) {
+        super.onDraw(canvas)
+        drawTrace?.let { trace ->
+            if (presenting && drawnRequest == request) performance?.finish(trace)
+            drawTrace = null
+        }
+    }
+
     private fun showPage() {
-        if (!ready || width == 0 || height == 0) return
+        if (!ready || !presenting || width == 0 || height == 0) return
         val current = ++request
+        val trace = performance?.pendingId
         evaluateJavascript("showReaderPage($offset)") { result ->
-            if (!ready || request != current || result == null || result == "null") return@evaluateJavascript
+            if (!ready || !presenting || request != current || result == null || result == "null") return@evaluateJavascript
             val page = JSONArray(result)
             onPage(ReaderPage(
                 firstIndex = page.getInt(0),
@@ -217,6 +259,16 @@ private class ChapterWebView(context: Context) : WebView(context) {
                 previous = page.optInt(4, -1).takeIf { it >= 0 },
                 next = page.optInt(5, -1).takeIf { it >= 0 },
             ))
+            if (trace != null) {
+                postVisualStateCallback(current.toLong(), object : VisualStateCallback() {
+                    override fun onComplete(requestId: Long) {
+                        if (current != request || !presenting) return
+                        drawnRequest = current
+                        drawTrace = trace
+                        invalidate()
+                    }
+                })
+            }
         }
     }
 
@@ -268,6 +320,9 @@ private class ChapterWebView(context: Context) : WebView(context) {
     }
 }
 
+private fun List<IntRange>.toReaderRanges(): String =
+    joinToString(prefix = "[", postfix = "]") { "[${it.first},${it.last + 1}]" }
+
 private fun readerHtml(
     language: BookLanguage, chapter: ReaderChapter, match: IntRange?,
     fontSize: Float, layout: ReaderLayout,
@@ -297,6 +352,18 @@ private fun readerHtml(
     }
     val flowClass = if (layout.vertical && illustration == null) "vertical" else ""
     val spreadMinWidth = maxOf(720, ceil(32 * fontSize).toInt() + 48 + 2 * layout.margins.horizontal)
+    val vocabCss = VocabularyMark.entries.joinToString("\n") { mark ->
+        val color = when (mark) {
+            VocabularyMark.Unseen -> palette.red
+            VocabularyMark.Card -> palette.mauve
+            VocabularyMark.Known -> palette.teal
+        }
+        val rule = "::highlight(${mark.wireName})"
+        """
+        :root[data-vocabulary-decoration=underline] $rule { text-decoration: underline ${color.cssHexWithAlpha()}; }
+        :root[data-vocabulary-decoration=background] $rule { background-color: ${color.copy(alpha = 0.26f).cssHexWithAlpha()}; }
+        """.trimIndent()
+    }
     return """
         <!doctype html><html lang="${language.tag}"><head><meta charset="utf-8">
         <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -323,6 +390,7 @@ private fun readerHtml(
             mark { color: ${palette.text.cssHex()}; background: ${palette.accent.copy(alpha = 0.28f).cssHexWithAlpha()}; }
             ::highlight(saved-passages) { background-color: ${palette.teal.copy(alpha = 0.28f).cssHexWithAlpha()}; }
             ::highlight(spoken-sentence) { background-color: ${palette.mauve.copy(alpha = 0.34f).cssHexWithAlpha()}; }
+            $vocabCss
         </style></head>
         <body><main id="viewport" class="$viewportClass"><article id="flow" class="$flowClass">
         $contents</article></main>

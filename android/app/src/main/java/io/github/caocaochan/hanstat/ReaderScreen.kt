@@ -1,5 +1,6 @@
 package io.github.caocaochan.hanstat
 
+import android.view.KeyEvent
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
@@ -28,12 +29,15 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -55,17 +59,17 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 
 // Offsets in the preview are UTF-16 indices in the chapter's paragraph text.
 internal data class ReaderPosition(val chapter: Int, val offset: Int = 0)
 
 private enum class ReaderPanel {
     Contents, Find, Appearance, Actions, Selection, Lookup, SavedItems, SavedItem, Note, RemoveSavedItem, Quote,
-    Novel, Backlog, Playback, Translation, Session, Theme, Anki,
+    Novel, Backlog, Playback, Translation, Session, Theme, VocabularyHighlights, Anki,
 }
-private data class SearchHit(val position: ReaderPosition, val excerpt: String)
-
 private val PositionSaver = listSaver<ReaderPosition?, Int>(
     save = { it?.let { listOf(it.chapter, it.offset) } ?: emptyList() },
     restore = { if (it.isEmpty()) null else ReaderPosition(it[0], it[1]) },
@@ -79,9 +83,14 @@ internal fun ReaderScreen(
     fullscreen: Boolean,
     tapToToggle: Boolean,
     defaultVertical: Boolean,
+    keyInput: ReaderKeyInput,
+    shortcuts: ReaderKeymap,
+    performance: ReaderPerformance,
     knownWords: Set<String>,
     onKnownWord: (PreviewWord, Boolean) -> Unit,
     cards: List<PreviewAnkiCard>,
+    ankiAccess: AnkiPreviewAccess,
+    onAnkiAccess: (AnkiPreviewAccess) -> Unit,
     onAddCard: (PreviewAnkiCard) -> Unit,
     onFullscreen: (Boolean) -> Unit,
     onTapToToggle: (Boolean) -> Unit,
@@ -94,6 +103,8 @@ internal fun ReaderScreen(
     var matchLength by rememberSaveable { mutableStateOf(0) }
     var panel by rememberSaveable { mutableStateOf<ReaderPanel?>(null) }
     var layout by rememberSaveable(stateSaver = ReaderLayoutSaver) { mutableStateOf(ReaderLayout(vertical = defaultVertical)) }
+    var vocabMode by rememberSaveable { mutableStateOf(VocabularyHighlightMode.Off) }
+    var vocabDecoration by rememberSaveable { mutableStateOf(VocabularyDecoration.Underline) }
     var theme by rememberSaveable { mutableStateOf(ReaderTheme.FollowApp) }
     var pageColor by rememberSaveable { mutableStateOf("#F6EEE3") }
     var textColor by rememberSaveable { mutableStateOf("#302723") }
@@ -108,13 +119,19 @@ internal fun ReaderScreen(
     var quoteReturn by rememberSaveable { mutableStateOf(ReaderPanel.Selection) }
     var quoteText by rememberSaveable { mutableStateOf("") }
     var quoteChapter by rememberSaveable { mutableStateOf("") }
+    var quoteOptions by rememberSaveable { mutableStateOf(QuoteOptions()) }
     var cardText by rememberSaveable { mutableStateOf("") }
     var cardReturn by rememberSaveable { mutableStateOf(ReaderPanel.Selection) }
     var selectedText by rememberSaveable { mutableStateOf("") }
     var selectionPosition by rememberSaveable(stateSaver = PositionSaver) { mutableStateOf<ReaderPosition?>(null) }
     var selectionEnd by rememberSaveable { mutableStateOf(0) }
     var query by rememberSaveable { mutableStateOf("") }
-    val sentences by remember(book) { lazy { book.readerSentences() } }
+    var loadSentences by rememberSaveable { mutableStateOf(false) }
+    var modeLocation by rememberSaveable(stateSaver = PositionSaver) { mutableStateOf<ReaderPosition?>(null) }
+    val preparedSentences by produceState<List<ReaderSentence>?>(null, book, loadSentences) {
+        if (loadSentences) value = withContext(Dispatchers.Default) { book.readerSentences() }
+    }
+    val sentences = preparedSentences.orEmpty()
     var novelIndex by rememberSaveable { mutableIntStateOf(-1) }
     var novelHistory by rememberSaveable { mutableStateOf(intArrayOf()) }
     var playbackIndex by rememberSaveable { mutableIntStateOf(-1) }
@@ -139,6 +156,7 @@ internal fun ReaderScreen(
     }
     val spoken = if (playbackStarted) sentences.getOrNull(playbackIndex) else null
     var page by remember(visible, layout) { mutableStateOf<ReaderPage?>(null) }
+    val wordMarks = vocabularyOverlay(entry, book.language, vocabMode, vocabDecoration, knownWords, cards, page)
     val startOfPage = visible.copy(offset = page?.start ?: visible.offset)
     val match = searchHit?.takeIf { it.chapter == visible.chapter }?.offset?.let { it until it + matchLength }
     val previous = page?.let {
@@ -171,6 +189,7 @@ internal fun ReaderScreen(
         if (peek == null) onProgress(target) else peek = target
     }
     val turnPage: (ReaderPosition) -> Unit = { target ->
+        performance.begin("Yedu.reader.turn")
         if (peek == null) pageTurns++
         playing = false
         move(target)
@@ -209,13 +228,26 @@ internal fun ReaderScreen(
             peek = sentence.position
         }
     }
-    val openPlayback: (ReaderPosition) -> Unit = { location ->
-        playbackIndex = sentences.near(location)
-        panel = ReaderPanel.Playback
+    val openMode: (ReaderPanel, ReaderPosition) -> Unit = { mode, location ->
+        loadSentences = true
+        modeLocation = location
+        panel = mode
     }
-    val openTranslation: (ReaderPosition) -> Unit = { location ->
-        translationIndex = sentences.near(location)
-        panel = ReaderPanel.Translation
+    LaunchedEffect(preparedSentences, modeLocation, panel) {
+        val location = modeLocation ?: return@LaunchedEffect
+        if (panel == null) {
+            modeLocation = null
+            return@LaunchedEffect
+        }
+        val ready = preparedSentences ?: return@LaunchedEffect
+        val index = ready.near(location)
+        when (panel) {
+            ReaderPanel.Novel -> openNovelCard(index)
+            ReaderPanel.Playback -> playbackIndex = index
+            ReaderPanel.Translation -> translationIndex = index
+            else -> Unit
+        }
+        modeLocation = null
     }
     LaunchedEffect(lifecycle, panel, peek != null) {
         if (panel == null && peek == null) {
@@ -238,6 +270,30 @@ internal fun ReaderScreen(
     }
 
     val toggleControls = { onFullscreen(!fullscreen) }
+    DisposableEffect(keyInput) {
+        onDispose {
+            keyInput.handle = null
+            performance.cancel()
+        }
+    }
+    SideEffect {
+        keyInput.handle = keyHandler@{ event ->
+            if (panel != null) return@keyHandler false
+            val command = shortcuts.entries.firstOrNull { (_, key) -> key?.matches(event) == true }?.key
+                ?: return@keyHandler false
+            if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
+                when (command) {
+                    ReaderCommand.Previous -> previous?.let(turnPage)
+                    ReaderCommand.Next -> next?.let(turnPage)
+                    ReaderCommand.Find -> panel = ReaderPanel.Find
+                    ReaderCommand.Contents -> panel = ReaderPanel.Contents
+                    ReaderCommand.Saved -> panel = ReaderPanel.SavedItems
+                    ReaderCommand.Controls -> toggleControls()
+                }
+            }
+            true
+        }
+    }
     val overlayControls = tapToToggle || fullscreen
     val slide = animateFloatAsState(if (fullscreen) 1f else 0f, tween(180), label = "Reader controls")
     BackHandler(enabled = fullscreen || peek != null) {
@@ -279,8 +335,10 @@ internal fun ReaderScreen(
                 match = match,
                 savedHighlights = highlights,
                 spokenHighlight = spoken?.takeIf { it.position.chapter == visible.chapter }?.range,
+                vocabulary = wordMarks,
                 layout = layout,
                 palette = pagePalette,
+                performance = performance,
                 onPage = { measured ->
                     page = measured
                     if (visible.offset == Int.MAX_VALUE) move(visible.copy(offset = measured.start))
@@ -365,45 +423,53 @@ internal fun ReaderScreen(
 
     val activePanel = panel ?: return
     ModalBottomSheet(onDismissRequest = { panel = null }) {
+        when (activePanel) {
+            ReaderPanel.Contents -> {
+                ReaderContents(book, position.chapter) { chapter ->
+                    clearPeek()
+                    peek = ReaderPosition(chapter)
+                    panel = null
+                }
+                return@ModalBottomSheet
+            }
+            ReaderPanel.Find -> {
+                ReaderFind(book, query, { query = it }) { found, length ->
+                    stopPlayback()
+                    savedPreviewLabel = null
+                    peek = found
+                    searchHit = found
+                    matchLength = length
+                    panel = null
+                }
+                return@ModalBottomSheet
+            }
+            else -> Unit
+        }
         Column(
             Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(start = 22.dp, end = 22.dp, bottom = 22.dp),
             verticalArrangement = Arrangement.spacedBy(9.dp),
         ) {
+            if (activePanel in listOf(ReaderPanel.Novel, ReaderPanel.Backlog, ReaderPanel.Playback, ReaderPanel.Translation)) {
+                if (preparedSentences == null || modeLocation != null) {
+                    Text("Preparing sample text…", color = p.muted)
+                    return@Column
+                }
+                if (sentences.isEmpty()) {
+                    Text("There are no sentences in this book.", color = p.muted)
+                    return@Column
+                }
+            }
             when (activePanel) {
-                ReaderPanel.Contents -> {
-                    SectionHeading("Contents")
-                    book.chapters.forEachIndexed { index, item ->
-                        ActionRow(item.title, if (index == position.chapter) "Current chapter" else null) {
-                            clearPeek()
-                            peek = ReaderPosition(index)
-                            panel = null
-                        }
-                    }
-                }
-                ReaderPanel.Find -> {
-                    SectionHeading("Find in book")
-                    OutlinedTextField(query, { query = it }, Modifier.fillMaxWidth(), singleLine = true, label = { Text("Search text") })
-                    val term = query.trim()
-                    if (term.isNotEmpty()) {
-                        val hits = remember(book, term) { book.search(term) }
-                        if (hits.isEmpty()) Text("No matches", color = p.muted)
-                        hits.forEach { hit ->
-                            ActionRow(book.chapters[hit.position.chapter].title, hit.excerpt) {
-                                stopPlayback()
-                                savedPreviewLabel = null
-                                peek = hit.position
-                                searchHit = hit.position
-                                matchLength = term.length
-                                panel = null
-                            }
-                        }
-                    }
-                }
+                ReaderPanel.Contents, ReaderPanel.Find -> Unit
                 ReaderPanel.Appearance -> {
                     ReadingAppearancePanel(
                         layout, { layout = it }, theme, { panel = ReaderPanel.Theme }, tapToToggle, onTapToToggle,
                     )
+                    ActionRow("Vocabulary highlighting", vocabMode.label) { panel = ReaderPanel.VocabularyHighlights }
                 }
+                ReaderPanel.VocabularyHighlights -> VocabularyHighlightPanel(
+                    vocabMode, vocabDecoration, { vocabMode = it }, { vocabDecoration = it },
+                ) { panel = ReaderPanel.Appearance }
                 ReaderPanel.Theme -> ReaderThemePanel(
                     theme, pageColor, textColor, entry.paragraphs.firstOrNull()?.take(65) ?: entry.title, { theme = it },
                     onColors = { paper, ink ->
@@ -444,9 +510,9 @@ internal fun ReaderScreen(
                     }
                     ActionRow("Saved passages and bookmarks", glyph = Glyph.Books) { panel = ReaderPanel.SavedItems }
                     if (entry.paragraphs.isNotEmpty()) {
-                        ActionRow("Visual Novel") { openNovelCard(sentences.near(visible)) }
-                        ActionRow("Read aloud", glyph = Glyph.Play) { openPlayback(visible) }
-                        ActionRow("Translate this sentence") { openTranslation(visible) }
+                        ActionRow("Visual Novel") { openMode(ReaderPanel.Novel, visible) }
+                        ActionRow("Read aloud", glyph = Glyph.Play) { openMode(ReaderPanel.Playback, visible) }
+                        ActionRow("Translate this sentence") { openMode(ReaderPanel.Translation, visible) }
                     }
                     ActionRow("Reading session", glyph = Glyph.Today) { panel = ReaderPanel.Session }
                 }
@@ -481,8 +547,8 @@ internal fun ReaderScreen(
                         }
                         ActionRow("Create Anki card") { openAnkiCard(selectedText, ReaderPanel.Selection) }
                         if (entry.paragraphs.isNotEmpty()) {
-                            ActionRow("Read aloud from here", glyph = Glyph.Play) { openPlayback(location) }
-                            ActionRow("Translate sentence") { openTranslation(location) }
+                            ActionRow("Read aloud from here", glyph = Glyph.Play) { openMode(ReaderPanel.Playback, location) }
+                            ActionRow("Translate sentence") { openMode(ReaderPanel.Translation, location) }
                         }
                     }
                 }
@@ -568,8 +634,10 @@ internal fun ReaderScreen(
                         ) { Text("Remove") }
                     }
                 }
-                ReaderPanel.Quote -> QuoteExportPanel(quoteText, book, quoteChapter, pagePalette) { panel = quoteReturn }
-                ReaderPanel.Anki -> AnkiCardPreview(cardText, book, cards, onAddCard) { panel = cardReturn }
+                ReaderPanel.Quote -> QuoteExportPanel(
+                    quoteText, book, quoteChapter, pagePalette, layout, quoteOptions, { quoteOptions = it },
+                ) { panel = quoteReturn }
+                ReaderPanel.Anki -> AnkiCardPreview(cardText, book, cards, ankiAccess, onAnkiAccess, onAddCard) { panel = cardReturn }
                 ReaderPanel.Novel -> sentences.getOrNull(novelIndex)?.let { sentence ->
                     VisualNovelCard(
                         sentence, book.chapters[sentence.position.chapter].title, novelIndex, sentences.size,
@@ -634,20 +702,5 @@ private fun SlidingReaderControls(
             }.then(backdrop).then(accessibility),
             content = content,
         )
-    }
-}
-
-private fun LibraryBook.search(term: String): List<SearchHit> = buildList {
-    chapters.forEachIndexed { chapter, entry ->
-        entry.forEachParagraph { _, start, paragraph ->
-            var found = paragraph.indexOf(term, ignoreCase = true)
-            while (found >= 0) {
-                val excerptStart = (found - 18).coerceAtLeast(0)
-                val excerptEnd = (found + term.length + 36).coerceAtMost(paragraph.length)
-                val excerpt = paragraph.substring(excerptStart, excerptEnd)
-                add(SearchHit(ReaderPosition(chapter, start + found), excerpt))
-                found = paragraph.indexOf(term, startIndex = found + term.length, ignoreCase = true)
-            }
-        }
     }
 }
