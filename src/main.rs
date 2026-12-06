@@ -30,6 +30,7 @@ use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use std::sync::{Arc, Mutex};
 
 mod analysis_view;
+mod android_lan;
 mod android_sync_preview;
 mod book_import;
 mod book_series;
@@ -992,6 +993,7 @@ struct App {
     /// Files being checked for Library title matches, or waiting for the user
     /// to decide whether to replace matching books.
     pending_open: Option<PendingOpen>,
+    android_lan: Option<android_lan::Dialog>,
     /// Files being opened, sorted on a thread into Korean books (added to
     /// the Library at once, not analysed) and the rest.
     /// Sort column and direction (descending) of the Characters, Words,
@@ -1927,6 +1929,7 @@ impl Default for App {
             frame_pacer: startup::FramePacer::default(),
             reset_stats: false,
             pending_open: None,
+            android_lan: None,
             char_sort: (CharCol::Rank, false),
             word_sort: (WordCol::Rank, false),
             section_sort: (SectionCol::Index, false),
@@ -8072,6 +8075,7 @@ mod tests {
                 spine: spine as u32,
                 offset: 0,
                 saved: 42,
+                source: None,
             },
         };
         assert!(

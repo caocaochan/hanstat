@@ -8,7 +8,7 @@
 
 use crate::extract::{self, EncodingChoice, LanguageChoice, SectionKind};
 use std::collections::HashMap;
-use std::io::{Cursor, Read};
+use std::io::{BufReader, Cursor, Read, Seek, SeekFrom};
 use std::sync::Mutex;
 
 pub const SLOW_CHINESE_ID_PREFIX: &str = "urn:hanstat:slow-chinese:";
@@ -30,8 +30,11 @@ struct TextBook {
     chapters: Vec<(Vec<String>, bool)>,
 }
 
+trait ZipReader: Read + Seek + Send {}
+impl<T: Read + Seek + Send> ZipReader for T {}
+
 enum Files {
-    Zip(Mutex<zip::ZipArchive<Cursor<Vec<u8>>>>),
+    Zip(Mutex<zip::ZipArchive<Box<dyn ZipReader>>>),
     /// A plain-text book's chapters, turned into XHTML on demand.
     Text(TextBook),
 }
@@ -50,6 +53,10 @@ pub struct Epub {
     names: HashMap<String, String>,
     pub title: String,
     pub author: String,
+    /// EPUB language metadata, retained for reader typography.
+    pub language: Option<String>,
+    pub cover: Option<String>,
+    pub text_encoding: Option<&'static str>,
     /// Content documents in reading order (ZIP paths), linear ones only.
     pub spine: Vec<String>,
     pub toc: Vec<TocEntry>,
@@ -61,6 +68,7 @@ pub struct Epub {
     pub korean: bool,
     /// EPUB 3 media overlay document keyed by its spine document.
     pub overlays: HashMap<String, String>,
+    entry_limit: Option<u64>,
 }
 
 impl Epub {
@@ -85,8 +93,57 @@ impl Epub {
                 &bytes, &stem, encoding, language,
             ));
         }
-        let zip =
-            zip::ZipArchive::new(Cursor::new(bytes)).map_err(|e| format!("Not an EPUB: {e}"))?;
+        let mut epub = Self::from_zip(Box::new(Cursor::new(bytes)), None)?;
+        epub.korean = language.korean(epub.korean);
+        if epub.title.is_empty()
+            && let Some(stem) = path.file_stem()
+        {
+            epub.title = stem.to_string_lossy().trim().to_owned();
+        }
+        Ok(epub)
+    }
+
+    /// Open an imported book without retaining a second in-memory copy of its EPUB.
+    pub fn open_bounded(
+        path: &std::path::Path,
+        encoding: EncodingChoice,
+        language: LanguageChoice,
+    ) -> Result<Epub, String> {
+        const MAX_EPUB: u64 = 128 * 1024 * 1024;
+        const MAX_TXT: u64 = 16 * 1024 * 1024;
+        const MAX_ENTRY: u64 = 8 * 1024 * 1024;
+        let file = std::fs::File::open(path).map_err(|e| format!("Cannot read book: {e}"))?;
+        let size = file.metadata().map_err(|e| e.to_string())?.len();
+        let mut file = BufReader::new(file);
+        let mut magic = [0; 4];
+        let is_zip = file.read_exact(&mut magic).is_ok() && magic == *b"PK\x03\x04";
+        let epub_ext = path
+            .extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case("epub"));
+        file.seek(SeekFrom::Start(0)).map_err(|e| e.to_string())?;
+        if is_zip || epub_ext {
+            if size > MAX_EPUB {
+                return Err("The EPUB exceeds the 128 MiB import limit".into());
+            }
+            let mut epub = Self::from_zip(Box::new(file), Some(MAX_ENTRY))?;
+            epub.korean = language.korean(epub.korean);
+            return Ok(epub);
+        }
+        let mut bytes = Vec::new();
+        file.take(MAX_TXT + 1)
+            .read_to_end(&mut bytes)
+            .map_err(|e| e.to_string())?;
+        if bytes.len() as u64 > MAX_TXT {
+            return Err("The TXT exceeds the 16 MiB import limit".into());
+        }
+        if bytes.is_empty() {
+            return Err("The text file is empty".into());
+        }
+        Ok(Self::from_text_with_input(&bytes, "", encoding, language))
+    }
+
+    fn from_zip(reader: Box<dyn ZipReader>, entry_limit: Option<u64>) -> Result<Self, String> {
+        let zip = zip::ZipArchive::new(reader).map_err(|e| format!("Not an EPUB: {e}"))?;
         let names = zip
             .file_names()
             .filter_map(|n| n.ok())
@@ -97,20 +154,18 @@ impl Epub {
             names,
             title: String::new(),
             author: String::new(),
+            language: None,
+            cover: None,
+            text_encoding: None,
             spine: Vec::new(),
             toc: Vec::new(),
             duchinese: false,
             slow_chinese: false,
             korean: false,
             overlays: HashMap::new(),
+            entry_limit,
         };
         epub.read_package()?;
-        epub.korean = language.korean(epub.korean);
-        if epub.title.is_empty()
-            && let Some(stem) = path.file_stem()
-        {
-            epub.title = stem.to_string_lossy().trim().to_owned();
-        }
         Ok(epub)
     }
 
@@ -121,8 +176,19 @@ impl Epub {
             Files::Zip(zip) => {
                 let mut zip = zip.lock().unwrap_or_else(|e| e.into_inner());
                 let mut f = zip.by_name(real).ok()?;
-                let mut v = Vec::with_capacity(f.size() as usize);
-                f.read_to_end(&mut v).ok()?;
+                let mut v = Vec::new();
+                if let Some(limit) = self.entry_limit {
+                    if f.size() > limit {
+                        return None;
+                    }
+                    f.take(limit + 1).read_to_end(&mut v).ok()?;
+                    if v.len() as u64 > limit {
+                        return None;
+                    }
+                } else {
+                    v.reserve(f.size() as usize);
+                    f.read_to_end(&mut v).ok()?;
+                }
                 Some(v)
             }
             Files::Text(tb) => {
@@ -149,7 +215,7 @@ impl Epub {
         language: LanguageChoice,
     ) -> Epub {
         const PART_CHARS: usize = 20_000;
-        let book = extract::txt::load(bytes, encoding);
+        let (book, decoded_as) = extract::txt::load_with_encoding(bytes, encoding);
         let korean = language.korean(book.korean);
         let title = stem.trim().to_owned();
         let mut chapters: Vec<(Vec<String>, bool)> = Vec::new();
@@ -210,12 +276,16 @@ impl Epub {
             names,
             title,
             author: String::new(),
+            language: None,
+            cover: None,
+            text_encoding: Some(decoded_as.name()),
             spine,
             toc,
             duchinese: false,
             slow_chinese: false,
             korean,
             overlays: HashMap::new(),
+            entry_limit: None,
         }
     }
 
@@ -283,6 +353,23 @@ impl Epub {
                 );
             }
         }
+        self.cover = manifest
+            .values()
+            .find(|(_, media, props)| {
+                media.starts_with("image/") && props.split_whitespace().any(|p| p == "cover-image")
+            })
+            .or_else(|| {
+                let id = doc
+                    .descendants()
+                    .find(|n| {
+                        n.tag_name().name() == "meta" && n.attribute("name") == Some("cover")
+                    })?
+                    .attribute("content")?;
+                manifest
+                    .get(id)
+                    .filter(|(_, media, _)| media.starts_with("image/"))
+            })
+            .map(|(path, _, _)| path.clone());
         for n in doc.descendants().filter(|n| n.tag_name().name() == "item") {
             if let Some((page, _, _)) = n.attribute("id").and_then(|id| manifest.get(id))
                 && let Some((smil, "application/smil+xml", _)) =
@@ -316,6 +403,7 @@ impl Epub {
             })
             .filter_map(|n| n.text())
             .collect();
+        self.language = langs.first().map(|lang| lang.trim().to_owned());
         self.korean =
             extract::epub::is_korean(langs, self.spine.iter().filter_map(|p| self.read_text(p)));
         let index: HashMap<&str, usize> = self

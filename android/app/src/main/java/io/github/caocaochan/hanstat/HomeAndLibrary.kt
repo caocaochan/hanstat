@@ -123,7 +123,7 @@ private fun ContinueCard(book: LibraryBook, position: ReaderPosition?, onContinu
                 book.chapters.getOrNull(position?.chapter ?: 0)?.let { chapter ->
                     Text(chapter.title, color = p.text, style = MaterialTheme.typography.bodyMedium)
                 }
-                Text(book.duration, color = p.muted, style = MaterialTheme.typography.bodySmall)
+                if (book.duration.isNotBlank()) Text(book.duration, color = p.muted, style = MaterialTheme.typography.bodySmall)
             }
         }
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -207,13 +207,13 @@ internal fun LibraryScreen(
                 Cover(book, Modifier.width(53.dp))
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text(book.title, style = MaterialTheme.typography.titleMedium)
-                    Text(book.subtitle, color = p.muted, style = MaterialTheme.typography.bodySmall)
+                    if (book.subtitle.isNotBlank()) Text(book.subtitle, color = p.muted, style = MaterialTheme.typography.bodySmall)
                     val details = columns.mapNotNull { column ->
                         when (column) {
                             ShelfColumn.Language -> book.language.label
                             ShelfColumn.Format -> book.format
                             ShelfColumn.Progress -> "${book.progress}% read"
-                            ShelfColumn.Coverage -> "${book.coverage} coverage"
+                            ShelfColumn.Coverage -> if (book.imported == null) "${book.coverage} coverage" else null
                             ShelfColumn.Series -> series[book.id]
                         }
                     }.joinToString(" · ")
@@ -250,11 +250,10 @@ private data class ShelfFilter(
 internal fun BookScreen(
     book: LibraryBook,
     series: String,
-    fileName: String?,
     onSeries: (String) -> Unit,
     onAnalysis: () -> Unit,
     onRead: () -> Unit,
-    onReplace: () -> Unit,
+    onOptions: () -> Unit,
 ) {
     val p = LocalYedu.current
     var editingSeries by rememberSaveable(book.id) { mutableStateOf(false) }
@@ -265,22 +264,24 @@ internal fun BookScreen(
                 Cover(book, Modifier.width(100.dp))
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text(book.title, style = MaterialTheme.typography.displaySmall, fontFamily = FontFamily.Serif)
-                    Text(book.subtitle, color = p.muted)
+                    if (book.subtitle.isNotBlank()) Text(book.subtitle, color = p.muted)
                     Text("${book.language.label} · ${book.format}", color = p.accentText)
                 }
             }
         }
         item { Button(onRead, Modifier.fillMaxWidth(), shape = RoundedCornerShape(12.dp)) { Text("Continue reading") } }
         item {
-            SectionHeading("Overview", "Analysis", onAnalysis)
+            if (book.imported == null) SectionHeading("Overview", "Analysis", onAnalysis)
+            else SectionHeading("Overview")
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                Metric(book.coverage, "Vocabulary coverage", Modifier.weight(1f), p.tealText)
+                if (book.imported == null) Metric(book.coverage, "Vocabulary coverage", Modifier.weight(1f), p.tealText)
                 Metric("${book.progress}%", "Book progress", Modifier.weight(1f))
             }
         }
         item {
             Box(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(p.mantle).padding(14.dp)) {
-                Text("${book.chapters.size} chapters · ${book.duration}", color = p.muted)
+                val detail = listOf("${book.chapters.size} chapters", book.duration).filter(String::isNotBlank).joinToString(" · ")
+                Text(detail, color = p.muted)
             }
         }
         item {
@@ -299,6 +300,8 @@ internal fun BookScreen(
                 }
             }
         }
-        item { ActionRow("Replace book file", fileName, Glyph.Import, onReplace) }
+        book.imported?.let { imported ->
+            item { ActionRow("Reading options", imported.filename, Glyph.Settings, onOptions) }
+        }
     }
 }

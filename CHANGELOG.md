@@ -1,5 +1,12 @@
 # Changelog
 
+## [2026.12.06.00] - 2026-12-06
+
+### Added
+
+- **Android offline books.** Add EPUB or TXT from the Android file picker. 夜读 keeps a private copy, deduplicates identical files by SHA-256, and remembers each book’s reading place and appearance. EPUB reading supports contents, CJK search, ruby and raster illustration pages. Language and TXT encoding can be set for each book.
+- **Android LAN sync preview.** Pair from **Settings → System → Sync with Android** on desktop and **Sync with desktop** on your phone. Both devices review which files, reading positions and per-book reading options to transfer. Pairing uses a short-lived QR code and verifies the desktop’s TLS certificate. Both apps verify file hashes before importing.
+
 ## [2026.12.05.08] - 2026-12-05
 
 ### Added

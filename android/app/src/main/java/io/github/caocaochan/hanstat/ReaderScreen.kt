@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
@@ -59,12 +60,17 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
+import io.github.caocaochan.hanstat.readerbridge.SourcePosition
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
+import kotlin.math.roundToInt
 
-// Offsets in the preview are UTF-16 indices in the chapter's paragraph text.
+// Viewport offsets are UTF-16 indices. Imported books persist shared source-character offsets.
 internal data class ReaderPosition(val chapter: Int, val offset: Int = 0)
+
+private data class LoadedChapter(val index: Int, val chapter: ReaderChapter? = null, val error: String? = null)
 
 private enum class ReaderPanel {
     Contents, Find, Appearance, Actions, Selection, Lookup, SavedItems, SavedItem, Note, RemoveSavedItem, Quote,
@@ -79,10 +85,13 @@ private val PositionSaver = listSaver<ReaderPosition?, Int>(
 @Composable
 internal fun ReaderScreen(
     book: LibraryBook,
+    native: NativeBookSession?,
     position: ReaderPosition,
     fullscreen: Boolean,
     tapToToggle: Boolean,
     defaultVertical: Boolean,
+    initialDisplay: ReaderDisplay?,
+    onDisplay: (ReaderDisplay) -> Unit,
     keyInput: ReaderKeyInput,
     shortcuts: ReaderKeymap,
     performance: ReaderPerformance,
@@ -96,20 +105,22 @@ internal fun ReaderScreen(
     onTapToToggle: (Boolean) -> Unit,
     onBack: () -> Unit,
     onProgress: (ReaderPosition) -> Unit,
+    onSourceProgress: (SourcePosition, Int) -> Unit,
 ) {
     val p = LocalYedu.current
     var peek by rememberSaveable(stateSaver = PositionSaver) { mutableStateOf<ReaderPosition?>(null) }
     var searchHit by rememberSaveable(stateSaver = PositionSaver) { mutableStateOf<ReaderPosition?>(null) }
     var matchLength by rememberSaveable { mutableStateOf(0) }
     var panel by rememberSaveable { mutableStateOf<ReaderPanel?>(null) }
-    var layout by rememberSaveable(stateSaver = ReaderLayoutSaver) { mutableStateOf(ReaderLayout(vertical = defaultVertical)) }
+    var layout by rememberSaveable(stateSaver = ReaderLayoutSaver) { mutableStateOf(initialDisplay?.layout ?: ReaderLayout(vertical = defaultVertical)) }
     var vocabMode by rememberSaveable { mutableStateOf(VocabularyHighlightMode.Off) }
     var vocabDecoration by rememberSaveable { mutableStateOf(VocabularyDecoration.Underline) }
-    var theme by rememberSaveable { mutableStateOf(ReaderTheme.FollowApp) }
-    var pageColor by rememberSaveable { mutableStateOf("#F6EEE3") }
-    var textColor by rememberSaveable { mutableStateOf("#302723") }
+    var theme by rememberSaveable { mutableStateOf(initialDisplay?.theme ?: ReaderTheme.FollowApp) }
+    var pageColor by rememberSaveable { mutableStateOf(initialDisplay?.paper ?: "#F6EEE3") }
+    var textColor by rememberSaveable { mutableStateOf(initialDisplay?.ink ?: "#302723") }
+    val saveDisplay = { onDisplay(ReaderDisplay(layout, theme, pageColor, textColor)) }
     val pagePalette = theme.palette(p, pageColor, textColor)
-    val saved = rememberReaderSavedItems(book.id)
+    val saved = rememberReaderSavedItems(book.imported?.positionKey ?: book.id)
     var savedQuery by rememberSaveable { mutableStateOf("") }
     var savedPreviewLabel by rememberSaveable { mutableStateOf<String?>(null) }
     var activeItemId by rememberSaveable { mutableStateOf<String?>(null) }
@@ -127,6 +138,8 @@ internal fun ReaderScreen(
     var selectionEnd by rememberSaveable { mutableStateOf(0) }
     var query by rememberSaveable { mutableStateOf("") }
     var loadSentences by rememberSaveable { mutableStateOf(false) }
+    var pendingContents by remember { mutableStateOf<Pair<Int, String>?>(null) }
+    var contentsError by remember { mutableStateOf<String?>(null) }
     var modeLocation by rememberSaveable(stateSaver = PositionSaver) { mutableStateOf<ReaderPosition?>(null) }
     val preparedSentences by produceState<List<ReaderSentence>?>(null, book, loadSentences) {
         if (loadSentences) value = withContext(Dispatchers.Default) { book.readerSentences() }
@@ -144,7 +157,26 @@ internal fun ReaderScreen(
     val lifecycle = LocalLifecycleOwner.current.lifecycle
 
     val visible = peek ?: position
-    val entry = book.chapters[visible.chapter]
+    val previewing = peek != null
+    val shelfEntry = book.chapters[visible.chapter]
+    var retryChapter by remember(visible.chapter) { mutableIntStateOf(0) }
+    val loaded by produceState<LoadedChapter?>(null, native, visible.chapter, retryChapter) {
+        if (native != null) {
+            value = null
+            value = withContext(Dispatchers.IO) {
+                try {
+                    LoadedChapter(visible.chapter, native.chapter(shelfEntry.title, visible.chapter))
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (failure: Exception) {
+                    LoadedChapter(visible.chapter, error = bookError(failure))
+                }
+            }
+        }
+    }
+    val currentChapter = loaded?.takeIf { it.index == visible.chapter }
+    val entry = currentChapter?.chapter ?: shelfEntry
+    val isPageReady = native == null || currentChapter?.chapter != null
     val items = saved.items.orEmpty()
     val activeItem = items.firstOrNull { it.id == activeItemId }
     val selectedItem = selectionPosition?.let { location ->
@@ -174,6 +206,16 @@ internal fun ReaderScreen(
         }
     }
     val progress = (visible.chapter + (page?.let { (it.lastIndex + 1f) / it.count } ?: 0f)) / book.chapters.size
+    val saveMeasured: (ReaderPage) -> Unit = { measured ->
+        entry.source?.let { source ->
+            val offset = if (visible.offset == Int.MAX_VALUE) measured.start else visible.offset
+            val fraction = (visible.chapter + (measured.lastIndex + 1f) / measured.count) / book.chapters.size
+            onSourceProgress(
+                SourcePosition(visible.chapter.toUInt(), source.sourceOffset(offset)),
+                (fraction * 100).roundToInt(),
+            )
+        }
+    }
     val stopPlayback = {
         playing = false
         playbackStarted = false
@@ -184,6 +226,23 @@ internal fun ReaderScreen(
         searchHit = null
         savedPreviewLabel = null
         query = ""
+        pendingContents = null
+        contentsError = null
+    }
+    LaunchedEffect(native, pendingContents) {
+        val pending = pendingContents ?: return@LaunchedEffect
+        val (chapter, fragment) = pending
+        try {
+            val offset = withContext(Dispatchers.IO) { native?.reader?.fragmentOffset(chapter.toUInt(), fragment) }
+            peek = ReaderPosition(chapter, offset?.toInt() ?: 0)
+            panel = null
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (failure: Exception) {
+            contentsError = bookError(failure)
+        } finally {
+            if (pendingContents == pending) pendingContents = null
+        }
     }
     val move: (ReaderPosition) -> Unit = { target ->
         if (peek == null) onProgress(target) else peek = target
@@ -324,7 +383,14 @@ internal fun ReaderScreen(
                             Modifier.weight(1f), color = p.muted, style = MaterialTheme.typography.bodySmall,
                         )
                         TextButton(onClick = clearPeek) { Text("Back to place") }
-                        TextButton(onClick = { onProgress(visible); clearPeek() }) { Text("Read here") }
+                        TextButton(
+                            enabled = page != null,
+                            onClick = {
+                                page?.let(saveMeasured)
+                                onProgress(visible)
+                                clearPeek()
+                            },
+                        ) { Text("Read here") }
                     }
                 }
             }
@@ -342,6 +408,7 @@ internal fun ReaderScreen(
                 onPage = { measured ->
                     page = measured
                     if (visible.offset == Int.MAX_VALUE) move(visible.copy(offset = measured.start))
+                    if (!previewing) saveMeasured(measured)
                 },
                 onSelection = { selection ->
                     if (selection.text.isNotBlank()) {
@@ -363,6 +430,17 @@ internal fun ReaderScreen(
                         })
                     }
                 },
+                chapterReady = isPageReady,
+                loading = {
+                    if (native != null) Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        val failure = currentChapter?.error
+                        if (failure == null) CircularProgressIndicator(Modifier.semantics { contentDescription = "Loading chapter" })
+                        else Column(Modifier.padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                            Text(failure, color = p.red)
+                            TextButton(onClick = { retryChapter++ }) { Text("Retry") }
+                        }
+                    }
+                }
             )
             SlidingReaderControls(slide, fullscreen, overlayControls, towardTop = false) {
                 HorizontalDivider(color = p.border.copy(alpha = 0.6f))
@@ -422,18 +500,22 @@ internal fun ReaderScreen(
     }
 
     val activePanel = panel ?: return
-    ModalBottomSheet(onDismissRequest = { panel = null }) {
+    ModalBottomSheet(onDismissRequest = { pendingContents = null; panel = null }) {
         when (activePanel) {
             ReaderPanel.Contents -> {
-                ReaderContents(book, position.chapter) { chapter ->
+                ReaderContents(book, native, position.chapter, contentsError) { chapter, fragment ->
                     clearPeek()
-                    peek = ReaderPosition(chapter)
-                    panel = null
+                    if (fragment == null) {
+                        peek = ReaderPosition(chapter)
+                        panel = null
+                    } else {
+                        pendingContents = chapter to fragment
+                    }
                 }
                 return@ModalBottomSheet
             }
             ReaderPanel.Find -> {
-                ReaderFind(book, query, { query = it }) { found, length ->
+                ReaderFind(book, native, query, { query = it }) { found, length ->
                     stopPlayback()
                     savedPreviewLabel = null
                     peek = found
@@ -463,18 +545,19 @@ internal fun ReaderScreen(
                 ReaderPanel.Contents, ReaderPanel.Find -> Unit
                 ReaderPanel.Appearance -> {
                     ReadingAppearancePanel(
-                        layout, { layout = it }, theme, { panel = ReaderPanel.Theme }, tapToToggle, onTapToToggle,
+                        layout, { layout = it; saveDisplay() }, theme, { panel = ReaderPanel.Theme }, tapToToggle, onTapToToggle,
                     )
-                    ActionRow("Vocabulary highlighting", vocabMode.label) { panel = ReaderPanel.VocabularyHighlights }
+                    if (native == null) ActionRow("Vocabulary highlighting", vocabMode.label) { panel = ReaderPanel.VocabularyHighlights }
                 }
                 ReaderPanel.VocabularyHighlights -> VocabularyHighlightPanel(
                     vocabMode, vocabDecoration, { vocabMode = it }, { vocabDecoration = it },
                 ) { panel = ReaderPanel.Appearance }
                 ReaderPanel.Theme -> ReaderThemePanel(
-                    theme, pageColor, textColor, entry.paragraphs.firstOrNull()?.take(65) ?: entry.title, { theme = it },
+                    theme, pageColor, textColor, entry.paragraphs.firstOrNull()?.take(65) ?: entry.title, { theme = it; saveDisplay() },
                     onColors = { paper, ink ->
                         pageColor = paper
                         textColor = ink
+                        saveDisplay()
                     },
                     onBack = { panel = ReaderPanel.Appearance },
                 )
@@ -509,7 +592,7 @@ internal fun ReaderScreen(
                         }
                     }
                     ActionRow("Saved passages and bookmarks", glyph = Glyph.Books) { panel = ReaderPanel.SavedItems }
-                    if (entry.paragraphs.isNotEmpty()) {
+                    if (native == null && entry.paragraphs.isNotEmpty()) {
                         ActionRow("Visual Novel") { openMode(ReaderPanel.Novel, visible) }
                         ActionRow("Read aloud", glyph = Glyph.Play) { openMode(ReaderPanel.Playback, visible) }
                         ActionRow("Translate this sentence") { openMode(ReaderPanel.Translation, visible) }
@@ -519,7 +602,7 @@ internal fun ReaderScreen(
                 ReaderPanel.Selection -> {
                     SectionHeading("Selected text")
                     Text(selectedText, color = p.muted)
-                    ActionRow("Look up selection", glyph = Glyph.Search) { panel = ReaderPanel.Lookup }
+                    if (native == null) ActionRow("Look up selection", glyph = Glyph.Search) { panel = ReaderPanel.Lookup }
                     ReaderSavedItemsStatus(saved)
                     selectionPosition?.let { location ->
                         if (selectedItem == null && saved.canEdit) {
@@ -545,10 +628,12 @@ internal fun ReaderScreen(
                         ActionRow("Export quote", glyph = Glyph.Export) {
                             openQuote(selectedText, location, ReaderPanel.Selection)
                         }
-                        ActionRow("Create Anki card") { openAnkiCard(selectedText, ReaderPanel.Selection) }
-                        if (entry.paragraphs.isNotEmpty()) {
-                            ActionRow("Read aloud from here", glyph = Glyph.Play) { openMode(ReaderPanel.Playback, location) }
-                            ActionRow("Translate sentence") { openMode(ReaderPanel.Translation, location) }
+                        if (native == null) {
+                            ActionRow("Create Anki card") { openAnkiCard(selectedText, ReaderPanel.Selection) }
+                            if (entry.paragraphs.isNotEmpty()) {
+                                ActionRow("Read aloud from here", glyph = Glyph.Play) { openMode(ReaderPanel.Playback, location) }
+                                ActionRow("Translate sentence") { openMode(ReaderPanel.Translation, location) }
+                            }
                         }
                     }
                 }
@@ -597,7 +682,7 @@ internal fun ReaderScreen(
                             ActionRow("Export quote", glyph = Glyph.Export) {
                                 openQuote(text, item.position, ReaderPanel.SavedItem)
                             }
-                            ActionRow("Create Anki card") { openAnkiCard(text, ReaderPanel.SavedItem) }
+                            if (native == null) ActionRow("Create Anki card") { openAnkiCard(text, ReaderPanel.SavedItem) }
                         }
                     }
                 }

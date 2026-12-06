@@ -642,11 +642,15 @@ impl Reader {
         if let Some(speech) = start.map(|(_, speech)| speech).or(imported_voice.as_ref()) {
             tts_settings.use_speech(speech);
         }
+        // The database first; reader.json has places saved before it.
+        let saved_place = start
+            .is_none()
+            .then(|| crate::reading_stats::left_at(&book_id))
+            .flatten();
         let pos = if let Some((spine, _)) = start {
             Position { spine, offset: 0 }
         } else {
-            // The database first; reader.json has places saved before it.
-            let saved = crate::reading_stats::left_at(&book_id).map(|p| Position {
+            let saved = saved_place.map(|p| Position {
                 spine: p.spine as usize,
                 offset: p.offset as usize,
             });
@@ -655,6 +659,16 @@ impl Reader {
                 .unwrap_or_default()
         };
         let spine = pos.spine.min(epub.spine.len() - 1);
+        let target = match saved_place
+            .filter(|_| spine == pos.spine)
+            .and_then(|place| place.source)
+        {
+            Some(src) if src > 0 => Target::ReflowSrc {
+                offset: pos.offset,
+                src,
+            },
+            _ => Target::Offset(pos.offset),
+        };
         let n = epub.spine.len();
         let chapters = Arc::new(Mutex::new(vec![None; n]));
         let chapters_built = Arc::new(AtomicUsize::new(0));
@@ -795,7 +809,7 @@ impl Reader {
             font_download_error: None,
             spine,
             page: 0,
-            target: Some(Target::Offset(pos.offset)),
+            target: Some(target),
             forward: true,
             offset: pos.offset,
             last_valid_pos: Position {
@@ -1035,7 +1049,8 @@ impl Reader {
         // The place goes to the reading-stats database; to reader.json only
         // while that can't be read (it is never written to then).
         if crate::reading_stats::problem().is_none() {
-            crate::reading_stats::set_left_at(&self.book_id, pos.spine, pos.offset);
+            let source = self.position_source(pos);
+            crate::reading_stats::set_left_at(&self.book_id, pos.spine, pos.offset, source);
             if flush_db {
                 self.position_dirty_at = None;
                 if let Err(e) = crate::reading_stats::save() {
@@ -1055,6 +1070,40 @@ impl Reader {
                 }
             }
         }
+    }
+
+    fn position_source(&self, pos: Position) -> Option<u32> {
+        let existing = crate::reading_stats::left_at(&self.book_id)
+            .filter(|place| {
+                place.spine as usize == pos.spine && place.offset as usize == pos.offset
+            })
+            .and_then(|place| place.source);
+        if existing.is_some() {
+            return existing;
+        }
+        if pos.offset == 0 {
+            return Some(0);
+        }
+        if self.peek.is_none() && self.target.is_none() && self.spine == pos.spine {
+            if self.settings.view_mode == vn::ViewMode::VisualNovel {
+                if let Some(source) = self
+                    .vn
+                    .cached_chapter(pos.spine, self.settings.vn.slice_opts())
+                    .and_then(|chapter| chapter.slide_first_src(self.vn.slide))
+                {
+                    return Some(source);
+                }
+            } else if let Some(source) = self
+                .layouts
+                .get(&pos.spine)
+                .filter(|layout| layout.page_offset(self.page) == pos.offset)
+                .and_then(|layout| layout.page_first_src(self.page))
+            {
+                return Some(source);
+            }
+        }
+        self.chapter(pos.spine)
+            .map(|chapter| chapter.source_for_text_offset(pos.offset))
     }
 
     pub fn save(&mut self) {

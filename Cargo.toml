@@ -1,6 +1,6 @@
 [package]
 name = "hanstat"
-version = "2026.1205.8"
+version = "2026.1206.0"
 edition = "2024"
 description = "Reading and vocabulary analysis for Chinese and Korean EPUB and TXT files"
 license = "MIT OR Apache-2.0"
@@ -35,7 +35,9 @@ ego-tree = "0.11"
 egui_extras = { version = "0.37.0", features = ["datepicker", "serde"] }
 encoding_rs = "0.8.44"
 flate2 = { version = "1.1.11", default-features = false, features = ["zlib-rs"] }
+getrandom = "0.4.3"
 hanstat-reading-core = { path = "crates/reading-core" }
+if-addrs = { version = "0.15.0", features = ["link-local"] }
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
 jieba-rs = "0.11.0"
 # Library user columns of dates: the day type of egui_extras' date picker.
@@ -44,16 +46,20 @@ libloading = "0.9.1"
 ltp = { version = "0.1.9", features = ["serialization", "near-char-type"] }
 memmap2 = "0.9"
 percent-encoding = "2.3.2"
+qrcodegen = "1.8.0"
 rayon = "1.11"
+rcgen = { version = "0.14.11", default-features = false, features = ["ring"] }
 regex = "1.13.1"
 rfd = "0.18.0"
 roxmltree = "0.21.2"
 rusqlite = { version = "0.43.0", default-features = false, features = ["bundled", "collation"] }
+rustls = { version = "0.23.46", default-features = false, features = ["ring", "std"] }
 rustc-hash = "2.1.3"
 scraper = "0.29.0"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = { version = "1.0.154", features = ["raw_value"] }
 sha2 = "0.11.1"
+subtle = "2.6.1"
 # Reader read-aloud: Azure's MP3 audio.
 symphonia = { version = "0.6.1", default-features = false, features = ["mp3"] }
 # Reader read-aloud, local voice (src/reader/tts/local.rs): its clips are

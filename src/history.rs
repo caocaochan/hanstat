@@ -506,10 +506,15 @@ pub fn same_path(a: &Path, b: &Path) -> bool {
 /// SHA-256 of a file, lowercase hex: what identifies a book in the history.
 pub fn file_id(path: &Path) -> std::io::Result<String> {
     let mut f = std::fs::File::open(path)?;
+    reader_id(&mut f)
+}
+
+/// SHA-256 from an open file handle, so callers can verify the exact file they use.
+pub fn reader_id(reader: &mut impl Read) -> std::io::Result<String> {
     let mut h = Sha256::new();
     let mut buf = vec![0u8; 1 << 16];
     loop {
-        let n = f.read(&mut buf)?;
+        let n = reader.read(&mut buf)?;
         if n == 0 {
             break;
         }

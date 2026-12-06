@@ -26,6 +26,8 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.text.htmlEncode
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.fillMaxSize
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
@@ -56,6 +58,8 @@ internal fun ReaderViewport(
     onBlankTap: (() -> Unit)?,
     onPageSwipe: (Boolean) -> Unit,
     modifier: Modifier,
+    chapterReady: Boolean = true,
+    loading: @Composable () -> Unit = {},
 ) {
     val assets = LocalContext.current.assets
     val script by produceState<String?>(null, assets) {
@@ -64,17 +68,14 @@ internal fun ReaderViewport(
         }
     }
     val pager = script
-    if (pager == null) {
-        Box(modifier)
-        return
-    }
     val textSize = layout.fontSize.toInt() * LocalDensity.current.fontScale
     val resources = LocalResources.current
     val source = remember(language, chapter, match, textSize, layout, palette) {
         ReaderDocument(language, chapter, match, textSize, layout, palette)
     }
-    val prepared by produceState<Pair<ReaderDocument, String>?>(null, source, pager, resources) {
-        val illustration = source.chapter.fullPageIllustration?.let {
+    val prepared by produceState<Pair<ReaderDocument, String>?>(null, source, pager, resources, chapterReady) {
+        if (pager == null || !chapterReady) return@produceState
+        val illustration = source.chapter.source?.illustration ?: source.chapter.fullPageIllustration?.let {
             withContext(Dispatchers.IO) { resources.encodeIllustration(it) }
         }
         val html = withContext(Dispatchers.Default) {
@@ -82,22 +83,25 @@ internal fun ReaderViewport(
         }
         value = source to html
     }
-    val html = prepared?.takeIf { it.first == source }?.second
-    AndroidView(
-        factory = ::ChapterWebView,
-        modifier = modifier,
-        onRelease = { it.destroy() },
-        update = { view ->
-            view.onPage = onPage
-            view.onSelection = onSelection
-            view.onBlankTap = onBlankTap
-            view.onPageSwipe = onPageSwipe
-            view.performance = performance
-            view.setBackgroundColor(palette.base.toArgb())
-            if (html != null) view.show(html, offset, savedHighlights, spokenHighlight, vocabulary)
-            else view.pausePage()
-        },
-    )
+    val html = prepared?.takeIf { chapterReady && it.first == source }?.second
+    Box(modifier) {
+        AndroidView(
+            factory = ::ChapterWebView,
+            modifier = Modifier.fillMaxSize(),
+            onRelease = { it.destroy() },
+            update = { view ->
+                view.onPage = onPage
+                view.onSelection = onSelection
+                view.onBlankTap = onBlankTap
+                view.onPageSwipe = onPageSwipe
+                view.performance = performance
+                view.setBackgroundColor(palette.base.toArgb())
+                if (html != null) view.show(html, offset, savedHighlights, spokenHighlight, vocabulary)
+                else view.pausePage()
+            },
+        )
+        if (html == null) Box(Modifier.matchParentSize().background(palette.base)) { loading() }
+    }
 }
 
 private data class ReaderDocument(
@@ -161,7 +165,7 @@ private class ChapterWebView(context: Context) : WebView(context) {
     })
 
     init {
-        // The WebView loads escaped text, the bundled reader script, and embedded preview art.
+        // The WebView loads escaped text, the bundled reader script, and local raster art.
         settings.javaScriptEnabled = true
         settings.allowFileAccess = false
         settings.allowContentAccess = false
@@ -328,19 +332,20 @@ private fun readerHtml(
     fontSize: Float, layout: ReaderLayout,
     palette: YeduPalette, script: String, image: String?,
 ): String {
-    val illustration = chapter.fullPageIllustration
+    val illustration = chapter.fullPageIllustration != null || chapter.source?.illustration != null
     val viewportClass = when {
-        illustration != null -> "illustration"
+        illustration -> "illustration"
         layout.spread && !layout.vertical -> "spread"
         else -> ""
     }
     val contents = buildString {
-        if (illustration != null) {
+        if (illustration) {
             if (image != null) {
-                append("<img src=\"data:image/webp;base64,$image\" alt=\"${illustration.description.htmlEncode()}\">")
+                val description = chapter.fullPageIllustration?.description ?: "Illustration"
+                append("<img src=\"data:image/webp;base64,$image\" alt=\"${description.htmlEncode()}\">")
             }
         } else {
-            append("<h1>${chapter.title.htmlEncode()}</h1>")
+            if (chapter.source == null || chapter.paragraphs.isEmpty()) append("<h1>${chapter.title.htmlEncode()}</h1>")
             chapter.forEachParagraph { index, start, paragraph ->
                 append("<p data-start=\"$start\">")
                 val localMatch = match?.let { (it.first - start)..(it.last - start) }
@@ -350,7 +355,7 @@ private fun readerHtml(
             }
         }
     }
-    val flowClass = if (layout.vertical && illustration == null) "vertical" else ""
+    val flowClass = if (layout.vertical && !illustration) "vertical" else ""
     val spreadMinWidth = maxOf(720, ceil(32 * fontSize).toInt() + 48 + 2 * layout.margins.horizontal)
     val vocabCss = VocabularyMark.entries.joinToString("\n") { mark ->
         val color = when (mark) {
@@ -400,7 +405,7 @@ private fun readerHtml(
 
 private fun StringBuilder.appendParagraph(paragraph: String, match: IntRange?, readings: List<ReaderRuby>) {
     val annotations = readings.mapNotNull { reading ->
-        paragraph.indexOf(reading.base).takeIf { it >= 0 }?.let { it to reading }
+        (reading.offset ?: paragraph.indexOf(reading.base)).takeIf { it >= 0 }?.let { it to reading }
     }.sortedBy { it.first }
     var cursor = 0
     for ((start, reading) in annotations) {

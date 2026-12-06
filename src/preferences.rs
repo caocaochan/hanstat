@@ -32,6 +32,12 @@ impl App {
                     .show(ui, |ui| self.preference_page(ui, ctx));
             });
         self.settings_window &= open;
+        if let Some(mut pairing) = self.android_lan.take()
+            && self.settings_window
+            && pairing.show(self, ctx)
+        {
+            self.android_lan = Some(pairing);
+        }
         crate::android_sync_preview::show(ctx);
     }
 
@@ -696,8 +702,12 @@ impl App {
     fn system_preferences(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         let now_t = ui.input(|i| i.time);
         ui.strong("System");
-        if crate::android_sync_preview::enabled() && ui.button("Sync with Android…").clicked() {
-            crate::android_sync_preview::open(ctx);
+        if ui.button("Sync with Android…").clicked() {
+            if crate::android_sync_preview::enabled() {
+                crate::android_sync_preview::open(ctx);
+            } else {
+                self.android_lan = Some(crate::android_lan::Dialog::new(self));
+            }
         }
         if ui
             .checkbox(&mut self.settings.duchinese.enabled, "Enable DuChinese")

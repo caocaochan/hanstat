@@ -1,0 +1,92 @@
+use hanstat_reading_core::lan::Place;
+use hanstat_reading_core::position::BookPosition;
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+
+use super::transport::hex;
+use crate::reading_stats::{self, LeftAt};
+
+#[derive(Deserialize, Serialize)]
+struct RecordedPlace {
+    saved: u64,
+    place: Place,
+}
+
+/// Revisions are created locally and retained when an incoming place is
+/// applied. Acknowledgements advance the base only if the local place is
+/// still the one the other device received.
+pub(super) struct Revisions {
+    path: PathBuf,
+    records: BTreeMap<String, RecordedPlace>,
+}
+
+impl Revisions {
+    pub fn load() -> Self {
+        let path = hanstat::models::app_dir().join("android-sync-places.json");
+        let records = hanstat::saver::load_json(&path).unwrap_or_default();
+        Self { path, records }
+    }
+
+    pub fn get(&mut self, id: &str) -> Option<Place> {
+        let local = reading_stats::left_at(id)?;
+        let locator = BookPosition {
+            spine: local.spine,
+            source: local.source?,
+        };
+        let previous = self.records.get(id);
+        if let Some(record) =
+            previous.filter(|r| r.saved == local.saved && r.place.locator == locator)
+        {
+            return Some(record.place.clone());
+        }
+        let mut random = [0; 32];
+        getrandom::fill(&mut random).ok()?;
+        let place = Place {
+            locator,
+            revision: hex(&random),
+            base: previous.and_then(|r| r.place.base.clone()),
+            passage: None,
+        };
+        self.record(id, local, place.clone());
+        Some(place)
+    }
+
+    pub fn accept(&mut self, id: &str, incoming: Place, offset: usize) -> Result<(), String> {
+        let locator = incoming.locator;
+        if let Some(error) = reading_stats::problem() {
+            return Err(error);
+        }
+        reading_stats::set_left_at(id, locator.spine as usize, offset, Some(locator.source));
+        reading_stats::save()?;
+        let saved = reading_stats::left_at(id).ok_or("Could not save reading position.")?;
+        let mut incoming = incoming;
+        incoming.base = Some(incoming.revision.clone());
+        self.record(id, saved, incoming);
+        self.save()
+    }
+
+    pub fn acknowledge(&mut self, id: &str, revision: &str) {
+        if let Some(place) = self.get(id)
+            && place.revision == revision
+            && let Some(record) = self.records.get_mut(id)
+        {
+            record.place.base = Some(revision.to_owned());
+        }
+    }
+
+    fn record(&mut self, id: &str, local: LeftAt, place: Place) {
+        self.records.insert(
+            id.to_owned(),
+            RecordedPlace {
+                saved: local.saved,
+                place,
+            },
+        );
+    }
+
+    pub fn save(&self) -> Result<(), String> {
+        let data = serde_json::to_vec(&self.records).map_err(|error| error.to_string())?;
+        hanstat::saver::write(&self.path, data)
+    }
+}

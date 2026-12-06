@@ -4,6 +4,7 @@ pub mod chars;
 pub mod css;
 pub mod epub;
 pub mod extract;
+pub mod lan;
 pub mod position;
 pub mod script;
 pub mod search;

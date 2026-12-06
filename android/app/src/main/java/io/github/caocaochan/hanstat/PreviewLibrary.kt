@@ -9,7 +9,7 @@ internal enum class BookLanguage(val label: String, val tag: String) {
     Korean("Korean", "ko"),
 }
 
-internal data class ReaderRuby(val base: String, val reading: String)
+internal data class ReaderRuby(val base: String, val reading: String, val offset: Int? = null)
 
 internal data class ReaderIllustration(@DrawableRes val drawable: Int, val description: String)
 
@@ -18,11 +18,12 @@ internal data class ReaderChapter(
     val paragraphs: List<String> = emptyList(),
     val rubyByParagraph: Map<Int, List<ReaderRuby>> = emptyMap(),
     val fullPageIllustration: ReaderIllustration? = null,
+    val source: ImportedChapter? = null,
 ) {
     fun forEachParagraph(action: (index: Int, start: Int, paragraph: String) -> Unit) {
         var start = 0
         paragraphs.forEachIndexed { index, paragraph ->
-            action(index, start, paragraph)
+            action(index, source?.starts?.get(index) ?: start, paragraph)
             start += paragraph.length + 1
         }
     }
@@ -40,6 +41,7 @@ internal data class LibraryBook(
     val progress: Int,
     val coverage: String,
     val chapters: List<ReaderChapter>,
+    val imported: ImportedBook? = null,
 )
 
 internal interface LibraryReader {

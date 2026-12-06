@@ -228,6 +228,7 @@ mod tests {
             spine,
             offset,
             saved: 0,
+            source: None,
         };
         assert_eq!(through(&ch, at(0, 0)), 0.0);
         assert!((through(&ch, at(1, 150)) - 0.25).abs() < 1e-6);

@@ -109,6 +109,13 @@ fn strip_bom<'a>(bytes: &'a [u8], enc: &'static Encoding) -> &'a [u8] {
 }
 
 pub fn load(bytes: &[u8], choice: EncodingChoice) -> Book {
+    load_with_encoding(bytes, choice).0
+}
+
+pub(crate) fn load_with_encoding(
+    bytes: &[u8],
+    choice: EncodingChoice,
+) -> (Book, &'static Encoding) {
     let (text, enc, how, _) = decode(bytes, choice);
     let korean = enc == encoding_rs::EUC_KR
         || super::epub::mostly_hangul(std::iter::once(text.chars().take(16_384).collect()));
@@ -210,14 +217,15 @@ pub fn load(bytes: &[u8], choice: EncodingChoice) -> Book {
         ));
     }
 
-    Book {
+    let book = Book {
         title: None,
         format: "TXT",
         korean,
         sections,
         notes,
         cover: None,
-    }
+    };
+    (book, enc)
 }
 
 #[cfg(test)]

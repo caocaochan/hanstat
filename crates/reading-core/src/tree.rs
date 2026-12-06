@@ -107,6 +107,8 @@ pub struct Chapter {
     /// letters before them (the units of [`Chapter::text_len`] and
     /// [`Chapter::han_len`]).
     pub anchors: Vec<(String, usize, u32)>,
+    /// Element IDs in the source-character coordinates of `chars`.
+    pub source_anchors: HashMap<String, u32>,
     /// The text in layout order, `'\0'` between blocks and at line breaks:
     /// what a dictionary lookup reads from the character under the pointer.
     pub chars: Vec<char>,
@@ -123,6 +125,44 @@ impl Chapter {
     /// `c` is a letter reading stats count in this chapter ([`counted`]).
     pub fn counts(&self, c: char) -> bool {
         counted(self.korean, c)
+    }
+
+    /// Convert a legacy desktop text offset to a source position. Its page
+    /// count omits collapsed whitespace and synthetic block boundaries.
+    pub fn source_for_text_offset(&self, offset: usize) -> u32 {
+        if offset == 0 {
+            return 0;
+        }
+        self.chars
+            .iter()
+            .enumerate()
+            .filter(|&(_, &c)| c != '\0' && c != ' ')
+            .nth(offset)
+            .map_or(self.chars.len(), |(src, _)| src) as u32
+    }
+
+    pub fn text_offset_for_source(&self, source: u32) -> Option<usize> {
+        Some(
+            self.chars
+                .get(..source as usize)?
+                .iter()
+                .filter(|&&c| c != '\0' && c != ' ')
+                .count(),
+        )
+    }
+
+    pub fn source_excerpt(&self, source: u32) -> Option<String> {
+        let source = source as usize;
+        if source > self.chars.len() {
+            return None;
+        }
+        let start = source.saturating_sub(12);
+        let end = (source + 48).min(self.chars.len());
+        let excerpt: String = self.chars[start..end]
+            .iter()
+            .map(|&ch| if ch == '\0' { ' ' } else { ch })
+            .collect();
+        Some(excerpt.trim().to_owned())
     }
 }
 
@@ -322,7 +362,14 @@ pub fn build_doc(doc: &scraper::Html, ua: &RuleSet, author: &RuleSet, source: So
     }
     let mut chars = Vec::new();
     let mut spoiler_ranges = Vec::new();
-    index_text(&mut root, &mut chars, false, &mut spoiler_ranges);
+    let mut source_anchors = HashMap::new();
+    index_text(
+        &mut root,
+        &mut chars,
+        false,
+        &mut spoiler_ranges,
+        &mut source_anchors,
+    );
     let korean = b.korean();
     let han_len = chars.iter().filter(|&&c| counted(korean, c)).count() as u32;
     Chapter {
@@ -332,6 +379,7 @@ pub fn build_doc(doc: &scraper::Html, ua: &RuleSet, author: &RuleSet, source: So
         text_len: b.text_len,
         han_len,
         anchors: b.anchors,
+        source_anchors,
         chars,
         spoiler_ranges,
         korean_sentences: None,
@@ -346,12 +394,16 @@ fn index_text(
     chars: &mut Vec<char>,
     in_spoiler: bool,
     spoiler_ranges: &mut Vec<std::ops::Range<u32>>,
+    source_anchors: &mut HashMap<String, u32>,
 ) {
     let is_spoiler = in_spoiler || block.spoiler.is_some();
     let start = chars.len() as u32;
+    if let Some(id) = &block.id {
+        source_anchors.entry(id.clone()).or_insert(start);
+    }
     for c in &mut block.children {
         match c {
-            Child::Block(b) => index_text(b, chars, is_spoiler, spoiler_ranges),
+            Child::Block(b) => index_text(b, chars, is_spoiler, spoiler_ranges, source_anchors),
             Child::Inline(items) => {
                 for it in items.iter_mut() {
                     match it {
@@ -360,6 +412,11 @@ fn index_text(
                             chars.extend(text.chars());
                         }
                         Inline::Break => chars.push('\0'),
+                        Inline::Anchor(id) => {
+                            source_anchors
+                                .entry(id.clone())
+                                .or_insert(chars.len() as u32);
+                        }
                         _ => {}
                     }
                 }

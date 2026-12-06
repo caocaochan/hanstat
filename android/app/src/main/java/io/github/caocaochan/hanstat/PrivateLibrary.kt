@@ -1,0 +1,287 @@
+package io.github.caocaochan.hanstat
+
+import android.content.ContentResolver
+import android.content.Context
+import android.net.Uri
+import android.provider.OpenableColumns
+import android.util.AtomicFile
+import androidx.compose.ui.graphics.Color
+import androidx.core.content.edit
+import io.github.caocaochan.hanstat.readerbridge.ReaderBook
+import io.github.caocaochan.hanstat.readerbridge.SourcePosition
+import io.github.caocaochan.hanstat.readerbridge.TextEncoding
+import io.github.caocaochan.hanstat.readerbridge.TextLanguage
+import java.io.File
+import java.io.IOException
+import java.io.InputStream
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
+import java.security.MessageDigest
+import java.util.UUID
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import org.json.JSONArray
+import org.json.JSONException
+import org.json.JSONObject
+
+internal enum class ImportLanguage(val label: String, val language: BookLanguage?, val native: TextLanguage) {
+    Auto("Detect automatically", null, TextLanguage.AUTO),
+    Simplified("Simplified Chinese", BookLanguage.Simplified, TextLanguage.CHINESE),
+    Traditional("Traditional Chinese", BookLanguage.Traditional, TextLanguage.CHINESE),
+    Korean("Korean", BookLanguage.Korean, TextLanguage.KOREAN),
+}
+
+internal enum class ImportEncoding(val label: String, val native: TextEncoding, val wire: String) {
+    Auto("Detect automatically", TextEncoding.AUTO, "auto"),
+    Utf8("UTF-8", TextEncoding.UTF8, "utf8"),
+    Gb18030("GB18030", TextEncoding.GB18030, "gb18030"),
+    Big5("Big5", TextEncoding.BIG5, "big5"),
+    EucKr("EUC-KR", TextEncoding.EUC_KR, "euc-kr"),
+    Utf16Le("UTF-16LE", TextEncoding.UTF16_LE, "utf16-le"),
+    Utf16Be("UTF-16BE", TextEncoding.UTF16_BE, "utf16-be"),
+}
+
+internal data class ImportOptions(
+    val language: ImportLanguage = ImportLanguage.Auto,
+    val encoding: ImportEncoding = ImportEncoding.Auto,
+)
+
+internal enum class ImportFormat(val extension: String, val mime: String, val maxMiB: Int) {
+    EPUB("epub", "application/epub+zip", 128),
+    TXT("txt", "text/plain", 16),
+}
+
+internal data class PendingImport(val uri: Uri, val filename: String, val format: ImportFormat)
+
+internal fun ContentResolver.describeBook(uri: Uri): PendingImport {
+    val name = query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+        if (cursor.moveToFirst()) cursor.getString(0)?.takeIf(String::isNotBlank) else null
+    } ?: uri.lastPathSegment?.substringAfterLast('/')?.takeIf(String::isNotBlank)
+    val format = ImportFormat.entries.firstOrNull {
+        it.extension.equals(name?.substringAfterLast('.', ""), ignoreCase = true)
+    } ?: ImportFormat.entries.firstOrNull { it.mime == getType(uri) }
+        ?: throw IOException("Choose an EPUB or TXT file.")
+    return PendingImport(uri, name ?: "Untitled.${format.extension}", format)
+}
+
+internal data class ImportedBook(
+    val directory: File,
+    val filename: String,
+    val format: ImportFormat,
+    val options: ImportOptions,
+    val title: String,
+    val author: String,
+    val language: BookLanguage,
+    val chapterCount: Int,
+    val chapterTitles: Map<Int, String>,
+) {
+    val id get() = directory.name
+    val coverFile get() = File(directory, "cover.webp")
+    val document get() = File(directory, "book.${format.extension}")
+    val positionKey get() = "$id/${options.encoding.name}"
+
+    fun open(): ReaderBook = ReaderBook.open(document.path, options.encoding.native, options.language.native)
+
+    fun chapterTitle(index: Int) = chapterTitles[index] ?: "Chapter ${index + 1}"
+
+    fun libraryEntry(progress: Int): LibraryBook = LibraryBook(
+        id = id,
+        title = title,
+        subtitle = author,
+        language = language,
+        format = format.name,
+        coverName = "",
+        coverTint = Color(0xFF415067),
+        duration = "",
+        progress = progress,
+        coverage = "—",
+        chapters = object : AbstractList<ReaderChapter>() {
+            override val size = chapterCount
+            override fun get(index: Int): ReaderChapter {
+                if (index !in indices) throw IndexOutOfBoundsException("Chapter $index")
+                return ReaderChapter(chapterTitle(index))
+            }
+        },
+        imported = this,
+    )
+}
+
+internal data class ImportedPlace(
+    val position: SourcePosition,
+    val progress: Int,
+    val openedAt: Long,
+    val revision: String,
+    val base: String?,
+) {
+    val portable get() = LanPlace(position, revision, base)
+}
+
+internal fun newPlaceRevision(): String = (UUID.randomUUID().toString() + UUID.randomUUID()).replace("-", "")
+
+/** One private folder per byte-identical edition. An incomplete staging folder never appears on the shelf. */
+internal class PrivateLibrary(context: Context) {
+    private val root = File(context.filesDir, "books")
+    private val places = context.getSharedPreferences("book_places", Context.MODE_PRIVATE)
+    private val resolver = context.contentResolver
+    private val idPattern = Regex("[0-9a-f]{64}")
+
+    fun readBooks(): List<ImportedBook> = root.listFiles().orEmpty().mapNotNull { directory ->
+        if (directory.isDirectory && idPattern.matches(directory.name)) readRecord(directory) else null
+    }.sortedBy { it.title }
+
+    fun place(book: ImportedBook): ImportedPlace? {
+        val fields = places.getString(book.positionKey, null)?.split(':') ?: return null
+        val spine = fields.getOrNull(0)?.toUIntOrNull()?.takeIf { it < book.chapterCount.toUInt() } ?: return null
+        val source = fields.getOrNull(1)?.toUIntOrNull() ?: return null
+        val progress = fields.getOrNull(2)?.toIntOrNull()?.coerceIn(0, 100) ?: return null
+        val opened = fields.getOrNull(3)?.toLongOrNull() ?: return null
+        val revision = fields.getOrNull(4)?.takeIf(idPattern::matches)
+            ?: MessageDigest.getInstance("SHA-256").digest("${book.positionKey}/$spine/$source/$opened".encodeToByteArray()).toHexString()
+        val base = fields.getOrNull(5)?.takeIf(idPattern::matches)
+        return ImportedPlace(SourcePosition(spine, source), progress, opened, revision, base)
+    }
+
+    fun savePlace(book: ImportedBook, place: ImportedPlace) {
+        val (spine, source) = place.position
+        places.edit { putString(book.positionKey, "$spine:$source:${place.progress}:${place.openedAt}:${place.revision}:${place.base.orEmpty()}") }
+    }
+
+    suspend fun add(pick: PendingImport, options: ImportOptions): ImportedBook =
+        importBook(pick.filename, pick.format, options, null) {
+            resolver.openInputStream(pick.uri) ?: throw IOException("Android could not open this document.")
+        }
+
+    suspend fun receive(offer: LanOffer, input: IncomingBook, options: ImportOptions?): ImportedBook =
+        importBook(offer.filename, offer.format, options ?: ImportOptions(), offer.id) { input }
+
+    private suspend fun importBook(
+        filename: String,
+        format: ImportFormat,
+        options: ImportOptions,
+        expected: String?,
+        open: () -> InputStream,
+    ): ImportedBook {
+        Files.createDirectories(root.toPath())
+        val working = Files.createTempDirectory(root.toPath(), ".import-").toFile()
+        try {
+            val bookPath = File(working, "book.${format.extension}")
+            val id = open().use { copyBook(it, format, bookPath) }
+            if (expected != null && id != expected) throw IOException("Book file did not match its SHA-256 ID.")
+            val destination = File(root, id)
+            readRecord(destination)?.let { return it }
+            val record = inspect(working, filename, format, options, extractCover = true)
+            writeRecord(record)
+            currentCoroutineContext().ensureActive()
+            Files.move(working.toPath(), destination.toPath(), StandardCopyOption.ATOMIC_MOVE)
+            return record.copy(directory = destination)
+        } finally {
+            working.deleteRecursively()
+        }
+    }
+
+    fun update(book: ImportedBook, options: ImportOptions): ImportedBook {
+        val updated = inspect(book.directory, book.filename, book.format, options, extractCover = false)
+        writeRecord(updated)
+        return updated
+    }
+
+    private suspend fun copyBook(from: InputStream, format: ImportFormat, target: File): String {
+        val digest = MessageDigest.getInstance("SHA-256")
+        val limit = format.maxMiB.toLong() * 1024 * 1024
+        val job = currentCoroutineContext()
+        val buffer = ByteArray(64 * 1024)
+        var total = 0L
+        target.outputStream().use { to ->
+            while (true) {
+                job.ensureActive()
+                val count = from.read(buffer)
+                if (count < 0) break
+                total += count
+                if (total > limit) throw IOException("This ${format.name} exceeds the ${format.maxMiB} MiB import limit.")
+                digest.update(buffer, 0, count)
+                to.write(buffer, 0, count)
+            }
+            to.fd.sync()
+        }
+        return digest.digest().toHexString()
+    }
+
+    private fun inspect(
+        directory: File,
+        filename: String,
+        format: ImportFormat,
+        options: ImportOptions,
+        extractCover: Boolean,
+    ): ImportedBook {
+        val path = File(directory, "book.${format.extension}").path
+        val native = ReaderBook.open(path, options.encoding.native, options.language.native)
+        try {
+            val info = native.info()
+            val language = options.language.language ?: when {
+                info.korean -> BookLanguage.Korean
+                info.traditional -> BookLanguage.Traditional
+                else -> BookLanguage.Simplified
+            }
+            val displayName = filename.substringBeforeLast('.', filename).ifBlank { filename }
+            val record = ImportedBook(
+                directory, filename, format, options, info.title.ifBlank { displayName }, info.author,
+                language, info.chapterCount.toInt(),
+                info.contents.distinctBy { it.spine }.associate { it.spine.toInt() to it.label },
+            )
+            if (extractCover) native.cover()?.let { bytes ->
+                val written = record.coverFile.outputStream().use { writeBookImage(bytes, 384, it) }
+                if (!written) record.coverFile.delete()
+            }
+            return record
+        } finally {
+            native.destroy()
+        }
+    }
+
+    private fun readRecord(directory: File): ImportedBook? {
+        try {
+            val record = JSONObject(AtomicFile(File(directory, "metadata.json")).readFully().decodeToString())
+            val chapters = record.getJSONArray("toc")
+            return ImportedBook(
+                directory, record.getString("filename"), ImportFormat.valueOf(record.getString("format")),
+                ImportOptions(ImportLanguage.valueOf(record.getString("languageOverride")), ImportEncoding.valueOf(record.getString("encoding"))),
+                record.getString("title"), record.getString("author"), BookLanguage.valueOf(record.getString("language")),
+                record.getInt("chapterCount"),
+                (0 until chapters.length()).associate {
+                    val chapter = chapters.getJSONArray(it)
+                    chapter.getInt(0) to chapter.getString(1)
+                },
+            ).takeIf { it.chapterCount > 0 && it.document.isFile }
+        } catch (_: IOException) {
+            return null
+        } catch (_: JSONException) {
+            return null
+        } catch (_: IllegalArgumentException) {
+            return null
+        }
+    }
+
+    private fun writeRecord(record: ImportedBook) {
+        val toc = JSONArray()
+        record.chapterTitles.forEach { (spine, title) -> toc.put(JSONArray().put(spine).put(title)) }
+        val data = JSONObject()
+            .put("filename", record.filename)
+            .put("format", record.format.name)
+            .put("languageOverride", record.options.language.name)
+            .put("encoding", record.options.encoding.name)
+            .put("title", record.title)
+            .put("author", record.author)
+            .put("language", record.language.name)
+            .put("chapterCount", record.chapterCount)
+            .put("toc", toc)
+        val file = AtomicFile(File(record.directory, "metadata.json"))
+        val stream = file.startWrite()
+        try {
+            stream.write(data.toString().encodeToByteArray())
+            file.finishWrite(stream)
+        } catch (error: IOException) {
+            file.failWrite(stream)
+            throw error
+        }
+    }
+}

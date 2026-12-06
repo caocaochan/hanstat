@@ -1,0 +1,590 @@
+//! The desktop end of manual Android LAN sync.
+
+mod revisions;
+mod transport;
+
+use crate::reading_stats::{self, LeftAt};
+use crate::{App, BatchMode};
+use eframe::egui::{self, Color32, RichText, Sense, Vec2, pos2};
+use hanstat_reading_core::lan::{
+    self, BookFormat, BookOptions, Choice, Offer, PlaceChange, Proposal, Receipt, TransferPlan,
+};
+use revisions::Revisions;
+use std::collections::{BTreeMap, BTreeSet};
+use std::net::Ipv4Addr;
+use std::path::PathBuf;
+use std::time::{Duration, Instant};
+use transport::{Event, LocalOffer, Pairing};
+
+struct ShelfBook {
+    id: String,
+    title: String,
+    format: BookFormat,
+    path: PathBuf,
+}
+
+struct Review {
+    proposal: Proposal,
+    selected: TransferPlan,
+    expected: BTreeMap<String, Option<LeftAt>>,
+    comparison: BTreeMap<String, PlaceChange>,
+}
+
+enum Phase {
+    Draft,
+    Pairing,
+    Connected,
+    Review(Box<Review>),
+    Transfer(Box<Review>),
+    Applying(Receipt, Receipt),
+    Done(Receipt, Receipt),
+    Error(String),
+}
+
+pub(crate) struct Dialog {
+    phase: Phase,
+    pairing: Option<Pairing>,
+    interfaces: Vec<(String, Ipv4Addr)>,
+    address: Option<Ipv4Addr>,
+    shelf: Vec<ShelfBook>,
+    chosen: BTreeSet<String>,
+    share_files: bool,
+    share_places: bool,
+    share_options: bool,
+    search: String,
+    offered: Vec<Offer>,
+    revisions: Revisions,
+}
+
+impl Dialog {
+    pub fn new(app: &App) -> Self {
+        let interfaces = transport::addresses();
+        let shelf = app
+            .history
+            .all()
+            .filter_map(|book| {
+                let format = match book
+                    .path
+                    .extension()?
+                    .to_str()?
+                    .to_ascii_lowercase()
+                    .as_str()
+                {
+                    "epub" => BookFormat::Epub,
+                    "txt" | "text" => BookFormat::Txt,
+                    _ => return None,
+                };
+                if !lan::is_book_id(&book.id) {
+                    return None;
+                }
+                Some(ShelfBook {
+                    id: book.id.clone(),
+                    title: book.title.clone(),
+                    format,
+                    path: book.path.clone(),
+                })
+            })
+            .collect();
+        Self {
+            phase: Phase::Draft,
+            pairing: None,
+            address: interfaces.first().map(|(_, ip)| *ip),
+            interfaces,
+            shelf,
+            chosen: BTreeSet::new(),
+            share_files: true,
+            share_places: true,
+            share_options: false,
+            search: String::new(),
+            offered: Vec::new(),
+            revisions: Revisions::load(),
+        }
+    }
+
+    fn start(&mut self, app: &App, ctx: &egui::Context) -> Result<(), String> {
+        let address = self.address.ok_or("Choose a local network interface.")?;
+        let mut local = Vec::new();
+        for book in self
+            .shelf
+            .iter()
+            .filter(|book| self.chosen.contains(&book.id))
+        {
+            let bytes = if self.share_files {
+                let size = book
+                    .path
+                    .metadata()
+                    .map_err(|e| format!("{}: {e}", book.title))?
+                    .len();
+                if size == 0 || size > book.format.max_bytes() {
+                    return Err(format!(
+                        "{} exceeds the Android import size for this format.",
+                        book.title
+                    ));
+                }
+                Some(size)
+            } else {
+                None
+            };
+            let place = if self.share_places {
+                self.revisions.get(&book.id)
+            } else {
+                None
+            };
+            let options = self.share_options.then(|| {
+                let input = app.settings.inputs_for(&book.path, Some(&book.id));
+                let traditional =
+                    app.history
+                        .find(&book.id)
+                        .and_then(|row| match row.stats.variant.as_str() {
+                            "Traditional" => Some(true),
+                            "Simplified" => Some(false),
+                            _ => None,
+                        });
+                BookOptions {
+                    encoding: input.encoding,
+                    language: input.language,
+                    traditional,
+                }
+            });
+            if bytes.is_none() && place.is_none() && options.is_none() {
+                continue;
+            }
+            let filename = book
+                .path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .unwrap_or("Book")
+                .chars()
+                .filter(|c| !c.is_control() && !matches!(c, '/' | '\\' | ':'))
+                .take(60)
+                .collect();
+            let offer = Offer {
+                id: book.id.clone(),
+                title: book.title.chars().take(250).collect(),
+                filename,
+                format: book.format,
+                bytes,
+                place,
+                options,
+            };
+            local.push(LocalOffer {
+                offer,
+                path: book.path.clone(),
+            });
+        }
+        self.offered = local.iter().map(|book| book.offer.clone()).collect();
+        self.revisions.save()?;
+        let shelf = self
+            .shelf
+            .iter()
+            .map(|book| (book.id.clone(), book.path.clone()))
+            .collect();
+        self.pairing = Some(Pairing::start(
+            address,
+            local,
+            shelf,
+            app.history.books(),
+            ctx.clone(),
+        )?);
+        self.phase = Phase::Pairing;
+        Ok(())
+    }
+
+    fn proposal(&mut self, proposal: Proposal) -> Review {
+        let mut expected = BTreeMap::new();
+        let mut comparison = BTreeMap::new();
+        let mut upload = Vec::new();
+        for offer in &proposal.upload {
+            let local = self.shelf.iter().find(|book| book.id == offer.id);
+            let place = self.revisions.get(&offer.id);
+            expected.insert(offer.id.clone(), reading_stats::left_at(&offer.id));
+            let file = offer.bytes.is_some() && local.is_none_or(|book| !book.path.is_file());
+            let mut accept_place = false;
+            if let Some(incoming) = &offer.place {
+                let changes = lan::compare_places(place.as_ref(), incoming);
+                let changes = if place.is_none() && expected[&offer.id].is_some() {
+                    // Legacy progress is real, even before a portable locator was recorded.
+                    PlaceChange::Conflict
+                } else {
+                    changes
+                };
+                comparison.insert(offer.id.clone(), changes);
+                accept_place = matches!(changes, PlaceChange::Apply | PlaceChange::Same)
+                    && (local.is_some() || file);
+            }
+            upload.push(Choice {
+                id: offer.id.clone(),
+                file,
+                place: accept_place,
+                options: false,
+            });
+        }
+        let selected = TransferPlan {
+            download: proposal.download.clone(),
+            upload,
+        };
+        Review {
+            proposal,
+            selected,
+            expected,
+            comparison,
+        }
+    }
+
+    fn poll(&mut self, app: &mut App, ctx: &egui::Context) {
+        while let Some(event) = self
+            .pairing
+            .as_ref()
+            .and_then(|session| session.events.try_recv().ok())
+        {
+            match event {
+                Event::Connected => self.phase = Phase::Connected,
+                Event::Review { proposal, offered } => {
+                    self.offered = offered;
+                    self.phase = Phase::Review(Box::new(self.proposal(proposal)))
+                }
+                Event::Applying {
+                    plan,
+                    files,
+                    phone,
+                    errors,
+                    positions,
+                    options,
+                } => {
+                    let mut desktop = Receipt {
+                        errors,
+                        ..Receipt::default()
+                    };
+                    let Phase::Transfer(review) = &self.phase else {
+                        return;
+                    };
+                    let can_queue = app
+                        .batch
+                        .as_ref()
+                        .is_none_or(|batch| batch.mode == BatchMode::Auto);
+                    let mut analyse = Vec::new();
+                    for book in files {
+                        if let Some(existing) = app.history.find(&book.id) {
+                            if existing.path.is_file() {
+                                desktop.stored.push(book.id);
+                                continue;
+                            }
+                            let mut entry = existing.clone();
+                            entry.path = book.path;
+                            if let Err(error) = app.history.record(entry, false) {
+                                desktop.errors.push(error);
+                                continue;
+                            }
+                        } else if can_queue {
+                            analyse.push(
+                                app.batch_item(
+                                    book.path
+                                        .file_name()
+                                        .unwrap_or_default()
+                                        .to_string_lossy()
+                                        .into_owned(),
+                                    book.path,
+                                    app.default_segmenter,
+                                ),
+                            );
+                        } else {
+                            desktop.errors.push(
+                                "Finish the current library analysis and sync again to add books."
+                                    .to_owned(),
+                            );
+                            continue;
+                        }
+                        desktop.stored.push(book.id);
+                    }
+                    let mut options_failed = BTreeSet::new();
+                    for (id, options) in options {
+                        let before = app
+                            .settings
+                            .book_inputs
+                            .get(&id)
+                            .copied()
+                            .unwrap_or_default();
+                        let input = hanstat::extract::InputOptions {
+                            encoding: options.encoding,
+                            language: options.language,
+                        };
+                        app.settings.set_inputs_for(&id, input);
+                        match app.settings.save() {
+                            Ok(()) => desktop.options.push(id),
+                            Err(error) => {
+                                app.settings.set_inputs_for(&id, before);
+                                options_failed.insert(id);
+                                desktop.errors.push(error);
+                            }
+                        }
+                    }
+                    for (id, offset) in positions {
+                        if options_failed.contains(&id) {
+                            continue;
+                        }
+                        if review.expected.get(&id).copied().flatten()
+                            != reading_stats::left_at(&id)
+                        {
+                            desktop.errors.push(
+                                "A desktop reading position changed during sync and was kept."
+                                    .to_owned(),
+                            );
+                            continue;
+                        }
+                        let incoming = review
+                            .proposal
+                            .upload
+                            .iter()
+                            .find(|book| book.id == id)
+                            .and_then(|book| book.place.clone());
+                        if let Some(place) = incoming {
+                            match self.revisions.accept(&id, place, offset) {
+                                Ok(()) => desktop.places.push(id),
+                                Err(error) => desktop.errors.push(error),
+                            }
+                        }
+                    }
+                    for id in &phone.places {
+                        if plan
+                            .download
+                            .iter()
+                            .any(|pick| pick.place && &pick.id == id)
+                            && let Some(place) = self
+                                .offered
+                                .iter()
+                                .find(|book| &book.id == id)
+                                .and_then(|book| book.place.as_ref())
+                        {
+                            self.revisions.acknowledge(id, &place.revision);
+                        }
+                    }
+                    if let Err(error) = self.revisions.save() {
+                        desktop.errors.push(error);
+                    }
+                    if !analyse.is_empty() {
+                        app.start_batch(analyse, None, BatchMode::Open, ctx);
+                    }
+                    if let Some(session) = &self.pairing {
+                        let _ = session.applied.send(desktop.clone());
+                    }
+                    self.phase = Phase::Applying(desktop, phone);
+                }
+                Event::Done => {
+                    let state = std::mem::replace(&mut self.phase, Phase::Draft);
+                    if let Phase::Applying(desktop, phone) = state {
+                        self.phase = Phase::Done(desktop, phone);
+                    }
+                    self.pairing = None;
+                }
+                Event::Error(error) => {
+                    self.phase = Phase::Error(error);
+                    self.pairing = None;
+                }
+            }
+        }
+    }
+
+    pub fn show(&mut self, app: &mut App, ctx: &egui::Context) -> bool {
+        self.poll(app, ctx);
+        let mut close = false;
+        let mut pair = false;
+        let mut reset = false;
+        let mut approve = false;
+        let response = egui::Modal::new(egui::Id::unique("android-lan")).show(ctx, |ui| {
+            ui.set_width(420.0);
+            ui.heading("Sync with Android");
+            ui.add_space(8.0);
+            match &mut self.phase {
+                Phase::Draft => {
+                    if self.interfaces.is_empty() {
+                        ui.label("Connect this computer to your local network to pair.");
+                        if ui.button("Refresh network interfaces").clicked() {
+                            self.interfaces = transport::addresses();
+                            self.address = self.interfaces.first().map(|(_, ip)| *ip);
+                        }
+                    } else {
+                        egui::ComboBox::from_id_salt("network")
+                            .selected_text(self.address.map_or("Choose an interface".to_owned(), |ip| ip.to_string()))
+                            .show_ui(ui, |ui| {
+                                for (name, ip) in &self.interfaces {
+                                    ui.selectable_value(&mut self.address, Some(*ip), format!("{name} · {ip}"));
+                                }
+                            });
+                    }
+                    ui.label("Select books to offer to your phone. You can also pair just to receive books.");
+                    ui.add(egui::TextEdit::singleline(&mut self.search).hint_text("Find a book"));
+                    let query = self.search.trim().to_lowercase();
+                    egui::ScrollArea::vertical().max_height(240.0).show(ui, |ui| {
+                        for book in self.shelf.iter().filter(|b| query.is_empty() || b.title.to_lowercase().contains(&query)) {
+                            let mut checked = self.chosen.contains(&book.id);
+                            if ui.checkbox(&mut checked, &book.title).changed() {
+                                if checked {
+                                    self.chosen.insert(book.id.clone());
+                                } else {
+                                    self.chosen.remove(&book.id);
+                                }
+                            }
+                        }
+                    });
+                    ui.checkbox(&mut self.share_files, "Book files");
+                    ui.checkbox(&mut self.share_places, "Reading positions");
+                    ui.checkbox(&mut self.share_options, "Per-book reading options");
+                    let valid = self.address.is_some() && self.chosen.len() <= lan::MAX_BOOKS
+                        && (self.chosen.is_empty() || self.share_files || self.share_places || self.share_options);
+                    pair = ui.add_enabled(valid, egui::Button::new("Show pairing code")).clicked();
+                }
+                Phase::Pairing => {
+                    let session = self.pairing.as_ref().expect("pairing state has a session");
+                    ui.label("Open Sync with desktop on your phone and scan this code.");
+                    ui.vertical_centered(|ui| draw_qr(ui, &session.qr));
+                    let left = session.expires.saturating_duration_since(Instant::now()).as_secs();
+                    ui.weak(format!("Code expires in {left}s"));
+                    if ui.button("Copy pairing code").clicked() {
+                        ctx.copy_text(session.code.clone());
+                    }
+                    ctx.request_repaint_after(Duration::from_secs(1));
+                }
+                Phase::Connected => {
+                    ui.spinner();
+                    ui.label("Phone connected. Review the transfer on your phone.");
+                }
+                Phase::Review(review) => {
+                    ui.strong("Review phone request");
+                    egui::ScrollArea::vertical().max_height(380.0).show(ui, |ui| {
+                        if !review.selected.download.is_empty() {
+                            ui.label("Send to phone");
+                            for (pick, requested) in review.selected.download.iter_mut().zip(&review.proposal.download) {
+                                let Some(book) = self.offered.iter().find(|b| b.id == pick.id) else { continue };
+                                choice_row(ui, &book.title, pick, requested, None);
+                            }
+                        }
+                        if !review.selected.upload.is_empty() {
+                            ui.label("Receive from phone");
+                            for (pick, book) in review.selected.upload.iter_mut().zip(&review.proposal.upload) {
+                                let comparison = review.comparison.get(&book.id).copied();
+                                let description = match comparison {
+                                    Some(PlaceChange::Conflict) => book.place.as_ref().map(|place| {
+                                        let current = review.expected[&book.id].map_or(0, |p| p.spine + 1);
+                                        format!("Both devices moved. Desktop chapter {current}, phone chapter {}.", place.locator.spine + 1)
+                                    }),
+                                    Some(PlaceChange::Older) => Some("Desktop already has a newer position.".into()),
+                                    _ => book.place.as_ref().and_then(|place| place.passage.as_ref())
+                                        .filter(|passage| !passage.excerpt.is_empty())
+                                        .map(|passage| format!("{} · {}", passage.chapter, passage.excerpt)),
+                                };
+                                let installed = self.shelf.iter().any(|local| local.id == book.id && local.path.is_file());
+                                let can_place = book.place.is_some() && comparison != Some(PlaceChange::Older)
+                                    && (book.bytes.is_some() || installed);
+                                let available = Choice { id: book.id.clone(), file: book.bytes.is_some() && !installed, place: can_place,
+                                    options: book.options.is_some() && (installed || book.bytes.is_some()) };
+                                choice_row(ui, &book.title, pick, &available, description.as_deref());
+                                if comparison == Some(PlaceChange::Conflict)
+                                    && let Some(passage) = book.place.as_ref().and_then(|place| place.passage.as_ref())
+                                {
+                                    ui.weak(&passage.excerpt);
+                                }
+                                pick.place &= installed || pick.file;
+                                pick.options &= installed || pick.file;
+                            }
+                        }
+                    });
+                    let enabled = review.selected.download.iter().chain(&review.selected.upload).any(Choice::selected);
+                    approve = ui.add_enabled(enabled, egui::Button::new("Confirm sync")).clicked();
+                }
+                Phase::Transfer(_) | Phase::Applying(_, _) => {
+                    ui.spinner();
+                    ui.label("Syncing selected books and positions…");
+                }
+                Phase::Done(desktop, phone) => {
+                    ui.strong("Sync finished");
+                    ui.label(format!("Desktop received {} files and {} positions.", desktop.stored.len(), desktop.places.len()));
+                    ui.label(format!("Phone received {} files and {} positions.", phone.stored.len(), phone.places.len()));
+                    if !desktop.options.is_empty() || !phone.options.is_empty() {
+                        ui.label(format!("Reading options updated for {} books across both devices.", desktop.options.len() + phone.options.len()));
+                    }
+                    for error in desktop.errors.iter().chain(&phone.errors) {
+                        ui.label(RichText::new(error).color(crate::palette::warn()));
+                    }
+                    reset = ui.button("Pair another phone").clicked();
+                }
+                Phase::Error(error) => {
+                    ui.label(RichText::new(error.as_str()).color(crate::palette::warn()));
+                    reset = ui.button("Back to pairing").clicked();
+                }
+            }
+            ui.add_space(6.0);
+            close = ui.button("Close").clicked();
+        });
+        if close || response.should_close() {
+            return false;
+        }
+        if pair && let Err(error) = self.start(app, ctx) {
+            self.phase = Phase::Error(error);
+        }
+        if reset {
+            self.phase = Phase::Draft;
+            self.pairing = None;
+        }
+        if approve && let Phase::Review(review) = std::mem::replace(&mut self.phase, Phase::Draft) {
+            let mut plan = review.selected.clone();
+            plan.download.retain(Choice::selected);
+            plan.upload.retain(Choice::selected);
+            if self
+                .pairing
+                .as_ref()
+                .is_some_and(|session| session.review.send(plan).is_ok())
+            {
+                self.phase = Phase::Transfer(review);
+            } else {
+                self.phase = Phase::Error("The phone disconnected before confirmation.".into());
+            }
+        }
+        true
+    }
+}
+
+fn choice_row(
+    ui: &mut egui::Ui,
+    title: &str,
+    choice: &mut Choice,
+    available: &Choice,
+    detail: Option<&str>,
+) {
+    ui.group(|ui| {
+        ui.label(title);
+        if let Some(detail) = detail {
+            ui.weak(detail);
+        }
+        ui.horizontal(|ui| {
+            if available.file {
+                ui.checkbox(&mut choice.file, "File");
+            }
+            if available.place {
+                ui.checkbox(&mut choice.place, "Reading position");
+            }
+            if available.options {
+                ui.checkbox(&mut choice.options, "Reading options");
+            }
+        });
+    });
+}
+
+fn draw_qr(ui: &mut egui::Ui, qr: &qrcodegen::QrCode) {
+    let pixels = (qr.size() + 8) as f32;
+    let scale = (310.0 / pixels).floor().max(1.0);
+    let (rect, _) = ui.allocate_exact_size(Vec2::splat(pixels * scale), Sense::hover());
+    ui.painter().rect_filled(rect, 0.0, Color32::WHITE);
+    for row in 0..qr.size() {
+        for col in 0..qr.size() {
+            if qr.get_module(col, row) {
+                let top =
+                    rect.min + pos2((col + 4) as f32 * scale, (row + 4) as f32 * scale).to_vec2();
+                ui.painter().rect_filled(
+                    egui::Rect::from_min_size(top, Vec2::splat(scale)),
+                    0.0,
+                    Color32::BLACK,
+                );
+            }
+        }
+    }
+}

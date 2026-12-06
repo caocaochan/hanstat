@@ -221,6 +221,12 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android,armv7-linux-androideabi,x86_64-linux-android,i686-linux-android
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: android-reader
       - uses: actions/setup-java@v6
         with:
           distribution: temurin
@@ -232,11 +238,11 @@ jobs:
       - name: Install Android SDK packages
         uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4.0.4
         with:
-          packages: 'platforms;android-37.1 build-tools;36.0.0'
+          packages: 'platforms;android-37.1 build-tools;36.0.0 ndk;30.0.16248370'
           log-accepted-android-sdk-licenses: false
       - name: Build and lint the Android preview
         working-directory: android
-        run: bash ./gradlew --no-daemon :app:assembleDebug :app:lintDebug
+        run: bash ./gradlew --no-daemon :app:assembleDebug :app:assembleDebugAndroidTest :app:lintDebug
       - uses: actions/upload-artifact@v7
         with:
           name: yedu-android-preview

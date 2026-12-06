@@ -1,5 +1,6 @@
 package io.github.caocaochan.hanstat
 
+import android.content.Context
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -31,6 +32,7 @@ import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
+import androidx.core.content.edit
 
 internal enum class ReaderFont(val title: String, val css: String) {
     Serif("Serif", "serif"), Sans("Sans serif", "sans-serif"),
@@ -68,6 +70,55 @@ internal val ReaderLayoutSaver = listSaver<ReaderLayout, Any>(
 
 internal enum class ReaderTheme(val title: String) {
     FollowApp("Follow app"), Paper("Paper"), DarkPaper("Paper (dark)"), Custom("Custom"),
+}
+
+internal data class ReaderDisplay(
+    val layout: ReaderLayout,
+    val theme: ReaderTheme = ReaderTheme.FollowApp,
+    val paper: String = "#F6EEE3",
+    val ink: String = "#302723",
+)
+
+/** Reading appearance belongs to a book even when its encoding is changed. */
+internal class ReaderDisplayStore(context: Context, id: String) {
+    private val preferences = context.getSharedPreferences("reader_display_$id", Context.MODE_PRIVATE)
+
+    fun get(defaultVertical: Boolean): ReaderDisplay {
+        val defaults = ReaderDisplay(ReaderLayout(vertical = defaultVertical))
+        fun <T : Enum<T>> enumValue(key: String, values: List<T>, default: T): T {
+            val saved = preferences.getString(key, null)
+            return values.firstOrNull { it.name == saved } ?: default
+        }
+        return ReaderDisplay(
+            ReaderLayout(
+                fontSize = preferences.getFloat("font_size", defaults.layout.fontSize).coerceIn(16f, 35f),
+                vertical = preferences.getBoolean("vertical", defaultVertical),
+                spread = preferences.getBoolean("spread", defaults.layout.spread),
+                showRuby = preferences.getBoolean("ruby", defaults.layout.showRuby),
+                font = enumValue("font", ReaderFont.entries, defaults.layout.font),
+                spacing = enumValue("spacing", ReaderSpacing.entries, defaults.layout.spacing),
+                margins = enumValue("margins", ReaderMargins.entries, defaults.layout.margins),
+            ),
+            enumValue("theme", ReaderTheme.entries, defaults.theme),
+            preferences.getString("paper", defaults.paper) ?: defaults.paper,
+            preferences.getString("ink", defaults.ink) ?: defaults.ink,
+        )
+    }
+
+    fun save(display: ReaderDisplay) {
+        preferences.edit {
+            putFloat("font_size", display.layout.fontSize)
+            putBoolean("vertical", display.layout.vertical)
+            putBoolean("spread", display.layout.spread)
+            putBoolean("ruby", display.layout.showRuby)
+            putString("font", display.layout.font.name)
+            putString("spacing", display.layout.spacing.name)
+            putString("margins", display.layout.margins.name)
+            putString("theme", display.theme.name)
+            putString("paper", display.paper)
+            putString("ink", display.ink)
+        }
+    }
 }
 
 internal fun ReaderTheme.palette(app: YeduPalette, custom: String, ink: String): YeduPalette = when (this) {

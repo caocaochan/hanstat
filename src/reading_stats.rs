@@ -205,6 +205,8 @@ pub struct LeftAt {
     pub spine: u32,
     pub offset: u64,
     pub saved: u64,
+    /// Source-character index shared with Android, where available.
+    pub source: Option<u32>,
 }
 
 /// A word looked up in the reader's dictionary popup: each time its popup
@@ -735,6 +737,7 @@ pub fn rekey(old: &str, new: &str, spine: impl Fn(u32) -> u32) {
     }
     if let Some(mut p) = s.stats.places.remove(old) {
         p.spine = spine(p.spine);
+        p.source = None;
         s.stats.places.insert(new.to_owned(), p);
         s.places_dirty.remove(old);
         s.places_removed.insert(old.to_owned());
@@ -765,12 +768,13 @@ pub fn last_read(keep: impl Fn(&str) -> bool) -> Option<String> {
 }
 
 /// The reader left book `id` at `spine`, `offset`; [`save`] writes it.
-pub fn set_left_at(id: &str, spine: usize, offset: usize) {
+pub fn set_left_at(id: &str, spine: usize, offset: usize, source: Option<u32>) {
     let mut s = store();
     let at = LeftAt {
         spine: spine as u32,
         offset: offset as u64,
         saved: now() as u64,
+        source,
     };
     let unhid = s.stats.hidden_recent.remove(id);
     if unhid {
@@ -780,7 +784,7 @@ pub fn set_left_at(id: &str, spine: usize, offset: usize) {
         || s.stats
             .places
             .get(id)
-            .is_none_or(|p| (p.spine, p.offset) != (at.spine, at.offset))
+            .is_none_or(|p| (p.spine, p.offset, p.source) != (at.spine, at.offset, at.source))
     {
         s.stats.places.insert(id.to_owned(), at);
         s.places_dirty.insert(id.to_owned());
@@ -1003,7 +1007,7 @@ mod db {
              CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
              CREATE TABLE IF NOT EXISTS places (
                  book TEXT PRIMARY KEY, spine INTEGER NOT NULL, offset INTEGER NOT NULL,
-                 saved INTEGER NOT NULL);
+                 saved INTEGER NOT NULL, source INTEGER);
              CREATE TABLE IF NOT EXISTS lookups (
                  key TEXT PRIMARY KEY, word TEXT NOT NULL, count INTEGER NOT NULL,
                  first INTEGER NOT NULL, last INTEGER NOT NULL, book TEXT NOT NULL)
@@ -1024,6 +1028,14 @@ mod db {
                 [],
             )
             .map_err(|e| e.to_string())?;
+        }
+        let has_source = c
+            .prepare("SELECT 1 FROM pragma_table_info('places') WHERE name = 'source'")
+            .and_then(|mut q| q.exists([]))
+            .map_err(|e| e.to_string())?;
+        if !has_source {
+            c.execute("ALTER TABLE places ADD COLUMN source INTEGER", [])
+                .map_err(|e| e.to_string())?;
         }
         if v < VERSION {
             c.pragma_update(None, "user_version", VERSION)
@@ -1138,7 +1150,7 @@ mod db {
             s.books.entry(book).or_default().sessions.push(sess);
         }
         let mut q = c
-            .prepare("SELECT book, spine, offset, saved FROM places")
+            .prepare("SELECT book, spine, offset, saved, source FROM places")
             .map_err(e)?;
         s.places = q
             .query_map([], |r| {
@@ -1148,6 +1160,7 @@ mod db {
                         spine: r.get(1)?,
                         offset: r.get::<_, i64>(2)? as u64,
                         saved: r.get::<_, i64>(3)? as u64,
+                        source: r.get(4)?,
                     },
                 ))
             })
@@ -1250,8 +1263,8 @@ mod db {
         }
         for (id, p) in &b.places {
             t.execute(
-                "INSERT OR REPLACE INTO places (book, spine, offset, saved) VALUES (?1, ?2, ?3, ?4)",
-                params![id, p.spine, p.offset as i64, p.saved as i64],
+                "INSERT OR REPLACE INTO places (book, spine, offset, saved, source) VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![id, p.spine, p.offset as i64, p.saved as i64, p.source],
             )?;
         }
         for k in &b.lookups_removed {
@@ -1914,6 +1927,7 @@ mod tests {
                 spine: 12,
                 offset: 3456,
                 saved: 1_790_100_001,
+                source: Some(3521),
             },
         );
         s.hidden_recent.insert("C:\\书\\b.epub".into());
@@ -1982,6 +1996,7 @@ mod tests {
                     spine: 3,
                     offset: 70,
                     saved: 1,
+                    source: None,
                 },
             );
         });
@@ -2202,6 +2217,7 @@ mod tests {
                     spine: 4,
                     offset: 120,
                     saved: 200,
+                    source: None,
                 },
             );
             s.places.insert(
@@ -2210,6 +2226,7 @@ mod tests {
                     spine: 1,
                     offset: 10,
                     saved: 100,
+                    source: None,
                 },
             );
             s.hidden_recent.remove(a);
@@ -2223,7 +2240,7 @@ mod tests {
         assert!(with(|s| s.books.contains_key(a)));
         assert_eq!(last_read(|id| id == a || id == b).as_deref(), Some(b));
         // Opening/saving A's place unhides it, even at the same spine/offset.
-        set_left_at(a, 4, 120);
+        set_left_at(a, 4, 120, None);
         assert!(!is_hidden_recent(a));
         assert_eq!(last_read(|id| id == a || id == b).as_deref(), Some(a));
         // Resetting A wipes both its reading stats and its saved place.

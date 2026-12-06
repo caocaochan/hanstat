@@ -1,5 +1,7 @@
 package io.github.caocaochan.hanstat
 
+import android.graphics.BitmapFactory
+import android.util.LruCache
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -22,11 +24,15 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.produceState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -43,6 +49,12 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+
+private val coverCache = object : LruCache<String, ImageBitmap>(12 * 1024 * 1024) {
+    override fun sizeOf(key: String, value: ImageBitmap) = value.width * value.height * 4
+}
 
 internal enum class Glyph(val code: String) {
     Home("\ue2c2"), Books("\ue758"), Vocabulary("\ue0f8"), Settings("\ue270"),
@@ -98,8 +110,23 @@ internal fun Cover(book: LibraryBook, modifier: Modifier = Modifier) {
         "cover_sea" -> R.drawable.cover_sea
         else -> null
     }
+    val coverFile = book.imported?.coverFile
+    val cover by produceState<Pair<String, ImageBitmap>?>(null, coverFile) {
+        value = coverFile?.let { file ->
+            withContext(Dispatchers.IO) {
+                val path = file.path
+                val bitmap = coverCache.get(path) ?: BitmapFactory.decodeFile(path)?.asImageBitmap()?.also {
+                    coverCache.put(path, it)
+                }
+                bitmap?.let { path to it }
+            }
+        }
+    }
+    val art = cover?.takeIf { it.first == coverFile?.path }?.second
     Box(modifier.aspectRatio(2f / 3f).clip(RoundedCornerShape(8.dp)).background(book.coverTint)) {
-        if (image != null) {
+        if (art != null) {
+            Image(art, null, Modifier.matchParentSize(), contentScale = ContentScale.Crop)
+        } else if (image != null) {
             Image(painterResource(image), null, Modifier.matchParentSize(), contentScale = ContentScale.Crop)
         }
         Box(
@@ -107,7 +134,7 @@ internal fun Cover(book: LibraryBook, modifier: Modifier = Modifier) {
                 Brush.verticalGradient(listOf(Color(0x9E11111B), Color.Transparent, Color(0x4411111B)), endY = 260f),
             ),
         )
-        Text(
+        if (art == null) Text(
             book.title,
             Modifier.align(Alignment.TopCenter).padding(horizontal = 8.dp, vertical = 13.dp),
             color = Color(0xFFF9E2AF),

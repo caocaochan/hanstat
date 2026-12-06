@@ -73,6 +73,8 @@ pub struct BookInfo {
     pub title: String,
     pub author: String,
     pub korean: bool,
+    pub traditional: bool,
+    pub text_encoding: Option<String>,
     pub chapter_count: u32,
     pub contents: Vec<ContentsEntry>,
 }
@@ -111,6 +113,9 @@ pub struct ReaderMatch {
     pub spine: u32,
     pub start: u32,
     pub end: u32,
+    pub utf16_start: u32,
+    pub utf16_end: u32,
+    pub excerpt: String,
 }
 
 struct CachedChapter {
@@ -139,7 +144,7 @@ impl ReaderBook {
         encoding: TextEncoding,
         language: TextLanguage,
     ) -> Result<Arc<Self>, ReaderError> {
-        let epub = Epub::open(Path::new(&path), encoding.into(), language.into())
+        let epub = Epub::open_bounded(Path::new(&path), encoding.into(), language.into())
             .map_err(|detail| ReaderError::Open { detail })?;
         Ok(Arc::new(Self {
             epub,
@@ -152,6 +157,14 @@ impl ReaderBook {
             title: self.epub.title.clone(),
             author: self.epub.author.clone(),
             korean: self.epub.korean,
+            traditional: self.epub.language.as_deref().is_some_and(|tag| {
+                tag.split(['-', '_']).any(|part| {
+                    ["Hant", "TW", "HK", "MO"]
+                        .iter()
+                        .any(|code| part.eq_ignore_ascii_case(code))
+                })
+            }),
+            text_encoding: self.epub.text_encoding.map(str::to_owned),
             chapter_count: self.epub.spine.len() as u32,
             contents: self
                 .epub
@@ -165,6 +178,37 @@ impl ReaderBook {
                 })
                 .collect(),
         }
+    }
+
+    pub fn cover(&self) -> Option<Vec<u8>> {
+        self.epub
+            .cover
+            .as_deref()
+            .and_then(|path| self.epub.read(path))
+    }
+
+    pub fn image(&self, path: String) -> Option<Vec<u8>> {
+        self.epub.read(&path)
+    }
+
+    pub fn fragment_offset(
+        &self,
+        spine: u32,
+        fragment: String,
+    ) -> Result<Option<u32>, ReaderError> {
+        self.with_chapter(spine, |_, chapter| {
+            chapter
+                .tree
+                .source_anchors
+                .get(&fragment)
+                .and_then(|&offset| chapter.offsets.to_utf16(offset))
+        })
+    }
+
+    pub fn source_excerpt(&self, position: SourcePosition) -> Result<Option<String>, ReaderError> {
+        self.with_chapter(position.spine, |_, chapter| {
+            chapter.tree.source_excerpt(position.source)
+        })
     }
 
     pub fn chapter(&self, spine: u32) -> Result<ChapterSource, ReaderError> {
@@ -214,15 +258,27 @@ impl ReaderBook {
         let mut sheets = SheetCache::default();
         for (spine, path) in self.epub.spine.iter().enumerate() {
             let chapter = tree::build(&self.epub, path, &mut sheets);
-            results.extend(
-                search::find(&chapter.chars, &query, limit - results.len())
-                    .into_iter()
-                    .map(|range| ReaderMatch {
-                        spine: spine as u32,
-                        start: range.start,
-                        end: range.end,
-                    }),
-            );
+            let hits = search::find(&chapter.chars, &query, limit - results.len());
+            if hits.is_empty() {
+                continue;
+            }
+            let offsets = ChapterOffsets::new(&chapter.chars);
+            results.extend(hits.into_iter().filter_map(|range| {
+                let start = (range.start as usize).saturating_sub(18);
+                let end = (range.end as usize + 36).min(chapter.chars.len());
+                let excerpt = chapter.chars[start..end]
+                    .iter()
+                    .map(|&ch| if ch == '\0' { ' ' } else { ch })
+                    .collect();
+                Some(ReaderMatch {
+                    spine: spine as u32,
+                    start: range.start,
+                    end: range.end,
+                    utf16_start: offsets.to_utf16(range.start)?,
+                    utf16_end: offsets.to_utf16(range.end)?,
+                    excerpt,
+                })
+            }));
             if results.len() == limit {
                 break;
             }

@@ -2271,6 +2271,7 @@ mod tests {
                 spine: 1,
                 offset: 50,
                 saved: 100,
+                source: None,
             }),
             finished: false,
             has_stats: true,
