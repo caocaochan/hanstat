@@ -26,7 +26,7 @@ internal class LanClient(private val code: LanCode) : Closeable {
     private lateinit var input: DataInputStream
     private lateinit var output: DataOutputStream
 
-    fun connect(): List<LanOffer> {
+    fun connect(): LanManifest {
         raw.connect(InetSocketAddress(code.host, code.port), 7_000)
         raw.soTimeout = 7_000
         val trust = PinnedPeer(code.pin)
@@ -39,9 +39,9 @@ internal class LanClient(private val code: LanCode) : Closeable {
         output = DataOutputStream(BufferedOutputStream(connection.outputStream))
         // The token is sent only after the handshake proved possession of the pinned key.
         write(JSONObject().put("version", LanVersion).put("token", code.token))
-        val offers = read().offers()
+        val manifest = read().manifest()
         connection.soTimeout = 240_000
-        return offers
+        return manifest
     }
 
     fun confirm(proposal: LanProposal): LanPlan {
@@ -75,7 +75,7 @@ internal class LanClient(private val code: LanCode) : Closeable {
         output.flush()
     }
 
-    fun finish(plan: LanPlan): LanReceipt = read().receipt(plan.upload)
+    fun finish(plan: LanPlan): LanReceipt = read().receipt(plan.upload, plan.uploadSettings)
 
     private fun read(): JSONObject {
         val bytes = input.readInt()

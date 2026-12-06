@@ -24,7 +24,7 @@ import kotlinx.coroutines.delay
 
 internal enum class SettingsGroup(val title: String, val detail: String) {
     Reader("Reader", "Reading direction and fullscreen controls"),
-    Dictionary("Dictionaries", "Import, enable and order dictionaries"),
+    Dictionary("Dictionaries", "Import, enable and order Yomitan dictionaries"),
     Goals("Reading goal", "Daily reading time"),
     Analysis("Analysis options", "Segmenters and writing style"),
     Voices("Read-aloud voices", "Sample voices and voice profiles"),
@@ -43,6 +43,11 @@ internal fun SettingsDetail(
     onGoal: (Int) -> Unit,
     shortcuts: ReaderKeymap,
     onShortcuts: (ReaderKeymap) -> Unit,
+    dictionaries: List<InstalledDictionary>,
+    onImportDictionary: () -> Unit,
+    onToggleDictionary: (String, Boolean) -> Unit,
+    onMoveDictionary: (String, Int) -> Unit,
+    onRemoveDictionary: (String) -> Unit,
 ) {
     PreviewPanel {
         when (group) {
@@ -52,7 +57,13 @@ internal fun SettingsDetail(
                 }
                 AnalysisCheckRow("Tap blank space to show or hide controls", null, tapToToggle, onTapToToggle)
             }
-            SettingsGroup.Dictionary -> DictionaryPreview()
+            SettingsGroup.Dictionary -> DictionarySettings(
+                dictionaries = dictionaries,
+                onImport = onImportDictionary,
+                onToggle = onToggleDictionary,
+                onMove = onMoveDictionary,
+                onRemove = onRemoveDictionary,
+            )
             SettingsGroup.Goals -> {
                 val options = listOf(15, 25, 30, 45, 60)
                 AnalysisChoices("Minutes per day", options.map(Int::toString), goal.toString()) { onGoal(it.toInt()) }
@@ -65,38 +76,41 @@ internal fun SettingsDetail(
     }
 }
 @Composable
-private fun DictionaryPreview() {
+private fun DictionarySettings(
+    dictionaries: List<InstalledDictionary>,
+    onImport: () -> Unit,
+    onToggle: (String, Boolean) -> Unit,
+    onMove: (String, Int) -> Unit,
+    onRemove: (String) -> Unit,
+) {
     val p = LocalYedu.current
-    val sample = "Learner’s Chinese dictionary"
-    var order by rememberSaveable { mutableStateOf<List<String>>(arrayListOf("Chinese sample dictionary", "Korean sample dictionary")) }
-    var disabled by rememberSaveable { mutableStateOf<List<String>>(arrayListOf()) }
     SectionHeading("Lookup order")
-    order.forEachIndexed { index, name ->
-        AnalysisCheckRow(name, null, name !in disabled) { enabled ->
-            disabled = ArrayList(if (enabled) disabled - name else disabled + name)
+    if (dictionaries.isEmpty()) {
+        Text(
+            "No Yomitan dictionaries installed yet. Import any Yomitan .zip dictionary (such as CC-CEDICT, MoeDict, or KRDict) to look up words offline in the reader.",
+            color = p.muted,
+        )
+    } else {
+        dictionaries.forEachIndexed { index, dict ->
+            val counts = buildList {
+                add(dict.languageLabel)
+                if (dict.termCount > 0) add("${dict.termCount} terms")
+                if (dict.freqCount > 0) add("${dict.freqCount} freq")
+                if (dict.revision.isNotBlank()) add(dict.revision)
+            }.joinToString(" · ")
+            AnalysisCheckRow(dict.title, counts, dict.enabled) { enabled ->
+                onToggle(dict.id, enabled)
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                TextButton(enabled = index > 0, onClick = { onMove(dict.id, -1) }) { Text("Move up") }
+                TextButton(enabled = index < dictionaries.lastIndex, onClick = { onMove(dict.id, 1) }) { Text("Move down") }
+                TextButton(onClick = { onRemove(dict.id) }) { Text("Remove", color = p.red) }
+            }
+            HorizontalDivider(color = p.border)
         }
-        Row(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-            TextButton(
-                enabled = index > 0,
-                onClick = {
-                    order = ArrayList(order).apply { add(index - 1, removeAt(index)) }
-                },
-            ) { Text("Move up") }
-            TextButton(
-                enabled = index < order.lastIndex,
-                onClick = {
-                    order = ArrayList(order).apply { add(index + 1, removeAt(index)) }
-                },
-            ) { Text("Move down") }
-            if (name == sample) TextButton(onClick = {
-                order = ArrayList(order - sample)
-                disabled = ArrayList(disabled - sample)
-            }) { Text("Remove") }
-        }
-        HorizontalDivider(color = p.border)
     }
-    Button(enabled = sample !in order, onClick = { order = ArrayList(order + sample) }) {
-        Text("Import sample dictionary")
+    Button(onClick = onImport) {
+        Text("Import Yomitan dictionary")
     }
 }
 

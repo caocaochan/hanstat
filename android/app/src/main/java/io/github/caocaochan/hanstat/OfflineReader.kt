@@ -19,12 +19,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
-import io.github.caocaochan.hanstat.readerbridge.ReaderBook
 import io.github.caocaochan.hanstat.readerbridge.SourcePosition
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.NonCancellable
-import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.withContext
 
 private data class OpenedBook(
@@ -39,6 +36,8 @@ internal fun OfflineReader(
     book: ImportedBook,
     place: ImportedPlace?,
     defaultVertical: Boolean,
+    cachedSession: (ImportedBook) -> NativeBookSession?,
+    openSession: (ImportedBook) -> NativeBookSession,
     onBack: () -> Unit,
     onSave: (SourcePosition, Int, Long) -> Unit,
     read: @Composable (
@@ -49,24 +48,24 @@ internal fun OfflineReader(
     val context = LocalContext.current.applicationContext
     val display = remember(context, book.id) { ReaderDisplayStore(context, book.id) }
     var attempt by remember(book) { mutableIntStateOf(0) }
-    var opened by remember(book, attempt) { mutableStateOf<OpenedBook?>(null) }
+    var opened by remember(book, attempt) {
+        val warm = cachedSession(book)?.let { session ->
+            OpenedBook(session, session.resume(place?.position), System.currentTimeMillis(), display.get(defaultVertical))
+        }
+        mutableStateOf(warm)
+    }
     var error by remember(book, attempt) { mutableStateOf<String?>(null) }
     LaunchedEffect(book, attempt) {
-        var native: ReaderBook? = null
+        if (opened != null) return@LaunchedEffect
         try {
             opened = withContext(Dispatchers.IO) {
-                val reader = book.open()
-                native = reader
-                val session = NativeBookSession(reader)
+                val session = openSession(book)
                 OpenedBook(session, session.resume(place?.position), System.currentTimeMillis(), display.get(defaultVertical))
             }
-            awaitCancellation()
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (failure: Exception) {
             error = bookError(failure)
-        } finally {
-            withContext(NonCancellable + Dispatchers.IO) { native?.destroy() }
         }
     }
 

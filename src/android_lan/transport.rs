@@ -1,5 +1,6 @@
 use hanstat_reading_core::lan::{
-    self, BookOptions, Hello, Manifest, Offer, Passage, Place, Proposal, Receipt, TransferPlan,
+    self, BookOptions, Hello, Manifest, Offer, Passage, Place, PortableSettings, Proposal, Receipt,
+    SettingsChoice, ShelfMeta, TransferPlan,
 };
 use qrcodegen::{QrCode, QrCodeEcc};
 use rustls::pki_types::PrivatePkcs8KeyDer;
@@ -26,22 +27,33 @@ pub(super) struct LocalOffer {
     pub path: PathBuf,
 }
 
+pub(super) struct AppliedTransfer {
+    pub plan: TransferPlan,
+    pub files: Vec<crate::books::Imported>,
+    pub phone: Receipt,
+    pub errors: Vec<String>,
+    pub positions: BTreeMap<String, usize>,
+    pub options: BTreeMap<String, BookOptions>,
+    pub shelf: BTreeMap<String, ShelfMeta>,
+    pub settings: PortableSettings,
+}
+
 pub(super) enum Event {
     Connected,
     Review {
         proposal: Proposal,
         offered: Vec<Offer>,
     },
-    Applying {
-        plan: TransferPlan,
-        files: Vec<crate::books::Imported>,
-        phone: Receipt,
-        errors: Vec<String>,
-        positions: BTreeMap<String, usize>,
-        options: BTreeMap<String, BookOptions>,
-    },
+    Applying(Box<AppliedTransfer>),
     Done,
     Error(String),
+}
+
+struct SessionInput {
+    offers: Vec<LocalOffer>,
+    settings: PortableSettings,
+    shelf: BTreeMap<String, PathBuf>,
+    books_dir: PathBuf,
 }
 
 pub(super) struct Pairing {
@@ -89,6 +101,7 @@ impl Pairing {
     pub fn start(
         ip: Ipv4Addr,
         offers: Vec<LocalOffer>,
+        settings: PortableSettings,
         shelf: BTreeMap<String, PathBuf>,
         books_dir: PathBuf,
         ctx: eframe::egui::Context,
@@ -139,9 +152,12 @@ impl Pairing {
                     report(Event::Connected);
                     exchange(
                         &mut stream,
-                        offers,
-                        shelf,
-                        &books_dir,
+                        SessionInput {
+                            offers,
+                            settings,
+                            shelf,
+                            books_dir,
+                        },
                         approved,
                         receive_applied,
                         &report,
@@ -230,13 +246,18 @@ fn authenticate(
 
 fn exchange(
     stream: &mut Tls,
-    local: Vec<LocalOffer>,
-    mut shelf: BTreeMap<String, PathBuf>,
-    books_dir: &Path,
+    input: SessionInput,
     approved: mpsc::Receiver<TransferPlan>,
     applied: mpsc::Receiver<Receipt>,
     report: &impl Fn(Event),
 ) -> io::Result<()> {
+    let SessionInput {
+        offers: local,
+        settings: offered_settings,
+        mut shelf,
+        books_dir,
+    } = input;
+    let books_dir = books_dir.as_path();
     let mut offers = Vec::with_capacity(local.len());
     for book in &local {
         let mut offer = book.offer.clone();
@@ -248,15 +269,20 @@ fn exchange(
         offers.push(offer);
     }
     lan::validate_offers(&offers).map_err(io::Error::other)?;
+    lan::validate_settings(&offered_settings).map_err(io::Error::other)?;
     write_frame(
         stream,
         &Manifest {
             offers: offers.clone(),
+            settings: offered_settings.clone(),
         },
     )?;
     let proposal: Proposal = read_frame(stream)?;
     lan::validate_offers(&proposal.upload).map_err(io::Error::other)?;
     lan::select(&offers, &proposal.download).map_err(io::Error::other)?;
+    lan::validate_settings(&proposal.upload_settings).map_err(io::Error::other)?;
+    lan::select_settings(&offered_settings, proposal.download_settings)
+        .map_err(io::Error::other)?;
     report(Event::Review {
         proposal: proposal.clone(),
         offered: offers.clone(),
@@ -266,6 +292,14 @@ fn exchange(
         .map_err(|_| io::Error::other("Desktop approval expired."))?;
     let downloads = lan::select(&offers, &plan.download).map_err(io::Error::other)?;
     let uploads = lan::select(&proposal.upload, &plan.upload).map_err(io::Error::other)?;
+    if !plan.download_settings.within(proposal.download_settings) {
+        return Err(io::Error::other(
+            "Desktop confirmed settings outside the phone request.",
+        ));
+    }
+    lan::select_settings(&offered_settings, plan.download_settings).map_err(io::Error::other)?;
+    lan::select_settings(&proposal.upload_settings, plan.upload_settings)
+        .map_err(io::Error::other)?;
     let paths: BTreeMap<_, _> = local
         .iter()
         .map(|book| (book.offer.id.as_str(), book.path.as_path()))
@@ -286,13 +320,14 @@ fn exchange(
         stream.flush()?;
     }
     let phone: Receipt = read_frame(stream)?;
-    validate_receipt(&phone, &plan.download)?;
+    validate_receipt(&phone, &plan.download, plan.download_settings)?;
 
     let staging = tempfile::tempdir()?;
     let mut files = Vec::new();
     let mut errors = Vec::new();
     let mut positions = BTreeMap::new();
     let mut options = BTreeMap::new();
+    let mut shelf_meta = BTreeMap::new();
     for (pick, offer) in plan.upload.iter().zip(uploads) {
         if pick.file {
             let path = staging.path().join(&offer.id);
@@ -314,6 +349,16 @@ fn exchange(
                 ));
             }
         }
+        if let Some(meta) = offer.shelf.as_ref().filter(|_| pick.shelf) {
+            if shelf.contains_key(&offer.id) {
+                shelf_meta.insert(offer.id.clone(), meta.clone());
+            } else {
+                errors.push(format!(
+                    "{}: Import the matching book before applying shelf metadata.",
+                    offer.title
+                ));
+            }
+        }
         if let Some(place) = offer.place.as_ref().filter(|_| pick.place) {
             match shelf
                 .get(&offer.id)
@@ -329,14 +374,33 @@ fn exchange(
             }
         }
     }
-    report(Event::Applying {
+    let incoming_settings = PortableSettings {
+        direction: plan
+            .upload_settings
+            .direction
+            .then_some(proposal.upload_settings.direction)
+            .flatten(),
+        typography: plan
+            .upload_settings
+            .typography
+            .then_some(proposal.upload_settings.typography)
+            .flatten(),
+        theme: plan
+            .upload_settings
+            .theme
+            .then_some(proposal.upload_settings.theme)
+            .flatten(),
+    };
+    report(Event::Applying(Box::new(AppliedTransfer {
         plan,
         files,
         phone,
         errors,
         positions,
         options,
-    });
+        shelf: shelf_meta,
+        settings: incoming_settings,
+    })));
     let desktop = applied
         .recv_timeout(REVIEW_TIMEOUT)
         .map_err(|_| io::Error::other("Desktop library update expired."))?;
@@ -469,7 +533,11 @@ fn safe_filename(offer: &Offer) -> String {
     format!("{name}.{}", offer.format.extension())
 }
 
-fn validate_receipt(receipt: &Receipt, agreed: &[lan::Choice]) -> io::Result<()> {
+fn validate_receipt(
+    receipt: &Receipt,
+    agreed: &[lan::Choice],
+    agreed_settings: SettingsChoice,
+) -> io::Result<()> {
     let files: BTreeSet<_> = agreed
         .iter()
         .filter(|pick| pick.file)
@@ -485,9 +553,16 @@ fn validate_receipt(receipt: &Receipt, agreed: &[lan::Choice]) -> io::Result<()>
         .filter(|pick| pick.options)
         .map(|pick| pick.id.as_str())
         .collect();
+    let shelf: BTreeSet<_> = agreed
+        .iter()
+        .filter(|pick| pick.shelf)
+        .map(|pick| pick.id.as_str())
+        .collect();
     if receipt.stored.len() > files.len()
         || receipt.places.len() > places.len()
         || receipt.options.len() > options.len()
+        || receipt.shelf.len() > shelf.len()
+        || !receipt.settings.within(agreed_settings)
         || receipt.errors.len() > lan::MAX_BOOKS
         || receipt.stored.iter().any(|id| !files.contains(id.as_str()))
         || receipt
@@ -498,6 +573,7 @@ fn validate_receipt(receipt: &Receipt, agreed: &[lan::Choice]) -> io::Result<()>
             .options
             .iter()
             .any(|id| !options.contains(id.as_str()))
+        || receipt.shelf.iter().any(|id| !shelf.contains(id.as_str()))
     {
         return Err(io::Error::other(
             "The phone reported data outside the confirmed transfer.",
@@ -545,4 +621,327 @@ pub(super) fn hex(bytes: &[u8]) -> String {
         let _ = write!(text, "{byte:02x}");
     }
     text
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use hanstat_reading_core::lan::{
+        BookFormat, Choice, DirectionSettings, ThemeSettings, TypographySettings,
+    };
+    use hanstat_reading_core::position::BookPosition;
+    use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
+    use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
+    use rustls::{DigitallySignedStruct, SignatureScheme};
+
+    #[derive(Debug)]
+    struct PinVerifier {
+        fingerprint: String,
+    }
+
+    impl ServerCertVerifier for PinVerifier {
+        fn verify_server_cert(
+            &self,
+            end_entity: &CertificateDer<'_>,
+            _intermediates: &[CertificateDer<'_>],
+            _server_name: &ServerName<'_>,
+            _ocsp_response: &[u8],
+            _now: UnixTime,
+        ) -> Result<ServerCertVerified, rustls::Error> {
+            let digest = hex(&Sha256::digest(end_entity.as_ref()));
+            if digest == self.fingerprint {
+                Ok(ServerCertVerified::assertion())
+            } else {
+                Err(rustls::Error::General("certificate pin mismatch".into()))
+            }
+        }
+
+        fn verify_tls12_signature(
+            &self,
+            _message: &[u8],
+            _cert: &CertificateDer<'_>,
+            _dss: &DigitallySignedStruct,
+        ) -> Result<HandshakeSignatureValid, rustls::Error> {
+            Ok(HandshakeSignatureValid::assertion())
+        }
+
+        fn verify_tls13_signature(
+            &self,
+            _message: &[u8],
+            _cert: &CertificateDer<'_>,
+            _dss: &DigitallySignedStruct,
+        ) -> Result<HandshakeSignatureValid, rustls::Error> {
+            Ok(HandshakeSignatureValid::assertion())
+        }
+
+        fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
+            vec![
+                SignatureScheme::ECDSA_NISTP256_SHA256,
+                SignatureScheme::ECDSA_NISTP384_SHA384,
+                SignatureScheme::ED25519,
+                SignatureScheme::RSA_PSS_SHA256,
+            ]
+        }
+    }
+
+    fn parse_param<'a>(code: &'a str, key: &str) -> &'a str {
+        code.split_once('?')
+            .unwrap()
+            .1
+            .split('&')
+            .find_map(|pair| pair.strip_prefix(&format!("{key}=")))
+            .unwrap()
+    }
+
+    #[test]
+    fn bidirectional_lan_transfer_round_trip() {
+        let dir = tempfile::tempdir().unwrap();
+        let desktop_book = dir.path().join("desktop.txt");
+        let desktop_bytes = "第一章 渡口\n\n江面起雾时，渡口就只剩下那盏灯了。\n".as_bytes();
+        std::fs::write(&desktop_book, desktop_bytes).unwrap();
+        let desktop_id = hex(&Sha256::digest(desktop_bytes));
+
+        let phone_book = dir.path().join("phone.txt");
+        let phone_bytes = "第一章 尾声\n\n夜色渐深，岸边灯火微明。\n".as_bytes();
+        std::fs::write(&phone_book, phone_bytes).unwrap();
+        let phone_id = hex(&Sha256::digest(phone_bytes));
+
+        let books_dir = dir.path().join("books");
+        std::fs::create_dir_all(&books_dir).unwrap();
+
+        let desktop_settings = PortableSettings {
+            direction: Some(DirectionSettings {
+                vertical: true,
+                spread: false,
+            }),
+            typography: Some(TypographySettings {
+                sans_default: true,
+                font_size: 24,
+                line_spacing_hundredths: 190,
+                paragraph_spacing_hundredths: Some(90),
+                margins_hundredths: 120,
+            }),
+            theme: Some(ThemeSettings {
+                id: "paper-dark".into(),
+                dark: true,
+                paper: "#2c1f1b".into(),
+                ink: "#ede6d3".into(),
+            }),
+        };
+
+        let rev = hex(&Sha256::digest(b"rev-desktop-1"));
+        let offer = Offer {
+            id: desktop_id.clone(),
+            title: "雾渡".into(),
+            filename: "desktop.txt".into(),
+            format: BookFormat::Txt,
+            bytes: Some(desktop_bytes.len() as u64),
+            place: Some(Place {
+                locator: BookPosition {
+                    spine: 0,
+                    source: 6,
+                },
+                revision: rev,
+                base: None,
+                passage: None,
+            }),
+            options: None,
+            shelf: Some(ShelfMeta {
+                title: Some("雾渡".into()),
+                series: Some("江南夜行".into()),
+                series_index_tenths: Some(10),
+                read: Some(false),
+            }),
+        };
+
+        let pairing = Pairing::start(
+            Ipv4Addr::LOCALHOST,
+            vec![LocalOffer {
+                offer,
+                path: desktop_book.clone(),
+            }],
+            desktop_settings.clone(),
+            BTreeMap::from([(desktop_id.clone(), desktop_book)]),
+            books_dir.clone(),
+            eframe::egui::Context::default(),
+        )
+        .unwrap();
+
+        let port: u16 = parse_param(&pairing.code, "port").parse().unwrap();
+        let cert_pin = parse_param(&pairing.code, "cert").to_owned();
+        let token = parse_param(&pairing.code, "token").to_owned();
+
+        let phone_id_copy = phone_id.clone();
+        let desktop_id_copy = desktop_id.clone();
+        let client = std::thread::spawn(move || {
+            let config =
+                rustls::ClientConfig::builder_with_protocol_versions(&[&rustls::version::TLS13])
+                    .dangerous()
+                    .with_custom_certificate_verifier(Arc::new(PinVerifier {
+                        fingerprint: cert_pin,
+                    }))
+                    .with_no_client_auth();
+            let tcp = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).unwrap();
+            let conn = rustls::ClientConnection::new(
+                Arc::new(config),
+                ServerName::IpAddress(IpAddr::V4(Ipv4Addr::LOCALHOST).into()),
+            )
+            .unwrap();
+            let mut stream = rustls::StreamOwned::new(conn, tcp);
+            write_frame(
+                &mut stream,
+                &Hello {
+                    version: lan::PROTOCOL_VERSION,
+                    token,
+                },
+            )
+            .unwrap();
+
+            let manifest: Manifest = read_frame(&mut stream).unwrap();
+            assert_eq!(manifest.offers.len(), 1);
+            assert_eq!(
+                manifest.offers[0].shelf.as_ref().unwrap().series.as_deref(),
+                Some("江南夜行")
+            );
+            assert_eq!(manifest.settings, desktop_settings);
+
+            let phone_rev = hex(&Sha256::digest(b"rev-phone-1"));
+            let proposal = Proposal {
+                download: vec![Choice {
+                    id: desktop_id_copy.clone(),
+                    file: true,
+                    place: true,
+                    options: false,
+                    shelf: true,
+                }],
+                upload: vec![Offer {
+                    id: phone_id_copy.clone(),
+                    title: "岸灯".into(),
+                    filename: "phone.txt".into(),
+                    format: BookFormat::Txt,
+                    bytes: Some(phone_bytes.len() as u64),
+                    place: Some(Place {
+                        locator: BookPosition {
+                            spine: 0,
+                            source: 6,
+                        },
+                        revision: phone_rev,
+                        base: None,
+                        passage: None,
+                    }),
+                    options: None,
+                    shelf: Some(ShelfMeta {
+                        title: Some("岸灯".into()),
+                        series: Some("夜灯集".into()),
+                        series_index_tenths: Some(20),
+                        read: Some(true),
+                    }),
+                }],
+                download_settings: SettingsChoice {
+                    direction: true,
+                    typography: true,
+                    theme: false,
+                },
+                upload_settings: PortableSettings {
+                    direction: None,
+                    typography: None,
+                    theme: Some(ThemeSettings {
+                        id: "paper".into(),
+                        dark: false,
+                        paper: "#fdfdfc".into(),
+                        ink: "#1b1b1b".into(),
+                    }),
+                },
+            };
+            write_frame(&mut stream, &proposal).unwrap();
+
+            let plan: TransferPlan = read_frame(&mut stream).unwrap();
+            assert_eq!(plan.download.len(), 1);
+            assert_eq!(plan.upload.len(), 1);
+            assert!(plan.download_settings.direction && plan.download_settings.typography);
+            assert!(plan.upload_settings.theme);
+
+            let mut received = vec![0u8; desktop_bytes.len()];
+            stream.read_exact(&mut received).unwrap();
+            assert_eq!(received, desktop_bytes);
+
+            let phone_receipt = Receipt {
+                stored: vec![desktop_id_copy.clone()],
+                places: vec![desktop_id_copy.clone()],
+                options: Vec::new(),
+                shelf: vec![desktop_id_copy],
+                settings: SettingsChoice {
+                    direction: true,
+                    typography: true,
+                    theme: false,
+                },
+                errors: Vec::new(),
+            };
+            write_frame(&mut stream, &phone_receipt).unwrap();
+
+            stream.write_all(phone_bytes).unwrap();
+            stream.flush().unwrap();
+
+            let desktop_receipt: Receipt = read_frame(&mut stream).unwrap();
+            assert_eq!(desktop_receipt.stored, vec![phone_id_copy.clone()]);
+            assert_eq!(desktop_receipt.shelf, vec![phone_id_copy]);
+            assert!(desktop_receipt.settings.theme);
+        });
+
+        let mut got_applying = false;
+        while let Ok(event) = pairing.events.recv_timeout(Duration::from_secs(10)) {
+            match event {
+                Event::Connected => {}
+                Event::Review { proposal, .. } => {
+                    let plan = TransferPlan {
+                        download: proposal.download,
+                        upload: vec![Choice {
+                            id: phone_id.clone(),
+                            file: true,
+                            place: true,
+                            options: false,
+                            shelf: true,
+                        }],
+                        download_settings: proposal.download_settings,
+                        upload_settings: SettingsChoice {
+                            direction: false,
+                            typography: false,
+                            theme: true,
+                        },
+                    };
+                    pairing.review.send(plan).unwrap();
+                }
+                Event::Applying(applied) => {
+                    assert_eq!(applied.files.len(), 1);
+                    assert_eq!(applied.files[0].id, phone_id);
+                    assert_eq!(applied.shelf[&phone_id].series.as_deref(), Some("夜灯集"));
+                    assert!(applied.positions.contains_key(&phone_id));
+                    assert_eq!(applied.settings.theme.as_ref().unwrap().id, "paper");
+                    assert_eq!(applied.phone.stored, vec![desktop_id.clone()]);
+                    assert_eq!(applied.phone.shelf, vec![desktop_id.clone()]);
+                    assert!(applied.phone.settings.direction && applied.phone.settings.typography);
+                    got_applying = true;
+                    pairing
+                        .applied
+                        .send(Receipt {
+                            stored: vec![phone_id.clone()],
+                            places: vec![phone_id.clone()],
+                            options: Vec::new(),
+                            shelf: vec![phone_id.clone()],
+                            settings: SettingsChoice {
+                                direction: false,
+                                typography: false,
+                                theme: true,
+                            },
+                            errors: Vec::new(),
+                        })
+                        .unwrap();
+                }
+                Event::Done => break,
+                Event::Error(err) => panic!("unexpected sync error: {err}"),
+            }
+        }
+        assert!(got_applying);
+        client.join().unwrap();
+    }
 }

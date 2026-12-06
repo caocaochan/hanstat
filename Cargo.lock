@@ -2518,7 +2518,7 @@ dependencies = [
 
 [[package]]
 name = "hanstat"
-version = "2026.1206.0"
+version = "2026.1206.1"
 dependencies = [
  "aho-corasick",
  "candle-core",
@@ -2580,9 +2580,15 @@ dependencies = [
 name = "hanstat-android-reader"
 version = "0.1.0"
 dependencies = [
+ "flate2",
  "hanstat-reading-core",
+ "memmap2",
+ "rayon",
+ "serde",
+ "serde_json",
  "thiserror 2.0.21",
  "uniffi",
+ "zip",
 ]
 
 [[package]]

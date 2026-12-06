@@ -1,5 +1,8 @@
 package io.github.caocaochan.hanstat
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.view.KeyEvent
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.animateFloatAsState
@@ -37,6 +40,7 @@ import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -48,6 +52,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
@@ -61,6 +66,8 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import io.github.caocaochan.hanstat.readerbridge.SourcePosition
+import java.time.LocalDate
+import java.util.UUID
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -106,8 +113,14 @@ internal fun ReaderScreen(
     onBack: () -> Unit,
     onProgress: (ReaderPosition) -> Unit,
     onSourceProgress: (SourcePosition, Int) -> Unit,
+    onRecordSession: (ReadingSessionRecord) -> Unit = {},
+    loadBookTotals: suspend (String) -> BookReadingTotals = { BookReadingTotals() },
+    hasDictionaries: Boolean = false,
+    cachedLookup: (String) -> List<DictionaryLookupGroup>? = { null },
+    lookupWord: suspend (String) -> List<DictionaryLookupGroup> = { emptyList() },
 ) {
     val p = LocalYedu.current
+    val context = LocalContext.current
     var peek by rememberSaveable(stateSaver = PositionSaver) { mutableStateOf<ReaderPosition?>(null) }
     var searchHit by rememberSaveable(stateSaver = PositionSaver) { mutableStateOf<ReaderPosition?>(null) }
     var matchLength by rememberSaveable { mutableStateOf(0) }
@@ -141,10 +154,6 @@ internal fun ReaderScreen(
     var pendingContents by remember { mutableStateOf<Pair<Int, String>?>(null) }
     var contentsError by remember { mutableStateOf<String?>(null) }
     var modeLocation by rememberSaveable(stateSaver = PositionSaver) { mutableStateOf<ReaderPosition?>(null) }
-    val preparedSentences by produceState<List<ReaderSentence>?>(null, book, loadSentences) {
-        if (loadSentences) value = withContext(Dispatchers.Default) { book.readerSentences() }
-    }
-    val sentences = preparedSentences.orEmpty()
     var novelIndex by rememberSaveable { mutableIntStateOf(-1) }
     var novelHistory by rememberSaveable { mutableStateOf(intArrayOf()) }
     var playbackIndex by rememberSaveable { mutableIntStateOf(-1) }
@@ -152,16 +161,29 @@ internal fun ReaderScreen(
     var playing by rememberSaveable { mutableStateOf(false) }
     var playbackRate by rememberSaveable { mutableFloatStateOf(1f) }
     var translationIndex by rememberSaveable { mutableIntStateOf(-1) }
+    val sessionId = rememberSaveable { UUID.randomUUID().toString() }
+    val sessionStartMs = rememberSaveable { System.currentTimeMillis() }
+    val sessionDayEpoch = rememberSaveable { LocalDate.now().toEpochDay() }
     var readingSeconds by rememberSaveable { mutableIntStateOf(0) }
+    var charsRead by rememberSaveable { mutableIntStateOf(0) }
     var pageTurns by rememberSaveable { mutableIntStateOf(0) }
+    var lastInteractionMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    val countedPages = remember { HashSet<Pair<Int, Int>>() }
     val lifecycle = LocalLifecycleOwner.current.lifecycle
 
     val visible = peek ?: position
     val previewing = peek != null
     val shelfEntry = book.chapters[visible.chapter]
     var retryChapter by remember(visible.chapter) { mutableIntStateOf(0) }
-    val loaded by produceState<LoadedChapter?>(null, native, visible.chapter, retryChapter) {
+    val syncChapter = remember(native, visible.chapter, retryChapter) {
+        native?.cachedChapter(visible.chapter)?.let { LoadedChapter(visible.chapter, it) }
+    }
+    val asyncLoaded by produceState(syncChapter, native, visible.chapter, retryChapter) {
         if (native != null) {
+            if (syncChapter != null) {
+                value = syncChapter
+                return@produceState
+            }
             value = null
             value = withContext(Dispatchers.IO) {
                 try {
@@ -174,9 +196,60 @@ internal fun ReaderScreen(
             }
         }
     }
-    val currentChapter = loaded?.takeIf { it.index == visible.chapter }
+    val currentChapter = (syncChapter ?: asyncLoaded)?.takeIf { it.index == visible.chapter }
     val entry = currentChapter?.chapter ?: shelfEntry
     val isPageReady = native == null || currentChapter?.chapter != null
+    var prefetchedNext by remember(native, visible.chapter) {
+        mutableStateOf(native?.cachedChapter(visible.chapter + 1))
+    }
+    LaunchedEffect(native, visible.chapter, isPageReady) {
+        val session = native ?: return@LaunchedEffect
+        if (!isPageReady) return@LaunchedEffect
+        val nextSpine = visible.chapter + 1
+        if (nextSpine in book.chapters.indices) {
+            val cached = session.cachedChapter(nextSpine)
+            if (cached != null) {
+                prefetchedNext = cached
+            } else {
+                delay(150)
+                prefetchedNext = withContext(Dispatchers.IO) {
+                    runCatching { session.chapter(book.chapters[nextSpine].title, nextSpine) }.getOrNull()
+                }
+            }
+        }
+    }
+    val preparedSentences by produceState<List<ReaderSentence>?>(null, book, entry, visible.chapter, loadSentences) {
+        if (loadSentences) {
+            value = withContext(Dispatchers.Default) {
+                if (native != null) chapterSentences(visible.chapter, entry, book.language)
+                else book.readerSentences()
+            }
+        }
+    }
+    val sentences = preparedSentences.orEmpty()
+    val bookTotals by produceState(BookReadingTotals(), book.id, panel, readingSeconds, charsRead) {
+        if (panel == ReaderPanel.Session) {
+            value = loadBookTotals(book.id)
+        }
+    }
+    val flushSession = {
+        if (readingSeconds > 0 || charsRead > 0 || pageTurns > 0) {
+            onRecordSession(
+                ReadingSessionRecord(
+                    id = sessionId,
+                    bookId = book.id,
+                    bookTitle = book.title,
+                    korean = book.language == BookLanguage.Korean,
+                    dayEpoch = sessionDayEpoch,
+                    startedMs = sessionStartMs,
+                    endedMs = System.currentTimeMillis(),
+                    seconds = readingSeconds,
+                    chars = charsRead,
+                    pageTurns = pageTurns,
+                ),
+            )
+        }
+    }
     val items = saved.items.orEmpty()
     val activeItem = items.firstOrNull { it.id == activeItemId }
     val selectedItem = selectionPosition?.let { location ->
@@ -187,7 +260,8 @@ internal fun ReaderScreen(
             .map { it.position.offset until it.endOffset }
     }
     val spoken = if (playbackStarted) sentences.getOrNull(playbackIndex) else null
-    var page by remember(visible, layout) { mutableStateOf<ReaderPage?>(null) }
+    val viewportController = remember { ReaderViewportController() }
+    var page by remember(visible.chapter, layout) { mutableStateOf<ReaderPage?>(null) }
     val wordMarks = vocabularyOverlay(entry, book.language, vocabMode, vocabDecoration, knownWords, cards, page)
     val startOfPage = visible.copy(offset = page?.start ?: visible.offset)
     val match = searchHit?.takeIf { it.chapter == visible.chapter }?.offset?.let { it until it + matchLength }
@@ -249,7 +323,49 @@ internal fun ReaderScreen(
     }
     val turnPage: (ReaderPosition) -> Unit = { target ->
         performance.begin("Yedu.reader.turn")
-        if (peek == null) pageTurns++
+        if (target.chapter == visible.chapter) {
+            viewportController.turnImmediate(target.offset)
+        }
+        lastInteractionMs = System.currentTimeMillis()
+        if (peek == null) {
+            pageTurns++
+            val forward = target.chapter > visible.chapter ||
+                (target.chapter == visible.chapter && target.offset > visible.offset)
+            val measured = page
+            if (forward && measured != null && countedPages.add(visible.chapter to measured.start)) {
+                val end = measured.next ?: Int.MAX_VALUE
+                var counted = 0
+                val korean = book.language == BookLanguage.Korean
+                val starts = entry.source?.starts
+                if (starts != null) {
+                    val found = starts.binarySearch(measured.start)
+                    var idx = (if (found >= 0) found else -found - 2).coerceAtLeast(0)
+                    while (idx < entry.paragraphs.size) {
+                        val pStart = starts[idx]
+                        if (pStart >= end) break
+                        val paragraph = entry.paragraphs[idx]
+                        val pEnd = pStart + paragraph.length
+                        if (pEnd > measured.start) {
+                            val from = (measured.start - pStart).coerceIn(0, paragraph.length)
+                            val to = (end - pStart).coerceIn(from, paragraph.length)
+                            if (to > from) counted += countReadingChars(paragraph.substring(from, to), korean)
+                        }
+                        idx++
+                    }
+                } else {
+                    entry.forEachParagraph { _, pStart, paragraph ->
+                        val pEnd = pStart + paragraph.length
+                        if (pEnd > measured.start && pStart < end) {
+                            val from = (measured.start - pStart).coerceIn(0, paragraph.length)
+                            val to = (end - pStart).coerceIn(from, paragraph.length)
+                            if (to > from) counted += countReadingChars(paragraph.substring(from, to), korean)
+                        }
+                    }
+                }
+                charsRead += counted
+            }
+            if (target.chapter != visible.chapter) flushSession()
+        }
         playing = false
         move(target)
     }
@@ -311,9 +427,17 @@ internal fun ReaderScreen(
     LaunchedEffect(lifecycle, panel, peek != null) {
         if (panel == null && peek == null) {
             lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
-                while (true) {
-                    delay(1_000)
-                    readingSeconds++
+                lastInteractionMs = System.currentTimeMillis()
+                try {
+                    while (true) {
+                        delay(1_000)
+                        if (System.currentTimeMillis() - lastInteractionMs <= 90_000L) {
+                            readingSeconds++
+                            if (readingSeconds % 15 == 0) flushSession()
+                        }
+                    }
+                } finally {
+                    flushSession()
                 }
             }
         }
@@ -331,6 +455,7 @@ internal fun ReaderScreen(
     val toggleControls = { onFullscreen(!fullscreen) }
     DisposableEffect(keyInput) {
         onDispose {
+            flushSession()
             keyInput.handle = null
             performance.cancel()
         }
@@ -405,10 +530,19 @@ internal fun ReaderScreen(
                 layout = layout,
                 palette = pagePalette,
                 performance = performance,
+                controller = viewportController,
                 onPage = { measured ->
                     page = measured
                     if (visible.offset == Int.MAX_VALUE) move(visible.copy(offset = measured.start))
                     if (!previewing) saveMeasured(measured)
+                },
+                onWordTap = { tapped ->
+                    if (tapped.text.isNotBlank()) {
+                        selectedText = tapped.text
+                        selectionPosition = visible.copy(offset = tapped.offset)
+                        selectionEnd = tapped.endOffset
+                        panel = ReaderPanel.Lookup
+                    }
                 },
                 onSelection = { selection ->
                     if (selection.text.isNotBlank()) {
@@ -431,6 +565,7 @@ internal fun ReaderScreen(
                     }
                 },
                 chapterReady = isPageReady,
+                nextChapter = prefetchedNext,
                 loading = {
                     if (native != null) Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                         val failure = currentChapter?.error
@@ -592,17 +727,24 @@ internal fun ReaderScreen(
                         }
                     }
                     ActionRow("Saved passages and bookmarks", glyph = Glyph.Books) { panel = ReaderPanel.SavedItems }
-                    if (native == null && entry.paragraphs.isNotEmpty()) {
+                    if (entry.paragraphs.isNotEmpty()) {
                         ActionRow("Visual Novel") { openMode(ReaderPanel.Novel, visible) }
-                        ActionRow("Read aloud", glyph = Glyph.Play) { openMode(ReaderPanel.Playback, visible) }
-                        ActionRow("Translate this sentence") { openMode(ReaderPanel.Translation, visible) }
+                        if (native == null) {
+                            ActionRow("Read aloud", glyph = Glyph.Play) { openMode(ReaderPanel.Playback, visible) }
+                            ActionRow("Translate this sentence") { openMode(ReaderPanel.Translation, visible) }
+                        }
                     }
                     ActionRow("Reading session", glyph = Glyph.Today) { panel = ReaderPanel.Session }
                 }
                 ReaderPanel.Selection -> {
                     SectionHeading("Selected text")
                     Text(selectedText, color = p.muted)
-                    if (native == null) ActionRow("Look up selection", glyph = Glyph.Search) { panel = ReaderPanel.Lookup }
+                    ActionRow("Look up selection", glyph = Glyph.Search) { panel = ReaderPanel.Lookup }
+                    ActionRow("Copy selection") {
+                        val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                        clipboard?.setPrimaryClip(ClipData.newPlainText("Yedu", selectedText))
+                        panel = null
+                    }
                     ReaderSavedItemsStatus(saved)
                     selectionPosition?.let { location ->
                         if (selectedItem == null && saved.canEdit) {
@@ -638,17 +780,86 @@ internal fun ReaderScreen(
                     }
                 }
                 ReaderPanel.Lookup -> {
-                    SectionHeading("Dictionary")
-                    Text(selectedText, style = MaterialTheme.typography.titleMedium)
-                    val entries = PreviewWords.filter { it.language == book.language && selectedText.contains(it.term) }
-                    entries.forEach { word ->
-                        val known = word.id in knownWords
-                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                            Text("${word.term} · ${word.gloss}", Modifier.weight(1f))
-                            TextButton(onClick = { onKnownWord(word, !known) }) { Text(if (known) "Known" else "Mark known") }
+                    val syncLookup = remember(selectedText) { cachedLookup(selectedText) }
+                    val lookupResults by produceState(syncLookup, selectedText) {
+                        if (syncLookup != null) {
+                            value = syncLookup
+                        } else {
+                            value = lookupWord(selectedText)
                         }
                     }
-                    if (entries.isEmpty()) Text("No entry in the sample dictionary", color = p.muted)
+                    val groups = syncLookup ?: lookupResults
+                    val primaryTerm = groups?.firstOrNull()?.term
+                    SectionHeading("Dictionary", if (selectionPosition != null) "Tools" else null) {
+                        if (primaryTerm != null && selectionPosition != null) {
+                            selectedText = primaryTerm
+                            selectionEnd = selectionPosition!!.offset + primaryTerm.length
+                        }
+                        panel = ReaderPanel.Selection
+                    }
+                    when {
+                        groups == null -> Text("Looking up…", color = p.muted)
+                        groups.isNotEmpty() -> {
+                            groups.forEach { group ->
+                                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    Row(
+                                        Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        Text(group.term, style = MaterialTheme.typography.titleMedium)
+                                        if (group.readings.isNotEmpty()) {
+                                            Text(
+                                                group.readings.joinToString(" · "),
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                color = p.accentText,
+                                            )
+                                        }
+                                    }
+                                    if (group.freqs.isNotEmpty()) {
+                                        Text(
+                                            group.freqs.joinToString(" · ") { "${it.dictionaryTitle} ${it.display}" },
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = p.tealText,
+                                        )
+                                    }
+                                    group.senses.forEach { sense ->
+                                        val header = listOf(sense.dictionaryTitle, sense.tags)
+                                            .filter { it.isNotBlank() }
+                                            .joinToString(" · ")
+                                        Text(header, style = MaterialTheme.typography.labelSmall, color = p.muted)
+                                        sense.glosses.forEach { gloss ->
+                                            Text("• $gloss", style = MaterialTheme.typography.bodyMedium)
+                                        }
+                                    }
+                                }
+                                HorizontalDivider(color = p.border)
+                            }
+                        }
+                        native == null -> {
+                            Text(selectedText.take(16), style = MaterialTheme.typography.titleMedium)
+                            val entries = PreviewWords.filter { it.language == book.language && selectedText.contains(it.term) }
+                            entries.forEach { word ->
+                                val known = word.id in knownWords
+                                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                    Text("${word.term} · ${word.gloss}", Modifier.weight(1f))
+                                    TextButton(onClick = { onKnownWord(word, !known) }) { Text(if (known) "Known" else "Mark known") }
+                                }
+                            }
+                            if (entries.isEmpty()) Text("No entry in the sample dictionary", color = p.muted)
+                        }
+                        !hasDictionaries -> {
+                            Text(selectedText.take(16), style = MaterialTheme.typography.titleMedium)
+                            Text(
+                                "No Yomitan dictionaries installed yet. Import a .zip dictionary in Settings → Dictionaries.",
+                                color = p.muted,
+                            )
+                        }
+                        else -> {
+                            Text(selectedText.take(16), style = MaterialTheme.typography.titleMedium)
+                            Text("No matching entry in enabled dictionaries.", color = p.muted)
+                        }
+                    }
                 }
                 ReaderPanel.SavedItems -> {
                     ReaderSavedItemsList(book, saved, savedQuery, { savedQuery = it }) {
@@ -752,7 +963,9 @@ internal fun ReaderScreen(
                         panel = null
                     }
                 }
-                ReaderPanel.Session -> ReaderSessionStats(readingSeconds, pageTurns, position.chapter, book.chapters.size)
+                ReaderPanel.Session -> ReaderSessionStats(
+                    readingSeconds, charsRead, pageTurns, position.chapter, book.chapters.size, bookTotals,
+                )
             }
         }
     }

@@ -1,0 +1,165 @@
+package io.github.caocaochan.hanstat
+
+import android.content.Context
+import android.util.LruCache
+import io.github.caocaochan.hanstat.readerbridge.DictInfo
+import io.github.caocaochan.hanstat.readerbridge.DictLookupGroup
+import io.github.caocaochan.hanstat.readerbridge.DictionaryEngine
+import java.io.File
+import java.io.InputStream
+
+internal data class InstalledDictionary(
+    val id: String,
+    val title: String,
+    val revision: String,
+    val author: String,
+    val sourceLanguage: String,
+    val enabled: Boolean,
+    val position: Int,
+    val termCount: Int,
+    val freqCount: Int,
+    val maxLen: Int,
+    val bytes: Long = 0L,
+) {
+    val languageLabel: String
+        get() = when {
+            sourceLanguage.equals("ko", ignoreCase = true) -> "Korean"
+            sourceLanguage.startsWith("zh", ignoreCase = true) -> "Chinese"
+            sourceLanguage.equals("ja", ignoreCase = true) -> "Japanese"
+            sourceLanguage.isNotBlank() -> sourceLanguage
+            else -> "Yomitan"
+        }
+}
+
+internal data class DictionarySense(
+    val dictionaryId: String,
+    val dictionaryTitle: String,
+    val reading: String,
+    val tags: String,
+    val glosses: List<String>,
+    val score: Int,
+)
+
+internal data class DictionaryFreqBadge(
+    val dictionaryTitle: String,
+    val display: String,
+    val value: Int,
+)
+
+internal data class DictionaryLookupGroup(
+    val term: String,
+    val matchedLength: Int,
+    val readings: List<String>,
+    val freqs: List<DictionaryFreqBadge>,
+    val senses: List<DictionarySense>,
+)
+
+internal class YomitanDictionaryStore(
+    context: Context,
+    dirName: String = "dictionaries",
+) : AutoCloseable {
+    private val appContext = context.applicationContext
+    private val rootDir = File(appContext.filesDir, dirName)
+    private val lock = Any()
+    private var engine: DictionaryEngine? = null
+    private val lookupCache = LruCache<String, List<DictionaryLookupGroup>>(128)
+
+    private fun openEngine(): DictionaryEngine {
+        synchronized(lock) {
+            engine?.let { return it }
+            return DictionaryEngine.open(rootDir.path).also { engine = it }
+        }
+    }
+
+    private fun clearCache() {
+        synchronized(lookupCache) { lookupCache.evictAll() }
+    }
+
+    fun list(): List<InstalledDictionary> = openEngine().list().map { it.toModel() }
+
+    fun setEnabled(id: String, enabled: Boolean): List<InstalledDictionary> {
+        clearCache()
+        return openEngine().setEnabled(id, enabled).map { it.toModel() }
+    }
+
+    fun move(id: String, delta: Int): List<InstalledDictionary> {
+        clearCache()
+        return openEngine().moveDictionary(id, delta).map { it.toModel() }
+    }
+
+    fun remove(id: String): List<InstalledDictionary> {
+        clearCache()
+        return openEngine().remove(id).map { it.toModel() }
+    }
+
+    fun applySyncedConfig(orderedTitles: List<String>, enabledTitles: List<String>?): List<InstalledDictionary> {
+        clearCache()
+        return openEngine().applySyncedConfig(orderedTitles, enabledTitles).map { it.toModel() }
+    }
+
+    fun importZip(stream: InputStream): InstalledDictionary {
+        val temp = File.createTempFile("yomitan-import-", ".zip", appContext.cacheDir)
+        try {
+            temp.outputStream().buffered(64 * 1024).use { out ->
+                stream.copyTo(out, 64 * 1024)
+            }
+            return importZipFile(temp)
+        } finally {
+            temp.delete()
+        }
+    }
+
+    fun importZipFile(zipFile: File): InstalledDictionary {
+        clearCache()
+        return openEngine().importZip(zipFile.path).toModel()
+    }
+
+    fun cachedLookup(rawText: String): List<DictionaryLookupGroup>? {
+        val key = rawText.trim()
+        if (key.isEmpty()) return emptyList()
+        return synchronized(lookupCache) { lookupCache.get(key) }
+    }
+
+    fun lookup(rawText: String): List<DictionaryLookupGroup> {
+        val key = rawText.trim()
+        if (key.isEmpty()) return emptyList()
+        synchronized(lookupCache) {
+            lookupCache.get(key)?.let { return it }
+        }
+        val results = openEngine().lookup(key).map { it.toModel() }
+        synchronized(lookupCache) { lookupCache.put(key, results) }
+        return results
+    }
+
+    override fun close() {
+        clearCache()
+        synchronized(lock) {
+            engine?.destroy()
+            engine = null
+        }
+    }
+
+    private fun DictInfo.toModel() = InstalledDictionary(
+        id = id,
+        title = title,
+        revision = revision,
+        author = author,
+        sourceLanguage = sourceLanguage,
+        enabled = enabled,
+        position = position.toInt(),
+        termCount = termCount.toInt(),
+        freqCount = freqCount.toInt(),
+        maxLen = maxLen.toInt(),
+        bytes = bytes.toLong(),
+    )
+
+    private fun DictLookupGroup.toModel() = DictionaryLookupGroup(
+        term = term,
+        matchedLength = matchedLength.toInt(),
+        readings = readings,
+        freqs = freqs.map { DictionaryFreqBadge(it.dictionaryTitle, it.display, it.value) },
+        senses = senses.map {
+            DictionarySense(it.dictionaryId, it.dictionaryTitle, it.reading, it.tags, it.glosses, it.score)
+        },
+    )
+}

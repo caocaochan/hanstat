@@ -19,7 +19,7 @@ import kotlinx.coroutines.withContext
 internal sealed interface LanState {
     data object Scan : LanState
     data object Connecting : LanState
-    data class Review(val offers: List<LanOffer>) : LanState
+    data class Review(val offers: List<LanOffer>, val settings: LanPortableSettings) : LanState
     data class Transferring(val message: String) : LanState
     data class Finished(val phone: LanReceipt, val desktop: LanReceipt) : LanState
     data class Failed(val message: String) : LanState
@@ -44,8 +44,8 @@ internal class LanSyncModel(private val library: OfflineLibraryModel, private va
         state = LanState.Connecting
         operation = scope.launch {
             try {
-                val offers = withContext(Dispatchers.IO) { session.connect() }
-                state = LanState.Review(offers)
+                val manifest = withContext(Dispatchers.IO) { session.connect() }
+                state = LanState.Review(manifest.offers, manifest.settings)
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (failure: Exception) {
@@ -54,7 +54,13 @@ internal class LanSyncModel(private val library: OfflineLibraryModel, private va
         }
     }
 
-    fun send(download: List<LanChoice>, upload: List<LanChoice>) {
+    fun send(
+        download: List<LanChoice>,
+        upload: List<LanChoice>,
+        downloadSettings: LanSettingsChoice,
+        uploadSettings: LanSettingsChoice,
+        appDark: Boolean,
+    ) {
         val review = state as? LanState.Review ?: return
         val session = connection ?: return
         val offered = review.offers.associateBy { it.id }
@@ -80,14 +86,27 @@ internal class LanSyncModel(private val library: OfflineLibraryModel, private va
                                 ))
                             }
                         }
+                        val shelf = if (choice.shelf) {
+                            LanShelfMeta(
+                                title = book.title.take(250),
+                                series = book.series.take(250),
+                                seriesIndexTenths = book.seriesIndexTenths,
+                                read = book.read,
+                            )
+                        } else null
                         val filename = book.filename.filterNot { it.isISOControl() || it in "/\\:" }.take(60).ifBlank { "Book" }
-                        LanOffer(book.id, book.title.take(250), filename, book.format, bytes, place, book.options.takeIf { choice.options })
+                        LanOffer(
+                            book.id, book.title.take(250), filename, book.format, bytes, place,
+                            book.options.takeIf { choice.options }, shelf,
+                        )
                     }
-                    val proposal = LanProposal(download, submissions)
+                    val offeredSettings = library.exportPortableSettings(uploadSettings, appDark)
+                    val proposal = LanProposal(download, submissions, downloadSettings, offeredSettings)
                     val plan = session.confirm(proposal)
                     val stored = mutableListOf<String>()
                     val relocated = mutableListOf<String>()
                     val updated = mutableListOf<String>()
+                    val shelfUpdated = mutableListOf<String>()
                     val errors = mutableListOf<String>()
                     for (choice in plan.download) {
                         val offer = offered.getValue(choice.id)
@@ -118,6 +137,16 @@ internal class LanSyncModel(private val library: OfflineLibraryModel, private va
                                 errors.add("${offer.title}: ${bookError(failure)}")
                             }
                         }
+                        if (choice.shelf && offer.shelf != null) {
+                            try {
+                                if (library.applyShelf(offer.id, offer.shelf)) shelfUpdated.add(offer.id)
+                                else errors.add("${offer.title}: Shelf metadata requires the matching book.")
+                            } catch (cancelled: CancellationException) {
+                                throw cancelled
+                            } catch (failure: Exception) {
+                                errors.add("${offer.title}: ${bookError(failure)}")
+                            }
+                        }
                         if (choice.place && (options == null || offer.id in updated)) {
                             try {
                                 if (library.receivePlace(offer, expected)) relocated.add(offer.id)
@@ -129,7 +158,19 @@ internal class LanSyncModel(private val library: OfflineLibraryModel, private va
                             }
                         }
                     }
-                    val receipt = LanReceipt(stored, relocated, errors.take(MaxLanBooks), updated)
+                    val appliedSettings = if (plan.downloadSettings.any) {
+                        try {
+                            library.applyPortableSettings(review.settings, plan.downloadSettings)
+                        } catch (cancelled: CancellationException) {
+                            throw cancelled
+                        } catch (failure: Exception) {
+                            errors.add(bookError(failure))
+                            LanSettingsChoice()
+                        }
+                    } else LanSettingsChoice()
+                    val receipt = LanReceipt(
+                        stored, relocated, errors.take(MaxLanBooks), updated, shelfUpdated, appliedSettings,
+                    )
                     session.downloaded(receipt)
                     val submitted = submissions.associateBy { it.id }
                     for (choice in plan.upload) {

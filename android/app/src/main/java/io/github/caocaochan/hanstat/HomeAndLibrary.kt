@@ -50,6 +50,7 @@ internal fun HomeScreen(
     library: LibraryReader,
     position: ReaderPosition?,
     readingGoal: Int,
+    todayStats: TodayReadingSummary,
     onContinue: (LibraryBook) -> Unit,
     onBook: (LibraryBook) -> Unit,
     onLibrary: () -> Unit,
@@ -69,7 +70,7 @@ internal fun HomeScreen(
                     if (wide) {
                         Row(horizontalArrangement = Arrangement.spacedBy(20.dp)) {
                             ContinueCard(current, position, { onContinue(current) }, Modifier.weight(1.35f))
-                            TodayCard(readingGoal, onActivity, Modifier.weight(1f))
+                            TodayCard(readingGoal, todayStats, onActivity, Modifier.weight(1f))
                         }
                     } else ContinueCard(current, position, { onContinue(current) })
                 }
@@ -82,7 +83,7 @@ internal fun HomeScreen(
                     }
                 }
             }
-            if (!wide && current != null) item { TodayCard(readingGoal, onActivity) }
+            if (!wide && current != null) item { TodayCard(readingGoal, todayStats, onActivity) }
             if (library.books.isNotEmpty()) item {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     SectionHeading("Recent books", "Library", onLibrary)
@@ -145,18 +146,25 @@ private fun ContinueCard(book: LibraryBook, position: ReaderPosition?, onContinu
 }
 
 @Composable
-private fun TodayCard(goal: Int, onActivity: () -> Unit, modifier: Modifier = Modifier) {
+private fun TodayCard(goal: Int, stats: TodayReadingSummary, onActivity: () -> Unit, modifier: Modifier = Modifier) {
     val p = LocalYedu.current
     val shape = RoundedCornerShape(18.dp)
+    val timeLabel = when {
+        stats.secondsToday in 1..59 -> "${stats.secondsToday} s"
+        else -> "${stats.minutesToday} min"
+    }
+    val charsLabel = java.text.NumberFormat.getIntegerInstance().format(stats.charsToday)
+    val streakLabel = if (stats.streakDays == 1) "1 day" else "${stats.streakDays} days"
+    val progress = if (goal > 0) (stats.secondsToday.toFloat() / (goal * 60f)).coerceIn(0f, 1f) else 0f
     Column(modifier.fillMaxWidth().clip(shape).background(p.mantle).border(1.dp, p.border.copy(alpha = 0.65f), shape).padding(horizontal = 16.dp, vertical = 10.dp)) {
         SectionHeading("Today", "Activity", onActivity)
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-            Metric("18 min", "of $goal min goal", Modifier.weight(1f))
-            Metric("2,460", "characters", Modifier.weight(1f))
-            Metric("5 days", "streak", Modifier.weight(1f), p.tealText)
+            Metric(timeLabel, "of $goal min goal", Modifier.weight(1f))
+            Metric(charsLabel, "characters", Modifier.weight(1f))
+            Metric(streakLabel, "streak", Modifier.weight(1f), p.tealText)
         }
         Spacer(Modifier.height(13.dp))
-        ProgressLine(18f / goal, p.teal, Modifier.fillMaxWidth())
+        ProgressLine(progress, p.teal, Modifier.fillMaxWidth())
         Spacer(Modifier.height(7.dp))
     }
 }

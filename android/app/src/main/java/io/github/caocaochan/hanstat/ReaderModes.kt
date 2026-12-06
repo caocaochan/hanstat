@@ -57,6 +57,32 @@ internal suspend fun LibraryBook.readerSentences(): List<ReaderSentence> {
     }
 }
 
+internal suspend fun chapterSentences(
+    chapterIndex: Int,
+    chapter: ReaderChapter,
+    language: BookLanguage,
+): List<ReaderSentence> {
+    val context = currentCoroutineContext()
+    val splitter = BreakIterator.getSentenceInstance(Locale.forLanguageTag(language.tag))
+    return buildList {
+        chapter.forEachParagraph { _, sourceStart, paragraph ->
+            context.ensureActive()
+            splitter.setText(paragraph)
+            var start = splitter.first()
+            var end = splitter.next()
+            while (end != BreakIterator.DONE) {
+                val part = paragraph.substring(start, end)
+                val leading = part.indexOfFirst { !it.isWhitespace() }
+                if (leading >= 0) {
+                    add(ReaderSentence(ReaderPosition(chapterIndex, sourceStart + start + leading), part.trim()))
+                }
+                start = end
+                end = splitter.next()
+            }
+        }
+    }
+}
+
 internal fun List<ReaderSentence>.near(position: ReaderPosition): Int {
     val result = binarySearch {
         val chapter = it.position.chapter.compareTo(position.chapter)
@@ -201,12 +227,38 @@ internal fun ReaderTranslationPreview(sentence: ReaderSentence, onOpen: () -> Un
 }
 
 @Composable
-internal fun ReaderSessionStats(seconds: Int, pages: Int, chapter: Int, total: Int) {
+internal fun ReaderSessionStats(
+    seconds: Int,
+    chars: Int,
+    pages: Int,
+    chapter: Int,
+    total: Int,
+    bookTotals: BookReadingTotals,
+) {
+    val numberFormat = java.text.NumberFormat.getIntegerInstance()
+    val formatDuration: (Int) -> String = { s ->
+        when {
+            s < 60 -> "${s}s"
+            s < 3600 -> "${s / 60}m ${s % 60}s"
+            else -> "${s / 3600}h ${(s % 3600) / 60}m"
+        }
+    }
     SectionHeading("Reading session")
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-        val elapsed = if (seconds < 60) "${seconds}s" else "${seconds / 60}m ${seconds % 60}s"
-        Metric(elapsed, "Time reading", Modifier.weight(1f))
+        Metric(formatDuration(seconds), "Time reading", Modifier.weight(1f))
+        Metric(numberFormat.format(chars), "Characters", Modifier.weight(1f))
         Metric(pages.toString(), "Page turns", Modifier.weight(1f))
+    }
+    if (seconds >= 15 && chars > 0) {
+        val cpm = ((chars.toDouble() * 60.0) / seconds).toInt()
+        Text("Session speed · ${numberFormat.format(cpm)} chars/min", color = LocalYedu.current.muted)
+    }
+    if (bookTotals.seconds > 0 || bookTotals.chars > 0) {
+        SectionHeading("This book")
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            Metric(formatDuration(bookTotals.seconds), "Total time", Modifier.weight(1f))
+            Metric(numberFormat.format(bookTotals.chars), "Total chars", Modifier.weight(1f))
+        }
     }
     Text("Chapter ${chapter + 1} of $total", color = LocalYedu.current.muted)
 }

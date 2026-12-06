@@ -79,12 +79,68 @@ internal data class ReaderDisplay(
     val ink: String = "#302723",
 )
 
+/** Global default reading appearance, synced as portable reader settings. */
+internal class ReaderDefaultsStore(context: Context) {
+    private val preferences = context.getSharedPreferences("reader", Context.MODE_PRIVATE)
+
+    fun get(): ReaderDisplay {
+        val defaults = ReaderDisplay(ReaderLayout())
+        fun <T : Enum<T>> enumValue(key: String, values: List<T>, default: T): T {
+            val saved = preferences.getString(key, null)
+            return values.firstOrNull { it.name == saved } ?: default
+        }
+        return ReaderDisplay(
+            ReaderLayout(
+                fontSize = preferences.getFloat("default_font_size", defaults.layout.fontSize).coerceIn(16f, 35f),
+                vertical = preferences.getBoolean("default_vertical", defaults.layout.vertical),
+                spread = preferences.getBoolean("default_spread", defaults.layout.spread),
+                showRuby = preferences.getBoolean("default_ruby", defaults.layout.showRuby),
+                font = enumValue("default_font", ReaderFont.entries, defaults.layout.font),
+                spacing = enumValue("default_spacing", ReaderSpacing.entries, defaults.layout.spacing),
+                margins = enumValue("default_margins", ReaderMargins.entries, defaults.layout.margins),
+            ),
+            enumValue("default_theme", ReaderTheme.entries, defaults.theme),
+            preferences.getString("default_paper", defaults.paper) ?: defaults.paper,
+            preferences.getString("default_ink", defaults.ink) ?: defaults.ink,
+        )
+    }
+
+    fun desktopThemeId(): String? = preferences.getString("default_theme_id", null)
+
+    fun saveDirection(vertical: Boolean, spread: Boolean) {
+        preferences.edit {
+            putBoolean("default_vertical", vertical)
+            putBoolean("default_spread", spread)
+        }
+    }
+
+    fun saveTypography(font: ReaderFont, fontSize: Float, spacing: ReaderSpacing, margins: ReaderMargins) {
+        preferences.edit {
+            putString("default_font", font.name)
+            putFloat("default_font_size", fontSize.coerceIn(16f, 35f))
+            putString("default_spacing", spacing.name)
+            putString("default_margins", margins.name)
+        }
+    }
+
+    fun saveTheme(theme: ReaderTheme, paper: String, ink: String, desktopThemeId: String?) {
+        preferences.edit {
+            putString("default_theme", theme.name)
+            putString("default_paper", paper)
+            putString("default_ink", ink)
+            if (desktopThemeId == null) remove("default_theme_id") else putString("default_theme_id", desktopThemeId)
+        }
+    }
+}
+
 /** Reading appearance belongs to a book even when its encoding is changed. */
 internal class ReaderDisplayStore(context: Context, id: String) {
     private val preferences = context.getSharedPreferences("reader_display_$id", Context.MODE_PRIVATE)
+    private val globalDefaults = ReaderDefaultsStore(context)
 
     fun get(defaultVertical: Boolean): ReaderDisplay {
-        val defaults = ReaderDisplay(ReaderLayout(vertical = defaultVertical))
+        val base = globalDefaults.get()
+        val defaults = base.copy(layout = base.layout.copy(vertical = defaultVertical))
         fun <T : Enum<T>> enumValue(key: String, values: List<T>, default: T): T {
             val saved = preferences.getString(key, null)
             return values.firstOrNull { it.name == saved } ?: default
@@ -105,6 +161,30 @@ internal class ReaderDisplayStore(context: Context, id: String) {
         )
     }
 
+    fun applyDirection(vertical: Boolean, spread: Boolean) {
+        preferences.edit {
+            putBoolean("vertical", vertical)
+            putBoolean("spread", spread)
+        }
+    }
+
+    fun applyTypography(font: ReaderFont, fontSize: Float, spacing: ReaderSpacing, margins: ReaderMargins) {
+        preferences.edit {
+            putString("font", font.name)
+            putFloat("font_size", fontSize.coerceIn(16f, 35f))
+            putString("spacing", spacing.name)
+            putString("margins", margins.name)
+        }
+    }
+
+    fun applyTheme(theme: ReaderTheme, paper: String, ink: String) {
+        preferences.edit {
+            putString("theme", theme.name)
+            putString("paper", paper)
+            putString("ink", ink)
+        }
+    }
+
     fun save(display: ReaderDisplay) {
         preferences.edit {
             putFloat("font_size", display.layout.fontSize)
@@ -118,6 +198,15 @@ internal class ReaderDisplayStore(context: Context, id: String) {
             putString("paper", display.paper)
             putString("ink", display.ink)
         }
+        globalDefaults.saveDirection(display.layout.vertical, display.layout.spread)
+        globalDefaults.saveTypography(display.layout.font, display.layout.fontSize, display.layout.spacing, display.layout.margins)
+        val themeId = when (display.theme) {
+            ReaderTheme.Paper -> "paper"
+            ReaderTheme.DarkPaper -> "paper-dark"
+            ReaderTheme.FollowApp -> null
+            ReaderTheme.Custom -> globalDefaults.desktopThemeId()
+        }
+        globalDefaults.saveTheme(display.theme, display.paper, display.ink, themeId)
     }
 }
 

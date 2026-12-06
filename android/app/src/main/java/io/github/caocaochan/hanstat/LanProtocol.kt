@@ -10,6 +10,7 @@ internal const val LanVersion = 1
 internal const val MaxLanFrame = 2 * 1024 * 1024
 internal const val MaxLanBooks = 500
 private val Digest = Regex("[0-9a-f]{64}")
+private val HexColor = Regex("#[0-9a-fA-F]{6}")
 
 internal class LanCode(val host: String, val port: Int, val pin: ByteArray, val token: String) {
     companion object {
@@ -65,6 +66,85 @@ internal fun comparePlaces(local: LanPlace?, incoming: LanPlace): LanPlaceChange
     else -> LanPlaceChange.Conflict
 }
 
+internal data class LanShelfMeta(
+    val title: String? = null,
+    val series: String? = null,
+    val seriesIndexTenths: Int? = null,
+    val read: Boolean? = null,
+) {
+    fun json(): JSONObject = JSONObject()
+        .put("title", title ?: JSONObject.NULL)
+        .put("series", series ?: JSONObject.NULL)
+        .put("series_index_tenths", seriesIndexTenths ?: JSONObject.NULL)
+        .put("read", read ?: JSONObject.NULL)
+}
+
+internal data class LanDirectionSettings(val vertical: Boolean, val spread: Boolean) {
+    fun json(): JSONObject = JSONObject().put("vertical", vertical).put("spread", spread)
+}
+
+internal data class LanTypographySettings(
+    val sansDefault: Boolean,
+    val fontSize: Int,
+    val lineSpacingHundredths: Int,
+    val paragraphSpacingHundredths: Int? = null,
+    val marginsHundredths: Int,
+) {
+    fun json(): JSONObject = JSONObject()
+        .put("sans_default", sansDefault)
+        .put("font_size", fontSize)
+        .put("line_spacing_hundredths", lineSpacingHundredths)
+        .put("paragraph_spacing_hundredths", paragraphSpacingHundredths ?: JSONObject.NULL)
+        .put("margins_hundredths", marginsHundredths)
+}
+
+internal data class LanThemeSettings(
+    val id: String,
+    val dark: Boolean,
+    val paper: String,
+    val ink: String,
+) {
+    fun json(): JSONObject = JSONObject()
+        .put("id", id)
+        .put("dark", dark)
+        .put("paper", paper)
+        .put("ink", ink)
+}
+
+internal data class LanPortableSettings(
+    val direction: LanDirectionSettings? = null,
+    val typography: LanTypographySettings? = null,
+    val theme: LanThemeSettings? = null,
+) {
+    val any get() = direction != null || typography != null || theme != null
+
+    fun json(): JSONObject = JSONObject()
+        .put("direction", direction?.json() ?: JSONObject.NULL)
+        .put("typography", typography?.json() ?: JSONObject.NULL)
+        .put("theme", theme?.json() ?: JSONObject.NULL)
+}
+
+internal data class LanSettingsChoice(
+    val direction: Boolean = false,
+    val typography: Boolean = false,
+    val theme: Boolean = false,
+) {
+    val any get() = direction || typography || theme
+    val count get() = (if (direction) 1 else 0) + (if (typography) 1 else 0) + (if (theme) 1 else 0)
+    fun within(allowed: LanSettingsChoice) =
+        (!direction || allowed.direction) && (!typography || allowed.typography) && (!theme || allowed.theme)
+
+    fun json(): JSONObject = JSONObject()
+        .put("direction", direction)
+        .put("typography", typography)
+        .put("theme", theme)
+}
+
+internal data class LanManifest(
+    val offers: List<LanOffer>,
+    val settings: LanPortableSettings = LanPortableSettings(),
+)
+
 internal data class LanOffer(
     val id: String,
     val title: String,
@@ -73,28 +153,63 @@ internal data class LanOffer(
     val bytes: Long?,
     val place: LanPlace?,
     val options: ImportOptions? = null,
+    val shelf: LanShelfMeta? = null,
 ) {
     fun json() = JSONObject().put("id", id).put("title", title).put("filename", filename)
         .put("format", format.extension).put("bytes", bytes ?: JSONObject.NULL).put("place", place?.json() ?: JSONObject.NULL)
         .put("options", options?.lanJson() ?: JSONObject.NULL)
+        .put("shelf", shelf?.json() ?: JSONObject.NULL)
 }
 
-internal data class LanChoice(val id: String, val file: Boolean = false, val place: Boolean = false, val options: Boolean = false) {
-    val selected get() = file || place || options
-    fun json() = JSONObject().put("id", id).put("file", file).put("place", place).put("options", options)
+internal data class LanChoice(
+    val id: String,
+    val file: Boolean = false,
+    val place: Boolean = false,
+    val options: Boolean = false,
+    val shelf: Boolean = false,
+) {
+    val selected get() = file || place || options || shelf
+    fun json() = JSONObject().put("id", id).put("file", file).put("place", place)
+        .put("options", options).put("shelf", shelf)
 }
 
-internal data class LanProposal(val download: List<LanChoice>, val upload: List<LanOffer>) {
+internal data class LanProposal(
+    val download: List<LanChoice>,
+    val upload: List<LanOffer>,
+    val downloadSettings: LanSettingsChoice = LanSettingsChoice(),
+    val uploadSettings: LanPortableSettings = LanPortableSettings(),
+) {
     fun json() = JSONObject().put("download", JSONArray(download.map(LanChoice::json)))
         .put("upload", JSONArray(upload.map(LanOffer::json)))
+        .put("download_settings", downloadSettings.json())
+        .put("upload_settings", uploadSettings.json())
 }
 
-internal data class LanPlan(val download: List<LanChoice>, val upload: List<LanChoice>)
+internal data class LanPlan(
+    val download: List<LanChoice>,
+    val upload: List<LanChoice>,
+    val downloadSettings: LanSettingsChoice = LanSettingsChoice(),
+    val uploadSettings: LanSettingsChoice = LanSettingsChoice(),
+)
 
-internal data class LanReceipt(val stored: List<String>, val places: List<String>, val errors: List<String>, val options: List<String> = emptyList()) {
+internal data class LanReceipt(
+    val stored: List<String>,
+    val places: List<String>,
+    val errors: List<String>,
+    val options: List<String> = emptyList(),
+    val shelf: List<String> = emptyList(),
+    val settings: LanSettingsChoice = LanSettingsChoice(),
+) {
     fun json() = JSONObject().put("stored", JSONArray(stored)).put("places", JSONArray(places)).put("errors", JSONArray(errors))
         .put("options", JSONArray(options))
+        .put("shelf", JSONArray(shelf))
+        .put("settings", settings.json())
 }
+
+internal fun JSONObject.manifest(): LanManifest = LanManifest(
+    offers = offers(),
+    settings = optJSONObject("settings")?.readPortableSettings() ?: LanPortableSettings(),
+)
 
 internal fun JSONObject.offers(): List<LanOffer> {
     val seen = hashSetOf<String>()
@@ -107,6 +222,7 @@ internal fun JSONObject.offers(): List<LanOffer> {
             ?: throw IOException("The desktop offered an unsupported book format.")
         val bytes = if (row.isNull("bytes")) null else row.getLong("bytes")
         val options = row.optJSONObject("options")?.readOptions()
+        val shelf = row.optJSONObject("shelf")?.readShelfMeta()
         val place = row.optJSONObject("place")?.let { record ->
             val locator = record.getJSONObject("locator")
             LanPlace(
@@ -126,10 +242,11 @@ internal fun JSONObject.offers(): List<LanOffer> {
         }
         if (!seen.add(id) || title.encodeToByteArray().size > 1024 || filename.encodeToByteArray().size > 255 ||
             filename.isBlank() || filename.any { it.isISOControl() || it in "/\\:" } ||
-            bytes?.let { it !in 1..format.maxMiB.toLong() * 1024 * 1024 } == true || (bytes == null && place == null && options == null)) {
+            bytes?.let { it !in 1..format.maxMiB.toLong() * 1024 * 1024 } == true ||
+            (bytes == null && place == null && options == null && shelf == null)) {
             throw IOException("The desktop sent an invalid book offer.")
         }
-        LanOffer(id, title, filename, format, bytes, place, options)
+        LanOffer(id, title, filename, format, bytes, place, options, shelf)
     }
 }
 
@@ -139,33 +256,111 @@ internal fun JSONObject.confirmedPlan(proposal: LanProposal): LanPlan {
         val seen = hashSetOf<String>()
         return getJSONArray(key).values { index ->
             val row = getJSONObject(index)
-            val selection = LanChoice(row.digest("id"), row.getBoolean("file"), row.getBoolean("place"), row.optBoolean("options"))
+            val selection = LanChoice(
+                row.digest("id"),
+                row.getBoolean("file"),
+                row.getBoolean("place"),
+                row.optBoolean("options"),
+                row.optBoolean("shelf"),
+            )
             val requested = submitted[selection.id]
             if (requested == null || !selection.selected || !seen.add(selection.id) ||
-                selection.file && !requested.file || selection.place && !requested.place || selection.options && !requested.options) {
+                selection.file && !requested.file || selection.place && !requested.place ||
+                selection.options && !requested.options || selection.shelf && !requested.shelf) {
                 throw IOException("Desktop confirmed data outside the requests.")
             }
             selection
         }
     }
-    return LanPlan(choices("download", proposal.download), choices("upload", proposal.upload.map {
-        LanChoice(it.id, it.bytes != null, it.place != null, it.options != null)
-    }))
+    val downloadSettings = optJSONObject("download_settings")?.readSettingsChoice() ?: LanSettingsChoice()
+    val uploadSettings = optJSONObject("upload_settings")?.readSettingsChoice() ?: LanSettingsChoice()
+    val allowedUploadSettings = LanSettingsChoice(
+        direction = proposal.uploadSettings.direction != null,
+        typography = proposal.uploadSettings.typography != null,
+        theme = proposal.uploadSettings.theme != null,
+    )
+    if (!downloadSettings.within(proposal.downloadSettings) || !uploadSettings.within(allowedUploadSettings)) {
+        throw IOException("Desktop confirmed settings outside the requests.")
+    }
+    return LanPlan(
+        choices("download", proposal.download),
+        choices("upload", proposal.upload.map {
+            LanChoice(it.id, it.bytes != null, it.place != null, it.options != null, it.shelf != null)
+        }),
+        downloadSettings,
+        uploadSettings,
+    )
 }
 
-internal fun JSONObject.receipt(picks: List<LanChoice>): LanReceipt {
+internal fun JSONObject.receipt(
+    picks: List<LanChoice>,
+    agreedSettings: LanSettingsChoice = LanSettingsChoice(),
+): LanReceipt {
     val files = picks.filter { it.file }.mapTo(hashSetOf()) { it.id }
     val positions = picks.filter { it.place }.mapTo(hashSetOf()) { it.id }
     val options = picks.filter { it.options }.mapTo(hashSetOf()) { it.id }
+    val shelfPicks = picks.filter { it.shelf }.mapTo(hashSetOf()) { it.id }
     val stored = getJSONArray("stored").values { getString(it) }
     val places = getJSONArray("places").values { getString(it) }
     val changed = optJSONArray("options")?.values { getString(it) }.orEmpty()
+    val shelf = optJSONArray("shelf")?.values { getString(it) }.orEmpty()
+    val settings = optJSONObject("settings")?.readSettingsChoice() ?: LanSettingsChoice()
     if (stored.size != stored.distinct().size || places.size != places.distinct().size ||
         stored.any { it !in files } || places.any { it !in positions } || changed.any { it !in options } ||
-        changed.size != changed.distinct().size) {
+        changed.size != changed.distinct().size || shelf.any { it !in shelfPicks } ||
+        shelf.size != shelf.distinct().size || !settings.within(agreedSettings)) {
         throw IOException("Desktop reported data outside the confirmed transfer.")
     }
-    return LanReceipt(stored, places, getJSONArray("errors").values { getString(it).take(1000) }, changed)
+    return LanReceipt(stored, places, getJSONArray("errors").values { getString(it).take(1000) }, changed, shelf, settings)
+}
+
+private fun JSONObject.readShelfMeta(): LanShelfMeta {
+    val title = if (isNull("title")) null else optString("title", "").takeIf { it.isNotEmpty() }
+    val series = if (isNull("series")) null else optString("series", "")
+    val seriesIndex = if (isNull("series_index_tenths")) null else optInt("series_index_tenths", -1).takeIf { it >= 0 }
+    val read = if (isNull("read") || !has("read")) null else getBoolean("read")
+    if ((title?.encodeToByteArray()?.size ?: 0) > 1024 ||
+        (series?.encodeToByteArray()?.size ?: 0) > 512 ||
+        (seriesIndex != null && seriesIndex > 100_000)) {
+        throw IOException("The desktop sent invalid shelf metadata.")
+    }
+    return LanShelfMeta(title, series, seriesIndex, read)
+}
+
+private fun JSONObject.readSettingsChoice(): LanSettingsChoice = LanSettingsChoice(
+    direction = optBoolean("direction"),
+    typography = optBoolean("typography"),
+    theme = optBoolean("theme"),
+)
+
+private fun JSONObject.readPortableSettings(): LanPortableSettings {
+    val direction = optJSONObject("direction")?.let {
+        LanDirectionSettings(it.getBoolean("vertical"), it.getBoolean("spread"))
+    }
+    val typography = optJSONObject("typography")?.let {
+        val fontSize = it.getInt("font_size")
+        val lineSpacing = it.getInt("line_spacing_hundredths")
+        val paraSpacing = if (it.isNull("paragraph_spacing_hundredths") || !it.has("paragraph_spacing_hundredths")) {
+            null
+        } else it.getInt("paragraph_spacing_hundredths")
+        val margins = it.getInt("margins_hundredths")
+        if (fontSize !in 12..48 || lineSpacing !in 100..300 ||
+            (paraSpacing != null && paraSpacing !in 0..300) || margins !in 30..300) {
+            throw IOException("The desktop sent invalid typography settings.")
+        }
+        LanTypographySettings(it.getBoolean("sans_default"), fontSize, lineSpacing, paraSpacing, margins)
+    }
+    val theme = optJSONObject("theme")?.let {
+        val id = it.getString("id")
+        val paper = it.getString("paper")
+        val ink = it.getString("ink")
+        if (id.encodeToByteArray().size > 128 || id.any(Char::isISOControl) ||
+            !HexColor.matches(paper) || !HexColor.matches(ink)) {
+            throw IOException("The desktop sent an invalid reader theme.")
+        }
+        LanThemeSettings(id, it.getBoolean("dark"), paper, ink)
+    }
+    return LanPortableSettings(direction, typography, theme)
 }
 
 private fun ImportOptions.lanJson(): JSONObject = JSONObject()

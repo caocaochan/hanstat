@@ -1,0 +1,793 @@
+package io.github.caocaochan.hanstat
+
+import android.graphics.Bitmap
+import android.graphics.Paint
+import android.graphics.RectF
+import android.graphics.Typeface
+import io.github.caocaochan.hanstat.readerbridge.TextAlign
+import java.util.Locale
+import kotlin.math.ceil
+import kotlin.math.min
+
+internal data class NativeRubyRun(
+    val baseStart: Int,
+    val baseEnd: Int,
+    val reading: String,
+)
+
+internal data class NativeTextLine(
+    val text: String,
+    val utf16Start: Int,
+    val utf16End: Int,
+    val x: Float,
+    val y: Float,
+    val baseline: Float,
+    val width: Float,
+    val height: Float,
+    val fontSize: Float,
+    val bold: Boolean,
+    val muted: Boolean,
+    val vertical: Boolean,
+    val ruby: List<NativeRubyRun>,
+    /** Cumulative advances from line start (size = text.length + 1) along reading axis. */
+    val charOffsets: FloatArray,
+)
+
+internal data class NativeDecoration(
+    val left: Float,
+    val top: Float,
+    val right: Float,
+    val bottom: Float,
+    val isRule: Boolean,
+)
+
+internal data class NativePageImage(
+    val bitmap: Bitmap,
+    val dest: RectF,
+    val offset: Int,
+)
+
+internal data class NativePage(
+    val lines: List<NativeTextLine>,
+    val decorations: List<NativeDecoration>,
+    val images: List<NativePageImage>,
+    val startOffset: Int,
+    val endOffset: Int,
+)
+
+internal data class LaidOutChapter(
+    val pages: List<NativePage>,
+    val pagesPerView: Int,
+    val pageWidth: Float,
+    val pageHeight: Float,
+    val columnGap: Float,
+    val marginLeft: Float,
+    val marginTop: Float,
+    val vertical: Boolean,
+) {
+    fun pageIndexForOffset(offset: Int): Int {
+        if (pages.isEmpty()) return 0
+        if (offset <= 0) return 0
+        var low = 0
+        var high = pages.lastIndex
+        var result = 0
+        while (low <= high) {
+            val mid = (low + high) ushr 1
+            if (pages[mid].startOffset <= offset) {
+                result = mid
+                low = mid + 1
+            } else {
+                high = mid - 1
+            }
+        }
+        return result
+    }
+
+    fun readerPageForOffset(offset: Int): ReaderPage {
+        val pageIndex = pageIndexForOffset(offset)
+        val first = pageIndex - (pageIndex % pagesPerView)
+        val last = min(first + pagesPerView - 1, pages.lastIndex)
+        val previous = pages.getOrNull(first - pagesPerView)?.startOffset
+        val next = pages.getOrNull(last + 1)?.startOffset
+        return ReaderPage(
+            firstIndex = first,
+            lastIndex = last,
+            count = pages.size,
+            start = pages[first].startOffset,
+            previous = previous,
+            next = next,
+        )
+    }
+
+    fun textBetween(start: Int, end: Int): String {
+        if (end <= start) return ""
+        val sb = StringBuilder()
+        var lastEnd = -1
+        for (page in pages) {
+            if (page.endOffset <= start) continue
+            if (page.startOffset >= end && page.lines.isEmpty()) break
+            for (line in page.lines) {
+                if (line.utf16End <= start) continue
+                if (line.utf16Start >= end) return sb.toString()
+                val from = (start - line.utf16Start).coerceIn(0, line.text.length)
+                val to = (end - line.utf16Start).coerceIn(from, line.text.length)
+                if (to > from) {
+                    if (lastEnd >= 0 && line.utf16Start > lastEnd) sb.append("\n\n")
+                    sb.append(line.text, from, to)
+                    lastEnd = line.utf16Start + to
+                }
+            }
+        }
+        return sb.toString()
+    }
+}
+
+internal object NativeReaderLayoutEngine {
+    private data class CacheKey(
+        val chapterRef: Int,
+        val title: String,
+        val paragraphCount: Int,
+        val language: BookLanguage,
+        val hasFullPageBitmap: Boolean,
+        val widthPx: Int,
+        val heightPx: Int,
+        val fontSize: Float,
+        val vertical: Boolean,
+        val spread: Boolean,
+        val showRuby: Boolean,
+        val font: ReaderFont,
+        val spacing: ReaderSpacing,
+        val margins: ReaderMargins,
+        val fontScale: Float,
+    )
+
+    private val cache = LinkedHashMap<CacheKey, LaidOutChapter>(8, 0.75f, true)
+    private val serifBold: Typeface by lazy { Typeface.create(Typeface.SERIF, Typeface.BOLD) }
+    private val sansBold: Typeface by lazy { Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD) }
+
+    fun typefaceFor(font: ReaderFont, bold: Boolean): Typeface = when (font) {
+        ReaderFont.Serif -> if (bold) serifBold else Typeface.SERIF
+        ReaderFont.Sans -> if (bold) sansBold else Typeface.SANS_SERIF
+    }
+
+    private fun cacheKey(
+        language: BookLanguage,
+        chapter: ReaderChapter,
+        fullPageBitmap: Bitmap?,
+        widthPx: Int,
+        heightPx: Int,
+        fontScale: Float,
+        layout: ReaderLayout,
+    ) = CacheKey(
+        chapterRef = System.identityHashCode(chapter),
+        title = chapter.title,
+        paragraphCount = chapter.paragraphs.size,
+        language = language,
+        hasFullPageBitmap = fullPageBitmap != null,
+        widthPx = widthPx,
+        heightPx = heightPx,
+        fontSize = layout.fontSize,
+        vertical = layout.vertical,
+        spread = layout.spread,
+        showRuby = layout.showRuby,
+        font = layout.font,
+        spacing = layout.spacing,
+        margins = layout.margins,
+        fontScale = fontScale,
+    )
+
+    fun cachedLayout(
+        language: BookLanguage,
+        chapter: ReaderChapter,
+        fullPageBitmap: Bitmap?,
+        widthPx: Int,
+        heightPx: Int,
+        fontScale: Float,
+        layout: ReaderLayout,
+    ): LaidOutChapter? {
+        val key = cacheKey(language, chapter, fullPageBitmap, widthPx, heightPx, fontScale, layout)
+        return synchronized(cache) { cache[key] }
+    }
+
+    fun layout(
+        language: BookLanguage,
+        chapter: ReaderChapter,
+        fullPageBitmap: Bitmap?,
+        widthPx: Int,
+        heightPx: Int,
+        density: Float,
+        fontScale: Float,
+        layout: ReaderLayout,
+    ): LaidOutChapter {
+        val key = cacheKey(language, chapter, fullPageBitmap, widthPx, heightPx, fontScale, layout)
+        synchronized(cache) {
+            cache[key]?.let { return it }
+        }
+        val built = computeLayout(language, chapter, fullPageBitmap, widthPx, heightPx, density, fontScale, layout)
+        synchronized(cache) {
+            cache[key] = built
+            while (cache.size > 8) {
+                val oldest = cache.keys.firstOrNull() ?: break
+                cache.remove(oldest)
+            }
+        }
+        return built
+    }
+
+    private fun computeLayout(
+        language: BookLanguage,
+        chapter: ReaderChapter,
+        fullPageBitmap: Bitmap?,
+        widthPx: Int,
+        heightPx: Int,
+        density: Float,
+        fontScale: Float,
+        layout: ReaderLayout,
+    ): LaidOutChapter {
+        val marginH = layout.margins.horizontal * density
+        val marginV = layout.margins.vertical * density
+        val bodyPx = (layout.fontSize.toInt() * fontScale * density).coerceAtLeast(12f)
+        val availW = (widthPx - 2f * marginH).coerceAtLeast(1f)
+        val availH = (heightPx - 2f * marginV).coerceAtLeast(1f)
+
+        val illustrationOnly = fullPageBitmap != null && chapter.paragraphs.isEmpty()
+        if (illustrationOnly) {
+            val dest = fitCenterRect(fullPageBitmap.width, fullPageBitmap.height, availW, availH, 0f, 0f)
+            val page = NativePage(
+                lines = emptyList(),
+                decorations = emptyList(),
+                images = listOf(NativePageImage(fullPageBitmap, dest, 0)),
+                startOffset = 0,
+                endOffset = 0,
+            )
+            return LaidOutChapter(
+                pages = listOf(page),
+                pagesPerView = 1,
+                pageWidth = availW,
+                pageHeight = availH,
+                columnGap = 0f,
+                marginLeft = marginH,
+                marginTop = marginV,
+                vertical = false,
+            )
+        }
+
+        val widthDp = widthPx / density
+        val spreadMinDp = maxOf(720f, ceil(32f * layout.fontSize * fontScale) + 48f + 2f * layout.margins.horizontal)
+        val useSpread = layout.spread && !layout.vertical && widthDp >= spreadMinDp
+        val pagesPerView = if (useSpread) 2 else 1
+        val maxContentW = (if (useSpread) 86f else 46f) * 16f * density
+        val contentW = min(availW, maxContentW)
+        val marginLeft = ((widthPx - contentW) / 2f).coerceAtLeast(marginH)
+        val columnGap = if (useSpread) 48f * density else 0f
+        val pageWidth = ((contentW - columnGap) / pagesPerView).coerceAtLeast(1f)
+        val pageHeight = availH
+
+        return if (layout.vertical) {
+            layoutVertical(chapter, pageWidth, pageHeight, marginLeft, marginV, bodyPx, layout)
+        } else {
+            layoutHorizontal(language, chapter, pagesPerView, pageWidth, pageHeight, columnGap, marginLeft, marginV, bodyPx, layout)
+        }
+    }
+
+    private fun layoutHorizontal(
+        language: BookLanguage,
+        chapter: ReaderChapter,
+        pagesPerView: Int,
+        pageWidth: Float,
+        pageHeight: Float,
+        columnGap: Float,
+        marginLeft: Float,
+        marginTop: Float,
+        bodyPx: Float,
+        layout: ReaderLayout,
+    ): LaidOutChapter {
+        val locale = Locale.forLanguageTag(language.tag)
+        val bodyPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            textSize = bodyPx
+            typeface = typefaceFor(layout.font, bold = false)
+            textLocale = locale
+        }
+        val headingPx = bodyPx * 1.24f
+        val headingPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            textSize = headingPx
+            typeface = typefaceFor(layout.font, bold = true)
+            textLocale = locale
+        }
+        val titlePx = bodyPx * 0.78f
+        val titlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            textSize = titlePx
+            typeface = typefaceFor(layout.font, bold = false)
+            textLocale = locale
+        }
+
+        val baseLineHeight = bodyPx * layout.spacing.lines
+        val paraGap = bodyPx * layout.spacing.paragraphs
+        val rubyExtra = bodyPx * 0.34f
+        val bodyMetrics = bodyPaint.fontMetrics
+        val headingMetrics = headingPaint.fontMetrics
+
+        val pages = mutableListOf<NativePage>()
+        var lines = mutableListOf<NativeTextLine>()
+        var decorations = mutableListOf<NativeDecoration>()
+        var images = mutableListOf<NativePageImage>()
+        var y = 0f
+        var maxOffsetSeen = 0
+
+        fun flushPage(forceNextOffset: Int? = null) {
+            if (lines.isEmpty() && decorations.isEmpty() && images.isEmpty()) return
+            val start = lines.firstOrNull()?.utf16Start
+                ?: images.firstOrNull()?.offset
+                ?: forceNextOffset
+                ?: maxOffsetSeen
+            val end = lines.lastOrNull()?.utf16End ?: start
+            pages.add(NativePage(lines, decorations, images, start, end))
+            lines = mutableListOf()
+            decorations = mutableListOf()
+            images = mutableListOf()
+            y = 0f
+        }
+
+        val imported = chapter.source
+        val illustrations = imported?.illustrations.orEmpty()
+        val rules = imported?.rules.orEmpty()
+        val styles = imported?.paragraphStyles.orEmpty()
+        var imageCursor = 0
+        var ruleCursor = 0
+
+        fun emitIllustration(art: ChapterIllustration) {
+            val bmp = art.bitmap
+            if (bmp.width <= 0 || bmp.height <= 0) return
+            val maxH = pageHeight * if (art.fitPage) 0.92f else 0.68f
+            val fitted = fitSize(bmp.width, bmp.height, pageWidth, maxH)
+            val pad = bodyPx * 0.5f
+            if (y > 0f && y + pad + fitted.second > pageHeight) {
+                flushPage(art.offset)
+            }
+            val top = if (y == 0f) 0f else y + pad
+            val left = (pageWidth - fitted.first) / 2f
+            val dest = RectF(left, top, left + fitted.first, top + fitted.second)
+            val imgOffset = maxOf(art.offset, maxOffsetSeen + if (lines.isEmpty() && pages.isNotEmpty()) 1 else 0)
+            images.add(NativePageImage(bmp, dest, imgOffset))
+            maxOffsetSeen = maxOf(maxOffsetSeen, imgOffset)
+            y = dest.bottom + pad
+            if (y >= pageHeight - bodyPx * 0.5f) {
+                flushPage()
+            }
+        }
+
+        fun emitRule() {
+            val pad = bodyPx * 0.8f
+            if (y > 0f && y + pad * 2f > pageHeight) flushPage()
+            val midY = y + pad
+            decorations.add(NativeDecoration(pageWidth * 0.24f, midY, pageWidth * 0.76f, midY, isRule = true))
+            y = midY + pad
+        }
+
+        // Fixture chapters (no native source) show their chapter title header.
+        if (imported == null || chapter.paragraphs.isEmpty()) {
+            val fm = titlePaint.fontMetrics
+            val h = titlePx * 1.45f
+            val widths = FloatArray(chapter.title.length)
+            titlePaint.getTextWidths(chapter.title, widths)
+            val offsets = cumulativeOffsets(widths)
+            lines.add(
+                NativeTextLine(
+                    text = chapter.title,
+                    utf16Start = 0,
+                    utf16End = 0, // header is non-selectable metadata
+                    x = 0f,
+                    y = 0f,
+                    baseline = -fm.ascent,
+                    width = offsets.last(),
+                    height = h,
+                    fontSize = titlePx,
+                    bold = false,
+                    muted = true,
+                    vertical = false,
+                    ruby = emptyList(),
+                    charOffsets = offsets,
+                ),
+            )
+            y += h + bodyPx * 0.65f
+        }
+
+        chapter.forEachParagraph { index, start, paragraph ->
+            while (imageCursor < illustrations.size && illustrations[imageCursor].offset <= start) {
+                emitIllustration(illustrations[imageCursor++])
+            }
+            while (ruleCursor < rules.size && rules[ruleCursor] <= start) {
+                emitRule()
+                ruleCursor++
+            }
+            val style = styles[index]
+            if (style?.breakBefore == true && (lines.isNotEmpty() || images.isNotEmpty())) {
+                flushPage(start)
+            }
+            val isHeading = style?.heading == true
+            val isQuote = style?.quote == true
+            val align = style?.align ?: TextAlign.START
+            val indent = if (style != null) style.indent else true
+            val paint = if (isHeading) headingPaint else bodyPaint
+            val fm = if (isHeading) headingMetrics else bodyMetrics
+            val fontSize = if (isHeading) headingPx else bodyPx
+            val lineHeight = if (isHeading) headingPx * 1.45f else baseLineHeight
+            val quoteLeft = if (isQuote) bodyPx * 1.6f else 0f
+            val availLineW = (pageWidth - quoteLeft).coerceAtLeast(fontSize * 2f)
+            val firstIndent = if (indent && !isHeading && !isQuote && align == TextAlign.START) bodyPx * 2f else 0f
+
+            val readings = if (layout.showRuby) {
+                chapter.rubyByParagraph[index].orEmpty().mapNotNull { r ->
+                    val off = r.offset ?: paragraph.indexOf(r.base).takeIf { it >= 0 }
+                    if (off != null) Triple(off, off + r.base.length, r.reading) else null
+                }
+            } else emptyList()
+
+            // Break paragraph into lines first so heading break-after:avoid can keep heading with body.
+            data class PendingLine(
+                val text: String,
+                val localStart: Int,
+                val localEnd: Int,
+                val x: Float,
+                val width: Float,
+                val offsets: FloatArray,
+                val ruby: List<NativeRubyRun>,
+                val lineH: Float,
+                val baselineOffset: Float,
+            )
+
+            val pending = mutableListOf<PendingLine>()
+            var cursor = 0
+            var firstLine = true
+            while (cursor < paragraph.length) {
+                val indentNow = if (firstLine) firstIndent else 0f
+                val maxW = (availLineW - indentNow).coerceAtLeast(fontSize)
+                var count = paint.breakText(paragraph, cursor, paragraph.length, true, maxW, null)
+                if (count <= 0) count = Character.charCount(paragraph.codePointAt(cursor))
+                count = refineBreak(paragraph, cursor, count)
+                val lineEnd = (cursor + count).coerceAtMost(paragraph.length)
+                val lineText = paragraph.substring(cursor, lineEnd)
+                val widths = FloatArray(lineText.length)
+                paint.getTextWidths(lineText, widths)
+                val offsets = cumulativeOffsets(widths)
+                val lineW = offsets.last()
+                val lineRuby = if (readings.isEmpty()) emptyList() else readings.mapNotNull { (rs, re, rt) ->
+                    if (re > cursor && rs < lineEnd) {
+                        NativeRubyRun(
+                            baseStart = (rs - cursor).coerceAtLeast(0),
+                            baseEnd = (re - cursor).coerceAtMost(lineText.length),
+                            reading = rt,
+                        )
+                    } else null
+                }
+                val topPad = if (lineRuby.isNotEmpty()) rubyExtra else 0f
+                val totalH = lineHeight + topPad
+                val x = quoteLeft + when (align) {
+                    TextAlign.CENTER -> ((availLineW - lineW) / 2f).coerceAtLeast(0f)
+                    TextAlign.END -> (availLineW - lineW).coerceAtLeast(0f)
+                    TextAlign.START -> indentNow
+                }
+                val baselineOffset = topPad + ((lineHeight - (fm.descent - fm.ascent)) / 2f).coerceAtLeast(0f) - fm.ascent
+                pending.add(PendingLine(lineText, cursor, lineEnd, x, lineW, offsets, lineRuby, totalH, baselineOffset))
+                cursor = lineEnd
+                firstLine = false
+            }
+
+            if (isHeading && y > 0f) {
+                val headingTotal = pending.sumOf { it.lineH.toDouble() }.toFloat() + bodyPx * 0.6f + baseLineHeight
+                if (y + headingTotal > pageHeight) flushPage(start)
+            }
+            if (isHeading && y > 0f) y += bodyPx * 0.35f
+
+            var quoteTopOnPage = Float.NaN
+            var quoteBottomOnPage = Float.NaN
+            fun commitQuoteBar() {
+                if (isQuote && !quoteTopOnPage.isNaN() && quoteBottomOnPage > quoteTopOnPage) {
+                    val barX = bodyPx * 0.65f
+                    decorations.add(NativeDecoration(barX, quoteTopOnPage, barX + bodyPx * 0.12f, quoteBottomOnPage, isRule = false))
+                }
+                quoteTopOnPage = Float.NaN
+                quoteBottomOnPage = Float.NaN
+            }
+
+            for (pl in pending) {
+                if (y > 0f && y + pl.lineH > pageHeight) {
+                    commitQuoteBar()
+                    flushPage(start + pl.localStart)
+                }
+                val lineY = y
+                lines.add(
+                    NativeTextLine(
+                        text = pl.text,
+                        utf16Start = start + pl.localStart,
+                        utf16End = start + pl.localEnd,
+                        x = pl.x,
+                        y = lineY,
+                        baseline = lineY + pl.baselineOffset,
+                        width = pl.width,
+                        height = pl.lineH,
+                        fontSize = fontSize,
+                        bold = isHeading,
+                        muted = isQuote,
+                        vertical = false,
+                        ruby = pl.ruby,
+                        charOffsets = pl.offsets,
+                    ),
+                )
+                if (isQuote) {
+                    if (quoteTopOnPage.isNaN()) quoteTopOnPage = lineY + pl.lineH * 0.1f
+                    quoteBottomOnPage = lineY + pl.lineH * 0.9f
+                }
+                maxOffsetSeen = maxOf(maxOffsetSeen, start + pl.localEnd)
+                y += pl.lineH
+            }
+            commitQuoteBar()
+            y += if (isHeading) bodyPx * 0.75f else paraGap
+
+            val endOffset = start + paragraph.length
+            while (imageCursor < illustrations.size && illustrations[imageCursor].offset < endOffset) {
+                emitIllustration(illustrations[imageCursor++])
+            }
+        }
+
+        while (imageCursor < illustrations.size) {
+            emitIllustration(illustrations[imageCursor++])
+        }
+        while (ruleCursor < rules.size) {
+            emitRule()
+            ruleCursor++
+        }
+        flushPage()
+
+        if (pages.isEmpty()) {
+            pages.add(NativePage(emptyList(), emptyList(), emptyList(), 0, 0))
+        }
+        return LaidOutChapter(
+            pages = pages,
+            pagesPerView = pagesPerView,
+            pageWidth = pageWidth,
+            pageHeight = pageHeight,
+            columnGap = columnGap,
+            marginLeft = marginLeft,
+            marginTop = marginTop,
+            vertical = false,
+        )
+    }
+
+    private fun layoutVertical(
+        chapter: ReaderChapter,
+        pageWidth: Float,
+        pageHeight: Float,
+        marginLeft: Float,
+        marginTop: Float,
+        bodyPx: Float,
+        layout: ReaderLayout,
+    ): LaidOutChapter {
+        val headingPx = bodyPx * 1.24f
+        val colStride = bodyPx * layout.spacing.lines
+        val paraGap = bodyPx * layout.spacing.paragraphs
+        val hasRuby = layout.showRuby && chapter.rubyByParagraph.values.any { it.isNotEmpty() }
+        val rubyBand = if (hasRuby) bodyPx * 0.36f else 0f
+
+        val pages = mutableListOf<NativePage>()
+        var lines = mutableListOf<NativeTextLine>()
+        var decorations = mutableListOf<NativeDecoration>()
+        var images = mutableListOf<NativePageImage>()
+        var colRight = pageWidth
+        var maxOffsetSeen = 0
+
+        fun flushPage(forceNextOffset: Int? = null) {
+            if (lines.isEmpty() && decorations.isEmpty() && images.isEmpty()) return
+            val start = lines.firstOrNull()?.utf16Start
+                ?: images.firstOrNull()?.offset
+                ?: forceNextOffset
+                ?: maxOffsetSeen
+            val end = lines.lastOrNull()?.utf16End ?: start
+            pages.add(NativePage(lines, decorations, images, start, end))
+            lines = mutableListOf()
+            decorations = mutableListOf()
+            images = mutableListOf()
+            colRight = pageWidth
+        }
+
+        val imported = chapter.source
+        val illustrations = imported?.illustrations.orEmpty()
+        val rules = imported?.rules.orEmpty()
+        val styles = imported?.paragraphStyles.orEmpty()
+        var imageCursor = 0
+        var ruleCursor = 0
+
+        fun emitIllustration(art: ChapterIllustration) {
+            val bmp = art.bitmap
+            if (bmp.width <= 0 || bmp.height <= 0) return
+            val maxW = pageWidth * if (art.fitPage) 0.92f else 0.68f
+            val fitted = fitSize(bmp.width, bmp.height, maxW, pageHeight)
+            val pad = bodyPx * 0.5f
+            if (colRight < pageWidth && colRight - pad - fitted.first < 0f) flushPage(art.offset)
+            val right = if (colRight == pageWidth) pageWidth else colRight - pad
+            val left = (right - fitted.first).coerceAtLeast(0f)
+            val top = (pageHeight - fitted.second) / 2f
+            val dest = RectF(left, top, left + fitted.first, top + fitted.second)
+            val imgOffset = maxOf(art.offset, maxOffsetSeen + if (lines.isEmpty() && pages.isNotEmpty()) 1 else 0)
+            images.add(NativePageImage(bmp, dest, imgOffset))
+            maxOffsetSeen = maxOf(maxOffsetSeen, imgOffset)
+            colRight = left - pad
+            if (colRight < colStride) flushPage()
+        }
+
+        fun emitRule() {
+            val pad = bodyPx * 0.8f
+            if (colRight < pageWidth && colRight - pad * 2f < 0f) flushPage()
+            val x = colRight - pad
+            decorations.add(NativeDecoration(x, pageHeight * 0.24f, x, pageHeight * 0.76f, isRule = true))
+            colRight = x - pad
+        }
+
+        chapter.forEachParagraph { index, start, paragraph ->
+            while (imageCursor < illustrations.size && illustrations[imageCursor].offset <= start) {
+                emitIllustration(illustrations[imageCursor++])
+            }
+            while (ruleCursor < rules.size && rules[ruleCursor] <= start) {
+                emitRule()
+                ruleCursor++
+            }
+            val style = styles[index]
+            if (style?.breakBefore == true && (lines.isNotEmpty() || images.isNotEmpty())) {
+                flushPage(start)
+            }
+            val isHeading = style?.heading == true
+            val isQuote = style?.quote == true
+            val indent = if (style != null) style.indent else true
+            val fontSize = if (isHeading) headingPx else bodyPx
+            val step = (if (isHeading) headingPx * 1.45f else colStride) + rubyBand
+            val firstIndent = if (indent && !isHeading && !isQuote) bodyPx * 2f else 0f
+            val topPad = if (isQuote) bodyPx * 1.2f else 0f
+
+            val readings = if (layout.showRuby) {
+                chapter.rubyByParagraph[index].orEmpty().mapNotNull { r ->
+                    val off = r.offset ?: paragraph.indexOf(r.base).takeIf { it >= 0 }
+                    if (off != null) Triple(off, off + r.base.length, r.reading) else null
+                }
+            } else emptyList()
+
+            var cursor = 0
+            var firstCol = true
+            while (cursor < paragraph.length) {
+                if (colRight < pageWidth && colRight - step < 0f) {
+                    flushPage(start + cursor)
+                }
+                val startY = topPad + if (firstCol) firstIndent else 0f
+                val maxH = (pageHeight - startY).coerceAtLeast(fontSize)
+                val colStart = cursor
+                val offsetsList = mutableListOf(0f)
+                var colY = 0f
+                while (cursor < paragraph.length) {
+                    val cp = paragraph.codePointAt(cursor)
+                    val charLen = Character.charCount(cp)
+                    val adv = verticalAdvance(cp, fontSize)
+                    if (colY > 0f && colY + adv > maxH) break
+                    colY += adv
+                    if (charLen == 2) offsetsList.add(colY)
+                    offsetsList.add(colY)
+                    cursor += charLen
+                }
+                if (cursor == colStart) {
+                    val charLen = Character.charCount(paragraph.codePointAt(cursor))
+                    colY = fontSize
+                    if (charLen == 2) offsetsList.add(colY)
+                    offsetsList.add(colY)
+                    cursor += charLen
+                }
+                val colText = paragraph.substring(colStart, cursor)
+                val colRuby = if (readings.isEmpty()) emptyList() else readings.mapNotNull { (rs, re, rt) ->
+                    if (re > colStart && rs < cursor) {
+                        NativeRubyRun(
+                            baseStart = (rs - colStart).coerceAtLeast(0),
+                            baseEnd = (re - colStart).coerceAtMost(colText.length),
+                            reading = rt,
+                        )
+                    } else null
+                }
+                val centerX = colRight - rubyBand - fontSize * 0.55f
+                lines.add(
+                    NativeTextLine(
+                        text = colText,
+                        utf16Start = start + colStart,
+                        utf16End = start + cursor,
+                        x = centerX,
+                        y = startY,
+                        baseline = centerX,
+                        width = fontSize,
+                        height = colY,
+                        fontSize = fontSize,
+                        bold = isHeading,
+                        muted = isQuote,
+                        vertical = true,
+                        ruby = colRuby,
+                        charOffsets = offsetsList.toFloatArray(),
+                    ),
+                )
+                maxOffsetSeen = maxOf(maxOffsetSeen, start + cursor)
+                colRight -= step
+                firstCol = false
+            }
+            colRight -= paraGap
+            val endOffset = start + paragraph.length
+            while (imageCursor < illustrations.size && illustrations[imageCursor].offset < endOffset) {
+                emitIllustration(illustrations[imageCursor++])
+            }
+        }
+
+        while (imageCursor < illustrations.size) emitIllustration(illustrations[imageCursor++])
+        while (ruleCursor < rules.size) { emitRule(); ruleCursor++ }
+        flushPage()
+        if (pages.isEmpty()) pages.add(NativePage(emptyList(), emptyList(), emptyList(), 0, 0))
+
+        return LaidOutChapter(
+            pages = pages,
+            pagesPerView = 1,
+            pageWidth = pageWidth,
+            pageHeight = pageHeight,
+            columnGap = 0f,
+            marginLeft = marginLeft,
+            marginTop = marginTop,
+            vertical = true,
+        )
+    }
+
+    private fun verticalAdvance(cp: Int, fontSize: Float): Float = when {
+        cp in 0x20..0x7E -> fontSize * 0.62f
+        else -> fontSize * 1.04f
+    }
+
+    private fun cumulativeOffsets(widths: FloatArray): FloatArray {
+        val out = FloatArray(widths.size + 1)
+        var acc = 0f
+        for (i in widths.indices) {
+            acc += widths[i]
+            out[i + 1] = acc
+        }
+        return out
+    }
+
+    private fun refineBreak(text: String, start: Int, rawCount: Int): Int {
+        var count = rawCount
+        val end = start + count
+        if (end >= text.length) return count
+        // Never split a UTF-16 surrogate pair.
+        if (end > start && text[end - 1].isHighSurrogate() && text[end].isLowSurrogate()) {
+            count = if (count > 1) count - 1 else 2
+        }
+        val adjEnd = start + count
+        if (adjEnd >= text.length) return count
+        // Avoid splitting inside an ASCII word when a nearby space exists.
+        if (text[adjEnd - 1].isAsciiWord() && text[adjEnd].isAsciiWord()) {
+            val backLimit = (adjEnd - 24).coerceAtLeast(start + 1)
+            for (i in adjEnd - 1 downTo backLimit) {
+                if (text[i] == ' ' || text[i] == '-') return i - start + 1
+            }
+        }
+        // Avoid leaving closing CJK punctuation orphaned at the start of the next line.
+        if (text[adjEnd] in NoLineStartChars && count > 2) {
+            return count - 1
+        }
+        return count
+    }
+
+    private fun Char.isAsciiWord(): Boolean =
+        this in 'a'..'z' || this in 'A'..'Z' || this in '0'..'9'
+
+    private fun fitSize(srcW: Int, srcH: Int, maxW: Float, maxH: Float): Pair<Float, Float> {
+        val scale = min(maxW / srcW.coerceAtLeast(1), maxH / srcH.coerceAtLeast(1))
+        return (srcW * scale) to (srcH * scale)
+    }
+
+    private fun fitCenterRect(srcW: Int, srcH: Int, maxW: Float, maxH: Float, ox: Float, oy: Float): RectF {
+        val (w, h) = fitSize(srcW, srcH, maxW, maxH)
+        val left = ox + (maxW - w) / 2f
+        val top = oy + (maxH - h) / 2f
+        return RectF(left, top, left + w, top + h)
+    }
+
+    private const val NoLineStartChars = "，。、；：！？）》」』】〉”’,.!?;:)]}"
+}

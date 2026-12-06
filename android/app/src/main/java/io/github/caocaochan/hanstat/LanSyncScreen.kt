@@ -51,7 +51,7 @@ internal fun LanSyncScreen(
             Text("Connecting to desktop…")
             TextButton(onClick = model::reset) { Text("Cancel") }
         }
-        is LanState.Review -> ReviewTransfer(state.offers, books, places, model::send, model::reset)
+        is LanState.Review -> ReviewTransfer(state.offers, state.settings, books, places, model::send, model::reset)
         is LanState.Transferring -> PreviewPanel {
             CircularProgressIndicator()
             Text(state.message)
@@ -64,6 +64,10 @@ internal fun LanSyncScreen(
             Text("Desktop received ${state.desktop.stored.size} files and ${state.desktop.places.size} positions.")
             val options = state.phone.options.size + state.desktop.options.size
             if (options > 0) Text("Reading options updated for $options books across both devices.")
+            val shelfCount = state.phone.shelf.size + state.desktop.shelf.size
+            if (shelfCount > 0) Text("Shelf metadata updated for $shelfCount books across both devices.")
+            val settingsCount = state.phone.settings.count + state.desktop.settings.count
+            if (settingsCount > 0) Text("Portable reader settings synced ($settingsCount groups).")
             (state.phone.errors + state.desktop.errors).take(20).forEach { OperationStatus(it, failed = true) }
             Button(onClick = model::reset) { Text("Pair again") }
         }
@@ -122,19 +126,30 @@ private fun ScanScreen(onCode: (String) -> Unit, onPreview: () -> Unit) {
 @Composable
 private fun ReviewTransfer(
     remote: List<LanOffer>,
+    remoteSettings: LanPortableSettings,
     local: List<ImportedBook>,
     places: Map<String, ImportedPlace>,
-    onConfirm: (List<LanChoice>, List<LanChoice>) -> Unit,
+    onConfirm: (List<LanChoice>, List<LanChoice>, LanSettingsChoice, LanSettingsChoice, Boolean) -> Unit,
     onCancel: () -> Unit,
 ) {
+    val appDark = LocalYedu.current.dark
     val installed = remember(local) { local.mapTo(hashSetOf()) { it.id } }
     var incoming by remember(remote, installed) { mutableStateOf(remote.associate { offer ->
         val file = offer.bytes != null && offer.id !in installed
         val comparison = offer.place?.let { comparePlaces(places[offer.id]?.portable, it) }
         val place = (file || offer.id in installed) && comparison in listOf(LanPlaceChange.Apply, LanPlaceChange.Same)
-        offer.id to LanChoice(offer.id, file, place)
+        val shelf = (file || offer.id in installed) && offer.shelf != null
+        offer.id to LanChoice(offer.id, file, place, options = false, shelf = shelf)
     }) }
     var outgoing by remember(remote) { mutableStateOf(emptyMap<String, LanChoice>()) }
+    var incomingSettings by remember(remoteSettings) {
+        mutableStateOf(LanSettingsChoice(
+            direction = remoteSettings.direction != null,
+            typography = remoteSettings.typography != null,
+            theme = false,
+        ))
+    }
+    var outgoingSettings by remember(remoteSettings) { mutableStateOf(LanSettingsChoice()) }
     val downloads = incoming.values.filter { it.selected }
     val uploads = outgoing.values.filter { it.selected }
     Column {
@@ -152,7 +167,21 @@ private fun ReviewTransfer(
                 Text(offer.title)
                 if (offer.bytes != null && !hasBook) {
                     AnalysisCheckRow("Book file", null, selection.file) { checked ->
-                        incoming = incoming + (offer.id to selection.copy(file = checked, place = checked && selection.place, options = checked && selection.options))
+                        incoming = incoming + (offer.id to selection.copy(
+                            file = checked,
+                            place = checked && selection.place,
+                            options = checked && selection.options,
+                            shelf = checked && selection.shelf,
+                        ))
+                    }
+                }
+                if ((hasBook || selection.file) && offer.shelf != null) {
+                    val shelfDetail = listOfNotNull(
+                        offer.shelf.series?.takeIf(String::isNotBlank)?.let { "Series: $it" },
+                        if (offer.shelf.read == true) "Marked read" else null,
+                    ).joinToString(" · ").ifEmpty { null }
+                    AnalysisCheckRow("Shelf metadata", shelfDetail, selection.shelf) { checked ->
+                        incoming = incoming + (offer.id to selection.copy(shelf = checked))
                     }
                 }
                 if ((hasBook || selection.file) && offer.options != null) {
@@ -179,6 +208,31 @@ private fun ReviewTransfer(
                     }
                 }
             }
+            if (remoteSettings.any) {
+                item(key = "receive-settings") {
+                    SectionHeading("Receive settings from desktop")
+                    remoteSettings.direction?.let { dir ->
+                        val detail = "${if (dir.vertical) "Vertical" else "Horizontal"} · ${if (dir.spread) "Two-page spreads" else "Single page"}"
+                        AnalysisCheckRow("Reading direction", detail, incomingSettings.direction) { checked ->
+                            incomingSettings = incomingSettings.copy(direction = checked)
+                            if (checked) outgoingSettings = outgoingSettings.copy(direction = false)
+                        }
+                    }
+                    remoteSettings.typography?.let { typo ->
+                        val detail = "${if (typo.sansDefault) "Sans serif" else "Serif"} · ${typo.fontSize} pt"
+                        AnalysisCheckRow("Typography and spacing", detail, incomingSettings.typography) { checked ->
+                            incomingSettings = incomingSettings.copy(typography = checked)
+                            if (checked) outgoingSettings = outgoingSettings.copy(typography = false)
+                        }
+                    }
+                    remoteSettings.theme?.let { th ->
+                        AnalysisCheckRow("Active reader theme", "${th.id} (stays local by default)", incomingSettings.theme) { checked ->
+                            incomingSettings = incomingSettings.copy(theme = checked)
+                            if (checked) outgoingSettings = outgoingSettings.copy(theme = false)
+                        }
+                    }
+                }
+            }
             if (local.isNotEmpty()) item { SectionHeading("Offer to desktop") }
             items(local, key = { "offer/${it.id}" }) { book ->
                 val selection = outgoing[book.id] ?: LanChoice(book.id)
@@ -186,6 +240,12 @@ private fun ReviewTransfer(
                 Text(book.title)
                 AnalysisCheckRow("Book file", null, selection.file) { checked ->
                     outgoing = outgoing + (book.id to selection.copy(file = checked))
+                }
+                if (incoming[book.id]?.shelf != true) {
+                    val shelfDetail = book.series.takeIf(String::isNotBlank)?.let { "Series: $it" }
+                    AnalysisCheckRow("Shelf metadata", shelfDetail, selection.shelf) { checked ->
+                        outgoing = outgoing + (book.id to selection.copy(shelf = checked))
+                    }
                 }
                 if (places.containsKey(book.id) && !conflict) {
                     AnalysisCheckRow("Reading position", null, selection.place) { checked ->
@@ -198,18 +258,47 @@ private fun ReviewTransfer(
                     }
                 }
             }
+            item(key = "offer-settings") {
+                SectionHeading("Offer settings to desktop")
+                if (!incomingSettings.direction) {
+                    AnalysisCheckRow("Reading direction", null, outgoingSettings.direction) { checked ->
+                        outgoingSettings = outgoingSettings.copy(direction = checked)
+                    }
+                }
+                if (!incomingSettings.typography) {
+                    AnalysisCheckRow("Typography and spacing", null, outgoingSettings.typography) { checked ->
+                        outgoingSettings = outgoingSettings.copy(typography = checked)
+                    }
+                }
+                if (!incomingSettings.theme) {
+                    AnalysisCheckRow("Active reader theme", "Stays local by default", outgoingSettings.theme) { checked ->
+                        outgoingSettings = outgoingSettings.copy(theme = checked)
+                    }
+                }
+            }
         }
         val confirmedUploads = uploads.map {
-            it.copy(place = it.place && incoming[it.id]?.place != true, options = it.options && incoming[it.id]?.options != true)
+            it.copy(
+                place = it.place && incoming[it.id]?.place != true,
+                options = it.options && incoming[it.id]?.options != true,
+                shelf = it.shelf && incoming[it.id]?.shelf != true,
+            )
         }.filter { it.selected }
+        val confirmedUploadSettings = LanSettingsChoice(
+            direction = outgoingSettings.direction && !incomingSettings.direction,
+            typography = outgoingSettings.typography && !incomingSettings.typography,
+            theme = outgoingSettings.theme && !incomingSettings.theme,
+        )
+        val hasSelection = downloads.isNotEmpty() || confirmedUploads.isNotEmpty() ||
+            incomingSettings.any || confirmedUploadSettings.any
         Row(
             Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceEvenly,
         ) {
             TextButton(onClick = onCancel) { Text("Cancel") }
             Button(
-                enabled = (downloads.isNotEmpty() || confirmedUploads.isNotEmpty()) && confirmedUploads.size <= MaxLanBooks,
-                onClick = { onConfirm(downloads, confirmedUploads) },
+                enabled = hasSelection && confirmedUploads.size <= MaxLanBooks,
+                onClick = { onConfirm(downloads, confirmedUploads, incomingSettings, confirmedUploadSettings, appDark) },
             ) { Text("Review on desktop") }
         }
     }

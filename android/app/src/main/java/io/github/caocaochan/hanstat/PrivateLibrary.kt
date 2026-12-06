@@ -74,6 +74,9 @@ internal data class ImportedBook(
     val language: BookLanguage,
     val chapterCount: Int,
     val chapterTitles: Map<Int, String>,
+    val series: String = "",
+    val seriesIndexTenths: Int? = null,
+    val read: Boolean = false,
 ) {
     val id get() = directory.name
     val coverFile get() = File(directory, "cover.webp")
@@ -180,8 +183,34 @@ internal class PrivateLibrary(context: Context) {
     }
 
     fun update(book: ImportedBook, options: ImportOptions): ImportedBook {
-        val updated = inspect(book.directory, book.filename, book.format, options, extractCover = false)
+        val updated = inspect(book.directory, book.filename, book.format, options, extractCover = false).copy(
+            series = book.series,
+            seriesIndexTenths = book.seriesIndexTenths,
+            read = book.read,
+        )
         writeRecord(updated)
+        return updated
+    }
+
+    fun updateShelf(
+        book: ImportedBook,
+        title: String? = null,
+        series: String? = null,
+        seriesIndexTenths: Int? = null,
+        read: Boolean? = null,
+    ): ImportedBook {
+        val cleanTitle = title?.trim()?.takeIf(String::isNotEmpty) ?: book.title
+        val cleanSeries = series?.trim() ?: book.series
+        val nextIndex = if (series != null) {
+            if (cleanSeries.isEmpty()) null else seriesIndexTenths ?: book.seriesIndexTenths
+        } else book.seriesIndexTenths
+        val updated = book.copy(
+            title = cleanTitle,
+            series = cleanSeries,
+            seriesIndexTenths = nextIndex,
+            read = read ?: book.read,
+        )
+        if (updated != book) writeRecord(updated)
         return updated
     }
 
@@ -251,6 +280,11 @@ internal class PrivateLibrary(context: Context) {
                     val chapter = chapters.getJSONArray(it)
                     chapter.getInt(0) to chapter.getString(1)
                 },
+                series = record.optString("series", ""),
+                seriesIndexTenths = if (record.has("seriesIndexTenths") && !record.isNull("seriesIndexTenths")) {
+                    record.optInt("seriesIndexTenths")
+                } else null,
+                read = record.optBoolean("read", false),
             ).takeIf { it.chapterCount > 0 && it.document.isFile }
         } catch (_: IOException) {
             return null
@@ -274,6 +308,9 @@ internal class PrivateLibrary(context: Context) {
             .put("language", record.language.name)
             .put("chapterCount", record.chapterCount)
             .put("toc", toc)
+            .put("series", record.series)
+            .put("seriesIndexTenths", record.seriesIndexTenths ?: JSONObject.NULL)
+            .put("read", record.read)
         val file = AtomicFile(File(record.directory, "metadata.json"))
         val stream = file.startWrite()
         try {

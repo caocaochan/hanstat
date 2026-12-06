@@ -354,6 +354,143 @@ pub(crate) fn forget_positions<'a>(ids: impl IntoIterator<Item = &'a str>) -> Re
     if changed { settings.save() } else { Ok(()) }
 }
 
+/// Export the selected portable reader settings groups for LAN or cloud sync.
+pub(crate) fn portable_settings(
+    ctx: &egui::Context,
+    choice: hanstat_reading_core::lan::SettingsChoice,
+) -> hanstat_reading_core::lan::PortableSettings {
+    use hanstat_reading_core::lan::{
+        DirectionSettings, PortableSettings, ThemeSettings, TypographySettings,
+    };
+    let s = Settings::load();
+    let direction = choice.direction.then_some(DirectionSettings {
+        vertical: s.vertical,
+        spread: s.spread,
+    });
+    let typography = choice.typography.then_some(TypographySettings {
+        sans_default: s.sans_default,
+        font_size: s.size.round().clamp(12.0, 48.0) as u16,
+        line_spacing_hundredths: (s.line_spacing * 100.0).round().clamp(100.0, 300.0) as u16,
+        paragraph_spacing_hundredths: s
+            .paragraph_spacing
+            .map(|p| (p * 100.0).round().clamp(0.0, 300.0) as u16),
+        margins_hundredths: (s.margins * 100.0).round().clamp(30.0, 300.0) as u16,
+    });
+    let theme = choice.theme.then(|| {
+        let resolved = theme::resolve(ctx, &s.theme);
+        ThemeSettings {
+            id: resolved.id.clone().into_owned(),
+            dark: resolved.dark,
+            paper: theme::color_to_hex(resolved.page),
+            ink: theme::color_to_hex(resolved.ink),
+        }
+    });
+    PortableSettings {
+        direction,
+        typography,
+        theme,
+    }
+}
+
+/// Apply confirmed portable reader settings to `reader.json` and any open reader.
+pub(crate) fn apply_portable_settings(
+    ctx: &egui::Context,
+    incoming: &hanstat_reading_core::lan::PortableSettings,
+    choice: hanstat_reading_core::lan::SettingsChoice,
+    open: Option<&mut Reader>,
+) -> Result<hanstat_reading_core::lan::SettingsChoice, String> {
+    use hanstat_reading_core::lan::SettingsChoice;
+    let mut s = Settings::load();
+    let mut applied = SettingsChoice::default();
+    if choice.direction
+        && let Some(dir) = incoming.direction
+    {
+        s.vertical = dir.vertical;
+        s.spread = dir.spread;
+        applied.direction = true;
+    }
+    if choice.typography
+        && let Some(typo) = incoming.typography
+    {
+        s.sans_default = typo.sans_default;
+        s.size = (typo.font_size as f32).clamp(12.0, 48.0);
+        s.line_spacing = (typo.line_spacing_hundredths as f32 / 100.0).clamp(1.0, 3.0);
+        s.paragraph_spacing = typo
+            .paragraph_spacing_hundredths
+            .map(|p| (p as f32 / 100.0).clamp(0.0, 3.0));
+        s.margins = (typo.margins_hundredths as f32 / 100.0).clamp(0.3, 3.0);
+        applied.typography = true;
+    }
+    if choice.theme
+        && let Some(th) = &incoming.theme
+    {
+        let resolved_id = if theme::THEMES.iter().any(|t| t.id == th.id)
+            || theme::custom_themes(ctx).iter().any(|t| t.id == th.id)
+        {
+            th.id.clone()
+        } else if th.id == "follow-app" {
+            if th.dark {
+                "catppuccin-mocha".to_owned()
+            } else {
+                "catppuccin-latte".to_owned()
+            }
+        } else if let (Some(paper), Some(ink)) =
+            (theme::parse_hex(&th.paper), theme::parse_hex(&th.ink))
+        {
+            let base = if th.dark {
+                &theme::THEMES[theme::index("paper-dark")]
+            } else {
+                &theme::THEMES[theme::index("paper")]
+            };
+            let mut custom = base.clone();
+            let id = format!("{}android-sync", theme::CUSTOM_PREFIX);
+            custom.id = std::borrow::Cow::Owned(id.clone());
+            custom.name = std::borrow::Cow::Borrowed("Android Sync");
+            custom.dark = th.dark;
+            custom.page = paper;
+            custom.desk = paper;
+            custom.bar = paper;
+            custom.ink = ink;
+            custom.text = ink;
+            let mut list: Vec<theme::Theme> = theme::custom_themes(ctx).as_ref().clone();
+            list.retain(|t| t.id != id);
+            list.push(custom);
+            theme::save_custom_themes(ctx, list, !cfg!(test))?;
+            id
+        } else {
+            return Err("The phone sent an invalid reader theme.".into());
+        };
+        s.theme = resolved_id;
+        applied.theme = true;
+    }
+    if applied.any() {
+        s.save()?;
+        if let Some(reader) = open {
+            if applied.direction {
+                reader.settings.vertical = s.vertical;
+                reader.settings.spread = s.spread;
+            }
+            if applied.typography {
+                reader.settings.sans_default = s.sans_default;
+                reader.settings.size = s.size;
+                reader.settings.line_spacing = s.line_spacing;
+                reader.settings.paragraph_spacing = s.paragraph_spacing;
+                reader.settings.margins = s.margins;
+            }
+            if applied.theme {
+                reader.settings.theme = s.theme.clone();
+                let egui_theme = reader
+                    .prev_style
+                    .as_ref()
+                    .map_or(ctx.theme(), |prev| prev.0);
+                apply_theme_by_id(ctx, egui_theme, &reader.settings.theme);
+            }
+            reader.dirty = true;
+        }
+    }
+    Ok(applied)
+}
+
 /// Widgets of the settings panel as drawn in the last frame.
 #[cfg(test)]
 #[derive(Default)]

@@ -1,5 +1,19 @@
 # Changelog
 
+## [2026.12.06.01] - 2026-12-06
+
+### Added
+
+- **Native Android Canvas reader.** Replaced the WebView reader with an in-process Android Canvas renderer supporting horizontal single-page, wide-screen two-page spreads, vertical-rl CJK columns, horizontal and vertical ruby, mixed-content and full-page raster illustrations, blockquotes, scene-break rules, highlights, swipe/blank-tap controls, and instant page turns (~5 ms median frame time on Pixel 8 Pro, ~13 ms warm book open, and over 100 MiB lower peak memory).
+- **Android offline Yomitan dictionaries.** Import Yomitan `.zip` dictionaries (term banks with plain and structured-content glosses, plus frequency and IPA banks) via a pure-Rust memory-mapped Bloom-filter engine with OpenCC Traditional↔Simplified folding. Manage lookup order and enablement in **Settings → Dictionaries**. Single-tap any word in the reader to look it up immediately, or long-tap/drag to open **Yedu tools** (copy, save passage, add note, export quote).
+- **Android reading sessions, streaks, and activity.** Track active reading time (with a 90-second idle pause guard) and Han/Hangul character counts per book in SQLite with idempotent UUID session IDs, powering Home’s **Today** card, persisted daily goals, Visual Novel mode on imported books, and **Reading activity** Week/Month/Year charts.
+- **Expanded LAN sync.** Share per-book shelf metadata (title, series, index, read state) and separate portable reader settings groups (**Reading direction**, **Typography and spacing**, and **Active reader theme**, with active theme local by default) between desktop and Android.
+
+### Fixed
+
+- **Minified Android native bridge.** Added ProGuard/R8 keep rules for JNA and generated UniFFI bindings so release and benchmark builds open imported EPUB and TXT books reliably.
+- **Non-release Android app labels.** Preview and benchmark builds now appear as **夜读 Preview** and **夜读 Bench** alongside the release **夜读** app.
+
 ## [2026.12.06.00] - 2026-12-06
 
 ### Added

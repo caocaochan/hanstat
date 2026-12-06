@@ -15,6 +15,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -26,19 +27,23 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
+import java.text.NumberFormat
 import java.time.DayOfWeek
 import java.time.LocalDate
 import java.time.YearMonth
 import java.time.format.DateTimeFormatter
 import java.time.format.TextStyle
-import java.time.temporal.ChronoUnit
 import java.time.temporal.TemporalAdjusters
 import java.util.Locale
 
 private enum class ActivityPeriod(val title: String) { Week("Week"), Month("Month"), Year("Year") }
 
 @Composable
-internal fun ActivityPreview(goal: Int) {
+internal fun ActivityPreview(
+    goal: Int,
+    statsVersion: Int,
+    loadDailyTotals: suspend (Boolean, Long, Long) -> Map<Long, DailyReading>,
+) {
     val p = LocalYedu.current
     val locale = LocalConfiguration.current.locales[0]
     val today = LocalDate.now()
@@ -68,7 +73,22 @@ internal fun ActivityPreview(goal: Int) {
         ActivityPeriod.Month -> (1..month.lengthOfMonth()).map(month::atDay)
         ActivityPeriod.Year -> List(day.lengthOfYear()) { LocalDate.ofYearDay(day.year, it + 1) }
     }
-    val total = days.sumOf { activityMinutes(it, today, group) }
+    val korean = group == "Korean"
+    val startEpoch = days.first().toEpochDay()
+    val endEpoch = days.last().toEpochDay()
+    val totals by produceState(emptyMap<Long, DailyReading>(), korean, startEpoch, endEpoch, statsVersion) {
+        value = loadDailyTotals(korean, startEpoch, endEpoch)
+    }
+    val minutesOf: (LocalDate) -> Int = { d -> totals[d.toEpochDay()]?.minutes ?: 0 }
+    val totalSeconds = days.sumOf { totals[it.toEpochDay()]?.seconds ?: 0 }
+    val total = totalSeconds / 60
+    val totalChars = days.sumOf { totals[it.toEpochDay()]?.chars ?: 0 }
+    val numberFormat = NumberFormat.getIntegerInstance(locale)
+    val timeLabel = when {
+        totalSeconds in 1..59 -> "${totalSeconds} s"
+        total < 60 -> "$total min"
+        else -> "${total / 60} h ${total % 60} min"
+    }
     PreviewPanel {
         AnalysisChoices("Reading language", listOf("Chinese", "Korean"), group) { group = it }
         AnalysisChoices("Period", ActivityPeriod.entries.map { it.title }, period.title) { label ->
@@ -85,15 +105,16 @@ internal fun ActivityPreview(goal: Int) {
             GlyphButton(Glyph.Next, "Next ${period.title.lowercase()}", enabled = !currentPeriod) { move(1) }
         }
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-            Metric(if (total < 60) "$total min" else "${total / 60} h ${total % 60} min", "Time reading", Modifier.weight(1f))
-            Metric(days.count { activityMinutes(it, today, group) >= goal }.toString(), "Goal days", Modifier.weight(1f))
+            Metric(timeLabel, "Time reading", Modifier.weight(1f))
+            Metric(numberFormat.format(totalChars), "Characters", Modifier.weight(1f))
+            Metric(days.count { minutesOf(it) >= goal }.toString(), "Goal days", Modifier.weight(1f))
         }
         when (period) {
-            ActivityPeriod.Week -> ActivityWeek(days, day, today, group, locale) { selectedDay = it.toEpochDay() }
-            ActivityPeriod.Month -> ActivityMonth(days, day, today, group, locale) { selectedDay = it.toEpochDay() }
+            ActivityPeriod.Week -> ActivityWeek(days, day, today, minutesOf, locale) { selectedDay = it.toEpochDay() }
+            ActivityPeriod.Month -> ActivityMonth(days, day, today, minutesOf, locale) { selectedDay = it.toEpochDay() }
             ActivityPeriod.Year -> {
                 days.groupBy { it.month }.forEach { (name, dates) ->
-                    val minutes = dates.sumOf { activityMinutes(it, today, group) }
+                    val minutes = dates.sumOf(minutesOf)
                     ActionRow(name.getDisplayName(TextStyle.FULL, locale), "$minutes min") {
                         selectedDay = minOf(dates.first(), today).toEpochDay()
                         period = ActivityPeriod.Month
@@ -102,20 +123,41 @@ internal fun ActivityPreview(goal: Int) {
             }
         }
         if (period != ActivityPeriod.Year) {
-            val minutes = activityMinutes(day, today, group)
+            val dayRecord = totals[day.toEpochDay()]
+            val seconds = dayRecord?.seconds ?: 0
+            val minutes = seconds / 60
             SectionHeading(day.format(DateTimeFormatter.ofPattern("EEEE, d MMMM", locale)))
-            Text(if (minutes == 0) "No sample reading on this day" else "$minutes of $goal min", color = p.muted)
-            ProgressLine(minutes.toFloat() / goal, p.teal, Modifier.fillMaxWidth())
+            val summaryText = when {
+                seconds == 0 -> "No reading recorded on this day"
+                seconds < 60 -> "$seconds s of $goal min · ${numberFormat.format(dayRecord?.chars ?: 0)} characters"
+                else -> "$minutes of $goal min · ${numberFormat.format(dayRecord?.chars ?: 0)} characters"
+            }
+            Text(summaryText, color = p.muted)
+            ProgressLine((seconds.toFloat() / (goal * 60f)).coerceIn(0f, 1f), p.teal, Modifier.fillMaxWidth())
+            dayRecord?.books?.forEach { entry ->
+                val entryTime = if (entry.seconds < 60) "${entry.seconds} s" else "${entry.seconds / 60} min"
+                val detail = "$entryTime · ${numberFormat.format(entry.chars)} characters"
+                ActionRow(entry.bookTitle, detail) {}
+            }
         }
     }
 }
 
 @Composable
-private fun ActivityWeek(days: List<LocalDate>, selected: LocalDate, today: LocalDate, group: String, locale: Locale, onDay: (LocalDate) -> Unit) {
+private fun ActivityWeek(
+    days: List<LocalDate>,
+    selected: LocalDate,
+    today: LocalDate,
+    minutesOf: (LocalDate) -> Int,
+    locale: Locale,
+    onDay: (LocalDate) -> Unit,
+) {
     val p = LocalYedu.current
+    val maxMinutes = days.maxOfOrNull(minutesOf)?.coerceAtLeast(30) ?: 30
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         days.forEach { day ->
-            val minutes = activityMinutes(day, today, group)
+            val minutes = minutesOf(day)
+            val heightDp = if (minutes <= 0) 4 else ((minutes.toFloat() / maxMinutes) * 116f).toInt().coerceIn(8, 120)
             Column(
                 Modifier.weight(1f).activityDay(day, selected, today, minutes, locale, onDay),
                 horizontalAlignment = Alignment.CenterHorizontally,
@@ -123,7 +165,7 @@ private fun ActivityWeek(days: List<LocalDate>, selected: LocalDate, today: Loca
             ) {
                 Box(Modifier.fillMaxWidth().height(126.dp), contentAlignment = Alignment.BottomCenter) {
                     Box(
-                        Modifier.height((minutes * 3 + 4).dp).fillMaxWidth()
+                        Modifier.height(heightDp.dp).fillMaxWidth()
                             .background(if (day == selected) p.teal else p.accent.copy(alpha = .46f), RoundedCornerShape(6.dp)),
                     )
                 }
@@ -134,7 +176,14 @@ private fun ActivityWeek(days: List<LocalDate>, selected: LocalDate, today: Loca
 }
 
 @Composable
-private fun ActivityMonth(days: List<LocalDate>, selected: LocalDate, today: LocalDate, group: String, locale: Locale, onDay: (LocalDate) -> Unit) {
+private fun ActivityMonth(
+    days: List<LocalDate>,
+    selected: LocalDate,
+    today: LocalDate,
+    minutesOf: (LocalDate) -> Int,
+    locale: Locale,
+    onDay: (LocalDate) -> Unit,
+) {
     val p = LocalYedu.current
     val aligned = List(days.first().dayOfWeek.value - 1) { null } + days
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -148,7 +197,7 @@ private fun ActivityMonth(days: List<LocalDate>, selected: LocalDate, today: Loc
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
             repeat(7) { index ->
                 val day = week.getOrNull(index)
-                val minutes = day?.let { activityMinutes(it, today, group) } ?: 0
+                val minutes = day?.let(minutesOf) ?: 0
                 val background = when {
                     day == selected -> p.teal.copy(alpha = .35f)
                     minutes > 0 -> p.accent.copy(alpha = .15f)
@@ -171,12 +220,4 @@ private fun Modifier.activityDay(
 ) = clickable(enabled = day <= today, role = Role.Button) { onDay(day) }.semantics {
     contentDescription = "${day.format(DateTimeFormatter.ofPattern("EEEE, d MMMM", locale))}, $minutes minutes"
     selected = day == current
-}
-
-private val SampleWeek = listOf(18, 30, 17, 28, 21, 14, 0)
-private fun activityMinutes(day: LocalDate, today: LocalDate, group: String): Int {
-    val ago = ChronoUnit.DAYS.between(day, today)
-    if (ago < 0 || ago >= 90) return 0
-    val sample = SampleWeek[(ago % SampleWeek.size).toInt()]
-    return if (group == "Korean") sample / 2 else sample
 }

@@ -82,8 +82,9 @@ internal class MainActivity : ComponentActivity() {
             var appearance by rememberSaveable { mutableStateOf(Appearance.System) }
             var tapToToggle by remember { mutableStateOf(false) }
             var defaultVertical by remember { mutableStateOf(false) }
+            var readingGoal by remember { mutableIntStateOf(25) }
             var shortcuts by remember { mutableStateOf(DefaultReaderKeymap) }
-            LaunchedEffect(Unit) {
+            LaunchedEffect(offlineLibrary.settingsVersion) {
                 val (savedToggle, savedShortcuts, savedAppearance) = withContext(Dispatchers.IO) {
                     val theme = readerPreferences.getString("app_appearance", null)
                     Triple(
@@ -96,6 +97,7 @@ internal class MainActivity : ComponentActivity() {
                 shortcuts = savedShortcuts
                 appearance = savedAppearance
                 defaultVertical = readerPreferences.getBoolean("default_vertical", false)
+                readingGoal = readerPreferences.getInt("reading_goal_minutes", 25).coerceIn(5, 240)
             }
             YeduTheme(appearance) {
                 val dark = LocalYedu.current.dark
@@ -118,6 +120,11 @@ internal class MainActivity : ComponentActivity() {
                     onDefaultVertical = {
                         defaultVertical = it
                         readerPreferences.edit { putBoolean("default_vertical", it) }
+                    },
+                    readingGoal = readingGoal,
+                    onReadingGoal = {
+                        readingGoal = it
+                        readerPreferences.edit { putInt("reading_goal_minutes", it) }
                     },
                     onTapToToggle = {
                         tapToToggle = it
@@ -183,6 +190,8 @@ private fun YeduApp(
     onTapToToggle: (Boolean) -> Unit,
     defaultVertical: Boolean,
     onDefaultVertical: (Boolean) -> Unit,
+    readingGoal: Int,
+    onReadingGoal: (Int) -> Unit,
     readerKeyInput: ReaderKeyInput,
     shortcuts: ReaderKeymap,
     onShortcuts: (ReaderKeymap) -> Unit,
@@ -219,13 +228,20 @@ private fun YeduApp(
     var activityFromCollection by rememberSaveable { mutableStateOf(false) }
     var shelfFromSettings by rememberSaveable { mutableStateOf(false) }
     var settingsGroup by rememberSaveable { mutableStateOf(SettingsGroup.Reader) }
-    var readingGoal by rememberSaveable { mutableIntStateOf(25) }
     val extraBooks by produceState(emptyList<LibraryBook>(), largeShelf) {
         value = if (largeShelf) withContext(Dispatchers.Default) { buildLargePreviewShelf() } else emptyList()
     }
     val fixtureBooks = if (largeShelf) extraBooks else emptyList()
     val importedBooks = remember(offlineLibrary.books, offlineLibrary.places) {
         offlineLibrary.books.map { book -> book.libraryEntry(offlineLibrary.places[book.id]?.progress ?: 0) }
+    }
+    val allSeries = remember(series, offlineLibrary.books) {
+        buildMap {
+            putAll(series)
+            offlineLibrary.books.forEach { book ->
+                if (book.series.isNotBlank()) put(book.id, book.series) else remove(book.id)
+            }
+        }
     }
     val fixtureLibrary = remember(library, catalogueImports, fixtureBooks) {
         library.books + importedCatalogueBooks(catalogueImports) + fixtureBooks
@@ -252,6 +268,9 @@ private fun YeduApp(
     val selectedBook = visibleLibrary.books.firstOrNull { it.id == bookId }
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) offlineLibrary.select(uri)
+    }
+    val dictPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) offlineLibrary.importDictionary(uri)
     }
     LaunchedEffect(offlineLibrary.addedBook) {
         val added = offlineLibrary.addedBook ?: return@LaunchedEffect
@@ -298,6 +317,16 @@ private fun YeduApp(
             }
         }
     }
+    val pickDictionary: () -> Unit = {
+        if (offlineLibrary.ready && offlineLibrary.working == null) {
+            filePickerError = null
+            try {
+                dictPicker.launch(arrayOf("application/zip", "application/x-zip-compressed", "application/octet-stream"))
+            } catch (_: ActivityNotFoundException) {
+                filePickerError = "No Android file picker is available."
+            }
+        }
+    }
 
     val immersive = fullscreen && detail == DetailScreen.Reader
     LaunchedEffect(immersive) { onFullscreen(immersive) }
@@ -310,7 +339,7 @@ private fun YeduApp(
     Column(Modifier.fillMaxSize().background(p.base).windowInsetsPadding(drawingInsets)) {
         if (detail == DetailScreen.Reader && selectedBook != null) {
             val imported = selectedBook.imported
-            screenState.SaveableStateProvider("reader/${imported?.positionKey ?: selectedBook.id}") {
+            screenState.SaveableStateProvider("reader/${imported?.positionKey ?: selectedBook.id}/${offlineLibrary.settingsVersion}") {
                 val read: @Composable (
                     NativeBookSession?, ReaderPosition, (ReaderPosition) -> Unit, (SourcePosition, Int) -> Unit,
                     ReaderDisplay?, (ReaderDisplay) -> Unit,
@@ -340,12 +369,17 @@ private fun YeduApp(
                     onBack = back,
                     onProgress = move,
                     onSourceProgress = save,
+                    onRecordSession = offlineLibrary::recordSession,
+                    loadBookTotals = offlineLibrary::loadBookTotals,
+                    hasDictionaries = offlineLibrary.dictionaries.isNotEmpty(),
+                    cachedLookup = offlineLibrary::cachedLookup,
+                    lookupWord = offlineLibrary::lookupWord,
                     )
                 }
                 if (imported == null) {
                     read(null, positions[selectedBook.id] ?: ReaderPosition(0), { positions = positions + (selectedBook.id to it) }, { _, _ -> }, null, {})
                 } else {
-                    OfflineReader(imported, offlineLibrary.places[imported.id], defaultVertical, back, { position, progress, openedAt ->
+                    OfflineReader(imported, offlineLibrary.places[imported.id], defaultVertical, offlineLibrary::cachedSession, offlineLibrary::openSession, back, { position, progress, openedAt ->
                         offlineLibrary.savePosition(imported, position, progress, openedAt)
                     }) { session, position, move, save, display, changeDisplay ->
                         read(session, position, move, save, display, changeDisplay)
@@ -412,10 +446,15 @@ private fun YeduApp(
                                 DetailScreen.Book -> if (selectedBook != null) {
                                     BookScreen(
                                         selectedBook,
-                                        series[selectedBook.id].orEmpty(),
+                                        allSeries[selectedBook.id].orEmpty(),
                                         onSeries = { value ->
-                                            series = HashMap(series).apply {
-                                                if (value.isBlank()) remove(selectedBook.id) else put(selectedBook.id, value)
+                                            val imported = selectedBook.imported
+                                            if (imported != null) {
+                                                offlineLibrary.updateSeries(imported, value)
+                                            } else {
+                                                series = HashMap(series).apply {
+                                                    if (value.isBlank()) remove(selectedBook.id) else put(selectedBook.id, value)
+                                                }
                                             }
                                         },
                                         onAnalysis = { detail = DetailScreen.Analysis },
@@ -459,13 +498,22 @@ private fun YeduApp(
                                         LibraryTool.Audio -> BookAudioPreview(fixtureLibrary)
                                     }
                                 }
-                                DetailScreen.Activity -> ActivityPreview(readingGoal)
+                                DetailScreen.Activity -> ActivityPreview(
+                                    readingGoal,
+                                    offlineLibrary.statsVersion,
+                                    offlineLibrary::loadDailyTotals,
+                                )
                                 DetailScreen.SettingsDetail -> screenState.SaveableStateProvider("settings/${settingsGroup.name}") {
                                     SettingsDetail(
                                         settingsGroup, tapToToggle, onTapToToggle,
                                         defaultVertical, onDefaultVertical,
-                                        readingGoal, { readingGoal = it },
+                                        readingGoal, onReadingGoal,
                                         shortcuts, onShortcuts,
+                                        dictionaries = offlineLibrary.dictionaries,
+                                        onImportDictionary = pickDictionary,
+                                        onToggleDictionary = offlineLibrary::setDictionaryEnabled,
+                                        onMoveDictionary = offlineLibrary::moveDictionary,
+                                        onRemoveDictionary = offlineLibrary::removeDictionary,
                                     )
                                 }
                                 DetailScreen.Updates -> UpdatesScreen()
@@ -476,11 +524,11 @@ private fun YeduApp(
                                             if (book.imported == null) positions[book.id]
                                             else offlineLibrary.places[book.id]?.position?.let { ReaderPosition(it.spine.toInt()) }
                                         },
-                                        readingGoal, openReader, openBook, { tab = Destination.Library },
+                                        readingGoal, offlineLibrary.todayStats, openReader, openBook, { tab = Destination.Library },
                                         { activityFromCollection = false; detail = DetailScreen.Activity }, pickBook,
                                     )
                                     Destination.Library -> screenState.SaveableStateProvider("library") {
-                                        LibraryScreen(visibleLibrary, shelfSort, shelfColumns.toSet(), series, openBook)
+                                        LibraryScreen(visibleLibrary, shelfSort, shelfColumns.toSet(), allSeries, openBook)
                                     }
                                     Destination.Vocabulary -> screenState.SaveableStateProvider("vocabulary") {
                                         VocabularyPreview(wordIds, names, sampleCards, ankiAccess, { ankiAccess = it }, setKnown, setNames)

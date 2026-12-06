@@ -150,6 +150,16 @@ fn run(ctx: egui::Context) {
     }
 }
 
+/// Record synced or resolved series metadata for book `id`.
+pub(crate) fn set_meta(id: &str, meta: Option<Meta>) {
+    let mut s = store();
+    if s.books.get(id) != Some(&meta) {
+        s.books.insert(id.to_owned(), meta);
+        REVISION.fetch_add(1, Ordering::Relaxed);
+        save(&s);
+    }
+}
+
 /// Forget a book (removed from the Library, or its file replaced).
 pub(crate) fn forget(id: &str) {
     let mut s = store();

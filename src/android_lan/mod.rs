@@ -7,13 +7,14 @@ use crate::reading_stats::{self, LeftAt};
 use crate::{App, BatchMode};
 use eframe::egui::{self, Color32, RichText, Sense, Vec2, pos2};
 use hanstat_reading_core::lan::{
-    self, BookFormat, BookOptions, Choice, Offer, PlaceChange, Proposal, Receipt, TransferPlan,
+    self, BookFormat, BookOptions, Choice, Offer, PlaceChange, PortableSettings, Proposal, Receipt,
+    SettingsChoice, ShelfMeta, TransferPlan,
 };
 use revisions::Revisions;
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::Ipv4Addr;
 use std::path::PathBuf;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use transport::{Event, LocalOffer, Pairing};
 
 struct ShelfBook {
@@ -49,10 +50,15 @@ pub(crate) struct Dialog {
     shelf: Vec<ShelfBook>,
     chosen: BTreeSet<String>,
     share_files: bool,
+    share_shelf: bool,
     share_places: bool,
     share_options: bool,
+    share_direction: bool,
+    share_typography: bool,
+    share_theme: bool,
     search: String,
     offered: Vec<Offer>,
+    offered_settings: PortableSettings,
     revisions: Revisions,
 }
 
@@ -93,10 +99,15 @@ impl Dialog {
             shelf,
             chosen: BTreeSet::new(),
             share_files: true,
+            share_shelf: true,
             share_places: true,
             share_options: false,
+            share_direction: true,
+            share_typography: true,
+            share_theme: false,
             search: String::new(),
             offered: Vec::new(),
+            offered_settings: PortableSettings::default(),
             revisions: Revisions::load(),
         }
     }
@@ -146,7 +157,18 @@ impl Dialog {
                     traditional,
                 }
             });
-            if bytes.is_none() && place.is_none() && options.is_none() {
+            let shelf_meta = self.share_shelf.then(|| {
+                let series = crate::book_series::meta(&book.id);
+                ShelfMeta {
+                    title: Some(book.title.chars().take(250).collect()),
+                    series: series.as_ref().map(|m| m.name.chars().take(250).collect()),
+                    series_index_tenths: series
+                        .as_ref()
+                        .map(|m| (m.index.clamp(0.0, 10_000.0) * 10.0).round() as u32),
+                    read: Some(app.known.settings.read_book(&book.id).is_some()),
+                }
+            });
+            if bytes.is_none() && place.is_none() && options.is_none() && shelf_meta.is_none() {
                 continue;
             }
             let filename = book
@@ -166,13 +188,23 @@ impl Dialog {
                 bytes,
                 place,
                 options,
+                shelf: shelf_meta,
             };
             local.push(LocalOffer {
                 offer,
                 path: book.path.clone(),
             });
         }
+        let offered_settings = crate::reader::portable_settings(
+            ctx,
+            SettingsChoice {
+                direction: self.share_direction,
+                typography: self.share_typography,
+                theme: self.share_theme,
+            },
+        );
         self.offered = local.iter().map(|book| book.offer.clone()).collect();
+        self.offered_settings = offered_settings.clone();
         self.revisions.save()?;
         let shelf = self
             .shelf
@@ -182,6 +214,7 @@ impl Dialog {
         self.pairing = Some(Pairing::start(
             address,
             local,
+            offered_settings,
             shelf,
             app.history.books(),
             ctx.clone(),
@@ -217,11 +250,21 @@ impl Dialog {
                 file,
                 place: accept_place,
                 options: false,
+                shelf: offer.shelf.is_some() && (local.is_some() || file),
             });
         }
+        let upload_settings = SettingsChoice {
+            direction: proposal.upload_settings.direction.is_some()
+                && !proposal.download_settings.direction,
+            typography: proposal.upload_settings.typography.is_some()
+                && !proposal.download_settings.typography,
+            theme: false,
+        };
         let selected = TransferPlan {
             download: proposal.download.clone(),
             upload,
+            download_settings: proposal.download_settings,
+            upload_settings,
         };
         Review {
             proposal,
@@ -243,14 +286,17 @@ impl Dialog {
                     self.offered = offered;
                     self.phase = Phase::Review(Box::new(self.proposal(proposal)))
                 }
-                Event::Applying {
-                    plan,
-                    files,
-                    phone,
-                    errors,
-                    positions,
-                    options,
-                } => {
+                Event::Applying(applied) => {
+                    let transport::AppliedTransfer {
+                        plan,
+                        files,
+                        phone,
+                        errors,
+                        positions,
+                        options,
+                        shelf,
+                        settings,
+                    } = *applied;
                     let mut desktop = Receipt {
                         errors,
                         ..Receipt::default()
@@ -316,6 +362,76 @@ impl Dialog {
                                 options_failed.insert(id);
                                 desktop.errors.push(error);
                             }
+                        }
+                    }
+                    let mut known_dirty = false;
+                    let now_secs = SystemTime::now()
+                        .duration_since(UNIX_EPOCH)
+                        .map(|d| d.as_secs())
+                        .unwrap_or(0);
+                    for (id, meta) in shelf {
+                        let mut applied_any = false;
+                        let mut failed = false;
+                        let existing = app.history.find(&id).cloned();
+                        if let Some(mut entry) = existing {
+                            if let Some(title) = meta
+                                .title
+                                .as_deref()
+                                .map(str::trim)
+                                .filter(|t| !t.is_empty())
+                                && entry.title != title
+                            {
+                                entry.title = title.to_owned();
+                                match app.history.record(entry.clone(), false) {
+                                    Ok(_) => applied_any = true,
+                                    Err(error) => {
+                                        desktop.errors.push(error);
+                                        failed = true;
+                                    }
+                                }
+                            }
+                            if let Some(read) = meta.read {
+                                if read && app.known.settings.read_book(&id).is_none() {
+                                    app.known.settings.set_read(hanstat::known::ReadBook {
+                                        id: id.clone(),
+                                        korean: entry.stats.language.is_korean(),
+                                        title: entry.title.clone(),
+                                        read: now_secs,
+                                        no_words: true,
+                                        ..Default::default()
+                                    });
+                                    known_dirty = true;
+                                    applied_any = true;
+                                } else if !read && app.known.settings.unset_read(&id) {
+                                    known_dirty = true;
+                                    applied_any = true;
+                                }
+                            }
+                        }
+                        if let Some(series) = meta.series.as_deref().map(str::trim) {
+                            let next = (!series.is_empty()).then(|| hanstat::series::Meta {
+                                name: series.to_owned(),
+                                index: meta.series_index_tenths.map_or(1.0, |t| t as f64 / 10.0),
+                            });
+                            crate::book_series::set_meta(&id, next);
+                            applied_any = true;
+                        }
+                        if !failed && (applied_any || meta.read.is_some() || meta.title.is_some()) {
+                            desktop.shelf.push(id);
+                        }
+                    }
+                    if known_dirty {
+                        app.known_changed(ctx);
+                    }
+                    if plan.upload_settings.any() {
+                        match crate::reader::apply_portable_settings(
+                            ctx,
+                            &settings,
+                            plan.upload_settings,
+                            app.reader.as_mut(),
+                        ) {
+                            Ok(applied) => desktop.settings = applied,
+                            Err(error) => desktop.errors.push(error),
                         }
                     }
                     for (id, offset) in positions {
@@ -427,10 +543,21 @@ impl Dialog {
                         }
                     });
                     ui.checkbox(&mut self.share_files, "Book files");
+                    ui.checkbox(&mut self.share_shelf, "Shelf metadata");
                     ui.checkbox(&mut self.share_places, "Reading positions");
                     ui.checkbox(&mut self.share_options, "Per-book reading options");
-                    let valid = self.address.is_some() && self.chosen.len() <= lan::MAX_BOOKS
-                        && (self.chosen.is_empty() || self.share_files || self.share_places || self.share_options);
+                    ui.separator();
+                    ui.label("Portable reader settings");
+                    ui.checkbox(&mut self.share_direction, "Reading direction");
+                    ui.checkbox(&mut self.share_typography, "Typography and spacing");
+                    ui.checkbox(&mut self.share_theme, "Active reader theme (stays local by default)");
+                    let any_book_data = self.share_files
+                        || self.share_shelf
+                        || self.share_places
+                        || self.share_options;
+                    let valid = self.address.is_some()
+                        && self.chosen.len() <= lan::MAX_BOOKS
+                        && (self.chosen.is_empty() || any_book_data);
                     pair = ui.add_enabled(valid, egui::Button::new("Show pairing code")).clicked();
                 }
                 Phase::Pairing => {
@@ -458,6 +585,15 @@ impl Dialog {
                                 choice_row(ui, &book.title, pick, requested, None);
                             }
                         }
+                        if review.proposal.download_settings.any() {
+                            ui.label("Send reader settings to phone");
+                            settings_row(
+                                ui,
+                                &mut review.selected.download_settings,
+                                review.proposal.download_settings,
+                                &self.offered_settings,
+                            );
+                        }
                         if !review.selected.upload.is_empty() {
                             ui.label("Receive from phone");
                             for (pick, book) in review.selected.upload.iter_mut().zip(&review.proposal.upload) {
@@ -475,8 +611,13 @@ impl Dialog {
                                 let installed = self.shelf.iter().any(|local| local.id == book.id && local.path.is_file());
                                 let can_place = book.place.is_some() && comparison != Some(PlaceChange::Older)
                                     && (book.bytes.is_some() || installed);
-                                let available = Choice { id: book.id.clone(), file: book.bytes.is_some() && !installed, place: can_place,
-                                    options: book.options.is_some() && (installed || book.bytes.is_some()) };
+                                let available = Choice {
+                                    id: book.id.clone(),
+                                    file: book.bytes.is_some() && !installed,
+                                    place: can_place,
+                                    options: book.options.is_some() && (installed || book.bytes.is_some()),
+                                    shelf: book.shelf.is_some() && (installed || book.bytes.is_some()),
+                                };
                                 choice_row(ui, &book.title, pick, &available, description.as_deref());
                                 if comparison == Some(PlaceChange::Conflict)
                                     && let Some(passage) = book.place.as_ref().and_then(|place| place.passage.as_ref())
@@ -485,10 +626,33 @@ impl Dialog {
                                 }
                                 pick.place &= installed || pick.file;
                                 pick.options &= installed || pick.file;
+                                pick.shelf &= installed || pick.file;
                             }
                         }
+                        if review.proposal.upload_settings.any() {
+                            ui.label("Receive reader settings from phone");
+                            let available = SettingsChoice {
+                                direction: review.proposal.upload_settings.direction.is_some()
+                                    && !review.selected.download_settings.direction,
+                                typography: review.proposal.upload_settings.typography.is_some()
+                                    && !review.selected.download_settings.typography,
+                                theme: review.proposal.upload_settings.theme.is_some()
+                                    && !review.selected.download_settings.theme,
+                            };
+                            review.selected.upload_settings.direction &= available.direction;
+                            review.selected.upload_settings.typography &= available.typography;
+                            review.selected.upload_settings.theme &= available.theme;
+                            settings_row(
+                                ui,
+                                &mut review.selected.upload_settings,
+                                available,
+                                &review.proposal.upload_settings,
+                            );
+                        }
                     });
-                    let enabled = review.selected.download.iter().chain(&review.selected.upload).any(Choice::selected);
+                    let enabled = review.selected.download.iter().chain(&review.selected.upload).any(Choice::selected)
+                        || review.selected.download_settings.any()
+                        || review.selected.upload_settings.any();
                     approve = ui.add_enabled(enabled, egui::Button::new("Confirm sync")).clicked();
                 }
                 Phase::Transfer(_) | Phase::Applying(_, _) => {
@@ -501,6 +665,13 @@ impl Dialog {
                     ui.label(format!("Phone received {} files and {} positions.", phone.stored.len(), phone.places.len()));
                     if !desktop.options.is_empty() || !phone.options.is_empty() {
                         ui.label(format!("Reading options updated for {} books across both devices.", desktop.options.len() + phone.options.len()));
+                    }
+                    if !desktop.shelf.is_empty() || !phone.shelf.is_empty() {
+                        ui.label(format!("Shelf metadata updated for {} books across both devices.", desktop.shelf.len() + phone.shelf.len()));
+                    }
+                    let settings_total = desktop.settings.count() + phone.settings.count();
+                    if settings_total > 0 {
+                        ui.label(format!("Portable reader settings synced ({settings_total} groups)."));
                     }
                     for error in desktop.errors.iter().chain(&phone.errors) {
                         ui.label(RichText::new(error).color(crate::palette::warn()));
@@ -555,9 +726,12 @@ fn choice_row(
         if let Some(detail) = detail {
             ui.weak(detail);
         }
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             if available.file {
                 ui.checkbox(&mut choice.file, "File");
+            }
+            if available.shelf {
+                ui.checkbox(&mut choice.shelf, "Shelf metadata");
             }
             if available.place {
                 ui.checkbox(&mut choice.place, "Reading position");
@@ -566,6 +740,55 @@ fn choice_row(
                 ui.checkbox(&mut choice.options, "Reading options");
             }
         });
+    });
+}
+
+fn settings_row(
+    ui: &mut egui::Ui,
+    choice: &mut SettingsChoice,
+    available: SettingsChoice,
+    settings: &PortableSettings,
+) {
+    ui.group(|ui| {
+        if available.direction
+            && let Some(dir) = settings.direction
+        {
+            let label = format!(
+                "Reading direction ({}, {})",
+                if dir.vertical {
+                    "Vertical"
+                } else {
+                    "Horizontal"
+                },
+                if dir.spread {
+                    "Two-page spreads"
+                } else {
+                    "Single page"
+                }
+            );
+            ui.checkbox(&mut choice.direction, label);
+        }
+        if available.typography
+            && let Some(typo) = settings.typography
+        {
+            let label = format!(
+                "Typography ({}, {} pt, {:.2}× lines)",
+                if typo.sans_default {
+                    "Sans serif"
+                } else {
+                    "Serif"
+                },
+                typo.font_size,
+                typo.line_spacing_hundredths as f32 / 100.0
+            );
+            ui.checkbox(&mut choice.typography, label);
+        }
+        if available.theme
+            && let Some(th) = &settings.theme
+        {
+            let label = format!("Active reader theme ({})", th.id);
+            ui.checkbox(&mut choice.theme, label);
+        }
     });
 }
 
