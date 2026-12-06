@@ -430,7 +430,8 @@ class ReaderNativeTest {
 
             val store = YomitanDictionaryStore(target, dirName)
             try {
-                val d1 = store.importZipFile(zipA)
+                val pfd = android.os.ParcelFileDescriptor.open(zipA, android.os.ParcelFileDescriptor.MODE_READ_ONLY)
+                val d1 = store.importZipFd(pfd.detachFd())
                 val d2 = store.importZipFile(zipB)
                 assertEquals(3, d1.termCount)
                 assertEquals(1, d1.freqCount)

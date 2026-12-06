@@ -1,33 +1,44 @@
-use flate2::Compression;
 use flate2::read::ZlibDecoder;
-use flate2::write::ZlibEncoder;
+use flate2::{Decompress, FlushDecompress, Status};
 use hanstat_reading_core::script::{fold_s2t, fold_t2s};
+use hanstat_reading_core::xxh64;
 use memmap2::Mmap;
 use rayon::prelude::*;
+use rustc_hash::FxHashMap;
 use serde::de::{DeserializeSeed, IgnoredAny, MapAccess, SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 use std::borrow::Cow;
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::fmt;
 use std::fs::{self, File};
-use std::io::{BufWriter, Read, Write};
+use std::io::{BufWriter, Cursor, Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, RwLock};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
+use std::sync::{Arc, Mutex, RwLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 use zip::ZipArchive;
 
-const STORE_VERSION: u32 = 1;
-const GLOSS_BLOCK_TARGET: usize = 8 * 1024;
+const STORE_VERSION_V1: u32 = 1;
+const STORE_VERSION: u32 = 2;
+const GLOSS_BLOCK_TARGET: usize = 32 * 1024;
 const MAX_GLOSS_ENTRY_BYTES: usize = 16 * 1024;
+const MAX_RAW_GLOSS_BYTES: usize = 2 * 1024 * 1024;
+const MAX_BANK_UNZIPPED: u64 = 256 << 20;
 const MAX_PROBE_CODEPOINTS: usize = 24;
 const MAX_LOOKUP_GROUPS: usize = 6;
-const PARSE_BATCH_BANKS: usize = 4;
 const GLOSS_BLOCK_CACHE_CAP: usize = 128;
+const ZSTD_COMPRESS_LEVEL: i32 = 1;
 
 const BLOOM_SALT: [u32; 8] = [
     0x47b6137b, 0x44974d91, 0x8824ad5b, 0xa2b7289d, 0x705495c7, 0x2df1424b, 0x9efc4947, 0x5c6bfb31,
 ];
+
+thread_local! {
+    static ZSTD_DEC: RefCell<zstd::bulk::Decompressor<'static>> =
+        RefCell::new(zstd::bulk::Decompressor::new().expect("zstd decompressor"));
+}
 
 #[derive(thiserror::Error, Debug, uniffi::Error)]
 pub enum DictError {
@@ -117,15 +128,31 @@ impl Bloom {
     }
 
     fn write_to(&self, path: &Path) -> Result<(), DictError> {
-        let mut out =
-            BufWriter::new(File::create(path).map_err(|e| DictError::msg(e.to_string()))?);
-        for b in &self.blocks {
-            for w in b {
-                out.write_all(&w.to_le_bytes())
-                    .map_err(|e| DictError::msg(e.to_string()))?;
-            }
+        let mut out = File::create(path).map_err(|e| DictError::msg(e.to_string()))?;
+        #[cfg(target_endian = "little")]
+        {
+            // Safety: `[u32; 8]` has no padding and is little-endian on this target.
+            let bytes = unsafe {
+                std::slice::from_raw_parts(
+                    self.blocks.as_ptr().cast::<u8>(),
+                    self.blocks.len() * 32,
+                )
+            };
+            out.write_all(bytes)
+                .map_err(|e| DictError::msg(e.to_string()))?;
         }
-        out.flush().map_err(|e| DictError::msg(e.to_string()))
+        #[cfg(not(target_endian = "little"))]
+        {
+            let mut w = BufWriter::with_capacity(256 * 1024, out);
+            for b in &self.blocks {
+                for word in b {
+                    w.write_all(&word.to_le_bytes())
+                        .map_err(|e| DictError::msg(e.to_string()))?;
+                }
+            }
+            w.flush().map_err(|e| DictError::msg(e.to_string()))?;
+        }
+        Ok(())
     }
 
     fn from_bytes(b: &[u8]) -> Option<Self> {
@@ -157,6 +184,21 @@ fn key_hash(s: &str) -> u64 {
     h ^= h >> 27;
     h = h.wrapping_mul(0x94d049bb133111eb);
     h ^ (h >> 31)
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Eq, PartialEq, Ord, PartialOrd)]
+struct KeyEntry {
+    hash: u64,
+    off: u64,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+struct GlossIdxEntry {
+    file_off: u64,
+    comp_len: u32,
+    raw_len: u32,
 }
 
 enum Mapped {
@@ -254,7 +296,7 @@ impl LoadedDict {
             fs::read(dir.join("meta.json")).map_err(|e| DictError::msg(e.to_string()))?;
         let meta: DictMeta =
             serde_json::from_slice(&meta_bytes).map_err(|e| DictError::msg(e.to_string()))?;
-        if meta.version != STORE_VERSION {
+        if meta.version != STORE_VERSION && meta.version != STORE_VERSION_V1 {
             return Err(DictError::msg("Unsupported dictionary store version"));
         }
         let keys_bloom = fs::read(dir.join("keys.bloom"))
@@ -398,10 +440,14 @@ impl LoadedDict {
         let comp_len = u32::from_le_bytes(entry[8..12].try_into().unwrap()) as usize;
         let raw_len = u32::from_le_bytes(entry[12..16].try_into().unwrap()) as usize;
         let compressed = self.gloss_bin.bytes().get(file_off..file_off + comp_len)?;
-        let mut decoder = ZlibDecoder::new(compressed);
-        let mut raw = Vec::with_capacity(raw_len);
-        decoder.read_to_end(&mut raw).ok()?;
-        Some(raw)
+        if self.meta.version == STORE_VERSION {
+            ZSTD_DEC.with(|dec| dec.borrow_mut().decompress(compressed, raw_len).ok())
+        } else {
+            let mut decoder = ZlibDecoder::new(compressed);
+            let mut raw = Vec::with_capacity(raw_len);
+            decoder.read_to_end(&mut raw).ok()?;
+            Some(raw)
+        }
     }
 }
 
@@ -421,7 +467,7 @@ struct RawTermHit<'a> {
 }
 
 struct GlossBlockCache {
-    map: HashMap<(String, u32), Vec<u8>>,
+    map: HashMap<(String, u32), Arc<Vec<u8>>>,
     order: VecDeque<(String, u32)>,
 }
 
@@ -433,11 +479,13 @@ impl GlossBlockCache {
         }
     }
 
-    fn get(&self, dict_id: &str, block_idx: u32) -> Option<Vec<u8>> {
-        self.map.get(&(dict_id.to_string(), block_idx)).cloned()
+    fn get(&self, dict_id: &str, block_idx: u32) -> Option<Arc<Vec<u8>>> {
+        self.map
+            .get(&(dict_id.to_string(), block_idx))
+            .map(Arc::clone)
     }
 
-    fn insert(&mut self, dict_id: String, block_idx: u32, data: Vec<u8>) {
+    fn insert(&mut self, dict_id: String, block_idx: u32, data: Arc<Vec<u8>>) {
         let key = (dict_id, block_idx);
         if self.map.contains_key(&key) {
             return;
@@ -569,34 +617,32 @@ impl DictionaryEngine {
     }
 
     pub fn import_zip(&self, zip_path: String) -> Result<DictInfo, DictError> {
-        let new_id = generate_id();
-        let dir = self.root.join(&new_id);
-        let result = build_dictionary_dir(Path::new(&zip_path), &dir, &new_id);
-        let meta = match result {
-            Ok(m) => m,
-            Err(e) => {
-                let _ = fs::remove_dir_all(&dir);
-                return Err(e);
-            }
-        };
+        let file = File::open(&zip_path).map_err(|e| DictError::msg(e.to_string()))?;
+        self.import_open_file(file)
+    }
 
-        let mut guard = self.dicts.write().unwrap();
-        let existing_pos = guard.iter().position(|d| d.meta.title == meta.title);
-        let enabled = existing_pos.is_none_or(|p| guard[p].enabled);
-        let loaded = LoadedDict::open(&dir, enabled)?;
-        let pos = if let Some(p) = existing_pos {
-            let old = std::mem::replace(&mut guard[p], loaded);
-            let old_id = old.meta.id.clone();
-            drop(old);
-            self.block_cache.lock().unwrap().evict_dict(&old_id);
-            let _ = fs::remove_dir_all(self.root.join(&old_id));
-            p
-        } else {
-            guard.push(loaded);
-            guard.len() - 1
-        };
-        save_manifest(&self.root, &guard)?;
-        Ok(guard[pos].info(pos))
+    /// Takes ownership of an open Unix file descriptor (e.g. from Android `ParcelFileDescriptor.detachFd()`),
+    /// memory-mapping it directly when seekable to avoid copying large ZIPs into app cache storage.
+    pub fn import_zip_fd(&self, fd: i32) -> Result<DictInfo, DictError> {
+        #[cfg(unix)]
+        {
+            use std::os::fd::FromRawFd;
+            if fd < 0 {
+                return Err(DictError::msg(
+                    "Invalid file descriptor for dictionary ZIP.",
+                ));
+            }
+            // Safety: caller transferred exclusive ownership via ParcelFileDescriptor.detachFd().
+            let file = unsafe { File::from_raw_fd(fd) };
+            self.import_open_file(file)
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = fd;
+            Err(DictError::msg(
+                "File-descriptor import is only supported on Unix/Android.",
+            ))
+        }
     }
 
     pub fn lookup(&self, text: String) -> Vec<DictLookupGroup> {
@@ -704,8 +750,8 @@ impl DictionaryEngine {
         });
         groups.truncate(MAX_LOOKUP_GROUPS);
 
-        // Decompress needed 8 KiB glossary blocks using a persistent LRU + per-call cache.
-        let mut local_blocks: HashMap<(usize, u32), Vec<u8>> = HashMap::new();
+        // Decompress needed glossary blocks using a persistent LRU + per-call cache.
+        let mut local_blocks: HashMap<(usize, u32), Arc<Vec<u8>>> = HashMap::new();
         let mut out = Vec::with_capacity(groups.len());
 
         for mut group in groups {
@@ -738,6 +784,7 @@ impl DictionaryEngine {
 
             let mut senses = Vec::with_capacity(group.len());
             for item in group {
+                let version = guard[item.dict_pos].meta.version;
                 let raw_block = local_blocks
                     .entry((item.dict_pos, item.gloss_block))
                     .or_insert_with(|| {
@@ -749,13 +796,15 @@ impl DictionaryEngine {
                         {
                             return cached;
                         }
-                        let decoded = guard[item.dict_pos]
-                            .read_gloss_block(item.gloss_block)
-                            .unwrap_or_default();
+                        let decoded = Arc::new(
+                            guard[item.dict_pos]
+                                .read_gloss_block(item.gloss_block)
+                                .unwrap_or_default(),
+                        );
                         self.block_cache.lock().unwrap().insert(
                             item.dict_id.to_string(),
                             item.gloss_block,
-                            decoded.clone(),
+                            Arc::clone(&decoded),
                         );
                         decoded
                     });
@@ -763,13 +812,20 @@ impl DictionaryEngine {
                 let end = start.saturating_add(item.gloss_len as usize);
                 let glosses = raw_block
                     .get(start..end)
-                    .and_then(|b| std::str::from_utf8(b).ok())
-                    .map(|s| {
-                        s.split('\n')
-                            .map(str::trim)
-                            .filter(|l| !l.is_empty())
-                            .map(str::to_string)
-                            .collect::<Vec<_>>()
+                    .map(|slice| {
+                        if version == STORE_VERSION {
+                            extract_gloss_lines(slice)
+                        } else {
+                            std::str::from_utf8(slice)
+                                .map(|s| {
+                                    s.split('\n')
+                                        .map(str::trim)
+                                        .filter(|l| !l.is_empty())
+                                        .map(str::to_string)
+                                        .collect::<Vec<_>>()
+                                })
+                                .unwrap_or_default()
+                        }
                     })
                     .unwrap_or_default();
                 if glosses.is_empty() {
@@ -799,6 +855,86 @@ impl DictionaryEngine {
     }
 }
 
+impl DictionaryEngine {
+    fn import_open_file(&self, mut file: File) -> Result<DictInfo, DictError> {
+        let new_id = generate_id();
+        let dir = self.root.join(&new_id);
+        let mut temp_copy_path: Option<PathBuf> = None;
+
+        // Safety: ZIP is read-only for the duration of import.
+        let mmap = match unsafe { Mmap::map(&file) } {
+            Ok(m) => m,
+            Err(_) => {
+                // Non-seekable stream / virtual SAF descriptor: spill once to a temporary file.
+                let tmp = self.root.join(format!(".import-{new_id}.zip.tmp"));
+                let spill_res = (|| -> Result<Mmap, DictError> {
+                    let mut out = BufWriter::with_capacity(
+                        256 * 1024,
+                        File::create(&tmp).map_err(|e| DictError::msg(e.to_string()))?,
+                    );
+                    let mut buf = vec![0u8; 256 * 1024];
+                    loop {
+                        let n = file
+                            .read(&mut buf)
+                            .map_err(|e| DictError::msg(e.to_string()))?;
+                        if n == 0 {
+                            break;
+                        }
+                        out.write_all(&buf[..n])
+                            .map_err(|e| DictError::msg(e.to_string()))?;
+                    }
+                    out.flush().map_err(|e| DictError::msg(e.to_string()))?;
+                    drop(out);
+                    let tmp_file = File::open(&tmp).map_err(|e| DictError::msg(e.to_string()))?;
+                    unsafe { Mmap::map(&tmp_file) }.map_err(|e| DictError::msg(e.to_string()))
+                })();
+                temp_copy_path = Some(tmp);
+                match spill_res {
+                    Ok(m) => m,
+                    Err(e) => {
+                        if let Some(p) = temp_copy_path {
+                            let _ = fs::remove_file(p);
+                        }
+                        return Err(e);
+                    }
+                }
+            }
+        };
+
+        let result = build_dictionary_dir(&mmap, &dir, &new_id);
+        drop(mmap);
+        if let Some(p) = temp_copy_path {
+            let _ = fs::remove_file(p);
+        }
+
+        let meta = match result {
+            Ok(m) => m,
+            Err(e) => {
+                let _ = fs::remove_dir_all(&dir);
+                return Err(e);
+            }
+        };
+
+        let mut guard = self.dicts.write().unwrap();
+        let existing_pos = guard.iter().position(|d| d.meta.title == meta.title);
+        let enabled = existing_pos.is_none_or(|p| guard[p].enabled);
+        let loaded = LoadedDict::open(&dir, enabled)?;
+        let pos = if let Some(p) = existing_pos {
+            let old = std::mem::replace(&mut guard[p], loaded);
+            let old_id = old.meta.id.clone();
+            drop(old);
+            self.block_cache.lock().unwrap().evict_dict(&old_id);
+            let _ = fs::remove_dir_all(self.root.join(&old_id));
+            p
+        } else {
+            guard.push(loaded);
+            guard.len() - 1
+        };
+        save_manifest(&self.root, &guard)?;
+        Ok(guard[pos].info(pos))
+    }
+}
+
 fn save_manifest(root: &Path, dicts: &[LoadedDict]) -> Result<(), DictError> {
     let entries = dicts
         .iter()
@@ -810,122 +946,190 @@ fn save_manifest(root: &Path, dicts: &[LoadedDict]) -> Result<(), DictError> {
     Manifest { entries }.save(root)
 }
 
-struct ParsedTerm {
-    expression: String,
-    reading: String,
-    tags: String,
-    score: i32,
-    glossary: String,
+#[derive(Clone, Copy)]
+enum BankKind {
+    Term,
+    Meta,
 }
 
-struct ParsedFreq {
-    expression: String,
-    reading: String,
-    display: String,
-    value: i32,
+#[derive(Default)]
+struct BankOut {
+    terms: Vec<u8>,
+    term_keys: Vec<KeyEntry>,
+    term_count: u32,
+    gloss_bin: Vec<u8>,
+    /// (global block_id, local_off in gloss_bin, comp_len, raw_len)
+    gloss_blocks: Vec<(u32, u32, u32, u32)>,
+    freq: Vec<u8>,
+    freq_keys: Vec<KeyEntry>,
+    freq_count: u32,
+    max_len: u32,
 }
 
-struct GlossWriter {
-    bin: BufWriter<File>,
-    idx: BufWriter<File>,
-    bin_off: u64,
-    block_idx: u32,
-    buf: Vec<u8>,
+struct WorkerState<'a> {
+    zip_bytes: &'a [u8],
+    archive: ZipArchive<Cursor<&'a [u8]>>,
+    inflate: Decompress,
+    raw_buf: Vec<u8>,
+    compressor: zstd::bulk::Compressor<'static>,
+    block_buf: Vec<u8>,
+    comp_buf: Vec<u8>,
+    dedup: FxHashMap<u64, (u32, u32, u32)>,
+    scratch_expr: String,
+    scratch_reading: String,
+    scratch_def_tags: String,
+    scratch_term_tags: String,
+    scratch_tags: String,
 }
 
-impl GlossWriter {
-    fn new(dir: &Path) -> Result<Self, DictError> {
-        Ok(Self {
-            bin: BufWriter::new(
-                File::create(dir.join("gloss.bin")).map_err(|e| DictError::msg(e.to_string()))?,
-            ),
-            idx: BufWriter::new(
-                File::create(dir.join("gloss.idx")).map_err(|e| DictError::msg(e.to_string()))?,
-            ),
-            bin_off: 0,
-            block_idx: 0,
-            buf: Vec::with_capacity(GLOSS_BLOCK_TARGET + MAX_GLOSS_ENTRY_BYTES),
-        })
+impl<'a> WorkerState<'a> {
+    fn new(zip_bytes: &'a [u8], archive: ZipArchive<Cursor<&'a [u8]>>) -> Self {
+        Self {
+            zip_bytes,
+            archive,
+            inflate: Decompress::new(false),
+            raw_buf: Vec::new(),
+            compressor: zstd::bulk::Compressor::new(ZSTD_COMPRESS_LEVEL).expect("zstd compressor"),
+            block_buf: Vec::with_capacity(GLOSS_BLOCK_TARGET + 4096),
+            comp_buf: Vec::with_capacity(GLOSS_BLOCK_TARGET + 1024),
+            dedup: FxHashMap::default(),
+            scratch_expr: String::with_capacity(64),
+            scratch_reading: String::with_capacity(64),
+            scratch_def_tags: String::with_capacity(32),
+            scratch_term_tags: String::with_capacity(32),
+            scratch_tags: String::with_capacity(64),
+        }
     }
 
-    fn append(&mut self, text: &str) -> Result<(u32, u32, u32), DictError> {
-        let mut bytes = text.as_bytes();
-        if bytes.len() > MAX_GLOSS_ENTRY_BYTES {
-            let mut end = MAX_GLOSS_ENTRY_BYTES;
-            while !text.is_char_boundary(end) {
-                end -= 1;
+    fn read_bank(&mut self, index: usize) -> Result<(), DictError> {
+        let (method, data_start, comp_size, expected) = {
+            let entry = self
+                .archive
+                .by_index_raw(index)
+                .map_err(|e| DictError::msg(e.to_string()))?;
+            (
+                entry.compression(),
+                entry.data_start().map(|v| v as usize),
+                entry.compressed_size() as usize,
+                entry.size(),
+            )
+        };
+        if expected > MAX_BANK_UNZIPPED {
+            return Err(DictError::msg(
+                "Dictionary bank exceeds maximum supported size.",
+            ));
+        }
+        let expected_usize = expected as usize;
+        self.raw_buf.clear();
+        if let Some(comp_slice) =
+            data_start.and_then(|start| self.zip_bytes.get(start..start.saturating_add(comp_size)))
+        {
+            match method {
+                zip::CompressionMethod::Stored => {
+                    self.raw_buf.extend_from_slice(comp_slice);
+                    return Ok(());
+                }
+                zip::CompressionMethod::Deflated => {
+                    self.raw_buf.reserve(expected_usize + 64);
+                    self.inflate.reset(false);
+                    let mut in_off = 0usize;
+                    loop {
+                        if self.raw_buf.len() == self.raw_buf.capacity() {
+                            self.raw_buf.reserve((expected_usize / 4).max(64 * 1024));
+                        }
+                        let before_in = self.inflate.total_in();
+                        let status = self
+                            .inflate
+                            .decompress_vec(
+                                &comp_slice[in_off..],
+                                &mut self.raw_buf,
+                                FlushDecompress::Finish,
+                            )
+                            .map_err(|e| DictError::msg(e.to_string()))?;
+                        in_off += (self.inflate.total_in() - before_in) as usize;
+                        match status {
+                            Status::StreamEnd => return Ok(()),
+                            Status::Ok | Status::BufError => {
+                                if in_off >= comp_slice.len()
+                                    && self.raw_buf.len() >= expected_usize
+                                {
+                                    return Ok(());
+                                }
+                                self.raw_buf.reserve(64 * 1024);
+                            }
+                        }
+                    }
+                }
+                _ => {}
             }
-            bytes = &text.as_bytes()[..end];
         }
-        if !self.buf.is_empty() && self.buf.len() + bytes.len() > GLOSS_BLOCK_TARGET {
-            self.flush_block()?;
-        }
-        let block = self.block_idx;
-        let off = self.buf.len() as u32;
-        let len = bytes.len() as u32;
-        self.buf.extend_from_slice(bytes);
-        Ok((block, off, len))
-    }
-
-    fn flush_block(&mut self) -> Result<(), DictError> {
-        if self.buf.is_empty() {
-            return Ok(());
-        }
-        let mut enc = ZlibEncoder::new(Vec::with_capacity(self.buf.len() / 2), Compression::fast());
-        enc.write_all(&self.buf)
+        let mut entry = self
+            .archive
+            .by_index(index)
             .map_err(|e| DictError::msg(e.to_string()))?;
-        let compressed = enc.finish().map_err(|e| DictError::msg(e.to_string()))?;
-        self.bin
-            .write_all(&compressed)
+        self.raw_buf.reserve(expected_usize);
+        entry
+            .read_to_end(&mut self.raw_buf)
             .map_err(|e| DictError::msg(e.to_string()))?;
-        self.idx
-            .write_all(&self.bin_off.to_le_bytes())
-            .map_err(|e| DictError::msg(e.to_string()))?;
-        self.idx
-            .write_all(&(compressed.len() as u32).to_le_bytes())
-            .map_err(|e| DictError::msg(e.to_string()))?;
-        self.idx
-            .write_all(&(self.buf.len() as u32).to_le_bytes())
-            .map_err(|e| DictError::msg(e.to_string()))?;
-        self.bin_off += compressed.len() as u64;
-        self.block_idx += 1;
-        self.buf.clear();
         Ok(())
     }
-
-    fn finish(mut self) -> Result<(), DictError> {
-        self.flush_block()?;
-        self.bin
-            .flush()
-            .map_err(|e| DictError::msg(e.to_string()))?;
-        self.idx.flush().map_err(|e| DictError::msg(e.to_string()))
-    }
 }
 
-fn build_dictionary_dir(zip_path: &Path, dir: &Path, id: &str) -> Result<DictMeta, DictError> {
+fn flush_gloss_block(
+    block_buf: &mut Vec<u8>,
+    comp_buf: &mut Vec<u8>,
+    compressor: &mut zstd::bulk::Compressor<'static>,
+    block_id: u32,
+    out: &mut BankOut,
+) -> Result<(), DictError> {
+    if block_buf.is_empty() {
+        return Ok(());
+    }
+    let raw_len = block_buf.len() as u32;
+    comp_buf.clear();
+    comp_buf.reserve(zstd::zstd_safe::compress_bound(block_buf.len()));
+    compressor
+        .compress_to_buffer(block_buf, comp_buf)
+        .map_err(|e| DictError::msg(e.to_string()))?;
+    let local_off = out.gloss_bin.len() as u32;
+    let comp_len = comp_buf.len() as u32;
+    out.gloss_bin.extend_from_slice(comp_buf);
+    out.gloss_blocks
+        .push((block_id, local_off, comp_len, raw_len));
+    block_buf.clear();
+    Ok(())
+}
+
+fn worker_threads() -> usize {
+    std::thread::available_parallelism()
+        .map_or(4, |n| n.get())
+        .saturating_sub(1)
+        .clamp(2, 8)
+}
+
+fn build_dictionary_dir(zip_bytes: &[u8], dir: &Path, id: &str) -> Result<DictMeta, DictError> {
+    let timing = std::env::var_os("HANSTAT_DICT_TIMING").is_some();
+    let t_start = std::time::Instant::now();
     fs::create_dir_all(dir).map_err(|e| DictError::msg(e.to_string()))?;
-    let file = File::open(zip_path).map_err(|e| DictError::msg(e.to_string()))?;
-    let mut archive = ZipArchive::new(file)
+    let mut archive = ZipArchive::new(Cursor::new(zip_bytes))
         .map_err(|_| DictError::msg("Could not open this ZIP archive as a Yomitan dictionary."))?;
 
     let mut index_entry: Option<usize> = None;
-    let mut term_banks = Vec::new();
-    let mut meta_banks = Vec::new();
+    let mut banks: Vec<(usize, BankKind)> = Vec::new();
     for i in 0..archive.len() {
-        let entry = archive
-            .by_index(i)
-            .map_err(|e| DictError::msg(e.to_string()))?;
-        if entry.is_dir() {
+        let Some(Ok(full_name)) = archive.name_for_index(i) else {
+            continue;
+        };
+        if full_name.ends_with('/') {
             continue;
         }
-        let full_name = entry.name().map_err(|e| DictError::msg(e.to_string()))?;
         let name = full_name.rsplit('/').next().unwrap_or(full_name.as_ref());
         if name == "index.json" {
             index_entry = Some(i);
         } else if name.starts_with("term_bank_") && name.ends_with(".json") {
-            term_banks.push(i);
+            banks.push((i, BankKind::Term));
         } else if name.starts_with("term_meta_bank_") && name.ends_with(".json") {
-            meta_banks.push(i);
+            banks.push((i, BankKind::Meta));
         }
     }
 
@@ -966,115 +1170,161 @@ fn build_dictionary_dir(zip_path: &Path, dir: &Path, id: &str) -> Result<DictMet
         .trim()
         .to_string();
 
-    let mut terms_writer = BufWriter::with_capacity(
-        256 * 1024,
-        File::create(dir.join("terms.bin")).map_err(|e| DictError::msg(e.to_string()))?,
-    );
-    let mut gloss_writer = GlossWriter::new(dir)?;
-    let mut term_keys: Vec<(u64, u64)> = Vec::new();
-    let mut terms_off: u64 = 0;
-    let mut term_count: u32 = 0;
-    let mut max_len: u32 = 0;
+    if banks.is_empty() {
+        return Err(DictError::msg(
+            "This Yomitan dictionary contains no term or frequency entries.",
+        ));
+    }
 
-    // Parse term banks in bounded parallel batches to keep peak RAM low even on 200+ MB ZIPs.
-    for chunk in term_banks.chunks(PARSE_BATCH_BANKS) {
-        let mut raw_banks = Vec::with_capacity(chunk.len());
-        for &bank_idx in chunk {
-            let mut raw = Vec::new();
-            archive
-                .by_index(bank_idx)
-                .map_err(|e| DictError::msg(e.to_string()))?
-                .read_to_end(&mut raw)
-                .map_err(|e| DictError::msg(e.to_string()))?;
-            raw_banks.push(raw);
-        }
-        let parsed_batches: Vec<Vec<ParsedTerm>> = raw_banks
-            .into_par_iter()
-            .map(|raw| parse_term_bank(&raw))
-            .collect();
-        for batch in parsed_batches {
-            for t in batch {
-                let (block, off, len) = gloss_writer.append(&t.glossary)?;
-                let rec_off = terms_off;
-                let mut rec_bytes = 0usize;
-                rec_bytes += write_str(&mut terms_writer, &t.expression)?;
-                rec_bytes += write_str(&mut terms_writer, &t.reading)?;
-                rec_bytes += write_str(&mut terms_writer, &t.tags)?;
-                terms_writer
-                    .write_all(&t.score.to_le_bytes())
-                    .map_err(|e| DictError::msg(e.to_string()))?;
-                terms_writer
-                    .write_all(&block.to_le_bytes())
-                    .map_err(|e| DictError::msg(e.to_string()))?;
-                terms_writer
-                    .write_all(&off.to_le_bytes())
-                    .map_err(|e| DictError::msg(e.to_string()))?;
-                terms_writer
-                    .write_all(&len.to_le_bytes())
-                    .map_err(|e| DictError::msg(e.to_string()))?;
-                terms_off += (rec_bytes + 16) as u64;
-                term_keys.push((key_hash(&t.expression), rec_off));
-                term_count = term_count.saturating_add(1);
-                let cp_len = t.expression.chars().count() as u32;
-                if cp_len > max_len {
-                    max_len = cp_len;
+    let t_scan = t_start.elapsed();
+
+    let n_threads = worker_threads().min(banks.len()).max(1);
+    let pool = rayon::ThreadPoolBuilder::new()
+        .num_threads(n_threads)
+        .thread_name(|i| format!("dict-import-{i}"))
+        .build()
+        .map_err(|e| DictError::msg(e.to_string()))?;
+
+    let mut terms_writer =
+        File::create(dir.join("terms.bin")).map_err(|e| DictError::msg(e.to_string()))?;
+    let mut gloss_writer =
+        File::create(dir.join("gloss.bin")).map_err(|e| DictError::msg(e.to_string()))?;
+    let mut freq_writer = BufWriter::with_capacity(
+        512 * 1024,
+        File::create(dir.join("freq.bin")).map_err(|e| DictError::msg(e.to_string()))?,
+    );
+
+    let next_block = AtomicU32::new(0);
+    let stop = AtomicBool::new(false);
+    let (send, recv) = std::sync::mpsc::sync_channel::<Result<BankOut, DictError>>(n_threads * 2);
+
+    let term_bank_count = banks
+        .iter()
+        .filter(|(_, k)| matches!(k, BankKind::Term))
+        .count();
+    let mut term_keys: Vec<KeyEntry> =
+        Vec::with_capacity(term_bank_count.saturating_mul(10_240).min(8_000_000));
+    let mut freq_keys: Vec<KeyEntry> = Vec::new();
+    let mut gloss_idx: Vec<GlossIdxEntry> = Vec::new();
+    let mut terms_off: u64 = 0;
+    let mut gloss_off: u64 = 0;
+    let mut freq_off: u64 = 0;
+    let mut term_count: u32 = 0;
+    let mut freq_count: u32 = 0;
+    let mut max_len: u32 = 0;
+    let mut failed: Option<DictError> = None;
+
+    std::thread::scope(|scope| {
+        let archive_clone = archive.clone();
+        let next_block_ref = &next_block;
+        let stop_ref = &stop;
+        let banks_ref = &banks;
+        let pool_ref = &pool;
+        scope.spawn(move || {
+            pool_ref.install(|| {
+                banks_ref.par_iter().for_each_init(
+                    || WorkerState::new(zip_bytes, archive_clone.clone()),
+                    |state, &(bank_idx, kind)| {
+                        if stop_ref.load(Relaxed) {
+                            return;
+                        }
+                        let res = process_bank(state, bank_idx, kind, next_block_ref);
+                        if res.is_err() {
+                            stop_ref.store(true, Relaxed);
+                        }
+                        let _ = send.send(res);
+                    },
+                );
+            });
+            drop(send);
+        });
+
+        for item in recv {
+            let bank = match item {
+                Ok(b) => b,
+                Err(e) => {
+                    failed.get_or_insert(e);
+                    stop.store(true, Relaxed);
+                    continue;
                 }
+            };
+            if failed.is_some() {
+                continue;
+            }
+            if !bank.terms.is_empty() {
+                if let Err(e) = terms_writer.write_all(&bank.terms) {
+                    failed.get_or_insert_with(|| DictError::msg(e.to_string()));
+                    stop.store(true, Relaxed);
+                    continue;
+                }
+                term_keys.reserve(bank.term_keys.len());
+                for k in bank.term_keys {
+                    term_keys.push(KeyEntry {
+                        hash: k.hash,
+                        off: k.off + terms_off,
+                    });
+                }
+                terms_off += bank.terms.len() as u64;
+                term_count = term_count.saturating_add(bank.term_count);
+            }
+            if !bank.gloss_bin.is_empty() {
+                if let Err(e) = gloss_writer.write_all(&bank.gloss_bin) {
+                    failed.get_or_insert_with(|| DictError::msg(e.to_string()));
+                    stop.store(true, Relaxed);
+                    continue;
+                }
+                for (block_id, local_off, comp_len, raw_len) in bank.gloss_blocks {
+                    let idx = block_id as usize;
+                    if gloss_idx.len() <= idx {
+                        gloss_idx.resize(idx + 1, GlossIdxEntry::default());
+                    }
+                    gloss_idx[idx] = GlossIdxEntry {
+                        file_off: gloss_off + u64::from(local_off),
+                        comp_len,
+                        raw_len,
+                    };
+                }
+                gloss_off += bank.gloss_bin.len() as u64;
+            }
+            if !bank.freq.is_empty() {
+                if let Err(e) = freq_writer.write_all(&bank.freq) {
+                    failed.get_or_insert_with(|| DictError::msg(e.to_string()));
+                    stop.store(true, Relaxed);
+                    continue;
+                }
+                freq_keys.reserve(bank.freq_keys.len());
+                for k in bank.freq_keys {
+                    freq_keys.push(KeyEntry {
+                        hash: k.hash,
+                        off: k.off + freq_off,
+                    });
+                }
+                freq_off += bank.freq.len() as u64;
+                freq_count = freq_count.saturating_add(bank.freq_count);
+            }
+            if bank.max_len > max_len {
+                max_len = bank.max_len;
             }
         }
+    });
+
+    if let Some(err) = failed {
+        return Err(err);
     }
+
     terms_writer
         .flush()
         .map_err(|e| DictError::msg(e.to_string()))?;
-    drop(terms_writer);
-    gloss_writer.finish()?;
-
-    // Parse frequency / IPA meta banks.
-    let mut freq_writer = BufWriter::with_capacity(
-        128 * 1024,
-        File::create(dir.join("freq.bin")).map_err(|e| DictError::msg(e.to_string()))?,
-    );
-    let mut freq_keys: Vec<(u64, u64)> = Vec::new();
-    let mut freq_off: u64 = 0;
-    let mut freq_count: u32 = 0;
-    for chunk in meta_banks.chunks(PARSE_BATCH_BANKS) {
-        let mut raw_banks = Vec::with_capacity(chunk.len());
-        for &bank_idx in chunk {
-            let mut raw = Vec::new();
-            archive
-                .by_index(bank_idx)
-                .map_err(|e| DictError::msg(e.to_string()))?
-                .read_to_end(&mut raw)
-                .map_err(|e| DictError::msg(e.to_string()))?;
-            raw_banks.push(raw);
-        }
-        let parsed_batches: Vec<Vec<ParsedFreq>> = raw_banks
-            .into_par_iter()
-            .map(|raw| parse_meta_bank(&raw))
-            .collect();
-        for batch in parsed_batches {
-            for f in batch {
-                let rec_off = freq_off;
-                let mut rec_bytes = 0usize;
-                rec_bytes += write_str(&mut freq_writer, &f.expression)?;
-                rec_bytes += write_str(&mut freq_writer, &f.reading)?;
-                rec_bytes += write_str(&mut freq_writer, &f.display)?;
-                freq_writer
-                    .write_all(&f.value.to_le_bytes())
-                    .map_err(|e| DictError::msg(e.to_string()))?;
-                freq_off += (rec_bytes + 4) as u64;
-                freq_keys.push((key_hash(&f.expression), rec_off));
-                freq_count = freq_count.saturating_add(1);
-                let cp_len = f.expression.chars().count() as u32;
-                if cp_len > max_len {
-                    max_len = cp_len;
-                }
-            }
-        }
-    }
+    gloss_writer
+        .flush()
+        .map_err(|e| DictError::msg(e.to_string()))?;
     freq_writer
         .flush()
         .map_err(|e| DictError::msg(e.to_string()))?;
-    drop(freq_writer);
+    drop((terms_writer, gloss_writer, freq_writer));
+
+    write_gloss_idx(dir, &gloss_idx)?;
+    drop(gloss_idx);
 
     if term_count == 0 && freq_count == 0 {
         return Err(DictError::msg(
@@ -1082,13 +1332,42 @@ fn build_dictionary_dir(zip_path: &Path, dir: &Path, id: &str) -> Result<DictMet
         ));
     }
 
+    let t_banks = t_start.elapsed();
+
+    pool.install(|| {
+        rayon::join(
+            || {
+                if term_keys.len() >= 16_384 {
+                    term_keys.par_sort_unstable();
+                } else {
+                    term_keys.sort_unstable();
+                }
+            },
+            || {
+                if freq_keys.len() >= 16_384 {
+                    freq_keys.par_sort_unstable();
+                } else {
+                    freq_keys.sort_unstable();
+                }
+            },
+        );
+    });
     if !term_keys.is_empty() {
-        term_keys.par_sort_unstable_by_key(|&(h, o)| (h, o));
         write_index_and_bloom(dir, "keys", &term_keys)?;
     }
     if !freq_keys.is_empty() {
-        freq_keys.par_sort_unstable_by_key(|&(h, o)| (h, o));
         write_index_and_bloom(dir, "freq", &freq_keys)?;
+    }
+    let t_idx = t_start.elapsed();
+
+    if timing {
+        eprintln!(
+            "TIMING {title}: total={:.0}ms scan={:.0}ms banks={:.0}ms sort+idx={:.0}ms terms={term_count} freqs={freq_count} threads={n_threads}",
+            t_idx.as_secs_f64() * 1000.0,
+            t_scan.as_secs_f64() * 1000.0,
+            (t_banks - t_scan).as_secs_f64() * 1000.0,
+            (t_idx - t_banks).as_secs_f64() * 1000.0,
+        );
     }
 
     let bytes = dir_size(dir);
@@ -1109,59 +1388,1065 @@ fn build_dictionary_dir(zip_path: &Path, dir: &Path, id: &str) -> Result<DictMet
     Ok(meta)
 }
 
-fn write_index_and_bloom(dir: &Path, prefix: &str, keys: &[(u64, u64)]) -> Result<(), DictError> {
-    let mut bloom = Bloom::with_keys(keys.len());
-    let mut idx = BufWriter::with_capacity(
-        256 * 1024,
-        File::create(dir.join(format!("{prefix}.idx")))
-            .map_err(|e| DictError::msg(e.to_string()))?,
-    );
-    let mut prev_h = u64::MAX;
-    for &(h, off) in keys {
-        if h != prev_h {
-            bloom.insert(h);
-            prev_h = h;
+fn process_bank(
+    state: &mut WorkerState<'_>,
+    bank_idx: usize,
+    kind: BankKind,
+    next_block: &AtomicU32,
+) -> Result<BankOut, DictError> {
+    state.read_bank(bank_idx)?;
+    match kind {
+        BankKind::Term => parse_term_bank_fast(state, next_block),
+        BankKind::Meta => Ok(parse_meta_bank_fast(&state.raw_buf)),
+    }
+}
+
+fn write_gloss_idx(dir: &Path, entries: &[GlossIdxEntry]) -> Result<(), DictError> {
+    let mut file =
+        File::create(dir.join("gloss.idx")).map_err(|e| DictError::msg(e.to_string()))?;
+    if entries.is_empty() {
+        return Ok(());
+    }
+    #[cfg(target_endian = "little")]
+    {
+        // Safety: GlossIdxEntry is #[repr(C)] (u64, u32, u32) = 16 bytes with no padding.
+        let bytes = unsafe {
+            std::slice::from_raw_parts(entries.as_ptr().cast::<u8>(), entries.len() * 16)
+        };
+        file.write_all(bytes)
+            .map_err(|e| DictError::msg(e.to_string()))
+    }
+    #[cfg(not(target_endian = "little"))]
+    {
+        let mut w = BufWriter::with_capacity(256 * 1024, file);
+        for e in entries {
+            w.write_all(&e.file_off.to_le_bytes())
+                .map_err(|e| DictError::msg(e.to_string()))?;
+            w.write_all(&e.comp_len.to_le_bytes())
+                .map_err(|e| DictError::msg(e.to_string()))?;
+            w.write_all(&e.raw_len.to_le_bytes())
+                .map_err(|e| DictError::msg(e.to_string()))?;
         }
-        idx.write_all(&h.to_le_bytes())
-            .map_err(|e| DictError::msg(e.to_string()))?;
-        idx.write_all(&off.to_le_bytes())
+        w.flush().map_err(|e| DictError::msg(e.to_string()))
+    }
+}
+
+fn write_index_and_bloom(dir: &Path, prefix: &str, keys: &[KeyEntry]) -> Result<(), DictError> {
+    let mut bloom = Bloom::with_keys(keys.len());
+    let mut prev_h = u64::MAX;
+    for k in keys {
+        if k.hash != prev_h {
+            bloom.insert(k.hash);
+            prev_h = k.hash;
+        }
+    }
+
+    let mut idx = File::create(dir.join(format!("{prefix}.idx")))
+        .map_err(|e| DictError::msg(e.to_string()))?;
+    #[cfg(target_endian = "little")]
+    {
+        // Safety: KeyEntry is #[repr(C)] (u64, u64) = 16 bytes with no padding.
+        let bytes =
+            unsafe { std::slice::from_raw_parts(keys.as_ptr().cast::<u8>(), keys.len() * 16) };
+        idx.write_all(bytes)
             .map_err(|e| DictError::msg(e.to_string()))?;
     }
-    idx.flush().map_err(|e| DictError::msg(e.to_string()))?;
+    #[cfg(not(target_endian = "little"))]
+    {
+        let mut w = BufWriter::with_capacity(512 * 1024, idx);
+        for k in keys {
+            w.write_all(&k.hash.to_le_bytes())
+                .map_err(|e| DictError::msg(e.to_string()))?;
+            w.write_all(&k.off.to_le_bytes())
+                .map_err(|e| DictError::msg(e.to_string()))?;
+        }
+        w.flush().map_err(|e| DictError::msg(e.to_string()))?;
+    }
     bloom.write_to(&dir.join(format!("{prefix}.bloom")))
 }
 
-struct FlexI32(i32);
+// ---------------------------------------------------------------------------
+// Zero-allocation byte-level Yomitan JSON scanner
+// ---------------------------------------------------------------------------
 
-impl<'de> Deserialize<'de> for FlexI32 {
-    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        struct V;
-        impl<'de> Visitor<'de> for V {
-            type Value = FlexI32;
-            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-                f.write_str("number or string score")
+#[inline]
+fn skip_ws(b: &[u8], pos: &mut usize) {
+    let mut p = *pos;
+    if p < b.len() && b[p] > b' ' {
+        return;
+    }
+    while p < b.len() && matches!(b[p], b' ' | b'\t' | b'\r' | b'\n') {
+        p += 1;
+    }
+    *pos = p;
+}
+
+#[inline]
+fn skip_json_string(b: &[u8], pos: &mut usize) -> bool {
+    let mut p = *pos;
+    if p >= b.len() || b[p] != b'"' {
+        return false;
+    }
+    if p + 1 < b.len() && b[p + 1] == b'"' {
+        *pos = p + 2;
+        return true;
+    }
+    p += 1;
+    loop {
+        match memchr::memchr2(b'"', b'\\', &b[p..]) {
+            Some(rel) => {
+                p += rel;
+                if b[p] == b'"' {
+                    *pos = p + 1;
+                    return true;
+                }
+                // Backslash escape: skip '\' and escaped byte.
+                p += 2;
+                if p > b.len() {
+                    return false;
+                }
             }
-            fn visit_i64<E>(self, v: i64) -> Result<FlexI32, E> {
-                Ok(FlexI32(v as i32))
-            }
-            fn visit_u64<E>(self, v: u64) -> Result<FlexI32, E> {
-                Ok(FlexI32(v as i32))
-            }
-            fn visit_f64<E>(self, v: f64) -> Result<FlexI32, E> {
-                Ok(FlexI32(v as i32))
-            }
-            fn visit_str<E>(self, v: &str) -> Result<FlexI32, E> {
-                Ok(FlexI32(v.trim().parse::<i32>().unwrap_or(0)))
-            }
-            fn visit_unit<E>(self) -> Result<FlexI32, E> {
-                Ok(FlexI32(0))
-            }
+            None => return false,
         }
-        d.deserialize_any(V)
     }
 }
 
+fn skip_json_value(b: &[u8], pos: &mut usize) -> bool {
+    skip_ws(b, pos);
+    let p = *pos;
+    if p >= b.len() {
+        return false;
+    }
+    match b[p] {
+        b'"' => skip_json_string(b, pos),
+        b'[' | b'{' => skip_json_compound(b, pos),
+        _ => {
+            let mut q = p;
+            while q < b.len() && !matches!(b[q], b' ' | b'\t' | b'\r' | b'\n' | b',' | b']' | b'}')
+            {
+                q += 1;
+            }
+            if q > p {
+                *pos = q;
+                true
+            } else {
+                false
+            }
+        }
+    }
+}
+
+#[cfg(target_arch = "aarch64")]
+#[inline]
+unsafe fn neon_movemask64(
+    v0: std::arch::aarch64::uint8x16_t,
+    v1: std::arch::aarch64::uint8x16_t,
+    v2: std::arch::aarch64::uint8x16_t,
+    v3: std::arch::aarch64::uint8x16_t,
+    bit_mask: std::arch::aarch64::uint8x16_t,
+) -> u64 {
+    use std::arch::aarch64::*;
+    unsafe {
+        let t0 = vandq_u8(v0, bit_mask);
+        let t1 = vandq_u8(v1, bit_mask);
+        let t2 = vandq_u8(v2, bit_mask);
+        let t3 = vandq_u8(v3, bit_mask);
+        let p0 = vpaddq_u8(t0, t1);
+        let p1 = vpaddq_u8(t2, t3);
+        let q = vpaddq_u8(p0, p1);
+        let m = vpaddq_u8(q, q);
+        vgetq_lane_u64(vreinterpretq_u64_u8(m), 0)
+    }
+}
+
+fn skip_json_compound(b: &[u8], pos: &mut usize) -> bool {
+    let mut p = *pos + 1;
+    let mut depth = 1usize;
+
+    #[cfg(target_arch = "aarch64")]
+    {
+        use std::arch::aarch64::*;
+        let mut prev_escaped = 0u64;
+        let mut prev_in_string = 0u64;
+        let len = b.len();
+
+        // Safety: NEON is mandatory on all aarch64 targets; loop bounds guarantee p + 64 <= len.
+        unsafe {
+            const BIT_MASK: [u8; 16] = [1, 2, 4, 8, 16, 32, 64, 128, 1, 2, 4, 8, 16, 32, 64, 128];
+            let bit_mask = vld1q_u8(BIT_MASK.as_ptr());
+            let v_quote = vdupq_n_u8(b'"');
+            let v_bs = vdupq_n_u8(b'\\');
+            let v_df = vdupq_n_u8(0xDF);
+            let v_open = vdupq_n_u8(0x5B); // '[' & 0xDF == '{' & 0xDF == 0x5B
+            let v_close = vdupq_n_u8(0x5D); // ']' & 0xDF == '}' & 0xDF == 0x5D
+
+            while p + 64 <= len {
+                let ptr = b.as_ptr().add(p);
+                let v0 = vld1q_u8(ptr);
+                let v1 = vld1q_u8(ptr.add(16));
+                let v2 = vld1q_u8(ptr.add(32));
+                let v3 = vld1q_u8(ptr.add(48));
+
+                let raw_quotes = neon_movemask64(
+                    vceqq_u8(v0, v_quote),
+                    vceqq_u8(v1, v_quote),
+                    vceqq_u8(v2, v_quote),
+                    vceqq_u8(v3, v_quote),
+                    bit_mask,
+                );
+                let backslashes = neon_movemask64(
+                    vceqq_u8(v0, v_bs),
+                    vceqq_u8(v1, v_bs),
+                    vceqq_u8(v2, v_bs),
+                    vceqq_u8(v3, v_bs),
+                    bit_mask,
+                );
+                let m0 = vandq_u8(v0, v_df);
+                let m1 = vandq_u8(v1, v_df);
+                let m2 = vandq_u8(v2, v_df);
+                let m3 = vandq_u8(v3, v_df);
+                let raw_opens = neon_movemask64(
+                    vceqq_u8(m0, v_open),
+                    vceqq_u8(m1, v_open),
+                    vceqq_u8(m2, v_open),
+                    vceqq_u8(m3, v_open),
+                    bit_mask,
+                );
+                let raw_closes = neon_movemask64(
+                    vceqq_u8(m0, v_close),
+                    vceqq_u8(m1, v_close),
+                    vceqq_u8(m2, v_close),
+                    vceqq_u8(m3, v_close),
+                    bit_mask,
+                );
+
+                let escaped = if (backslashes | prev_escaped) == 0 {
+                    0u64
+                } else {
+                    let mut m = if prev_escaped != 0 {
+                        backslashes & !1u64
+                    } else {
+                        backslashes
+                    };
+                    let mut esc = prev_escaped;
+                    let mut next_prev = 0u64;
+                    while m != 0 {
+                        let i = m.trailing_zeros();
+                        if i == 63 {
+                            next_prev = 1;
+                            break;
+                        }
+                        esc |= 1u64 << (i + 1);
+                        m &= !(3u64 << i);
+                    }
+                    prev_escaped = next_prev;
+                    esc
+                };
+
+                let quotes = raw_quotes & !escaped;
+                let mut in_str = quotes ^ (quotes << 1);
+                in_str ^= in_str << 2;
+                in_str ^= in_str << 4;
+                in_str ^= in_str << 8;
+                in_str ^= in_str << 16;
+                in_str ^= in_str << 32;
+                in_str ^= prev_in_string;
+                prev_in_string = ((in_str as i64) >> 63) as u64;
+
+                let opens = raw_opens & !in_str;
+                let closes = raw_closes & !in_str;
+                let n_close = closes.count_ones() as usize;
+                if depth > n_close {
+                    depth = depth + opens.count_ones() as usize - n_close;
+                    p += 64;
+                    continue;
+                }
+                let mut brackets = opens | closes;
+                while brackets != 0 {
+                    let bit = brackets.trailing_zeros() as usize;
+                    if (opens & (1u64 << bit)) != 0 {
+                        depth += 1;
+                    } else {
+                        depth -= 1;
+                        if depth == 0 {
+                            *pos = p + bit + 1;
+                            return true;
+                        }
+                    }
+                    brackets &= brackets - 1;
+                }
+                p += 64;
+            }
+        }
+
+        // Scalar tail preserving (depth, prev_in_string, prev_escaped).
+        let mut in_str = prev_in_string != 0;
+        let mut esc = prev_escaped != 0;
+        while p < len && depth > 0 {
+            let c = b[p];
+            if in_str {
+                if esc {
+                    esc = false;
+                } else if c == b'\\' {
+                    esc = true;
+                } else if c == b'"' {
+                    in_str = false;
+                }
+            } else {
+                match c {
+                    b'"' => in_str = true,
+                    b'[' | b'{' => depth += 1,
+                    b']' | b'}' => depth -= 1,
+                    _ => {}
+                }
+            }
+            p += 1;
+        }
+        if depth == 0 {
+            *pos = p;
+            true
+        } else {
+            false
+        }
+    }
+
+    #[cfg(not(target_arch = "aarch64"))]
+    {
+        while p < b.len() && depth > 0 {
+            match b[p] {
+                b'"' => {
+                    p += 1;
+                    loop {
+                        match memchr::memchr2(b'"', b'\\', &b[p..]) {
+                            Some(rel) => {
+                                p += rel;
+                                if b[p] == b'"' {
+                                    p += 1;
+                                    break;
+                                }
+                                p += 2;
+                                if p > b.len() {
+                                    return false;
+                                }
+                            }
+                            None => return false,
+                        }
+                    }
+                }
+                b'[' | b'{' => {
+                    depth += 1;
+                    p += 1;
+                }
+                b']' | b'}' => {
+                    depth -= 1;
+                    p += 1;
+                }
+                _ => {
+                    p += 1;
+                }
+            }
+        }
+        if depth == 0 {
+            *pos = p;
+            true
+        } else {
+            false
+        }
+    }
+}
+
+fn parse_hex4(b: &[u8]) -> Option<u16> {
+    if b.len() < 4 {
+        return None;
+    }
+    let mut val = 0u16;
+    for &c in &b[..4] {
+        let d = match c {
+            b'0'..=b'9' => (c - b'0') as u16,
+            b'a'..=b'f' => (c - b'a' + 10) as u16,
+            b'A'..=b'F' => (c - b'A' + 10) as u16,
+            _ => return None,
+        };
+        val = (val << 4) | d;
+    }
+    Some(val)
+}
+
+/// Parses a JSON string with zero allocations when unescaped; falls back to `scratch` on escapes.
+/// Also tolerates null/numbers/other JSON types by returning `""`.
+fn parse_json_str<'a>(b: &'a [u8], pos: &mut usize, scratch: &'a mut String) -> Option<&'a str> {
+    skip_ws(b, pos);
+    let mut p = *pos;
+    if p >= b.len() {
+        return None;
+    }
+    if b[p] != b'"' {
+        if b[p..].starts_with(b"null") {
+            *pos = p + 4;
+            return Some("");
+        }
+        let start = p;
+        if !skip_json_value(b, pos) {
+            return None;
+        }
+        if matches!(b[start], b'-' | b'0'..=b'9') {
+            return std::str::from_utf8(&b[start..*pos]).ok();
+        }
+        return Some("");
+    }
+    if p + 1 < b.len() && b[p + 1] == b'"' {
+        *pos = p + 2;
+        return Some("");
+    }
+    p += 1;
+    let start = p;
+    match memchr::memchr2(b'"', b'\\', &b[start..]) {
+        Some(rel) if b[start + rel] == b'"' => {
+            *pos = start + rel + 1;
+            std::str::from_utf8(&b[start..start + rel]).ok()
+        }
+        Some(rel) => {
+            scratch.clear();
+            if rel > 0 {
+                scratch.push_str(std::str::from_utf8(&b[start..start + rel]).ok()?);
+            }
+            p = start + rel;
+            loop {
+                if p >= b.len() {
+                    return None;
+                }
+                match b[p] {
+                    b'"' => {
+                        *pos = p + 1;
+                        return Some(scratch.as_str());
+                    }
+                    b'\\' => {
+                        p += 1;
+                        if p >= b.len() {
+                            return None;
+                        }
+                        match b[p] {
+                            b'"' => {
+                                scratch.push('"');
+                                p += 1;
+                            }
+                            b'\\' => {
+                                scratch.push('\\');
+                                p += 1;
+                            }
+                            b'/' => {
+                                scratch.push('/');
+                                p += 1;
+                            }
+                            b'b' => {
+                                scratch.push('\u{0008}');
+                                p += 1;
+                            }
+                            b'f' => {
+                                scratch.push('\u{000C}');
+                                p += 1;
+                            }
+                            b'n' => {
+                                scratch.push('\n');
+                                p += 1;
+                            }
+                            b'r' => {
+                                scratch.push('\r');
+                                p += 1;
+                            }
+                            b't' => {
+                                scratch.push('\t');
+                                p += 1;
+                            }
+                            b'u' => {
+                                p += 1;
+                                let u1 = parse_hex4(&b[p..])?;
+                                p += 4;
+                                if (0xD800..=0xDBFF).contains(&u1)
+                                    && b.get(p..p + 2) == Some(b"\\u")
+                                    && let Some(u2) = parse_hex4(&b[p + 2..])
+                                    && (0xDC00..=0xDFFF).contains(&u2)
+                                {
+                                    p += 6;
+                                    let cp = 0x10000
+                                        + (((u1 as u32 - 0xD800) << 10) | (u2 as u32 - 0xDC00));
+                                    scratch.push(char::from_u32(cp).unwrap_or('\u{FFFD}'));
+                                } else {
+                                    scratch.push(char::from_u32(u1 as u32).unwrap_or('\u{FFFD}'));
+                                }
+                            }
+                            other => {
+                                scratch.push(other as char);
+                                p += 1;
+                            }
+                        }
+                    }
+                    _ => {
+                        let chunk_start = p;
+                        let next_rel = memchr::memchr2(b'"', b'\\', &b[chunk_start..])?;
+                        scratch.push_str(
+                            std::str::from_utf8(&b[chunk_start..chunk_start + next_rel]).ok()?,
+                        );
+                        p = chunk_start + next_rel;
+                    }
+                }
+            }
+        }
+        None => None,
+    }
+}
+
+fn parse_json_i32(b: &[u8], pos: &mut usize) -> Option<i32> {
+    skip_ws(b, pos);
+    let mut p = *pos;
+    if p >= b.len() {
+        return None;
+    }
+    if b[p] == b'"' {
+        let start = p + 1;
+        if !skip_json_string(b, pos) {
+            return None;
+        }
+        let inner = std::str::from_utf8(&b[start..*pos - 1]).ok()?.trim();
+        return Some(inner.parse::<i32>().unwrap_or(0));
+    }
+    let start = p;
+    if b[p] == b'-' {
+        p += 1;
+    }
+    let mut val: i64 = 0;
+    let mut saw_digit = false;
+    while p < b.len() && b[p].is_ascii_digit() {
+        val = val.saturating_mul(10).saturating_add((b[p] - b'0') as i64);
+        p += 1;
+        saw_digit = true;
+    }
+    if saw_digit
+        && (p >= b.len() || matches!(b[p], b',' | b']' | b'}' | b' ' | b'\t' | b'\r' | b'\n'))
+    {
+        *pos = p;
+        let signed = if b[start] == b'-' { -val } else { val };
+        return Some(signed as i32);
+    }
+    // Float / scientific / null fallback.
+    if !skip_json_value(b, pos) {
+        return None;
+    }
+    let s = std::str::from_utf8(&b[start..*pos]).ok()?.trim();
+    Some(s.parse::<f64>().map(|f| f as i32).unwrap_or(0))
+}
+
+#[inline]
+fn is_trivially_empty_glossary(raw: &[u8]) -> bool {
+    let mut s = raw;
+    while let Some((&first, rest)) = s.split_first() {
+        if matches!(first, b' ' | b'\t' | b'\r' | b'\n') {
+            s = rest;
+        } else {
+            break;
+        }
+    }
+    while let Some((&last, rest)) = s.split_last() {
+        if matches!(last, b' ' | b'\t' | b'\r' | b'\n') {
+            s = rest;
+        } else {
+            break;
+        }
+    }
+    matches!(s, b"" | b"[]" | b"[\"\"]" | b"\"\"" | b"null")
+}
+
+fn parse_term_bank_fast(
+    state: &mut WorkerState<'_>,
+    next_block: &AtomicU32,
+) -> Result<BankOut, DictError> {
+    let raw_len = state.raw_buf.len();
+    let est_rows = (raw_len / 256).clamp(64, 65_536);
+    let mut out = BankOut {
+        terms: Vec::with_capacity(est_rows * 48),
+        term_keys: Vec::with_capacity(est_rows),
+        gloss_bin: Vec::with_capacity(raw_len / 6),
+        ..Default::default()
+    };
+    state.block_buf.clear();
+    state.dedup.clear();
+
+    let mut cur_block_id: Option<u32> = None;
+    let mut last_gloss_key: u64 = 0;
+    let mut last_gloss_loc: Option<(u32, u32, u32)> = None;
+
+    // Detach raw_buf briefly so we can borrow slices of it while mutating other WorkerState fields.
+    let raw_buf = std::mem::take(&mut state.raw_buf);
+    let b = strip_bom(&raw_buf);
+    let mut pos = 0usize;
+    skip_ws(b, &mut pos);
+    if b.get(pos) != Some(&b'[') {
+        state.raw_buf = raw_buf;
+        return Ok(out);
+    }
+    pos += 1;
+
+    let result: Result<(), DictError> = (|| {
+        loop {
+            skip_ws(b, &mut pos);
+            match b.get(pos) {
+                Some(&b']') | None => break,
+                Some(&b',') => {
+                    pos += 1;
+                    continue;
+                }
+                Some(&b'[') => {
+                    pos += 1;
+                }
+                Some(_) => {
+                    if !skip_json_value(b, &mut pos) {
+                        break;
+                    }
+                    continue;
+                }
+            }
+
+            // Column 0: expression
+            let Some(expr_raw) = parse_json_str(b, &mut pos, &mut state.scratch_expr) else {
+                break;
+            };
+            let expr = expr_raw.trim();
+
+            // Helper to advance past ',' before next element; returns false if row ended at ']'.
+            let next_col = |pos: &mut usize| -> bool {
+                skip_ws(b, pos);
+                if b.get(*pos) == Some(&b',') {
+                    *pos += 1;
+                    true
+                } else {
+                    false
+                }
+            };
+
+            let mut reading = "";
+            let mut def_tags = "";
+            let mut score = 0i32;
+            let mut gloss_range: Option<(usize, usize)> = None;
+            let mut term_tags = "";
+
+            if next_col(&mut pos) {
+                // Column 1: reading
+                if let Some(r) = parse_json_str(b, &mut pos, &mut state.scratch_reading) {
+                    reading = r.trim();
+                }
+                if next_col(&mut pos) {
+                    // Column 2: definitionTags
+                    if let Some(dt) = parse_json_str(b, &mut pos, &mut state.scratch_def_tags) {
+                        def_tags = dt.trim();
+                    }
+                    if next_col(&mut pos) {
+                        // Column 3: rules (skipped)
+                        if !skip_json_value(b, &mut pos) {
+                            break;
+                        }
+                        if next_col(&mut pos) {
+                            // Column 4: score
+                            score = parse_json_i32(b, &mut pos).unwrap_or(0);
+                            if next_col(&mut pos) {
+                                // Column 5: glossary (captured raw!)
+                                skip_ws(b, &mut pos);
+                                let g_start = pos;
+                                if !skip_json_value(b, &mut pos) {
+                                    break;
+                                }
+                                gloss_range = Some((g_start, pos));
+                                if next_col(&mut pos) {
+                                    // Column 6: sequence (skipped)
+                                    if !skip_json_value(b, &mut pos) {
+                                        break;
+                                    }
+                                    if next_col(&mut pos) {
+                                        // Column 7: termTags
+                                        if let Some(tt) = parse_json_str(
+                                            b,
+                                            &mut pos,
+                                            &mut state.scratch_term_tags,
+                                        ) {
+                                            term_tags = tt.trim();
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Skip any remaining columns until row ']'.
+            loop {
+                skip_ws(b, &mut pos);
+                match b.get(pos) {
+                    Some(&b']') => {
+                        pos += 1;
+                        break;
+                    }
+                    Some(&b',') => {
+                        pos += 1;
+                        if !skip_json_value(b, &mut pos) {
+                            break;
+                        }
+                    }
+                    _ => break,
+                }
+            }
+
+            if expr.is_empty() {
+                continue;
+            }
+            let Some((g_start, g_end)) = gloss_range else {
+                continue;
+            };
+            let gloss_bytes = &b[g_start..g_end];
+            if gloss_bytes.len() > MAX_RAW_GLOSS_BYTES || is_trivially_empty_glossary(gloss_bytes) {
+                continue;
+            }
+
+            // Deduplicate identical glossaries within the bank (consecutive fast path + FxHashMap).
+            let g_key = xxh64::xxh64(gloss_bytes, gloss_bytes.len() as u64);
+            let (block, off, len) = if let Some(loc) = last_gloss_loc
+                && g_key == last_gloss_key
+            {
+                loc
+            } else if let Some(&loc) = state.dedup.get(&g_key) {
+                last_gloss_key = g_key;
+                last_gloss_loc = Some(loc);
+                loc
+            } else {
+                if !state.block_buf.is_empty()
+                    && state.block_buf.len() + gloss_bytes.len() > GLOSS_BLOCK_TARGET
+                    && let Some(bid) = cur_block_id.take()
+                {
+                    flush_gloss_block(
+                        &mut state.block_buf,
+                        &mut state.comp_buf,
+                        &mut state.compressor,
+                        bid,
+                        &mut out,
+                    )?;
+                }
+                let bid = *cur_block_id.get_or_insert_with(|| next_block.fetch_add(1, Relaxed));
+                let g_off = state.block_buf.len() as u32;
+                let g_len = gloss_bytes.len() as u32;
+                state.block_buf.extend_from_slice(gloss_bytes);
+                let loc = (bid, g_off, g_len);
+                state.dedup.insert(g_key, loc);
+                last_gloss_key = g_key;
+                last_gloss_loc = Some(loc);
+                if state.block_buf.len() >= GLOSS_BLOCK_TARGET
+                    && let Some(bid) = cur_block_id.take()
+                {
+                    flush_gloss_block(
+                        &mut state.block_buf,
+                        &mut state.comp_buf,
+                        &mut state.compressor,
+                        bid,
+                        &mut out,
+                    )?;
+                }
+                loc
+            };
+
+            let tags: &str = match (def_tags.is_empty(), term_tags.is_empty()) {
+                (true, true) => "",
+                (false, true) => def_tags,
+                (true, false) => term_tags,
+                (false, false) => {
+                    state.scratch_tags.clear();
+                    state.scratch_tags.push_str(def_tags);
+                    state.scratch_tags.push(' ');
+                    state.scratch_tags.push_str(term_tags);
+                    state.scratch_tags.as_str()
+                }
+            };
+
+            let rec_off = out.terms.len() as u64;
+            put_str_vec(&mut out.terms, expr);
+            put_str_vec(&mut out.terms, reading);
+            put_str_vec(&mut out.terms, tags);
+            out.terms.extend_from_slice(&score.to_le_bytes());
+            out.terms.extend_from_slice(&block.to_le_bytes());
+            out.terms.extend_from_slice(&off.to_le_bytes());
+            out.terms.extend_from_slice(&len.to_le_bytes());
+
+            out.term_keys.push(KeyEntry {
+                hash: key_hash(expr),
+                off: rec_off,
+            });
+            out.term_count = out.term_count.saturating_add(1);
+            let cp_len = expr.chars().count() as u32;
+            if cp_len > out.max_len {
+                out.max_len = cp_len;
+            }
+        }
+
+        if let Some(bid) = cur_block_id.take() {
+            flush_gloss_block(
+                &mut state.block_buf,
+                &mut state.comp_buf,
+                &mut state.compressor,
+                bid,
+                &mut out,
+            )?;
+        }
+        Ok(())
+    })();
+
+    state.raw_buf = raw_buf;
+    result?;
+    Ok(out)
+}
+
+fn parse_meta_bank_fast(raw: &[u8]) -> BankOut {
+    let b = strip_bom(raw);
+    let mut pos = 0usize;
+    skip_ws(b, &mut pos);
+    if b.get(pos) != Some(&b'[') {
+        return BankOut::default();
+    }
+    pos += 1;
+
+    let mut out = BankOut {
+        freq: Vec::with_capacity(b.len() / 2),
+        freq_keys: Vec::with_capacity(b.len() / 48),
+        ..Default::default()
+    };
+    let mut scratch_expr = String::with_capacity(64);
+    let mut scratch_mode = String::with_capacity(16);
+
+    loop {
+        skip_ws(b, &mut pos);
+        match b.get(pos) {
+            Some(&b']') | None => break,
+            Some(&b',') => {
+                pos += 1;
+                continue;
+            }
+            Some(&b'[') => {
+                pos += 1;
+            }
+            Some(_) => {
+                if !skip_json_value(b, &mut pos) {
+                    break;
+                }
+                continue;
+            }
+        }
+
+        let Some(expr_raw) = parse_json_str(b, &mut pos, &mut scratch_expr) else {
+            break;
+        };
+        let expr = expr_raw.trim();
+
+        skip_ws(b, &mut pos);
+        if b.get(pos) != Some(&b',') {
+            skip_rest_of_array(b, &mut pos);
+            continue;
+        }
+        pos += 1;
+
+        let Some(mode_raw) = parse_json_str(b, &mut pos, &mut scratch_mode) else {
+            break;
+        };
+        let mode = mode_raw.trim();
+
+        skip_ws(b, &mut pos);
+        if b.get(pos) != Some(&b',') {
+            skip_rest_of_array(b, &mut pos);
+            continue;
+        }
+        pos += 1;
+
+        skip_ws(b, &mut pos);
+        let data_start = pos;
+        if !skip_json_value(b, &mut pos) {
+            break;
+        }
+        let data_slice = &b[data_start..pos];
+        skip_rest_of_array(b, &mut pos);
+
+        if expr.is_empty() {
+            continue;
+        }
+
+        match mode {
+            "freq" => {
+                if let Some((reading, display, value)) = parse_freq_bytes(data_slice)
+                    && !display.is_empty()
+                {
+                    let rec_off = out.freq.len() as u64;
+                    put_str_vec(&mut out.freq, expr);
+                    put_str_vec(&mut out.freq, &reading);
+                    put_str_vec(&mut out.freq, &display);
+                    out.freq.extend_from_slice(&value.to_le_bytes());
+                    out.freq_keys.push(KeyEntry {
+                        hash: key_hash(expr),
+                        off: rec_off,
+                    });
+                    out.freq_count = out.freq_count.saturating_add(1);
+                    let cp_len = expr.chars().count() as u32;
+                    if cp_len > out.max_len {
+                        out.max_len = cp_len;
+                    }
+                }
+            }
+            "ipa" => {
+                if let Some((reading, display)) = parse_ipa_bytes(data_slice)
+                    && !display.is_empty()
+                {
+                    let rec_off = out.freq.len() as u64;
+                    put_str_vec(&mut out.freq, expr);
+                    put_str_vec(&mut out.freq, &reading);
+                    put_str_vec(&mut out.freq, &display);
+                    out.freq.extend_from_slice(&0i32.to_le_bytes());
+                    out.freq_keys.push(KeyEntry {
+                        hash: key_hash(expr),
+                        off: rec_off,
+                    });
+                    out.freq_count = out.freq_count.saturating_add(1);
+                    let cp_len = expr.chars().count() as u32;
+                    if cp_len > out.max_len {
+                        out.max_len = cp_len;
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+fn skip_rest_of_array(b: &[u8], pos: &mut usize) {
+    loop {
+        skip_ws(b, pos);
+        match b.get(*pos) {
+            Some(&b']') => {
+                *pos += 1;
+                return;
+            }
+            Some(&b',') => {
+                *pos += 1;
+                if !skip_json_value(b, pos) {
+                    return;
+                }
+            }
+            _ => return,
+        }
+    }
+}
+
+fn parse_freq_bytes(data: &[u8]) -> Option<(String, String, i32)> {
+    // Fast path for bare integer / string frequency values.
+    if let Some(&first) = data.first() {
+        if first.is_ascii_digit() || first == b'-' {
+            let s = std::str::from_utf8(data).ok()?.trim();
+            let val = s
+                .parse::<i64>()
+                .or_else(|_| s.parse::<f64>().map(|f| f as i64))
+                .unwrap_or(0) as i32;
+            return Some((String::new(), val.to_string(), val));
+        }
+        if first == b'"' {
+            let s: String = serde_json::from_slice(data).ok()?;
+            let trimmed = s.trim();
+            let digits: String = trimmed.chars().filter(|c| c.is_ascii_digit()).collect();
+            let val = digits.parse::<i32>().unwrap_or(0);
+            return Some((String::new(), trimmed.to_string(), val));
+        }
+    }
+    let v: Value = serde_json::from_slice(data).ok()?;
+    Some(parse_freq_value(&v))
+}
+
+fn parse_ipa_bytes(data: &[u8]) -> Option<(String, String)> {
+    #[derive(Deserialize)]
+    struct IpaObj<'a> {
+        #[serde(borrow, default)]
+        reading: Option<Cow<'a, str>>,
+        #[serde(default)]
+        transcriptions: Vec<IpaTrans<'a>>,
+    }
+    #[derive(Deserialize)]
+    struct IpaTrans<'a> {
+        #[serde(borrow, default)]
+        ipa: Option<Cow<'a, str>>,
+    }
+    let parsed: IpaObj<'_> = serde_json::from_slice(data).ok()?;
+    let mut ipas: Vec<&str> = Vec::new();
+    for t in &parsed.transcriptions {
+        if let Some(raw) = t.ipa.as_deref() {
+            let ipa = raw.trim();
+            if !ipa.is_empty() && !ipas.contains(&ipa) {
+                ipas.push(ipa);
+            }
+        }
+    }
+    let reading = parsed.reading.as_deref().unwrap_or("").trim().to_string();
+    Some((reading, ipas.join(" · ")))
+}
+
+fn parse_freq_value(v: &Value) -> (String, String, i32) {
+    match v {
+        Value::Number(n) => {
+            let val = n
+                .as_i64()
+                .or_else(|| n.as_f64().map(|f| f as i64))
+                .unwrap_or(0) as i32;
+            (String::new(), val.to_string(), val)
+        }
+        Value::String(s) => {
+            let trimmed = s.trim();
+            let digits: String = trimmed.chars().filter(|c| c.is_ascii_digit()).collect();
+            let val = digits.parse::<i32>().unwrap_or(0);
+            (String::new(), trimmed.to_string(), val)
+        }
+        Value::Object(map) => {
+            let reading = map
+                .get("reading")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            let mut value = map.get("value").map_or(0, value_to_i32);
+            let mut display = map
+                .get("displayValue")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            if let Some(freq) = map.get("frequency") {
+                let (_, d, val) = parse_freq_value(freq);
+                if display.is_empty() {
+                    display = d;
+                }
+                if value == 0 {
+                    value = val;
+                }
+            }
+            if display.is_empty() && value != 0 {
+                display = value.to_string();
+            }
+            (reading, display, value)
+        }
+        _ => (String::new(), String::new(), 0),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// On-demand structured-content glossary flattener (runs ONLY on lookup hits!)
+// ---------------------------------------------------------------------------
+
 struct OptCowStr<'a>(Cow<'a, str>);
+
+impl Default for OptCowStr<'_> {
+    fn default() -> Self {
+        Self(Cow::Borrowed(""))
+    }
+}
 
 impl<'de> Deserialize<'de> for OptCowStr<'de> {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
@@ -1258,7 +2543,10 @@ struct GlossNodeSeed<'a> {
 impl<'de> DeserializeSeed<'de> for GlossNodeSeed<'_> {
     type Value = ();
     fn deserialize<D: Deserializer<'de>>(self, d: D) -> Result<(), D::Error> {
-        if self.depth > 28 || self.out.len() >= MAX_GLOSS_ENTRY_BYTES {
+        if self.out.len() >= MAX_GLOSS_ENTRY_BYTES {
+            return Err(serde::de::Error::custom("gloss_cap"));
+        }
+        if self.depth > 28 {
             let _: IgnoredAny = Deserialize::deserialize(d)?;
             return Ok(());
         }
@@ -1322,8 +2610,8 @@ fn visit_gloss_map<'de, A: MapAccess<'de>>(
     let mut skip = false;
     let mut is_br = false;
     let mut is_block = false;
-    while let Some(key) = map.next_key::<Cow<'de, str>>()? {
-        match key.as_ref() {
+    while let Some(key) = map.next_key::<OptCowStr<'de>>()? {
+        match key.0.as_ref() {
             "tag" => {
                 let tag = map.next_value::<OptCowStr<'de>>()?.0;
                 match tag.as_ref() {
@@ -1385,228 +2673,23 @@ fn visit_gloss_map<'de, A: MapAccess<'de>>(
     Ok(())
 }
 
-struct TermRowSeed<'a>(&'a mut String);
-
-impl<'de> DeserializeSeed<'de> for TermRowSeed<'_> {
-    type Value = Option<ParsedTerm>;
-    fn deserialize<D: Deserializer<'de>>(self, d: D) -> Result<Self::Value, D::Error> {
-        struct V<'a>(&'a mut String);
-        impl<'de> Visitor<'de> for V<'_> {
-            type Value = Option<ParsedTerm>;
-            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-                f.write_str("term bank row")
-            }
-            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
-                let Some(expr_raw) = seq.next_element::<OptCowStr<'de>>()? else {
-                    return Ok(None);
-                };
-                let reading_raw = seq
-                    .next_element::<OptCowStr<'de>>()?
-                    .map(|s| s.0)
-                    .unwrap_or(Cow::Borrowed(""));
-                let def_tags_raw = seq
-                    .next_element::<OptCowStr<'de>>()?
-                    .map(|s| s.0)
-                    .unwrap_or(Cow::Borrowed(""));
-                let _rules: Option<IgnoredAny> = seq.next_element()?;
-                let score = seq.next_element::<FlexI32>()?.map_or(0, |s| s.0);
-                self.0.clear();
-                let had_gloss = seq.next_element_seed(GlossArraySeed(self.0))?.is_some();
-                let _seq_num: Option<IgnoredAny> = seq.next_element()?;
-                let term_tags_raw = seq
-                    .next_element::<OptCowStr<'de>>()?
-                    .map(|s| s.0)
-                    .unwrap_or(Cow::Borrowed(""));
-                while seq.next_element::<IgnoredAny>()?.is_some() {}
-                if !had_gloss {
-                    return Ok(None);
-                }
-                let expression = expr_raw.0.trim();
-                if expression.is_empty() {
-                    return Ok(None);
-                }
-                let glossary = normalize_glossary(self.0);
-                if glossary.is_empty() {
-                    return Ok(None);
-                }
-                let def_tags = def_tags_raw.trim();
-                let term_tags = term_tags_raw.trim();
-                let tags = match (def_tags.is_empty(), term_tags.is_empty()) {
-                    (true, true) => String::new(),
-                    (false, true) => def_tags.to_string(),
-                    (true, false) => term_tags.to_string(),
-                    (false, false) => format!("{def_tags} {term_tags}"),
-                };
-                Ok(Some(ParsedTerm {
-                    expression: expression.to_string(),
-                    reading: reading_raw.trim().to_string(),
-                    tags,
-                    score,
-                    glossary,
-                }))
-            }
-        }
-        d.deserialize_seq(V(self.0))
-    }
-}
-
-struct TermBankSeed;
-
-impl<'de> DeserializeSeed<'de> for TermBankSeed {
-    type Value = Vec<ParsedTerm>;
-    fn deserialize<D: Deserializer<'de>>(self, d: D) -> Result<Vec<ParsedTerm>, D::Error> {
-        struct V;
-        impl<'de> Visitor<'de> for V {
-            type Value = Vec<ParsedTerm>;
-            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-                f.write_str("term bank array")
-            }
-            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Vec<ParsedTerm>, A::Error> {
-                let mut out = Vec::with_capacity(seq.size_hint().unwrap_or(10_000));
-                let mut gloss_buf = String::with_capacity(512);
-                while let Some(item) = seq.next_element_seed(TermRowSeed(&mut gloss_buf))? {
-                    if let Some(term) = item {
-                        out.push(term);
-                    }
-                }
-                Ok(out)
-            }
-        }
-        d.deserialize_seq(V)
-    }
-}
-
-fn parse_term_bank(raw: &[u8]) -> Vec<ParsedTerm> {
-    let mut de = serde_json::Deserializer::from_slice(strip_bom(raw));
-    TermBankSeed.deserialize(&mut de).unwrap_or_default()
-}
-
-fn parse_meta_bank(raw: &[u8]) -> Vec<ParsedFreq> {
-    let Ok(Value::Array(rows)) = serde_json::from_slice::<Value>(strip_bom(raw)) else {
+fn extract_gloss_lines(raw_json: &[u8]) -> Vec<String> {
+    let mut buf = String::with_capacity(256);
+    let mut de = serde_json::Deserializer::from_slice(raw_json);
+    if let Err(err) = GlossArraySeed(&mut buf).deserialize(&mut de)
+        && buf.len() < MAX_GLOSS_ENTRY_BYTES
+    {
+        let _ = err;
         return Vec::new();
-    };
-    let mut out = Vec::with_capacity(rows.len());
-    for row in rows {
-        let Value::Array(cols) = row else {
-            continue;
-        };
-        if cols.len() < 3 {
-            continue;
-        }
-        let expression = cols[0].as_str().unwrap_or("").trim();
-        let mode = cols[1].as_str().unwrap_or("").trim();
-        if expression.is_empty() {
-            continue;
-        }
-        match mode {
-            "freq" => {
-                let (reading, display, value) = parse_freq_value(&cols[2]);
-                if !display.is_empty() {
-                    out.push(ParsedFreq {
-                        expression: expression.to_string(),
-                        reading,
-                        display,
-                        value,
-                    });
-                }
-            }
-            "ipa" => {
-                let (reading, display) = parse_ipa_value(&cols[2]);
-                if !display.is_empty() {
-                    out.push(ParsedFreq {
-                        expression: expression.to_string(),
-                        reading,
-                        display,
-                        value: 0,
-                    });
-                }
-            }
-            _ => {}
-        }
     }
-    out
-}
-
-fn parse_freq_value(v: &Value) -> (String, String, i32) {
-    match v {
-        Value::Number(n) => {
-            let val = n
-                .as_i64()
-                .or_else(|| n.as_f64().map(|f| f as i64))
-                .unwrap_or(0) as i32;
-            (String::new(), val.to_string(), val)
-        }
-        Value::String(s) => {
-            let trimmed = s.trim();
-            let digits: String = trimmed.chars().filter(|c| c.is_ascii_digit()).collect();
-            let val = digits.parse::<i32>().unwrap_or(0);
-            (String::new(), trimmed.to_string(), val)
-        }
-        Value::Object(map) => {
-            let reading = map
-                .get("reading")
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .trim()
-                .to_string();
-            let mut value = map.get("value").map_or(0, value_to_i32);
-            let mut display = map
-                .get("displayValue")
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .trim()
-                .to_string();
-            if let Some(freq) = map.get("frequency") {
-                let (_, d, val) = parse_freq_value(freq);
-                if display.is_empty() {
-                    display = d;
-                }
-                if value == 0 {
-                    value = val;
-                }
-            }
-            if display.is_empty() && value != 0 {
-                display = value.to_string();
-            }
-            (reading, display, value)
-        }
-        _ => (String::new(), String::new(), 0),
-    }
-}
-
-fn parse_ipa_value(v: &Value) -> (String, String) {
-    let Some(map) = v.as_object() else {
-        return (String::new(), String::new());
-    };
-    let reading = map
-        .get("reading")
-        .and_then(Value::as_str)
-        .unwrap_or("")
-        .trim()
-        .to_string();
-    let mut ipas = Vec::new();
-    if let Some(Value::Array(trans)) = map.get("transcriptions") {
-        for t in trans {
-            if let Some(ipa) = t.get("ipa").and_then(Value::as_str).map(str::trim)
-                && !ipa.is_empty()
-                && !ipas.iter().any(|x| x == ipa)
-            {
-                ipas.push(ipa.to_string());
-            }
-        }
-    }
-    (reading, ipas.join(" · "))
-}
-
-fn normalize_glossary(raw: &str) -> String {
-    let mut lines: Vec<&str> = Vec::new();
-    for line in raw.lines() {
+    let mut lines: Vec<String> = Vec::new();
+    for line in buf.lines() {
         let trimmed = line.trim();
-        if !trimmed.is_empty() && !lines.contains(&trimmed) {
-            lines.push(trimmed);
+        if !trimmed.is_empty() && !lines.iter().any(|l| l == trimmed) {
+            lines.push(trimmed.to_string());
         }
     }
-    lines.join("\n")
+    lines
 }
 
 #[inline]
@@ -1632,11 +2715,8 @@ fn clean_query(raw: &str) -> &str {
         .trim_start_matches(|c: char| c.is_whitespace() || LEADING_PUNCT.contains(&c))
 }
 
-fn binary_search_offsets(idx: &[u8], target_hash: u64) -> Vec<u64> {
+fn binary_search_offsets(idx: &[u8], target_hash: u64) -> impl Iterator<Item = u64> + '_ {
     let count = idx.len() / 16;
-    if count == 0 {
-        return Vec::new();
-    }
     let mut lo = 0usize;
     let mut hi = count;
     while lo < hi {
@@ -1648,30 +2728,25 @@ fn binary_search_offsets(idx: &[u8], target_hash: u64) -> Vec<u64> {
             hi = mid;
         }
     }
-    let mut out = Vec::new();
-    let mut i = lo;
-    while i < count {
-        let h = u64::from_le_bytes(idx[i * 16..i * 16 + 8].try_into().unwrap());
+    let mut end = lo;
+    while end < count {
+        let h = u64::from_le_bytes(idx[end * 16..end * 16 + 8].try_into().unwrap());
         if h != target_hash {
             break;
         }
-        let off = u64::from_le_bytes(idx[i * 16 + 8..i * 16 + 16].try_into().unwrap());
-        out.push(off);
-        i += 1;
+        end += 1;
     }
-    out
+    (lo..end).map(move |i| u64::from_le_bytes(idx[i * 16 + 8..i * 16 + 16].try_into().unwrap()))
 }
 
-fn write_str(w: &mut impl Write, s: &str) -> Result<usize, DictError> {
+#[inline]
+fn put_str_vec(out: &mut Vec<u8>, s: &str) {
     let mut n = s.len().min(u16::MAX as usize);
     while !s.is_char_boundary(n) {
         n -= 1;
     }
-    w.write_all(&(n as u16).to_le_bytes())
-        .map_err(|e| DictError::msg(e.to_string()))?;
-    w.write_all(&s.as_bytes()[..n])
-        .map_err(|e| DictError::msg(e.to_string()))?;
-    Ok(2 + n)
+    out.extend_from_slice(&(n as u16).to_le_bytes());
+    out.extend_from_slice(&s.as_bytes()[..n]);
 }
 
 #[inline]
@@ -1715,4 +2790,241 @@ fn generate_id() -> String {
     h.write_u128(nanos);
     h.write_u32(std::process::id());
     format!("{:016x}", h.finish())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn neon_skip_compound_handles_escapes_across_64byte_boundaries() {
+        // Construct inputs where '"', '\\', '\\\\"', '\\\\\\"', '[', ']' land right on offsets 62, 63, 64, 65.
+        for pad in 56..68 {
+            let prefix = "a".repeat(pad);
+            let cases = [
+                format!(r#"["{prefix}\"[]}}"]"#),
+                format!(r#"["{prefix}\\" , {{"k":"[{prefix}\\\"]"}}]"#),
+                format!(r#"[{{"a":"{prefix}\\\\" , "b":[1,2,3]}}]"#),
+                format!(r#"["{prefix}\\\\\"still string ]}}"]"#),
+            ];
+            for case in &cases {
+                let bytes = format!("{case},\"after\"");
+                let mut pos = 0;
+                assert!(
+                    skip_json_value(bytes.as_bytes(), &mut pos),
+                    "failed pad={pad} case={case}"
+                );
+                assert_eq!(
+                    &bytes[..pos],
+                    case.as_str(),
+                    "mismatch pad={pad} case={case}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn json_string_unescaping_and_surrogates() {
+        let input = br#""hello \"world\" \u4e2d\u6587 \uD840\uDC00\\""#;
+        let mut pos = 0;
+        let mut scratch = String::new();
+        let parsed = parse_json_str(input, &mut pos, &mut scratch).unwrap();
+        assert_eq!(parsed, "hello \"world\" 中文 𠀀\\");
+        assert_eq!(pos, input.len());
+    }
+
+    #[test]
+    fn fast_meta_bank_parses_freq_and_ipa() {
+        let bank = r##"[
+            ["渡口","freq",1842],
+            ["薄雾","freq",{"value":99,"displayValue":"#99"}],
+            ["行","freq",{"reading":"xíng","frequency":{"value":12,"displayValue":"12★"}}],
+            ["국물","ipa",{"reading":"국물","transcriptions":[{"ipa":"kuŋmuɭ"},{"ipa":"kuŋmuɭ"}]}]
+        ]"##
+        .as_bytes();
+        let out = parse_meta_bank_fast(bank);
+        assert_eq!(out.freq_count, 4);
+        assert_eq!(out.freq_keys.len(), 4);
+    }
+
+    #[test]
+    fn structured_content_lookup_flattens_and_skips_rt_and_images() {
+        let raw = br#"[{"type":"structured-content","content":{"tag":"ul","content":[{"tag":"li","content":["bamboo ",{"tag":"ruby","content":["basket",{"tag":"rt","content":"skip"}]},{"type":"image","path":"a.png"}]},{"tag":"li","content":"wicker hamper"}]}}]"#;
+        assert_eq!(
+            extract_gloss_lines(raw),
+            vec!["bamboo basket".to_string(), "wicker hamper".to_string()]
+        );
+    }
+
+    #[test]
+    fn v1_zlib_plaintext_store_remains_readable() {
+        use flate2::Compression;
+        use flate2::write::ZlibEncoder;
+
+        let root = std::env::temp_dir().join(format!("hanstat-v1-compat-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let id = "legacyv1dict";
+        let dir = root.join(id);
+        fs::create_dir_all(&dir).unwrap();
+
+        let gloss_text = "ferry crossing\nriver pier";
+        let mut enc = ZlibEncoder::new(Vec::new(), Compression::fast());
+        enc.write_all(gloss_text.as_bytes()).unwrap();
+        let comp = enc.finish().unwrap();
+        fs::write(dir.join("gloss.bin"), &comp).unwrap();
+        let mut gidx = Vec::new();
+        gidx.extend_from_slice(&0u64.to_le_bytes());
+        gidx.extend_from_slice(&(comp.len() as u32).to_le_bytes());
+        gidx.extend_from_slice(&(gloss_text.len() as u32).to_le_bytes());
+        fs::write(dir.join("gloss.idx"), &gidx).unwrap();
+
+        let mut terms = Vec::new();
+        put_str_vec(&mut terms, "渡口");
+        put_str_vec(&mut terms, "dùkǒu");
+        put_str_vec(&mut terms, "n");
+        terms.extend_from_slice(&10i32.to_le_bytes());
+        terms.extend_from_slice(&0u32.to_le_bytes());
+        terms.extend_from_slice(&0u32.to_le_bytes());
+        terms.extend_from_slice(&(gloss_text.len() as u32).to_le_bytes());
+        fs::write(dir.join("terms.bin"), &terms).unwrap();
+
+        let keys = [KeyEntry {
+            hash: key_hash("渡口"),
+            off: 0,
+        }];
+        write_index_and_bloom(&dir, "keys", &keys).unwrap();
+        let meta = DictMeta {
+            version: STORE_VERSION_V1,
+            id: id.to_string(),
+            title: "Legacy V1 Dict".to_string(),
+            revision: "1".to_string(),
+            author: String::new(),
+            source_language: "zh".to_string(),
+            term_count: 1,
+            freq_count: 0,
+            max_len: 2,
+            bytes: dir_size(&dir),
+        };
+        fs::write(dir.join("meta.json"), serde_json::to_vec(&meta).unwrap()).unwrap();
+        Manifest {
+            entries: vec![ManifestEntry {
+                id: id.to_string(),
+                enabled: true,
+            }],
+        }
+        .save(&root)
+        .unwrap();
+
+        let engine = DictionaryEngine::open(root.to_string_lossy().into_owned()).unwrap();
+        let res = engine.lookup("渡口".to_string());
+        assert_eq!(res.len(), 1);
+        assert_eq!(res[0].term, "渡口");
+        assert_eq!(
+            res[0].senses[0].glosses,
+            vec!["ferry crossing".to_string(), "river pier".to_string()]
+        );
+        drop(engine);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    #[ignore]
+    fn bench_real_dicts() {
+        let bench_dir = PathBuf::from(
+            std::env::var("DICT_BENCH_DIR")
+                .unwrap_or_else(|_| "/data/local/tmp/yedu-dict-bench".to_string()),
+        );
+        let out_root = PathBuf::from("/data/local/tmp/yedu-dict-bench-out");
+        let _ = fs::remove_dir_all(&out_root);
+        let engine = DictionaryEngine::open(out_root.to_string_lossy().into_owned()).unwrap();
+        let mut zips: Vec<PathBuf> = fs::read_dir(&bench_dir)
+            .unwrap()
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| p.extension().is_some_and(|e| e == "zip"))
+            .collect();
+        zips.sort_by_key(|p| fs::metadata(p).map_or(0, |m| m.len()));
+        let mut total_ms = 0.0;
+        let mut total_bytes = 0u64;
+        for zip in &zips {
+            let t0 = std::time::Instant::now();
+            let info = engine
+                .import_zip(zip.to_string_lossy().into_owned())
+                .unwrap();
+            let ms = t0.elapsed().as_secs_f64() * 1000.0;
+            total_ms += ms;
+            total_bytes += info.bytes;
+            eprintln!(
+                "RESULT {}: {:.0}ms terms={} store={:.1}MB",
+                zip.file_name().unwrap().to_string_lossy(),
+                ms,
+                info.term_count,
+                info.bytes as f64 / 1_048_576.0
+            );
+        }
+        eprintln!(
+            "TOTAL: {:.0}ms store={:.1}MB",
+            total_ms,
+            total_bytes as f64 / 1_048_576.0
+        );
+        // Spot-check lookups (same 24 probes as Android multi-dict benchmark)
+        let probes = [
+            "渡口就只剩下那盏灯了",
+            "江面起雾时岸上的声音",
+            "竹篮里传来一阵轻响",
+            "薄雾照亮了石阶上的水珠",
+            "温柔的春风吹过湖面",
+            "仔细听见门外的脚步声",
+            "灯笼隔着薄雾亮着",
+            "河堤旁立着一棵老榆树",
+            "山水之间烟雨朦胧",
+            "画蛇添足这个成语的意思",
+            "莫名其妙地笑了起来",
+            "不可思议的变化发生了",
+            "经济发展的速度很快",
+            "人工智能改变世界",
+            "图书馆里安静极了",
+            "火车站门口人山人海",
+            "早晨的阳光洒在窗台",
+            "突然下起了一阵大雨",
+            "朋友之间互相帮助",
+            "学习语言需要坚持",
+            "没有词条的生僻组合甲乙",
+            "随机字符测试丙丁戊己",
+            "传统文化的传承与发展",
+            "现代汉语语法的特点",
+        ];
+        let _ = engine.lookup("渡口".to_string());
+        let mut cold_ms = Vec::new();
+        for p in probes {
+            let t0 = std::time::Instant::now();
+            let res = engine.lookup(format!("{p}甲"));
+            let ms = t0.elapsed().as_secs_f64() * 1000.0;
+            cold_ms.push(ms);
+            let senses: usize = res.iter().map(|g| g.senses.len()).sum();
+            if ms > 4.0 {
+                eprintln!(
+                    "SLOW_COLD {p}: {ms:.2}ms groups={} senses={senses}",
+                    res.len()
+                );
+            }
+        }
+        cold_ms.sort_by(|a, b| a.total_cmp(b));
+        let mut warm_ms = Vec::new();
+        for p in probes {
+            let t0 = std::time::Instant::now();
+            let _ = engine.lookup(format!("{p}乙"));
+            warm_ms.push(t0.elapsed().as_secs_f64() * 1000.0);
+        }
+        warm_ms.sort_by(|a, b| a.total_cmp(b));
+        eprintln!(
+            "LOOKUP_SUMMARY cold_med={:.3}ms cold_p95={:.3}ms warm_med={:.3}ms warm_p95={:.3}ms",
+            cold_ms[cold_ms.len() / 2],
+            cold_ms[(cold_ms.len() * 95) / 100],
+            warm_ms[warm_ms.len() / 2],
+            warm_ms[(warm_ms.len() * 95) / 100],
+        );
+        drop(engine);
+        let _ = fs::remove_dir_all(&out_root);
+    }
 }

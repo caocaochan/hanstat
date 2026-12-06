@@ -1,5 +1,11 @@
 # Changelog
 
+## [2026.12.06.04] - 2026-12-06
+
+### Changed
+
+- **Faster Android Yomitan dictionary imports.** Rebuilt the Android dictionary importer around memory-mapped parallel ZIP decompression, a zero-allocation ARM64 NEON JSON scanner, per-bank glossary deduplication, parallel Zstd-compressed glossary blocks with on-demand structured-content flattening on lookup, and direct file-descriptor imports from Android's document picker without copying large ZIPs to cache. Imports are ~18×–70×+ faster on Pixel 8 Pro (e.g. CC-CEDICT in ~0.4 s, 汉语大词典 in ~1.5 s, and 3.95M-term Wikipedia in ~3.0 s) while keeping full backwards compatibility with previously imported dictionaries and sub-millisecond Rust lookups.
+
 ## [2026.12.06.03] - 2026-12-06
 
 ### Added

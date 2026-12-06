@@ -10,7 +10,9 @@ $repo = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..')).Path
 $toolchains = Join-Path (Resolve-Path -LiteralPath $Ndk).Path 'toolchains/llvm/prebuilt'
 $hostTag = if ($IsWindows) { 'windows-x86_64' } elseif ($IsLinux) { 'linux-x86_64' } else { 'darwin-x86_64' }
 $clangName = if ($IsWindows) { 'clang.exe' } else { 'clang' }
+$arName = if ($IsWindows) { 'llvm-ar.exe' } else { 'llvm-ar' }
 $clang = (Resolve-Path -LiteralPath (Join-Path $toolchains "$hostTag/bin/$clangName")).Path
+$llvmAr = (Resolve-Path -LiteralPath (Join-Path $toolchains "$hostTag/bin/$arName")).Path
 $library = 'libhanstat_android_reader.so'
 $targets = @{
     'arm64-v8a' = @('aarch64-linux-android', 'aarch64-linux-android')
@@ -29,8 +31,12 @@ try {
         if (!$targets.ContainsKey($abi)) { throw "Unknown Android ABI: $abi" }
         $rustTarget, $clangTarget = $targets[$abi]
         $cargoTarget = 'CARGO_TARGET_' + $rustTarget.Replace('-', '_').ToUpperInvariant()
+        $ccTarget = $rustTarget.Replace('-', '_')
         [Environment]::SetEnvironmentVariable("${cargoTarget}_LINKER", $clang)
         [Environment]::SetEnvironmentVariable("${cargoTarget}_RUSTFLAGS", "-Clink-arg=--target=${clangTarget}29")
+        [Environment]::SetEnvironmentVariable("CC_${ccTarget}", $clang)
+        [Environment]::SetEnvironmentVariable("AR_${ccTarget}", $llvmAr)
+        [Environment]::SetEnvironmentVariable("CFLAGS_${ccTarget}", "--target=${clangTarget}29")
         & cargo build --locked --release --target $rustTarget -p hanstat-android-reader --lib
         if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
         $artifact = Join-Path $targetDir "$rustTarget/release/$library"

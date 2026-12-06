@@ -100,13 +100,18 @@ internal class YomitanDictionaryStore(
     fun importZip(stream: InputStream): InstalledDictionary {
         val temp = File.createTempFile("yomitan-import-", ".zip", appContext.cacheDir)
         try {
-            temp.outputStream().buffered(64 * 1024).use { out ->
-                stream.copyTo(out, 64 * 1024)
+            temp.outputStream().buffered(256 * 1024).use { out ->
+                stream.copyTo(out, 256 * 1024)
             }
             return importZipFile(temp)
         } finally {
             temp.delete()
         }
+    }
+
+    fun importZipFd(fd: Int): InstalledDictionary {
+        clearCache()
+        return openEngine().importZipFd(fd).toModel()
     }
 
     fun importZipFile(zipFile: File): InstalledDictionary {

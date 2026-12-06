@@ -70,8 +70,19 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
 
     fun importDictionary(uri: Uri) = runLibraryTask("Importing dictionary…") {
         val updated = withContext(Dispatchers.IO) {
-            val stream = resolver.openInputStream(uri) ?: throw IOException("Could not open the selected dictionary file.")
-            stream.use { dictStore.importZip(it) }
+            val pfd = runCatching { resolver.openFileDescriptor(uri, "r") }.getOrNull()
+            if (pfd != null) {
+                val fd = try {
+                    pfd.detachFd()
+                } catch (e: Throwable) {
+                    runCatching { pfd.close() }
+                    throw e
+                }
+                dictStore.importZipFd(fd)
+            } else {
+                val stream = resolver.openInputStream(uri) ?: throw IOException("Could not open the selected dictionary file.")
+                stream.use { dictStore.importZip(it) }
+            }
             dictStore.list()
         }
         dictionaries = updated
