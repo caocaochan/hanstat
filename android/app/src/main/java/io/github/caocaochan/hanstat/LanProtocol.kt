@@ -12,6 +12,8 @@ internal const val MaxLanBooks = 500
 internal const val MaxLanSavedItemsPerBook = 2_000
 internal const val MaxLanSessions = 5_000
 internal const val MaxLanDictionaries = 200
+internal const val MaxLanVocabWords = 25_000
+internal const val MaxLanVocabLists = 50
 private val Digest = Regex("[0-9a-f]{64}")
 private val HexColor = Regex("#[0-9a-fA-F]{6}")
 
@@ -130,6 +132,52 @@ internal data class LanDictionaryConfig(
         .put("enabled_titles", JSONArray(enabledTitles))
 }
 
+internal data class LanVocabularyListSync(
+    val name: String,
+    val korean: Boolean = false,
+    val words: List<String> = emptyList(),
+) {
+    fun json(): JSONObject = JSONObject()
+        .put("name", name)
+        .put("korean", korean)
+        .put("words", JSONArray(words))
+}
+
+internal data class LanVocabularyConfig(
+    val hsk2025: List<Int> = emptyList(),
+    val hsk2021: List<Int> = emptyList(),
+    val hsk2: List<Int> = emptyList(),
+    val tocfl: List<Int> = emptyList(),
+    val koreanLevels: List<Int> = emptyList(),
+    val markedZh: List<String> = emptyList(),
+    val unknownZh: List<String> = emptyList(),
+    val namesZh: List<String> = emptyList(),
+    val markedKo: List<String> = emptyList(),
+    val unknownKo: List<String> = emptyList(),
+    val namesKo: List<String> = emptyList(),
+    val lists: List<LanVocabularyListSync> = emptyList(),
+) {
+    val any: Boolean
+        get() = hsk2025.isNotEmpty() || hsk2021.isNotEmpty() || hsk2.isNotEmpty() ||
+            tocfl.isNotEmpty() || koreanLevels.isNotEmpty() || markedZh.isNotEmpty() ||
+            unknownZh.isNotEmpty() || namesZh.isNotEmpty() || markedKo.isNotEmpty() ||
+            unknownKo.isNotEmpty() || namesKo.isNotEmpty() || lists.isNotEmpty()
+
+    fun json(): JSONObject = JSONObject()
+        .put("hsk2025", JSONArray(hsk2025))
+        .put("hsk2021", JSONArray(hsk2021))
+        .put("hsk2", JSONArray(hsk2))
+        .put("tocfl", JSONArray(tocfl))
+        .put("korean_levels", JSONArray(koreanLevels))
+        .put("marked_zh", JSONArray(markedZh))
+        .put("unknown_zh", JSONArray(unknownZh))
+        .put("names_zh", JSONArray(namesZh))
+        .put("marked_ko", JSONArray(markedKo))
+        .put("unknown_ko", JSONArray(unknownKo))
+        .put("names_ko", JSONArray(namesKo))
+        .put("lists", JSONArray(lists.map(LanVocabularyListSync::json)))
+}
+
 internal data class LanSavedItem(
     val id: String,
     val spine: Int,
@@ -181,14 +229,16 @@ internal data class LanPortableSettings(
     val typography: LanTypographySettings? = null,
     val theme: LanThemeSettings? = null,
     val dictionaries: LanDictionaryConfig? = null,
+    val vocabulary: LanVocabularyConfig? = null,
 ) {
-    val any get() = direction != null || typography != null || theme != null || dictionaries != null
+    val any get() = direction != null || typography != null || theme != null || dictionaries != null || vocabulary != null
 
     fun json(): JSONObject = JSONObject()
         .put("direction", direction?.json() ?: JSONObject.NULL)
         .put("typography", typography?.json() ?: JSONObject.NULL)
         .put("theme", theme?.json() ?: JSONObject.NULL)
         .put("dictionaries", dictionaries?.json() ?: JSONObject.NULL)
+        .put("vocabulary", vocabulary?.json() ?: JSONObject.NULL)
 }
 
 internal data class LanSettingsChoice(
@@ -197,13 +247,15 @@ internal data class LanSettingsChoice(
     val theme: Boolean = false,
     val dictOrder: Boolean = false,
     val dictEnabled: Boolean = false,
+    val vocabulary: Boolean = false,
 ) {
-    val any get() = direction || typography || theme || dictOrder || dictEnabled
+    val any get() = direction || typography || theme || dictOrder || dictEnabled || vocabulary
     val count get() = (if (direction) 1 else 0) + (if (typography) 1 else 0) + (if (theme) 1 else 0) +
-        (if (dictOrder || dictEnabled) 1 else 0)
+        (if (dictOrder || dictEnabled) 1 else 0) + (if (vocabulary) 1 else 0)
     fun within(allowed: LanSettingsChoice) =
         (!direction || allowed.direction) && (!typography || allowed.typography) && (!theme || allowed.theme) &&
-            (!dictOrder || allowed.dictOrder) && (!dictEnabled || allowed.dictEnabled)
+            (!dictOrder || allowed.dictOrder) && (!dictEnabled || allowed.dictEnabled) &&
+            (!vocabulary || allowed.vocabulary)
 
     fun json(): JSONObject = JSONObject()
         .put("direction", direction)
@@ -211,6 +263,7 @@ internal data class LanSettingsChoice(
         .put("theme", theme)
         .put("dict_order", dictOrder)
         .put("dict_enabled", dictEnabled)
+        .put("vocabulary", vocabulary)
 }
 
 internal data class LanManifest(
@@ -371,6 +424,7 @@ internal fun JSONObject.confirmedPlan(proposal: LanProposal): LanPlan {
         theme = proposal.uploadSettings.theme != null,
         dictOrder = proposal.uploadSettings.dictionaries != null,
         dictEnabled = proposal.uploadSettings.dictionaries != null,
+        vocabulary = proposal.uploadSettings.vocabulary != null,
     )
     val downloadSessions = optBoolean("download_sessions")
     val uploadSessions = optBoolean("upload_sessions")
@@ -441,6 +495,7 @@ private fun JSONObject.readSettingsChoice(): LanSettingsChoice = LanSettingsChoi
     theme = optBoolean("theme"),
     dictOrder = optBoolean("dict_order"),
     dictEnabled = optBoolean("dict_enabled"),
+    vocabulary = optBoolean("vocabulary"),
 )
 
 private fun JSONObject.readPortableSettings(): LanPortableSettings {
@@ -488,7 +543,49 @@ private fun JSONObject.readPortableSettings(): LanPortableSettings {
         }
         LanDictionaryConfig(ordered, enabled)
     }
-    return LanPortableSettings(direction, typography, theme, dictionaries)
+    val vocabulary = optJSONObject("vocabulary")?.let { v ->
+        fun ints(key: String): List<Int> {
+            val arr = v.optJSONArray(key) ?: return emptyList()
+            return List(arr.length()) { i -> arr.getInt(i) }
+        }
+        fun words(key: String): List<String> {
+            val arr = v.optJSONArray(key) ?: return emptyList()
+            return List(arr.length()) { i -> arr.getString(i) }
+        }
+        val listsArr = v.optJSONArray("lists")
+        if ((listsArr?.length() ?: 0) > MaxLanVocabLists) {
+            throw IOException("Too many vocabulary lists in sync payload.")
+        }
+        val lists = if (listsArr != null) {
+            List(listsArr.length()) { i ->
+                val obj = listsArr.getJSONObject(i)
+                val name = obj.getString("name")
+                val wArr = obj.optJSONArray("words")
+                val wList = if (wArr != null) List(wArr.length()) { j -> wArr.getString(j) } else emptyList()
+                LanVocabularyListSync(name, obj.optBoolean("korean", false), wList)
+            }
+        } else emptyList()
+        val cfg = LanVocabularyConfig(
+            hsk2025 = ints("hsk2025"),
+            hsk2021 = ints("hsk2021"),
+            hsk2 = ints("hsk2"),
+            tocfl = ints("tocfl"),
+            koreanLevels = ints("korean_levels"),
+            markedZh = words("marked_zh"),
+            unknownZh = words("unknown_zh"),
+            namesZh = words("names_zh"),
+            markedKo = words("marked_ko"),
+            unknownKo = words("unknown_ko"),
+            namesKo = words("names_ko"),
+            lists = lists,
+        )
+        val total = cfg.markedZh.size + cfg.unknownZh.size + cfg.namesZh.size +
+            cfg.markedKo.size + cfg.unknownKo.size + cfg.namesKo.size +
+            cfg.lists.sumOf { it.words.size }
+        if (total > MaxLanVocabWords) throw IOException("Too many vocabulary entries in sync payload.")
+        cfg
+    }
+    return LanPortableSettings(direction, typography, theme, dictionaries, vocabulary)
 }
 
 private fun JSONArray.readSavedItems(): List<LanSavedItem> {

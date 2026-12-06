@@ -261,6 +261,8 @@ internal class NativePageView(context: Context) : View(context) {
     private var tealArgb: Int = 0xFF286983.toInt()
     private var mauveArgb: Int = 0xFF907AA9.toInt()
     private var redArgb: Int = 0xFFB4637A.toInt()
+    private var yellowArgb: Int = 0xFFF9E2AF.toInt()
+    private var greenArgb: Int = 0xFFA6E3A1.toInt()
 
     private var presenting = false
     private var offset = 0
@@ -569,6 +571,8 @@ internal class NativePageView(context: Context) : View(context) {
         tealArgb = palette.teal.toArgb()
         mauveArgb = palette.mauve.toArgb()
         redArgb = palette.red.toArgb()
+        yellowArgb = palette.yellow.toArgb()
+        greenArgb = palette.green.toArgb()
         matchRange = match
         lookupHighlightRange = lookupHighlight
         savedHighlights = saved
@@ -754,24 +758,7 @@ internal class NativePageView(context: Context) : View(context) {
                 for (line in page.lines) {
                     if (line.utf16End <= line.utf16Start) continue
                     if (hasVocab) {
-                        for ((kind, spans) in vocabRanges) {
-                            val baseColor = when (kind) {
-                                VocabularyMark.Unseen -> redArgb
-                                VocabularyMark.Card -> mauveArgb
-                                VocabularyMark.Known -> tealArgb
-                            }
-                            val paint = if (vocabUnderline) {
-                                underlinePaint.color = baseColor
-                                underlinePaint
-                            } else {
-                                fillPaint.color = withAlpha(baseColor, 0.26f)
-                                fillPaint
-                            }
-                            for (span in spans) {
-                                if (span.last + 1 <= line.utf16Start || span.first >= line.utf16End) continue
-                                drawRangeHighlight(canvas, line, span.first, span.last + 1, paint, vocabUnderline)
-                            }
-                        }
+                        drawVocabHighlightsForLine(canvas, line, vocabRanges, vocabUnderline)
                     }
                     if (hasSaved) {
                         fillPaint.color = withAlpha(tealArgb, 0.28f)
@@ -893,24 +880,7 @@ internal class NativePageView(context: Context) : View(context) {
                 val line = page.lines[i]
                 if (line.utf16End <= line.utf16Start) continue
                 if (hasVocab) {
-                    for ((kind, spans) in vocabRanges) {
-                        val baseColor = when (kind) {
-                            VocabularyMark.Unseen -> redArgb
-                            VocabularyMark.Card -> mauveArgb
-                            VocabularyMark.Known -> tealArgb
-                        }
-                        val paint = if (vocabUnderline) {
-                            underlinePaint.color = baseColor
-                            underlinePaint
-                        } else {
-                            fillPaint.color = withAlpha(baseColor, 0.26f)
-                            fillPaint
-                        }
-                        for (span in spans) {
-                            if (span.last + 1 <= line.utf16Start || span.first >= line.utf16End) continue
-                            drawRangeHighlight(canvas, line, span.first, span.last + 1, paint, vocabUnderline)
-                        }
-                    }
+                    drawVocabHighlightsForLine(canvas, line, vocabRanges, vocabUnderline)
                 }
                 if (hasSaved) {
                     fillPaint.color = withAlpha(tealArgb, 0.28f)
@@ -1129,6 +1099,45 @@ internal class NativePageView(context: Context) : View(context) {
                     ry += step
                     j += rlen
                 }
+            }
+        }
+    }
+
+    private fun drawVocabHighlightsForLine(
+        canvas: Canvas,
+        line: NativeTextLine,
+        vocabRanges: Map<VocabularyMark, List<IntRange>>,
+        vocabUnderline: Boolean,
+    ) {
+        for ((kind, spans) in vocabRanges) {
+            if (spans.isEmpty()) continue
+            val baseColor = when (kind) {
+                VocabularyMark.Unseen -> redArgb
+                VocabularyMark.New -> accentArgb
+                VocabularyMark.Learning -> yellowArgb
+                VocabularyMark.Young -> tealArgb
+                VocabularyMark.Mature -> greenArgb
+            }
+            val paint = if (vocabUnderline) {
+                underlinePaint.color = baseColor
+                underlinePaint
+            } else {
+                fillPaint.color = withAlpha(baseColor, 0.26f)
+                fillPaint
+            }
+            // Binary-search the first sorted span that could overlap [line.utf16Start, line.utf16End).
+            var lo = 0
+            var hi = spans.size
+            while (lo < hi) {
+                val mid = (lo + hi) ushr 1
+                if (spans[mid].last + 1 <= line.utf16Start) lo = mid + 1 else hi = mid
+            }
+            var idx = lo
+            while (idx < spans.size) {
+                val span = spans[idx]
+                if (span.first >= line.utf16End) break
+                drawRangeHighlight(canvas, line, span.first, span.last + 1, paint, vocabUnderline)
+                idx++
             }
         }
     }

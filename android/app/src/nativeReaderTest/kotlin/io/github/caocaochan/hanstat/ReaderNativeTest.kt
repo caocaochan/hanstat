@@ -4,10 +4,18 @@ import android.content.ContextWrapper
 import android.net.Uri
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import io.github.caocaochan.hanstat.readerbridge.BookAnalysisSession
+import io.github.caocaochan.hanstat.readerbridge.CurriculumKind
 import io.github.caocaochan.hanstat.readerbridge.ReaderBook
 import io.github.caocaochan.hanstat.readerbridge.SourcePosition
 import io.github.caocaochan.hanstat.readerbridge.TextEncoding
 import io.github.caocaochan.hanstat.readerbridge.TextLanguage
+import io.github.caocaochan.hanstat.readerbridge.VocabMatcher
+import io.github.caocaochan.hanstat.readerbridge.WordKnowledgeStatus
+import io.github.caocaochan.hanstat.readerbridge.curriculumLevelMetas
+import io.github.caocaochan.hanstat.readerbridge.parseImportedWordList
+import io.github.caocaochan.hanstat.readerbridge.pinyinToneSpans
+import io.github.caocaochan.hanstat.readerbridge.wordLevelBadges
 import java.io.File
 import java.nio.file.Files
 import java.util.Base64
@@ -1103,6 +1111,130 @@ class ReaderNativeTest {
             // Genuine external navigation back to chapter start (e.g. Contents jump to 0) MUST work.
             view.show(laidOut, 0, BookLanguage.Simplified, ReaderFont.Serif, palette, null, emptyList(), null, VocabularyOverlay())
             assertEquals("explicit external jump to 0 must move to top", 0, view.currentScrollOffset())
+        }
+    }
+
+    @Test
+    fun stage3VocabularyHighlightsAnalysisAnkiAndLanMerge() {
+        val baseContext = InstrumentationRegistry.getInstrumentation().targetContext
+        val tempRoot = File(cacheDir, "stage3-vocab-${UUID.randomUUID()}")
+        tempRoot.mkdirs()
+        val isolated = object : ContextWrapper(baseContext) {
+            override fun getFilesDir(): File = tempRoot
+        }
+        try {
+            // 1. Pinyin tone coloring & HSK/TOCFL/Korean level badges.
+            val tones = pinyinToneSpans("shuō huà", "说话")
+            assertEquals(2, tones.size)
+            assertEquals(1u.toUByte(), tones[0].tone)
+            assertEquals(4u.toUByte(), tones[1].tone)
+            assertTrue(wordLevelBadges("說話", false).any { it.startsWith("HSK") })
+            assertTrue(wordLevelBadges("가게", true).any { it.contains("Korean 1") })
+            assertTrue(curriculumLevelMetas(CurriculumKind.HSK2025).sumOf { it.wordCount.toInt() } > 10_000)
+
+            // 2. Persistent VocabularyStore + custom list + script folding + LAN merge.
+            val store = VocabularyStore(isolated)
+            store.toggleLevel(CurriculumKind.HSK2025, 1, true)
+            store.setWordKnown("渡口", korean = false, known = true)
+            store.addNames(listOf("白柳"), korean = false)
+            val parsedWords = parseImportedWordList("# comment\nword\tcount\n灯笼\t9\n石阶\t4\n")
+            assertEquals(listOf("灯笼", "石阶"), parsedWords)
+            store.addWordList("Harbor", korean = false, words = parsedWords)
+            val reloaded = store.load()
+            assertTrue(1 in reloaded.hsk2025Levels)
+            assertTrue("渡口" in reloaded.markedKnownZh)
+            assertTrue("白柳" in reloaded.namesZh)
+            assertEquals(1, reloaded.wordLists.size)
+
+            // 3. VocabMatcher highlights + Anki status mapping + script-variant folding.
+            val ankiSnap = AnkiCardSnapshot(
+                newWords = listOf("缆桩"),
+                learningWords = listOf("竹篙"),
+                youngWords = listOf("清晨"),
+                matureWords = listOf("说话"),
+            )
+            val matcher = VocabMatcher(reloaded.toSnapshotInput(ankiSnap))
+            assertTrue(matcher.isKnown("燈籠", false)) // Traditional folds to 灯笼 from imported list.
+            assertEquals(WordKnowledgeStatus.ANKI_NEW, matcher.wordStatus("缆桩", false))
+            assertEquals(WordKnowledgeStatus.ANKI_MATURE, matcher.wordStatus("說話", false))
+            val text = "白柳在渡口拿着竹篙看着缆桩和灯笼。"
+            val unknownSpans = matcher.highlightChapter(text, false, 1u)
+            val unknownTerms = unknownSpans.map { text.substring(it.start.toInt(), it.end.toInt()) }
+            assertTrue("竹篙 should be highlighted unknown, got $unknownTerms", "竹篙" in unknownTerms)
+            assertTrue("缆桩 should be highlighted unknown, got $unknownTerms", "缆桩" in unknownTerms)
+            assertFalse("渡口 is marked known", "渡口" in unknownTerms)
+            assertFalse("灯笼 is in imported list", "灯笼" in unknownTerms)
+            assertFalse("白柳 is a saved name", "白柳" in unknownTerms)
+            val ankiSpans = matcher.highlightChapter(text, false, 2u)
+            assertTrue("Anki mode should classify 缆桩 as status=1 (New)", ankiSpans.any {
+                text.substring(it.start.toInt(), it.end.toInt()) == "缆桩" && it.status == 1u.toUByte()
+            })
+
+            // 4. Real BookAnalysisSession + section toggle + UTF-8 study list TSV export.
+            val txtFile = File(tempRoot, "stage3-sample.txt")
+            txtFile.writeText(
+                "第一章 雾渡\n白柳在渡口看着缆桩，缆桩旁边挂着灯笼。\n缆桩被雨水打湿了。\n\n" +
+                    "第二章 竹篙\n竹篙靠在石阶上，石阶通向渡口。\n",
+                Charsets.UTF_8,
+            )
+            ReaderBook.open(txtFile.absolutePath, TextEncoding.UTF8, TextLanguage.CHINESE).use { book ->
+                val session = BookAnalysisSession.build(book, matcher, false)
+                val fullReport = session.report(matcher, emptyList(), 200u)
+                assertEquals(2u, fullReport.includedSections)
+                assertTrue(fullReport.totalCharacters > 20u)
+                assertTrue(fullReport.totalWords > 10u)
+                assertTrue(fullReport.knownWordOccurrences > 0u)
+                val chapter1Only = session.report(matcher, listOf(1u), 200u)
+                assertEquals(1u, chapter1Only.includedSections)
+                assertTrue(chapter1Only.totalCharacters < fullReport.totalCharacters)
+                val tsv = session.studyListTsv(matcher, emptyList())
+                assertTrue(tsv.startsWith("word\tcount\n"))
+                assertTrue(tsv.contains("缆桩\t"))
+                assertFalse("known word 渡口 must not appear in unknown study list", tsv.contains("\n渡口\t"))
+            }
+
+            // 5. AnkiDroidStore markup stripping + cache round trip + connection check.
+            assertEquals("渡口", stripAnkiMarkup("<b>渡口</b>[dùkǒu]&nbsp;"))
+            val ankiStore = AnkiDroidStore(isolated)
+            ankiStore.saveCachedSnapshot(ankiSnap)
+            assertEquals(ankiSnap, ankiStore.loadCachedSnapshot())
+            // On Pixel 8 Pro with AnkiDroid installed, connectionState must be PermissionNeeded or Ready.
+            val conn = AnkiDroidStore(baseContext).connectionState()
+            assertNotNull(conn)
+
+            // 6. LAN vocabulary protocol round trip + merge.
+            val lanVocab = LanVocabularyConfig(
+                hsk2025 = listOf(1, 2),
+                markedZh = listOf("河堤"),
+                namesZh = listOf("阿棠"),
+                lists = listOf(LanVocabularyListSync("Synced", false, listOf("晨雾"))),
+            )
+            val settingsJson = LanPortableSettings(vocabulary = lanVocab).json()
+            val roundTripped = JSONObject()
+                .put("offers", JSONArray())
+                .put("settings", settingsJson)
+                .manifest()
+            assertEquals(lanVocab, roundTripped.settings.vocabulary)
+            val merged = store.mergeVocabulary(
+                hsk2025 = lanVocab.hsk2025,
+                hsk2021 = emptyList(),
+                hsk2 = emptyList(),
+                tocfl = emptyList(),
+                koreanLevels = emptyList(),
+                markedZh = lanVocab.markedZh,
+                unknownZh = emptyList(),
+                namesZh = lanVocab.namesZh,
+                markedKo = emptyList(),
+                unknownKo = emptyList(),
+                namesKo = emptyList(),
+                lists = lanVocab.lists.map { ImportedWordList("sync-1", it.name, it.korean, true, it.words) },
+            )
+            assertTrue(2 in merged.hsk2025Levels)
+            assertTrue("河堤" in merged.markedKnownZh)
+            assertTrue("阿棠" in merged.namesZh)
+            assertTrue(merged.wordLists.any { it.name == "Synced" && "晨雾" in it.words })
+        } finally {
+            tempRoot.deleteRecursively()
         }
     }
 

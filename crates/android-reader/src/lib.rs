@@ -1,5 +1,12 @@
 mod dict;
+mod vocab;
 pub use dict::{DictError, DictFreqBadge, DictInfo, DictLookupGroup, DictSense, DictionaryEngine};
+pub use vocab::{
+    AnalyzedCharRow, AnalyzedNameRow, AnalyzedSectionRow, AnalyzedWordRow, BookAnalysisReport,
+    BookAnalysisSession, CurriculumKind, CurriculumLevelMeta, HighlightSpan, KnownWordEntry,
+    PinyinToneSpan, VocabMatcher, VocabSnapshotInput, WordKnowledgeStatus, curriculum_level_metas,
+    fold_chinese_t2s, parse_imported_word_list, pinyin_tone_spans, word_level_badges,
+};
 
 use hanstat_reading_core::epub::Epub;
 use hanstat_reading_core::extract::{EncodingChoice, LanguageChoice};
@@ -346,6 +353,37 @@ impl ReaderBook {
 }
 
 impl ReaderBook {
+    pub(crate) fn extract_all_chapters_for_analysis(&self) -> Vec<(u32, String, String)> {
+        let mut titles: Vec<Option<String>> = vec![None; self.epub.spine.len()];
+        for entry in &self.epub.toc {
+            if let Some(slot) = titles.get_mut(entry.spine)
+                && slot.is_none()
+                && !entry.label.trim().is_empty()
+            {
+                *slot = Some(entry.label.trim().to_owned());
+            }
+        }
+        let mut sheets = SheetCache::default();
+        self.epub
+            .spine
+            .iter()
+            .enumerate()
+            .map(|(idx, path)| {
+                let chapter = tree::build(&self.epub, path, &mut sheets);
+                let text: String = chapter
+                    .chars
+                    .iter()
+                    .copied()
+                    .filter(|&c| c != '\0')
+                    .collect();
+                let title = titles[idx]
+                    .clone()
+                    .unwrap_or_else(|| format!("Chapter {}", idx + 1));
+                (idx as u32, title, text)
+            })
+            .collect()
+    }
+
     fn with_chapter<T>(
         &self,
         spine: u32,

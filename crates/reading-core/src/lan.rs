@@ -11,6 +11,8 @@ pub const MAX_BOOKS: usize = 500;
 pub const MAX_SAVED_ITEMS_PER_BOOK: usize = 2_000;
 pub const MAX_SYNC_SESSIONS: usize = 5_000;
 pub const MAX_DICTIONARIES: usize = 200;
+pub const MAX_VOCAB_WORDS: usize = 25_000;
+pub const MAX_VOCAB_LISTS: usize = 50;
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -126,6 +128,60 @@ pub struct DictionaryConfig {
     pub enabled_titles: Vec<String>,
 }
 
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+pub struct VocabularyListSync {
+    pub name: String,
+    #[serde(default)]
+    pub korean: bool,
+    #[serde(default)]
+    pub words: Vec<String>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+pub struct VocabularyConfig {
+    #[serde(default)]
+    pub hsk2025: Vec<u8>,
+    #[serde(default)]
+    pub hsk2021: Vec<u8>,
+    #[serde(default)]
+    pub hsk2: Vec<u8>,
+    #[serde(default)]
+    pub tocfl: Vec<u8>,
+    #[serde(default)]
+    pub korean_levels: Vec<u8>,
+    #[serde(default)]
+    pub marked_zh: Vec<String>,
+    #[serde(default)]
+    pub unknown_zh: Vec<String>,
+    #[serde(default)]
+    pub names_zh: Vec<String>,
+    #[serde(default)]
+    pub marked_ko: Vec<String>,
+    #[serde(default)]
+    pub unknown_ko: Vec<String>,
+    #[serde(default)]
+    pub names_ko: Vec<String>,
+    #[serde(default)]
+    pub lists: Vec<VocabularyListSync>,
+}
+
+impl VocabularyConfig {
+    pub fn any(&self) -> bool {
+        !self.hsk2025.is_empty()
+            || !self.hsk2021.is_empty()
+            || !self.hsk2.is_empty()
+            || !self.tocfl.is_empty()
+            || !self.korean_levels.is_empty()
+            || !self.marked_zh.is_empty()
+            || !self.unknown_zh.is_empty()
+            || !self.names_zh.is_empty()
+            || !self.marked_ko.is_empty()
+            || !self.unknown_ko.is_empty()
+            || !self.names_ko.is_empty()
+            || !self.lists.is_empty()
+    }
+}
+
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct SavedItem {
     pub id: String,
@@ -169,6 +225,8 @@ pub struct PortableSettings {
     pub theme: Option<ThemeSettings>,
     #[serde(default)]
     pub dictionaries: Option<DictionaryConfig>,
+    #[serde(default)]
+    pub vocabulary: Option<VocabularyConfig>,
 }
 
 impl PortableSettings {
@@ -177,6 +235,7 @@ impl PortableSettings {
             || self.typography.is_some()
             || self.theme.is_some()
             || self.dictionaries.is_some()
+            || self.vocabulary.is_some()
     }
 }
 
@@ -192,11 +251,18 @@ pub struct SettingsChoice {
     pub dict_order: bool,
     #[serde(default)]
     pub dict_enabled: bool,
+    #[serde(default)]
+    pub vocabulary: bool,
 }
 
 impl SettingsChoice {
     pub fn any(self) -> bool {
-        self.direction || self.typography || self.theme || self.dict_order || self.dict_enabled
+        self.direction
+            || self.typography
+            || self.theme
+            || self.dict_order
+            || self.dict_enabled
+            || self.vocabulary
     }
 
     pub fn count(self) -> usize {
@@ -204,6 +270,7 @@ impl SettingsChoice {
             + usize::from(self.typography)
             + usize::from(self.theme)
             + usize::from(self.dict_order || self.dict_enabled)
+            + usize::from(self.vocabulary)
     }
 
     pub fn within(self, allowed: Self) -> bool {
@@ -212,6 +279,7 @@ impl SettingsChoice {
             && (!self.theme || allowed.theme)
             && (!self.dict_order || allowed.dict_order)
             && (!self.dict_enabled || allowed.dict_enabled)
+            && (!self.vocabulary || allowed.vocabulary)
     }
 }
 
@@ -281,6 +349,37 @@ pub fn validate_settings(settings: &PortableSettings) -> Result<(), &'static str
     {
         return Err("The peer sent an invalid dictionary configuration.");
     }
+    if let Some(vocab) = &settings.vocabulary {
+        if vocab.lists.len() > MAX_VOCAB_LISTS {
+            return Err("Too many vocabulary lists in this transfer.");
+        }
+        let total_words = vocab.marked_zh.len()
+            + vocab.unknown_zh.len()
+            + vocab.names_zh.len()
+            + vocab.marked_ko.len()
+            + vocab.unknown_ko.len()
+            + vocab.names_ko.len()
+            + vocab.lists.iter().map(|l| l.words.len()).sum::<usize>();
+        if total_words > MAX_VOCAB_WORDS {
+            return Err("Too many vocabulary entries in this transfer.");
+        }
+        let bad_word = vocab
+            .marked_zh
+            .iter()
+            .chain(&vocab.unknown_zh)
+            .chain(&vocab.names_zh)
+            .chain(&vocab.marked_ko)
+            .chain(&vocab.unknown_ko)
+            .chain(&vocab.names_ko)
+            .chain(vocab.lists.iter().flat_map(|l| l.words.iter()))
+            .any(|w| w.trim().is_empty() || w.len() > 128 || w.chars().any(char::is_control));
+        let bad_list = vocab.lists.iter().any(|l| {
+            l.name.trim().is_empty() || l.name.len() > 256 || l.name.chars().any(char::is_control)
+        });
+        if bad_word || bad_list {
+            return Err("The peer sent invalid vocabulary data.");
+        }
+    }
     Ok(())
 }
 
@@ -292,6 +391,7 @@ pub fn select_settings(
         || (pick.typography && offered.typography.is_none())
         || (pick.theme && offered.theme.is_none())
         || ((pick.dict_order || pick.dict_enabled) && offered.dictionaries.is_none())
+        || (pick.vocabulary && offered.vocabulary.is_none())
     {
         return Err("The peer requested settings outside the offer.");
     }
@@ -524,6 +624,7 @@ mod tests {
                 ordered_titles: vec!["CC-CEDICT".into(), "汉语大词典".into()],
                 enabled_titles: vec!["CC-CEDICT".into()],
             }),
+            vocabulary: None,
         };
         assert!(validate_settings(&valid).is_ok());
         assert!(
@@ -535,6 +636,7 @@ mod tests {
                     theme: false,
                     dict_order: true,
                     dict_enabled: false,
+                    vocabulary: false,
                 }
             )
             .is_ok()
@@ -545,6 +647,7 @@ mod tests {
             typography: None,
             theme: None,
             dictionaries: None,
+            vocabulary: None,
         };
         assert!(
             select_settings(
@@ -555,6 +658,7 @@ mod tests {
                     theme: false,
                     dict_order: false,
                     dict_enabled: false,
+                    vocabulary: false,
                 }
             )
             .is_err()
@@ -712,5 +816,44 @@ mod tests {
         assert!(validate_sessions(std::slice::from_ref(&sess)).is_ok());
         // Duplicate session IDs must be rejected.
         assert!(validate_sessions(&[sess.clone(), sess]).is_err());
+    }
+
+    #[test]
+    fn vocabulary_settings_validate_and_select() {
+        let mut settings = PortableSettings {
+            vocabulary: Some(VocabularyConfig {
+                hsk2025: vec![1, 2],
+                marked_zh: vec!["渡口".into()],
+                lists: vec![VocabularyListSync {
+                    name: "Travel".into(),
+                    korean: false,
+                    words: vec!["灯笼".into()],
+                }],
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        assert!(validate_settings(&settings).is_ok());
+        assert!(
+            select_settings(
+                &settings,
+                SettingsChoice {
+                    vocabulary: true,
+                    ..Default::default()
+                }
+            )
+            .is_ok()
+        );
+        settings.vocabulary = None;
+        assert!(
+            select_settings(
+                &settings,
+                SettingsChoice {
+                    vocabulary: true,
+                    ..Default::default()
+                }
+            )
+            .is_err()
+        );
     }
 }

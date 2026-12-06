@@ -29,15 +29,15 @@ internal data class ParagraphLayout(
 /** UTF-16 boundaries taken from the same source string as the Rust chapter tree. */
 internal class ImportedChapter(
     val starts: List<Int>,
-    text: String,
+    val raw: String,
     val illustration: Bitmap?,
     val illustrations: List<ChapterIllustration> = emptyList(),
     val rules: List<Int> = emptyList(),
     val paragraphStyles: Map<Int, ParagraphLayout> = emptyMap(),
 ) {
-    private val sourceLength = text.length
+    private val sourceLength = raw.length
     // At and beyond each low surrogate, the UTF-16 offset exceeds the Rust offset by one.
-    private val lowSurrogates = text.indices.filter { text[it].isLowSurrogate() }.toIntArray()
+    private val lowSurrogates = raw.indices.filter { raw[it].isLowSurrogate() }.toIntArray()
 
     fun sourceOffset(utf16: Int): UInt {
         val offset = utf16.coerceIn(0, sourceLength)

@@ -1,16 +1,19 @@
 package io.github.caocaochan.hanstat
 
+import android.content.SharedPreferences
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.core.content.edit
+import io.github.caocaochan.hanstat.readerbridge.HighlightSpan
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 
 internal enum class VocabularyHighlightMode(val label: String) {
-    Off("Off"), Unknown("Unknown words"), Anki("Sample Anki status"),
+    Off("Off"), Unknown("Unknown words"), Anki("Anki status"),
 }
 
 internal enum class VocabularyDecoration(val label: String, val wireName: String) {
@@ -18,7 +21,11 @@ internal enum class VocabularyDecoration(val label: String, val wireName: String
 }
 
 internal enum class VocabularyMark(val wireName: String) {
-    Unseen("yedu-vocab-unseen"), Card("yedu-vocab-card"), Known("yedu-vocab-known"),
+    Unseen("yedu-vocab-unseen"),
+    New("yedu-vocab-new"),
+    Learning("yedu-vocab-learning"),
+    Young("yedu-vocab-young"),
+    Mature("yedu-vocab-mature"),
 }
 
 internal data class VocabularyOverlay(
@@ -28,10 +35,30 @@ internal data class VocabularyOverlay(
 
 private data class MarkedWord(val term: String, val mark: VocabularyMark)
 private data class ChapterMarks(
-    val chapter: ReaderChapter,
-    val words: List<MarkedWord>,
+    val key: Any,
     val ranges: Map<VocabularyMark, List<IntRange>>,
 )
+
+internal fun loadVocabHighlightMode(prefs: SharedPreferences): VocabularyHighlightMode {
+    val name = prefs.getString("vocab_highlight_mode", null)
+    return VocabularyHighlightMode.entries.firstOrNull { it.name == name } ?: VocabularyHighlightMode.Off
+}
+
+internal fun loadVocabHighlightDecoration(prefs: SharedPreferences): VocabularyDecoration {
+    val name = prefs.getString("vocab_highlight_decoration", null)
+    return VocabularyDecoration.entries.firstOrNull { it.name == name } ?: VocabularyDecoration.Underline
+}
+
+internal fun saveVocabHighlightPrefs(
+    prefs: SharedPreferences,
+    mode: VocabularyHighlightMode,
+    decoration: VocabularyDecoration,
+) {
+    prefs.edit {
+        putString("vocab_highlight_mode", mode.name)
+        putString("vocab_highlight_decoration", decoration.name)
+    }
+}
 
 @Composable
 internal fun VocabularyHighlightPanel(
@@ -58,11 +85,16 @@ internal fun vocabularyOverlay(
     language: BookLanguage,
     mode: VocabularyHighlightMode,
     decoration: VocabularyDecoration,
+    vocabVersion: Int,
+    highlightChapter: (suspend (String, Boolean, VocabularyHighlightMode) -> List<HighlightSpan>)?,
     known: Set<String>,
     cards: List<PreviewAnkiCard>,
     page: ReaderPage?,
+    continuous: Boolean = false,
 ): VocabularyOverlay {
-    val words = remember(language, mode, known, cards) {
+    val useRust = chapter.source != null && highlightChapter != null
+    val fallbackWords = remember(useRust, language, mode, known, cards) {
+        if (useRust) return@remember emptyList()
         val cardWords = cards.mapTo(hashSetOf()) { it.front }
         when (mode) {
             VocabularyHighlightMode.Off -> emptyList()
@@ -70,27 +102,73 @@ internal fun vocabularyOverlay(
                 .map { MarkedWord(it.term, VocabularyMark.Unseen) }
             VocabularyHighlightMode.Anki -> PreviewWords.filter { it.language == language }.map { word ->
                 val mark = when {
-                    word.id in known -> VocabularyMark.Known
-                    word.term in cardWords -> VocabularyMark.Card
+                    word.id in known -> VocabularyMark.Young
+                    word.term in cardWords -> VocabularyMark.New
                     else -> VocabularyMark.Unseen
                 }
                 MarkedWord(word.term, mark)
             }
         }.sortedByDescending { it.term.length }
     }
-    val marks by produceState<ChapterMarks?>(null, chapter, words) {
-        value = if (words.isEmpty()) null else withContext(Dispatchers.Default) {
-            ChapterMarks(chapter, words, chapter.markWords(words))
+    val key: Any = remember(chapter, mode, vocabVersion, useRust, fallbackWords) {
+        if (useRust) Triple(chapter, mode, vocabVersion) else Pair(chapter, fallbackWords)
+    }
+    val marks by produceState<ChapterMarks?>(null, key) {
+        if (mode == VocabularyHighlightMode.Off) {
+            value = null
+            return@produceState
+        }
+        value = if (useRust) {
+            val rawText = chapter.source.raw
+            if (rawText.isEmpty()) {
+                null
+            } else {
+                val spans = highlightChapter.invoke(rawText, language == BookLanguage.Korean, mode)
+                ChapterMarks(key, groupHighlightSpans(spans))
+            }
+        } else if (fallbackWords.isEmpty()) {
+            null
+        } else {
+            withContext(Dispatchers.Default) {
+                ChapterMarks(key, chapter.markWords(fallbackWords))
+            }
         }
     }
-    return remember(chapter, words, marks, page, decoration) {
-        val ranges = marks?.takeIf { it.chapter == chapter && it.words == words }?.ranges
-        if (page == null || ranges == null) VocabularyOverlay(decoration)
-        else VocabularyOverlay(decoration, ranges.mapValues { (_, spans) ->
+    return remember(key, marks, page, decoration, continuous) {
+        val ranges = marks?.takeIf { it.key == key }?.ranges
+        if (ranges == null || ranges.isEmpty()) {
+            VocabularyOverlay(decoration)
+        } else if (continuous || page == null) {
+            // In continuous scroll mode, NativePageView binary-searches the chapter's
+            // sorted spans directly per visible line so scroll doesn't re-filter.
+            VocabularyOverlay(decoration, ranges)
+        } else {
             val after = page.next ?: Int.MAX_VALUE
-            spans.filter { it.first < after && it.last >= page.start }
-        })
+            VocabularyOverlay(decoration, ranges.mapValues { (_, spans) ->
+                spans.filter { it.first < after && it.last >= page.start }
+            }.filterValues { it.isNotEmpty() })
+        }
     }
+}
+
+private fun groupHighlightSpans(spans: List<HighlightSpan>): Map<VocabularyMark, List<IntRange>> {
+    if (spans.isEmpty()) return emptyMap()
+    val grouped = HashMap<VocabularyMark, MutableList<IntRange>>(4)
+    for (span in spans) {
+        val start = span.start.toInt()
+        val endExclusive = span.end.toInt()
+        if (endExclusive <= start) continue
+        val mark = when (span.status.toInt()) {
+            0 -> VocabularyMark.Unseen
+            1 -> VocabularyMark.New
+            2 -> VocabularyMark.Learning
+            3 -> VocabularyMark.Young
+            // Mature cards stay unhighlighted by default (matches desktop MarkSettings default).
+            else -> continue
+        }
+        grouped.getOrPut(mark, ::ArrayList).add(start until endExclusive)
+    }
+    return grouped
 }
 
 private suspend fun ReaderChapter.markWords(words: List<MarkedWord>): Map<VocabularyMark, List<IntRange>> {
@@ -111,5 +189,5 @@ private suspend fun ReaderChapter.markWords(words: List<MarkedWord>): Map<Vocabu
             }
         }
     }
-    return ranges
+    return ranges.mapValues { (_, list) -> list.sortedBy { it.first } }
 }

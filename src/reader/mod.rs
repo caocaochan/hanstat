@@ -400,6 +400,7 @@ pub(crate) fn portable_settings(
         typography,
         theme,
         dictionaries: None,
+        vocabulary: None,
     }
 }
 

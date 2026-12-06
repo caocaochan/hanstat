@@ -427,6 +427,11 @@ fn exchange(
         dictionaries: (plan.upload_settings.dict_order || plan.upload_settings.dict_enabled)
             .then_some(proposal.upload_settings.dictionaries)
             .flatten(),
+        vocabulary: plan
+            .upload_settings
+            .vocabulary
+            .then_some(proposal.upload_settings.vocabulary)
+            .flatten(),
     };
     let incoming_sessions = if plan.upload_sessions {
         proposal.upload_sessions
@@ -788,6 +793,7 @@ mod tests {
                 ordered_titles: vec!["CC-CEDICT".into(), "汉语大词典".into()],
                 enabled_titles: vec!["CC-CEDICT".into()],
             }),
+            vocabulary: None,
         };
 
         let desktop_sessions = vec![SyncSession {
@@ -939,6 +945,7 @@ mod tests {
                     theme: false,
                     dict_order: true,
                     dict_enabled: false,
+                    vocabulary: false,
                 },
                 upload_settings: PortableSettings {
                     direction: None,
@@ -950,6 +957,7 @@ mod tests {
                         ink: "#1b1b1b".into(),
                     }),
                     dictionaries: None,
+                    vocabulary: None,
                 },
                 download_sessions: true,
                 upload_sessions: vec![SyncSession {
@@ -993,6 +1001,7 @@ mod tests {
                     theme: false,
                     dict_order: true,
                     dict_enabled: false,
+                    vocabulary: false,
                 },
                 sessions: 1,
                 errors: Vec::new(),
@@ -1032,6 +1041,7 @@ mod tests {
                             theme: true,
                             dict_order: false,
                             dict_enabled: false,
+                            vocabulary: false,
                         },
                         download_sessions: proposal.download_sessions,
                         upload_sessions: !proposal.upload_sessions.is_empty(),
@@ -1069,6 +1079,7 @@ mod tests {
                                 theme: true,
                                 dict_order: false,
                                 dict_enabled: false,
+                                vocabulary: false,
                             },
                             sessions: 1,
                             errors: Vec::new(),

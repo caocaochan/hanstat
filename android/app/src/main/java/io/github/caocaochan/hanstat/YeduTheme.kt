@@ -32,10 +32,22 @@ internal data class YeduPalette(
     val teal: Color,
     val mauve: Color,
     val red: Color,
+    val peach: Color = if (dark) Color(0xFFFAB387) else Color(0xFFAD4810),
+    val yellow: Color = if (dark) Color(0xFFF9E2AF) else Color(0xFFDF8E1D),
+    val green: Color = if (dark) Color(0xFFA6E3A1) else Color(0xFF327526),
 ) {
     // Latte's Blue and Teal work for icons and graphics. Use Text for small labels.
     val accentText: Color get() = if (dark) accent else text
     val tealText: Color get() = if (dark) teal else text
+
+    /** Pinyin tone colours 1–4 and neutral (index 0..4), matching desktop src/reader/popup.rs. */
+    fun toneColor(tone: Int): Color = when (tone) {
+        1 -> red
+        2 -> peach
+        3 -> green
+        4 -> if (dark) accent else Color(0xFF1D5EE1)
+        else -> muted
+    }
 }
 
 // Color tokens from https://catppuccin.com/palette/. Contrast comes from role choices.

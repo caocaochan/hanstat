@@ -63,6 +63,9 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.hideFromAccessibility
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
@@ -70,7 +73,11 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
+import io.github.caocaochan.hanstat.readerbridge.HighlightSpan
 import io.github.caocaochan.hanstat.readerbridge.SourcePosition
+import io.github.caocaochan.hanstat.readerbridge.WordKnowledgeStatus
+import io.github.caocaochan.hanstat.readerbridge.pinyinToneSpans
+import io.github.caocaochan.hanstat.readerbridge.wordLevelBadges
 import java.time.LocalDate
 import java.util.UUID
 import kotlinx.coroutines.CancellationException
@@ -120,9 +127,14 @@ internal fun ReaderScreen(
     knownWords: Set<String>,
     onKnownWord: (PreviewWord, Boolean) -> Unit,
     cards: List<PreviewAnkiCard>,
-    ankiAccess: AnkiPreviewAccess,
-    onAnkiAccess: (AnkiPreviewAccess) -> Unit,
-    onAddCard: (PreviewAnkiCard) -> Unit,
+    vocabVersion: Int = 0,
+    ankiState: AnkiDroidState = AnkiDroidState(),
+    onRefreshAnki: () -> Unit = {},
+    onCheckAnkiDuplicate: suspend (String) -> Boolean = { false },
+    onAddAnkiNote: suspend (String, String, String) -> AnkiAddResult = { _, _, _ -> AnkiAddResult.Failed("Not connected") },
+    wordKnowledgeStatus: (String, Boolean) -> WordKnowledgeStatus = { _, _ -> WordKnowledgeStatus.UNKNOWN },
+    onSetWordKnown: (String, Boolean, Boolean) -> Unit = { _, _, _ -> },
+    highlightChapter: (suspend (String, Boolean, VocabularyHighlightMode) -> List<HighlightSpan>)? = null,
     onFullscreen: (Boolean) -> Unit,
     onTapToToggle: (Boolean) -> Unit,
     onBack: () -> Unit,
@@ -141,8 +153,9 @@ internal fun ReaderScreen(
     var matchLength by rememberSaveable { mutableStateOf(0) }
     var panel by rememberSaveable { mutableStateOf<ReaderPanel?>(null) }
     var layout by rememberSaveable(stateSaver = ReaderLayoutSaver) { mutableStateOf(initialDisplay?.layout ?: ReaderLayout(vertical = defaultVertical)) }
-    var vocabMode by rememberSaveable { mutableStateOf(VocabularyHighlightMode.Off) }
-    var vocabDecoration by rememberSaveable { mutableStateOf(VocabularyDecoration.Underline) }
+    val readerPrefs = remember(context) { context.getSharedPreferences("reader", Context.MODE_PRIVATE) }
+    var vocabMode by rememberSaveable { mutableStateOf(loadVocabHighlightMode(readerPrefs)) }
+    var vocabDecoration by rememberSaveable { mutableStateOf(loadVocabHighlightDecoration(readerPrefs)) }
     var theme by rememberSaveable { mutableStateOf(initialDisplay?.theme ?: ReaderTheme.FollowApp) }
     var pageColor by rememberSaveable { mutableStateOf(initialDisplay?.paper ?: "#F6EEE3") }
     var textColor by rememberSaveable { mutableStateOf(initialDisplay?.ink ?: "#302723") }
@@ -160,6 +173,8 @@ internal fun ReaderScreen(
     var quoteChapter by rememberSaveable { mutableStateOf("") }
     var quoteOptions by rememberSaveable { mutableStateOf(QuoteOptions()) }
     var cardText by rememberSaveable { mutableStateOf("") }
+    var cardMeaning by rememberSaveable { mutableStateOf("") }
+    var cardSentence by rememberSaveable { mutableStateOf("") }
     var cardReturn by rememberSaveable { mutableStateOf(ReaderPanel.Selection) }
     var selectedText by rememberSaveable { mutableStateOf("") }
     var selectionPosition by rememberSaveable(stateSaver = PositionSaver) { mutableStateOf<ReaderPosition?>(null) }
@@ -290,7 +305,18 @@ internal fun ReaderScreen(
         LiveScrollState(topOffset = visible.offset, bottomOffset = visible.offset)
     }
     var scrollSaveSeq by remember { mutableIntStateOf(0) }
-    val wordMarks = vocabularyOverlay(entry, book.language, vocabMode, vocabDecoration, knownWords, cards, page)
+    val wordMarks = vocabularyOverlay(
+        chapter = entry,
+        language = book.language,
+        mode = vocabMode,
+        decoration = vocabDecoration,
+        vocabVersion = vocabVersion,
+        highlightChapter = highlightChapter,
+        known = knownWords,
+        cards = cards,
+        page = page,
+        continuous = isContinuous,
+    )
     val startOfPage = visible.copy(
         offset = if (isContinuous) (viewportController.currentScrollOffset() ?: liveScroll.topOffset) else (page?.start ?: visible.offset),
     )
@@ -498,9 +524,12 @@ internal fun ReaderScreen(
         quoteReturn = from
         panel = ReaderPanel.Quote
     }
-    val openAnkiCard: (String, ReaderPanel) -> Unit = { text, from ->
+    val openAnkiCard: (String, String, ReaderPanel) -> Unit = { text, meaning, from ->
         cardText = text
+        cardMeaning = meaning
+        cardSentence = selectionPosition?.let { extractSurroundingSentence(entry, it.offset) }.orEmpty()
         cardReturn = from
+        onRefreshAnki()
         panel = ReaderPanel.Anki
     }
     val openNovelCard: (Int) -> Unit = { index ->
@@ -899,10 +928,19 @@ internal fun ReaderScreen(
                     ReadingAppearancePanel(
                         layout, { layout = it; saveDisplay() }, theme, { panel = ReaderPanel.Theme }, tapToToggle, onTapToToggle,
                     )
-                    if (native == null) ActionRow("Vocabulary highlighting", vocabMode.label) { panel = ReaderPanel.VocabularyHighlights }
+                    ActionRow("Vocabulary highlighting", vocabMode.label) { panel = ReaderPanel.VocabularyHighlights }
                 }
                 ReaderPanel.VocabularyHighlights -> VocabularyHighlightPanel(
-                    vocabMode, vocabDecoration, { vocabMode = it }, { vocabDecoration = it },
+                    vocabMode,
+                    vocabDecoration,
+                    onMode = {
+                        vocabMode = it
+                        saveVocabHighlightPrefs(readerPrefs, it, vocabDecoration)
+                    },
+                    onDecoration = {
+                        vocabDecoration = it
+                        saveVocabHighlightPrefs(readerPrefs, vocabMode, it)
+                    },
                 ) { panel = ReaderPanel.Appearance }
                 ReaderPanel.Theme -> ReaderThemePanel(
                     theme, pageColor, textColor, entry.paragraphs.firstOrNull()?.take(65) ?: entry.title, { theme = it; saveDisplay() },
@@ -1000,8 +1038,8 @@ internal fun ReaderScreen(
                         ActionRow("Export quote", glyph = Glyph.Export) {
                             openQuote(selectedText, location, ReaderPanel.Selection)
                         }
+                        ActionRow("Create Anki card") { openAnkiCard(selectedText, "", ReaderPanel.Selection) }
                         if (native == null) {
-                            ActionRow("Create Anki card") { openAnkiCard(selectedText, ReaderPanel.Selection) }
                             if (entry.paragraphs.isNotEmpty()) {
                                 ActionRow("Read aloud from here", glyph = Glyph.Play) { openMode(ReaderPanel.Playback, location) }
                                 ActionRow("Translate sentence") { openMode(ReaderPanel.Translation, location) }
@@ -1034,7 +1072,27 @@ internal fun ReaderScreen(
                     when {
                         groups == null -> Text("Looking up…", color = p.muted)
                         groups.isNotEmpty() -> {
+                            val isKorean = book.language == BookLanguage.Korean
                             groups.forEach { group ->
+                                val status = remember(group.term, isKorean, vocabVersion) {
+                                    wordKnowledgeStatus(group.term, isKorean)
+                                }
+                                val isKnown = status == WordKnowledgeStatus.KNOWN_LISTED ||
+                                    status == WordKnowledgeStatus.ANKI_YOUNG ||
+                                    status == WordKnowledgeStatus.ANKI_MATURE
+                                val badges = remember(group.term, isKorean) {
+                                    wordLevelBadges(group.term, isKorean)
+                                }
+                                val meaningSummary = remember(group) {
+                                    buildString {
+                                        if (group.readings.isNotEmpty()) {
+                                            append(group.readings.joinToString(" · "))
+                                            append("\n")
+                                        }
+                                        val firstGlosses = group.senses.firstOrNull()?.glosses?.take(3).orEmpty()
+                                        append(firstGlosses.joinToString("; "))
+                                    }.trim()
+                                }
                                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                     Row(
                                         Modifier.fillMaxWidth(),
@@ -1043,11 +1101,50 @@ internal fun ReaderScreen(
                                     ) {
                                         Text(group.term, style = MaterialTheme.typography.titleMedium)
                                         if (group.readings.isNotEmpty()) {
+                                            if (!isKorean) {
+                                                val colored = remember(group.term, group.readings, p) {
+                                                    toneColoredReadings(group.readings, group.term, p)
+                                                }
+                                                Text(colored, style = MaterialTheme.typography.bodyMedium)
+                                            } else {
+                                                Text(
+                                                    group.readings.joinToString(" · "),
+                                                    style = MaterialTheme.typography.bodyMedium,
+                                                    color = p.accentText,
+                                                )
+                                            }
+                                        }
+                                    }
+                                    Row(
+                                        Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    ) {
+                                        val metaBadges = buildList {
+                                            addAll(badges)
+                                            when (status) {
+                                                WordKnowledgeStatus.ANKI_MATURE -> add("Anki Mature")
+                                                WordKnowledgeStatus.ANKI_YOUNG -> add("Anki Young")
+                                                WordKnowledgeStatus.ANKI_LEARNING -> add("Anki Learning")
+                                                WordKnowledgeStatus.ANKI_NEW -> add("Anki New")
+                                                else -> Unit
+                                            }
+                                        }
+                                        if (metaBadges.isNotEmpty()) {
                                             Text(
-                                                group.readings.joinToString(" · "),
-                                                style = MaterialTheme.typography.bodyMedium,
+                                                metaBadges.joinToString(" · "),
+                                                modifier = Modifier.weight(1f),
+                                                style = MaterialTheme.typography.labelSmall,
                                                 color = p.accentText,
                                             )
+                                        } else {
+                                            Box(Modifier.weight(1f))
+                                        }
+                                        TextButton(onClick = { onSetWordKnown(group.term, isKorean, !isKnown) }) {
+                                            Text(if (isKnown) "✓ Known" else "Mark known")
+                                        }
+                                        TextButton(onClick = { openAnkiCard(group.term, meaningSummary, ReaderPanel.Lookup) }) {
+                                            Text("+ Anki")
                                         }
                                     }
                                     if (group.freqs.isNotEmpty()) {
@@ -1127,7 +1224,7 @@ internal fun ReaderScreen(
                             ActionRow("Export quote", glyph = Glyph.Export) {
                                 openQuote(text, item.position, ReaderPanel.SavedItem)
                             }
-                            if (native == null) ActionRow("Create Anki card") { openAnkiCard(text, ReaderPanel.SavedItem) }
+                            ActionRow("Create Anki card") { openAnkiCard(text, item.note, ReaderPanel.SavedItem) }
                         }
                     }
                 }
@@ -1167,7 +1264,16 @@ internal fun ReaderScreen(
                 ReaderPanel.Quote -> QuoteExportPanel(
                     quoteText, book, quoteChapter, pagePalette, layout, quoteOptions, { quoteOptions = it },
                 ) { panel = quoteReturn }
-                ReaderPanel.Anki -> AnkiCardPreview(cardText, book, cards, ankiAccess, onAnkiAccess, onAddCard) { panel = cardReturn }
+                ReaderPanel.Anki -> AnkiDroidCardSheet(
+                    initialWord = cardText,
+                    initialMeaning = cardMeaning,
+                    initialSentence = cardSentence,
+                    anki = ankiState,
+                    onRefreshAnki = onRefreshAnki,
+                    onCheckDuplicate = onCheckAnkiDuplicate,
+                    onAddNote = onAddAnkiNote,
+                    onBack = { panel = cardReturn },
+                )
                 ReaderPanel.Novel -> sentences.getOrNull(novelIndex)?.let { sentence ->
                     VisualNovelCard(
                         sentence, book.chapters[sentence.position.chapter].title, novelIndex, sentences.size,
@@ -1273,4 +1379,64 @@ internal fun countChapterCharsInRange(
         }
     }
     return counted
+}
+
+private fun toneColoredReadings(
+    readings: List<String>,
+    headword: String,
+    palette: YeduPalette,
+): AnnotatedString = buildAnnotatedString {
+    readings.forEachIndexed { idx, reading ->
+        if (idx > 0) {
+            pushStyle(SpanStyle(color = palette.muted))
+            append(" · ")
+            pop()
+        }
+        val spans = pinyinToneSpans(reading, headword)
+        if (spans.isEmpty()) {
+            pushStyle(SpanStyle(color = palette.accentText))
+            append(reading)
+            pop()
+        } else {
+            var cursor = 0
+            for (span in spans) {
+                val start = span.start.toInt().coerceIn(cursor, reading.length)
+                val end = span.end.toInt().coerceIn(start, reading.length)
+                if (start > cursor) {
+                    pushStyle(SpanStyle(color = palette.muted))
+                    append(reading.substring(cursor, start))
+                    pop()
+                }
+                if (end > start) {
+                    pushStyle(SpanStyle(color = palette.toneColor(span.tone.toInt())))
+                    append(reading.substring(start, end))
+                    pop()
+                }
+                cursor = end
+            }
+            if (cursor < reading.length) {
+                pushStyle(SpanStyle(color = palette.muted))
+                append(reading.substring(cursor))
+                pop()
+            }
+        }
+    }
+}
+
+private fun extractSurroundingSentence(chapter: ReaderChapter, offset: Int): String {
+    var result = ""
+    chapter.forEachParagraph { _, pStart, paragraph ->
+        if (result.isNotEmpty()) return@forEachParagraph
+        val pEnd = pStart + paragraph.length
+        if (offset in pStart..pEnd) {
+            val rel = (offset - pStart).coerceIn(0, paragraph.length)
+            var start = rel
+            while (start > 0 && paragraph[start - 1] !in "。！？!?…\n") start--
+            var end = rel
+            while (end < paragraph.length && paragraph[end] !in "。！？!?…\n") end++
+            if (end < paragraph.length && paragraph[end] in "。！？!?…") end++
+            result = paragraph.substring(start, end).trim()
+        }
+    }
+    return result
 }

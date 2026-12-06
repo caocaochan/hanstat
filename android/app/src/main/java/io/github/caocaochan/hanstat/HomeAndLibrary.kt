@@ -279,8 +279,7 @@ internal fun BookScreen(
         }
         item { Button(onRead, Modifier.fillMaxWidth(), shape = RoundedCornerShape(12.dp)) { Text("Continue reading") } }
         item {
-            if (book.imported == null) SectionHeading("Overview", "Analysis", onAnalysis)
-            else SectionHeading("Overview")
+            SectionHeading("Overview", "Analysis", onAnalysis)
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 if (book.imported == null) Metric(book.coverage, "Vocabulary coverage", Modifier.weight(1f), p.tealText)
                 Metric("${book.progress}%", "Book progress", Modifier.weight(1f))

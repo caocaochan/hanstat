@@ -60,6 +60,7 @@ pub(crate) struct Dialog {
     share_theme: bool,
     share_dict_order: bool,
     share_dict_enabled: bool,
+    share_vocabulary: bool,
     share_sessions: bool,
     search: String,
     offered: Vec<Offer>,
@@ -114,6 +115,7 @@ impl Dialog {
             share_theme: false,
             share_dict_order: true,
             share_dict_enabled: false,
+            share_vocabulary: true,
             share_sessions: true,
             search: String::new(),
             offered: Vec::new(),
@@ -224,10 +226,14 @@ impl Dialog {
                 theme: self.share_theme,
                 dict_order: false,
                 dict_enabled: false,
+                vocabulary: false,
             },
         );
         if self.share_dict_order || self.share_dict_enabled {
             offered_settings.dictionaries = export_dictionary_config();
+        }
+        if self.share_vocabulary {
+            offered_settings.vocabulary = export_vocabulary_config(&app.known.settings);
         }
         let offered_sessions = if self.share_sessions {
             reading_stats::export_sync_sessions()
@@ -296,6 +302,7 @@ impl Dialog {
             dict_order: proposal.upload_settings.dictionaries.is_some()
                 && !proposal.download_settings.dict_order,
             dict_enabled: false,
+            vocabulary: proposal.upload_settings.vocabulary.is_some(),
         };
         let upload_sessions = !proposal.upload_sessions.is_empty();
         let selected = TransferPlan {
@@ -501,6 +508,13 @@ impl Dialog {
                             Err(error) => desktop.errors.push(error),
                         }
                     }
+                    if plan.upload_settings.vocabulary
+                        && let Some(vocab_cfg) = &settings.vocabulary
+                    {
+                        merge_vocabulary_config(&mut app.known.settings, vocab_cfg);
+                        app.known_changed(ctx);
+                        desktop.settings.vocabulary = true;
+                    }
                     if plan.upload_sessions && !sessions.is_empty() {
                         match reading_stats::merge_sync_sessions(&sessions) {
                             Ok(count) => desktop.sessions = count as u32,
@@ -627,6 +641,7 @@ impl Dialog {
                     ui.checkbox(&mut self.share_theme, "Active reader theme (stays local by default)");
                     ui.checkbox(&mut self.share_dict_order, "Dictionary list and order");
                     ui.checkbox(&mut self.share_dict_enabled, "Dictionary enablement (stays local by default)");
+                    ui.checkbox(&mut self.share_vocabulary, "Vocabulary, levels and known words");
                     ui.checkbox(&mut self.share_sessions, "Reading sessions (idempotent totals)");
                     let any_book_data = self.share_files
                         || self.share_shelf
@@ -727,12 +742,14 @@ impl Dialog {
                                     && !review.selected.download_settings.dict_order,
                                 dict_enabled: review.proposal.upload_settings.dictionaries.is_some()
                                     && !review.selected.download_settings.dict_enabled,
+                                vocabulary: review.proposal.upload_settings.vocabulary.is_some(),
                             };
                             review.selected.upload_settings.direction &= available.direction;
                             review.selected.upload_settings.typography &= available.typography;
                             review.selected.upload_settings.theme &= available.theme;
                             review.selected.upload_settings.dict_order &= available.dict_order;
                             review.selected.upload_settings.dict_enabled &= available.dict_enabled;
+                            review.selected.upload_settings.vocabulary &= available.vocabulary;
                             settings_row(
                                 ui,
                                 &mut review.selected.upload_settings,
@@ -978,7 +995,103 @@ fn settings_row(
                 );
             }
         }
+        if available.vocabulary
+            && let Some(vocab) = &settings.vocabulary
+        {
+            let count = vocab.marked_zh.len() + vocab.marked_ko.len() + vocab.lists.len();
+            let label = if count > 0 {
+                format!("Vocabulary & known words ({count} items)")
+            } else {
+                "Vocabulary & known words".to_owned()
+            };
+            ui.checkbox(&mut choice.vocabulary, label);
+        }
     });
+}
+
+fn export_vocabulary_config(known: &hanstat::known::Settings) -> Option<lan::VocabularyConfig> {
+    let mut lists = Vec::new();
+    for list in &known.lists {
+        lists.push(lan::VocabularyListSync {
+            name: list.name.clone(),
+            korean: false,
+            words: list.words.clone(),
+        });
+    }
+    for list in &known.korean.lists {
+        lists.push(lan::VocabularyListSync {
+            name: list.name.clone(),
+            korean: true,
+            words: list.words.clone(),
+        });
+    }
+    lists.truncate(lan::MAX_VOCAB_LISTS);
+    let cfg = lan::VocabularyConfig {
+        hsk2025: known.levels.clone(),
+        hsk2021: known.hsk2021.clone(),
+        hsk2: known.hsk2.clone(),
+        tocfl: known.tocfl.clone(),
+        korean_levels: known.korean.levels.clone(),
+        marked_zh: known.marked.clone(),
+        unknown_zh: known.unknown.clone(),
+        names_zh: Vec::new(),
+        marked_ko: known.korean.marked.clone(),
+        unknown_ko: known.korean.unknown.clone(),
+        names_ko: known.korean.names.clone(),
+        lists,
+    };
+    cfg.any().then_some(cfg)
+}
+
+fn merge_vocabulary_config(known: &mut hanstat::known::Settings, incoming: &lan::VocabularyConfig) {
+    fn union_u8(dst: &mut Vec<u8>, src: &[u8]) {
+        for &v in src {
+            if !dst.contains(&v) {
+                dst.push(v);
+            }
+        }
+        dst.sort_unstable();
+    }
+    fn union_str(dst: &mut Vec<String>, src: &[String]) {
+        let mut seen: std::collections::HashSet<String> = dst.iter().cloned().collect();
+        for w in src {
+            let t = w.trim();
+            if !t.is_empty() && seen.insert(t.to_owned()) {
+                dst.push(t.to_owned());
+            }
+        }
+    }
+    union_u8(&mut known.levels, &incoming.hsk2025);
+    union_u8(&mut known.hsk2021, &incoming.hsk2021);
+    union_u8(&mut known.hsk2, &incoming.hsk2);
+    union_u8(&mut known.tocfl, &incoming.tocfl);
+    union_u8(&mut known.korean.levels, &incoming.korean_levels);
+    union_str(&mut known.unknown, &incoming.unknown_zh);
+    union_str(&mut known.marked, &incoming.marked_zh);
+    known.marked.retain(|w| !known.unknown.contains(w));
+    union_str(&mut known.korean.unknown, &incoming.unknown_ko);
+    union_str(&mut known.korean.marked, &incoming.marked_ko);
+    known
+        .korean
+        .marked
+        .retain(|w| !known.korean.unknown.contains(w));
+    union_str(&mut known.korean.names, &incoming.names_ko);
+    for list in &incoming.lists {
+        let target = if list.korean {
+            &mut known.korean.lists
+        } else {
+            &mut known.lists
+        };
+        if let Some(existing) = target.iter_mut().find(|l| l.name == list.name) {
+            union_str(&mut existing.words, &list.words);
+        } else {
+            target.push(hanstat::known::WordList {
+                name: list.name.clone(),
+                path: PathBuf::new(),
+                words: list.words.clone(),
+            });
+        }
+    }
 }
 
 fn draw_qr(ui: &mut egui::Ui, qr: &qrcodegen::QrCode) {

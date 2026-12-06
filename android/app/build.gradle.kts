@@ -113,6 +113,8 @@ val nativeReader = tasks.register<BuildNativeReader>("buildNativeReader") {
         repo.file("Cargo.toml"), repo.file("Cargo.lock"),
         repo.dir("crates/android-reader"), repo.dir("crates/reading-core"),
         repo.file("data/TSCharacters.txt"), repo.file("data/STCharacters.txt"), repo.file("data/STPhrases.txt"),
+        repo.file("data/HSK30-2025.tsv"), repo.file("data/HSK30-2021.tsv"), repo.file("data/HSK20-2012.tsv"),
+        repo.file("data/TOCFL-2024.tsv"), repo.file("data/Korean-curriculum-words.tsv"),
     )
     ndkPath.set(providers.environmentVariable("YEDU_ANDROID_NDK").orElse(
         if (localNdk.isDirectory) providers.provider { localNdk.path }

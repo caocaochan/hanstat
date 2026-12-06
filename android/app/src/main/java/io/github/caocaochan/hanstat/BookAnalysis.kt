@@ -1,5 +1,9 @@
 package io.github.caocaochan.hanstat
 
+import android.content.ActivityNotFoundException
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -28,14 +32,22 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
+import io.github.caocaochan.hanstat.readerbridge.BookAnalysisReport
+import io.github.caocaochan.hanstat.readerbridge.BookAnalysisSession
+import io.github.caocaochan.hanstat.readerbridge.WordKnowledgeStatus
+import java.io.IOException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlin.math.roundToInt
 
 internal data class PreviewWord(val term: String, val gloss: String, val language: BookLanguage, val initiallyKnown: Boolean = false) {
     val id get() = "${language.tag}:$term"
@@ -78,6 +90,269 @@ private data class SampleAnalysis(
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun BookAnalysisScreen(
+    book: LibraryBook,
+    offlineLibrary: OfflineLibraryModel,
+    known: Set<String>,
+    names: Set<String>,
+    onKnown: (PreviewWord, Boolean) -> Unit,
+    onAddNames: (Set<String>) -> Unit,
+) {
+    val imported = book.imported
+    if (imported != null) {
+        RealBookAnalysisScreen(book, imported, offlineLibrary)
+    } else {
+        SampleBookAnalysisScreen(book, known, names, onKnown, onAddNames)
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun RealBookAnalysisScreen(
+    book: LibraryBook,
+    imported: ImportedBook,
+    offlineLibrary: OfflineLibraryModel,
+) {
+    val p = LocalYedu.current
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val vocabVersion = offlineLibrary.vocabVersion
+    val vocabState = offlineLibrary.vocabulary
+
+    var tab by rememberSaveable { mutableStateOf(AnalysisTab.Overview) }
+    var query by rememberSaveable { mutableStateOf("") }
+    var excluded by rememberSaveable { mutableStateOf(intArrayOf()) }
+    var unselectedNames by rememberSaveable { mutableStateOf<List<String>>(arrayListOf()) }
+    var optionsOpen by rememberSaveable { mutableStateOf(false) }
+    var override by rememberSaveable { mutableStateOf<BookLanguage?>(null) }
+    var exportStatus by rememberSaveable { mutableStateOf<String?>(null) }
+    var exportFailed by rememberSaveable { mutableStateOf(false) }
+
+    val koreanOverride = override?.let { it == BookLanguage.Korean }
+    val session by produceState<BookAnalysisSession?>(null, imported.positionKey, koreanOverride) {
+        value = offlineLibrary.openBookAnalysis(imported, koreanOverride)
+    }
+    val report by produceState<BookAnalysisReport?>(null, session, excluded, vocabVersion) {
+        val activeSession = session
+        val matcher = offlineLibrary.currentVocabMatcher()
+        value = if (activeSession == null || matcher == null) {
+            null
+        } else {
+            withContext(Dispatchers.Default) {
+                activeSession.report(matcher, excluded.map(Int::toUInt), 600u)
+            }
+        }
+    }
+
+    val exportLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("text/tab-separated-values"),
+    ) { uri: Uri? ->
+        val activeSession = session ?: return@rememberLauncherForActivityResult
+        val matcher = offlineLibrary.currentVocabMatcher() ?: return@rememberLauncherForActivityResult
+        if (uri == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    val tsv = activeSession.studyListTsv(matcher, excluded.map(Int::toUInt))
+                    context.contentResolver.openOutputStream(uri)?.use { out ->
+                        out.write(tsv.toByteArray(Charsets.UTF_8))
+                    } ?: throw IOException("Could not write to the selected file.")
+                    tsv.lineSequence().count() - 1
+                }
+            }
+            result.fold(
+                onSuccess = { count ->
+                    exportFailed = false
+                    exportStatus = "Exported ${count.coerceAtLeast(0)} unknown words."
+                },
+                onFailure = { err ->
+                    exportFailed = true
+                    exportStatus = err.localizedMessage ?: "Export failed."
+                },
+            )
+        }
+    }
+
+    val term = query.trim()
+    val current = report
+
+    LazyColumn(
+        Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(22.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        item {
+            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                AnalysisTab.entries.forEach { option ->
+                    FilterChip(tab == option, { tab = option; query = "" }, { Text(option.title) })
+                }
+            }
+        }
+        if (current == null) {
+            item { Text("Analyzing ${book.title}…", color = p.muted) }
+            return@LazyColumn
+        }
+        val isKorean = current.korean
+        val activeNames = (if (isKorean) vocabState.namesKo else vocabState.namesZh).toSet()
+
+        when (tab) {
+            AnalysisTab.Overview -> {
+                item { SectionHeading(book.title, "Options") { optionsOpen = true } }
+                item {
+                    val langLabel = if (isKorean) "Korean" else book.language.label
+                    Text("${book.format} · $langLabel · ${current.includedSections} of ${current.sections.size} sections", color = p.muted)
+                }
+                item {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Metric(current.totalCharacters.toString(), "Characters", Modifier.weight(1f))
+                        Metric(current.uniqueCharacters.toString(), "Unique chars", Modifier.weight(1f))
+                    }
+                }
+                item {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Metric(current.totalWords.toString(), "Total words", Modifier.weight(1f))
+                        Metric(current.uniqueWords.toString(), "Unique words", Modifier.weight(1f))
+                    }
+                }
+                item {
+                    val totalW = current.totalWords.toInt()
+                    val knownOcc = current.knownWordOccurrences.toInt()
+                    val fraction = if (totalW > 0) knownOcc.toFloat() / totalW else 0f
+                    val pct = (fraction * 100f).roundToInt()
+                    Text("$pct% word coverage ($knownOcc of $totalW occurrences known)", style = MaterialTheme.typography.titleSmall)
+                    Text(
+                        "${current.knownUniqueWords} of ${current.uniqueWords} unique words known",
+                        color = p.muted,
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                    ProgressLine(fraction, p.teal, Modifier.fillMaxWidth().padding(top = 8.dp))
+                }
+                item { ActionRow("Review words") { tab = AnalysisTab.Words } }
+                item {
+                    ActionRow("Export unknown study list (.tsv)", glyph = Glyph.Export) {
+                        exportStatus = null
+                        try {
+                            exportLauncher.launch("${book.title.take(32).ifBlank { "book" }}-study.tsv")
+                        } catch (_: ActivityNotFoundException) {
+                            exportFailed = true
+                            exportStatus = "No Android file picker is available."
+                        }
+                    }
+                }
+                exportStatus?.let { msg ->
+                    item { OperationStatus(msg, failed = exportFailed) }
+                }
+            }
+
+            AnalysisTab.Characters -> {
+                item { AnalysisSearch("Search characters", query, { query = it }) }
+                val matches = if (term.isEmpty()) current.characters else current.characters.filter { it.character.contains(term) }
+                if (matches.isEmpty()) item { Text("No matching characters", color = p.muted) }
+                items(matches, key = { it.character }) { row ->
+                    AnalysisCountRow(row.character, row.count.toString())
+                }
+            }
+
+            AnalysisTab.Words -> {
+                item { AnalysisSearch("Search words", query, { query = it }) }
+                val matches = if (term.isEmpty()) {
+                    current.words
+                } else {
+                    current.words.filter { it.word.contains(term) || it.badges.any { b -> b.contains(term, ignoreCase = true) } }
+                }
+                if (matches.isEmpty()) item { Text("No matching words", color = p.muted) }
+                items(matches, key = { it.word }) { row ->
+                    val isKnown = row.status == WordKnowledgeStatus.KNOWN_LISTED ||
+                        row.status == WordKnowledgeStatus.ANKI_YOUNG ||
+                        row.status == WordKnowledgeStatus.ANKI_MATURE
+                    val subtitle = buildList {
+                        add("${row.count}×")
+                        addAll(row.badges)
+                        when (row.status) {
+                            WordKnowledgeStatus.ANKI_MATURE -> add("Anki Mature")
+                            WordKnowledgeStatus.ANKI_YOUNG -> add("Anki Young")
+                            WordKnowledgeStatus.ANKI_LEARNING -> add("Anki Learning")
+                            WordKnowledgeStatus.ANKI_NEW -> add("Anki New")
+                            else -> Unit
+                        }
+                    }.joinToString(" · ")
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(row.word, style = MaterialTheme.typography.titleMedium)
+                            Text(subtitle, color = p.muted, style = MaterialTheme.typography.bodySmall)
+                        }
+                        TextButton(onClick = { offlineLibrary.setWordKnown(row.word, isKorean, !isKnown) }) {
+                            Text(if (isKnown) "✓ Known" else "Mark known")
+                        }
+                    }
+                    HorizontalDivider(color = p.border)
+                }
+            }
+
+            AnalysisTab.Sections -> {
+                item { SectionHeading("Include in analysis") }
+                items(current.sections, key = { it.spine.toInt() }) { section ->
+                    val spine = section.spine.toInt()
+                    AnalysisCheckRow(
+                        title = section.title,
+                        detail = "${section.characters} characters · ${section.words} words",
+                        checked = spine !in excluded,
+                    ) { checked ->
+                        excluded = if (checked) excluded.filter { it != spine }.toIntArray() else excluded + spine
+                    }
+                }
+            }
+
+            AnalysisTab.Names -> {
+                val suggestions = current.nameSuggestions.filter { it.name !in activeNames }
+                val selected = suggestions.map { it.name }.toSet() - unselectedNames.toSet()
+                item { SectionHeading("Name suggestions") }
+                if (suggestions.isEmpty()) {
+                    item { Text("No new name suggestions in these sections", color = p.muted) }
+                }
+                items(suggestions, key = { it.name }) { name ->
+                    AnalysisCheckRow(name.name, "${name.count} occurrences", name.name in selected) { checked ->
+                        unselectedNames = ArrayList(if (checked) unselectedNames - name.name else unselectedNames + name.name)
+                    }
+                }
+                if (suggestions.isNotEmpty()) {
+                    item {
+                        Button(
+                            onClick = { offlineLibrary.addNames(selected, isKorean) },
+                            enabled = selected.isNotEmpty(),
+                        ) { Text("Add to names and terms") }
+                    }
+                }
+            }
+        }
+    }
+
+    if (optionsOpen) {
+        ModalBottomSheet(onDismissRequest = { optionsOpen = false }) {
+            Column(
+                Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(start = 22.dp, end = 22.dp, bottom = 22.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                SectionHeading("Analysis options", "Done") { optionsOpen = false }
+                Text("Language", style = MaterialTheme.typography.titleSmall)
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                    FilterChip(override == null, { override = null }, { Text("Auto") })
+                    BookLanguage.entries.forEach { choice ->
+                        FilterChip(override == choice, { override = choice }, { Text(choice.label) })
+                    }
+                }
+                Text(
+                    "Sections are cached per book so toggling chapters re-merges counts immediately.",
+                    color = p.muted,
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun SampleBookAnalysisScreen(
     book: LibraryBook,
     known: Set<String>,
     names: Set<String>,

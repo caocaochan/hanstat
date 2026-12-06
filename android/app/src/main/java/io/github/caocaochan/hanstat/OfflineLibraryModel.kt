@@ -2,14 +2,22 @@ package io.github.caocaochan.hanstat
 
 import android.app.Application
 import android.net.Uri
+import android.provider.OpenableColumns
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import io.github.caocaochan.hanstat.readerbridge.BookAnalysisSession
+import io.github.caocaochan.hanstat.readerbridge.CurriculumKind
+import io.github.caocaochan.hanstat.readerbridge.HighlightSpan
+import io.github.caocaochan.hanstat.readerbridge.KnownWordEntry
 import io.github.caocaochan.hanstat.readerbridge.ReaderException
 import io.github.caocaochan.hanstat.readerbridge.SourcePosition
+import io.github.caocaochan.hanstat.readerbridge.VocabMatcher
+import io.github.caocaochan.hanstat.readerbridge.WordKnowledgeStatus
+import io.github.caocaochan.hanstat.readerbridge.parseImportedWordList
 import java.io.IOException
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -24,10 +32,17 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
     private val defaults = ReaderDefaultsStore(application)
     private val stats = ReadingStatsStore(application)
     private val dictStore = YomitanDictionaryStore(application)
+    private val vocabStore = VocabularyStore(application)
+    private val ankiStore = AnkiDroidStore(application)
     private val resolver = application.contentResolver
     private val sessionLock = Any()
     private var cachedSessionKey: String? = null
     private var cachedSession: NativeBookSession? = null
+    private val vocabLock = Any()
+    @Volatile
+    private var matcherInstance: VocabMatcher? = null
+    private var analysisCacheKey: String? = null
+    private var analysisCacheSession: BookAnalysisSession? = null
 
     var ready by mutableStateOf(false)
         private set
@@ -43,6 +58,12 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
         private set
     var dictionaries by mutableStateOf<List<InstalledDictionary>>(emptyList())
         private set
+    var vocabulary by mutableStateOf(VocabularyState())
+        private set
+    var vocabVersion by mutableIntStateOf(0)
+        private set
+    var anki by mutableStateOf(AnkiDroidState())
+        private set
     var pendingImport by mutableStateOf<PendingImport?>(null)
         private set
     var working by mutableStateOf<String?>(null)
@@ -55,16 +76,358 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
 
     init {
         runLibraryTask(null) {
-            val (books, places, today, dicts) = withContext(Dispatchers.IO) {
+            val loaded = withContext(Dispatchers.IO) {
                 val books = storage.readBooks()
                 val places = books.mapNotNull { book -> storage.place(book)?.let { book.id to it } }.toMap()
-                Quad(books, places, stats.todaySummary(), dictStore.list())
+                val today = stats.todaySummary()
+                val dicts = dictStore.list()
+                val vocab = vocabStore.load()
+                val ankiState = loadAnkiStateInternal()
+                val matcher = VocabMatcher(vocab.toSnapshotInput(ankiState.snapshot))
+                InitPayload(books, places, today, dicts, vocab, ankiState, matcher)
             }
-            this.books = books
-            this.places = places
-            this.todayStats = today
-            this.dictionaries = dicts
+            this.books = loaded.books
+            this.places = loaded.places
+            this.todayStats = loaded.today
+            this.dictionaries = loaded.dicts
+            this.vocabulary = loaded.vocab
+            this.anki = loaded.anki
+            synchronized(vocabLock) { matcherInstance = loaded.matcher }
+            vocabVersion++
             ready = true
+        }
+    }
+
+    private fun loadAnkiStateInternal(): AnkiDroidState {
+        val conn = ankiStore.connectionState()
+        val savedConfig = ankiStore.loadConfig()
+        val cachedSnap = ankiStore.loadCachedSnapshot()
+        if (conn != AnkiConnectionState.Ready) {
+            return AnkiDroidState(connection = conn, config = savedConfig, snapshot = cachedSnap)
+        }
+        val decks = runCatching { ankiStore.queryDecks() }.getOrDefault(emptyList())
+        val models = runCatching { ankiStore.queryModels() }.getOrDefault(emptyList())
+        val resolvedDeck = decks.firstOrNull { it.id == savedConfig.deckId } ?: decks.firstOrNull()
+        val resolvedModel = models.firstOrNull { it.id == savedConfig.modelId } ?: models.firstOrNull()
+        val cfg = savedConfig.copy(
+            deckId = resolvedDeck?.id ?: savedConfig.deckId,
+            deckName = resolvedDeck?.name ?: savedConfig.deckName,
+            modelId = resolvedModel?.id ?: savedConfig.modelId,
+            modelName = resolvedModel?.name ?: savedConfig.modelName,
+            wordFieldIndex = resolvedModel?.let { savedConfig.wordFieldIndex.coerceIn(0, it.fields.lastIndex) }
+                ?: savedConfig.wordFieldIndex.coerceAtLeast(0),
+            meaningFieldIndex = resolvedModel?.let {
+                if (savedConfig.meaningFieldIndex in it.fields.indices) savedConfig.meaningFieldIndex
+                else (1.coerceAtMost(it.fields.lastIndex))
+            } ?: savedConfig.meaningFieldIndex,
+        )
+        if (cfg != savedConfig) ankiStore.saveConfig(cfg)
+        return AnkiDroidState(
+            connection = conn,
+            decks = decks,
+            models = models,
+            config = cfg,
+            snapshot = cachedSnap,
+        )
+    }
+
+    private fun rebuildMatcher(vocab: VocabularyState, snapshot: AnkiCardSnapshot): VocabMatcher {
+        val next = VocabMatcher(vocab.toSnapshotInput(snapshot))
+        synchronized(vocabLock) {
+            matcherInstance = next
+            analysisCacheKey = null
+            analysisCacheSession = null
+        }
+        return next
+    }
+
+    fun currentVocabMatcher(): VocabMatcher? = matcherInstance
+
+    fun wordStatus(word: String, korean: Boolean): WordKnowledgeStatus =
+        matcherInstance?.wordStatus(word, korean) ?: WordKnowledgeStatus.UNKNOWN
+
+    fun isWordKnown(word: String, korean: Boolean): Boolean =
+        matcherInstance?.isKnown(word, korean) ?: false
+
+    fun knownWordCount(korean: Boolean): Int =
+        matcherInstance?.knownWordCount(korean)?.toInt() ?: 0
+
+    suspend fun searchKnownWords(query: String, korean: Boolean, markedOnly: Boolean, limit: Int = 200): List<KnownWordEntry> =
+        withContext(Dispatchers.Default) {
+            matcherInstance?.searchKnownWords(query, korean, markedOnly, limit.toUInt()).orEmpty()
+        }
+
+    suspend fun highlightChapter(text: String, korean: Boolean, mode: VocabularyHighlightMode): List<HighlightSpan> {
+        val modeCode: UByte = when (mode) {
+            VocabularyHighlightMode.Off -> return emptyList()
+            VocabularyHighlightMode.Unknown -> 1u
+            VocabularyHighlightMode.Anki -> 2u
+        }
+        val matcher = matcherInstance ?: return emptyList()
+        return withContext(Dispatchers.Default) {
+            matcher.highlightChapter(text, korean, modeCode)
+        }
+    }
+
+    suspend fun openBookAnalysis(book: ImportedBook, koreanOverride: Boolean?): BookAnalysisSession? {
+        val matcher = matcherInstance ?: return null
+        val key = "${book.positionKey}|${koreanOverride}|$vocabVersion"
+        synchronized(vocabLock) {
+            if (analysisCacheKey == key && analysisCacheSession != null) return analysisCacheSession
+        }
+        return withContext(Dispatchers.Default) {
+            book.open().use { reader ->
+                val session = BookAnalysisSession.build(reader, matcher, koreanOverride)
+                synchronized(vocabLock) {
+                    analysisCacheKey = key
+                    analysisCacheSession = session
+                }
+                session
+            }
+        }
+    }
+
+    fun setWordKnown(word: String, korean: Boolean, known: Boolean) {
+        viewModelScope.launch {
+            val snap = anki.snapshot
+            val updated = withContext(Dispatchers.IO) {
+                val state = vocabStore.setWordKnown(word, korean, known)
+                rebuildMatcher(state, snap)
+                state
+            }
+            vocabulary = updated
+            vocabVersion++
+        }
+    }
+
+    fun toggleCurriculumLevel(kind: CurriculumKind, level: Int, enabled: Boolean) {
+        viewModelScope.launch {
+            val snap = anki.snapshot
+            val updated = withContext(Dispatchers.IO) {
+                val state = vocabStore.toggleLevel(kind, level, enabled)
+                rebuildMatcher(state, snap)
+                state
+            }
+            vocabulary = updated
+            vocabVersion++
+        }
+    }
+
+    fun importWordList(uri: Uri, korean: Boolean) = runLibraryTask("Importing word list…") {
+        val snap = anki.snapshot
+        val updated = withContext(Dispatchers.IO) {
+            val name = queryDisplayName(uri) ?: "Imported word list"
+            val text = resolver.openInputStream(uri)?.use { it.bufferedReader(Charsets.UTF_8).readText() }
+                ?: throw IOException("Could not open the selected word list.")
+            val words = parseImportedWordList(text)
+            if (words.isEmpty()) throw IOException("No words were found in this file.")
+            val state = vocabStore.addWordList(name.substringBeforeLast('.'), korean, words)
+            rebuildMatcher(state, snap)
+            state
+        }
+        vocabulary = updated
+        vocabVersion++
+    }
+
+    private fun queryDisplayName(uri: Uri): String? = runCatching {
+        resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+            if (c.moveToFirst()) c.getString(0) else null
+        }
+    }.getOrNull()
+
+    fun setWordListEnabled(id: String, enabled: Boolean) {
+        viewModelScope.launch {
+            val snap = anki.snapshot
+            val updated = withContext(Dispatchers.IO) {
+                val state = vocabStore.setWordListEnabled(id, enabled)
+                rebuildMatcher(state, snap)
+                state
+            }
+            vocabulary = updated
+            vocabVersion++
+        }
+    }
+
+    fun removeWordList(id: String) {
+        viewModelScope.launch {
+            val snap = anki.snapshot
+            val updated = withContext(Dispatchers.IO) {
+                val state = vocabStore.removeWordList(id)
+                rebuildMatcher(state, snap)
+                state
+            }
+            vocabulary = updated
+            vocabVersion++
+        }
+    }
+
+    fun addNames(names: Collection<String>, korean: Boolean) {
+        viewModelScope.launch {
+            val snap = anki.snapshot
+            val updated = withContext(Dispatchers.IO) {
+                val state = vocabStore.addNames(names, korean)
+                rebuildMatcher(state, snap)
+                state
+            }
+            vocabulary = updated
+            vocabVersion++
+        }
+    }
+
+    fun removeName(name: String, korean: Boolean) {
+        viewModelScope.launch {
+            val snap = anki.snapshot
+            val updated = withContext(Dispatchers.IO) {
+                val state = vocabStore.removeName(name, korean)
+                rebuildMatcher(state, snap)
+                state
+            }
+            vocabulary = updated
+            vocabVersion++
+        }
+    }
+
+    fun setMatchingRules(matchScriptVariants: Boolean, matchKoreanForms: Boolean) {
+        viewModelScope.launch {
+            val snap = anki.snapshot
+            val updated = withContext(Dispatchers.IO) {
+                val state = vocabStore.setMatchingRules(matchScriptVariants, matchKoreanForms)
+                rebuildMatcher(state, snap)
+                state
+            }
+            vocabulary = updated
+            vocabVersion++
+        }
+    }
+
+    fun refreshAnkiConnection() {
+        viewModelScope.launch {
+            val loaded = withContext(Dispatchers.IO) { loadAnkiStateInternal() }
+            anki = loaded
+        }
+    }
+
+    fun updateAnkiConfig(transform: (AnkiDroidConfig) -> AnkiDroidConfig) {
+        val next = transform(anki.config)
+        anki = anki.copy(config = next, error = null)
+        viewModelScope.launch(Dispatchers.IO) { ankiStore.saveConfig(next) }
+    }
+
+    fun syncAnkiStatuses() {
+        if (anki.syncing) return
+        anki = anki.copy(syncing = true, error = null, statusMessage = null)
+        viewModelScope.launch {
+            val cfg = anki.config
+            val currentVocab = vocabulary
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    val fresh = loadAnkiStateInternal()
+                    if (fresh.connection != AnkiConnectionState.Ready) {
+                        return@runCatching fresh.copy(error = "AnkiDroid permission is required.")
+                    }
+                    val activeConfig = fresh.config.copy(
+                        deckId = cfg.deckId.takeIf { it > 0 } ?: fresh.config.deckId,
+                        deckName = cfg.deckName.ifBlank { fresh.config.deckName },
+                        modelId = cfg.modelId.takeIf { it > 0 } ?: fresh.config.modelId,
+                        modelName = cfg.modelName.ifBlank { fresh.config.modelName },
+                        wordFieldIndex = cfg.wordFieldIndex,
+                        meaningFieldIndex = cfg.meaningFieldIndex,
+                        sentenceFieldIndex = cfg.sentenceFieldIndex,
+                    )
+                    ankiStore.saveConfig(activeConfig)
+                    val snapshot = ankiStore.syncCardStatuses(activeConfig)
+                    rebuildMatcher(currentVocab, snapshot)
+                    fresh.copy(
+                        config = ankiStore.loadConfig(),
+                        snapshot = snapshot,
+                        statusMessage = "Synced ${snapshot.totalCount} words from AnkiDroid.",
+                    )
+                }
+            }
+            result.fold(
+                onSuccess = {
+                    anki = it.copy(syncing = false)
+                    vocabVersion++
+                },
+                onFailure = { err ->
+                    anki = anki.copy(
+                        syncing = false,
+                        error = err.localizedMessage ?: "Failed to read AnkiDroid collection.",
+                    )
+                },
+            )
+        }
+    }
+
+    fun clearAnkiCache() {
+        viewModelScope.launch {
+            val currentVocab = vocabulary
+            val cleared = withContext(Dispatchers.IO) {
+                ankiStore.clearCachedSnapshot()
+                val empty = AnkiCardSnapshot()
+                rebuildMatcher(currentVocab, empty)
+                loadAnkiStateInternal().copy(snapshot = empty, statusMessage = "Cleared cached Anki statuses.")
+            }
+            anki = cleared
+            vocabVersion++
+        }
+    }
+
+    suspend fun hasAnkiDuplicate(word: String): Boolean = withContext(Dispatchers.IO) {
+        ankiStore.hasDuplicate(word, anki.config)
+    }
+
+    suspend fun addAnkiNote(frontWord: String, meaning: String, sentence: String): AnkiAddResult {
+        val state = anki
+        val model = state.models.firstOrNull { it.id == state.config.modelId }
+            ?: state.models.firstOrNull()
+            ?: return AnkiAddResult.Failed("Select an AnkiDroid note type in Vocabulary → Anki first.")
+        val result = withContext(Dispatchers.IO) {
+            ankiStore.addNote(state.config, model, frontWord, meaning, sentence)
+        }
+        if (result is AnkiAddResult.Added) {
+            val clean = frontWord.trim()
+            val updatedSnap = anki.snapshot.copy(newWords = (anki.snapshot.newWords + clean).distinct())
+            withContext(Dispatchers.IO) {
+                ankiStore.saveCachedSnapshot(updatedSnap)
+                rebuildMatcher(vocabulary, updatedSnap)
+            }
+            anki = anki.copy(snapshot = updatedSnap)
+            vocabVersion++
+        }
+        return result
+    }
+
+    fun exportVocabularyState(): VocabularyState = vocabStore.load()
+
+    suspend fun mergeLanVocabulary(
+        hsk2025: Collection<Int>,
+        hsk2021: Collection<Int>,
+        hsk2: Collection<Int>,
+        tocfl: Collection<Int>,
+        koreanLevels: Collection<Int>,
+        markedZh: Collection<String>,
+        unknownZh: Collection<String>,
+        namesZh: Collection<String>,
+        markedKo: Collection<String>,
+        unknownKo: Collection<String>,
+        namesKo: Collection<String>,
+        lists: List<ImportedWordList>,
+    ) {
+        val snap = anki.snapshot
+        val updated = withContext(Dispatchers.IO) {
+            val state = vocabStore.mergeVocabulary(
+                hsk2025, hsk2021, hsk2, tocfl, koreanLevels,
+                markedZh, unknownZh, namesZh,
+                markedKo, unknownKo, namesKo,
+                lists,
+            )
+            rebuildMatcher(state, snap)
+            state
+        }
+        withContext(Dispatchers.Main) {
+            vocabulary = updated
+            vocabVersion++
         }
     }
 
@@ -243,7 +606,26 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
                 )
             } else null
         } else null
-        return LanPortableSettings(direction, typography, theme, dictionaries)
+        val vocabCfg = if (choice.vocabulary) {
+            val v = vocabStore.load()
+            LanVocabularyConfig(
+                hsk2025 = v.hsk2025Levels.sorted(),
+                hsk2021 = v.hsk2021Levels.sorted(),
+                hsk2 = v.hsk2Levels.sorted(),
+                tocfl = v.tocflLevels.sorted(),
+                koreanLevels = v.koreanLevels.sorted(),
+                markedZh = v.markedKnownZh,
+                unknownZh = v.markedUnknownZh,
+                namesZh = v.namesZh,
+                markedKo = v.markedKnownKo,
+                unknownKo = v.markedUnknownKo,
+                namesKo = v.namesKo,
+                lists = v.wordLists.take(MaxLanVocabLists).map {
+                    LanVocabularyListSync(it.name, it.korean, it.words)
+                },
+            ).takeIf { it.any }
+        } else null
+        return LanPortableSettings(direction, typography, theme, dictionaries, vocabCfg)
     }
 
     suspend fun applyPortableSettings(
@@ -299,8 +681,35 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
             appliedDictOrder = choice.dictOrder
             appliedDictEnabled = choice.dictEnabled
         }
+        var appliedVocab = false
+        if (choice.vocabulary && incoming.vocabulary != null) {
+            val v = incoming.vocabulary
+            mergeLanVocabulary(
+                hsk2025 = v.hsk2025,
+                hsk2021 = v.hsk2021,
+                hsk2 = v.hsk2,
+                tocfl = v.tocfl,
+                koreanLevels = v.koreanLevels,
+                markedZh = v.markedZh,
+                unknownZh = v.unknownZh,
+                namesZh = v.namesZh,
+                markedKo = v.markedKo,
+                unknownKo = v.unknownKo,
+                namesKo = v.namesKo,
+                lists = v.lists.map {
+                    ImportedWordList(
+                        id = java.util.UUID.randomUUID().toString(),
+                        name = it.name,
+                        korean = it.korean,
+                        enabled = true,
+                        words = it.words,
+                    )
+                },
+            )
+            appliedVocab = true
+        }
         val applied = LanSettingsChoice(
-            appliedDirection, appliedTypography, appliedTheme, appliedDictOrder, appliedDictEnabled,
+            appliedDirection, appliedTypography, appliedTheme, appliedDictOrder, appliedDictEnabled, appliedVocab,
         )
         if (applied.any) {
             withContext(Dispatchers.Main) { settingsVersion++ }
@@ -522,9 +931,24 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
         lan.reset()
         closeCachedSession()
         dictStore.close()
+        synchronized(vocabLock) {
+            matcherInstance = null
+            analysisCacheSession = null
+            analysisCacheKey = null
+        }
         super.onCleared()
     }
 }
+
+private data class InitPayload(
+    val books: List<ImportedBook>,
+    val places: Map<String, ImportedPlace>,
+    val today: TodayReadingSummary,
+    val dicts: List<InstalledDictionary>,
+    val vocab: VocabularyState,
+    val anki: AnkiDroidState,
+    val matcher: VocabMatcher,
+)
 
 private data class Quad<A, B, C, D>(val a: A, val b: B, val c: C, val d: D)
 

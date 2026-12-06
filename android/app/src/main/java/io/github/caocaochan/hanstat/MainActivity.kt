@@ -359,11 +359,14 @@ private fun YeduApp(
                     knownWords = wordIds,
                     onKnownWord = setKnown,
                     cards = sampleCards,
-                    ankiAccess = ankiAccess,
-                    onAnkiAccess = { ankiAccess = it },
-                    onAddCard = { card ->
-                        if (sampleCards.none { it.front == card.front && it.deck == card.deck }) sampleCards = sampleCards + card
-                    },
+                    vocabVersion = offlineLibrary.vocabVersion,
+                    ankiState = offlineLibrary.anki,
+                    onRefreshAnki = offlineLibrary::refreshAnkiConnection,
+                    onCheckAnkiDuplicate = offlineLibrary::hasAnkiDuplicate,
+                    onAddAnkiNote = offlineLibrary::addAnkiNote,
+                    wordKnowledgeStatus = offlineLibrary::wordStatus,
+                    onSetWordKnown = offlineLibrary::setWordKnown,
+                    highlightChapter = offlineLibrary::highlightChapter,
                     onFullscreen = { fullscreen = it },
                     onTapToToggle = onTapToToggle,
                     onBack = back,
@@ -464,7 +467,7 @@ private fun YeduApp(
                                 }
                                 DetailScreen.Analysis -> if (selectedBook != null) {
                                     screenState.SaveableStateProvider("analysis/${selectedBook.id}") {
-                                        BookAnalysisScreen(selectedBook, wordIds, names, setKnown) { setNames(names + it) }
+                                        BookAnalysisScreen(selectedBook, offlineLibrary, wordIds, names, setKnown) { setNames(names + it) }
                                     }
                                 }
                                 DetailScreen.Sync -> LanSyncScreen(
@@ -531,7 +534,7 @@ private fun YeduApp(
                                         LibraryScreen(visibleLibrary, shelfSort, shelfColumns.toSet(), allSeries, openBook)
                                     }
                                     Destination.Vocabulary -> screenState.SaveableStateProvider("vocabulary") {
-                                        VocabularyPreview(wordIds, names, sampleCards, ankiAccess, { ankiAccess = it }, setKnown, setNames)
+                                        VocabularyScreen(offlineLibrary)
                                     }
                                     Destination.Settings -> SettingsPreview(
                                         appearance, onAppearance,

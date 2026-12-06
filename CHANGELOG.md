@@ -1,5 +1,14 @@
 # Changelog
 
+## [2026.12.06.06] - 2026-12-06
+
+### Added
+
+- **Android vocabulary management, curricula, and AnkiDroid integration.** Manage known words, HSK 3.0 (2025 & 2021), HSK 2.0, TOCFL, and Korean curriculum levels, imported `.txt`/`.tsv`/`.csv` word lists, names and terms, and script/inflection matching rules in the **Vocabulary** tab with persistent storage. Connect directly to **AnkiDroid** to sync New, Learning, Young, and Mature card statuses (using the 21-day maturity rule), check duplicates, and add notes with surrounding sentence context from the reader.
+- **Android live reader vocabulary highlighting and enhanced dictionary lookup.** Enable **Vocabulary highlighting** (**Unknown words** or **Anki status**, underlined or highlighted) on imported EPUB and TXT books in both paginated and continuous-scroll modes with OpenCC Traditional↔Simplified matching. The reader's Dictionary sheet now shows tone-colored pinyin, HSK/TOCFL/Korean level badges, a **Mark known** toggle, and a **+ Anki** button on every headword.
+- **Android real book analysis and study-list export.** Open **Book → Analysis** on any imported book for parallel Rust-powered **Overview** (characters, unique characters, words, and known-word coverage), **Characters**, **Words** (with level/Anki badges and known toggles), **Sections** (instant include/exclude re-merging), **Names** suggestions, and UTF-8 `.tsv` unknown-word study-list export.
+- **Vocabulary LAN sync (desktop and Android).** Sync known-word marks, HSK/TOCFL/Korean curriculum levels, names, and imported word lists between desktop and Android in **Sync with Android**.
+
 ## [2026.12.06.05] - 2026-12-06
 
 ### Added

@@ -2518,7 +2518,7 @@ dependencies = [
 
 [[package]]
 name = "hanstat"
-version = "2026.1206.5"
+version = "2026.1206.6"
 dependencies = [
  "aho-corasick",
  "candle-core",
@@ -2582,6 +2582,7 @@ version = "0.1.0"
 dependencies = [
  "flate2",
  "hanstat-reading-core",
+ "jieba-rs",
  "memchr",
  "memmap2",
  "rayon",

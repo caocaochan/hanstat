@@ -1,0 +1,347 @@
+package io.github.caocaochan.hanstat
+
+import android.content.Context
+import io.github.caocaochan.hanstat.readerbridge.CurriculumKind
+import io.github.caocaochan.hanstat.readerbridge.VocabSnapshotInput
+import io.github.caocaochan.hanstat.readerbridge.foldChineseT2s
+import java.io.File
+import java.util.UUID
+import org.json.JSONArray
+import org.json.JSONObject
+
+internal data class ImportedWordList(
+    val id: String,
+    val name: String,
+    val korean: Boolean,
+    val enabled: Boolean,
+    val words: List<String>,
+)
+
+internal data class VocabularyState(
+    val hsk2025Levels: Set<Int> = emptySet(),
+    val hsk2021Levels: Set<Int> = emptySet(),
+    val hsk2Levels: Set<Int> = emptySet(),
+    val tocflLevels: Set<Int> = emptySet(),
+    val koreanLevels: Set<Int> = emptySet(),
+    val markedKnownZh: List<String> = emptyList(),
+    val markedUnknownZh: List<String> = emptyList(),
+    val namesZh: List<String> = emptyList(),
+    val markedKnownKo: List<String> = emptyList(),
+    val markedUnknownKo: List<String> = emptyList(),
+    val namesKo: List<String> = emptyList(),
+    val wordLists: List<ImportedWordList> = emptyList(),
+    val matchScriptVariants: Boolean = true,
+    val matchKoreanForms: Boolean = true,
+) {
+    fun levelsFor(kind: CurriculumKind): Set<Int> = when (kind) {
+        CurriculumKind.HSK2025 -> hsk2025Levels
+        CurriculumKind.HSK2021 -> hsk2021Levels
+        CurriculumKind.HSK2 -> hsk2Levels
+        CurriculumKind.TOCFL -> tocflLevels
+        CurriculumKind.KOREAN -> koreanLevels
+    }
+
+    fun toSnapshotInput(anki: AnkiCardSnapshot): VocabSnapshotInput = VocabSnapshotInput(
+        hsk2025Levels = hsk2025Levels.sorted().map(Int::toByte).toByteArray(),
+        hsk2021Levels = hsk2021Levels.sorted().map(Int::toByte).toByteArray(),
+        hsk2Levels = hsk2Levels.sorted().map(Int::toByte).toByteArray(),
+        tocflLevels = tocflLevels.sorted().map(Int::toByte).toByteArray(),
+        koreanLevels = koreanLevels.sorted().map(Int::toByte).toByteArray(),
+        markedKnownZh = markedKnownZh,
+        markedUnknownZh = markedUnknownZh,
+        listWordsZh = wordLists.filter { !it.korean && it.enabled }.flatMap { it.words },
+        namesZh = namesZh,
+        markedKnownKo = markedKnownKo,
+        markedUnknownKo = markedUnknownKo,
+        listWordsKo = wordLists.filter { it.korean && it.enabled }.flatMap { it.words },
+        namesKo = namesKo,
+        matchScriptVariants = matchScriptVariants,
+        matchKoreanForms = matchKoreanForms,
+        ankiNew = anki.newWords,
+        ankiLearning = anki.learningWords,
+        ankiYoung = anki.youngWords,
+        ankiMature = anki.matureWords,
+    )
+}
+
+internal class VocabularyStore(context: Context) {
+    private val dir = File(context.filesDir, "vocabulary")
+    private val file = File(dir, "state.json")
+    private val lock = Any()
+
+    fun load(): VocabularyState = synchronized(lock) {
+        if (!file.isFile) return VocabularyState()
+        val raw = runCatching { file.readText(Charsets.UTF_8) }.getOrNull() ?: return VocabularyState()
+        return runCatching { parseState(JSONObject(raw)) }.getOrDefault(VocabularyState())
+    }
+
+    fun save(state: VocabularyState) = synchronized(lock) {
+        dir.mkdirs()
+        val tmp = File(dir, "state.json.tmp")
+        tmp.writeText(serializeState(state).toString(), Charsets.UTF_8)
+        if (!tmp.renameTo(file)) {
+            file.writeText(serializeState(state).toString(), Charsets.UTF_8)
+            tmp.delete()
+        }
+    }
+
+    fun setWordKnown(word: String, korean: Boolean, known: Boolean): VocabularyState = synchronized(lock) {
+        val clean = word.trim()
+        if (clean.isEmpty()) return load()
+        val cur = load()
+        val key = if (!korean && cur.matchScriptVariants) foldChineseT2s(clean) else clean
+        val matches: (String) -> Boolean = { candidate ->
+            if (!korean && cur.matchScriptVariants) foldChineseT2s(candidate) == key else candidate == clean
+        }
+        val updated = if (korean) {
+            if (known) {
+                cur.copy(
+                    markedKnownKo = (cur.markedKnownKo.filterNot(matches) + clean),
+                    markedUnknownKo = cur.markedUnknownKo.filterNot(matches),
+                )
+            } else {
+                cur.copy(
+                    markedKnownKo = cur.markedKnownKo.filterNot(matches),
+                    markedUnknownKo = (cur.markedUnknownKo.filterNot(matches) + clean),
+                )
+            }
+        } else {
+            if (known) {
+                cur.copy(
+                    markedKnownZh = (cur.markedKnownZh.filterNot(matches) + clean),
+                    markedUnknownZh = cur.markedUnknownZh.filterNot(matches),
+                )
+            } else {
+                cur.copy(
+                    markedKnownZh = cur.markedKnownZh.filterNot(matches),
+                    markedUnknownZh = (cur.markedUnknownZh.filterNot(matches) + clean),
+                )
+            }
+        }
+        save(updated)
+        updated
+    }
+
+    fun toggleLevel(kind: CurriculumKind, level: Int, enabled: Boolean): VocabularyState = synchronized(lock) {
+        val cur = load()
+        fun Set<Int>.applyToggle() = if (enabled) this + level else this - level
+        val updated = when (kind) {
+            CurriculumKind.HSK2025 -> cur.copy(hsk2025Levels = cur.hsk2025Levels.applyToggle())
+            CurriculumKind.HSK2021 -> cur.copy(hsk2021Levels = cur.hsk2021Levels.applyToggle())
+            CurriculumKind.HSK2 -> cur.copy(hsk2Levels = cur.hsk2Levels.applyToggle())
+            CurriculumKind.TOCFL -> cur.copy(tocflLevels = cur.tocflLevels.applyToggle())
+            CurriculumKind.KOREAN -> cur.copy(koreanLevels = cur.koreanLevels.applyToggle())
+        }
+        save(updated)
+        updated
+    }
+
+    fun addWordList(name: String, korean: Boolean, words: List<String>): VocabularyState = synchronized(lock) {
+        val cleanName = name.trim().ifEmpty { "Imported list" }
+        val cleanWords = words.map(String::trim).filter(String::isNotEmpty).distinct()
+        val cur = load()
+        val entry = ImportedWordList(
+            id = UUID.randomUUID().toString(),
+            name = cleanName,
+            korean = korean,
+            enabled = true,
+            words = cleanWords,
+        )
+        val updated = cur.copy(wordLists = cur.wordLists + entry)
+        save(updated)
+        updated
+    }
+
+    fun setWordListEnabled(id: String, enabled: Boolean): VocabularyState = synchronized(lock) {
+        val cur = load()
+        val updated = cur.copy(wordLists = cur.wordLists.map { if (it.id == id) it.copy(enabled = enabled) else it })
+        save(updated)
+        updated
+    }
+
+    fun removeWordList(id: String): VocabularyState = synchronized(lock) {
+        val cur = load()
+        val updated = cur.copy(wordLists = cur.wordLists.filterNot { it.id == id })
+        save(updated)
+        updated
+    }
+
+    fun addNames(names: Collection<String>, korean: Boolean): VocabularyState = synchronized(lock) {
+        val clean = names.map(String::trim).filter(String::isNotEmpty)
+        if (clean.isEmpty()) return load()
+        val cur = load()
+        val updated = if (korean) {
+            cur.copy(namesKo = (cur.namesKo + clean).distinct().sorted())
+        } else {
+            cur.copy(namesZh = (cur.namesZh + clean).distinct().sorted())
+        }
+        save(updated)
+        updated
+    }
+
+    fun removeName(name: String, korean: Boolean): VocabularyState = synchronized(lock) {
+        val cur = load()
+        val updated = if (korean) {
+            cur.copy(namesKo = cur.namesKo.filterNot { it == name })
+        } else {
+            cur.copy(namesZh = cur.namesZh.filterNot { it == name })
+        }
+        save(updated)
+        updated
+    }
+
+    fun setMatchingRules(matchScriptVariants: Boolean, matchKoreanForms: Boolean): VocabularyState = synchronized(lock) {
+        val updated = load().copy(
+            matchScriptVariants = matchScriptVariants,
+            matchKoreanForms = matchKoreanForms,
+        )
+        save(updated)
+        updated
+    }
+
+    fun mergeVocabulary(
+        hsk2025: Collection<Int>,
+        hsk2021: Collection<Int>,
+        hsk2: Collection<Int>,
+        tocfl: Collection<Int>,
+        koreanLevels: Collection<Int>,
+        markedZh: Collection<String>,
+        unknownZh: Collection<String>,
+        namesZh: Collection<String>,
+        markedKo: Collection<String>,
+        unknownKo: Collection<String>,
+        namesKo: Collection<String>,
+        lists: List<ImportedWordList>,
+    ): VocabularyState = synchronized(lock) {
+        val cur = load()
+        val mergedUnknownZh = (cur.markedUnknownZh + unknownZh).map(String::trim).filter(String::isNotEmpty).distinct()
+        val mergedUnknownKo = (cur.markedUnknownKo + unknownKo).map(String::trim).filter(String::isNotEmpty).distinct()
+        val mergedMarkedZh = (cur.markedKnownZh + markedZh)
+            .map(String::trim)
+            .filter { it.isNotEmpty() && it !in mergedUnknownZh }
+            .distinct()
+        val mergedMarkedKo = (cur.markedKnownKo + markedKo)
+            .map(String::trim)
+            .filter { it.isNotEmpty() && it !in mergedUnknownKo }
+            .distinct()
+        val existingByName = cur.wordLists.associateBy { it.name to it.korean }.toMutableMap()
+        lists.forEach { incoming ->
+            val key = incoming.name to incoming.korean
+            val existing = existingByName[key]
+            existingByName[key] = if (existing == null) {
+                incoming
+            } else {
+                existing.copy(words = (existing.words + incoming.words).distinct())
+            }
+        }
+        val updated = cur.copy(
+            hsk2025Levels = cur.hsk2025Levels + hsk2025,
+            hsk2021Levels = cur.hsk2021Levels + hsk2021,
+            hsk2Levels = cur.hsk2Levels + hsk2,
+            tocflLevels = cur.tocflLevels + tocfl,
+            koreanLevels = cur.koreanLevels + koreanLevels,
+            markedKnownZh = mergedMarkedZh,
+            markedUnknownZh = mergedUnknownZh,
+            namesZh = (cur.namesZh + namesZh).map(String::trim).filter(String::isNotEmpty).distinct().sorted(),
+            markedKnownKo = mergedMarkedKo,
+            markedUnknownKo = mergedUnknownKo,
+            namesKo = (cur.namesKo + namesKo).map(String::trim).filter(String::isNotEmpty).distinct().sorted(),
+            wordLists = existingByName.values.toList(),
+        )
+        save(updated)
+        updated
+    }
+
+    private fun serializeState(state: VocabularyState): JSONObject = JSONObject().apply {
+        put("version", 1)
+        put("hsk2025", JSONArray(state.hsk2025Levels.sorted()))
+        put("hsk2021", JSONArray(state.hsk2021Levels.sorted()))
+        put("hsk2", JSONArray(state.hsk2Levels.sorted()))
+        put("tocfl", JSONArray(state.tocflLevels.sorted()))
+        put("koreanLevels", JSONArray(state.koreanLevels.sorted()))
+        put("markedKnownZh", JSONArray(state.markedKnownZh))
+        put("markedUnknownZh", JSONArray(state.markedUnknownZh))
+        put("namesZh", JSONArray(state.namesZh))
+        put("markedKnownKo", JSONArray(state.markedKnownKo))
+        put("markedUnknownKo", JSONArray(state.markedUnknownKo))
+        put("namesKo", JSONArray(state.namesKo))
+        put("matchScriptVariants", state.matchScriptVariants)
+        put("matchKoreanForms", state.matchKoreanForms)
+        put("wordLists", JSONArray().apply {
+            state.wordLists.forEach { list ->
+                put(JSONObject().apply {
+                    put("id", list.id)
+                    put("name", list.name)
+                    put("korean", list.korean)
+                    put("enabled", list.enabled)
+                    put("words", JSONArray(list.words))
+                })
+            }
+        })
+    }
+
+    private fun parseState(json: JSONObject): VocabularyState {
+        fun intSet(key: String): Set<Int> {
+            val arr = json.optJSONArray(key) ?: return emptySet()
+            return buildSet(arr.length()) {
+                for (i in 0 until arr.length()) add(arr.optInt(i))
+            }
+        }
+
+        fun stringList(key: String): List<String> {
+            val arr = json.optJSONArray(key) ?: return emptyList()
+            return buildList(arr.length()) {
+                for (i in 0 until arr.length()) {
+                    val v = arr.optString(i).trim()
+                    if (v.isNotEmpty()) add(v)
+                }
+            }
+        }
+
+        val listsArr = json.optJSONArray("wordLists")
+        val wordLists = if (listsArr != null) {
+            buildList(listsArr.length()) {
+                for (i in 0 until listsArr.length()) {
+                    val obj = listsArr.optJSONObject(i) ?: continue
+                    val wordsArr = obj.optJSONArray("words")
+                    val words = buildList {
+                        if (wordsArr != null) {
+                            for (j in 0 until wordsArr.length()) {
+                                val w = wordsArr.optString(j).trim()
+                                if (w.isNotEmpty()) add(w)
+                            }
+                        }
+                    }
+                    add(
+                        ImportedWordList(
+                            id = obj.optString("id").ifBlank { UUID.randomUUID().toString() },
+                            name = obj.optString("name").ifBlank { "Imported list" },
+                            korean = obj.optBoolean("korean", false),
+                            enabled = obj.optBoolean("enabled", true),
+                            words = words,
+                        ),
+                    )
+                }
+            }
+        } else {
+            emptyList()
+        }
+
+        return VocabularyState(
+            hsk2025Levels = intSet("hsk2025"),
+            hsk2021Levels = intSet("hsk2021"),
+            hsk2Levels = intSet("hsk2"),
+            tocflLevels = intSet("tocfl"),
+            koreanLevels = intSet("koreanLevels"),
+            markedKnownZh = stringList("markedKnownZh"),
+            markedUnknownZh = stringList("markedUnknownZh"),
+            namesZh = stringList("namesZh"),
+            markedKnownKo = stringList("markedKnownKo"),
+            markedUnknownKo = stringList("markedUnknownKo"),
+            namesKo = stringList("namesKo"),
+            wordLists = wordLists,
+            matchScriptVariants = json.optBoolean("matchScriptVariants", true),
+            matchKoreanForms = json.optBoolean("matchKoreanForms", true),
+        )
+    }
+}

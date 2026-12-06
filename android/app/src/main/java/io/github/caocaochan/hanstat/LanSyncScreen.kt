@@ -167,9 +167,10 @@ private fun ReviewTransfer(
             theme = false,
             dictOrder = remoteSettings.dictionaries != null,
             dictEnabled = false,
+            vocabulary = remoteSettings.vocabulary != null,
         ))
     }
-    var outgoingSettings by remember(remoteSettings) { mutableStateOf(LanSettingsChoice()) }
+    var outgoingSettings by remember(remoteSettings) { mutableStateOf(LanSettingsChoice(vocabulary = true)) }
     var downloadSessions by remember(remoteSessionsCount) { mutableStateOf(remoteSessionsCount > 0) }
     var uploadSessions by remember(localSessionsCount) { mutableStateOf(localSessionsCount > 0) }
     val downloads = incoming.values.filter { it.selected }
@@ -280,6 +281,16 @@ private fun ReviewTransfer(
                             if (checked) outgoingSettings = outgoingSettings.copy(dictEnabled = false)
                         }
                     }
+                    remoteSettings.vocabulary?.let { vocab ->
+                        val itemCount = vocab.markedZh.size + vocab.markedKo.size + vocab.lists.size
+                        AnalysisCheckRow(
+                            "Vocabulary & known words",
+                            if (itemCount > 0) "$itemCount custom items & levels" else "Levels and known words",
+                            incomingSettings.vocabulary,
+                        ) { checked ->
+                            incomingSettings = incomingSettings.copy(vocabulary = checked)
+                        }
+                    }
                 }
             }
             if (remoteSessionsCount > 0) {
@@ -353,6 +364,9 @@ private fun ReviewTransfer(
                         outgoingSettings = outgoingSettings.copy(dictEnabled = checked)
                     }
                 }
+                AnalysisCheckRow("Vocabulary & known words", "Merge levels, lists and marked words", outgoingSettings.vocabulary) { checked ->
+                    outgoingSettings = outgoingSettings.copy(vocabulary = checked)
+                }
             }
             if (localSessionsCount > 0) {
                 item(key = "offer-sessions") {
@@ -377,6 +391,7 @@ private fun ReviewTransfer(
             theme = outgoingSettings.theme && !incomingSettings.theme,
             dictOrder = outgoingSettings.dictOrder && !incomingSettings.dictOrder,
             dictEnabled = outgoingSettings.dictEnabled && !incomingSettings.dictEnabled,
+            vocabulary = outgoingSettings.vocabulary,
         )
         val hasSelection = downloads.isNotEmpty() || confirmedUploads.isNotEmpty() ||
             incomingSettings.any || confirmedUploadSettings.any ||
