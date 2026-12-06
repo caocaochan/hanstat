@@ -155,6 +155,10 @@ pub(super) struct BottomBarSettings {
     pub(super) chapter_chars: bool,
     /// Character position at the end of this page and total characters in the book.
     pub(super) book_chars: bool,
+    /// Percentage of the chapter read through the end of this page.
+    pub(super) chapter_percent: bool,
+    /// Percentage of the book read through the end of this page.
+    pub(super) book_percent: bool,
     /// Daily reading goal hairline along the foot of the pages.
     pub(super) goal_bar: bool,
 }
@@ -170,6 +174,8 @@ impl Default for BottomBarSettings {
             book_time_left: true,
             chapter_chars: false,
             book_chars: false,
+            chapter_percent: false,
+            book_percent: false,
             goal_bar: true,
         }
     }
@@ -185,6 +191,8 @@ impl BottomBarSettings {
             || self.book_time_left
             || self.chapter_chars
             || self.book_chars
+            || self.chapter_percent
+            || self.book_percent
             || self.goal_bar
     }
 }
@@ -5834,6 +5842,8 @@ mod position_tests {
         assert_eq!(legacy.bottom_bar, BottomBarSettings::default());
         assert!(legacy.bottom_bar.page_number);
         assert!(legacy.bottom_bar.book_time_left);
+        assert!(!legacy.bottom_bar.chapter_percent);
+        assert!(!legacy.bottom_bar.book_percent);
 
         // 2. TOC plain-text formatting respects indentation depth.
         let toc = vec![
@@ -6020,6 +6030,24 @@ mod position_tests {
         );
         assert!(hover.contains("out of the chapter total"), "{hover}");
         r.settings.bottom_bar.chapter_chars = false;
+
+        // Chapter and book percentages through this page.
+        r.settings.bottom_bar.chapter_percent = true;
+        r.settings.bottom_bar.book_percent = true;
+        let percentages = r.stats_line(now_ts).unwrap();
+        let (texts, hover) = percentages.right.as_ref().expect("percentages shown");
+        assert!(
+            texts[0].starts_with("Chapter ")
+                && texts[0].contains("% · Book ")
+                && texts[0].ends_with('%'),
+            "{texts:?}"
+        );
+        assert!(
+            hover.contains("as a percentage of the chapter and the book"),
+            "{hover}"
+        );
+        r.settings.bottom_bar.chapter_percent = false;
+        r.settings.bottom_bar.book_percent = false;
 
         r.settings.bottom_bar.session_time = false;
         r.settings.bottom_bar.session_chars = false;

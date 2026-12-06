@@ -4392,6 +4392,11 @@ fn reading_stats_tracker() {
     );
     r.settings.bottom_bar.chapter_chars = false;
     r.settings.bottom_bar.book_chars = false;
+    r.settings.bottom_bar.chapter_percent = true;
+    r.settings.bottom_bar.book_percent = true;
+    assert_eq!(right(&mut r)[0], "Chapter 66% · Book 58%");
+    r.settings.bottom_bar.chapter_percent = false;
+    r.settings.bottom_bar.book_percent = false;
     d.key(&mut r, Key::ArrowRight);
     assert_eq!(chars(&r), 60);
 

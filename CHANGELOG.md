@@ -1,5 +1,11 @@
 # Changelog
 
+## [2026.12.06.03] - 2026-12-06
+
+### Added
+
+- **Chapter and book read percentages.** Two new bottom bar items, **Chapter read** and **Book read**, show how far through the chapter and book you are at the end of the current page, e.g. `Chapter 66% · Book 58%`. Turn them on separately in **Statistics → Settings → Under the pages** or **Settings → Reader → Bottom bar**. Both are off by default.
+
 ## [2026.12.06.02] - 2026-12-06
 
 ### Fixed

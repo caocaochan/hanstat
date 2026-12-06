@@ -91,8 +91,8 @@ pub(super) struct Line {
     pub(super) left: String,
     left_short: String,
     left_hover: String,
-    /// Chapter and book (time left, characters): the texts to try, longest
-    /// first, and the hover text.
+    /// Chapter and book (time left, characters, percentages): the texts to
+    /// try, longest first, and the hover text.
     pub(super) right: Option<(Vec<String>, String)>,
     /// Today's goal: how far (0..=1) and the bar's hover text.
     goal: Option<(f32, String)>,
@@ -806,8 +806,8 @@ impl Reader {
                 },
             )
         };
-        // Chapter and book: characters through this page and time left (at
-        // the best speed known).
+        // Chapter and book: characters and percentages through this page,
+        // and time left (at the best speed known).
         let right = base_place.and_then(|p| {
             let book_before = match (self.stats.book_han, self.stats.before) {
                 (Some(total), Some((spine, before))) if spine == p.spine => Some((total, before)),
@@ -819,6 +819,13 @@ impl Reader {
                 .filter(|t| t.0 == p.spine)
                 .map_or(p.han, |t| t.1)
                 .min(p.chapter_han);
+            let percent = |read: u64, total: u64| {
+                crate::progress_percent(if total == 0 {
+                    0.0
+                } else {
+                    read.min(total) as f32 / total as f32
+                })
+            };
             let mut chapter = Vec::new();
             let mut book = Vec::new();
             if bb.chapter_chars {
@@ -828,17 +835,24 @@ impl Reader {
                     fmt_int(p.chapter_han as u64)
                 ));
             }
+            if bb.chapter_percent {
+                chapter.push(percent(through as u64, p.chapter_han as u64));
+            }
             if bb.chapter_time_left {
                 let secs = p.chapter_han.saturating_sub(p.han) as f64 / right_speed * 60.0;
                 chapter.push(mins(secs));
             }
             if let Some((total, before)) = book_before {
+                let book_through = (before + through as u64).min(total);
                 if bb.book_chars {
                     book.push(format!(
                         "{} / {}",
-                        fmt_int((before + through as u64).min(total)),
+                        fmt_int(book_through),
                         fmt_int(total)
                     ));
+                }
+                if bb.book_percent {
+                    book.push(percent(book_through, total));
                 }
                 if bb.book_time_left {
                     let secs =
@@ -886,6 +900,17 @@ impl Reader {
                 hover.push(format!(
                     "{} up to the end of this page, out of {w}.",
                     Letters::of(self.epub.korean).long
+                ));
+            }
+            if let Some(w) = of(
+                bb.chapter_percent,
+                bb.book_percent && has_book,
+                "the chapter",
+                "the book",
+                "the chapter and the book",
+            ) {
+                hover.push(format!(
+                    "Progress through the end of this page as a percentage of {w}."
                 ));
             }
             if let Some(w) = of(
@@ -1404,6 +1429,8 @@ impl Reader {
                                     ui.checkbox(&mut bb.book_time_left, "Book left");
                                     ui.checkbox(&mut bb.chapter_chars, "Chapter chars");
                                     ui.checkbox(&mut bb.book_chars, "Book chars");
+                                    ui.checkbox(&mut bb.chapter_percent, "Chapter read");
+                                    ui.checkbox(&mut bb.book_percent, "Book read");
                                     ui.checkbox(&mut bb.goal_bar, "Goal bar");
                                     ui.checkbox(&mut bb.page_number, "Page number");
                                 });

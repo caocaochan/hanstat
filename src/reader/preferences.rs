@@ -143,6 +143,11 @@ fn navigation_ui(ui: &mut egui::Ui, settings: &mut Settings, persist: bool) -> b
                             "Chinese characters up to the end of this page, out of the book total",
                         );
                     ui.end_row();
+                    ui.checkbox(&mut bb.chapter_percent, "Chapter read")
+                        .on_hover_text("Percentage of the chapter read through the end of this page");
+                    ui.checkbox(&mut bb.book_percent, "Book read")
+                        .on_hover_text("Percentage of the book read through the end of this page");
+                    ui.end_row();
                 });
             let mut after_bb = *bb;
             after_bb.page_number = before_bb.page_number;
