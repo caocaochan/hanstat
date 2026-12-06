@@ -1,5 +1,11 @@
 # Changelog
 
+## [2026.12.06.02] - 2026-12-06
+
+### Fixed
+
+- **Listening counts as reading everywhere when enabled.** With **Count listening (read aloud) as reading time** on, listened time and pages now appear in Library Statistics and count toward totals, charts, days read, the daily goal and both streaks on Home, in the reader and in the Library. Reading speed still excludes listening.
+
 ## [2026.12.06.01] - 2026-12-06
 
 ### Added

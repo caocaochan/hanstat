@@ -61,6 +61,7 @@ pub(super) struct Cache {
 struct LineKey {
     state: State,
     listening: bool,
+    count_listening: bool,
     read_mins: u64,
     time_mins: u64,
     read_started: bool,
@@ -657,8 +658,11 @@ impl Reader {
         let read = t.totals.read_secs + r;
         let chars = t.totals.read_chars;
         let listening = t.listening();
-        let (time, n) = if listening {
-            (t.totals.listen_secs + l, t.totals.listen_chars)
+        let listen_secs = t.totals.listen_secs + l;
+        let (time, n) = if self.stats.settings.goal_listening {
+            (read + listen_secs, chars + t.totals.listen_chars)
+        } else if listening {
+            (listen_secs, t.totals.listen_chars)
         } else {
             (read, chars)
         };
@@ -676,6 +680,7 @@ impl Reader {
         let key = LineKey {
             state: t.state(),
             listening,
+            count_listening: self.stats.settings.goal_listening,
             read_mins,
             time_mins,
             read_started: read >= 1.0,
@@ -743,8 +748,13 @@ impl Reader {
             parts.first().cloned().unwrap_or_default()
         };
         let how = format!(
-            "{} paged past: paging back takes them off again, and jumps (contents, links) don't count.",
-            Letters::of(self.epub.korean).long
+            "{}{}: paging back takes them off again, and jumps (contents, links) don't count.",
+            Letters::of(self.epub.korean).long,
+            if self.stats.settings.goal_listening {
+                " paged past or listened to"
+            } else {
+                " paged past"
+            }
         );
         let action = match t.state() {
             State::Paused(Pause::Manual) => "Click to start timing".to_owned(),
@@ -760,12 +770,22 @@ impl Reader {
                 "A search result is shown: nothing counts until you go back or keep reading there."
                     .to_owned()
             }
+            State::Running if listening && self.stats.settings.goal_listening => {
+                "Read aloud is playing: this counts as reading; only reading speed leaves it out."
+                    .to_owned()
+            }
             State::Running if listening => {
                 "Read aloud is playing: this counts as listening, apart from reading.".to_owned()
             }
             State::Running => "Click to pause timing".to_owned(),
         };
-        let left_hover = if listening {
+        let left_hover = if self.stats.settings.goal_listening {
+            format!(
+                "This session: {} of reading and listening, {} {how}\n{action}",
+                mins(time),
+                crate::plural(n, "character")
+            )
+        } else if listening {
             format!(
                 "This session: {} of listening, {}.\nClick to open Statistics.",
                 mins(time),
@@ -1114,8 +1134,22 @@ impl Reader {
             .show(ui, |ui| {
                 ui.label("");
                 for (h, tip) in [
-                    ("Time", "Time reading, idle stretches and listening left out".to_owned()),
-                    (letters.title, format!("{} paged past while timing", letters.long)),
+                    (
+                        "Time",
+                        if self.stats.settings.goal_listening {
+                            "Time reading or listening, idle stretches left out".to_owned()
+                        } else {
+                            "Time reading, idle stretches and listening left out".to_owned()
+                        },
+                    ),
+                    (
+                        letters.title,
+                        if self.stats.settings.goal_listening {
+                            format!("{} paged past or listened to while timing", letters.long)
+                        } else {
+                            format!("{} paged past while timing, listening left out", letters.long)
+                        },
+                    ),
                     (
                         "Speed",
                         format!("{} a minute of reading (after a minute of it)", letters.title),
@@ -1126,9 +1160,9 @@ impl Reader {
                 if listened {
                     let hover =
                         if self.stats.settings.goal_listening {
-                            "Time and characters while read aloud played: kept out of speed, counted toward the daily goal (Settings, \u{e270})"
+                            "Time and characters while read aloud played: included in reading stats, kept out of speed (Settings, \u{e270})"
                         } else {
-                            "Time and characters while read aloud played: kept out of speed and goals"
+                            "Time and characters while read aloud played: kept out of reading stats and speed"
                         };
                     ui.label(RichText::new("Listening").color(muted)).on_hover_text(crate::icons::rich(ui, hover));
                 }
@@ -1139,9 +1173,10 @@ impl Reader {
                     ("This book", this_book),
                     (if korean { "Korean books" } else { "All books" }, all),
                 ] {
+                    let counted = self.stats.settings.goal_day(&d);
                     ui.label(name);
-                    ui.label(mins(d.read_secs));
-                    ui.label(fmt_int(d.read_chars));
+                    ui.label(mins(counted.read_secs));
+                    ui.label(fmt_int(counted.read_chars));
                     ui.label(speed_text(d.read_chars, d.read_secs).unwrap_or_else(|| "–".into()));
                     if listened {
                         ui.label(if d.listen_secs >= 1.0 {
@@ -1166,7 +1201,7 @@ impl Reader {
             let days = b
                 .days
                 .values()
-                .filter(|d| d.read_secs >= rs::DAY_READ_SECS)
+                .filter(|d| self.stats.settings.goal_day(d).read_secs >= rs::DAY_READ_SECS)
                 .count();
             if days > 0 {
                 bits.push(format!(
@@ -1242,7 +1277,11 @@ impl Reader {
             ));
         }
         ui.label(RichText::new(streak).color(muted))
-            .on_hover_text("A day counts once it has a minute of reading. Today doesn't break a streak until it is over.");
+            .on_hover_text(if self.stats.settings.goal_listening {
+                "A day counts once it has a minute of reading or listening. Today doesn't break a streak until it is over."
+            } else {
+                "A day counts once it has a minute of reading. Today doesn't break a streak until it is over."
+            });
 
         // Measured speed, and what reading times use.
         ui.separator();

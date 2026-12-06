@@ -161,7 +161,7 @@ impl ColumnsState {
             s.books
                 .iter()
                 .map(|(id, b)| {
-                    let t = b.totals();
+                    let t = s.settings.goal_day(&b.totals());
                     (
                         id.clone(),
                         ReadInfo {

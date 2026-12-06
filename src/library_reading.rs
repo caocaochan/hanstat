@@ -240,8 +240,8 @@ pub(crate) fn day_level(v: &Day) -> u8 {
     }
 }
 
-pub(crate) fn day_hover(day: i32, d: &Day, goal: bool) -> String {
-    span_hover(rs::long_date(day), d, goal, "characters")
+pub(crate) fn day_hover(day: i32, d: &Day, goal: bool, listening: bool) -> String {
+    span_hover(rs::long_date(day), d, goal, "characters", listening)
 }
 
 /// A day of Chinese reading `zh` and Korean reading `ko`, added up for
@@ -260,17 +260,24 @@ pub(crate) fn both_days(zh: Option<&Day>, ko: Option<&Day>) -> Option<Day> {
 /// [`day_hover`] of a day with Korean reading `ko` too: each language's
 /// time and letters on lines of their own. Without Korean, as
 /// [`day_hover`].
-pub(crate) fn day_hover_split(day: i32, zh: Option<&Day>, ko: Option<&Day>, goal: bool) -> String {
+pub(crate) fn day_hover_split(
+    day: i32,
+    zh: Option<&Day>,
+    ko: Option<&Day>,
+    goal: bool,
+    listening: bool,
+) -> String {
     let Some(ko) = ko.filter(|k| !k.is_empty()) else {
-        return day_hover(day, &zh.copied().unwrap_or_default(), goal);
+        return day_hover(day, &zh.copied().unwrap_or_default(), goal, listening);
     };
     let mut t = rs::long_date(day);
     let line = |t: &mut String, lang: &str, unit: &str, d: &Day| {
-        if d.read_secs >= 1.0 || d.read_chars > 0 {
+        let counted = rs::goal_day(d, listening);
+        if counted.read_secs >= 1.0 || counted.read_chars > 0 {
             t.push_str(&format!(
                 "\n{lang}: {} reading, {} {unit}",
-                mins(d.read_secs),
-                fmt_int(d.read_chars)
+                mins(counted.read_secs),
+                fmt_int(counted.read_chars)
             ));
             if let Some(v) = speed(d) {
                 t.push_str(&format!(" ({v:.0}/min)"));
@@ -294,12 +301,13 @@ pub(crate) fn day_hover_split(day: i32, zh: Option<&Day>, ko: Option<&Day>, goal
     t
 }
 
-fn span_hover(mut t: String, d: &Day, goal: bool, unit: &str) -> String {
-    if d.read_secs >= 1.0 || d.read_chars > 0 {
+fn span_hover(mut t: String, d: &Day, goal: bool, unit: &str, listening: bool) -> String {
+    let counted = rs::goal_day(d, listening);
+    if counted.read_secs >= 1.0 || counted.read_chars > 0 {
         t.push_str(&format!(
             "\n{} reading, {} {unit}",
-            mins(d.read_secs),
-            fmt_int(d.read_chars)
+            mins(counted.read_secs),
+            fmt_int(counted.read_chars)
         ));
         if let Some(v) = speed(d) {
             t.push_str(&format!(" ({v:.0}/min)"));
@@ -428,13 +436,13 @@ impl App {
             self.reading_view.year = None;
         }
         reading_tiles(ui, &sum, &set, period, korean);
-        self.reading_calendar(ui, &sum, period);
+        self.reading_calendar(ui, &sum, &set, period);
         ui.add_space(8.0);
         if period.is_none_or(|p| p.unit != Unit::Day) {
             if let Some(id) = self.reading_running(ui, &sum, &set, period) {
                 self.open_book_id(&id, ui.ctx());
             }
-            self.reading_amounts(ui, &sum, period);
+            self.reading_amounts(ui, &sum, &set, period);
             ui.add_space(8.0);
             reading_speeds(ui, &sum, period, korean);
             ui.add_space(8.0);
@@ -443,7 +451,13 @@ impl App {
         self.reading_remove_window(ui.ctx());
     }
 
-    fn reading_calendar(&mut self, ui: &mut egui::Ui, sum: &Summary, period: Option<Period>) {
+    fn reading_calendar(
+        &mut self,
+        ui: &mut egui::Ui,
+        sum: &Summary,
+        set: &rs::TrackerSettings,
+        period: Option<Period>,
+    ) {
         let this_year = rs::civil(sum.today as i64).0;
         let first_year = sum
             .days
@@ -468,7 +482,9 @@ impl App {
             })
             .collect();
         let shades = calendar_shades();
-        let year_secs = rs::sum_range(&sum.days, first, first + n).read_secs;
+        let year_secs = set
+            .goal_day(&rs::sum_range(&sum.days, first, first + n))
+            .read_secs;
         let shown = |p: &Period| p.start < first + n && p.end > first;
         let sub = match period {
             Some(p) if p.unit != Unit::Year && shown(&p) => format!(
@@ -509,16 +525,16 @@ impl App {
             let day = |i: i32, want_hover: bool| -> Option<CalDay> {
                 let d = first + i;
                 let v = sum.days.get(&d)?;
-                let level = day_level(v);
+                let level = day_level(&set.goal_day(v));
                 let goal = sum.goal_days.contains(&d);
                 Some(CalDay {
                     level,
                     ring: goal,
                     hover: if want_hover {
                         if self.settings.library_korean {
-                            day_hover_split(d, None, Some(v), goal)
+                            day_hover_split(d, None, Some(v), goal, set.goal_listening)
                         } else {
-                            day_hover(d, v, goal)
+                            day_hover(d, v, goal, set.goal_listening)
                         }
                     } else {
                         String::new()
@@ -575,7 +591,13 @@ impl App {
 
     /// Time or characters read: a day at a time (the last 30 or 90 days,
     /// a month or a week), or a month at a time over a year.
-    fn reading_amounts(&mut self, ui: &mut egui::Ui, sum: &Summary, period: Option<Period>) {
+    fn reading_amounts(
+        &mut self,
+        ui: &mut egui::Ui,
+        sum: &Summary,
+        set: &rs::TrackerSettings,
+        period: Option<Period>,
+    ) {
         let korean = self.settings.library_korean;
         let unit = if korean {
             "Hangul syllables"
@@ -629,14 +651,15 @@ impl App {
             .iter()
             .map(|(a, b, _, title)| {
                 let day = rs::sum_range(&sum.days, *a, *b);
+                let counted = set.goal_day(&day);
                 let goal = b - a == 1 && sum.goal_days.contains(a);
                 Bar {
                     value: match v.measure {
-                        Measure::Time => day.read_secs / 60.0,
-                        Measure::Chars => day.read_chars as f64,
+                        Measure::Time => counted.read_secs / 60.0,
+                        Measure::Chars => counted.read_chars as f64,
                     },
                     color,
-                    hover: span_hover(title.clone(), &day, goal, unit),
+                    hover: span_hover(title.clone(), &day, goal, unit, set.goal_listening),
                 }
             })
             .collect();
@@ -730,14 +753,25 @@ impl App {
                         .show(ui, |ui| {
                             for (h, tip) in [
                                 ("Book", ""),
-                                ("Time", "Reading time, listening left out"),
+                                (
+                                    "Time",
+                                    if set.goal_listening {
+                                        "Reading and listening time"
+                                    } else {
+                                        "Reading time, listening left out"
+                                    },
+                                ),
                                 (
                                     if korean {
                                         "Hangul syllables"
                                     } else {
                                         "Characters"
                                     },
-                                    "Text paged past",
+                                    if set.goal_listening {
+                                        "Text paged past or listened to"
+                                    } else {
+                                        "Text paged past, listening left out"
+                                    },
                                 ),
                                 ("Speed", "Text paged past per minute of reading"),
                                 ("Started", "The first day read"),
@@ -778,12 +812,13 @@ impl App {
                                         ui.close();
                                     }
                                 });
-                                if t.read_secs >= 1.0 {
-                                    ui.label(mins(t.read_secs));
+                                let counted = set.goal_day(t);
+                                if counted.read_secs >= 1.0 {
+                                    ui.label(mins(counted.read_secs));
                                 } else {
                                     ui.label(dash());
                                 }
-                                ui.label(fmt_int(t.read_chars));
+                                ui.label(fmt_int(counted.read_chars));
                                 match speed(t) {
                                     Some(v) => ui.label(format!("{v:.0}/min")),
                                     None => ui.label(dash()),
@@ -890,7 +925,7 @@ fn reading_tiles(
     let read_day = |d: i32| {
         sum.days
             .get(&d)
-            .is_some_and(|v| v.read_secs >= rs::DAY_READ_SECS)
+            .is_some_and(|v| set.goal_day(v).read_secs >= rs::DAY_READ_SECS)
     };
     let t = match period {
         None => sum.totals,
@@ -899,30 +934,44 @@ fn reading_tiles(
     let days_read = period.map_or(sum.days_read, |p| {
         sum.days
             .range(p.start..p.end)
-            .filter(|(_, value)| value.read_secs >= 1.0)
+            .filter(|(_, value)| set.goal_day(value).read_secs >= 1.0)
             .count()
     });
-    let time = mins(t.read_secs);
+    let counted = set.goal_day(&t);
+    let time = mins(counted.read_secs);
     let mut tiles = vec![
         Tile::new(
             "Time read",
             RichText::new(time),
             match period {
-                Some(p) if p.unit == Unit::Day => "listening left out".to_owned(),
+                Some(p) if p.unit == Unit::Day => if set.goal_listening {
+                    "including listening"
+                } else {
+                    "listening left out"
+                }
+                .to_owned(),
                 _ => format!("on {}", plural(days_read as u64, "day")),
             },
         )
-        .hover("Time timed in the reader, idle stretches and listening left out"),
+        .hover(if set.goal_listening {
+            "Time timed in the reader, idle stretches left out, including listening"
+        } else {
+            "Time timed in the reader, idle stretches and listening left out"
+        }),
         Tile::new(
             if korean {
                 "Hangul syllables read"
             } else {
                 "Characters read"
             },
-            RichText::new(fmt_int(t.read_chars)),
+            RichText::new(fmt_int(counted.read_chars)),
             "Text paged past".to_owned(),
         )
-        .hover("Paging back takes characters off again; jumps (contents, links) don't count"),
+        .hover(if set.goal_listening {
+            "Text paged past or listened to; paging back takes characters off again, and jumps (contents, links) don't count"
+        } else {
+            "Paging back takes characters off again; jumps (contents, links) don't count; listening is left out"
+        }),
     ];
     // Speed: a day needs a minute of reading, longer spans ten.
     let v = match period {
@@ -951,7 +1000,11 @@ fn reading_tiles(
                 RichText::new(plural(sum.read_streak.0, "day")),
                 format!("longest {}", sum.read_streak.1),
             )
-            .hover("Days in a row with a minute or more of reading. Today doesn't break a streak until it is over."),
+            .hover(if set.goal_listening {
+                "Days in a row with a minute or more of reading or listening. Today doesn't break a streak until it is over."
+            } else {
+                "Days in a row with a minute or more of reading. Today doesn't break a streak until it is over."
+            }),
         ),
         Some(p) if p.unit != Unit::Day => tiles.push(
             Tile::new(
@@ -959,7 +1012,11 @@ fn reading_tiles(
                 RichText::new(plural(longest_run(p.start, p.end.min(sum.today + 1), read_day), "day")),
                 format!("in a row, {}", p.label()),
             )
-            .hover("Days in a row with a minute or more of reading"),
+            .hover(if set.goal_listening {
+                "Days in a row with a minute or more of reading or listening"
+            } else {
+                "Days in a row with a minute or more of reading"
+            }),
         ),
         _ => {}
     }
@@ -1033,7 +1090,11 @@ fn reading_tiles(
                     },
                 ),
             )
-            .hover("While read aloud played: kept apart from reading"),
+            .hover(if set.goal_listening {
+                "While read aloud played: included in reading time and characters above"
+            } else {
+                "While read aloud played: kept apart from reading"
+            }),
         );
     }
     tile_grid(ui, tiles);
@@ -1139,7 +1200,7 @@ struct RunBook {
 /// The books read in the reader, and those marked read with dates: what
 /// the reader didn't time of a dated book (its characters less those timed)
 /// is spread evenly over its dates.
-fn run_books(sum: &Summary, dated: &[Dated]) -> Vec<RunBook> {
+fn run_books(sum: &Summary, dated: &[Dated], listening: bool) -> Vec<RunBook> {
     let mut out: Vec<RunBook> = sum
         .books
         .iter()
@@ -1149,8 +1210,10 @@ fn run_books(sum: &Summary, dated: &[Dated]) -> Vec<RunBook> {
             days: b
                 .days
                 .iter()
-                .filter(|(_, d)| d.read_chars > 0)
-                .map(|(k, d)| (*k, (d.read_chars as f64, 0.0)))
+                .filter_map(|(k, d)| {
+                    let d = rs::goal_day(d, listening);
+                    (d.read_chars > 0).then_some((*k, (d.read_chars as f64, 0.0)))
+                })
                 .collect(),
             finished: b.finished,
             by_hand: None,
@@ -1295,7 +1358,11 @@ impl App {
         {
             hit
         } else {
-            let all = run_books(sum, &self.dated_marks(set.day_start_hour));
+            let all = run_books(
+                sum,
+                &self.dated_marks(set.day_start_hour),
+                set.goal_listening,
+            );
             let first_read = all
                 .iter()
                 .filter_map(|b| b.days.keys().next())
@@ -1641,23 +1708,27 @@ pub(crate) fn book_rows(ui: &mut egui::Ui, id: &str, han_total: u64, cpm: f32, b
     } else {
         han_total
     };
+    let counted = set.goal_day(&t);
     ui.label("Read so far");
     let mut s = format!(
         "{}, {}",
-        mins(t.read_secs),
-        plural(t.read_chars, "character")
+        mins(counted.read_secs),
+        plural(counted.read_chars, "character")
     );
     if total > 0 {
         s.push_str(&format!(
             " ({:.0}%)",
-            (t.read_chars as f64 * 100.0 / total as f64).min(100.0)
+            (counted.read_chars as f64 * 100.0 / total as f64).min(100.0)
         ));
     }
     if let Some(v) = speed(&t) {
         s.push_str(&format!(", {v:.0} chars/min"));
     }
-    ui.label(s)
-        .on_hover_text("Timed in the reader: paging back takes characters off, jumps don't count, listening is left out");
+    ui.label(s).on_hover_text(if set.goal_listening {
+        "Timed in the reader, including listening: paging back takes characters off, jumps don't count, and speed leaves listening out"
+    } else {
+        "Timed in the reader: paging back takes characters off, jumps don't count, listening is left out"
+    });
     ui.end_row();
     let mut dates = Vec::new();
     if let Some(f) = first {
@@ -1673,7 +1744,7 @@ pub(crate) fn book_rows(ui: &mut egui::Ui, id: &str, han_total: u64, cpm: f32, b
         ui.label(d);
         ui.end_row();
     }
-    if finished.is_none() && total > t.read_chars {
+    if finished.is_none() && total > counted.read_chars {
         let (v, source) = match (by_hand, book_speed, overall) {
             (true, _, _) => (cpm as f64, "the speed set by hand"),
             (false, Some(v), _) => (v, "your speed in this book"),
@@ -1683,7 +1754,7 @@ pub(crate) fn book_rows(ui: &mut egui::Ui, id: &str, han_total: u64, cpm: f32, b
         ui.label("Left");
         ui.label(format!(
             "≈ {} at {v:.0} chars/min",
-            mins((total - t.read_chars) as f64 / v.max(1.0) * 60.0)
+            mins((total - counted.read_chars) as f64 / v.max(1.0) * 60.0)
         ))
         .on_hover_text(format!("The characters not read yet, at {source}"));
         ui.end_row();
@@ -1717,7 +1788,7 @@ mod tests {
         let both = both_days(Some(&zh), Some(&ko)).unwrap();
         assert_eq!((both.read_secs, both.read_chars), (1500.0, 7500));
         assert_eq!(day_level(&both), 2, "25 minutes in all");
-        let split = day_hover_split(d, Some(&zh), Some(&ko), false);
+        let split = day_hover_split(d, Some(&zh), Some(&ko), false, false);
         assert!(
             split.contains("Chinese: 10 min reading, 3,000 characters"),
             "{split}"
@@ -1727,14 +1798,22 @@ mod tests {
             "{split}"
         );
         assert_eq!(
-            day_hover_split(d, Some(&zh), None, true),
-            day_hover(d, &zh, true)
+            day_hover_split(d, Some(&zh), None, true, false),
+            day_hover(d, &zh, true, false)
         );
-        let ko_only = day_hover_split(d, None, Some(&ko), false);
+        let ko_only = day_hover_split(d, None, Some(&ko), false, false);
         assert!(
             !ko_only.contains("Chinese") && ko_only.contains("Korean"),
             "{ko_only}"
         );
+        let listened = Day {
+            listen_secs: 90.0,
+            listen_chars: 500,
+            ..Day::default()
+        };
+        let hover = day_hover(d, &listened, false, true);
+        assert!(hover.contains("1 min reading, 500 characters"), "{hover}");
+        assert!(!hover.contains("No reading"), "{hover}");
     }
 
     #[test]
@@ -1831,7 +1910,11 @@ mod tests {
             to,
             han,
         };
-        let b = run_books(&sum, &[dated("a", 10, 13, 5000), dated("b", 20, 20, 300)]);
+        let b = run_books(
+            &sum,
+            &[dated("a", 10, 13, 5000), dated("b", 20, 20, 300)],
+            false,
+        );
         assert_eq!(b.len(), 2);
         // 5,000 less the 1,000 timed, over four days.
         assert_eq!(b[0].days[&10], (1000.0, 1000.0));
@@ -1840,8 +1923,41 @@ mod tests {
         // Not read in the reader: all on its one day.
         assert_eq!(b[1].days[&20], (0.0, 300.0));
         // Timed past its length: nothing more is added.
-        let b = run_books(&sum, &[dated("a", 10, 11, 800)]);
+        let b = run_books(&sum, &[dated("a", 10, 11, 800)], false);
         assert_eq!(b[0].days[&11], (0.0, 0.0));
+    }
+
+    #[test]
+    fn listening_pages_join_the_running_total_when_they_count() {
+        let mut sum = Summary::default();
+        let mut row = rs::BookRow {
+            title: "书".into(),
+            ..Default::default()
+        };
+        row.days.insert(
+            10,
+            Day {
+                read_chars: 100,
+                listen_chars: 400,
+                ..Default::default()
+            },
+        );
+        sum.books.push(("a".into(), row));
+        assert_eq!(run_books(&sum, &[], false)[0].days[&10], (100.0, 0.0));
+        assert_eq!(run_books(&sum, &[], true)[0].days[&10], (500.0, 0.0));
+
+        let mut listened = Summary::default();
+        let mut row = rs::BookRow::default();
+        row.days.insert(
+            11,
+            Day {
+                listen_chars: 400,
+                ..Default::default()
+            },
+        );
+        listened.books.push(("b".into(), row));
+        assert!(run_books(&listened, &[], false)[0].days.is_empty());
+        assert_eq!(run_books(&listened, &[], true)[0].days[&11], (400.0, 0.0));
     }
 
     #[test]

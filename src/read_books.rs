@@ -308,7 +308,10 @@ impl App {
             rs::with(|s| {
                 let today = rs::local_day(now, s.settings.day_start_hour);
                 let days = s.books.get(id).map(|b| {
-                    let mut read = b.days.iter().filter(|(_, d)| d.read_chars > 0);
+                    let mut read = b
+                        .days
+                        .iter()
+                        .filter(|(_, d)| s.settings.goal_day(d).read_chars > 0);
                     let first = read.next().map(|(k, _)| *k);
                     (first, read.next_back().map(|(k, _)| *k).or(first))
                 });

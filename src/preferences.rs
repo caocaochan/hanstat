@@ -396,8 +396,9 @@ impl App {
         }
         ui.label(
                 RichText::new(
-                    "Time and characters while read aloud plays count toward the daily goal and its streak, \
-                     in the reader, on Home and in Reading activity. Reading speed leaves them out either way.",
+                    "Time and characters while read aloud plays count as reading everywhere: totals, charts, \
+                     days read, the daily goal and both streaks, in the reader, on Home and in the Library. \
+                     Reading speed leaves them out either way.",
                 )
                 .weak()
                 .small(),

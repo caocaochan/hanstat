@@ -1710,10 +1710,16 @@ fn year(ui: &mut Ui, sum: &Summary, act: &mut Option<Act>) {
     let n = rs::days_from_civil(y + 1, 1, 1) as i32 - first;
     // The calendar shows both languages: a day counts if either was read.
     let ko = &sum.korean.days;
-    let read_secs = rs::sum_range(&sum.days, first, sum.today + 1).read_secs
-        + rs::sum_range(ko, first, sum.today + 1).read_secs;
+    let read_secs = sum
+        .goal_day(&rs::sum_range(&sum.days, first, sum.today + 1))
+        .read_secs
+        + sum
+            .goal_day(&rs::sum_range(ko, first, sum.today + 1))
+            .read_secs;
     let days_read = (first..=sum.today)
-        .filter(|d| both_days(sum.days.get(d), ko.get(d)).is_some_and(|v| v.read_secs >= 1.0))
+        .filter(|d| {
+            both_days(sum.days.get(d), ko.get(d)).is_some_and(|v| sum.goal_day(&v).read_secs >= 1.0)
+        })
         .count();
     ui.horizontal(|ui| {
         ui.label(palette::bold_text(y.to_string(), 19.0).color(palette::strong()));
@@ -1760,10 +1766,10 @@ fn year(ui: &mut Ui, sum: &Summary, act: &mut Option<Act>) {
                 let v = both_days(zh, k)?;
                 let goal = sum.goal_days.contains(&d);
                 Some(charts::CalDay {
-                    level: day_level(&v),
+                    level: day_level(&sum.goal_day(&v)),
                     ring: goal,
                     hover: if want_hover {
-                        day_hover_split(d, zh, k, goal)
+                        day_hover_split(d, zh, k, goal, sum.goal_listening)
                     } else {
                         String::new()
                     },
@@ -1813,7 +1819,8 @@ fn totals(
     ui.add_space(12.0);
     let (y, m, _) = rs::civil(sum.today as i64);
     let month_start = rs::days_from_civil(y, m as i64, 1) as i32;
-    let this_month = rs::sum_range(&sum.days, month_start, sum.today + 1);
+    let this_month = sum.goal_day(&rs::sum_range(&sum.days, month_start, sum.today + 1));
+    let all_totals = sum.goal_day(&sum.totals);
     let finished_month = |korean: bool| {
         sum.books
             .iter()
@@ -1822,7 +1829,7 @@ fn totals(
             .filter(|&t| rs::day_of(t, set) >= month_start)
             .count()
     };
-    let time = hours(sum.totals.read_secs);
+    let time = hours(all_totals.read_secs);
     let month_note = |s: String| format!("{s} this month");
     let tiles: [(String, &str, String); 4] = [
         (
@@ -1844,7 +1851,7 @@ fn totals(
             },
         ),
         (
-            charts::compact(sum.totals.read_chars as f64),
+            charts::compact(all_totals.read_chars as f64),
             "characters read",
             month_note(charts::compact(this_month.read_chars as f64)),
         ),
@@ -1869,7 +1876,8 @@ fn totals(
         ui.add_space(14.0);
         ui.label(palette::bold_text("Korean", 16.0).color(palette::strong()));
         ui.add_space(10.0);
-        let k_month = rs::sum_range(&k.days, month_start, sum.today + 1);
+        let k_month = sum.goal_day(&rs::sum_range(&k.days, month_start, sum.today + 1));
+        let k_totals = sum.goal_day(&k.totals);
         let ko_tiles: [(String, &str, String); 4] = [
             (
                 fmt_int(k.books_finished as u64),
@@ -1881,7 +1889,7 @@ fn totals(
                 month_note(finished_month(true).to_string()),
             ),
             (
-                hours(k.totals.read_secs),
+                hours(k_totals.read_secs),
                 "reading",
                 if k_month.read_secs >= 1.0 {
                     month_note(mins(k_month.read_secs))
@@ -1890,7 +1898,7 @@ fn totals(
                 },
             ),
             (
-                charts::compact(k.totals.read_chars as f64),
+                charts::compact(k_totals.read_chars as f64),
                 "syllables read",
                 month_note(charts::compact(k_month.read_chars as f64)),
             ),

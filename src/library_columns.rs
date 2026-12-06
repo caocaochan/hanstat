@@ -811,7 +811,9 @@ pub(crate) fn hover(c: HistCol) -> &'static str {
         Segmenter => "The word segmenter the book was analysed with",
         Format => "EPUB or TXT",
         Sections => "Sections included in the analysis, of all the book's sections",
-        TimeRead => "Time spent reading the book in the reader",
+        TimeRead => {
+            "Time spent reading the book in the reader, including listening when it counts as reading"
+        }
         Speed => "Characters per minute in the reader, once there is enough reading",
         FirstRead => "When the book was first read in the reader",
         LastRead => "The last day the book was read in the reader",

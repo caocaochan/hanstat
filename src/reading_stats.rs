@@ -36,8 +36,8 @@ pub struct TrackerSettings {
     pub day_start_hour: u32,
     /// Show the stats line in the reader's bottom margin.
     pub live_line: bool,
-    /// Listening (read aloud playing) counts toward the daily goal, as
-    /// reading: its time and characters. Speed and the rest keep them apart.
+    /// Listening (read aloud playing) counts as reading everywhere: its time
+    /// and characters, days read, goals and streaks. Only speed keeps it out.
     pub goal_listening: bool,
     /// A rainbow glow around the window when the reader sees today's goal met.
     pub goal_glow: bool,
@@ -71,15 +71,14 @@ impl Default for TrackerSettings {
 }
 
 impl TrackerSettings {
-    /// `d` as the daily goal measures it: listening folded into reading
-    /// when it counts.
+    /// `d` as reading stats measure it: listening folded into reading when
+    /// it counts. Speed uses the stored, unfolded figures instead.
     pub fn goal_day(&self, d: &Day) -> Day {
         goal_day(d, self.goal_listening)
     }
 }
 
-/// `d` with listening added to reading when `listening` (it counts toward
-/// the goal).
+/// `d` with listening added to reading when `listening` counts as reading.
 pub fn goal_day(d: &Day, listening: bool) -> Day {
     let mut g = *d;
     if listening {
@@ -364,16 +363,18 @@ pub struct Summary {
     pub days: BTreeMap<i32, Day>,
     pub totals: Day,
     pub books_finished: usize,
-    /// Days with timed reading, including days below the streak threshold.
+    /// Days with timed reading (and listening when it counts), including days
+    /// below the streak threshold.
     pub days_read: usize,
-    /// Days in a row with reading in either language.
+    /// Days in a row with reading in either language (listening included when
+    /// it counts).
     pub read_streak: (u32, u32),
     pub goal_streak: (u32, u32),
     pub goal: Option<Goal>,
     /// Every goal change, for [`goal_in`].
     pub goals: Vec<Goal>,
     pub goal_days: std::collections::HashSet<i32>,
-    /// Listening counts toward the goal ([`TrackerSettings::goal_listening`]).
+    /// Listening counts as reading ([`TrackerSettings::goal_listening`]).
     pub goal_listening: bool,
     pub speed: Option<f64>,
     /// Per book, Chinese and Korean: id, stats without the session lists.
@@ -400,7 +401,7 @@ impl LanguageSummary {
 }
 
 impl Summary {
-    /// `d` as the daily goal measures it.
+    /// `d` as reading stats measure it when listening counts.
     pub fn goal_day(&self, d: &Day) -> Day {
         goal_day(d, self.goal_listening)
     }
@@ -448,7 +449,7 @@ impl ReadingStats {
         for (k, v) in &ko_days {
             both.entry(*k).or_default().add(v);
         }
-        let read = |_: i32, d: &Day| d.read_secs >= DAY_READ_SECS;
+        let read = |_: i32, d: &Day| self.settings.goal_day(d).read_secs >= DAY_READ_SECS;
         let goal_ok = |day: i32, d: &Day| {
             self.goal_on(day)
                 .is_some_and(|g| g.met(&self.settings.goal_day(d)))
@@ -487,7 +488,10 @@ impl ReadingStats {
                 .values()
                 .filter(|b| b.korean == korean && b.finished.is_some())
                 .count(),
-            days_read: days.values().filter(|d| d.read_secs >= 1.0).count(),
+            days_read: days
+                .values()
+                .filter(|d| self.settings.goal_day(d).read_secs >= 1.0)
+                .count(),
             read_streak: streaks(&both, today, read),
             goal_streak: streaks(&days, today, goal_ok),
             goal: self.goal_on(today),
@@ -1761,9 +1765,33 @@ mod tests {
         assert!(sum.goal_listening);
         assert!(sum.goal_days.contains(&12));
         assert_eq!(sum.goal_streak.0, 1);
-        // Speed and the days read stay reading only.
+        // Only speed stays reading-only.
         assert_eq!(sum.days_read, 1);
         assert_eq!(s.measured_speed(12), Some(1000.0 / 20.0));
+    }
+
+    #[test]
+    fn listening_only_days_count_toward_days_read_and_streaks() {
+        let mut s = ReadingStats::default();
+        s.books.entry("a".into()).or_default().days.insert(
+            12,
+            Day {
+                listen_secs: 90.0,
+                listen_chars: 500,
+                ..Day::default()
+            },
+        );
+        let sum = s.summary(12);
+        assert_eq!(sum.days_read, 0);
+        assert_eq!(sum.read_streak, (0, 0));
+
+        s.settings.goal_listening = true;
+        let sum = s.summary(12);
+        assert_eq!(sum.days_read, 1);
+        assert_eq!(sum.read_streak, (1, 1));
+        assert_eq!(sum.goal_day(&sum.totals).read_secs, 90.0);
+        assert_eq!(sum.goal_day(&sum.totals).read_chars, 500);
+        assert_eq!(s.measured_speed(12), None, "speed excludes listening");
     }
 
     #[test]
