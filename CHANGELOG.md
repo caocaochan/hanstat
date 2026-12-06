@@ -1,5 +1,16 @@
 # Changelog
 
+## [2026.12.06.05] - 2026-12-06
+
+### Added
+
+- **Continuous scroll mode (desktop and Android).** Choose **Scroll** in desktop **Aa → Reading mode** or **Continuous scroll** in Android **Reading appearance** to stream chapters vertically instead of turning pages (synced via LAN **Reading direction**). Reading position anchors by character/source offset so window resizes, rotation, font changes, and switching between Pages and Continuous scroll stay on the same sentence. Progress and reading stats flush durably on scroll settle, periodic ticks, focus loss, and app backgrounding/pause so closing or crashing never loses your place or session, while net-delta / high-water tracking prevents double-counting when scrolling up and down and prevents scrollbar, TOC, search, or Home/End jumps from inflating character counts.
+- **Expanded LAN sync (dictionaries, saved items, and reading sessions).** Sync Yomitan dictionary list and lookup order between desktop and Android (keeping dictionary enablement local by default, with an opt-in checkbox in review), merge per-book saved passages, bookmarks, and notes idempotently, and exchange UUID-keyed reading sessions without duplicating totals on replay.
+
+### Fixed
+
+- **Android dictionary popup and word tap targets.** Pre-resolve fast offline dictionary lookups before opening the sheet and skip partial-expansion snapping so the dictionary popup opens smoothly straight to its final height without jumping down. Fixed the half-glyph leftward shift in tap hit-testing, enlarged horizontal and vertical touch targets with closest-line selection and punctuation snapping, and highlighted the tapped word on the page while the popup is open.
+
 ## [2026.12.06.04] - 2026-12-06
 
 ### Changed

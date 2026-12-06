@@ -144,9 +144,11 @@ internal class PrivateLibrary(context: Context) {
         return ImportedPlace(SourcePosition(spine, source), progress, opened, revision, base)
     }
 
-    fun savePlace(book: ImportedBook, place: ImportedPlace) {
+    fun savePlace(book: ImportedBook, place: ImportedPlace, commit: Boolean = false) {
         val (spine, source) = place.position
-        places.edit { putString(book.positionKey, "$spine:$source:${place.progress}:${place.openedAt}:${place.revision}:${place.base.orEmpty()}") }
+        places.edit(commit = commit) {
+            putString(book.positionKey, "$spine:$source:${place.progress}:${place.openedAt}:${place.revision}:${place.base.orEmpty()}")
+        }
     }
 
     suspend fun add(pick: PendingImport, options: ImportOptions): ImportedBook =

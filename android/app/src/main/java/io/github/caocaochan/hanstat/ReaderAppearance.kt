@@ -56,14 +56,21 @@ internal data class ReaderLayout(
     val font: ReaderFont = ReaderFont.Serif,
     val spacing: ReaderSpacing = ReaderSpacing.Standard,
     val margins: ReaderMargins = ReaderMargins.Standard,
+    val continuousScroll: Boolean = false,
 )
 
 internal val ReaderLayoutSaver = listSaver<ReaderLayout, Any>(
-    save = { listOf(it.fontSize, it.vertical, it.spread, it.showRuby, it.font.name, it.spacing.name, it.margins.name) },
+    save = {
+        listOf(
+            it.fontSize, it.vertical, it.spread, it.showRuby,
+            it.font.name, it.spacing.name, it.margins.name, it.continuousScroll,
+        )
+    },
     restore = {
         ReaderLayout(
             it[0] as Float, it[1] as Boolean, it[2] as Boolean, it[3] as Boolean,
             ReaderFont.valueOf(it[4] as String), ReaderSpacing.valueOf(it[5] as String), ReaderMargins.valueOf(it[6] as String),
+            continuousScroll = it.getOrNull(7) as? Boolean ?: false,
         )
     },
 )
@@ -98,6 +105,7 @@ internal class ReaderDefaultsStore(context: Context) {
                 font = enumValue("default_font", ReaderFont.entries, defaults.layout.font),
                 spacing = enumValue("default_spacing", ReaderSpacing.entries, defaults.layout.spacing),
                 margins = enumValue("default_margins", ReaderMargins.entries, defaults.layout.margins),
+                continuousScroll = preferences.getBoolean("default_continuous_scroll", defaults.layout.continuousScroll),
             ),
             enumValue("default_theme", ReaderTheme.entries, defaults.theme),
             preferences.getString("default_paper", defaults.paper) ?: defaults.paper,
@@ -107,10 +115,11 @@ internal class ReaderDefaultsStore(context: Context) {
 
     fun desktopThemeId(): String? = preferences.getString("default_theme_id", null)
 
-    fun saveDirection(vertical: Boolean, spread: Boolean) {
+    fun saveDirection(vertical: Boolean, spread: Boolean, continuousScroll: Boolean = false) {
         preferences.edit {
             putBoolean("default_vertical", vertical)
             putBoolean("default_spread", spread)
+            putBoolean("default_continuous_scroll", continuousScroll)
         }
     }
 
@@ -154,6 +163,7 @@ internal class ReaderDisplayStore(context: Context, id: String) {
                 font = enumValue("font", ReaderFont.entries, defaults.layout.font),
                 spacing = enumValue("spacing", ReaderSpacing.entries, defaults.layout.spacing),
                 margins = enumValue("margins", ReaderMargins.entries, defaults.layout.margins),
+                continuousScroll = preferences.getBoolean("continuous_scroll", defaults.layout.continuousScroll),
             ),
             enumValue("theme", ReaderTheme.entries, defaults.theme),
             preferences.getString("paper", defaults.paper) ?: defaults.paper,
@@ -161,10 +171,11 @@ internal class ReaderDisplayStore(context: Context, id: String) {
         )
     }
 
-    fun applyDirection(vertical: Boolean, spread: Boolean) {
+    fun applyDirection(vertical: Boolean, spread: Boolean, continuousScroll: Boolean = false) {
         preferences.edit {
             putBoolean("vertical", vertical)
             putBoolean("spread", spread)
+            putBoolean("continuous_scroll", continuousScroll)
         }
     }
 
@@ -190,6 +201,7 @@ internal class ReaderDisplayStore(context: Context, id: String) {
             putFloat("font_size", display.layout.fontSize)
             putBoolean("vertical", display.layout.vertical)
             putBoolean("spread", display.layout.spread)
+            putBoolean("continuous_scroll", display.layout.continuousScroll)
             putBoolean("ruby", display.layout.showRuby)
             putString("font", display.layout.font.name)
             putString("spacing", display.layout.spacing.name)
@@ -198,7 +210,7 @@ internal class ReaderDisplayStore(context: Context, id: String) {
             putString("paper", display.paper)
             putString("ink", display.ink)
         }
-        globalDefaults.saveDirection(display.layout.vertical, display.layout.spread)
+        globalDefaults.saveDirection(display.layout.vertical, display.layout.spread, display.layout.continuousScroll)
         globalDefaults.saveTypography(display.layout.font, display.layout.fontSize, display.layout.spacing, display.layout.margins)
         val themeId = when (display.theme) {
             ReaderTheme.Paper -> "paper"
@@ -258,10 +270,19 @@ internal fun ReadingAppearancePanel(
         onValueChangeFinished = { onLayout(layout.copy(fontSize = size.value)) },
     )
     Row(horizontalArrangement = Arrangement.spacedBy(9.dp)) {
-        FilterChip(!layout.vertical, { onLayout(layout.copy(vertical = false)) }, { Text("Horizontal") })
-        FilterChip(layout.vertical, { onLayout(layout.copy(vertical = true)) }, { Text("Vertical") })
+        FilterChip(!layout.continuousScroll, { onLayout(layout.copy(continuousScroll = false)) }, { Text("Pages") })
+        FilterChip(layout.continuousScroll, { onLayout(layout.copy(continuousScroll = true, vertical = false)) }, { Text("Continuous scroll") })
     }
-    ReaderSwitch("Two pages on wide screens", layout.spread, { onLayout(layout.copy(spread = it)) }, enabled = !layout.vertical)
+    Row(horizontalArrangement = Arrangement.spacedBy(9.dp)) {
+        FilterChip(!layout.vertical, { onLayout(layout.copy(vertical = false)) }, { Text("Horizontal") })
+        FilterChip(layout.vertical, { onLayout(layout.copy(vertical = true, continuousScroll = false)) }, { Text("Vertical") })
+    }
+    ReaderSwitch(
+        "Two pages on wide screens",
+        layout.spread,
+        { onLayout(layout.copy(spread = it)) },
+        enabled = !layout.vertical && !layout.continuousScroll,
+    )
     ReaderSwitch("Show pronunciation guides", layout.showRuby, { onLayout(layout.copy(showRuby = it)) })
     ReaderSwitch("Tap blank space to show or hide controls", tapToToggle, onTapToToggle)
     ActionRow("Page colours", theme.title, Glyph.Layout, onTheme)

@@ -6,8 +6,11 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
 pub const PROTOCOL_VERSION: u32 = 1;
-pub const MAX_FRAME: usize = 2 * 1024 * 1024;
+pub const MAX_FRAME: usize = 8 * 1024 * 1024;
 pub const MAX_BOOKS: usize = 500;
+pub const MAX_SAVED_ITEMS_PER_BOOK: usize = 2_000;
+pub const MAX_SYNC_SESSIONS: usize = 5_000;
+pub const MAX_DICTIONARIES: usize = 200;
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -91,6 +94,8 @@ pub struct ShelfMeta {
 pub struct DirectionSettings {
     pub vertical: bool,
     pub spread: bool,
+    #[serde(default)]
+    pub continuous_scroll: bool,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -112,6 +117,49 @@ pub struct ThemeSettings {
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+pub struct DictionaryConfig {
+    /// Dictionary titles in lookup priority order.
+    #[serde(default)]
+    pub ordered_titles: Vec<String>,
+    /// Enabled dictionary titles (applied only when `dict_enabled` is explicitly chosen).
+    #[serde(default)]
+    pub enabled_titles: Vec<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct SavedItem {
+    pub id: String,
+    pub spine: u32,
+    pub start: u32,
+    pub end: u32,
+    #[serde(default)]
+    pub passage: Option<String>,
+    #[serde(default)]
+    pub note: String,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct SyncSession {
+    pub id: String,
+    pub book_id: String,
+    pub book_title: String,
+    pub korean: bool,
+    /// Local epoch day (days since 1970-01-01).
+    pub day_epoch: i32,
+    /// Unix timestamps in seconds.
+    pub started_secs: u64,
+    pub ended_secs: u64,
+    pub read_secs: u32,
+    pub read_chars: u64,
+    #[serde(default)]
+    pub listen_secs: u32,
+    #[serde(default)]
+    pub listen_chars: u64,
+    #[serde(default)]
+    pub page_turns: u32,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 pub struct PortableSettings {
     #[serde(default)]
     pub direction: Option<DirectionSettings>,
@@ -119,11 +167,16 @@ pub struct PortableSettings {
     pub typography: Option<TypographySettings>,
     #[serde(default)]
     pub theme: Option<ThemeSettings>,
+    #[serde(default)]
+    pub dictionaries: Option<DictionaryConfig>,
 }
 
 impl PortableSettings {
     pub fn any(&self) -> bool {
-        self.direction.is_some() || self.typography.is_some() || self.theme.is_some()
+        self.direction.is_some()
+            || self.typography.is_some()
+            || self.theme.is_some()
+            || self.dictionaries.is_some()
     }
 }
 
@@ -135,21 +188,30 @@ pub struct SettingsChoice {
     pub typography: bool,
     #[serde(default)]
     pub theme: bool,
+    #[serde(default)]
+    pub dict_order: bool,
+    #[serde(default)]
+    pub dict_enabled: bool,
 }
 
 impl SettingsChoice {
     pub fn any(self) -> bool {
-        self.direction || self.typography || self.theme
+        self.direction || self.typography || self.theme || self.dict_order || self.dict_enabled
     }
 
     pub fn count(self) -> usize {
-        usize::from(self.direction) + usize::from(self.typography) + usize::from(self.theme)
+        usize::from(self.direction)
+            + usize::from(self.typography)
+            + usize::from(self.theme)
+            + usize::from(self.dict_order || self.dict_enabled)
     }
 
     pub fn within(self, allowed: Self) -> bool {
         (!self.direction || allowed.direction)
             && (!self.typography || allowed.typography)
             && (!self.theme || allowed.theme)
+            && (!self.dict_order || allowed.dict_order)
+            && (!self.dict_enabled || allowed.dict_enabled)
     }
 }
 
@@ -167,6 +229,8 @@ pub struct Offer {
     pub options: Option<BookOptions>,
     #[serde(default)]
     pub shelf: Option<ShelfMeta>,
+    #[serde(default)]
+    pub saved_items: Option<Vec<SavedItem>>,
 }
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
@@ -206,6 +270,17 @@ pub fn validate_settings(settings: &PortableSettings) -> Result<(), &'static str
     {
         return Err("The peer sent an invalid theme setting.");
     }
+    if let Some(dicts) = &settings.dictionaries
+        && (dicts.ordered_titles.len() > MAX_DICTIONARIES
+            || dicts.enabled_titles.len() > MAX_DICTIONARIES
+            || dicts
+                .ordered_titles
+                .iter()
+                .chain(&dicts.enabled_titles)
+                .any(|t| t.trim().is_empty() || t.len() > 256 || t.chars().any(char::is_control)))
+    {
+        return Err("The peer sent an invalid dictionary configuration.");
+    }
     Ok(())
 }
 
@@ -216,8 +291,32 @@ pub fn select_settings(
     if (pick.direction && offered.direction.is_none())
         || (pick.typography && offered.typography.is_none())
         || (pick.theme && offered.theme.is_none())
+        || ((pick.dict_order || pick.dict_enabled) && offered.dictionaries.is_none())
     {
         return Err("The peer requested settings outside the offer.");
+    }
+    Ok(())
+}
+
+pub fn validate_sessions(sessions: &[SyncSession]) -> Result<(), &'static str> {
+    if sessions.len() > MAX_SYNC_SESSIONS {
+        return Err("Too many reading sessions in this transfer.");
+    }
+    let mut ids = BTreeSet::new();
+    for s in sessions {
+        if s.id.trim().is_empty()
+            || s.id.len() > 64
+            || s.id.chars().any(char::is_control)
+            || !ids.insert(s.id.as_str())
+            || !is_book_id(&s.book_id)
+            || s.book_title.len() > 512
+            || s.read_secs > 86_400 * 7
+            || s.listen_secs > 86_400 * 7
+            || s.read_chars > 50_000_000
+            || s.listen_chars > 50_000_000
+        {
+            return Err("The peer sent an invalid reading session.");
+        }
     }
     Ok(())
 }
@@ -256,10 +355,22 @@ pub fn validate_offers(offers: &[Offer]) -> Result<(), &'static str> {
                     || shelf.series.as_ref().is_some_and(|s| s.len() > 512)
                     || shelf.series_index_tenths.is_some_and(|idx| idx > 100_000)
             })
+            || offer.saved_items.as_ref().is_some_and(|items| {
+                items.len() > MAX_SAVED_ITEMS_PER_BOOK
+                    || items.iter().any(|item| {
+                        item.id.trim().is_empty()
+                            || item.id.len() > 64
+                            || item.id.chars().any(char::is_control)
+                            || item.end < item.start
+                            || item.passage.as_ref().is_some_and(|p| p.len() > 4096)
+                            || item.note.len() > 4096
+                    })
+            })
             || (offer.bytes.is_none()
                 && offer.place.is_none()
                 && offer.options.is_none()
-                && offer.shelf.is_none())
+                && offer.shelf.is_none()
+                && offer.saved_items.is_none())
             || !ids.insert(offer.id.as_str())
         {
             return Err("The peer sent an invalid book offer.");
@@ -277,11 +388,13 @@ pub struct Choice {
     pub options: bool,
     #[serde(default)]
     pub shelf: bool,
+    #[serde(default)]
+    pub saved_items: bool,
 }
 
 impl Choice {
     pub fn selected(&self) -> bool {
-        self.file || self.place || self.options || self.shelf
+        self.file || self.place || self.options || self.shelf || self.saved_items
     }
 }
 
@@ -306,6 +419,7 @@ pub fn select<'a>(offers: &'a [Offer], picks: &[Choice]) -> Result<Vec<&'a Offer
                 || (pick.place && offer.place.is_none())
                 || (pick.options && offer.options.is_none())
                 || (pick.shelf && offer.shelf.is_none())
+                || (pick.saved_items && offer.saved_items.is_none())
                 || !used.insert(pick.id.as_str())
             {
                 return Err("The peer requested data outside the offer.");
@@ -326,6 +440,8 @@ pub struct Manifest {
     pub offers: Vec<Offer>,
     #[serde(default)]
     pub settings: PortableSettings,
+    #[serde(default)]
+    pub sessions: Vec<SyncSession>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -338,6 +454,10 @@ pub struct Proposal {
     pub download_settings: SettingsChoice,
     #[serde(default)]
     pub upload_settings: PortableSettings,
+    #[serde(default)]
+    pub download_sessions: bool,
+    #[serde(default)]
+    pub upload_sessions: Vec<SyncSession>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
@@ -348,6 +468,10 @@ pub struct TransferPlan {
     pub download_settings: SettingsChoice,
     #[serde(default)]
     pub upload_settings: SettingsChoice,
+    #[serde(default)]
+    pub download_sessions: bool,
+    #[serde(default)]
+    pub upload_sessions: bool,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
@@ -359,7 +483,11 @@ pub struct Receipt {
     #[serde(default)]
     pub shelf: Vec<String>,
     #[serde(default)]
+    pub saved_items: Vec<String>,
+    #[serde(default)]
     pub settings: SettingsChoice,
+    #[serde(default)]
+    pub sessions: u32,
     pub errors: Vec<String>,
 }
 
@@ -377,6 +505,7 @@ mod tests {
             direction: Some(DirectionSettings {
                 vertical: true,
                 spread: false,
+                continuous_scroll: false,
             }),
             typography: Some(TypographySettings {
                 sans_default: true,
@@ -391,6 +520,10 @@ mod tests {
                 paper: "#2c1f1b".into(),
                 ink: "#ede6d3".into(),
             }),
+            dictionaries: Some(DictionaryConfig {
+                ordered_titles: vec!["CC-CEDICT".into(), "汉语大词典".into()],
+                enabled_titles: vec!["CC-CEDICT".into()],
+            }),
         };
         assert!(validate_settings(&valid).is_ok());
         assert!(
@@ -400,6 +533,8 @@ mod tests {
                     direction: true,
                     typography: true,
                     theme: false,
+                    dict_order: true,
+                    dict_enabled: false,
                 }
             )
             .is_ok()
@@ -409,6 +544,7 @@ mod tests {
             direction: valid.direction,
             typography: None,
             theme: None,
+            dictionaries: None,
         };
         assert!(
             select_settings(
@@ -417,6 +553,18 @@ mod tests {
                     direction: true,
                     typography: true,
                     theme: false,
+                    dict_order: false,
+                    dict_enabled: false,
+                }
+            )
+            .is_err()
+        );
+        assert!(
+            select_settings(
+                &partial,
+                SettingsChoice {
+                    dict_order: true,
+                    ..SettingsChoice::default()
                 }
             )
             .is_err()
@@ -462,6 +610,7 @@ mod tests {
                 series_index_tenths: Some(25),
                 read: Some(true),
             }),
+            saved_items: None,
         };
         assert!(validate_offers(std::slice::from_ref(&offer)).is_ok());
         let pick = Choice {
@@ -522,5 +671,46 @@ mod tests {
             compare_places(Some(&local), &divergent),
             PlaceChange::Conflict
         );
+    }
+
+    #[test]
+    fn saved_items_and_sessions_validate() {
+        let offer = Offer {
+            id: id('b'),
+            title: "雾渡".into(),
+            filename: "wudu.epub".into(),
+            format: BookFormat::Epub,
+            bytes: None,
+            place: None,
+            options: None,
+            shelf: None,
+            saved_items: Some(vec![SavedItem {
+                id: "saved-1".into(),
+                spine: 0,
+                start: 10,
+                end: 18,
+                passage: Some("渡口就只剩下".into()),
+                note: "opening scene".into(),
+            }]),
+        };
+        assert!(validate_offers(std::slice::from_ref(&offer)).is_ok());
+
+        let sess = SyncSession {
+            id: "uuid-sess-1".into(),
+            book_id: id('b'),
+            book_title: "雾渡".into(),
+            korean: false,
+            day_epoch: 20_500,
+            started_secs: 1_770_000_000,
+            ended_secs: 1_770_000_180,
+            read_secs: 180,
+            read_chars: 650,
+            listen_secs: 0,
+            listen_chars: 0,
+            page_turns: 6,
+        };
+        assert!(validate_sessions(std::slice::from_ref(&sess)).is_ok());
+        // Duplicate session IDs must be rejected.
+        assert!(validate_sessions(&[sess.clone(), sess]).is_err());
     }
 }

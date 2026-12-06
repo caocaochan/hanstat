@@ -46,6 +46,7 @@ pub(super) const SINGLE_SLIDE_EXTENT: f32 = 100_000.0;
 pub(super) enum ViewMode {
     #[default]
     Pages,
+    Scroll,
     VisualNovel,
 }
 
@@ -1312,6 +1313,10 @@ impl Reader {
                 .layouts
                 .get(&self.spine)
                 .and_then(|l| l.page_first_src(self.page)),
+            ViewMode::Scroll => self
+                .layouts
+                .get(&self.spine)
+                .and_then(|l| l.flow_first_src_at_y(self.scroll_state.y)),
             ViewMode::VisualNovel => self
                 .vn
                 .cached_chapter(self.spine, self.settings.vn.slice_opts())

@@ -122,6 +122,37 @@ internal class ReadingStatsStore(context: Context, name: String = "reading_stats
         writableDatabase.insertWithOnConflict("sessions", null, values, SQLiteDatabase.CONFLICT_REPLACE)
     }
 
+    /** Idempotently merges synced sessions inside one SQLite transaction. */
+    fun mergeSessions(sessions: List<ReadingSessionRecord>): Int {
+        if (sessions.isEmpty()) return 0
+        val db = writableDatabase
+        var applied = 0
+        db.beginTransaction()
+        try {
+            for (session in sessions) {
+                if (session.seconds <= 0 && session.chars <= 0 && session.pageTurns <= 0) continue
+                val values = ContentValues().apply {
+                    put("id", session.id)
+                    put("book_id", session.bookId)
+                    put("book_title", session.bookTitle)
+                    put("korean", if (session.korean) 1 else 0)
+                    put("day_epoch", session.dayEpoch)
+                    put("started_ms", session.startedMs)
+                    put("ended_ms", session.endedMs)
+                    put("seconds", session.seconds.coerceAtLeast(0))
+                    put("chars", session.chars.coerceAtLeast(0))
+                    put("page_turns", session.pageTurns.coerceAtLeast(0))
+                }
+                db.insertWithOnConflict("sessions", null, values, SQLiteDatabase.CONFLICT_REPLACE)
+                applied++
+            }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+        return applied
+    }
+
     fun todaySummary(todayEpoch: Long = LocalDate.now().toEpochDay()): TodayReadingSummary {
         var secondsToday = 0
         var charsToday = 0

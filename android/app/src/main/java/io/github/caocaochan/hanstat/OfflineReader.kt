@@ -39,9 +39,9 @@ internal fun OfflineReader(
     cachedSession: (ImportedBook) -> NativeBookSession?,
     openSession: (ImportedBook) -> NativeBookSession,
     onBack: () -> Unit,
-    onSave: (SourcePosition, Int, Long) -> Unit,
+    onSave: (SourcePosition, Int, Long, Boolean) -> Unit,
     read: @Composable (
-        NativeBookSession, ReaderPosition, (ReaderPosition) -> Unit, (SourcePosition, Int) -> Unit,
+        NativeBookSession, ReaderPosition, (ReaderPosition) -> Unit, (SourcePosition, Int, Boolean) -> Unit,
         ReaderDisplay, (ReaderDisplay) -> Unit,
     ) -> Unit,
 ) {
@@ -72,8 +72,8 @@ internal fun OfflineReader(
     val current = opened
     if (current != null) {
         var position by remember(current) { mutableStateOf(current.start) }
-        read(current.session, position, { position = it }, { anchor, progress ->
-            onSave(anchor, progress, current.openedAt)
+        read(current.session, position, { position = it }, { anchor, progress, immediate ->
+            onSave(anchor, progress, current.openedAt, immediate)
         }, current.display, display::save)
     } else {
         Box(Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {

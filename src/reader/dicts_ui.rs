@@ -138,7 +138,7 @@ impl Manager {
         }
     }
 
-    fn refresh(&mut self) {
+    pub(super) fn refresh(&mut self) {
         self.rows = manage::list(&self.root);
     }
 

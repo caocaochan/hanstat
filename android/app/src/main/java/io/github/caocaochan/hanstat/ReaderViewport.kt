@@ -11,6 +11,7 @@ import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.Rect
 import android.graphics.RectF
+import android.os.SystemClock
 import android.view.ActionMode
 import android.view.GestureDetector
 import android.view.HapticFeedbackConstants
@@ -20,6 +21,7 @@ import android.view.MotionEvent
 import android.view.View
 import android.view.ViewConfiguration
 import android.view.accessibility.AccessibilityNodeInfo
+import android.widget.OverScroller
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -46,12 +48,27 @@ internal data class ReaderPage(
     val firstIndex: Int, val lastIndex: Int, val count: Int, val start: Int, val previous: Int?, val next: Int?,
 )
 
+internal data class ReaderScrollProgress(
+    val topOffset: Int,
+    val bottomOffset: Int,
+    val chapterFraction: Float,
+    val atBottom: Boolean,
+    val settled: Boolean,
+    val isUserScroll: Boolean,
+)
+
 internal data class ViewportSelection(val text: String, val offset: Int, val endOffset: Int)
 
 internal class ReaderViewportController {
     internal var view: NativePageView? = null
 
     fun turnImmediate(offset: Int): Boolean = view?.turnImmediate(offset) == true
+
+    fun scrollByPage(forward: Boolean): Boolean = view?.scrollByPage(forward) == true
+
+    fun currentScrollOffset(): Int? = view?.currentScrollOffset()
+
+    fun currentScrollSnapshot(): ReaderScrollProgress? = view?.currentScrollSnapshot()
 }
 
 private object FixtureBitmapCache {
@@ -79,6 +96,7 @@ internal fun ReaderViewport(
     chapter: ReaderChapter,
     offset: Int,
     match: IntRange?,
+    lookupHighlight: IntRange? = null,
     savedHighlights: List<IntRange>,
     spokenHighlight: IntRange?,
     vocabulary: VocabularyOverlay,
@@ -87,11 +105,16 @@ internal fun ReaderViewport(
     performance: ReaderPerformance,
     controller: ReaderViewportController? = null,
     onPage: (ReaderPage) -> Unit,
+    onScrollProgress: (ReaderScrollProgress) -> Unit = {},
+    onChapterAdvance: (Boolean) -> Unit = {},
+    onScrollInteraction: () -> Unit = {},
     onWordTap: ((ViewportSelection) -> Unit)? = null,
     onSelection: (ViewportSelection) -> Unit,
     onBlankTap: (() -> Unit)?,
     onPageSwipe: (Boolean) -> Unit,
     modifier: Modifier,
+    hasPreviousChapter: Boolean = false,
+    hasNextChapter: Boolean = false,
     chapterReady: Boolean = true,
     nextChapter: ReaderChapter? = null,
     loading: @Composable () -> Unit = {},
@@ -178,10 +201,15 @@ internal fun ReaderViewport(
                 update = { view ->
                     controller?.view = view
                     view.onPage = onPage
+                    view.onScrollProgress = onScrollProgress
+                    view.onChapterAdvance = onChapterAdvance
+                    view.onScrollInteraction = onScrollInteraction
                     view.onWordTap = onWordTap
                     view.onSelection = onSelection
                     view.onBlankTap = onBlankTap
                     view.onPageSwipe = onPageSwipe
+                    view.hasPreviousChapter = hasPreviousChapter
+                    view.hasNextChapter = hasNextChapter
                     view.performance = performance
                     if (laidOut != null) {
                         view.show(
@@ -191,6 +219,7 @@ internal fun ReaderViewport(
                             font = layout.font,
                             palette = palette,
                             match = match,
+                            lookupHighlight = lookupHighlight,
                             saved = savedHighlights,
                             spoken = spokenHighlight,
                             vocabulary = vocabulary,
@@ -209,10 +238,15 @@ private const val SelectionToolsId = 0x5901
 
 internal class NativePageView(context: Context) : View(context) {
     var onPage: (ReaderPage) -> Unit = {}
+    var onScrollProgress: (ReaderScrollProgress) -> Unit = {}
+    var onChapterAdvance: (Boolean) -> Unit = {}
+    var onScrollInteraction: () -> Unit = {}
     var onWordTap: ((ViewportSelection) -> Unit)? = null
     var onSelection: (ViewportSelection) -> Unit = {}
     var onBlankTap: (() -> Unit)? = null
     var onPageSwipe: (Boolean) -> Unit = {}
+    var hasPreviousChapter: Boolean = false
+    var hasNextChapter: Boolean = false
     var performance: ReaderPerformance? = null
 
     private var laidOut: LaidOutChapter? = null
@@ -230,12 +264,30 @@ internal class NativePageView(context: Context) : View(context) {
 
     private var presenting = false
     private var offset = 0
+    private var appliedPropOffset = Int.MIN_VALUE
     private var pageIndex = 0
     private var lastReportedPage: ReaderPage? = null
     private var matchRange: IntRange? = null
+    private var lookupHighlightRange: IntRange? = null
     private var savedHighlights: List<IntRange> = emptyList()
     private var spokenHighlight: IntRange? = null
     private var vocabulary: VocabularyOverlay = VocabularyOverlay()
+
+    // Continuous scroll state (only active when laidOut?.continuous == true).
+    private val scroller = OverScroller(context)
+    private var scrollYFloat = 0f
+    private val pendingReportedOffsets = ArrayList<Int>(4)
+    private var lastEmittedTimeMs = 0L
+    private var scrollFlinging = false
+    private var userScrolling = false
+    private val prevFooterRect = RectF()
+    private val nextFooterRect = RectF()
+    private val pendingSettledReport = Runnable {
+        val chapter = laidOut ?: return@Runnable
+        if (presenting && chapter.continuous && !scrollFlinging && !userScrolling) {
+            reportScrollProgress(chapter, settled = true, isUserScroll = true)
+        }
+    }
 
     private var pendingPerfTrace: Int? = null
 
@@ -271,15 +323,142 @@ internal class NativePageView(context: Context) : View(context) {
     private val handleRadius = 7f * density
     private val handleHitRadius = 26f * density
     private val highlightRadius = 3f * density
+    private val footerHeightPx = 92f * density
+    private val footerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        textSize = 14f * density
+        textAlign = Paint.Align.CENTER
+    }
+    private val scrollbarWidthPx = 3.5f * density
+    private val scrollbarMinThumbPx = 28f * density
+
+    private fun isContinuous(): Boolean = laidOut?.continuous == true
+
+    private fun continuousViewportHeight(chapter: LaidOutChapter): Float {
+        val h = if (height > 0) height.toFloat() else chapter.pageHeight + 2f * chapter.marginTop
+        return (h - 2f * chapter.marginTop).coerceAtLeast(1f)
+    }
+
+    private fun maxScrollY(chapter: LaidOutChapter): Float {
+        val viewH = continuousViewportHeight(chapter)
+        return (chapter.contentHeight + footerHeightPx - viewH).coerceAtLeast(0f)
+    }
+
+    fun currentScrollSnapshot(): ReaderScrollProgress? {
+        val chapter = laidOut ?: return null
+        if (!chapter.continuous) return null
+        val viewH = continuousViewportHeight(chapter)
+        val maxY = maxScrollY(chapter)
+        val clamped = scrollYFloat.coerceIn(0f, maxY)
+        val topOffset = chapter.topVisibleOffset(clamped)
+        val bottomOffset = chapter.bottomVisibleOffset(clamped, viewH)
+        val frac = if (maxY <= 1f) 1f else (clamped / maxY).coerceIn(0f, 1f)
+        val atBottom = maxY <= 1f || clamped >= maxY - footerHeightPx * 0.65f
+        return ReaderScrollProgress(
+            topOffset = topOffset,
+            bottomOffset = bottomOffset,
+            chapterFraction = frac,
+            atBottom = atBottom,
+            settled = !userScrolling && !scrollFlinging,
+            isUserScroll = userScrolling || scrollFlinging,
+        )
+    }
+
+    private fun reportScrollProgress(chapter: LaidOutChapter, settled: Boolean, isUserScroll: Boolean) {
+        if (!chapter.continuous) return
+        val viewH = continuousViewportHeight(chapter)
+        val maxY = maxScrollY(chapter)
+        val clamped = scrollYFloat.coerceIn(0f, maxY)
+        scrollYFloat = clamped
+        val nowMs = SystemClock.uptimeMillis()
+        // Zero Compose recompositions during active 120 Hz drag/fling; only emit on settle
+        // (or a rare 1.5s checkpoint during marathon drags without lifting).
+        if (!settled && nowMs - lastEmittedTimeMs < 1_500L) {
+            return
+        }
+        val frac = if (maxY <= 1f) 1f else (clamped / maxY).coerceIn(0f, 1f)
+        val atBottom = maxY <= 1f || clamped >= maxY - footerHeightPx * 0.65f
+        val topOffset = chapter.topVisibleOffset(clamped)
+        val bottomOffset = chapter.bottomVisibleOffset(clamped, viewH)
+        if (settled && isUserScroll && topOffset != appliedPropOffset) {
+            if (pendingReportedOffsets.size >= 8) pendingReportedOffsets.removeAt(0)
+            pendingReportedOffsets.add(topOffset)
+        }
+        lastEmittedTimeMs = nowMs
+        offset = topOffset
+        onScrollProgress(
+            ReaderScrollProgress(
+                topOffset = topOffset,
+                bottomOffset = bottomOffset,
+                chapterFraction = frac,
+                atBottom = atBottom,
+                settled = settled,
+                isUserScroll = isUserScroll,
+            ),
+        )
+    }
+
+    fun currentScrollOffset(): Int? {
+        val chapter = laidOut ?: return null
+        if (!chapter.continuous) return null
+        return chapter.topVisibleOffset(scrollYFloat)
+    }
+
+    fun scrollByPage(forward: Boolean): Boolean {
+        val chapter = laidOut ?: return false
+        if (!presenting || !chapter.continuous) return false
+        if (!scroller.isFinished) scroller.abortAnimation()
+        val viewH = continuousViewportHeight(chapter)
+        val maxY = maxScrollY(chapter)
+        val step = (viewH * 0.85f).coerceAtLeast(48f * density)
+        if (forward && scrollYFloat >= maxY - 2f) {
+            onChapterAdvance(true)
+            return true
+        }
+        if (!forward && scrollYFloat <= 2f) {
+            onChapterAdvance(false)
+            return true
+        }
+        scrollYFloat = (scrollYFloat + if (forward) step else -step).coerceIn(0f, maxY)
+        clearSelection()
+        reportScrollProgress(chapter, settled = true, isUserScroll = true)
+        invalidate()
+        return true
+    }
 
     private val gestures = GestureDetector(context, object : GestureDetector.SimpleOnGestureListener() {
         override fun onDown(e: MotionEvent): Boolean = true
 
+        override fun onScroll(e1: MotionEvent?, e2: MotionEvent, distanceX: Float, distanceY: Float): Boolean {
+            val chapter = laidOut ?: return false
+            if (!presenting || !chapter.continuous || hasSelection() || dragMode != DragMode.None) return false
+            val maxY = maxScrollY(chapter)
+            if (maxY <= 0f) return false
+            val next = (scrollYFloat + distanceY).coerceIn(0f, maxY)
+            if (next != scrollYFloat) {
+                scrollYFloat = next
+                userScrolling = true
+                reportScrollProgress(chapter, settled = false, isUserScroll = true)
+                invalidate()
+            }
+            return true
+        }
+
         override fun onSingleTapUp(e: MotionEvent): Boolean {
-            if (!presenting || laidOut == null) return false
+            val chapter = laidOut
+            if (!presenting || chapter == null) return false
             if (hasSelection()) {
                 clearSelection()
                 return true
+            }
+            if (chapter.continuous) {
+                if (hasPreviousChapter && !prevFooterRect.isEmpty && prevFooterRect.contains(e.x, e.y)) {
+                    onChapterAdvance(false)
+                    return true
+                }
+                if (hasNextChapter && !nextFooterRect.isEmpty && nextFooterRect.contains(e.x, e.y)) {
+                    onChapterAdvance(true)
+                    return true
+                }
             }
             val wordHandler = onWordTap
             if (wordHandler != null) {
@@ -298,7 +477,18 @@ internal class NativePageView(context: Context) : View(context) {
         }
 
         override fun onFling(e1: MotionEvent?, e2: MotionEvent, velocityX: Float, velocityY: Float): Boolean {
-            if (e1 == null || !presenting || laidOut == null || hasSelection()) return false
+            val chapter = laidOut ?: return false
+            if (e1 == null || !presenting || hasSelection()) return false
+            if (chapter.continuous) {
+                val maxY = maxScrollY(chapter).toInt()
+                if (maxY <= 0) return false
+                scroller.abortAnimation()
+                scroller.fling(0, scrollYFloat.toInt(), 0, -velocityY.toInt(), 0, 0, 0, maxY)
+                scrollFlinging = true
+                userScrolling = true
+                postInvalidateOnAnimation()
+                return true
+            }
             val dx = e2.x - e1.x
             val dy = e2.y - e1.y
             if (abs(dx) < width * 0.14f || abs(dx) < 1.35f * abs(dy)) return false
@@ -352,17 +542,22 @@ internal class NativePageView(context: Context) : View(context) {
         saved: List<IntRange>,
         spoken: IntRange?,
         vocabulary: VocabularyOverlay,
+        lookupHighlight: IntRange? = null,
     ) {
         val resumed = !presenting
         presenting = true
         val chapterChanged = laidOut !== chapter
+        val propChanged = appliedPropOffset != sourceOffset
         val moved = offset != sourceOffset
         val styleChanged = this.language != language || this.font != font || this.palette != palette
-        val highlightsChanged = matchRange != match || savedHighlights != saved ||
-            spokenHighlight != spoken || this.vocabulary != vocabulary
+        val highlightsChanged = matchRange != match || lookupHighlightRange != lookupHighlight ||
+            savedHighlights != saved || spokenHighlight != spoken || this.vocabulary != vocabulary
 
         laidOut = chapter
-        offset = sourceOffset
+        appliedPropOffset = sourceOffset
+        if (!chapter.continuous) {
+            offset = sourceOffset
+        }
         this.language = language
         this.font = font
         this.palette = palette
@@ -375,6 +570,7 @@ internal class NativePageView(context: Context) : View(context) {
         mauveArgb = palette.mauve.toArgb()
         redArgb = palette.red.toArgb()
         matchRange = match
+        lookupHighlightRange = lookupHighlight
         savedHighlights = saved
         spokenHighlight = spoken
         this.vocabulary = vocabulary
@@ -385,7 +581,36 @@ internal class NativePageView(context: Context) : View(context) {
             rubyPaint.textLocale = loc
         }
 
-        if (chapterChanged || moved || resumed) {
+        if (chapter.continuous) {
+            // Only jump scrollY on a genuine external navigation (prop changed to an offset
+            // we did NOT just report ourselves), chapter/layout change, or resume.
+            // Unrelated recompositions echoing a stale prop MUST NOT reset scrollY!
+            val consumedOwnEcho = propChanged && pendingReportedOffsets.remove(sourceOffset)
+            val externalJump = propChanged && !consumedOwnEcho && !userScrolling && !scrollFlinging
+            if (chapterChanged || externalJump || resumed) {
+                if (!scroller.isFinished) scroller.abortAnimation()
+                removeCallbacks(pendingSettledReport)
+                pendingReportedOffsets.clear()
+                scrollFlinging = false
+                userScrolling = false
+                lastEmittedTimeMs = 0L
+                if (chapterChanged || externalJump) clearSelection()
+                pageIndex = 0
+                val viewH = continuousViewportHeight(chapter)
+                scrollYFloat = chapter.scrollYForOffset(sourceOffset, viewH, footerHeightPx)
+                offset = chapter.topVisibleOffset(scrollYFloat)
+                performance?.pendingId?.let { pendingPerfTrace = it }
+                reportPage(chapter)
+                reportScrollProgress(chapter, settled = true, isUserScroll = false)
+                invalidate()
+            } else if (styleChanged || highlightsChanged) {
+                invalidate()
+            }
+        } else if (chapterChanged || moved || resumed) {
+            if (!scroller.isFinished) scroller.abortAnimation()
+            pendingReportedOffsets.clear()
+            scrollFlinging = false
+            userScrolling = false
             if (chapterChanged || moved) clearSelection()
             pageIndex = chapter.pageIndexForOffset(sourceOffset)
             performance?.pendingId?.let { pendingPerfTrace = it }
@@ -396,19 +621,45 @@ internal class NativePageView(context: Context) : View(context) {
         }
     }
 
+    override fun computeScroll() {
+        val chapter = laidOut ?: return
+        if (!chapter.continuous || !presenting) return
+        if (scroller.computeScrollOffset()) {
+            val maxY = maxScrollY(chapter)
+            scrollYFloat = scroller.currY.toFloat().coerceIn(0f, maxY)
+            postInvalidateOnAnimation()
+        } else if (scrollFlinging) {
+            scrollFlinging = false
+            userScrolling = false
+            removeCallbacks(pendingSettledReport)
+            post(pendingSettledReport)
+        }
+    }
+
     fun pausePage(backgroundArgb: Int) {
         baseArgb = backgroundArgb
         if (!presenting && laidOut == null) return
+        if (!scroller.isFinished) scroller.abortAnimation()
+        removeCallbacks(pendingSettledReport)
+        scrollFlinging = false
+        userScrolling = false
         presenting = false
         laidOut = null
         lastReportedPage = null
+        pendingReportedOffsets.clear()
+        appliedPropOffset = Int.MIN_VALUE
         clearSelection()
         invalidate()
     }
 
     fun release() {
+        if (!scroller.isFinished) scroller.abortAnimation()
+        removeCallbacks(pendingSettledReport)
         clearSelection()
         onPage = {}
+        onScrollProgress = {}
+        onChapterAdvance = {}
+        onScrollInteraction = {}
         onWordTap = null
         onSelection = {}
         onBlankTap = null
@@ -430,14 +681,26 @@ internal class NativePageView(context: Context) : View(context) {
         super.onInitializeAccessibilityNodeInfo(info)
         val chapter = laidOut ?: return
         if (!presenting || chapter.pages.isEmpty()) return
-        val first = (pageIndex - (pageIndex % chapter.pagesPerView)).coerceIn(0, chapter.pages.lastIndex)
-        val last = min(first + chapter.pagesPerView - 1, chapter.pages.lastIndex)
         val sb = StringBuilder()
-        for (i in first..last) {
-            for (line in chapter.pages[i].lines) {
-                if (sb.length >= 1_500) break
-                if (sb.isNotEmpty()) sb.append(' ')
-                sb.append(line.text)
+        if (chapter.continuous) {
+            val page = chapter.pages.first()
+            val range = chapter.visibleLineRange(scrollYFloat, continuousViewportHeight(chapter), padPx = 0f)
+            if (!range.isEmpty()) {
+                for (i in range) {
+                    if (sb.length >= 1_500) break
+                    if (sb.isNotEmpty()) sb.append(' ')
+                    sb.append(page.lines[i].text)
+                }
+            }
+        } else {
+            val first = (pageIndex - (pageIndex % chapter.pagesPerView)).coerceIn(0, chapter.pages.lastIndex)
+            val last = min(first + chapter.pagesPerView - 1, chapter.pages.lastIndex)
+            for (i in first..last) {
+                for (line in chapter.pages[i].lines) {
+                    if (sb.length >= 1_500) break
+                    if (sb.isNotEmpty()) sb.append(' ')
+                    sb.append(line.text)
+                }
             }
         }
         info.contentDescription = if (sb.isNotEmpty()) sb.toString() else "Illustration"
@@ -448,6 +711,15 @@ internal class NativePageView(context: Context) : View(context) {
         val chapter = laidOut
         if (chapter == null || !presenting || chapter.pages.isEmpty()) return
 
+        if (chapter.continuous) {
+            drawContinuous(canvas, chapter)
+            pendingPerfTrace?.let { trace ->
+                pendingPerfTrace = null
+                performance?.finish(trace)
+            }
+            return
+        }
+
         val first = (pageIndex - (pageIndex % chapter.pagesPerView)).coerceIn(0, chapter.pages.lastIndex)
         val last = min(first + chapter.pagesPerView - 1, chapter.pages.lastIndex)
         val vocabRanges = vocabulary.ranges
@@ -456,6 +728,7 @@ internal class NativePageView(context: Context) : View(context) {
         val hasSaved = savedHighlights.isNotEmpty()
         val spoken = spokenHighlight
         val match = matchRange
+        val lookupHl = lookupHighlightRange
         val activeSel = hasSelection()
 
         for (slot in 0..(last - first)) {
@@ -477,7 +750,7 @@ internal class NativePageView(context: Context) : View(context) {
             }
 
             // 2. Highlights behind text.
-            if (hasVocab || hasSaved || spoken != null || match != null || activeSel) {
+            if (hasVocab || hasSaved || spoken != null || match != null || lookupHl != null || activeSel) {
                 for (line in page.lines) {
                     if (line.utf16End <= line.utf16Start) continue
                     if (hasVocab) {
@@ -514,6 +787,10 @@ internal class NativePageView(context: Context) : View(context) {
                     if (match != null && match.last + 1 > line.utf16Start && match.first < line.utf16End) {
                         fillPaint.color = withAlpha(accentArgb, 0.28f)
                         drawRangeHighlight(canvas, line, match.first, match.last + 1, fillPaint, false)
+                    }
+                    if (lookupHl != null && lookupHl.last + 1 > line.utf16Start && lookupHl.first < line.utf16End) {
+                        fillPaint.color = withAlpha(accentArgb, 0.34f)
+                        drawRangeHighlight(canvas, line, lookupHl.first, lookupHl.last + 1, fillPaint, false)
                     }
                     if (activeSel && selectionEnd > line.utf16Start && selectionStart < line.utf16End) {
                         fillPaint.color = withAlpha(accentArgb, 0.32f)
@@ -569,6 +846,222 @@ internal class NativePageView(context: Context) : View(context) {
         pendingPerfTrace?.let { trace ->
             pendingPerfTrace = null
             performance?.finish(trace)
+        }
+    }
+
+    private fun drawContinuous(canvas: Canvas, chapter: LaidOutChapter) {
+        val page = chapter.pages.firstOrNull() ?: return
+        val viewH = continuousViewportHeight(chapter)
+        val maxY = maxScrollY(chapter)
+        val sy = scrollYFloat.coerceIn(0f, maxY)
+        val minY = sy - 64f
+        val maxVisibleY = sy + viewH + 64f
+
+        val vocabRanges = vocabulary.ranges
+        val vocabUnderline = vocabulary.decoration == VocabularyDecoration.Underline
+        val hasVocab = vocabRanges.isNotEmpty()
+        val hasSaved = savedHighlights.isNotEmpty()
+        val spoken = spokenHighlight
+        val match = matchRange
+        val lookupHl = lookupHighlightRange
+        val activeSel = hasSelection()
+
+        val firstLine = chapter.firstVisibleLineIndex(sy)
+        val lastLine = if (firstLine >= 0) chapter.lastVisibleLineIndex(firstLine, sy, viewH) else -1
+
+        canvas.save()
+        canvas.translate(chapter.marginLeft, chapter.marginTop - sy)
+
+        // 1. Visible decorations.
+        if (page.decorations.isNotEmpty()) {
+            for (i in page.decorations.indices) {
+                val d = page.decorations[i]
+                if (d.bottom < minY || d.top > maxVisibleY) continue
+                if (d.isRule) {
+                    rulePaint.color = borderArgb
+                    canvas.drawLine(d.left, d.top, d.right, d.bottom, rulePaint)
+                } else {
+                    fillPaint.color = borderArgb
+                    canvas.drawRect(d.left, d.top, d.right, d.bottom, fillPaint)
+                }
+            }
+        }
+
+        // 2. Highlights behind visible lines.
+        if (firstLine >= 0 && lastLine >= firstLine && (hasVocab || hasSaved || spoken != null || match != null || lookupHl != null || activeSel)) {
+            for (i in firstLine..lastLine) {
+                val line = page.lines[i]
+                if (line.utf16End <= line.utf16Start) continue
+                if (hasVocab) {
+                    for ((kind, spans) in vocabRanges) {
+                        val baseColor = when (kind) {
+                            VocabularyMark.Unseen -> redArgb
+                            VocabularyMark.Card -> mauveArgb
+                            VocabularyMark.Known -> tealArgb
+                        }
+                        val paint = if (vocabUnderline) {
+                            underlinePaint.color = baseColor
+                            underlinePaint
+                        } else {
+                            fillPaint.color = withAlpha(baseColor, 0.26f)
+                            fillPaint
+                        }
+                        for (span in spans) {
+                            if (span.last + 1 <= line.utf16Start || span.first >= line.utf16End) continue
+                            drawRangeHighlight(canvas, line, span.first, span.last + 1, paint, vocabUnderline)
+                        }
+                    }
+                }
+                if (hasSaved) {
+                    fillPaint.color = withAlpha(tealArgb, 0.28f)
+                    for (span in savedHighlights) {
+                        if (span.last + 1 <= line.utf16Start || span.first >= line.utf16End) continue
+                        drawRangeHighlight(canvas, line, span.first, span.last + 1, fillPaint, false)
+                    }
+                }
+                if (spoken != null && spoken.last + 1 > line.utf16Start && spoken.first < line.utf16End) {
+                    fillPaint.color = withAlpha(mauveArgb, 0.34f)
+                    drawRangeHighlight(canvas, line, spoken.first, spoken.last + 1, fillPaint, false)
+                }
+                if (match != null && match.last + 1 > line.utf16Start && match.first < line.utf16End) {
+                    fillPaint.color = withAlpha(accentArgb, 0.28f)
+                    drawRangeHighlight(canvas, line, match.first, match.last + 1, fillPaint, false)
+                }
+                if (lookupHl != null && lookupHl.last + 1 > line.utf16Start && lookupHl.first < line.utf16End) {
+                    fillPaint.color = withAlpha(accentArgb, 0.34f)
+                    drawRangeHighlight(canvas, line, lookupHl.first, lookupHl.last + 1, fillPaint, false)
+                }
+                if (activeSel && selectionEnd > line.utf16Start && selectionStart < line.utf16End) {
+                    fillPaint.color = withAlpha(accentArgb, 0.32f)
+                    drawRangeHighlight(canvas, line, selectionStart, selectionEnd, fillPaint, false)
+                }
+            }
+        }
+
+        // 3. Visible text & ruby (cache Paint state across consecutive body lines to skip redundant JNI calls).
+        if (firstLine >= 0 && lastLine >= firstLine) {
+            val regularTf = NativeReaderLayoutEngine.typefaceFor(font, bold = false)
+            val boldTf = NativeReaderLayoutEngine.typefaceFor(font, bold = true)
+            textPaint.textAlign = Paint.Align.LEFT
+            rubyPaint.typeface = regularTf
+            rubyPaint.color = mutedArgb
+            var lastSize = -1f
+            var lastBold = -1
+            var lastMuted = -1
+            var lastRubySize = -1f
+            for (i in firstLine..lastLine) {
+                val line = page.lines[i]
+                if (line.fontSize != lastSize) {
+                    textPaint.textSize = line.fontSize
+                    lastSize = line.fontSize
+                }
+                val boldFlag = if (line.bold) 1 else 0
+                if (boldFlag != lastBold) {
+                    textPaint.typeface = if (line.bold) boldTf else regularTf
+                    lastBold = boldFlag
+                }
+                val mutedFlag = if (line.muted) 1 else 0
+                if (mutedFlag != lastMuted) {
+                    textPaint.color = if (line.muted) mutedArgb else textArgb
+                    lastMuted = mutedFlag
+                }
+                canvas.drawText(line.text, line.x, line.baseline, textPaint)
+                if (line.ruby.isNotEmpty()) {
+                    val rSize = line.fontSize * 0.50f
+                    if (rSize != lastRubySize) {
+                        rubyPaint.textSize = rSize
+                        lastRubySize = rSize
+                    }
+                    val rubyBaseline = line.baseline - line.fontSize * 0.96f
+                    for (run in line.ruby) {
+                        val cx = line.x + (line.charOffsets[run.baseStart] + line.charOffsets[run.baseEnd]) * 0.5f
+                        canvas.drawText(run.reading, cx, rubyBaseline, rubyPaint)
+                    }
+                }
+            }
+        }
+
+        // 4. Visible illustrations.
+        for (img in page.images) {
+            if (img.dest.bottom < minY || img.dest.top > maxVisibleY) continue
+            if (!img.bitmap.isRecycled) {
+                canvas.drawBitmap(img.bitmap, null, img.dest, bitmapPaint)
+            }
+        }
+
+        // 5. Chapter-end navigation footer.
+        prevFooterRect.setEmpty()
+        nextFooterRect.setEmpty()
+        val footerTop = chapter.contentHeight + 16f * density
+        if (footerTop <= maxVisibleY) {
+            rulePaint.color = withAlpha(borderArgb, 0.8f)
+            canvas.drawLine(0f, footerTop, chapter.pageWidth, footerTop, rulePaint)
+            val btnTop = footerTop + 14f * density
+            val btnH = 40f * density
+            val btnBottom = btnTop + btnH
+            val radius = 10f * density
+            val fm = footerPaint.fontMetrics
+            val textY = (btnTop + btnBottom) * 0.5f - (fm.ascent + fm.descent) * 0.5f
+            val screenOffsetX = chapter.marginLeft
+            val screenOffsetY = chapter.marginTop - sy
+            if (hasPreviousChapter) {
+                val w = min(chapter.pageWidth * 0.46f, 152f * density)
+                tmpRect.set(0f, btnTop, w, btnBottom)
+                fillPaint.color = withAlpha(borderArgb, 0.42f)
+                canvas.drawRoundRect(tmpRect, radius, radius, fillPaint)
+                footerPaint.color = textArgb
+                canvas.drawText("← Previous", tmpRect.centerX(), textY, footerPaint)
+                prevFooterRect.set(
+                    tmpRect.left + screenOffsetX,
+                    tmpRect.top + screenOffsetY,
+                    tmpRect.right + screenOffsetX,
+                    tmpRect.bottom + screenOffsetY,
+                )
+            }
+            if (hasNextChapter) {
+                val w = min(chapter.pageWidth * 0.48f, 168f * density)
+                tmpRect.set(chapter.pageWidth - w, btnTop, chapter.pageWidth, btnBottom)
+                fillPaint.color = withAlpha(accentArgb, 0.20f)
+                canvas.drawRoundRect(tmpRect, radius, radius, fillPaint)
+                footerPaint.color = accentArgb
+                canvas.drawText("Next chapter →", tmpRect.centerX(), textY, footerPaint)
+                nextFooterRect.set(
+                    tmpRect.left + screenOffsetX,
+                    tmpRect.top + screenOffsetY,
+                    tmpRect.right + screenOffsetX,
+                    tmpRect.bottom + screenOffsetY,
+                )
+            } else {
+                footerPaint.color = mutedArgb
+                canvas.drawText("End of book", chapter.pageWidth * 0.5f, textY, footerPaint)
+            }
+        }
+
+        canvas.restore()
+
+        // 6. Subtle scrollbar thumb on the right edge.
+        if (maxY > 1f && width > 0 && height > 0) {
+            val totalH = chapter.contentHeight + footerHeightPx
+            val trackTop = chapter.marginTop
+            val trackH = (height - 2f * chapter.marginTop).coerceAtLeast(1f)
+            val thumbH = ((viewH / totalH) * trackH).coerceIn(scrollbarMinThumbPx, trackH * 0.85f)
+            val frac = (sy / maxY).coerceIn(0f, 1f)
+            val thumbTop = trackTop + frac * (trackH - thumbH)
+            val right = width - 4f * density
+            tmpRect.set(right - scrollbarWidthPx, thumbTop, right, thumbTop + thumbH)
+            fillPaint.color = withAlpha(mutedArgb, if (userScrolling || scrollFlinging) 0.55f else 0.22f)
+            canvas.drawRoundRect(tmpRect, scrollbarWidthPx * 0.5f, scrollbarWidthPx * 0.5f, fillPaint)
+        }
+
+        // 7. Selection handles in view coordinates.
+        if (activeSel) {
+            fillPaint.color = accentArgb
+            handlePosition(chapter, selectionStart, isEnd = false)?.let { (hx, hy) ->
+                canvas.drawCircle(hx, hy, handleRadius, fillPaint)
+            }
+            handlePosition(chapter, selectionEnd, isEnd = true)?.let { (hx, hy) ->
+                canvas.drawCircle(hx, hy, handleRadius, fillPaint)
+            }
         }
     }
 
@@ -681,6 +1174,14 @@ internal class NativePageView(context: Context) : View(context) {
 
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
+                if (chapter.continuous) {
+                    removeCallbacks(pendingSettledReport)
+                    if (!scroller.isFinished) {
+                        scroller.abortAnimation()
+                        scrollFlinging = false
+                    }
+                    onScrollInteraction()
+                }
                 if (hasSelection()) {
                     val startPos = handlePosition(chapter, selectionStart, isEnd = false)
                     val endPos = handlePosition(chapter, selectionEnd, isEnd = true)
@@ -733,6 +1234,14 @@ internal class NativePageView(context: Context) : View(context) {
                     }
                     return true
                 }
+                val handled = gestures.onTouchEvent(event)
+                if (chapter.continuous && userScrolling && !scrollFlinging) {
+                    userScrolling = false
+                    removeCallbacks(pendingSettledReport)
+                    post(pendingSettledReport)
+                    invalidate()
+                }
+                return handled || super.onTouchEvent(event)
             }
         }
         return gestures.onTouchEvent(event) || super.onTouchEvent(event)
@@ -857,15 +1366,28 @@ internal class NativePageView(context: Context) : View(context) {
     }
 
     private fun selectVisiblePage(chapter: LaidOutChapter) {
-        val first = (pageIndex - (pageIndex % chapter.pagesPerView)).coerceIn(0, chapter.pages.lastIndex)
-        val last = min(first + chapter.pagesPerView - 1, chapter.pages.lastIndex)
         var minStart = Int.MAX_VALUE
         var maxEnd = -1
-        for (i in first..last) {
-            for (line in chapter.pages[i].lines) {
-                if (line.utf16End <= line.utf16Start) continue
-                if (line.utf16Start < minStart) minStart = line.utf16Start
-                if (line.utf16End > maxEnd) maxEnd = line.utf16End
+        if (chapter.continuous) {
+            val page = chapter.pages.firstOrNull() ?: return
+            val range = chapter.visibleLineRange(scrollYFloat, continuousViewportHeight(chapter), padPx = 0f)
+            if (!range.isEmpty()) {
+                for (i in range) {
+                    val line = page.lines[i]
+                    if (line.utf16End <= line.utf16Start) continue
+                    if (line.utf16Start < minStart) minStart = line.utf16Start
+                    if (line.utf16End > maxEnd) maxEnd = line.utf16End
+                }
+            }
+        } else {
+            val first = (pageIndex - (pageIndex % chapter.pagesPerView)).coerceIn(0, chapter.pages.lastIndex)
+            val last = min(first + chapter.pagesPerView - 1, chapter.pages.lastIndex)
+            for (i in first..last) {
+                for (line in chapter.pages[i].lines) {
+                    if (line.utf16End <= line.utf16Start) continue
+                    if (line.utf16Start < minStart) minStart = line.utf16Start
+                    if (line.utf16End > maxEnd) maxEnd = line.utf16End
+                }
             }
         }
         if (maxEnd > minStart) {
@@ -874,65 +1396,143 @@ internal class NativePageView(context: Context) : View(context) {
         }
     }
 
-    private fun buildTapLookupSelection(viewX: Float, viewY: Float): ViewportSelection? {
+    internal fun buildTapLookupSelection(viewX: Float, viewY: Float): ViewportSelection? {
         val chapter = laidOut ?: return null
-        val pad = 5f * density
-        val first = (pageIndex - (pageIndex % chapter.pagesPerView)).coerceIn(0, chapter.pages.lastIndex)
-        val last = min(first + chapter.pagesPerView - 1, chapter.pages.lastIndex)
+        val sy = if (chapter.continuous) scrollYFloat else 0f
+        val first = if (chapter.continuous) 0 else (pageIndex - (pageIndex % chapter.pagesPerView)).coerceIn(0, chapter.pages.lastIndex)
+        val last = if (chapter.continuous) 0 else min(first + chapter.pagesPerView - 1, chapter.pages.lastIndex)
+
+        var bestLine: NativeTextLine? = null
+        var bestLx = 0f
+        var bestLy = 0f
+        var bestDist = Float.MAX_VALUE
+
         for (slot in 0..(last - first)) {
             val page = chapter.pages[first + slot]
             val lx = viewX - (chapter.marginLeft + slot * (chapter.pageWidth + chapter.columnGap))
-            val ly = viewY - chapter.marginTop
-            for (line in page.lines) {
+            val ly = viewY - chapter.marginTop + sy
+            val lineRange = if (chapter.continuous) {
+                chapter.visibleLineRange(sy, continuousViewportHeight(chapter))
+            } else {
+                page.lines.indices
+            }
+            if (lineRange.isEmpty()) continue
+            for (li in lineRange) {
+                val line = page.lines[li]
                 if (line.utf16End <= line.utf16Start || line.text.isEmpty()) continue
-                val hit = if (!line.vertical) {
-                    lx in (line.x - pad)..(line.x + line.width + pad) &&
-                        ly in (line.y - pad)..(line.y + line.height + pad)
+                if (!line.vertical) {
+                    val padX = max(16f * density, line.fontSize * 0.70f)
+                    val padY = max(14f * density, line.height * 0.48f)
+                    val glyphTop = line.baseline - line.fontSize * 0.95f
+                    val glyphBottom = line.baseline + line.fontSize * 0.28f
+                    if (lx !in (line.x - padX)..(line.x + line.width + padX) ||
+                        ly !in (glyphTop - padY)..(glyphBottom + padY)
+                    ) continue
+                    val dx = when {
+                        lx < line.x -> line.x - lx
+                        lx > line.x + line.width -> lx - (line.x + line.width)
+                        else -> 0f
+                    }
+                    val dy = when {
+                        ly < glyphTop -> glyphTop - ly
+                        ly > glyphBottom -> ly - glyphBottom
+                        else -> 0f
+                    }
+                    val dist = hypot(dx, dy)
+                    if (dist < bestDist) {
+                        bestDist = dist
+                        bestLine = line
+                        bestLx = lx
+                        bestLy = ly
+                    }
                 } else {
                     val half = line.fontSize * 0.58f
-                    lx in (line.x - half - pad)..(line.x + half + pad) &&
-                        ly in (line.y - pad)..(line.y + line.height + pad)
-                }
-                if (!hit) continue
-                val axisPos = if (!line.vertical) (lx - line.x) else (ly - line.y)
-                val idx = findCharIndex(line.charOffsets, line.text, axisPos)
-                val cp = line.text.codePointAt(idx)
-                // For ASCII/Hangul words, start from the start of the word; for CJK start at tapped char.
-                val startOffset = if (isWordToken(cp)) {
-                    var s = idx
-                    while (s > 0) {
-                        val prev = line.text.codePointBefore(s)
-                        if (!isWordToken(prev)) break
-                        s -= Character.charCount(prev)
+                    val padX = max(14f * density, line.fontSize * 0.60f)
+                    val padY = max(16f * density, line.fontSize * 0.70f)
+                    if (lx !in (line.x - half - padX)..(line.x + half + padX) ||
+                        ly !in (line.y - padY)..(line.y + line.height + padY)
+                    ) continue
+                    val dx = when {
+                        lx < line.x - half -> (line.x - half) - lx
+                        lx > line.x + half -> lx - (line.x + half)
+                        else -> 0f
                     }
-                    line.utf16Start + s
-                } else {
-                    line.utf16Start + idx
+                    val dy = when {
+                        ly < line.y -> line.y - ly
+                        ly > line.y + line.height -> ly - (line.y + line.height)
+                        else -> 0f
+                    }
+                    val dist = hypot(dx, dy)
+                    if (dist < bestDist) {
+                        bestDist = dist
+                        bestLine = line
+                        bestLx = lx
+                        bestLy = ly
+                    }
                 }
-                val endCap = startOffset + 16
-                val raw = chapter.textBetween(startOffset, endCap).substringBefore('\n').trim()
-                if (raw.isEmpty()) return null
-                return ViewportSelection(raw, startOffset, startOffset + raw.length)
             }
         }
-        return null
+        val line = bestLine ?: return null
+        val axisPos = if (!line.vertical) (bestLx - line.x) else (bestLy - line.y)
+        var idx = findTapCharIndex(line.charOffsets, line.text, axisPos)
+        // If user grazed punctuation or whitespace, snap to an adjacent lookupable character on this line.
+        val initialCp = line.text.codePointAt(idx)
+        if (!isLookupChar(initialCp)) {
+            val len = Character.charCount(initialCp)
+            val charMid = (line.charOffsets[idx] + line.charOffsets[idx + len]) * 0.5f
+            val prevIdx = if (idx > 0) idx - Character.charCount(line.text.codePointBefore(idx)) else -1
+            val nextIdx = if (idx + len < line.text.length) idx + len else -1
+            val prevOk = prevIdx >= 0 && isLookupChar(line.text.codePointAt(prevIdx))
+            val nextOk = nextIdx >= 0 && isLookupChar(line.text.codePointAt(nextIdx))
+            idx = when {
+                prevOk && nextOk -> if (axisPos < charMid) prevIdx else nextIdx
+                prevOk -> prevIdx
+                nextOk -> nextIdx
+                else -> idx
+            }
+        }
+        val cp = line.text.codePointAt(idx)
+        // For ASCII/Hangul words, start from the start of the word; for CJK start at tapped char.
+        val startOffset = if (isWordToken(cp)) {
+            var s = idx
+            while (s > 0) {
+                val prev = line.text.codePointBefore(s)
+                if (!isWordToken(prev)) break
+                s -= Character.charCount(prev)
+            }
+            line.utf16Start + s
+        } else {
+            line.utf16Start + idx
+        }
+        val endCap = startOffset + 16
+        val raw = chapter.textBetween(startOffset, endCap).substringBefore('\n').trim()
+        if (raw.isEmpty()) return null
+        return ViewportSelection(raw, startOffset, startOffset + raw.length)
     }
 
     private fun isBlankPoint(viewX: Float, viewY: Float): Boolean {
         val chapter = laidOut ?: return true
         val pad = 6f * density
-        val first = (pageIndex - (pageIndex % chapter.pagesPerView)).coerceIn(0, chapter.pages.lastIndex)
-        val last = min(first + chapter.pagesPerView - 1, chapter.pages.lastIndex)
+        val sy = if (chapter.continuous) scrollYFloat else 0f
+        val first = if (chapter.continuous) 0 else (pageIndex - (pageIndex % chapter.pagesPerView)).coerceIn(0, chapter.pages.lastIndex)
+        val last = if (chapter.continuous) 0 else min(first + chapter.pagesPerView - 1, chapter.pages.lastIndex)
         for (slot in 0..(last - first)) {
             val page = chapter.pages[first + slot]
             val lx = viewX - (chapter.marginLeft + slot * (chapter.pageWidth + chapter.columnGap))
-            val ly = viewY - chapter.marginTop
+            val ly = viewY - chapter.marginTop + sy
             for (img in page.images) {
                 if (lx in (img.dest.left - pad)..(img.dest.right + pad) &&
                     ly in (img.dest.top - pad)..(img.dest.bottom + pad)
                 ) return false
             }
-            for (line in page.lines) {
+            val lineRange = if (chapter.continuous) {
+                chapter.visibleLineRange(sy, continuousViewportHeight(chapter))
+            } else {
+                page.lines.indices
+            }
+            if (lineRange.isEmpty()) continue
+            for (li in lineRange) {
+                val line = page.lines[li]
                 if (!line.vertical) {
                     if (lx in (line.x - pad)..(line.x + line.width + pad) &&
                         ly in (line.y - pad)..(line.y + line.height + pad)
@@ -950,8 +1550,9 @@ internal class NativePageView(context: Context) : View(context) {
 
     private fun hitTestOffset(viewX: Float, viewY: Float): Int? {
         val chapter = laidOut ?: return null
-        val first = (pageIndex - (pageIndex % chapter.pagesPerView)).coerceIn(0, chapter.pages.lastIndex)
-        val last = min(first + chapter.pagesPerView - 1, chapter.pages.lastIndex)
+        val sy = if (chapter.continuous) scrollYFloat else 0f
+        val first = if (chapter.continuous) 0 else (pageIndex - (pageIndex % chapter.pagesPerView)).coerceIn(0, chapter.pages.lastIndex)
+        val last = if (chapter.continuous) 0 else min(first + chapter.pagesPerView - 1, chapter.pages.lastIndex)
         var bestLine: NativeTextLine? = null
         var bestLocalX = 0f
         var bestLocalY = 0f
@@ -960,8 +1561,15 @@ internal class NativePageView(context: Context) : View(context) {
         for (slot in 0..(last - first)) {
             val page = chapter.pages[first + slot]
             val lx = viewX - (chapter.marginLeft + slot * (chapter.pageWidth + chapter.columnGap))
-            val ly = viewY - chapter.marginTop
-            for (line in page.lines) {
+            val ly = viewY - chapter.marginTop + sy
+            val lineRange = if (chapter.continuous) {
+                chapter.visibleLineRange(sy, continuousViewportHeight(chapter))
+            } else {
+                page.lines.indices
+            }
+            if (lineRange.isEmpty()) continue
+            for (li in lineRange) {
+                val line = page.lines[li]
                 if (line.utf16End <= line.utf16Start || line.text.isEmpty()) continue
                 val dist = if (!line.vertical) {
                     val dx = when {
@@ -1058,6 +1666,21 @@ internal class NativePageView(context: Context) : View(context) {
     }
 
     private fun findLineForOffset(chapter: LaidOutChapter, utf16Offset: Int): NativeTextLine? {
+        if (chapter.continuous) {
+            val lines = chapter.pages.firstOrNull()?.lines ?: return null
+            var low = 0
+            var high = lines.lastIndex
+            while (low <= high) {
+                val mid = (low + high) ushr 1
+                val line = lines[mid]
+                when {
+                    utf16Offset < line.utf16Start -> high = mid - 1
+                    utf16Offset >= line.utf16End -> low = mid + 1
+                    else -> return line
+                }
+            }
+            return null
+        }
         val first = (pageIndex - (pageIndex % chapter.pagesPerView)).coerceIn(0, chapter.pages.lastIndex)
         val last = min(first + chapter.pagesPerView - 1, chapter.pages.lastIndex)
         for (i in first..last) {
@@ -1069,12 +1692,21 @@ internal class NativePageView(context: Context) : View(context) {
     }
 
     private fun handlePosition(chapter: LaidOutChapter, utf16Offset: Int, isEnd: Boolean): Pair<Float, Float>? {
-        val first = (pageIndex - (pageIndex % chapter.pagesPerView)).coerceIn(0, chapter.pages.lastIndex)
-        val last = min(first + chapter.pagesPerView - 1, chapter.pages.lastIndex)
+        val sy = if (chapter.continuous) scrollYFloat else 0f
+        val first = if (chapter.continuous) 0 else (pageIndex - (pageIndex % chapter.pagesPerView)).coerceIn(0, chapter.pages.lastIndex)
+        val last = if (chapter.continuous) 0 else min(first + chapter.pagesPerView - 1, chapter.pages.lastIndex)
         for (slot in 0..(last - first)) {
             val originX = chapter.marginLeft + slot * (chapter.pageWidth + chapter.columnGap)
-            val originY = chapter.marginTop
-            for (line in chapter.pages[first + slot].lines) {
+            val originY = chapter.marginTop - sy
+            val page = chapter.pages[first + slot]
+            val lineRange = if (chapter.continuous) {
+                chapter.visibleLineRange(sy, continuousViewportHeight(chapter))
+            } else {
+                page.lines.indices
+            }
+            if (lineRange.isEmpty()) continue
+            for (li in lineRange) {
+                val line = page.lines[li]
                 if (line.utf16End <= line.utf16Start) continue
                 val matches = if (isEnd) {
                     utf16Offset > line.utf16Start && utf16Offset <= line.utf16End
@@ -1094,16 +1726,25 @@ internal class NativePageView(context: Context) : View(context) {
     }
 
     private fun selectionBoundsRect(chapter: LaidOutChapter): Rect? {
-        val first = (pageIndex - (pageIndex % chapter.pagesPerView)).coerceIn(0, chapter.pages.lastIndex)
-        val last = min(first + chapter.pagesPerView - 1, chapter.pages.lastIndex)
+        val sy = if (chapter.continuous) scrollYFloat else 0f
+        val first = if (chapter.continuous) 0 else (pageIndex - (pageIndex % chapter.pagesPerView)).coerceIn(0, chapter.pages.lastIndex)
+        val last = if (chapter.continuous) 0 else min(first + chapter.pagesPerView - 1, chapter.pages.lastIndex)
         var left = Float.MAX_VALUE
         var top = Float.MAX_VALUE
         var right = -Float.MAX_VALUE
         var bottom = -Float.MAX_VALUE
         for (slot in 0..(last - first)) {
             val originX = chapter.marginLeft + slot * (chapter.pageWidth + chapter.columnGap)
-            val originY = chapter.marginTop
-            for (line in chapter.pages[first + slot].lines) {
+            val originY = chapter.marginTop - sy
+            val page = chapter.pages[first + slot]
+            val lineRange = if (chapter.continuous) {
+                chapter.visibleLineRange(sy, continuousViewportHeight(chapter))
+            } else {
+                page.lines.indices
+            }
+            if (lineRange.isEmpty()) continue
+            for (li in lineRange) {
+                val line = page.lines[li]
                 if (line.utf16End <= selectionStart || line.utf16Start >= selectionEnd) continue
                 val s = (selectionStart - line.utf16Start).coerceIn(0, line.text.length)
                 val e = (selectionEnd - line.utf16Start).coerceIn(s, line.text.length)
@@ -1138,6 +1779,26 @@ internal class NativePageView(context: Context) : View(context) {
         private fun isHanOrKana(cp: Int): Boolean =
             cp in 0x4E00..0x9FFF || cp in 0x3400..0x4DBF || cp in 0x20000..0x2EBEF ||
                 cp in 0x3040..0x30FF
+
+        private fun isLookupChar(cp: Int): Boolean = isHanOrKana(cp) || isWordToken(cp)
+
+        /**
+         * Returns the code-point start index whose visual glyph box `[offsets[i], offsets[i + len])`
+         * contains `pos` (clamped to first/last character), avoiding the half-glyph leftward shift
+         * that midpoint caret snapping produces.
+         */
+        internal fun findTapCharIndex(offsets: FloatArray, text: String, pos: Float): Int {
+            if (text.isEmpty() || pos <= 0f) return 0
+            var best = 0
+            var i = 0
+            while (i < text.length) {
+                val len = Character.charCount(text.codePointAt(i))
+                if (pos < offsets[i + len]) return i
+                best = i
+                i += len
+            }
+            return best
+        }
 
         private fun shouldRotateVertical(cp: Int): Boolean =
             cp in 0x21..0x7E || cp == '「'.code || cp == '」'.code || cp == '『'.code || cp == '』'.code ||

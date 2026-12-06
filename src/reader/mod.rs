@@ -26,6 +26,7 @@ mod preview;
 mod quote;
 mod render;
 mod screen_lookup;
+mod scroll;
 mod search;
 mod stats_ui;
 mod style;
@@ -374,6 +375,7 @@ pub(crate) fn portable_settings(
     let direction = choice.direction.then_some(DirectionSettings {
         vertical: s.vertical,
         spread: s.spread,
+        continuous_scroll: s.view_mode == vn::ViewMode::Scroll,
     });
     let typography = choice.typography.then_some(TypographySettings {
         sans_default: s.sans_default,
@@ -397,6 +399,7 @@ pub(crate) fn portable_settings(
         direction,
         typography,
         theme,
+        dictionaries: None,
     }
 }
 
@@ -415,6 +418,11 @@ pub(crate) fn apply_portable_settings(
     {
         s.vertical = dir.vertical;
         s.spread = dir.spread;
+        if dir.continuous_scroll {
+            s.view_mode = vn::ViewMode::Scroll;
+        } else if s.view_mode == vn::ViewMode::Scroll {
+            s.view_mode = vn::ViewMode::Pages;
+        }
         applied.direction = true;
     }
     if choice.typography
@@ -475,8 +483,13 @@ pub(crate) fn apply_portable_settings(
         s.save()?;
         if let Some(reader) = open {
             if applied.direction {
+                let prev_mode = reader.settings.view_mode;
                 reader.settings.vertical = s.vertical;
                 reader.settings.spread = s.spread;
+                reader.settings.view_mode = s.view_mode;
+                if prev_mode != s.view_mode {
+                    reader.on_view_mode_changed(prev_mode);
+                }
             }
             if applied.typography {
                 reader.settings.sans_default = s.sans_default;
@@ -721,6 +734,8 @@ pub struct Reader {
     revealed_spoilers: HashSet<(usize, u32)>,
     /// Visual Novel mode state (slide index, caches, reveal timer, backlog).
     vn: vn::VnState,
+    /// Continuous scroll mode state (scroll offset, bounds, scrollbar drag).
+    scroll_state: scroll::ScrollState,
     /// Customizable reader keyboard shortcuts, synced from the app each frame.
     pub shortcuts: crate::shortcuts::ReaderShortcuts,
 }
@@ -919,6 +934,7 @@ impl Reader {
             page_area: None,
             revealed_spoilers: HashSet::new(),
             vn: vn::VnState::default(),
+            scroll_state: scroll::ScrollState::default(),
             shortcuts: crate::shortcuts::ReaderShortcuts::default(),
             tracker,
             stats_open: false,
@@ -1096,6 +1112,21 @@ impl Reader {
                         offset: vn_ch.slide_offset(idx),
                     };
                 }
+                if self.settings.view_mode == vn::ViewMode::Scroll
+                    && let Some(l) = self.layouts.get(&self.spine)
+                    && !l.pages.is_empty()
+                {
+                    let y = match t {
+                        Target::Last => self.scroll_state.max_y,
+                        Target::Anchor(a) => l.flow_y_of_anchor(a).unwrap_or(0.0),
+                        Target::Src(s) => l.flow_y_of_src(*s).unwrap_or(self.scroll_state.max_y),
+                        Target::Offset(_) | Target::ReflowSrc { .. } => unreachable!(),
+                    };
+                    return Position {
+                        spine: self.spine,
+                        offset: l.flow_offset_at_y(y),
+                    };
+                }
                 if let Some(l) = self.layouts.get(&self.spine)
                     && !l.pages.is_empty()
                 {
@@ -1238,6 +1269,14 @@ impl Reader {
                 {
                     return Some(source);
                 }
+            } else if self.settings.view_mode == vn::ViewMode::Scroll {
+                if let Some(source) = self
+                    .layouts
+                    .get(&pos.spine)
+                    .and_then(|layout| layout.flow_first_src_at_y(self.scroll_state.y))
+                {
+                    return Some(source);
+                }
             } else if let Some(source) = self
                 .layouts
                 .get(&pos.spine)
@@ -1267,6 +1306,17 @@ impl Reader {
     /// Build a reflow target that preserves the current reading position
     /// across layout changes (fonts, size, margins, window resize, spread).
     fn reflow_target(&self) -> Target {
+        if self.settings.view_mode == vn::ViewMode::Scroll {
+            if let Some(l) = self.layouts.get(&self.spine)
+                && let Some(src) = l.flow_first_src_at_y(self.scroll_state.y)
+            {
+                return Target::ReflowSrc {
+                    offset: self.offset,
+                    src,
+                };
+            }
+            return Target::Offset(self.offset);
+        }
         if self.page > 0
             && let Some(l) = self.layouts.get(&self.spine)
             && self.offset == l.page_offset(self.page)
@@ -1800,6 +1850,13 @@ impl Reader {
                     {
                         break;
                     }
+                } else if self.settings.view_mode == vn::ViewMode::Scroll {
+                    if let Some(l) = self.layouts.get(&self.spine)
+                        && l.flow_y_of_anchor(f)
+                            .is_some_and(|y| y > self.scroll_state.y + 4.0)
+                    {
+                        break;
+                    }
                 } else if let Some(l) = self.layouts.get(&self.spine)
                     && l.page_of_anchor(f).is_some_and(|p| p > self.page)
                 {
@@ -2231,6 +2288,25 @@ impl Reader {
             ui.painter().rect_filled(area, 0.0, th.desk);
             if self.settings.view_mode == vn::ViewMode::VisualNovel {
                 self.show_vn(
+                    ui,
+                    &ctx,
+                    th,
+                    area,
+                    now,
+                    menus_open,
+                    popup_was_open,
+                    text_input_busy,
+                    lookup_key,
+                    key_held,
+                    text_menu_id,
+                    text_menu_open,
+                    play_page,
+                    app_dict,
+                );
+                return;
+            }
+            if self.settings.view_mode == vn::ViewMode::Scroll {
+                self.show_scroll(
                     ui,
                     &ctx,
                     th,
@@ -2849,7 +2925,8 @@ impl Reader {
             .pointer_hover_pos()
             .is_some_and(|p| app_dict.contains(p) || self.translator.contains(p));
         let is_vn = self.settings.view_mode == vn::ViewMode::VisualNovel;
-        if (is_vn || geom_for_keys.is_some())
+        let is_scroll = self.settings.view_mode == vn::ViewMode::Scroll;
+        if (is_vn || is_scroll || geom_for_keys.is_some())
             && !ctx.text_edit_focused()
             && !egui::Popup::is_any_open(&ctx)
             && !self.settings_open
@@ -2921,12 +2998,16 @@ impl Reader {
                     self.tts.toggle_pause();
                 }
             }
-            let (fwd, back) = self
-                .shortcuts
-                .consume_page_turn(&ctx, self.settings.vertical, is_vn);
+            let (fwd, back) =
+                self.shortcuts
+                    .consume_page_turn(&ctx, self.settings.vertical && !is_scroll, is_vn);
+            let scroll_down_arrow = is_scroll
+                && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::ArrowDown));
+            let scroll_up_arrow =
+                is_scroll && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::ArrowUp));
             let home = self.shortcuts.consume(&ctx, RA::ChapterStart);
             let end = self.shortcuts.consume(&ctx, RA::ChapterEnd);
-            let raw_wheel = if self.settings.mouse_wheel {
+            let raw_wheel = if self.settings.mouse_wheel && !is_scroll {
                 ctx.input(|i| {
                     i.raw
                         .events
@@ -2948,12 +3029,16 @@ impl Reader {
             let over_search = ctx
                 .pointer_hover_pos()
                 .is_some_and(|p| self.search.rect.is_some_and(|r| r.contains(p)));
-            let wheel = if over_dict || over_search || (is_vn && self.vn.wheel_consumed) {
+            let wheel = if over_dict
+                || over_search
+                || (is_vn && self.vn.wheel_consumed)
+                || (is_scroll && self.scroll_state.wheel_consumed)
+            {
                 0.0
             } else {
                 raw_wheel
             };
-            if fwd || back || home || end || wheel != 0.0 {
+            if fwd || back || scroll_down_arrow || scroll_up_arrow || home || end || wheel != 0.0 {
                 app_dict.close();
                 self.translator.close();
             }
@@ -2969,6 +3054,25 @@ impl Reader {
                 }
                 if end {
                     self.vn_end(now);
+                }
+            } else if is_scroll {
+                if fwd {
+                    self.scroll_page_down();
+                }
+                if back {
+                    self.scroll_page_up();
+                }
+                if scroll_down_arrow {
+                    self.scroll_lines(3.0);
+                }
+                if scroll_up_arrow {
+                    self.scroll_lines(-3.0);
+                }
+                if home {
+                    self.scroll_home();
+                }
+                if end {
+                    self.scroll_end();
                 }
             } else if let Some(g) = geom_for_keys {
                 if fwd {
@@ -3185,11 +3289,19 @@ impl Reader {
         if self.dirty && !ctx.input(|i| i.pointer.any_down()) {
             self.save();
         } else if let Some(at) = self.position_dirty_at {
+            let flush_delay = if self.settings.view_mode == vn::ViewMode::Scroll {
+                0.8
+            } else {
+                2.0
+            };
+            let focused = ctx.input(|i| i.focused && i.viewport().minimized != Some(true));
             let elapsed = now - at;
-            if elapsed >= 2.0 && !ctx.input(|i| i.pointer.any_down()) {
+            if (!focused || elapsed >= flush_delay) && !ctx.input(|i| i.pointer.any_down()) {
                 self.sync_position(true);
             } else {
-                ctx.request_repaint_after(Duration::from_secs_f64((2.0 - elapsed).max(0.05)));
+                ctx.request_repaint_after(Duration::from_secs_f64(
+                    (flush_delay - elapsed).max(0.05),
+                ));
             }
         }
         if let Some(e) = &self.error {
@@ -3230,7 +3342,10 @@ impl Reader {
         // If the reader moves into this chapter, layout continues from here.
         let next = self.spine + 1;
         if open
-            && self.settings.view_mode == vn::ViewMode::Pages
+            && matches!(
+                self.settings.view_mode,
+                vn::ViewMode::Pages | vn::ViewMode::Scroll
+            )
             && self.target.is_none()
             && next < self.epub.spine.len()
             && self.layouts.contains_key(&self.spine)
@@ -4041,15 +4156,24 @@ impl Reader {
                 let area = self.page_area.unwrap_or_else(|| ui.ctx().content_rect());
                 let bounds = page_bounds(&self.settings, area);
                 let is_vn = self.settings.view_mode == vn::ViewMode::VisualNovel;
+                let is_scroll = self.settings.view_mode == vn::ViewMode::Scroll;
                 page_dimension_row(
                     ui,
-                    if is_vn { "Card width" } else { "Page width" },
+                    if is_vn {
+                        "Card width"
+                    } else if is_scroll {
+                        "Column width"
+                    } else {
+                        "Page width"
+                    },
                     &mut self.settings.page_width,
                     bounds.default_w,
                     bounds.min_w,
                     bounds.max_w,
                     if is_vn {
                         "Width of the horizontal VN card in points (Auto follows the window and text size)"
+                    } else if is_scroll {
+                        "Width of the scrolling reading column in points (Auto follows the window and text size)"
                     } else if bounds.spread {
                         "Width of each page in points (Auto follows the window and text size)"
                     } else {
@@ -4057,23 +4181,30 @@ impl Reader {
                     },
                     "Use the default width",
                 );
-                page_dimension_row(
-                    ui,
-                    if is_vn { "Column height" } else { "Page height" },
-                    &mut self.settings.page_height,
-                    bounds.default_h,
-                    bounds.min_h,
-                    bounds.max_h,
-                    if is_vn {
-                        "Height of vertical VN columns in points (Auto follows the window and text size)"
-                    } else {
-                        "Height of the page in points (Auto follows the window and text size)"
-                    },
-                    "Use the default height",
-                );
+                if !is_scroll {
+                    page_dimension_row(
+                        ui,
+                        if is_vn { "Column height" } else { "Page height" },
+                        &mut self.settings.page_height,
+                        bounds.default_h,
+                        bounds.min_h,
+                        bounds.max_h,
+                        if is_vn {
+                            "Height of vertical VN columns in points (Auto follows the window and text size)"
+                        } else {
+                            "Height of the page in points (Auto follows the window and text size)"
+                        },
+                        "Use the default height",
+                    );
+                }
                 ui.label("Reading mode");
                 ui.horizontal(|ui| {
                     ui.radio_value(&mut self.settings.view_mode, vn::ViewMode::Pages, "Pages");
+                    ui.radio_value(
+                        &mut self.settings.view_mode,
+                        vn::ViewMode::Scroll,
+                        "Scroll",
+                    );
                     ui.radio_value(
                         &mut self.settings.view_mode,
                         vn::ViewMode::VisualNovel,
@@ -4081,23 +4212,26 @@ impl Reader {
                     );
                 })
                 .response
-                .on_hover_text("Pages shows full book pages; Visual novel shows one sentence or dialogue card at a time");
+                .on_hover_text("Pages shows full book pages; Scroll streams chapters continuously; Visual novel shows one sentence or dialogue card at a time");
                 ui.end_row();
                 ui.label("Text direction");
                 #[cfg(test)]
                 let mut vert_rect = None;
-                ui.horizontal(|ui| {
-                    ui.radio_value(&mut self.settings.vertical, false, "Horizontal");
-                    let v = ui.radio_value(&mut self.settings.vertical, true, "Vertical");
-                    #[cfg(test)]
-                    {
-                        vert_rect = Some(v.rect);
-                    }
-                    #[cfg(not(test))]
-                    let _ = v;
-                })
-                .response
-                .on_hover_text("Vertical: top to bottom, right to left (works in both Pages and Visual novel mode)");
+                ui.add_enabled_ui(!is_scroll, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.radio_value(&mut self.settings.vertical, false, "Horizontal");
+                        let v = ui.radio_value(&mut self.settings.vertical, true, "Vertical");
+                        #[cfg(test)]
+                        {
+                            vert_rect = Some(v.rect);
+                        }
+                        #[cfg(not(test))]
+                        let _ = v;
+                    })
+                    .response
+                    .on_hover_text("Vertical: top to bottom, right to left (works in both Pages and Visual novel mode)")
+                    .on_disabled_hover_text("Continuous scroll uses horizontal text");
+                });
                 #[cfg(test)]
                 {
                     self.probe.vertical = vert_rect;
@@ -4106,10 +4240,10 @@ impl Reader {
                 ui.label("Pages");
                 let pages_enabled =
                     self.settings.view_mode == vn::ViewMode::Pages && !self.settings.vertical;
-                let pages_disabled_tip = if self.settings.view_mode == vn::ViewMode::VisualNovel {
-                    "Visual novel mode shows one card at a time"
-                } else {
-                    "Vertical mode uses one landscape page"
+                let pages_disabled_tip = match self.settings.view_mode {
+                    vn::ViewMode::VisualNovel => "Visual novel mode shows one card at a time",
+                    vn::ViewMode::Scroll => "Continuous scroll shows one flowing column",
+                    vn::ViewMode::Pages => "Vertical mode uses one landscape page",
                 };
                 ui.add_enabled_ui(pages_enabled, |ui| {
                     ui.horizontal(|ui| {
@@ -6057,5 +6191,100 @@ mod position_tests {
 
         // Custom CloseReader (Q) closes reader.
         assert!(!send(&mut r, press(Key::Q)));
+    }
+
+    #[test]
+    fn continuous_scroll_progress_reflow_and_anti_double_count_stats() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("book.epub");
+        write_test_epub(&path);
+        let ctx = egui::Context::default();
+        crate::install_fonts(&ctx);
+        let mut r = open_test_reader(&ctx, &path, "continuous-scroll-test");
+        r.settings.view_mode = vn::ViewMode::Scroll;
+        let size = vec2(1200.0, 800.0);
+        let mut time = 1.0;
+        wait_ready(&ctx, &mut r, size, &mut time);
+        assert!(r.scroll_state.max_y > 200.0, "chapter must be scrollable");
+        assert_eq!(r.scroll_state.y, 0.0);
+        assert_eq!(r.offset, 0);
+
+        // Smooth reading scroll forward credits characters once.
+        assert!(r.scroll_by(320.0, true));
+        run_frames(&ctx, &mut r, size, &mut time, 2);
+        let offset_after_1 = r.offset;
+        let chars_after_1 = r.tracker.totals.read_chars;
+        assert!(offset_after_1 > 0, "offset must advance on scroll");
+        assert!(chars_after_1 > 0, "reading scroll must credit chars");
+        assert_eq!(
+            r.persistent_position(),
+            Position {
+                spine: 0,
+                offset: offset_after_1
+            }
+        );
+
+        // Scrolling back up and down over the exact same lines must NEVER double-count.
+        assert!(r.scroll_by(-320.0, true));
+        run_frames(&ctx, &mut r, size, &mut time, 2);
+        assert_eq!(r.tracker.totals.read_chars, 0);
+        assert!(r.scroll_by(320.0, true));
+        run_frames(&ctx, &mut r, size, &mut time, 2);
+        assert_eq!(
+            r.tracker.totals.read_chars, chars_after_1,
+            "re-scrolling back and forth must not double-count characters"
+        );
+
+        // Scrollbar / Home / End jumps must NEVER falsely award unread characters.
+        r.scroll_end();
+        run_frames(&ctx, &mut r, size, &mut time, 2);
+        assert_eq!(
+            r.tracker.totals.read_chars, chars_after_1,
+            "End jump must not inflate read_chars"
+        );
+        let end_offset = r.offset;
+        assert!(end_offset > offset_after_1);
+
+        // Stepping to next chapter from the bottom credits the remaining final viewport.
+        let ch0_han = r.layouts[&0].han_total as u64;
+        let base_han_before_next = r.tracker.base().unwrap().han as u64;
+        let expected_remaining = ch0_han.saturating_sub(base_han_before_next);
+        r.scroll_next_chapter();
+        wait_ready(&ctx, &mut r, size, &mut time);
+        assert_eq!(r.spine, 1);
+        assert_eq!(r.scroll_state.y, 0.0);
+        assert_eq!(
+            r.tracker.totals.read_chars,
+            chars_after_1 + expected_remaining,
+            "advancing from chapter bottom must credit the final visible screen"
+        );
+
+        // Scroll into chapter 1, then resize + change font size + round-trip through Pages mode.
+        assert!(r.scroll_by(420.0, true));
+        run_frames(&ctx, &mut r, size, &mut time, 2);
+        let anchor_offset = r.offset;
+        assert!(anchor_offset > 100);
+
+        r.settings.size = 28.0;
+        let narrow = vec2(740.0, 620.0);
+        time += 0.3;
+        wait_ready(&ctx, &mut r, narrow, &mut time);
+        assert!(
+            r.offset.abs_diff(anchor_offset) <= 40,
+            "font/window reflow must keep anchor line: got {} vs {}",
+            r.offset,
+            anchor_offset
+        );
+
+        // Round-trip Scroll -> Pages -> Scroll keeps the same passage.
+        r.settings.view_mode = vn::ViewMode::Pages;
+        r.on_view_mode_changed(vn::ViewMode::Scroll);
+        wait_ready(&ctx, &mut r, narrow, &mut time);
+        assert!(r.offset.abs_diff(anchor_offset) <= 40);
+
+        r.settings.view_mode = vn::ViewMode::Scroll;
+        r.on_view_mode_changed(vn::ViewMode::Pages);
+        wait_ready(&ctx, &mut r, narrow, &mut time);
+        assert!(r.offset.abs_diff(anchor_offset) <= 40);
     }
 }

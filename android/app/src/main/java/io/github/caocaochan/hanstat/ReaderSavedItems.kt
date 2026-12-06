@@ -150,8 +150,92 @@ internal class ReaderSavedItems(private val file: AtomicFile, private val scope:
         file.finishWrite(output)
     }
 
-    private companion object {
+    internal companion object {
         val fileLock = Mutex()
+
+        private fun savedFile(context: android.content.Context, bookKey: String): AtomicFile =
+            AtomicFile(File(context.applicationContext.filesDir, "reader-saved/$bookKey.json"))
+
+        private fun readFrom(file: AtomicFile): List<ReaderSavedItem> {
+            val bytes = try {
+                file.readFully()
+            } catch (missing: FileNotFoundException) {
+                if (file.baseFile.exists()) throw missing
+                return emptyList()
+            }
+            val document = JSONObject(bytes.toString(Charsets.UTF_8))
+            if (document.getInt("version") != 1) throw IOException("Unsupported saved-item format")
+            val entries = document.getJSONArray("items")
+            return List(entries.length()) { index ->
+                val entry = entries.getJSONObject(index)
+                val chapter = entry.getInt("chapter")
+                val offset = entry.getInt("offset")
+                val end = entry.getInt("end")
+                if (chapter < 0 || offset < 0 || end < offset) throw IOException("Invalid saved position")
+                ReaderSavedItem(
+                    position = ReaderPosition(chapter, offset),
+                    endOffset = end,
+                    passage = if (entry.isNull("passage")) null else entry.getString("passage"),
+                    note = entry.getString("note"),
+                    id = entry.getString("id"),
+                )
+            }
+        }
+
+        private fun writeTo(file: AtomicFile, items: List<ReaderSavedItem>) {
+            file.baseFile.parentFile?.mkdirs()
+            val entries = JSONArray()
+            for (item in items) {
+                entries.put(JSONObject()
+                    .put("id", item.id)
+                    .put("chapter", item.position.chapter)
+                    .put("offset", item.position.offset)
+                    .put("end", item.endOffset)
+                    .put("passage", item.passage ?: JSONObject.NULL)
+                    .put("note", item.note))
+            }
+            val bytes = JSONObject().put("version", 1).put("items", entries).toString().toByteArray(Charsets.UTF_8)
+            val output = file.startWrite()
+            try {
+                output.write(bytes)
+            } catch (failure: IOException) {
+                file.failWrite(output)
+                throw failure
+            }
+            file.finishWrite(output)
+        }
+
+        suspend fun readBookSavedItems(context: android.content.Context, bookKey: String): List<ReaderSavedItem> =
+            withContext(Dispatchers.IO) {
+                fileLock.withLock {
+                    runCatching { readFrom(savedFile(context, bookKey)) }.getOrDefault(emptyList())
+                }
+            }
+
+        suspend fun mergeBookSavedItems(
+            context: android.content.Context,
+            bookKey: String,
+            incoming: List<ReaderSavedItem>,
+        ): Boolean = withContext(Dispatchers.IO) {
+            if (incoming.isEmpty()) return@withContext false
+            fileLock.withLock {
+                val file = savedFile(context, bookKey)
+                val existing = runCatching { readFrom(file) }.getOrDefault(emptyList()).toMutableList()
+                var changed = false
+                for (item in incoming) {
+                    val idx = existing.indexOfFirst(item::matchesItem)
+                    if (idx < 0) {
+                        existing.add(item)
+                        changed = true
+                    } else if (existing[idx].note.isBlank() && item.note.isNotBlank()) {
+                        existing[idx] = existing[idx].copy(note = item.note)
+                        changed = true
+                    }
+                }
+                if (changed) writeTo(file, existing)
+                changed
+            }
+        }
     }
 }
 

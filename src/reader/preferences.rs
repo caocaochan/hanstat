@@ -103,9 +103,13 @@ fn navigation_ui(ui: &mut egui::Ui, settings: &mut Settings, persist: bool) -> b
                     egui::Checkbox::new(&mut settings.click_margins, "Click margins to turn pages"),
                 )
                 .on_hover_text("Click to the left or right of the pages to go back or forward")
-                .on_disabled_hover_text(
-                    "Visual novel mode has its own Click to advance option in Aa",
-                );
+                .on_disabled_hover_text(match settings.view_mode {
+                    vn::ViewMode::Scroll => "Continuous scroll does not use margin clicks",
+                    vn::ViewMode::VisualNovel => {
+                        "Visual novel mode has its own Click to advance option in Aa"
+                    }
+                    vn::ViewMode::Pages => "",
+                });
             });
             ui.end_row();
             ui.label("Bottom bar");

@@ -64,7 +64,122 @@ internal data class LaidOutChapter(
     val marginLeft: Float,
     val marginTop: Float,
     val vertical: Boolean,
+    val continuous: Boolean = false,
+    val contentHeight: Float = pageHeight,
 ) {
+    fun scrollYForOffset(offset: Int, viewportHeight: Float, footerHeight: Float = 0f): Float {
+        val page = pages.firstOrNull() ?: return 0f
+        val maxY = (contentHeight + footerHeight - viewportHeight).coerceAtLeast(0f)
+        if (offset <= 0 || page.lines.isEmpty()) return 0f
+        if (offset == Int.MAX_VALUE) return maxY
+        val lines = page.lines
+        var low = 0
+        var high = lines.lastIndex
+        var best = 0
+        while (low <= high) {
+            val mid = (low + high) ushr 1
+            val line = lines[mid]
+            if (line.utf16Start <= offset) {
+                best = mid
+                low = mid + 1
+            } else {
+                high = mid - 1
+            }
+        }
+        return lines[best].y.coerceIn(0f, maxY)
+    }
+
+    fun topVisibleOffset(scrollY: Float): Int {
+        val lines = pages.firstOrNull()?.lines ?: return 0
+        if (lines.isEmpty()) return 0
+        if (scrollY <= 0f) {
+            return lines.firstOrNull { it.utf16End > it.utf16Start }?.utf16Start ?: 0
+        }
+        var low = 0
+        var high = lines.lastIndex
+        var ans = lines.lastIndex
+        while (low <= high) {
+            val mid = (low + high) ushr 1
+            val line = lines[mid]
+            if (line.y + line.height * 0.5f >= scrollY) {
+                ans = mid
+                high = mid - 1
+            } else {
+                low = mid + 1
+            }
+        }
+        for (i in ans..lines.lastIndex) {
+            if (lines[i].utf16End > lines[i].utf16Start) return lines[i].utf16Start
+        }
+        return lines.lastOrNull { it.utf16End > it.utf16Start }?.utf16Start ?: 0
+    }
+
+    fun bottomVisibleOffset(scrollY: Float, viewportHeight: Float): Int {
+        val lines = pages.firstOrNull()?.lines ?: return 0
+        if (lines.isEmpty()) return 0
+        val limit = scrollY + viewportHeight
+        var low = 0
+        var high = lines.lastIndex
+        var ans = -1
+        while (low <= high) {
+            val mid = (low + high) ushr 1
+            if (lines[mid].y < limit) {
+                ans = mid
+                low = mid + 1
+            } else {
+                high = mid - 1
+            }
+        }
+        for (i in ans downTo 0) {
+            if (lines[i].utf16End > lines[i].utf16Start) return lines[i].utf16End
+        }
+        return lines.firstOrNull { it.utf16End > it.utf16Start }?.utf16End ?: 0
+    }
+
+    fun firstVisibleLineIndex(scrollY: Float, padPx: Float = 64f): Int {
+        val lines = pages.firstOrNull()?.lines ?: return -1
+        if (lines.isEmpty()) return -1
+        val minY = scrollY - padPx
+        var low = 0
+        var high = lines.lastIndex
+        var first = lines.size
+        while (low <= high) {
+            val mid = (low + high) ushr 1
+            if (lines[mid].y + lines[mid].height >= minY) {
+                first = mid
+                high = mid - 1
+            } else {
+                low = mid + 1
+            }
+        }
+        return if (first >= lines.size) -1 else first
+    }
+
+    fun lastVisibleLineIndex(firstIndex: Int, scrollY: Float, viewportHeight: Float, padPx: Float = 64f): Int {
+        val lines = pages.firstOrNull()?.lines ?: return -1
+        if (firstIndex < 0 || firstIndex >= lines.size) return -1
+        val maxY = scrollY + viewportHeight + padPx
+        var low = firstIndex
+        var high = lines.lastIndex
+        var last = firstIndex - 1
+        while (low <= high) {
+            val mid = (low + high) ushr 1
+            if (lines[mid].y <= maxY) {
+                last = mid
+                low = mid + 1
+            } else {
+                high = mid - 1
+            }
+        }
+        return last
+    }
+
+    fun visibleLineRange(scrollY: Float, viewportHeight: Float, padPx: Float = 64f): IntRange {
+        val first = firstVisibleLineIndex(scrollY, padPx)
+        if (first < 0) return IntRange.EMPTY
+        val last = lastVisibleLineIndex(first, scrollY, viewportHeight, padPx)
+        return if (last < first) IntRange.EMPTY else first..last
+    }
     fun pageIndexForOffset(offset: Int): Int {
         if (pages.isEmpty()) return 0
         if (offset <= 0) return 0
@@ -134,6 +249,7 @@ internal object NativeReaderLayoutEngine {
         val fontSize: Float,
         val vertical: Boolean,
         val spread: Boolean,
+        val continuousScroll: Boolean,
         val showRuby: Boolean,
         val font: ReaderFont,
         val spacing: ReaderSpacing,
@@ -169,6 +285,7 @@ internal object NativeReaderLayoutEngine {
         fontSize = layout.fontSize,
         vertical = layout.vertical,
         spread = layout.spread,
+        continuousScroll = layout.continuousScroll,
         showRuby = layout.showRuby,
         font = layout.font,
         spacing = layout.spacing,
@@ -249,12 +366,15 @@ internal object NativeReaderLayoutEngine {
                 marginLeft = marginH,
                 marginTop = marginV,
                 vertical = false,
+                continuous = layout.continuousScroll && !layout.vertical,
+                contentHeight = dest.bottom.coerceAtLeast(availH * 0.5f),
             )
         }
 
+        val continuous = layout.continuousScroll && !layout.vertical
         val widthDp = widthPx / density
         val spreadMinDp = maxOf(720f, ceil(32f * layout.fontSize * fontScale) + 48f + 2f * layout.margins.horizontal)
-        val useSpread = layout.spread && !layout.vertical && widthDp >= spreadMinDp
+        val useSpread = layout.spread && !layout.vertical && !continuous && widthDp >= spreadMinDp
         val pagesPerView = if (useSpread) 2 else 1
         val maxContentW = (if (useSpread) 86f else 46f) * 16f * density
         val contentW = min(availW, maxContentW)
@@ -266,7 +386,7 @@ internal object NativeReaderLayoutEngine {
         return if (layout.vertical) {
             layoutVertical(chapter, pageWidth, pageHeight, marginLeft, marginV, bodyPx, layout)
         } else {
-            layoutHorizontal(language, chapter, pagesPerView, pageWidth, pageHeight, columnGap, marginLeft, marginV, bodyPx, layout)
+            layoutHorizontal(language, chapter, pagesPerView, pageWidth, pageHeight, columnGap, marginLeft, marginV, bodyPx, layout, continuous)
         }
     }
 
@@ -281,6 +401,7 @@ internal object NativeReaderLayoutEngine {
         marginTop: Float,
         bodyPx: Float,
         layout: ReaderLayout,
+        continuous: Boolean = false,
     ): LaidOutChapter {
         val locale = Locale.forLanguageTag(language.tag)
         val bodyPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -338,10 +459,10 @@ internal object NativeReaderLayoutEngine {
         fun emitIllustration(art: ChapterIllustration) {
             val bmp = art.bitmap
             if (bmp.width <= 0 || bmp.height <= 0) return
-            val maxH = pageHeight * if (art.fitPage) 0.92f else 0.68f
+            val maxH = pageHeight * if (art.fitPage) (if (continuous) 0.85f else 0.92f) else 0.68f
             val fitted = fitSize(bmp.width, bmp.height, pageWidth, maxH)
             val pad = bodyPx * 0.5f
-            if (y > 0f && y + pad + fitted.second > pageHeight) {
+            if (!continuous && y > 0f && y + pad + fitted.second > pageHeight) {
                 flushPage(art.offset)
             }
             val top = if (y == 0f) 0f else y + pad
@@ -351,14 +472,14 @@ internal object NativeReaderLayoutEngine {
             images.add(NativePageImage(bmp, dest, imgOffset))
             maxOffsetSeen = maxOf(maxOffsetSeen, imgOffset)
             y = dest.bottom + pad
-            if (y >= pageHeight - bodyPx * 0.5f) {
+            if (!continuous && y >= pageHeight - bodyPx * 0.5f) {
                 flushPage()
             }
         }
 
         fun emitRule() {
             val pad = bodyPx * 0.8f
-            if (y > 0f && y + pad * 2f > pageHeight) flushPage()
+            if (!continuous && y > 0f && y + pad * 2f > pageHeight) flushPage()
             val midY = y + pad
             decorations.add(NativeDecoration(pageWidth * 0.24f, midY, pageWidth * 0.76f, midY, isRule = true))
             y = midY + pad
@@ -402,7 +523,11 @@ internal object NativeReaderLayoutEngine {
             }
             val style = styles[index]
             if (style?.breakBefore == true && (lines.isNotEmpty() || images.isNotEmpty())) {
-                flushPage(start)
+                if (continuous) {
+                    y += bodyPx * 1.4f
+                } else {
+                    flushPage(start)
+                }
             }
             val isHeading = style?.heading == true
             val isQuote = style?.quote == true
@@ -473,7 +598,7 @@ internal object NativeReaderLayoutEngine {
                 firstLine = false
             }
 
-            if (isHeading && y > 0f) {
+            if (!continuous && isHeading && y > 0f) {
                 val headingTotal = pending.sumOf { it.lineH.toDouble() }.toFloat() + bodyPx * 0.6f + baseLineHeight
                 if (y + headingTotal > pageHeight) flushPage(start)
             }
@@ -491,7 +616,7 @@ internal object NativeReaderLayoutEngine {
             }
 
             for (pl in pending) {
-                if (y > 0f && y + pl.lineH > pageHeight) {
+                if (!continuous && y > 0f && y + pl.lineH > pageHeight) {
                     commitQuoteBar()
                     flushPage(start + pl.localStart)
                 }
@@ -537,6 +662,7 @@ internal object NativeReaderLayoutEngine {
             emitRule()
             ruleCursor++
         }
+        val finalContentHeight = y
         flushPage()
 
         if (pages.isEmpty()) {
@@ -551,6 +677,8 @@ internal object NativeReaderLayoutEngine {
             marginLeft = marginLeft,
             marginTop = marginTop,
             vertical = false,
+            continuous = continuous,
+            contentHeight = if (continuous) finalContentHeight else pageHeight,
         )
     }
 

@@ -633,6 +633,247 @@ impl ChapterLayout {
         out
     }
 
+    /// Range of [`Unit`]s whose vertical extent overlaps `[y0, y1]` (horizontal flow).
+    fn flow_units_in_y(&self, y0: f32, y1: f32) -> Range<usize> {
+        if self.units.is_empty() || y1 <= y0 {
+            return 0..0;
+        }
+        let a = self.units.partition_point(|u| u.bottom <= y0);
+        let z = self.units.partition_point(|u| u.top < y1);
+        a.min(z)..z
+    }
+
+    /// Range of [`Hits::lines`] overlapping `[y0, y1]` (horizontal flow).
+    fn flow_lines_in_y(&self, y0: f32, y1: f32) -> Range<usize> {
+        let lines = &self.hits.lines;
+        if lines.is_empty() || y1 <= y0 {
+            return 0..0;
+        }
+        let a = lines.partition_point(|l| l.bottom <= y0);
+        let z = lines.partition_point(|l| l.top < y1);
+        a.min(z)..z
+    }
+
+    /// Top visible unit index at continuous scroll position `y`.
+    pub(super) fn flow_unit_at_y(&self, y: f32) -> usize {
+        if self.units.is_empty() || y <= 0.0 {
+            return 0;
+        }
+        let idx = self
+            .units
+            .partition_point(|u| u.top + (u.bottom - u.top) * 0.5 < y);
+        idx.min(self.units.len() - 1)
+    }
+
+    /// Text character offset at continuous scroll position `y`.
+    pub(super) fn flow_offset_at_y(&self, y: f32) -> usize {
+        self.units.get(self.flow_unit_at_y(y)).map_or(0, |u| u.text)
+    }
+
+    /// Counted characters before the top visible unit at `y`.
+    pub(super) fn flow_han_at_y(&self, y: f32) -> u32 {
+        self.units
+            .get(self.flow_unit_at_y(y))
+            .map_or(self.han_total, |u| u.han)
+    }
+
+    /// Counted characters through the bottom of the visible viewport `y_bottom`.
+    pub(super) fn flow_han_through_y(&self, y_bottom: f32) -> u32 {
+        if self.units.is_empty() {
+            return self.han_total;
+        }
+        let next = self.units.partition_point(|u| u.top < y_bottom);
+        self.units.get(next).map_or(self.han_total, |u| u.han)
+    }
+
+    /// Flow Y coordinate for text character `offset`.
+    pub(super) fn flow_y_of_offset(&self, offset: usize) -> f32 {
+        if offset == 0 || self.units.is_empty() {
+            return 0.0;
+        }
+        let mut idx = self
+            .units
+            .partition_point(|u| u.text <= offset)
+            .saturating_sub(1);
+        while idx > 0 && self.units[idx].text == offset && self.units[idx - 1].text == offset {
+            idx -= 1;
+        }
+        self.units[idx].top.max(0.0)
+    }
+
+    /// Flow Y coordinate for source character `src`.
+    pub(super) fn flow_y_of_src(&self, src: u32) -> Option<f32> {
+        let h = &self.hits;
+        let k = h.src.partition_point(|x| *x < src);
+        if k >= h.src.len() {
+            return None;
+        }
+        let i = h.lines.partition_point(|l| (l.start + l.len) as usize <= k);
+        let l = h.lines.get(i)?;
+        self.units.get(l.unit).map(|u| u.top.max(0.0))
+    }
+
+    /// Flow Y coordinate for chapter anchor `id`.
+    pub(super) fn flow_y_of_anchor(&self, id: &str) -> Option<f32> {
+        let &u = self.anchors.get(id)?;
+        self.units.get(u).map(|u| u.top.max(0.0))
+    }
+
+    /// First laid-out source character at or below continuous scroll position `y`.
+    pub(super) fn flow_first_src_at_y(&self, y: f32) -> Option<u32> {
+        let h = &self.hits;
+        let i = h
+            .lines
+            .partition_point(|l| l.top + (l.bottom - l.top) * 0.5 < y);
+        h.lines[i..]
+            .iter()
+            .find(|l| l.len > 0)
+            .map(|l| h.src[l.start as usize])
+    }
+
+    /// Range of laid-out source characters visible within `[y0, y1]`.
+    pub(super) fn flow_src_in_y(&self, y0: f32, y1: f32) -> Range<u32> {
+        let h = &self.hits;
+        let lines = &h.lines[self.flow_lines_in_y(y0, y1)];
+        let mut full = lines.iter().filter(|l| l.len > 0);
+        let Some(first) = full.next() else {
+            return 0..0;
+        };
+        let last = full.next_back().unwrap_or(first);
+        h.src[first.start as usize]..h.src[(last.start + last.len - 1) as usize] + 1
+    }
+
+    /// Contiguous range of paginated [`Page`] indices overlapping `[y0, y1]`.
+    pub(super) fn flow_visible_pages(&self, y0: f32, y1: f32) -> Range<usize> {
+        if self.pages.is_empty() || self.units.is_empty() || y1 <= y0 {
+            return 0..0;
+        }
+        let a = self
+            .pages
+            .partition_point(|p| self.units[p.units.end - 1].bottom <= y0);
+        let z = self
+            .pages
+            .partition_point(|p| self.units[p.units.start].top < y1);
+        a.min(z)..z
+    }
+
+    /// Visit items visible in `[y0, y1]` with each item's spoiler id (if any) without allocating.
+    pub(super) fn for_each_flow_render_item(
+        &self,
+        y0: f32,
+        y1: f32,
+        mut f: impl FnMut(usize, Option<u32>),
+    ) {
+        let range = self.flow_units_in_y(y0, y1);
+        if range.is_empty() {
+            return;
+        }
+        for &(t, b, idx) in &self.decos {
+            if b > y0 && t < y1 {
+                f(idx, None);
+            }
+        }
+        for u in &self.units[range] {
+            for idx in u.items.clone() {
+                f(idx, u.spoiler);
+            }
+        }
+    }
+
+    pub(super) fn flow_spoilers(&self, y0: f32, y1: f32) -> std::slice::Iter<'_, Spoiler> {
+        let range = self.flow_units_in_y(y0, y1);
+        if range.is_empty() {
+            return [].iter();
+        }
+        let a = self.spoilers.partition_point(|s| s.unit < range.start);
+        let z = self.spoilers.partition_point(|s| s.unit < range.end);
+        self.spoilers[a..z].iter()
+    }
+
+    pub(super) fn flow_links(&self, y0: f32, y1: f32) -> std::slice::Iter<'_, Link> {
+        let range = self.flow_units_in_y(y0, y1);
+        if range.is_empty() {
+            return [].iter();
+        }
+        let a = self.links.partition_point(|l| l.unit < range.start);
+        let z = self.links.partition_point(|l| l.unit < range.end);
+        self.links[a..z].iter()
+    }
+
+    /// The character at flow point `p` anywhere in a horizontal chapter.
+    pub(super) fn flow_char_at(&self, p: Pos2) -> Option<u32> {
+        let h = &self.hits;
+        let i = h.lines.partition_point(|l| l.bottom <= p.y);
+        let l = h.lines.get(i).filter(|l| l.top <= p.y)?;
+        let (a, z) = (l.start as usize, (l.start + l.len) as usize);
+        let k = a + h.x[a..z].partition_point(|x| *x <= p.x);
+        let k = k.checked_sub(1).filter(|k| *k >= a)?;
+        (p.x < h.x[k] + h.w[k]).then_some(h.src[k])
+    }
+
+    /// Caret boundary nearest flow point `p` within visible lines `[y0, y1]`.
+    pub(super) fn flow_caret_near(&self, p: Pos2, y0: f32, y1: f32) -> Option<u32> {
+        let h = &self.hits;
+        let lines = &h.lines[self.flow_lines_in_y(y0, y1)];
+        let first = lines.first()?;
+        let last = lines.last()?;
+        if p.y < first.top {
+            return Some(h.src[first.start as usize]);
+        }
+        if p.y >= last.bottom {
+            return Some(h.src[(last.start + last.len - 1) as usize] + 1);
+        }
+        let i = lines.partition_point(|l| l.bottom <= p.y);
+        let mut line = &lines[i];
+        if i > 0 && p.y - lines[i - 1].bottom < line.top - p.y {
+            line = &lines[i - 1];
+        }
+        let a = line.start as usize;
+        let z = (line.start + line.len) as usize;
+        let k = a + h.x[a..z].partition_point(|x| *x <= p.x);
+        if k == a {
+            return Some(h.src[a]);
+        }
+        let prev = k - 1;
+        let right = h.x[prev] + h.w[prev];
+        if p.x < (h.x[prev] + right) * 0.5 {
+            return Some(h.src[prev]);
+        }
+        if k < z && h.x[k] - p.x < p.x - right {
+            return Some(h.src[k]);
+        }
+        Some(h.src[prev] + 1)
+    }
+
+    /// Flow boxes of `src` visible within `[y0, y1]`, one per line.
+    pub(super) fn flow_char_rects(&self, y0: f32, y1: f32, src: Range<u32>) -> Vec<Rect> {
+        let h = &self.hits;
+        let mut out = Vec::new();
+        for l in &h.lines[self.flow_lines_in_y(y0, y1)] {
+            let (a, z) = (l.start as usize, (l.start + l.len) as usize);
+            let s = &h.src[a..z];
+            let i = a + s.partition_point(|x| *x < src.start);
+            let j = a + s.partition_point(|x| *x < src.end);
+            if i < j {
+                out.push(self.line_rect(l, i, j));
+            }
+        }
+        out
+    }
+
+    /// Whether `src` intersects any laid-out line in `[y0, y1]`.
+    pub(super) fn flow_shows_text(&self, y0: f32, y1: f32, src: &Range<u32>) -> bool {
+        let h = &self.hits;
+        let lines = &h.lines[self.flow_lines_in_y(y0, y1)];
+        let (Some(first), Some(last)) = (lines.first(), lines.last()) else {
+            return false;
+        };
+        let chars = &h.src[first.start as usize..(last.start + last.len) as usize];
+        chars
+            .get(chars.partition_point(|x| *x < src.start))
+            .is_some_and(|x| *x < src.end)
+    }
+
     /// Total laid-out characters on `page` (for VN typewriter reveal).
     pub(super) fn page_char_count(&self, page: usize) -> usize {
         self.hits.lines[self.page_lines(page)]

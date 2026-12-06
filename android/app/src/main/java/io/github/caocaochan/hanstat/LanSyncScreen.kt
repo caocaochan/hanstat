@@ -51,7 +51,17 @@ internal fun LanSyncScreen(
             Text("Connecting to desktop…")
             TextButton(onClick = model::reset) { Text("Cancel") }
         }
-        is LanState.Review -> ReviewTransfer(state.offers, state.settings, books, places, model::send, model::reset)
+        is LanState.Review -> ReviewTransfer(
+            state.offers,
+            state.settings,
+            state.sessions.size,
+            state.localSessionsCount,
+            state.localSavedCounts,
+            books,
+            places,
+            model::send,
+            model::reset,
+        )
         is LanState.Transferring -> PreviewPanel {
             CircularProgressIndicator()
             Text(state.message)
@@ -66,8 +76,12 @@ internal fun LanSyncScreen(
             if (options > 0) Text("Reading options updated for $options books across both devices.")
             val shelfCount = state.phone.shelf.size + state.desktop.shelf.size
             if (shelfCount > 0) Text("Shelf metadata updated for $shelfCount books across both devices.")
+            val savedCount = state.phone.savedItems.size + state.desktop.savedItems.size
+            if (savedCount > 0) Text("Saved passages & notes synced for $savedCount books across both devices.")
             val settingsCount = state.phone.settings.count + state.desktop.settings.count
-            if (settingsCount > 0) Text("Portable reader settings synced ($settingsCount groups).")
+            if (settingsCount > 0) Text("Portable settings synced ($settingsCount groups).")
+            val sessionsCount = state.phone.sessions + state.desktop.sessions
+            if (sessionsCount > 0) Text("Reading sessions synced ($sessionsCount records).")
             (state.phone.errors + state.desktop.errors).take(20).forEach { OperationStatus(it, failed = true) }
             Button(onClick = model::reset) { Text("Pair again") }
         }
@@ -127,9 +141,12 @@ private fun ScanScreen(onCode: (String) -> Unit, onPreview: () -> Unit) {
 private fun ReviewTransfer(
     remote: List<LanOffer>,
     remoteSettings: LanPortableSettings,
+    remoteSessionsCount: Int,
+    localSessionsCount: Int,
+    localSavedCounts: Map<String, Int>,
     local: List<ImportedBook>,
     places: Map<String, ImportedPlace>,
-    onConfirm: (List<LanChoice>, List<LanChoice>, LanSettingsChoice, LanSettingsChoice, Boolean) -> Unit,
+    onConfirm: (List<LanChoice>, List<LanChoice>, LanSettingsChoice, LanSettingsChoice, Boolean, Boolean, Boolean) -> Unit,
     onCancel: () -> Unit,
 ) {
     val appDark = LocalYedu.current.dark
@@ -139,7 +156,8 @@ private fun ReviewTransfer(
         val comparison = offer.place?.let { comparePlaces(places[offer.id]?.portable, it) }
         val place = (file || offer.id in installed) && comparison in listOf(LanPlaceChange.Apply, LanPlaceChange.Same)
         val shelf = (file || offer.id in installed) && offer.shelf != null
-        offer.id to LanChoice(offer.id, file, place, options = false, shelf = shelf)
+        val savedItems = !offer.savedItems.isNullOrEmpty()
+        offer.id to LanChoice(offer.id, file, place, options = false, shelf = shelf, savedItems = savedItems)
     }) }
     var outgoing by remember(remote) { mutableStateOf(emptyMap<String, LanChoice>()) }
     var incomingSettings by remember(remoteSettings) {
@@ -147,9 +165,13 @@ private fun ReviewTransfer(
             direction = remoteSettings.direction != null,
             typography = remoteSettings.typography != null,
             theme = false,
+            dictOrder = remoteSettings.dictionaries != null,
+            dictEnabled = false,
         ))
     }
     var outgoingSettings by remember(remoteSettings) { mutableStateOf(LanSettingsChoice()) }
+    var downloadSessions by remember(remoteSessionsCount) { mutableStateOf(remoteSessionsCount > 0) }
+    var uploadSessions by remember(localSessionsCount) { mutableStateOf(localSessionsCount > 0) }
     val downloads = incoming.values.filter { it.selected }
     val uploads = outgoing.values.filter { it.selected }
     Column {
@@ -182,6 +204,15 @@ private fun ReviewTransfer(
                     ).joinToString(" · ").ifEmpty { null }
                     AnalysisCheckRow("Shelf metadata", shelfDetail, selection.shelf) { checked ->
                         incoming = incoming + (offer.id to selection.copy(shelf = checked))
+                    }
+                }
+                if (!offer.savedItems.isNullOrEmpty()) {
+                    AnalysisCheckRow(
+                        "Saved passages & notes",
+                        "${offer.savedItems.size} item${if (offer.savedItems.size == 1) "" else "s"}",
+                        selection.savedItems,
+                    ) { checked ->
+                        incoming = incoming + (offer.id to selection.copy(savedItems = checked))
                     }
                 }
                 if ((hasBook || selection.file) && offer.options != null) {
@@ -231,6 +262,33 @@ private fun ReviewTransfer(
                             if (checked) outgoingSettings = outgoingSettings.copy(theme = false)
                         }
                     }
+                    remoteSettings.dictionaries?.let { dicts ->
+                        AnalysisCheckRow(
+                            "Dictionary list and order",
+                            "${dicts.orderedTitles.size} dictionaries",
+                            incomingSettings.dictOrder,
+                        ) { checked ->
+                            incomingSettings = incomingSettings.copy(dictOrder = checked)
+                            if (checked) outgoingSettings = outgoingSettings.copy(dictOrder = false)
+                        }
+                        AnalysisCheckRow(
+                            "Dictionary enablement",
+                            "Stays local by default",
+                            incomingSettings.dictEnabled,
+                        ) { checked ->
+                            incomingSettings = incomingSettings.copy(dictEnabled = checked)
+                            if (checked) outgoingSettings = outgoingSettings.copy(dictEnabled = false)
+                        }
+                    }
+                }
+            }
+            if (remoteSessionsCount > 0) {
+                item(key = "receive-sessions") {
+                    AnalysisCheckRow(
+                        "Receive reading sessions from desktop",
+                        "$remoteSessionsCount sessions (idempotent merge)",
+                        downloadSessions,
+                    ) { downloadSessions = it }
                 }
             }
             if (local.isNotEmpty()) item { SectionHeading("Offer to desktop") }
@@ -250,6 +308,16 @@ private fun ReviewTransfer(
                 if (places.containsKey(book.id) && !conflict) {
                     AnalysisCheckRow("Reading position", null, selection.place) { checked ->
                         outgoing = outgoing + (book.id to selection.copy(place = checked))
+                    }
+                }
+                val savedCount = localSavedCounts[book.id] ?: 0
+                if (savedCount > 0) {
+                    AnalysisCheckRow(
+                        "Saved passages & notes",
+                        "$savedCount item${if (savedCount == 1) "" else "s"}",
+                        selection.savedItems,
+                    ) { checked ->
+                        outgoing = outgoing + (book.id to selection.copy(savedItems = checked))
                     }
                 }
                 if (incoming[book.id]?.options != true) {
@@ -275,6 +343,25 @@ private fun ReviewTransfer(
                         outgoingSettings = outgoingSettings.copy(theme = checked)
                     }
                 }
+                if (!incomingSettings.dictOrder) {
+                    AnalysisCheckRow("Dictionary list and order", null, outgoingSettings.dictOrder) { checked ->
+                        outgoingSettings = outgoingSettings.copy(dictOrder = checked)
+                    }
+                }
+                if (!incomingSettings.dictEnabled) {
+                    AnalysisCheckRow("Dictionary enablement", "Stays local by default", outgoingSettings.dictEnabled) { checked ->
+                        outgoingSettings = outgoingSettings.copy(dictEnabled = checked)
+                    }
+                }
+            }
+            if (localSessionsCount > 0) {
+                item(key = "offer-sessions") {
+                    AnalysisCheckRow(
+                        "Send reading sessions to desktop",
+                        "$localSessionsCount sessions (idempotent merge)",
+                        uploadSessions,
+                    ) { uploadSessions = it }
+                }
             }
         }
         val confirmedUploads = uploads.map {
@@ -288,9 +375,13 @@ private fun ReviewTransfer(
             direction = outgoingSettings.direction && !incomingSettings.direction,
             typography = outgoingSettings.typography && !incomingSettings.typography,
             theme = outgoingSettings.theme && !incomingSettings.theme,
+            dictOrder = outgoingSettings.dictOrder && !incomingSettings.dictOrder,
+            dictEnabled = outgoingSettings.dictEnabled && !incomingSettings.dictEnabled,
         )
         val hasSelection = downloads.isNotEmpty() || confirmedUploads.isNotEmpty() ||
-            incomingSettings.any || confirmedUploadSettings.any
+            incomingSettings.any || confirmedUploadSettings.any ||
+            (downloadSessions && remoteSessionsCount > 0) ||
+            (uploadSessions && localSessionsCount > 0)
         Row(
             Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceEvenly,
@@ -298,7 +389,14 @@ private fun ReviewTransfer(
             TextButton(onClick = onCancel) { Text("Cancel") }
             Button(
                 enabled = hasSelection && confirmedUploads.size <= MaxLanBooks,
-                onClick = { onConfirm(downloads, confirmedUploads, incomingSettings, confirmedUploadSettings, appDark) },
+                onClick = {
+                    onConfirm(
+                        downloads, confirmedUploads, incomingSettings, confirmedUploadSettings,
+                        downloadSessions && remoteSessionsCount > 0,
+                        uploadSessions && localSessionsCount > 0,
+                        appDark,
+                    )
+                },
             ) { Text("Review on desktop") }
         }
     }

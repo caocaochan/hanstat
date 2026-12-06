@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.systemBarsIgnoringVisibility
@@ -32,6 +33,7 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -44,6 +46,7 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -52,6 +55,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -63,6 +67,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import io.github.caocaochan.hanstat.readerbridge.SourcePosition
@@ -70,7 +75,9 @@ import java.time.LocalDate
 import java.util.UUID
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlin.math.roundToInt
 
@@ -78,6 +85,14 @@ import kotlin.math.roundToInt
 internal data class ReaderPosition(val chapter: Int, val offset: Int = 0)
 
 private data class LoadedChapter(val index: Int, val chapter: ReaderChapter? = null, val error: String? = null)
+
+/** Mutable non-Compose holder updated during continuous scroll to avoid per-frame recompositions. */
+private class LiveScrollState(
+    var topOffset: Int = 0,
+    var bottomOffset: Int = 0,
+    var fraction: Float = 0f,
+    var pendingSave: Pair<SourcePosition, Int>? = null,
+)
 
 private enum class ReaderPanel {
     Contents, Find, Appearance, Actions, Selection, Lookup, SavedItems, SavedItem, Note, RemoveSavedItem, Quote,
@@ -112,8 +127,8 @@ internal fun ReaderScreen(
     onTapToToggle: (Boolean) -> Unit,
     onBack: () -> Unit,
     onProgress: (ReaderPosition) -> Unit,
-    onSourceProgress: (SourcePosition, Int) -> Unit,
-    onRecordSession: (ReadingSessionRecord) -> Unit = {},
+    onSourceProgress: (SourcePosition, Int, Boolean) -> Unit,
+    onRecordSession: (ReadingSessionRecord, Boolean) -> Unit = { _, _ -> },
     loadBookTotals: suspend (String) -> BookReadingTotals = { BookReadingTotals() },
     hasDictionaries: Boolean = false,
     cachedLookup: (String) -> List<DictionaryLookupGroup>? = { null },
@@ -149,6 +164,9 @@ internal fun ReaderScreen(
     var selectedText by rememberSaveable { mutableStateOf("") }
     var selectionPosition by rememberSaveable(stateSaver = PositionSaver) { mutableStateOf<ReaderPosition?>(null) }
     var selectionEnd by rememberSaveable { mutableStateOf(0) }
+    var preloadedLookup by remember { mutableStateOf<Pair<String, List<DictionaryLookupGroup>>?>(null) }
+    var pendingLookupJob by remember { mutableStateOf<Job?>(null) }
+    val lookupScope = rememberCoroutineScope()
     var query by rememberSaveable { mutableStateOf("") }
     var loadSentences by rememberSaveable { mutableStateOf(false) }
     var pendingContents by remember { mutableStateOf<Pair<Int, String>?>(null) }
@@ -167,8 +185,10 @@ internal fun ReaderScreen(
     var readingSeconds by rememberSaveable { mutableIntStateOf(0) }
     var charsRead by rememberSaveable { mutableIntStateOf(0) }
     var pageTurns by rememberSaveable { mutableIntStateOf(0) }
-    var lastInteractionMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    val lastInteractionRef = remember { longArrayOf(System.currentTimeMillis()) }
+    var lastFlushedChars by remember { mutableIntStateOf(0) }
     val countedPages = remember { HashSet<Pair<Int, Int>>() }
+    val scrollHighWater = remember { HashMap<Int, Int>() }
     val lifecycle = LocalLifecycleOwner.current.lifecycle
 
     val visible = peek ?: position
@@ -232,8 +252,9 @@ internal fun ReaderScreen(
             value = loadBookTotals(book.id)
         }
     }
-    val flushSession = {
+    val flushSession: (Boolean) -> Unit = { sync ->
         if (readingSeconds > 0 || charsRead > 0 || pageTurns > 0) {
+            lastFlushedChars = charsRead
             onRecordSession(
                 ReadingSessionRecord(
                     id = sessionId,
@@ -247,6 +268,7 @@ internal fun ReaderScreen(
                     chars = charsRead,
                     pageTurns = pageTurns,
                 ),
+                sync,
             )
         }
     }
@@ -261,34 +283,117 @@ internal fun ReaderScreen(
     }
     val spoken = if (playbackStarted) sentences.getOrNull(playbackIndex) else null
     val viewportController = remember { ReaderViewportController() }
+    val isContinuous = layout.continuousScroll && !layout.vertical
     var page by remember(visible.chapter, layout) { mutableStateOf<ReaderPage?>(null) }
+    var scrollPercent by remember(visible.chapter, isContinuous) { mutableIntStateOf(0) }
+    val liveScroll = remember(visible.chapter, isContinuous) {
+        LiveScrollState(topOffset = visible.offset, bottomOffset = visible.offset)
+    }
+    var scrollSaveSeq by remember { mutableIntStateOf(0) }
     val wordMarks = vocabularyOverlay(entry, book.language, vocabMode, vocabDecoration, knownWords, cards, page)
-    val startOfPage = visible.copy(offset = page?.start ?: visible.offset)
+    val startOfPage = visible.copy(
+        offset = if (isContinuous) (viewportController.currentScrollOffset() ?: liveScroll.topOffset) else (page?.start ?: visible.offset),
+    )
     val match = searchHit?.takeIf { it.chapter == visible.chapter }?.offset?.let { it until it + matchLength }
-    val previous = page?.let {
-        when {
-            it.previous != null -> visible.copy(offset = it.previous)
-            visible.chapter > 0 -> ReaderPosition(visible.chapter - 1, Int.MAX_VALUE)
-            else -> null
+    val lookupHighlight = if (panel == ReaderPanel.Lookup && selectionPosition?.chapter == visible.chapter) {
+        val start = selectionPosition!!.offset
+        val resolvedLen = preloadedLookup?.takeIf { it.first == selectedText }?.second?.firstOrNull()?.term?.length
+        val end = if (resolvedLen != null && resolvedLen > 0) start + resolvedLen else selectionEnd
+        if (end > start) start until end else null
+    } else null
+    val previous = if (isContinuous) {
+        if (scrollPercent > 0 || visible.chapter > 0) ReaderPosition((visible.chapter - 1).coerceAtLeast(0), Int.MAX_VALUE) else null
+    } else {
+        page?.let {
+            when {
+                it.previous != null -> visible.copy(offset = it.previous)
+                visible.chapter > 0 -> ReaderPosition(visible.chapter - 1, Int.MAX_VALUE)
+                else -> null
+            }
         }
     }
-    val next = page?.let {
-        when {
-            it.next != null -> visible.copy(offset = it.next)
-            visible.chapter < book.chapters.lastIndex -> ReaderPosition(visible.chapter + 1)
-            else -> null
+    val next = if (isContinuous) {
+        if (scrollPercent < 100 || visible.chapter < book.chapters.lastIndex) ReaderPosition((visible.chapter + 1).coerceAtMost(book.chapters.lastIndex)) else null
+    } else {
+        page?.let {
+            when {
+                it.next != null -> visible.copy(offset = it.next)
+                visible.chapter < book.chapters.lastIndex -> ReaderPosition(visible.chapter + 1)
+                else -> null
+            }
         }
     }
-    val progress = (visible.chapter + (page?.let { (it.lastIndex + 1f) / it.count } ?: 0f)) / book.chapters.size
+    val progress = if (isContinuous) {
+        (visible.chapter + scrollPercent / 100f) / book.chapters.size
+    } else {
+        (visible.chapter + (page?.let { (it.lastIndex + 1f) / it.count } ?: 0f)) / book.chapters.size
+    }
+    val flushPendingProgress: (Boolean) -> Unit = { immediate ->
+        if (!previewing) {
+            if (isContinuous) {
+                val snap = viewportController.currentScrollSnapshot()
+                if (snap != null) {
+                    liveScroll.topOffset = snap.topOffset
+                    liveScroll.bottomOffset = snap.bottomOffset
+                    liveScroll.fraction = snap.chapterFraction
+                    if (snap.isUserScroll) {
+                        val hw = scrollHighWater[visible.chapter] ?: snap.topOffset
+                        val targetEnd = if (snap.atBottom) snap.bottomOffset else snap.topOffset
+                        if (targetEnd > hw) {
+                            charsRead += countChapterCharsInRange(entry, hw, targetEnd, book.language == BookLanguage.Korean)
+                            scrollHighWater[visible.chapter] = targetEnd
+                        }
+                    }
+                    entry.source?.let { source ->
+                        val fraction = (visible.chapter + snap.chapterFraction) / book.chapters.size
+                        liveScroll.pendingSave = null
+                        onSourceProgress(
+                            SourcePosition(visible.chapter.toUInt(), source.sourceOffset(snap.topOffset)),
+                            (fraction * 100).roundToInt(),
+                            immediate,
+                        )
+                    }
+                } else {
+                    val pending = liveScroll.pendingSave
+                    if (pending != null) {
+                        liveScroll.pendingSave = null
+                        onSourceProgress(pending.first, pending.second, immediate)
+                    }
+                }
+            } else {
+                val pending = liveScroll.pendingSave
+                if (pending != null) {
+                    liveScroll.pendingSave = null
+                    onSourceProgress(pending.first, pending.second, immediate)
+                }
+            }
+        }
+    }
     val saveMeasured: (ReaderPage) -> Unit = { measured ->
         entry.source?.let { source ->
-            val offset = if (visible.offset == Int.MAX_VALUE) measured.start else visible.offset
-            val fraction = (visible.chapter + (measured.lastIndex + 1f) / measured.count) / book.chapters.size
+            val offset = if (isContinuous) {
+                viewportController.currentScrollOffset() ?: liveScroll.topOffset
+            } else if (visible.offset == Int.MAX_VALUE) {
+                measured.start
+            } else {
+                visible.offset
+            }
+            val fraction = if (isContinuous) {
+                (visible.chapter + liveScroll.fraction) / book.chapters.size
+            } else {
+                (visible.chapter + (measured.lastIndex + 1f) / measured.count) / book.chapters.size
+            }
             onSourceProgress(
                 SourcePosition(visible.chapter.toUInt(), source.sourceOffset(offset)),
                 (fraction * 100).roundToInt(),
+                false,
             )
         }
+    }
+    LaunchedEffect(scrollSaveSeq) {
+        if (scrollSaveSeq == 0) return@LaunchedEffect
+        delay(450)
+        flushPendingProgress(false)
     }
     val stopPlayback = {
         playing = false
@@ -326,7 +431,7 @@ internal fun ReaderScreen(
         if (target.chapter == visible.chapter) {
             viewportController.turnImmediate(target.offset)
         }
-        lastInteractionMs = System.currentTimeMillis()
+        lastInteractionRef[0] = System.currentTimeMillis()
         if (peek == null) {
             pageTurns++
             val forward = target.chapter > visible.chapter ||
@@ -334,40 +439,51 @@ internal fun ReaderScreen(
             val measured = page
             if (forward && measured != null && countedPages.add(visible.chapter to measured.start)) {
                 val end = measured.next ?: Int.MAX_VALUE
-                var counted = 0
-                val korean = book.language == BookLanguage.Korean
-                val starts = entry.source?.starts
-                if (starts != null) {
-                    val found = starts.binarySearch(measured.start)
-                    var idx = (if (found >= 0) found else -found - 2).coerceAtLeast(0)
-                    while (idx < entry.paragraphs.size) {
-                        val pStart = starts[idx]
-                        if (pStart >= end) break
-                        val paragraph = entry.paragraphs[idx]
-                        val pEnd = pStart + paragraph.length
-                        if (pEnd > measured.start) {
-                            val from = (measured.start - pStart).coerceIn(0, paragraph.length)
-                            val to = (end - pStart).coerceIn(from, paragraph.length)
-                            if (to > from) counted += countReadingChars(paragraph.substring(from, to), korean)
-                        }
-                        idx++
-                    }
-                } else {
-                    entry.forEachParagraph { _, pStart, paragraph ->
-                        val pEnd = pStart + paragraph.length
-                        if (pEnd > measured.start && pStart < end) {
-                            val from = (measured.start - pStart).coerceIn(0, paragraph.length)
-                            val to = (end - pStart).coerceIn(from, paragraph.length)
-                            if (to > from) counted += countReadingChars(paragraph.substring(from, to), korean)
-                        }
-                    }
-                }
-                charsRead += counted
+                charsRead += countChapterCharsInRange(entry, measured.start, end, book.language == BookLanguage.Korean)
             }
-            if (target.chapter != visible.chapter) flushSession()
+            if (target.chapter != visible.chapter) flushSession(true)
         }
         playing = false
         move(target)
+    }
+    val handleChapterAdvance: (Boolean) -> Unit = { forward ->
+        lastInteractionRef[0] = System.currentTimeMillis()
+        playing = false
+        if (forward) {
+            if (!previewing) {
+                val snap = viewportController.currentScrollSnapshot()
+                val bottomOff = snap?.bottomOffset ?: liveScroll.bottomOffset
+                val hw = scrollHighWater[visible.chapter] ?: 0
+                if (bottomOff > hw) {
+                    charsRead += countChapterCharsInRange(entry, hw, bottomOff, book.language == BookLanguage.Korean)
+                    scrollHighWater[visible.chapter] = bottomOff
+                }
+                flushPendingProgress(true)
+                flushSession(true)
+            }
+            if (visible.chapter < book.chapters.lastIndex) {
+                val nextChapterPos = ReaderPosition(visible.chapter + 1, 0)
+                if (!previewing) {
+                    val fraction = ((visible.chapter + 1f) / book.chapters.size * 100).roundToInt()
+                    onSourceProgress(SourcePosition((visible.chapter + 1).toUInt(), 0u), fraction, true)
+                }
+                move(nextChapterPos)
+            }
+        } else if (visible.chapter > 0) {
+            if (!previewing) {
+                flushPendingProgress(true)
+                flushSession(true)
+            }
+            move(ReaderPosition(visible.chapter - 1, Int.MAX_VALUE))
+        }
+    }
+    val stepViewport: (Boolean) -> Unit = { forward ->
+        if (isContinuous) {
+            lastInteractionRef[0] = System.currentTimeMillis()
+            viewportController.scrollByPage(forward)
+        } else {
+            (if (forward) next else previous)?.let(turnPage)
+        }
     }
     val openSavedLocation: (ReaderSavedItem) -> Unit = {
         clearPeek()
@@ -427,17 +543,18 @@ internal fun ReaderScreen(
     LaunchedEffect(lifecycle, panel, peek != null) {
         if (panel == null && peek == null) {
             lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
-                lastInteractionMs = System.currentTimeMillis()
+                lastInteractionRef[0] = System.currentTimeMillis()
                 try {
                     while (true) {
                         delay(1_000)
-                        if (System.currentTimeMillis() - lastInteractionMs <= 90_000L) {
+                        if (System.currentTimeMillis() - lastInteractionRef[0] <= 90_000L) {
                             readingSeconds++
-                            if (readingSeconds % 15 == 0) flushSession()
+                            if (readingSeconds % 10 == 0) flushSession(false)
                         }
                     }
                 } finally {
-                    flushSession()
+                    flushPendingProgress(true)
+                    flushSession(true)
                 }
             }
         }
@@ -453,9 +570,20 @@ internal fun ReaderScreen(
     }
 
     val toggleControls = { onFullscreen(!fullscreen) }
+    DisposableEffect(lifecycle) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_PAUSE || event == Lifecycle.Event.ON_STOP) {
+                flushPendingProgress(true)
+                flushSession(true)
+            }
+        }
+        lifecycle.addObserver(observer)
+        onDispose { lifecycle.removeObserver(observer) }
+    }
     DisposableEffect(keyInput) {
         onDispose {
-            flushSession()
+            flushPendingProgress(true)
+            flushSession(true)
             keyInput.handle = null
             performance.cancel()
         }
@@ -467,8 +595,8 @@ internal fun ReaderScreen(
                 ?: return@keyHandler false
             if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
                 when (command) {
-                    ReaderCommand.Previous -> previous?.let(turnPage)
-                    ReaderCommand.Next -> next?.let(turnPage)
+                    ReaderCommand.Previous -> stepViewport(false)
+                    ReaderCommand.Next -> stepViewport(true)
                     ReaderCommand.Find -> panel = ReaderPanel.Find
                     ReaderCommand.Contents -> panel = ReaderPanel.Contents
                     ReaderCommand.Saved -> panel = ReaderPanel.SavedItems
@@ -511,8 +639,13 @@ internal fun ReaderScreen(
                         TextButton(
                             enabled = page != null,
                             onClick = {
+                                val target = if (isContinuous) startOfPage else visible
+                                if (isContinuous) {
+                                    scrollHighWater[target.chapter] = maxOf(scrollHighWater[target.chapter] ?: 0, target.offset)
+                                }
                                 page?.let(saveMeasured)
-                                onProgress(visible)
+                                flushPendingProgress(true)
+                                onProgress(target)
                                 clearPeek()
                             },
                         ) { Text("Read here") }
@@ -524,6 +657,7 @@ internal fun ReaderScreen(
                 chapter = entry,
                 offset = visible.offset,
                 match = match,
+                lookupHighlight = lookupHighlight,
                 savedHighlights = highlights,
                 spokenHighlight = spoken?.takeIf { it.position.chapter == visible.chapter }?.range,
                 vocabulary = wordMarks,
@@ -533,15 +667,76 @@ internal fun ReaderScreen(
                 controller = viewportController,
                 onPage = { measured ->
                     page = measured
-                    if (visible.offset == Int.MAX_VALUE) move(visible.copy(offset = measured.start))
-                    if (!previewing) saveMeasured(measured)
+                    if (!isContinuous) {
+                        if (visible.offset == Int.MAX_VALUE) move(visible.copy(offset = measured.start))
+                        if (!previewing) saveMeasured(measured)
+                    }
                 },
+                onScrollProgress = { sp ->
+                    liveScroll.fraction = sp.chapterFraction
+                    liveScroll.topOffset = sp.topOffset
+                    liveScroll.bottomOffset = sp.bottomOffset
+                    val pctInt = (sp.chapterFraction * 100f).roundToInt().coerceIn(0, 100)
+                    if (scrollPercent != pctInt) scrollPercent = pctInt
+                    if (visible.offset == Int.MAX_VALUE) move(visible.copy(offset = sp.topOffset))
+                    if (!previewing) {
+                        if (sp.settled && visible.offset != sp.topOffset) {
+                            onProgress(visible.copy(offset = sp.topOffset))
+                        }
+                        entry.source?.let { source ->
+                            val pct = (((visible.chapter + sp.chapterFraction) / book.chapters.size) * 100).roundToInt()
+                            liveScroll.pendingSave = SourcePosition(visible.chapter.toUInt(), source.sourceOffset(sp.topOffset)) to pct
+                            if (sp.settled) {
+                                flushPendingProgress(false)
+                            } else {
+                                scrollSaveSeq++
+                            }
+                        }
+                        if (!sp.isUserScroll) {
+                            val existing = scrollHighWater[visible.chapter] ?: 0
+                            scrollHighWater[visible.chapter] = maxOf(existing, sp.topOffset)
+                        } else {
+                            lastInteractionRef[0] = System.currentTimeMillis()
+                            val hw = scrollHighWater[visible.chapter] ?: sp.topOffset
+                            val targetEnd = if (sp.atBottom) sp.bottomOffset else sp.topOffset
+                            if (targetEnd > hw) {
+                                charsRead += countChapterCharsInRange(
+                                    entry,
+                                    hw,
+                                    targetEnd,
+                                    book.language == BookLanguage.Korean,
+                                )
+                                scrollHighWater[visible.chapter] = targetEnd
+                            }
+                            if (sp.settled && charsRead - lastFlushedChars >= 80) {
+                                flushSession(false)
+                            }
+                        }
+                    }
+                },
+                onChapterAdvance = handleChapterAdvance,
+                onScrollInteraction = { lastInteractionRef[0] = System.currentTimeMillis() },
+                hasPreviousChapter = visible.chapter > 0,
+                hasNextChapter = visible.chapter < book.chapters.lastIndex,
                 onWordTap = { tapped ->
                     if (tapped.text.isNotBlank()) {
+                        pendingLookupJob?.cancel()
                         selectedText = tapped.text
                         selectionPosition = visible.copy(offset = tapped.offset)
                         selectionEnd = tapped.endOffset
-                        panel = ReaderPanel.Lookup
+                        val cached = cachedLookup(tapped.text)
+                        if (cached != null) {
+                            preloadedLookup = tapped.text to cached
+                            panel = ReaderPanel.Lookup
+                        } else {
+                            // Resolve the fast Rust mmap lookup before mounting the sheet so its
+                            // measured height is known on frame 0 (no mid-animation height snap).
+                            pendingLookupJob = lookupScope.launch {
+                                val results = lookupWord(tapped.text)
+                                preloadedLookup = tapped.text to results
+                                panel = ReaderPanel.Lookup
+                            }
+                        }
                     }
                 },
                 onSelection = { selection ->
@@ -599,22 +794,30 @@ internal fun ReaderScreen(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(3.dp),
                 ) {
-                    GlyphButton(Glyph.Previous, "Previous page", enabled = previous != null) { previous?.let(turnPage) }
+                    GlyphButton(Glyph.Previous, if (isContinuous) "Scroll up" else "Previous page", enabled = previous != null) { stepViewport(false) }
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                             Text("Chapter ${visible.chapter + 1} of ${book.chapters.size}", color = p.muted, style = MaterialTheme.typography.bodySmall)
-                            page?.let {
-                                val label = if (it.firstIndex == it.lastIndex) {
-                                    "Page ${it.firstIndex + 1} of ${it.count}"
-                                } else {
-                                    "Pages ${it.firstIndex + 1}–${it.lastIndex + 1} of ${it.count}"
+                            if (isContinuous) {
+                                Text(
+                                    "Scroll · $scrollPercent%",
+                                    color = p.accentText,
+                                    style = MaterialTheme.typography.labelSmall,
+                                )
+                            } else {
+                                page?.let {
+                                    val label = if (it.firstIndex == it.lastIndex) {
+                                        "Page ${it.firstIndex + 1} of ${it.count}"
+                                    } else {
+                                        "Pages ${it.firstIndex + 1}–${it.lastIndex + 1} of ${it.count}"
+                                    }
+                                    Text(label, color = p.accentText, style = MaterialTheme.typography.labelSmall)
                                 }
-                                Text(label, color = p.accentText, style = MaterialTheme.typography.labelSmall)
                             }
                         }
                         ProgressLine(progress, p.accent, Modifier.fillMaxWidth())
                     }
-                    GlyphButton(Glyph.Next, "Next page", enabled = next != null) { next?.let(turnPage) }
+                    GlyphButton(Glyph.Next, if (isContinuous) "Scroll down" else "Next page", enabled = next != null) { stepViewport(true) }
                 }
             }
         },
@@ -635,7 +838,14 @@ internal fun ReaderScreen(
     }
 
     val activePanel = panel ?: return
-    ModalBottomSheet(onDismissRequest = { pendingContents = null; panel = null }) {
+    val isLookupPanel = activePanel == ReaderPanel.Lookup
+    val maxLookupHeight = (LocalConfiguration.current.screenHeightDp.dp * 0.50f).coerceIn(260.dp, 460.dp)
+    androidx.compose.runtime.key(isLookupPanel) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = isLookupPanel)
+    ModalBottomSheet(
+        onDismissRequest = { pendingContents = null; panel = null },
+        sheetState = sheetState,
+    ) {
         when (activePanel) {
             ReaderPanel.Contents -> {
                 ReaderContents(book, native, position.chapter, contentsError) { chapter, fragment ->
@@ -662,8 +872,15 @@ internal fun ReaderScreen(
             }
             else -> Unit
         }
+        val columnModifier = if (activePanel == ReaderPanel.Lookup) {
+            Modifier.fillMaxWidth().heightIn(max = maxLookupHeight).verticalScroll(rememberScrollState())
+                .padding(start = 22.dp, end = 22.dp, bottom = 22.dp)
+        } else {
+            Modifier.fillMaxWidth().verticalScroll(rememberScrollState())
+                .padding(start = 22.dp, end = 22.dp, bottom = 22.dp)
+        }
         Column(
-            Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(start = 22.dp, end = 22.dp, bottom = 22.dp),
+            columnModifier,
             verticalArrangement = Arrangement.spacedBy(9.dp),
         ) {
             if (activePanel in listOf(ReaderPanel.Novel, ReaderPanel.Backlog, ReaderPanel.Playback, ReaderPanel.Translation)) {
@@ -739,7 +956,20 @@ internal fun ReaderScreen(
                 ReaderPanel.Selection -> {
                     SectionHeading("Selected text")
                     Text(selectedText, color = p.muted)
-                    ActionRow("Look up selection", glyph = Glyph.Search) { panel = ReaderPanel.Lookup }
+                    ActionRow("Look up selection", glyph = Glyph.Search) {
+                        val cached = cachedLookup(selectedText)
+                        if (cached != null) {
+                            preloadedLookup = selectedText to cached
+                            panel = ReaderPanel.Lookup
+                        } else {
+                            pendingLookupJob?.cancel()
+                            pendingLookupJob = lookupScope.launch {
+                                val results = lookupWord(selectedText)
+                                preloadedLookup = selectedText to results
+                                panel = ReaderPanel.Lookup
+                            }
+                        }
+                    }
                     ActionRow("Copy selection") {
                         val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
                         clipboard?.setPrimaryClip(ClipData.newPlainText("Yedu", selectedText))
@@ -780,12 +1010,16 @@ internal fun ReaderScreen(
                     }
                 }
                 ReaderPanel.Lookup -> {
-                    val syncLookup = remember(selectedText) { cachedLookup(selectedText) }
+                    val syncLookup = remember(selectedText, preloadedLookup) {
+                        preloadedLookup?.takeIf { it.first == selectedText }?.second ?: cachedLookup(selectedText)
+                    }
                     val lookupResults by produceState(syncLookup, selectedText) {
                         if (syncLookup != null) {
                             value = syncLookup
                         } else {
-                            value = lookupWord(selectedText)
+                            val fetched = lookupWord(selectedText)
+                            preloadedLookup = selectedText to fetched
+                            value = fetched
                         }
                     }
                     val groups = syncLookup ?: lookupResults
@@ -969,6 +1203,7 @@ internal fun ReaderScreen(
             }
         }
     }
+    }
 }
 
 @Composable
@@ -1001,4 +1236,41 @@ private fun SlidingReaderControls(
             content = content,
         )
     }
+}
+
+internal fun countChapterCharsInRange(
+    entry: ReaderChapter,
+    startOffset: Int,
+    endOffset: Int,
+    korean: Boolean,
+): Int {
+    if (endOffset <= startOffset) return 0
+    var counted = 0
+    val starts = entry.source?.starts
+    if (starts != null) {
+        val found = starts.binarySearch(startOffset)
+        var idx = (if (found >= 0) found else -found - 2).coerceAtLeast(0)
+        while (idx < entry.paragraphs.size) {
+            val pStart = starts[idx]
+            if (pStart >= endOffset) break
+            val paragraph = entry.paragraphs[idx]
+            val pEnd = pStart + paragraph.length
+            if (pEnd > startOffset) {
+                val from = (startOffset - pStart).coerceIn(0, paragraph.length)
+                val to = (endOffset - pStart).coerceIn(from, paragraph.length)
+                if (to > from) counted += countReadingChars(paragraph.substring(from, to), korean)
+            }
+            idx++
+        }
+    } else {
+        entry.forEachParagraph { _, pStart, paragraph ->
+            val pEnd = pStart + paragraph.length
+            if (pEnd > startOffset && pStart < endOffset) {
+                val from = (startOffset - pStart).coerceIn(0, paragraph.length)
+                val to = (endOffset - pStart).coerceIn(from, paragraph.length)
+                if (to > from) counted += countReadingChars(paragraph.substring(from, to), korean)
+            }
+        }
+    }
+    return counted
 }

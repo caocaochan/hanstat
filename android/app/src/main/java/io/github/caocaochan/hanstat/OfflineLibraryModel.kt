@@ -122,14 +122,20 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
             dictStore.lookup(text)
         }
 
-    fun recordSession(session: ReadingSessionRecord) {
-        viewModelScope.launch {
-            val updated = withContext(Dispatchers.IO) {
-                stats.upsertSession(session)
-                stats.todaySummary()
-            }
-            todayStats = updated
+    fun recordSession(session: ReadingSessionRecord, sync: Boolean = false) {
+        if (sync) {
+            stats.upsertSession(session)
+            todayStats = stats.todaySummary()
             statsVersion++
+        } else {
+            viewModelScope.launch {
+                val updated = withContext(Dispatchers.IO) {
+                    stats.upsertSession(session)
+                    stats.todaySummary()
+                }
+                todayStats = updated
+                statsVersion++
+            }
         }
     }
 
@@ -195,7 +201,7 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
     fun exportPortableSettings(choice: LanSettingsChoice, appDark: Boolean): LanPortableSettings {
         val current = defaults.get()
         val direction = if (choice.direction) {
-            LanDirectionSettings(current.layout.vertical, current.layout.spread)
+            LanDirectionSettings(current.layout.vertical, current.layout.spread, current.layout.continuousScroll)
         } else null
         val typography = if (choice.typography) {
             val marginsHundredths = when (current.layout.margins) {
@@ -228,7 +234,16 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
                 }
             }
         } else null
-        return LanPortableSettings(direction, typography, theme)
+        val dictionaries = if (choice.dictOrder || choice.dictEnabled) {
+            val list = dictStore.list()
+            if (list.isNotEmpty()) {
+                LanDictionaryConfig(
+                    orderedTitles = list.map { it.title }.take(MaxLanDictionaries),
+                    enabledTitles = list.filter { it.enabled }.map { it.title }.take(MaxLanDictionaries),
+                )
+            } else null
+        } else null
+        return LanPortableSettings(direction, typography, theme, dictionaries)
     }
 
     suspend fun applyPortableSettings(
@@ -239,10 +254,14 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
         var appliedDirection = false
         var appliedTypography = false
         var appliedTheme = false
+        var appliedDictOrder = false
+        var appliedDictEnabled = false
         if (choice.direction && incoming.direction != null) {
             val dir = incoming.direction
-            defaults.saveDirection(dir.vertical, dir.spread)
-            currentBooks.forEach { ReaderDisplayStore(appContext, it.id).applyDirection(dir.vertical, dir.spread) }
+            defaults.saveDirection(dir.vertical, dir.spread, dir.continuousScroll)
+            currentBooks.forEach {
+                ReaderDisplayStore(appContext, it.id).applyDirection(dir.vertical, dir.spread, dir.continuousScroll)
+            }
             appliedDirection = true
         }
         if (choice.typography && incoming.typography != null) {
@@ -271,11 +290,98 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
             currentBooks.forEach { ReaderDisplayStore(appContext, it.id).applyTheme(theme, paper, ink) }
             appliedTheme = true
         }
-        val applied = LanSettingsChoice(appliedDirection, appliedTypography, appliedTheme)
+        if ((choice.dictOrder || choice.dictEnabled) && incoming.dictionaries != null) {
+            val updated = dictStore.applySyncedConfig(
+                orderedTitles = incoming.dictionaries.orderedTitles,
+                enabledTitles = if (choice.dictEnabled) incoming.dictionaries.enabledTitles else null,
+            )
+            withContext(Dispatchers.Main) { dictionaries = updated }
+            appliedDictOrder = choice.dictOrder
+            appliedDictEnabled = choice.dictEnabled
+        }
+        val applied = LanSettingsChoice(
+            appliedDirection, appliedTypography, appliedTheme, appliedDictOrder, appliedDictEnabled,
+        )
         if (applied.any) {
             withContext(Dispatchers.Main) { settingsVersion++ }
         }
         return applied
+    }
+
+    suspend fun exportSavedItems(book: ImportedBook): List<LanSavedItem> =
+        ReaderSavedItems.readBookSavedItems(appContext, book.positionKey)
+            .take(MaxLanSavedItemsPerBook)
+            .map {
+                LanSavedItem(
+                    id = it.id,
+                    spine = it.position.chapter,
+                    start = it.position.offset,
+                    end = it.endOffset,
+                    passage = it.passage,
+                    note = it.note,
+                )
+            }
+
+    suspend fun mergeSavedItems(bookId: String, incoming: List<LanSavedItem>): Boolean {
+        val book = withContext(Dispatchers.Main) { books.firstOrNull { it.id == bookId } }
+        val key = book?.positionKey ?: bookId
+        val mapped = incoming.map {
+            ReaderSavedItem(
+                position = ReaderPosition(it.spine, it.start),
+                endOffset = it.end,
+                passage = it.passage,
+                note = it.note,
+                id = it.id,
+            )
+        }
+        ReaderSavedItems.mergeBookSavedItems(appContext, key, mapped)
+        return true
+    }
+
+    suspend fun exportSyncSessions(): List<LanSyncSession> = withContext(Dispatchers.IO) {
+        stats.allSessions()
+            .filter { it.bookId.length == 64 && it.bookId.all { c -> c in '0'..'9' || c in 'a'..'f' } }
+            .takeLast(MaxLanSessions)
+            .map {
+                LanSyncSession(
+                    id = it.id,
+                    bookId = it.bookId,
+                    bookTitle = it.bookTitle.take(250),
+                    korean = it.korean,
+                    dayEpoch = it.dayEpoch,
+                    startedSecs = (it.startedMs / 1000L).coerceAtLeast(0L),
+                    endedSecs = (it.endedMs / 1000L).coerceAtLeast(0L),
+                    readSecs = it.seconds.coerceAtLeast(0),
+                    readChars = it.chars.toLong().coerceAtLeast(0L),
+                    pageTurns = it.pageTurns.coerceAtLeast(0),
+                )
+            }
+    }
+
+    suspend fun mergeSyncSessions(incoming: List<LanSyncSession>): Int = withContext(Dispatchers.IO) {
+        val records = incoming.map {
+            ReadingSessionRecord(
+                id = it.id,
+                bookId = it.bookId,
+                bookTitle = it.bookTitle,
+                korean = it.korean,
+                dayEpoch = it.dayEpoch,
+                startedMs = it.startedSecs * 1000L,
+                endedMs = it.endedSecs * 1000L,
+                seconds = it.readSecs + it.listenSecs,
+                chars = (it.readChars + it.listenChars).coerceAtMost(Int.MAX_VALUE.toLong()).toInt(),
+                pageTurns = it.pageTurns,
+            )
+        }
+        val count = stats.mergeSessions(records)
+        if (count > 0) {
+            val today = stats.todaySummary()
+            withContext(Dispatchers.Main) {
+                todayStats = today
+                statsVersion++
+            }
+        }
+        count
     }
 
     fun cachedSession(book: ImportedBook): NativeBookSession? {
@@ -310,15 +416,28 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
         if (bookId != null) NativeBookSession.evict("$bookId/")
     }
 
-    fun savePosition(book: ImportedBook, position: SourcePosition, progress: Int, openedAt: Long) {
+    fun savePosition(
+        book: ImportedBook,
+        position: SourcePosition,
+        progress: Int,
+        openedAt: Long,
+        immediate: Boolean = false,
+    ) {
         val previous = places[book.id]
-        if (previous?.position == position && previous.progress == progress && previous.openedAt == openedAt) return
-        viewModelScope.launch(Dispatchers.IO) {
-            val revision = previous?.takeIf { it.position == position }?.revision ?: newPlaceRevision()
-            val place = ImportedPlace(position, progress, openedAt, revision, previous?.base)
-            storage.savePlace(book, place)
-            withContext(Dispatchers.Main) {
-                if (places[book.id] != place) places = places + (book.id to place)
+        if (!immediate && previous?.position == position && previous.progress == progress && previous.openedAt == openedAt) {
+            return
+        }
+        val revision = previous?.takeIf { it.position == position }?.revision ?: newPlaceRevision()
+        val place = ImportedPlace(position, progress, openedAt, revision, previous?.base)
+        if (immediate) {
+            storage.savePlace(book, place, commit = true)
+            if (places[book.id] != place) places = places + (book.id to place)
+        } else {
+            viewModelScope.launch(Dispatchers.IO) {
+                storage.savePlace(book, place, commit = true)
+                withContext(Dispatchers.Main) {
+                    if (places[book.id] != place) places = places + (book.id to place)
+                }
             }
         }
     }

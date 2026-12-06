@@ -120,6 +120,9 @@ impl Day {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Session {
+    /// Stable unique ID for idempotent cross-device sync.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
     /// Unix times.
     pub start: u64,
     pub end: u64,
@@ -682,6 +685,164 @@ pub fn is_hidden_recent(id: &str) -> bool {
     store().stats.hidden_recent.contains(id)
 }
 
+/// Export desktop reading sessions with stable IDs for cross-device sync.
+/// Legacy desktop sessions without a stored ID are assigned a deterministic
+/// ID derived from `(book_id, start, end, seq)` so re-exporting is stable.
+pub fn export_sync_sessions() -> Vec<hanstat_reading_core::lan::SyncSession> {
+    let mut s = store();
+    let day_start = s.stats.settings.day_start_hour;
+    let mut dirty_books = Vec::new();
+    let mut out = Vec::new();
+    for (book_id, book) in &mut s.stats.books {
+        if !hanstat_reading_core::lan::is_book_id(book_id) {
+            continue;
+        }
+        let prefix = &book_id[..12];
+        let mut book_dirty = false;
+        for (seq, sess) in book.sessions.iter_mut().enumerate() {
+            if sess.totals.is_empty() {
+                continue;
+            }
+            let id = match &sess.id {
+                Some(id) if !id.is_empty() => id.clone(),
+                _ => {
+                    let generated = format!("d-{prefix}-{}-{}-{seq}", sess.start, sess.end);
+                    sess.id = Some(generated.clone());
+                    book_dirty = true;
+                    generated
+                }
+            };
+            let day_epoch = local_day(sess.start as f64, day_start);
+            out.push(hanstat_reading_core::lan::SyncSession {
+                id,
+                book_id: book_id.clone(),
+                book_title: book.title.chars().take(250).collect(),
+                korean: book.korean,
+                day_epoch,
+                started_secs: sess.start,
+                ended_secs: sess.end.max(sess.start),
+                read_secs: sess.totals.read_secs.round().clamp(0.0, 86_400.0 * 7.0) as u32,
+                read_chars: sess.totals.read_chars,
+                listen_secs: sess.totals.listen_secs.round().clamp(0.0, 86_400.0 * 7.0) as u32,
+                listen_chars: sess.totals.listen_chars,
+                page_turns: 0,
+            });
+        }
+        if book_dirty {
+            dirty_books.push(book_id.clone());
+        }
+    }
+    for id in dirty_books {
+        s.dirty.insert(id);
+        s.revision += 1;
+    }
+    out.sort_by_key(|sess| std::cmp::Reverse(sess.started_secs));
+    out.truncate(hanstat_reading_core::lan::MAX_SYNC_SESSIONS);
+    out.reverse();
+    out
+}
+
+/// Idempotently merge incoming sessions into `stats`, returning the set of book IDs modified.
+pub(crate) fn merge_sessions_into(
+    stats: &mut ReadingStats,
+    incoming: &[hanstat_reading_core::lan::SyncSession],
+) -> BTreeSet<String> {
+    let mut changed_books = BTreeSet::new();
+    for s in incoming {
+        if !hanstat_reading_core::lan::is_book_id(&s.book_id) || s.id.trim().is_empty() {
+            continue;
+        }
+        let next_day = Day {
+            read_secs: f64::from(s.read_secs),
+            read_chars: s.read_chars,
+            listen_secs: f64::from(s.listen_secs),
+            listen_chars: s.listen_chars,
+        };
+        if next_day.is_empty() {
+            continue;
+        }
+        let book = stats.books.entry(s.book_id.clone()).or_default();
+        if book.title.is_empty() && !s.book_title.is_empty() {
+            book.title = s.book_title.clone();
+        }
+        if s.korean {
+            book.korean = true;
+        }
+        if let Some(existing) = book
+            .sessions
+            .iter_mut()
+            .find(|sess| sess.id.as_deref() == Some(s.id.as_str()))
+        {
+            let d_read_secs = (next_day.read_secs - existing.totals.read_secs).max(0.0);
+            let d_read_chars = next_day
+                .read_chars
+                .saturating_sub(existing.totals.read_chars);
+            let d_listen_secs = (next_day.listen_secs - existing.totals.listen_secs).max(0.0);
+            let d_listen_chars = next_day
+                .listen_chars
+                .saturating_sub(existing.totals.listen_chars);
+            if d_read_secs >= 0.5 || d_read_chars > 0 || d_listen_secs >= 0.5 || d_listen_chars > 0
+            {
+                existing.totals.read_secs += d_read_secs;
+                existing.totals.read_chars += d_read_chars;
+                existing.totals.listen_secs += d_listen_secs;
+                existing.totals.listen_chars += d_listen_chars;
+                existing.end = existing.end.max(s.ended_secs);
+                let day_entry = book.days.entry(s.day_epoch).or_default();
+                day_entry.read_secs += d_read_secs;
+                day_entry.read_chars += d_read_chars;
+                day_entry.listen_secs += d_listen_secs;
+                day_entry.listen_chars += d_listen_chars;
+                changed_books.insert(s.book_id.clone());
+            }
+        } else {
+            if s.started_secs > 0 {
+                book.first_read = Some(
+                    book.first_read
+                        .map_or(s.started_secs, |prev| prev.min(s.started_secs)),
+                );
+            }
+            book.sessions.push(Session {
+                id: Some(s.id.clone()),
+                start: s.started_secs,
+                end: s.ended_secs.max(s.started_secs),
+                totals: next_day,
+            });
+            book.days.entry(s.day_epoch).or_default().add(&next_day);
+            changed_books.insert(s.book_id.clone());
+        }
+    }
+    changed_books
+}
+
+/// Idempotently merge incoming cross-device sessions and persist them to SQLite.
+pub fn merge_sync_sessions(
+    incoming: &[hanstat_reading_core::lan::SyncSession],
+) -> Result<usize, String> {
+    if incoming.is_empty() {
+        return Ok(0);
+    }
+    if let Some(error) = problem() {
+        return Err(error);
+    }
+    let changed = {
+        let mut s = store();
+        let changed = merge_sessions_into(&mut s.stats, incoming);
+        for id in &changed {
+            s.removed.remove(id);
+            s.dirty.insert(id.clone());
+        }
+        if !changed.is_empty() {
+            s.revision += 1;
+        }
+        changed
+    };
+    if !changed.is_empty() {
+        save()?;
+    }
+    Ok(incoming.len())
+}
+
 /// Remove every book's reading stats: time, characters, days, sessions and
 /// the first-read and finished dates. Where each book was left, the goals
 /// and the settings stay. The saved database is copied first, and nothing
@@ -1041,6 +1202,14 @@ mod db {
             c.execute("ALTER TABLE places ADD COLUMN source INTEGER", [])
                 .map_err(|e| e.to_string())?;
         }
+        let has_sync_id = c
+            .prepare("SELECT 1 FROM pragma_table_info('sessions') WHERE name = 'sync_id'")
+            .and_then(|mut q| q.exists([]))
+            .map_err(|e| e.to_string())?;
+        if !has_sync_id {
+            c.execute("ALTER TABLE sessions ADD COLUMN sync_id TEXT", [])
+                .map_err(|e| e.to_string())?;
+        }
         if v < VERSION {
             c.pragma_update(None, "user_version", VERSION)
                 .map_err(|e| e.to_string())?;
@@ -1133,7 +1302,7 @@ mod db {
         }
         let mut q = c
             .prepare(
-                "SELECT book, start, end, read_secs, read_chars, listen_secs, listen_chars
+                "SELECT book, start, end, read_secs, read_chars, listen_secs, listen_chars, sync_id
                  FROM sessions ORDER BY book, seq",
             )
             .map_err(e)?;
@@ -1142,6 +1311,7 @@ mod db {
                 Ok((
                     r.get::<_, String>(0)?,
                     Session {
+                        id: r.get::<_, Option<String>>(7)?,
                         start: r.get::<_, i64>(1)? as u64,
                         end: r.get::<_, i64>(2)? as u64,
                         totals: day_of_row(r, 3)?,
@@ -1245,8 +1415,8 @@ mod db {
                 ])?;
             }
             let mut q = t.prepare(
-                "INSERT INTO sessions (book, seq, start, end, read_secs, read_chars, listen_secs, listen_chars)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                "INSERT INTO sessions (book, seq, start, end, read_secs, read_chars, listen_secs, listen_chars, sync_id)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
             )?;
             for (i, s) in book.sessions.iter().enumerate() {
                 let v = &s.totals;
@@ -1258,7 +1428,8 @@ mod db {
                     v.read_secs,
                     v.read_chars as i64,
                     v.listen_secs,
-                    v.listen_chars as i64
+                    v.listen_chars as i64,
+                    s.id.as_deref()
                 ])?;
             }
         }
@@ -1938,11 +2109,13 @@ mod tests {
                 },
             );
             b.sessions.push(Session {
+                id: Some("sess-a".into()),
                 start: 1,
                 end: 2,
                 totals: day(1.0, 2),
             });
             b.sessions.push(Session {
+                id: None,
                 start: 3,
                 end: 4,
                 totals: day(2.0, 5),
@@ -2214,6 +2387,7 @@ mod tests {
         b.title = "书".into();
         b.days.insert(20_000, day(12.5, 3456));
         b.sessions.push(Session {
+            id: None,
             start: 1,
             end: 2,
             totals: day(1.0, 2),
@@ -2280,5 +2454,47 @@ mod tests {
         assert_eq!(last_read(|id| id == a || id == b).as_deref(), Some(b));
         // Clean up shared test store entries.
         reset_book(b);
+    }
+
+    #[test]
+    fn sync_sessions_merge_idempotently() {
+        let book_id = "a".repeat(64);
+        let mut stats = ReadingStats::default();
+        let incoming = vec![hanstat_reading_core::lan::SyncSession {
+            id: "android-uuid-1".into(),
+            book_id: book_id.clone(),
+            book_title: "雾渡".into(),
+            korean: false,
+            day_epoch: 20_500,
+            started_secs: 1_770_000_000,
+            ended_secs: 1_770_000_120,
+            read_secs: 120,
+            read_chars: 480,
+            listen_secs: 0,
+            listen_chars: 0,
+            page_turns: 4,
+        }];
+        let first = merge_sessions_into(&mut stats, &incoming);
+        assert_eq!(first.len(), 1);
+        assert_eq!(stats.books[&book_id].days[&20_500].read_secs, 120.0);
+        assert_eq!(stats.books[&book_id].days[&20_500].read_chars, 480);
+
+        // Replaying the exact same sync must leave totals completely unchanged.
+        let replay = merge_sessions_into(&mut stats, &incoming);
+        assert!(replay.is_empty());
+        assert_eq!(stats.books[&book_id].days[&20_500].read_secs, 120.0);
+        assert_eq!(stats.books[&book_id].days[&20_500].read_chars, 480);
+        assert_eq!(stats.books[&book_id].sessions.len(), 1);
+
+        // Updating the same session ID with higher progress applies only the delta.
+        let mut grown = incoming;
+        grown[0].read_secs = 180;
+        grown[0].read_chars = 700;
+        grown[0].ended_secs = 1_770_000_180;
+        let updated = merge_sessions_into(&mut stats, &grown);
+        assert_eq!(updated.len(), 1);
+        assert_eq!(stats.books[&book_id].days[&20_500].read_secs, 180.0);
+        assert_eq!(stats.books[&book_id].days[&20_500].read_chars, 700);
+        assert_eq!(stats.books[&book_id].sessions.len(), 1);
     }
 }

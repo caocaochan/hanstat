@@ -341,7 +341,7 @@ private fun YeduApp(
             val imported = selectedBook.imported
             screenState.SaveableStateProvider("reader/${imported?.positionKey ?: selectedBook.id}/${offlineLibrary.settingsVersion}") {
                 val read: @Composable (
-                    NativeBookSession?, ReaderPosition, (ReaderPosition) -> Unit, (SourcePosition, Int) -> Unit,
+                    NativeBookSession?, ReaderPosition, (ReaderPosition) -> Unit, (SourcePosition, Int, Boolean) -> Unit,
                     ReaderDisplay?, (ReaderDisplay) -> Unit,
                 ) -> Unit = { session, position, move, save, display, changeDisplay ->
                     ReaderScreen(
@@ -369,7 +369,7 @@ private fun YeduApp(
                     onBack = back,
                     onProgress = move,
                     onSourceProgress = save,
-                    onRecordSession = offlineLibrary::recordSession,
+                    onRecordSession = { record, sync -> offlineLibrary.recordSession(record, sync) },
                     loadBookTotals = offlineLibrary::loadBookTotals,
                     hasDictionaries = offlineLibrary.dictionaries.isNotEmpty(),
                     cachedLookup = offlineLibrary::cachedLookup,
@@ -377,10 +377,10 @@ private fun YeduApp(
                     )
                 }
                 if (imported == null) {
-                    read(null, positions[selectedBook.id] ?: ReaderPosition(0), { positions = positions + (selectedBook.id to it) }, { _, _ -> }, null, {})
+                    read(null, positions[selectedBook.id] ?: ReaderPosition(0), { positions = positions + (selectedBook.id to it) }, { _, _, _ -> }, null, {})
                 } else {
-                    OfflineReader(imported, offlineLibrary.places[imported.id], defaultVertical, offlineLibrary::cachedSession, offlineLibrary::openSession, back, { position, progress, openedAt ->
-                        offlineLibrary.savePosition(imported, position, progress, openedAt)
+                    OfflineReader(imported, offlineLibrary.places[imported.id], defaultVertical, offlineLibrary::cachedSession, offlineLibrary::openSession, back, { position, progress, openedAt, immediate ->
+                        offlineLibrary.savePosition(imported, position, progress, openedAt, immediate)
                     }) { session, position, move, save, display, changeDisplay ->
                         read(session, position, move, save, display, changeDisplay)
                     }

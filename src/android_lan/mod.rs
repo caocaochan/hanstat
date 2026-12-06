@@ -1,17 +1,18 @@
 //! The desktop end of manual Android LAN sync.
 
 mod revisions;
+mod saved;
 mod transport;
 
 use crate::reading_stats::{self, LeftAt};
 use crate::{App, BatchMode};
 use eframe::egui::{self, Color32, RichText, Sense, Vec2, pos2};
 use hanstat_reading_core::lan::{
-    self, BookFormat, BookOptions, Choice, Offer, PlaceChange, PortableSettings, Proposal, Receipt,
-    SettingsChoice, ShelfMeta, TransferPlan,
+    self, BookFormat, BookOptions, Choice, DictionaryConfig, Offer, PlaceChange, PortableSettings,
+    Proposal, Receipt, SettingsChoice, ShelfMeta, TransferPlan,
 };
 use revisions::Revisions;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::net::Ipv4Addr;
 use std::path::PathBuf;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -53,12 +54,17 @@ pub(crate) struct Dialog {
     share_shelf: bool,
     share_places: bool,
     share_options: bool,
+    share_saved_items: bool,
     share_direction: bool,
     share_typography: bool,
     share_theme: bool,
+    share_dict_order: bool,
+    share_dict_enabled: bool,
+    share_sessions: bool,
     search: String,
     offered: Vec<Offer>,
     offered_settings: PortableSettings,
+    offered_sessions_count: usize,
     revisions: Revisions,
 }
 
@@ -102,12 +108,17 @@ impl Dialog {
             share_shelf: true,
             share_places: true,
             share_options: false,
+            share_saved_items: true,
             share_direction: true,
             share_typography: true,
             share_theme: false,
+            share_dict_order: true,
+            share_dict_enabled: false,
+            share_sessions: true,
             search: String::new(),
             offered: Vec::new(),
             offered_settings: PortableSettings::default(),
+            offered_sessions_count: 0,
             revisions: Revisions::load(),
         }
     }
@@ -168,7 +179,16 @@ impl Dialog {
                     read: Some(app.known.settings.read_book(&book.id).is_some()),
                 }
             });
-            if bytes.is_none() && place.is_none() && options.is_none() && shelf_meta.is_none() {
+            let saved_items = self
+                .share_saved_items
+                .then(|| saved::load_book(&book.id))
+                .filter(|items| !items.is_empty());
+            if bytes.is_none()
+                && place.is_none()
+                && options.is_none()
+                && shelf_meta.is_none()
+                && saved_items.is_none()
+            {
                 continue;
             }
             let filename = book
@@ -189,22 +209,34 @@ impl Dialog {
                 place,
                 options,
                 shelf: shelf_meta,
+                saved_items,
             };
             local.push(LocalOffer {
                 offer,
                 path: book.path.clone(),
             });
         }
-        let offered_settings = crate::reader::portable_settings(
+        let mut offered_settings = crate::reader::portable_settings(
             ctx,
             SettingsChoice {
                 direction: self.share_direction,
                 typography: self.share_typography,
                 theme: self.share_theme,
+                dict_order: false,
+                dict_enabled: false,
             },
         );
+        if self.share_dict_order || self.share_dict_enabled {
+            offered_settings.dictionaries = export_dictionary_config();
+        }
+        let offered_sessions = if self.share_sessions {
+            reading_stats::export_sync_sessions()
+        } else {
+            Vec::new()
+        };
         self.offered = local.iter().map(|book| book.offer.clone()).collect();
         self.offered_settings = offered_settings.clone();
+        self.offered_sessions_count = offered_sessions.len();
         self.revisions.save()?;
         let shelf = self
             .shelf
@@ -215,6 +247,7 @@ impl Dialog {
             address,
             local,
             offered_settings,
+            offered_sessions,
             shelf,
             app.history.books(),
             ctx.clone(),
@@ -251,6 +284,7 @@ impl Dialog {
                 place: accept_place,
                 options: false,
                 shelf: offer.shelf.is_some() && (local.is_some() || file),
+                saved_items: offer.saved_items.as_ref().is_some_and(|i| !i.is_empty()),
             });
         }
         let upload_settings = SettingsChoice {
@@ -259,12 +293,18 @@ impl Dialog {
             typography: proposal.upload_settings.typography.is_some()
                 && !proposal.download_settings.typography,
             theme: false,
+            dict_order: proposal.upload_settings.dictionaries.is_some()
+                && !proposal.download_settings.dict_order,
+            dict_enabled: false,
         };
+        let upload_sessions = !proposal.upload_sessions.is_empty();
         let selected = TransferPlan {
             download: proposal.download.clone(),
             upload,
             download_settings: proposal.download_settings,
             upload_settings,
+            download_sessions: proposal.download_sessions,
+            upload_sessions,
         };
         Review {
             proposal,
@@ -284,7 +324,7 @@ impl Dialog {
                 Event::Connected => self.phase = Phase::Connected,
                 Event::Review { proposal, offered } => {
                     self.offered = offered;
-                    self.phase = Phase::Review(Box::new(self.proposal(proposal)))
+                    self.phase = Phase::Review(Box::new(self.proposal(*proposal)))
                 }
                 Event::Applying(applied) => {
                     let transport::AppliedTransfer {
@@ -295,7 +335,9 @@ impl Dialog {
                         positions,
                         options,
                         shelf,
+                        saved_items,
                         settings,
+                        sessions,
                     } = *applied;
                     let mut desktop = Receipt {
                         errors,
@@ -423,7 +465,16 @@ impl Dialog {
                     if known_dirty {
                         app.known_changed(ctx);
                     }
-                    if plan.upload_settings.any() {
+                    for (id, items) in saved_items {
+                        match saved::merge_book(&id, &items) {
+                            Ok(_) => desktop.saved_items.push(id),
+                            Err(error) => desktop.errors.push(error),
+                        }
+                    }
+                    if plan.upload_settings.direction
+                        || plan.upload_settings.typography
+                        || plan.upload_settings.theme
+                    {
                         match crate::reader::apply_portable_settings(
                             ctx,
                             &settings,
@@ -431,6 +482,28 @@ impl Dialog {
                             app.reader.as_mut(),
                         ) {
                             Ok(applied) => desktop.settings = applied,
+                            Err(error) => desktop.errors.push(error),
+                        }
+                    }
+                    if (plan.upload_settings.dict_order || plan.upload_settings.dict_enabled)
+                        && let Some(dict_cfg) = &settings.dictionaries
+                    {
+                        match apply_dictionary_config(
+                            dict_cfg,
+                            plan.upload_settings.dict_order,
+                            plan.upload_settings.dict_enabled,
+                        ) {
+                            Ok(()) => {
+                                app.app_dict.reload_after_sync();
+                                desktop.settings.dict_order = plan.upload_settings.dict_order;
+                                desktop.settings.dict_enabled = plan.upload_settings.dict_enabled;
+                            }
+                            Err(error) => desktop.errors.push(error),
+                        }
+                    }
+                    if plan.upload_sessions && !sessions.is_empty() {
+                        match reading_stats::merge_sync_sessions(&sessions) {
+                            Ok(count) => desktop.sessions = count as u32,
                             Err(error) => desktop.errors.push(error),
                         }
                     }
@@ -545,15 +618,20 @@ impl Dialog {
                     ui.checkbox(&mut self.share_files, "Book files");
                     ui.checkbox(&mut self.share_shelf, "Shelf metadata");
                     ui.checkbox(&mut self.share_places, "Reading positions");
+                    ui.checkbox(&mut self.share_saved_items, "Saved passages, bookmarks and notes");
                     ui.checkbox(&mut self.share_options, "Per-book reading options");
                     ui.separator();
-                    ui.label("Portable reader settings");
+                    ui.label("Portable settings & activity");
                     ui.checkbox(&mut self.share_direction, "Reading direction");
                     ui.checkbox(&mut self.share_typography, "Typography and spacing");
                     ui.checkbox(&mut self.share_theme, "Active reader theme (stays local by default)");
+                    ui.checkbox(&mut self.share_dict_order, "Dictionary list and order");
+                    ui.checkbox(&mut self.share_dict_enabled, "Dictionary enablement (stays local by default)");
+                    ui.checkbox(&mut self.share_sessions, "Reading sessions (idempotent totals)");
                     let any_book_data = self.share_files
                         || self.share_shelf
                         || self.share_places
+                        || self.share_saved_items
                         || self.share_options;
                     let valid = self.address.is_some()
                         && self.chosen.len() <= lan::MAX_BOOKS
@@ -594,6 +672,12 @@ impl Dialog {
                                 &self.offered_settings,
                             );
                         }
+                        if review.proposal.download_sessions && self.offered_sessions_count > 0 {
+                            ui.checkbox(
+                                &mut review.selected.download_sessions,
+                                format!("Send reading sessions to phone ({})", self.offered_sessions_count),
+                            );
+                        }
                         if !review.selected.upload.is_empty() {
                             ui.label("Receive from phone");
                             for (pick, book) in review.selected.upload.iter_mut().zip(&review.proposal.upload) {
@@ -617,6 +701,7 @@ impl Dialog {
                                     place: can_place,
                                     options: book.options.is_some() && (installed || book.bytes.is_some()),
                                     shelf: book.shelf.is_some() && (installed || book.bytes.is_some()),
+                                    saved_items: book.saved_items.as_ref().is_some_and(|i| !i.is_empty()),
                                 };
                                 choice_row(ui, &book.title, pick, &available, description.as_deref());
                                 if comparison == Some(PlaceChange::Conflict)
@@ -630,7 +715,7 @@ impl Dialog {
                             }
                         }
                         if review.proposal.upload_settings.any() {
-                            ui.label("Receive reader settings from phone");
+                            ui.label("Receive settings from phone");
                             let available = SettingsChoice {
                                 direction: review.proposal.upload_settings.direction.is_some()
                                     && !review.selected.download_settings.direction,
@@ -638,10 +723,16 @@ impl Dialog {
                                     && !review.selected.download_settings.typography,
                                 theme: review.proposal.upload_settings.theme.is_some()
                                     && !review.selected.download_settings.theme,
+                                dict_order: review.proposal.upload_settings.dictionaries.is_some()
+                                    && !review.selected.download_settings.dict_order,
+                                dict_enabled: review.proposal.upload_settings.dictionaries.is_some()
+                                    && !review.selected.download_settings.dict_enabled,
                             };
                             review.selected.upload_settings.direction &= available.direction;
                             review.selected.upload_settings.typography &= available.typography;
                             review.selected.upload_settings.theme &= available.theme;
+                            review.selected.upload_settings.dict_order &= available.dict_order;
+                            review.selected.upload_settings.dict_enabled &= available.dict_enabled;
                             settings_row(
                                 ui,
                                 &mut review.selected.upload_settings,
@@ -649,10 +740,18 @@ impl Dialog {
                                 &review.proposal.upload_settings,
                             );
                         }
+                        if !review.proposal.upload_sessions.is_empty() {
+                            ui.checkbox(
+                                &mut review.selected.upload_sessions,
+                                format!("Receive reading sessions from phone ({})", review.proposal.upload_sessions.len()),
+                            );
+                        }
                     });
                     let enabled = review.selected.download.iter().chain(&review.selected.upload).any(Choice::selected)
                         || review.selected.download_settings.any()
-                        || review.selected.upload_settings.any();
+                        || review.selected.upload_settings.any()
+                        || review.selected.download_sessions
+                        || review.selected.upload_sessions;
                     approve = ui.add_enabled(enabled, egui::Button::new("Confirm sync")).clicked();
                 }
                 Phase::Transfer(_) | Phase::Applying(_, _) => {
@@ -669,9 +768,16 @@ impl Dialog {
                     if !desktop.shelf.is_empty() || !phone.shelf.is_empty() {
                         ui.label(format!("Shelf metadata updated for {} books across both devices.", desktop.shelf.len() + phone.shelf.len()));
                     }
+                    if !desktop.saved_items.is_empty() || !phone.saved_items.is_empty() {
+                        ui.label(format!("Saved passages & notes synced for {} books across both devices.", desktop.saved_items.len() + phone.saved_items.len()));
+                    }
                     let settings_total = desktop.settings.count() + phone.settings.count();
                     if settings_total > 0 {
-                        ui.label(format!("Portable reader settings synced ({settings_total} groups)."));
+                        ui.label(format!("Portable settings synced ({settings_total} groups)."));
+                    }
+                    let sessions_total = desktop.sessions + phone.sessions;
+                    if sessions_total > 0 {
+                        ui.label(format!("Reading sessions synced ({sessions_total} records)."));
                     }
                     for error in desktop.errors.iter().chain(&phone.errors) {
                         ui.label(RichText::new(error).color(crate::palette::warn()));
@@ -739,8 +845,79 @@ fn choice_row(
             if available.options {
                 ui.checkbox(&mut choice.options, "Reading options");
             }
+            if available.saved_items {
+                ui.checkbox(&mut choice.saved_items, "Saved passages & notes");
+            }
         });
     });
+}
+
+fn export_dictionary_config() -> Option<DictionaryConfig> {
+    let root = hanstat::dict::root();
+    let rows = hanstat::dict::manage::list(&root);
+    let mut ordered_titles = Vec::new();
+    let mut enabled_titles = Vec::new();
+    for (entry, meta) in rows {
+        let Some(title) = meta
+            .map(|m| m.title.trim().to_owned())
+            .filter(|t| !t.is_empty() && t.len() <= 256 && !t.chars().any(char::is_control))
+        else {
+            continue;
+        };
+        if ordered_titles.len() >= lan::MAX_DICTIONARIES {
+            break;
+        }
+        if entry.enabled {
+            enabled_titles.push(title.clone());
+        }
+        ordered_titles.push(title);
+    }
+    (!ordered_titles.is_empty()).then_some(DictionaryConfig {
+        ordered_titles,
+        enabled_titles,
+    })
+}
+
+fn apply_dictionary_config(
+    config: &DictionaryConfig,
+    apply_order: bool,
+    apply_enabled: bool,
+) -> Result<(), String> {
+    let root = hanstat::dict::root();
+    let title_by_id: HashMap<String, String> = hanstat::dict::manage::list(&root)
+        .into_iter()
+        .filter_map(|(entry, meta)| meta.map(|m| (entry.id, m.title)))
+        .collect();
+    let rank: HashMap<&str, usize> = config
+        .ordered_titles
+        .iter()
+        .enumerate()
+        .map(|(i, t)| (t.as_str(), i))
+        .collect();
+    let known: HashSet<&str> = config.ordered_titles.iter().map(String::as_str).collect();
+    let enabled_set: HashSet<&str> = config.enabled_titles.iter().map(String::as_str).collect();
+    hanstat::dict::manage::edit_manifest(&root, |manifest| {
+        if apply_order {
+            let mut indexed: Vec<(usize, _)> = manifest.dicts.drain(..).enumerate().collect();
+            indexed.sort_by_key(|(orig, entry)| {
+                let r = title_by_id
+                    .get(&entry.id)
+                    .and_then(|t| rank.get(t.as_str()).copied())
+                    .unwrap_or(usize::MAX);
+                (r, *orig)
+            });
+            manifest.dicts = indexed.into_iter().map(|(_, entry)| entry).collect();
+        }
+        if apply_enabled {
+            for entry in &mut manifest.dicts {
+                if let Some(title) = title_by_id.get(&entry.id)
+                    && known.contains(title.as_str())
+                {
+                    entry.enabled = enabled_set.contains(title.as_str());
+                }
+            }
+        }
+    })
 }
 
 fn settings_row(
@@ -788,6 +965,18 @@ fn settings_row(
         {
             let label = format!("Active reader theme ({})", th.id);
             ui.checkbox(&mut choice.theme, label);
+        }
+        if let Some(dicts) = &settings.dictionaries {
+            if available.dict_order {
+                let label = format!("Dictionary list and order ({})", dicts.ordered_titles.len());
+                ui.checkbox(&mut choice.dict_order, label);
+            }
+            if available.dict_enabled {
+                ui.checkbox(
+                    &mut choice.dict_enabled,
+                    "Dictionary enablement (stays local by default)",
+                );
+            }
         }
     });
 }

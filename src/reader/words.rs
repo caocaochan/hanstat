@@ -503,7 +503,6 @@ impl Words {
             .pages
             .iter_mut()
             .find(|p| p.page == page && Arc::ptr_eq(&p.layout, l))
-            && p.off == off
             && p.ppp == ppp
             && p.theme_words == th.words
             && p.theme_dark == th.dark
@@ -511,6 +510,13 @@ impl Words {
             && (p.complete || p.seq == seq)
         {
             p.used = frame;
+            if p.off != off {
+                let delta = off - p.off;
+                if let Some(mesh) = p.mesh.as_mut() {
+                    Arc::make_mut(mesh).translate(delta);
+                }
+                p.off = off;
+            }
             return p.mesh.clone();
         }
         let range = l.page_src(page);

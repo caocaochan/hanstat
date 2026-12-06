@@ -1,6 +1,6 @@
 use hanstat_reading_core::lan::{
     self, BookOptions, Hello, Manifest, Offer, Passage, Place, PortableSettings, Proposal, Receipt,
-    SettingsChoice, ShelfMeta, TransferPlan,
+    SavedItem, SettingsChoice, ShelfMeta, SyncSession, TransferPlan,
 };
 use qrcodegen::{QrCode, QrCodeEcc};
 use rustls::pki_types::PrivatePkcs8KeyDer;
@@ -35,13 +35,15 @@ pub(super) struct AppliedTransfer {
     pub positions: BTreeMap<String, usize>,
     pub options: BTreeMap<String, BookOptions>,
     pub shelf: BTreeMap<String, ShelfMeta>,
+    pub saved_items: BTreeMap<String, Vec<SavedItem>>,
     pub settings: PortableSettings,
+    pub sessions: Vec<SyncSession>,
 }
 
 pub(super) enum Event {
     Connected,
     Review {
-        proposal: Proposal,
+        proposal: Box<Proposal>,
         offered: Vec<Offer>,
     },
     Applying(Box<AppliedTransfer>),
@@ -52,6 +54,7 @@ pub(super) enum Event {
 struct SessionInput {
     offers: Vec<LocalOffer>,
     settings: PortableSettings,
+    sessions: Vec<SyncSession>,
     shelf: BTreeMap<String, PathBuf>,
     books_dir: PathBuf,
 }
@@ -102,6 +105,7 @@ impl Pairing {
         ip: Ipv4Addr,
         offers: Vec<LocalOffer>,
         settings: PortableSettings,
+        sessions: Vec<SyncSession>,
         shelf: BTreeMap<String, PathBuf>,
         books_dir: PathBuf,
         ctx: eframe::egui::Context,
@@ -155,6 +159,7 @@ impl Pairing {
                         SessionInput {
                             offers,
                             settings,
+                            sessions,
                             shelf,
                             books_dir,
                         },
@@ -254,6 +259,7 @@ fn exchange(
     let SessionInput {
         offers: local,
         settings: offered_settings,
+        sessions: offered_sessions,
         mut shelf,
         books_dir,
     } = input;
@@ -270,11 +276,13 @@ fn exchange(
     }
     lan::validate_offers(&offers).map_err(io::Error::other)?;
     lan::validate_settings(&offered_settings).map_err(io::Error::other)?;
+    lan::validate_sessions(&offered_sessions).map_err(io::Error::other)?;
     write_frame(
         stream,
         &Manifest {
             offers: offers.clone(),
             settings: offered_settings.clone(),
+            sessions: offered_sessions.clone(),
         },
     )?;
     let proposal: Proposal = read_frame(stream)?;
@@ -283,8 +291,14 @@ fn exchange(
     lan::validate_settings(&proposal.upload_settings).map_err(io::Error::other)?;
     lan::select_settings(&offered_settings, proposal.download_settings)
         .map_err(io::Error::other)?;
+    lan::validate_sessions(&proposal.upload_sessions).map_err(io::Error::other)?;
+    if proposal.download_sessions && offered_sessions.is_empty() {
+        return Err(io::Error::other(
+            "The peer requested reading sessions outside the offer.",
+        ));
+    }
     report(Event::Review {
-        proposal: proposal.clone(),
+        proposal: Box::new(proposal.clone()),
         offered: offers.clone(),
     });
     let plan = approved
@@ -295,6 +309,13 @@ fn exchange(
     if !plan.download_settings.within(proposal.download_settings) {
         return Err(io::Error::other(
             "Desktop confirmed settings outside the phone request.",
+        ));
+    }
+    if (plan.download_sessions && !proposal.download_sessions)
+        || (plan.upload_sessions && proposal.upload_sessions.is_empty())
+    {
+        return Err(io::Error::other(
+            "Desktop confirmed reading sessions outside the phone request.",
         ));
     }
     lan::select_settings(&offered_settings, plan.download_settings).map_err(io::Error::other)?;
@@ -320,7 +341,16 @@ fn exchange(
         stream.flush()?;
     }
     let phone: Receipt = read_frame(stream)?;
-    validate_receipt(&phone, &plan.download, plan.download_settings)?;
+    validate_receipt(
+        &phone,
+        &plan.download,
+        plan.download_settings,
+        if plan.download_sessions {
+            offered_sessions.len()
+        } else {
+            0
+        },
+    )?;
 
     let staging = tempfile::tempdir()?;
     let mut files = Vec::new();
@@ -328,6 +358,7 @@ fn exchange(
     let mut positions = BTreeMap::new();
     let mut options = BTreeMap::new();
     let mut shelf_meta = BTreeMap::new();
+    let mut saved_items = BTreeMap::new();
     for (pick, offer) in plan.upload.iter().zip(uploads) {
         if pick.file {
             let path = staging.path().join(&offer.id);
@@ -358,6 +389,9 @@ fn exchange(
                     offer.title
                 ));
             }
+        }
+        if let Some(items) = offer.saved_items.as_ref().filter(|_| pick.saved_items) {
+            saved_items.insert(offer.id.clone(), items.clone());
         }
         if let Some(place) = offer.place.as_ref().filter(|_| pick.place) {
             match shelf
@@ -390,6 +424,14 @@ fn exchange(
             .theme
             .then_some(proposal.upload_settings.theme)
             .flatten(),
+        dictionaries: (plan.upload_settings.dict_order || plan.upload_settings.dict_enabled)
+            .then_some(proposal.upload_settings.dictionaries)
+            .flatten(),
+    };
+    let incoming_sessions = if plan.upload_sessions {
+        proposal.upload_sessions
+    } else {
+        Vec::new()
     };
     report(Event::Applying(Box::new(AppliedTransfer {
         plan,
@@ -399,7 +441,9 @@ fn exchange(
         positions,
         options,
         shelf: shelf_meta,
+        saved_items,
         settings: incoming_settings,
+        sessions: incoming_sessions,
     })));
     let desktop = applied
         .recv_timeout(REVIEW_TIMEOUT)
@@ -537,6 +581,7 @@ fn validate_receipt(
     receipt: &Receipt,
     agreed: &[lan::Choice],
     agreed_settings: SettingsChoice,
+    agreed_sessions: usize,
 ) -> io::Result<()> {
     let files: BTreeSet<_> = agreed
         .iter()
@@ -558,10 +603,17 @@ fn validate_receipt(
         .filter(|pick| pick.shelf)
         .map(|pick| pick.id.as_str())
         .collect();
+    let saved_items: BTreeSet<_> = agreed
+        .iter()
+        .filter(|pick| pick.saved_items)
+        .map(|pick| pick.id.as_str())
+        .collect();
     if receipt.stored.len() > files.len()
         || receipt.places.len() > places.len()
         || receipt.options.len() > options.len()
         || receipt.shelf.len() > shelf.len()
+        || receipt.saved_items.len() > saved_items.len()
+        || (receipt.sessions as usize) > agreed_sessions
         || !receipt.settings.within(agreed_settings)
         || receipt.errors.len() > lan::MAX_BOOKS
         || receipt.stored.iter().any(|id| !files.contains(id.as_str()))
@@ -574,6 +626,10 @@ fn validate_receipt(
             .iter()
             .any(|id| !options.contains(id.as_str()))
         || receipt.shelf.iter().any(|id| !shelf.contains(id.as_str()))
+        || receipt
+            .saved_items
+            .iter()
+            .any(|id| !saved_items.contains(id.as_str()))
     {
         return Err(io::Error::other(
             "The phone reported data outside the confirmed transfer.",
@@ -627,7 +683,7 @@ pub(super) fn hex(bytes: &[u8]) -> String {
 mod tests {
     use super::*;
     use hanstat_reading_core::lan::{
-        BookFormat, Choice, DirectionSettings, ThemeSettings, TypographySettings,
+        BookFormat, Choice, DictionaryConfig, DirectionSettings, ThemeSettings, TypographySettings,
     };
     use hanstat_reading_core::position::BookPosition;
     use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
@@ -713,6 +769,7 @@ mod tests {
             direction: Some(DirectionSettings {
                 vertical: true,
                 spread: false,
+                continuous_scroll: false,
             }),
             typography: Some(TypographySettings {
                 sans_default: true,
@@ -727,7 +784,26 @@ mod tests {
                 paper: "#2c1f1b".into(),
                 ink: "#ede6d3".into(),
             }),
+            dictionaries: Some(DictionaryConfig {
+                ordered_titles: vec!["CC-CEDICT".into(), "汉语大词典".into()],
+                enabled_titles: vec!["CC-CEDICT".into()],
+            }),
         };
+
+        let desktop_sessions = vec![SyncSession {
+            id: "desk-sess-1".into(),
+            book_id: desktop_id.clone(),
+            book_title: "雾渡".into(),
+            korean: false,
+            day_epoch: 20_500,
+            started_secs: 1_770_000_000,
+            ended_secs: 1_770_000_240,
+            read_secs: 240,
+            read_chars: 900,
+            listen_secs: 0,
+            listen_chars: 0,
+            page_turns: 8,
+        }];
 
         let rev = hex(&Sha256::digest(b"rev-desktop-1"));
         let offer = Offer {
@@ -752,6 +828,14 @@ mod tests {
                 series_index_tenths: Some(10),
                 read: Some(false),
             }),
+            saved_items: Some(vec![SavedItem {
+                id: "desk-saved-1".into(),
+                spine: 0,
+                start: 6,
+                end: 12,
+                passage: Some("江面起雾时".into()),
+                note: "desktop highlight".into(),
+            }]),
         };
 
         let pairing = Pairing::start(
@@ -761,6 +845,7 @@ mod tests {
                 path: desktop_book.clone(),
             }],
             desktop_settings.clone(),
+            desktop_sessions.clone(),
             BTreeMap::from([(desktop_id.clone(), desktop_book)]),
             books_dir.clone(),
             eframe::egui::Context::default(),
@@ -803,7 +888,9 @@ mod tests {
                 manifest.offers[0].shelf.as_ref().unwrap().series.as_deref(),
                 Some("江南夜行")
             );
+            assert_eq!(manifest.offers[0].saved_items.as_ref().unwrap().len(), 1);
             assert_eq!(manifest.settings, desktop_settings);
+            assert_eq!(manifest.sessions.len(), 1);
 
             let phone_rev = hex(&Sha256::digest(b"rev-phone-1"));
             let proposal = Proposal {
@@ -813,6 +900,7 @@ mod tests {
                     place: true,
                     options: false,
                     shelf: true,
+                    saved_items: true,
                 }],
                 upload: vec![Offer {
                     id: phone_id_copy.clone(),
@@ -836,11 +924,21 @@ mod tests {
                         series_index_tenths: Some(20),
                         read: Some(true),
                     }),
+                    saved_items: Some(vec![SavedItem {
+                        id: "phone-saved-1".into(),
+                        spine: 0,
+                        start: 4,
+                        end: 8,
+                        passage: Some("夜色渐深".into()),
+                        note: "phone note".into(),
+                    }]),
                 }],
                 download_settings: SettingsChoice {
                     direction: true,
                     typography: true,
                     theme: false,
+                    dict_order: true,
+                    dict_enabled: false,
                 },
                 upload_settings: PortableSettings {
                     direction: None,
@@ -851,7 +949,23 @@ mod tests {
                         paper: "#fdfdfc".into(),
                         ink: "#1b1b1b".into(),
                     }),
+                    dictionaries: None,
                 },
+                download_sessions: true,
+                upload_sessions: vec![SyncSession {
+                    id: "phone-sess-1".into(),
+                    book_id: phone_id_copy.clone(),
+                    book_title: "岸灯".into(),
+                    korean: false,
+                    day_epoch: 20_501,
+                    started_secs: 1_770_086_400,
+                    ended_secs: 1_770_086_580,
+                    read_secs: 180,
+                    read_chars: 520,
+                    listen_secs: 0,
+                    listen_chars: 0,
+                    page_turns: 5,
+                }],
             };
             write_frame(&mut stream, &proposal).unwrap();
 
@@ -859,7 +973,9 @@ mod tests {
             assert_eq!(plan.download.len(), 1);
             assert_eq!(plan.upload.len(), 1);
             assert!(plan.download_settings.direction && plan.download_settings.typography);
+            assert!(plan.download_settings.dict_order && !plan.download_settings.dict_enabled);
             assert!(plan.upload_settings.theme);
+            assert!(plan.download_sessions && plan.upload_sessions);
 
             let mut received = vec![0u8; desktop_bytes.len()];
             stream.read_exact(&mut received).unwrap();
@@ -869,12 +985,16 @@ mod tests {
                 stored: vec![desktop_id_copy.clone()],
                 places: vec![desktop_id_copy.clone()],
                 options: Vec::new(),
-                shelf: vec![desktop_id_copy],
+                shelf: vec![desktop_id_copy.clone()],
+                saved_items: vec![desktop_id_copy],
                 settings: SettingsChoice {
                     direction: true,
                     typography: true,
                     theme: false,
+                    dict_order: true,
+                    dict_enabled: false,
                 },
+                sessions: 1,
                 errors: Vec::new(),
             };
             write_frame(&mut stream, &phone_receipt).unwrap();
@@ -884,8 +1004,10 @@ mod tests {
 
             let desktop_receipt: Receipt = read_frame(&mut stream).unwrap();
             assert_eq!(desktop_receipt.stored, vec![phone_id_copy.clone()]);
-            assert_eq!(desktop_receipt.shelf, vec![phone_id_copy]);
+            assert_eq!(desktop_receipt.shelf, vec![phone_id_copy.clone()]);
+            assert_eq!(desktop_receipt.saved_items, vec![phone_id_copy]);
             assert!(desktop_receipt.settings.theme);
+            assert_eq!(desktop_receipt.sessions, 1);
         });
 
         let mut got_applying = false;
@@ -901,13 +1023,18 @@ mod tests {
                             place: true,
                             options: false,
                             shelf: true,
+                            saved_items: true,
                         }],
                         download_settings: proposal.download_settings,
                         upload_settings: SettingsChoice {
                             direction: false,
                             typography: false,
                             theme: true,
+                            dict_order: false,
+                            dict_enabled: false,
                         },
+                        download_sessions: proposal.download_sessions,
+                        upload_sessions: !proposal.upload_sessions.is_empty(),
                     };
                     pairing.review.send(plan).unwrap();
                 }
@@ -915,11 +1042,18 @@ mod tests {
                     assert_eq!(applied.files.len(), 1);
                     assert_eq!(applied.files[0].id, phone_id);
                     assert_eq!(applied.shelf[&phone_id].series.as_deref(), Some("夜灯集"));
+                    assert_eq!(applied.saved_items[&phone_id].len(), 1);
                     assert!(applied.positions.contains_key(&phone_id));
                     assert_eq!(applied.settings.theme.as_ref().unwrap().id, "paper");
+                    assert_eq!(applied.sessions.len(), 1);
                     assert_eq!(applied.phone.stored, vec![desktop_id.clone()]);
                     assert_eq!(applied.phone.shelf, vec![desktop_id.clone()]);
+                    assert_eq!(applied.phone.saved_items, vec![desktop_id.clone()]);
+                    assert_eq!(applied.phone.sessions, 1);
                     assert!(applied.phone.settings.direction && applied.phone.settings.typography);
+                    assert!(
+                        applied.phone.settings.dict_order && !applied.phone.settings.dict_enabled
+                    );
                     got_applying = true;
                     pairing
                         .applied
@@ -928,11 +1062,15 @@ mod tests {
                             places: vec![phone_id.clone()],
                             options: Vec::new(),
                             shelf: vec![phone_id.clone()],
+                            saved_items: vec![phone_id.clone()],
                             settings: SettingsChoice {
                                 direction: false,
                                 typography: false,
                                 theme: true,
+                                dict_order: false,
+                                dict_enabled: false,
                             },
+                            sessions: 1,
                             errors: Vec::new(),
                         })
                         .unwrap();

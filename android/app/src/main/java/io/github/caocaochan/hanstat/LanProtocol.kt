@@ -7,8 +7,11 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 internal const val LanVersion = 1
-internal const val MaxLanFrame = 2 * 1024 * 1024
+internal const val MaxLanFrame = 8 * 1024 * 1024
 internal const val MaxLanBooks = 500
+internal const val MaxLanSavedItemsPerBook = 2_000
+internal const val MaxLanSessions = 5_000
+internal const val MaxLanDictionaries = 200
 private val Digest = Regex("[0-9a-f]{64}")
 private val HexColor = Regex("#[0-9a-fA-F]{6}")
 
@@ -79,8 +82,15 @@ internal data class LanShelfMeta(
         .put("read", read ?: JSONObject.NULL)
 }
 
-internal data class LanDirectionSettings(val vertical: Boolean, val spread: Boolean) {
-    fun json(): JSONObject = JSONObject().put("vertical", vertical).put("spread", spread)
+internal data class LanDirectionSettings(
+    val vertical: Boolean,
+    val spread: Boolean,
+    val continuousScroll: Boolean = false,
+) {
+    fun json(): JSONObject = JSONObject()
+        .put("vertical", vertical)
+        .put("spread", spread)
+        .put("continuous_scroll", continuousScroll)
 }
 
 internal data class LanTypographySettings(
@@ -111,38 +121,102 @@ internal data class LanThemeSettings(
         .put("ink", ink)
 }
 
+internal data class LanDictionaryConfig(
+    val orderedTitles: List<String> = emptyList(),
+    val enabledTitles: List<String> = emptyList(),
+) {
+    fun json(): JSONObject = JSONObject()
+        .put("ordered_titles", JSONArray(orderedTitles))
+        .put("enabled_titles", JSONArray(enabledTitles))
+}
+
+internal data class LanSavedItem(
+    val id: String,
+    val spine: Int,
+    val start: Int,
+    val end: Int,
+    val passage: String? = null,
+    val note: String = "",
+) {
+    fun json(): JSONObject = JSONObject()
+        .put("id", id)
+        .put("spine", spine)
+        .put("start", start)
+        .put("end", end)
+        .put("passage", passage ?: JSONObject.NULL)
+        .put("note", note)
+}
+
+internal data class LanSyncSession(
+    val id: String,
+    val bookId: String,
+    val bookTitle: String,
+    val korean: Boolean,
+    val dayEpoch: Long,
+    val startedSecs: Long,
+    val endedSecs: Long,
+    val readSecs: Int,
+    val readChars: Long,
+    val listenSecs: Int = 0,
+    val listenChars: Long = 0,
+    val pageTurns: Int = 0,
+) {
+    fun json(): JSONObject = JSONObject()
+        .put("id", id)
+        .put("book_id", bookId)
+        .put("book_title", bookTitle)
+        .put("korean", korean)
+        .put("day_epoch", dayEpoch)
+        .put("started_secs", startedSecs)
+        .put("ended_secs", endedSecs)
+        .put("read_secs", readSecs)
+        .put("read_chars", readChars)
+        .put("listen_secs", listenSecs)
+        .put("listen_chars", listenChars)
+        .put("page_turns", pageTurns)
+}
+
 internal data class LanPortableSettings(
     val direction: LanDirectionSettings? = null,
     val typography: LanTypographySettings? = null,
     val theme: LanThemeSettings? = null,
+    val dictionaries: LanDictionaryConfig? = null,
 ) {
-    val any get() = direction != null || typography != null || theme != null
+    val any get() = direction != null || typography != null || theme != null || dictionaries != null
 
     fun json(): JSONObject = JSONObject()
         .put("direction", direction?.json() ?: JSONObject.NULL)
         .put("typography", typography?.json() ?: JSONObject.NULL)
         .put("theme", theme?.json() ?: JSONObject.NULL)
+        .put("dictionaries", dictionaries?.json() ?: JSONObject.NULL)
 }
 
 internal data class LanSettingsChoice(
     val direction: Boolean = false,
     val typography: Boolean = false,
     val theme: Boolean = false,
+    val dictOrder: Boolean = false,
+    val dictEnabled: Boolean = false,
 ) {
-    val any get() = direction || typography || theme
-    val count get() = (if (direction) 1 else 0) + (if (typography) 1 else 0) + (if (theme) 1 else 0)
+    val any get() = direction || typography || theme || dictOrder || dictEnabled
+    val count get() = (if (direction) 1 else 0) + (if (typography) 1 else 0) + (if (theme) 1 else 0) +
+        (if (dictOrder || dictEnabled) 1 else 0)
     fun within(allowed: LanSettingsChoice) =
-        (!direction || allowed.direction) && (!typography || allowed.typography) && (!theme || allowed.theme)
+        (!direction || allowed.direction) && (!typography || allowed.typography) && (!theme || allowed.theme) &&
+            (!dictOrder || allowed.dictOrder) && (!dictEnabled || allowed.dictEnabled)
 
     fun json(): JSONObject = JSONObject()
         .put("direction", direction)
         .put("typography", typography)
         .put("theme", theme)
+        .put("dict_order", dictOrder)
+        .put("dict_enabled", dictEnabled)
 }
 
 internal data class LanManifest(
     val offers: List<LanOffer>,
     val settings: LanPortableSettings = LanPortableSettings(),
+    val sessions: List<LanSyncSession> = emptyList(),
 )
 
 internal data class LanOffer(
@@ -154,11 +228,13 @@ internal data class LanOffer(
     val place: LanPlace?,
     val options: ImportOptions? = null,
     val shelf: LanShelfMeta? = null,
+    val savedItems: List<LanSavedItem>? = null,
 ) {
     fun json() = JSONObject().put("id", id).put("title", title).put("filename", filename)
         .put("format", format.extension).put("bytes", bytes ?: JSONObject.NULL).put("place", place?.json() ?: JSONObject.NULL)
         .put("options", options?.lanJson() ?: JSONObject.NULL)
         .put("shelf", shelf?.json() ?: JSONObject.NULL)
+        .put("saved_items", savedItems?.let { JSONArray(it.map(LanSavedItem::json)) } ?: JSONObject.NULL)
 }
 
 internal data class LanChoice(
@@ -167,10 +243,11 @@ internal data class LanChoice(
     val place: Boolean = false,
     val options: Boolean = false,
     val shelf: Boolean = false,
+    val savedItems: Boolean = false,
 ) {
-    val selected get() = file || place || options || shelf
+    val selected get() = file || place || options || shelf || savedItems
     fun json() = JSONObject().put("id", id).put("file", file).put("place", place)
-        .put("options", options).put("shelf", shelf)
+        .put("options", options).put("shelf", shelf).put("saved_items", savedItems)
 }
 
 internal data class LanProposal(
@@ -178,11 +255,15 @@ internal data class LanProposal(
     val upload: List<LanOffer>,
     val downloadSettings: LanSettingsChoice = LanSettingsChoice(),
     val uploadSettings: LanPortableSettings = LanPortableSettings(),
+    val downloadSessions: Boolean = false,
+    val uploadSessions: List<LanSyncSession> = emptyList(),
 ) {
     fun json() = JSONObject().put("download", JSONArray(download.map(LanChoice::json)))
         .put("upload", JSONArray(upload.map(LanOffer::json)))
         .put("download_settings", downloadSettings.json())
         .put("upload_settings", uploadSettings.json())
+        .put("download_sessions", downloadSessions)
+        .put("upload_sessions", JSONArray(uploadSessions.map(LanSyncSession::json)))
 }
 
 internal data class LanPlan(
@@ -190,6 +271,8 @@ internal data class LanPlan(
     val upload: List<LanChoice>,
     val downloadSettings: LanSettingsChoice = LanSettingsChoice(),
     val uploadSettings: LanSettingsChoice = LanSettingsChoice(),
+    val downloadSessions: Boolean = false,
+    val uploadSessions: Boolean = false,
 )
 
 internal data class LanReceipt(
@@ -199,16 +282,21 @@ internal data class LanReceipt(
     val options: List<String> = emptyList(),
     val shelf: List<String> = emptyList(),
     val settings: LanSettingsChoice = LanSettingsChoice(),
+    val savedItems: List<String> = emptyList(),
+    val sessions: Int = 0,
 ) {
     fun json() = JSONObject().put("stored", JSONArray(stored)).put("places", JSONArray(places)).put("errors", JSONArray(errors))
         .put("options", JSONArray(options))
         .put("shelf", JSONArray(shelf))
+        .put("saved_items", JSONArray(savedItems))
         .put("settings", settings.json())
+        .put("sessions", sessions)
 }
 
 internal fun JSONObject.manifest(): LanManifest = LanManifest(
     offers = offers(),
     settings = optJSONObject("settings")?.readPortableSettings() ?: LanPortableSettings(),
+    sessions = optJSONArray("sessions")?.readSyncSessions().orEmpty(),
 )
 
 internal fun JSONObject.offers(): List<LanOffer> {
@@ -223,6 +311,7 @@ internal fun JSONObject.offers(): List<LanOffer> {
         val bytes = if (row.isNull("bytes")) null else row.getLong("bytes")
         val options = row.optJSONObject("options")?.readOptions()
         val shelf = row.optJSONObject("shelf")?.readShelfMeta()
+        val savedItems = row.optJSONArray("saved_items")?.readSavedItems()
         val place = row.optJSONObject("place")?.let { record ->
             val locator = record.getJSONObject("locator")
             LanPlace(
@@ -243,10 +332,10 @@ internal fun JSONObject.offers(): List<LanOffer> {
         if (!seen.add(id) || title.encodeToByteArray().size > 1024 || filename.encodeToByteArray().size > 255 ||
             filename.isBlank() || filename.any { it.isISOControl() || it in "/\\:" } ||
             bytes?.let { it !in 1..format.maxMiB.toLong() * 1024 * 1024 } == true ||
-            (bytes == null && place == null && options == null && shelf == null)) {
+            (bytes == null && place == null && options == null && shelf == null && savedItems == null)) {
             throw IOException("The desktop sent an invalid book offer.")
         }
-        LanOffer(id, title, filename, format, bytes, place, options, shelf)
+        LanOffer(id, title, filename, format, bytes, place, options, shelf, savedItems)
     }
 }
 
@@ -262,11 +351,13 @@ internal fun JSONObject.confirmedPlan(proposal: LanProposal): LanPlan {
                 row.getBoolean("place"),
                 row.optBoolean("options"),
                 row.optBoolean("shelf"),
+                row.optBoolean("saved_items"),
             )
             val requested = submitted[selection.id]
             if (requested == null || !selection.selected || !seen.add(selection.id) ||
                 selection.file && !requested.file || selection.place && !requested.place ||
-                selection.options && !requested.options || selection.shelf && !requested.shelf) {
+                selection.options && !requested.options || selection.shelf && !requested.shelf ||
+                selection.savedItems && !requested.savedItems) {
                 throw IOException("Desktop confirmed data outside the requests.")
             }
             selection
@@ -278,40 +369,57 @@ internal fun JSONObject.confirmedPlan(proposal: LanProposal): LanPlan {
         direction = proposal.uploadSettings.direction != null,
         typography = proposal.uploadSettings.typography != null,
         theme = proposal.uploadSettings.theme != null,
+        dictOrder = proposal.uploadSettings.dictionaries != null,
+        dictEnabled = proposal.uploadSettings.dictionaries != null,
     )
-    if (!downloadSettings.within(proposal.downloadSettings) || !uploadSettings.within(allowedUploadSettings)) {
-        throw IOException("Desktop confirmed settings outside the requests.")
+    val downloadSessions = optBoolean("download_sessions")
+    val uploadSessions = optBoolean("upload_sessions")
+    if (!downloadSettings.within(proposal.downloadSettings) || !uploadSettings.within(allowedUploadSettings) ||
+        (downloadSessions && !proposal.downloadSessions) ||
+        (uploadSessions && proposal.uploadSessions.isEmpty())) {
+        throw IOException("Desktop confirmed settings or sessions outside the requests.")
     }
     return LanPlan(
         choices("download", proposal.download),
         choices("upload", proposal.upload.map {
-            LanChoice(it.id, it.bytes != null, it.place != null, it.options != null, it.shelf != null)
+            LanChoice(it.id, it.bytes != null, it.place != null, it.options != null, it.shelf != null, it.savedItems != null)
         }),
         downloadSettings,
         uploadSettings,
+        downloadSessions,
+        uploadSessions,
     )
 }
 
 internal fun JSONObject.receipt(
     picks: List<LanChoice>,
     agreedSettings: LanSettingsChoice = LanSettingsChoice(),
+    agreedSessions: Int = 0,
 ): LanReceipt {
     val files = picks.filter { it.file }.mapTo(hashSetOf()) { it.id }
     val positions = picks.filter { it.place }.mapTo(hashSetOf()) { it.id }
     val options = picks.filter { it.options }.mapTo(hashSetOf()) { it.id }
     val shelfPicks = picks.filter { it.shelf }.mapTo(hashSetOf()) { it.id }
+    val savedPicks = picks.filter { it.savedItems }.mapTo(hashSetOf()) { it.id }
     val stored = getJSONArray("stored").values { getString(it) }
     val places = getJSONArray("places").values { getString(it) }
     val changed = optJSONArray("options")?.values { getString(it) }.orEmpty()
     val shelf = optJSONArray("shelf")?.values { getString(it) }.orEmpty()
+    val savedItems = optJSONArray("saved_items")?.values { getString(it) }.orEmpty()
     val settings = optJSONObject("settings")?.readSettingsChoice() ?: LanSettingsChoice()
+    val sessions = optInt("sessions", 0)
     if (stored.size != stored.distinct().size || places.size != places.distinct().size ||
         stored.any { it !in files } || places.any { it !in positions } || changed.any { it !in options } ||
         changed.size != changed.distinct().size || shelf.any { it !in shelfPicks } ||
-        shelf.size != shelf.distinct().size || !settings.within(agreedSettings)) {
+        shelf.size != shelf.distinct().size || savedItems.any { it !in savedPicks } ||
+        savedItems.size != savedItems.distinct().size || sessions < 0 || sessions > agreedSessions ||
+        !settings.within(agreedSettings)) {
         throw IOException("Desktop reported data outside the confirmed transfer.")
     }
-    return LanReceipt(stored, places, getJSONArray("errors").values { getString(it).take(1000) }, changed, shelf, settings)
+    return LanReceipt(
+        stored, places, getJSONArray("errors").values { getString(it).take(1000) },
+        changed, shelf, settings, savedItems, sessions,
+    )
 }
 
 private fun JSONObject.readShelfMeta(): LanShelfMeta {
@@ -331,11 +439,17 @@ private fun JSONObject.readSettingsChoice(): LanSettingsChoice = LanSettingsChoi
     direction = optBoolean("direction"),
     typography = optBoolean("typography"),
     theme = optBoolean("theme"),
+    dictOrder = optBoolean("dict_order"),
+    dictEnabled = optBoolean("dict_enabled"),
 )
 
 private fun JSONObject.readPortableSettings(): LanPortableSettings {
     val direction = optJSONObject("direction")?.let {
-        LanDirectionSettings(it.getBoolean("vertical"), it.getBoolean("spread"))
+        LanDirectionSettings(
+            it.getBoolean("vertical"),
+            it.getBoolean("spread"),
+            it.optBoolean("continuous_scroll", false),
+        )
     }
     val typography = optJSONObject("typography")?.let {
         val fontSize = it.getInt("font_size")
@@ -360,7 +474,70 @@ private fun JSONObject.readPortableSettings(): LanPortableSettings {
         }
         LanThemeSettings(id, it.getBoolean("dark"), paper, ink)
     }
-    return LanPortableSettings(direction, typography, theme)
+    val dictionaries = optJSONObject("dictionaries")?.let { d ->
+        val ordered = d.optJSONArray("ordered_titles")?.let { arr ->
+            if (arr.length() > MaxLanDictionaries) throw IOException("Too many dictionaries in sync config.")
+            List(arr.length()) { i -> arr.getString(i) }
+        }.orEmpty()
+        val enabled = d.optJSONArray("enabled_titles")?.let { arr ->
+            if (arr.length() > MaxLanDictionaries) throw IOException("Too many dictionaries in sync config.")
+            List(arr.length()) { i -> arr.getString(i) }
+        }.orEmpty()
+        if ((ordered + enabled).any { it.isBlank() || it.encodeToByteArray().size > 256 || it.any(Char::isISOControl) }) {
+            throw IOException("The desktop sent an invalid dictionary configuration.")
+        }
+        LanDictionaryConfig(ordered, enabled)
+    }
+    return LanPortableSettings(direction, typography, theme, dictionaries)
+}
+
+private fun JSONArray.readSavedItems(): List<LanSavedItem> {
+    if (length() > MaxLanSavedItemsPerBook) throw IOException("Too many saved items for one book.")
+    return List(length()) { i ->
+        val row = getJSONObject(i)
+        val id = row.getString("id")
+        val spine = row.getInt("spine")
+        val start = row.getInt("start")
+        val end = row.getInt("end")
+        val passage = if (row.isNull("passage") || !row.has("passage")) null else row.getString("passage")
+        val note = row.optString("note", "")
+        if (id.isBlank() || id.encodeToByteArray().size > 64 || id.any(Char::isISOControl) ||
+            spine < 0 || start < 0 || end < start ||
+            (passage?.encodeToByteArray()?.size ?: 0) > 4096 || note.encodeToByteArray().size > 4096) {
+            throw IOException("The desktop sent an invalid saved item.")
+        }
+        LanSavedItem(id, spine, start, end, passage, note)
+    }
+}
+
+private fun JSONArray.readSyncSessions(): List<LanSyncSession> {
+    if (length() > MaxLanSessions) throw IOException("Too many reading sessions in this transfer.")
+    val seen = hashSetOf<String>()
+    return List(length()) { i ->
+        val row = getJSONObject(i)
+        val id = row.getString("id")
+        val bookId = row.digest("book_id")
+        val bookTitle = row.optString("book_title", "")
+        val korean = row.optBoolean("korean")
+        val dayEpoch = row.getLong("day_epoch")
+        val startedSecs = row.getLong("started_secs")
+        val endedSecs = row.getLong("ended_secs")
+        val readSecs = row.getInt("read_secs")
+        val readChars = row.getLong("read_chars")
+        val listenSecs = row.optInt("listen_secs", 0)
+        val listenChars = row.optLong("listen_chars", 0L)
+        val pageTurns = row.optInt("page_turns", 0)
+        if (id.isBlank() || id.encodeToByteArray().size > 64 || id.any(Char::isISOControl) ||
+            !seen.add(id) || bookTitle.encodeToByteArray().size > 512 ||
+            readSecs < 0 || readSecs > 86_400 * 7 || listenSecs < 0 || listenSecs > 86_400 * 7 ||
+            readChars < 0 || readChars > 50_000_000L || listenChars < 0 || listenChars > 50_000_000L) {
+            throw IOException("The desktop sent an invalid reading session.")
+        }
+        LanSyncSession(
+            id, bookId, bookTitle, korean, dayEpoch, startedSecs, endedSecs,
+            readSecs, readChars, listenSecs, listenChars, pageTurns,
+        )
+    }
 }
 
 private fun ImportOptions.lanJson(): JSONObject = JSONObject()

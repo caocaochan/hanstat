@@ -75,7 +75,8 @@ internal class LanClient(private val code: LanCode) : Closeable {
         output.flush()
     }
 
-    fun finish(plan: LanPlan): LanReceipt = read().receipt(plan.upload, plan.uploadSettings)
+    fun finish(plan: LanPlan, uploadedSessions: Int = 0): LanReceipt =
+        read().receipt(plan.upload, plan.uploadSettings, if (plan.uploadSessions) uploadedSessions else 0)
 
     private fun read(): JSONObject {
         val bytes = input.readInt()

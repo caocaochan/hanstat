@@ -481,6 +481,115 @@ class ReaderNativeTest {
     }
 
     @Test
+    fun stage2cLanSyncDictionariesSavedItemsAndIdempotentSessions() = runBlocking {
+        val target = InstrumentationRegistry.getInstrumentation().targetContext
+        val dirName = "dict_sync_2c_${UUID.randomUUID()}"
+        val dbName = "stats_sync_2c_${UUID.randomUUID()}.db"
+        val bookKey = "b".repeat(64)
+        val zipA = File.createTempFile("yomitan-sync-a-", ".zip", cacheDir)
+        val zipB = File.createTempFile("yomitan-sync-b-", ".zip", cacheDir)
+        val savedFile = File(target.filesDir, "reader-saved/$bookKey.json")
+        try {
+            writeYomitanZip(zipA, "Dict Alpha", """[["渡口","dùkǒu","n","",10,["ferry"],1,""]]""", null)
+            writeYomitanZip(zipB, "Dict Beta", """[["渡口","dùkǒu","n","",10,["pier"],1,""]]""", null)
+
+            // 1. Dictionary list & order sync keeps enablement local by default.
+            val dictStore = YomitanDictionaryStore(target, dirName)
+            try {
+                val a = dictStore.importZipFile(zipA)
+                val b = dictStore.importZipFile(zipB)
+                dictStore.setEnabled(b.id, false)
+                assertEquals(listOf("Dict Alpha", "Dict Beta"), dictStore.list().map { it.title })
+                assertEquals(listOf(true, false), dictStore.list().map { it.enabled })
+
+                // Sync order only (enabledTitles = null): reorders Beta before Alpha, keeps Beta disabled locally!
+                val reordered = dictStore.applySyncedConfig(listOf("Dict Beta", "Dict Alpha"), enabledTitles = null)
+                assertEquals(listOf("Dict Beta", "Dict Alpha"), reordered.map { it.title })
+                assertEquals(listOf(false, true), reordered.map { it.enabled })
+
+                // Explicit enablement sync turns Beta on and Alpha off.
+                val withEnabled = dictStore.applySyncedConfig(listOf("Dict Beta", "Dict Alpha"), enabledTitles = listOf("Dict Beta"))
+                assertEquals(listOf(true, false), withEnabled.map { it.enabled })
+            } finally {
+                dictStore.close()
+            }
+
+            // 2. Saved passages & notes merge idempotently and round-trip through LAN manifest JSON.
+            val item1 = ReaderSavedItem(ReaderPosition(0, 10), endOffset = 16, passage = "渡口就只剩下", note = "", id = "saved-1")
+            val item1WithNote = item1.copy(note = "opening ferry")
+            val item2 = ReaderSavedItem(ReaderPosition(1, 0), endOffset = 0, passage = null, note = "ch2 mark", id = "saved-2")
+            assertTrue(ReaderSavedItems.mergeBookSavedItems(target, bookKey, listOf(item1)))
+            // Replaying same item is a no-op.
+            assertFalse(ReaderSavedItems.mergeBookSavedItems(target, bookKey, listOf(item1)))
+            // Merging filled note + new bookmark updates in place without duplicating.
+            assertTrue(ReaderSavedItems.mergeBookSavedItems(target, bookKey, listOf(item1WithNote, item2)))
+            val mergedSaved = ReaderSavedItems.readBookSavedItems(target, bookKey)
+            assertEquals(2, mergedSaved.size)
+            assertEquals("opening ferry", mergedSaved.first { it.id == "saved-1" }.note)
+            assertFalse(ReaderSavedItems.mergeBookSavedItems(target, bookKey, listOf(item1WithNote, item2)))
+
+            // 3. LAN manifest JSON round-trip for dictionary config, saved items, and reading sessions.
+            val wireSession = LanSyncSession(
+                id = "desk-sess-uuid-1",
+                bookId = bookKey,
+                bookTitle = "雾渡",
+                korean = false,
+                dayEpoch = 20_500L,
+                startedSecs = 1_770_000_000L,
+                endedSecs = 1_770_000_180L,
+                readSecs = 180,
+                readChars = 640L,
+                pageTurns = 5,
+            )
+            val manifestJson = JSONObject()
+                .put("offers", JSONArray().put(
+                    LanOffer(
+                        id = bookKey, title = "雾渡", filename = "wudu.epub", format = ImportFormat.EPUB,
+                        bytes = null, place = null, options = null, shelf = null,
+                        savedItems = listOf(LanSavedItem("saved-1", 0, 10, 16, "渡口就只剩下", "opening ferry")),
+                    ).json(),
+                ))
+                .put("settings", LanPortableSettings(
+                    dictionaries = LanDictionaryConfig(listOf("Dict Beta", "Dict Alpha"), listOf("Dict Beta")),
+                ).json())
+                .put("sessions", JSONArray().put(wireSession.json()))
+            val parsedManifest = manifestJson.manifest()
+            assertEquals(1, parsedManifest.offers.single().savedItems?.size)
+            assertEquals(listOf("Dict Beta", "Dict Alpha"), parsedManifest.settings.dictionaries?.orderedTitles)
+            assertEquals("desk-sess-uuid-1", parsedManifest.sessions.single().id)
+
+            // 4. Replaying synced sessions into SQLite leaves reading totals unchanged.
+            val statsStore = ReadingStatsStore(target, dbName)
+            try {
+                val rec = ReadingSessionRecord(
+                    id = wireSession.id, bookId = wireSession.bookId, bookTitle = wireSession.bookTitle,
+                    korean = wireSession.korean, dayEpoch = wireSession.dayEpoch,
+                    startedMs = wireSession.startedSecs * 1000L, endedMs = wireSession.endedSecs * 1000L,
+                    seconds = wireSession.readSecs, chars = wireSession.readChars.toInt(), pageTurns = wireSession.pageTurns,
+                )
+                assertEquals(1, statsStore.mergeSessions(listOf(rec)))
+                val totalsAfterFirst = statsStore.bookTotals(bookKey)
+                assertEquals(180, totalsAfterFirst.seconds)
+                assertEquals(640, totalsAfterFirst.chars)
+                assertEquals(1, totalsAfterFirst.sessions)
+
+                // Replaying the exact same sync must leave totals unchanged.
+                statsStore.mergeSessions(listOf(rec))
+                val totalsAfterReplay = statsStore.bookTotals(bookKey)
+                assertEquals(totalsAfterFirst, totalsAfterReplay)
+            } finally {
+                statsStore.close()
+            }
+        } finally {
+            zipA.delete()
+            zipB.delete()
+            savedFile.delete()
+            target.deleteDatabase(dbName)
+            File(target.filesDir, dirName).deleteRecursively()
+        }
+    }
+
+    @Test
     fun yomitanDictionaryLargeScaleImportAndFastLookup() {
         val target = InstrumentationRegistry.getInstrumentation().targetContext
         val dirName = "dict_perf_${UUID.randomUUID()}"
@@ -722,6 +831,278 @@ class ReaderNativeTest {
                 zip.write(png)
                 zip.closeEntry()
             }
+        }
+    }
+
+    @Test
+    fun continuousScrollLayoutReflowProgressAndStats() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val paragraphs = List(40) { i ->
+            "第${i + 1}段：春江潮水连海平，海上明月共潮生。滟滟随波千万里，何处春江无月明。"
+        }
+        val chapter = ReaderChapter("第一章", paragraphs)
+        val portraitLayout = NativeReaderLayoutEngine.layout(
+            language = BookLanguage.Simplified,
+            chapter = chapter,
+            fullPageBitmap = null,
+            widthPx = 1080,
+            heightPx = 1800,
+            density = 3f,
+            fontScale = 1f,
+            layout = ReaderLayout(fontSize = 22f, continuousScroll = true),
+        )
+        assertTrue(portraitLayout.continuous)
+        assertEquals(1, portraitLayout.pages.size)
+        assertTrue(
+            "continuous chapter must overflow one viewport: ${portraitLayout.contentHeight} vs ${portraitLayout.pageHeight}",
+            portraitLayout.contentHeight > portraitLayout.pageHeight * 1.5f,
+        )
+
+        // Scroll partway down, verify O(visible) line range is bounded and top offset advances.
+        val midY = portraitLayout.contentHeight * 0.45f
+        val visibleRange = portraitLayout.visibleLineRange(midY, portraitLayout.pageHeight)
+        assertFalse(visibleRange.isEmpty())
+        assertTrue(
+            "visibleLineRange should cull offscreen lines",
+            visibleRange.count() < portraitLayout.pages.first().lines.size,
+        )
+        val anchorOffset = portraitLayout.topVisibleOffset(midY)
+        assertTrue("topVisibleOffset should advance when scrolled", anchorOffset > 100)
+
+        // Reflow to landscape + larger font and verify anchor sentence maps back to the same offset.
+        val reflowed = NativeReaderLayoutEngine.layout(
+            language = BookLanguage.Simplified,
+            chapter = chapter,
+            fullPageBitmap = null,
+            widthPx = 2200,
+            heightPx = 900,
+            density = 3f,
+            fontScale = 1f,
+            layout = ReaderLayout(fontSize = 30f, continuousScroll = true),
+        )
+        val reflowY = reflowed.scrollYForOffset(anchorOffset, reflowed.pageHeight)
+        val reflowAnchor = reflowed.topVisibleOffset(reflowY)
+        assertTrue(
+            "reflow must keep reading anchor close: $reflowAnchor vs $anchorOffset",
+            kotlin.math.abs(reflowAnchor - anchorOffset) <= 32,
+        )
+
+        // Verify monotonic character counting: forward counts, back-and-forth never double-counts.
+        val highWater = HashMap<Int, Int>()
+        var charsRead = 0
+        highWater[0] = 0
+        fun simulateScroll(toOffset: Int) {
+            val hw = highWater[0] ?: 0
+            if (toOffset > hw) {
+                charsRead += countChapterCharsInRange(chapter, hw, toOffset, korean = false)
+                highWater[0] = toOffset
+            }
+        }
+        simulateScroll(anchorOffset)
+        val charsOnce = charsRead
+        assertTrue("scrolling forward must credit Han chars", charsOnce > 50)
+        // Scroll back up to start and back down to anchorOffset -> 0 extra chars.
+        simulateScroll(0)
+        simulateScroll(anchorOffset)
+        assertEquals("re-scrolling back and forth must never double-count", charsOnce, charsRead)
+
+        // Verify durable synchronous place commit + idempotent SQLite session flush survive fresh store reopen.
+        val dbName = "continuous_scroll_test_${System.nanoTime()}.db"
+        val store = ReadingStatsStore(context, dbName)
+        try {
+            val sessionId = "continuous-scroll-session-1"
+            val rec1 = ReadingSessionRecord(
+                id = sessionId,
+                bookId = "scroll-book-1",
+                bookTitle = "长卷测试",
+                korean = false,
+                dayEpoch = 20_790L,
+                startedMs = 1_796_000_000_000L,
+                endedMs = 1_796_000_010_000L,
+                seconds = 10,
+                chars = charsOnce,
+                pageTurns = 0,
+            )
+            store.upsertSession(rec1)
+            // Crash-safe periodic update of the same session replaces in place (no duplicate rows).
+            store.upsertSession(rec1.copy(endedMs = 1_796_000_020_000L, seconds = 20, chars = charsOnce + 40))
+            val reopened = ReadingStatsStore(context, dbName)
+            try {
+                val totals = reopened.bookTotals("scroll-book-1")
+                assertEquals(1, totals.sessions)
+                assertEquals(20, totals.seconds)
+                assertEquals(charsOnce + 40, totals.chars)
+            } finally {
+                reopened.close()
+            }
+        } finally {
+            store.close()
+            context.deleteDatabase(dbName)
+        }
+
+        // Verify ReaderLayoutSaver and ReaderDefaultsStore persist continuousScroll cleanly.
+        val defaults = ReaderDefaultsStore(context)
+        val before = defaults.get()
+        try {
+            defaults.saveDirection(vertical = false, spread = false, continuousScroll = true)
+            assertTrue(defaults.get().layout.continuousScroll)
+            defaults.saveDirection(vertical = false, spread = false, continuousScroll = false)
+            assertFalse(defaults.get().layout.continuousScroll)
+        } finally {
+            defaults.saveDirection(before.layout.vertical, before.layout.spread, before.layout.continuousScroll)
+        }
+    }
+
+    @Test
+    fun wordTapHitboxAccuracyAndGenerousArea() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        // 1. Exact glyph box mapping: right side (85%) of each char must still select that char.
+        val sample = "你好世界"
+        val offsets = floatArrayOf(0f, 60f, 120f, 180f, 240f)
+        assertEquals(0, NativePageView.findTapCharIndex(offsets, sample, 5f))
+        assertEquals(0, NativePageView.findTapCharIndex(offsets, sample, 30f))
+        assertEquals(0, NativePageView.findTapCharIndex(offsets, sample, 55f))
+        assertEquals(1, NativePageView.findTapCharIndex(offsets, sample, 65f))
+        assertEquals(1, NativePageView.findTapCharIndex(offsets, sample, 115f))
+        assertEquals(3, NativePageView.findTapCharIndex(offsets, sample, 235f))
+
+        // 2. Generous line hit area + closest-line selection + punctuation snapping on NativePageView.
+        val chapter = ReaderChapter("测试", listOf("春江，潮水连海平。", "海上明月共潮生。"))
+        val laidOut = NativeReaderLayoutEngine.layout(
+            language = BookLanguage.Simplified,
+            chapter = chapter,
+            fullPageBitmap = null,
+            widthPx = 1080,
+            heightPx = 1800,
+            density = 3f,
+            fontScale = 1f,
+            layout = ReaderLayout(fontSize = 22f),
+        )
+        val basePalette = YeduPalette(
+            dark = false,
+            base = androidx.compose.ui.graphics.Color(0xFFEFF1F5),
+            mantle = androidx.compose.ui.graphics.Color(0xFFE6E9EF),
+            crust = androidx.compose.ui.graphics.Color(0xFFDCE0E8),
+            surface = androidx.compose.ui.graphics.Color(0xFFCCD0DA),
+            border = androidx.compose.ui.graphics.Color(0xFFBCC0CC),
+            text = androidx.compose.ui.graphics.Color(0xFF302723),
+            muted = androidx.compose.ui.graphics.Color(0xFF5C5F77),
+            accent = androidx.compose.ui.graphics.Color(0xFF1E66F5),
+            onAccent = androidx.compose.ui.graphics.Color(0xFFEFF1F5),
+            teal = androidx.compose.ui.graphics.Color(0xFF179299),
+            mauve = androidx.compose.ui.graphics.Color(0xFF8839EF),
+            red = androidx.compose.ui.graphics.Color(0xFFD20F39),
+        )
+        val palette = ReaderTheme.Paper.palette(basePalette, "#F6EEE3", "#302723")
+        InstrumentationRegistry.getInstrumentation().runOnMainSync {
+            val view = NativePageView(context)
+            view.measure(
+                android.view.View.MeasureSpec.makeMeasureSpec(1080, android.view.View.MeasureSpec.EXACTLY),
+                android.view.View.MeasureSpec.makeMeasureSpec(1800, android.view.View.MeasureSpec.EXACTLY),
+            )
+            view.layout(0, 0, 1080, 1800)
+            view.show(
+                chapter = laidOut,
+                sourceOffset = 0,
+                language = BookLanguage.Simplified,
+                font = ReaderFont.Serif,
+                palette = palette,
+                match = null,
+                saved = emptyList(),
+                spoken = null,
+                vocabulary = VocabularyOverlay(),
+            )
+            val firstLine = laidOut.pages.first().lines.first { it.utf16End > it.utf16Start }
+            val midY = laidOut.marginTop + firstLine.baseline - firstLine.fontSize * 0.4f
+
+            // Tap 10dp to the left of the first character -> still hits first character ("春").
+            val leftEdgeTap = view.buildTapLookupSelection(laidOut.marginLeft + firstLine.x - 10f * 3f, midY)
+            assertNotNull("tapping slightly left of line start should hit first word", leftEdgeTap)
+            assertTrue(leftEdgeTap!!.text.startsWith("春"))
+
+            // Tap slightly above the first line (10dp above glyph top) -> still hits first line.
+            val aboveLineTap = view.buildTapLookupSelection(
+                laidOut.marginLeft + firstLine.x + firstLine.charOffsets[1] * 0.8f,
+                laidOut.marginTop + firstLine.baseline - firstLine.fontSize * 0.95f - 10f * 3f,
+            )
+            assertNotNull("tapping slightly above line should still hit word", aboveLineTap)
+            assertTrue(aboveLineTap!!.text.startsWith("春"))
+
+            // Tap directly on the comma '，' (index 2) -> snaps cleanly to adjacent Han character.
+            val commaMidX = laidOut.marginLeft + firstLine.x + (firstLine.charOffsets[2] + firstLine.charOffsets[3]) * 0.5f
+            val commaTap = view.buildTapLookupSelection(commaMidX, midY)
+            assertNotNull("grazing punctuation should snap to adjacent word", commaTap)
+            assertFalse("snapped lookup should not start with comma", commaTap!!.text.startsWith("，"))
+        }
+    }
+
+    @Test
+    fun fastRepeatedContinuousScrollNeverResetsToTopOnRecomposition() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val paragraphs = List(60) { i ->
+            "第${i + 1}段：春江潮水连海平，海上明月共潮生。滟滟随波千万里，何处春江无月明。"
+        }
+        val chapter = ReaderChapter("长章", paragraphs)
+        val laidOut = NativeReaderLayoutEngine.layout(
+            language = BookLanguage.Simplified,
+            chapter = chapter,
+            fullPageBitmap = null,
+            widthPx = 1080,
+            heightPx = 1800,
+            density = 3f,
+            fontScale = 1f,
+            layout = ReaderLayout(fontSize = 22f, continuousScroll = true),
+        )
+        val basePalette = YeduPalette(
+            dark = false,
+            base = androidx.compose.ui.graphics.Color(0xFFEFF1F5),
+            mantle = androidx.compose.ui.graphics.Color(0xFFE6E9EF),
+            crust = androidx.compose.ui.graphics.Color(0xFFDCE0E8),
+            surface = androidx.compose.ui.graphics.Color(0xFFCCD0DA),
+            border = androidx.compose.ui.graphics.Color(0xFFBCC0CC),
+            text = androidx.compose.ui.graphics.Color(0xFF302723),
+            muted = androidx.compose.ui.graphics.Color(0xFF5C5F77),
+            accent = androidx.compose.ui.graphics.Color(0xFF1E66F5),
+            onAccent = androidx.compose.ui.graphics.Color(0xFFEFF1F5),
+            teal = androidx.compose.ui.graphics.Color(0xFF179299),
+            mauve = androidx.compose.ui.graphics.Color(0xFF8839EF),
+            red = androidx.compose.ui.graphics.Color(0xFFD20F39),
+        )
+        val palette = ReaderTheme.Paper.palette(basePalette, "#F6EEE3", "#302723")
+        InstrumentationRegistry.getInstrumentation().runOnMainSync {
+            val view = NativePageView(context)
+            view.measure(
+                android.view.View.MeasureSpec.makeMeasureSpec(1080, android.view.View.MeasureSpec.EXACTLY),
+                android.view.View.MeasureSpec.makeMeasureSpec(1800, android.view.View.MeasureSpec.EXACTLY),
+            )
+            view.layout(0, 0, 1080, 1800)
+            var latestReported = 0
+            view.onScrollProgress = { sp -> latestReported = sp.topOffset }
+            view.show(laidOut, 0, BookLanguage.Simplified, ReaderFont.Serif, palette, null, emptyList(), null, VocabularyOverlay())
+            assertEquals(0, view.currentScrollOffset())
+
+            // Scroll down twice rapidly before Compose has updated sourceOffset from 0.
+            assertTrue(view.scrollByPage(true))
+            val afterFirst = view.currentScrollOffset()!!
+            assertTrue("first scroll must move down", afterFirst > 100)
+
+            // Simulate an unrelated Compose recomposition (e.g. 1s timer tick) echoing stale sourceOffset = 0.
+            view.show(laidOut, 0, BookLanguage.Simplified, ReaderFont.Serif, palette, null, emptyList(), null, VocabularyOverlay())
+            assertEquals("stale recomposition must NEVER reset scroll to top", afterFirst, view.currentScrollOffset())
+
+            // Scroll down again, then deliver out-of-order echo of afterFirst followed by afterSecond.
+            assertTrue(view.scrollByPage(true))
+            val afterSecond = view.currentScrollOffset()!!
+            assertTrue("second scroll must advance further", afterSecond > afterFirst)
+            view.show(laidOut, afterFirst, BookLanguage.Simplified, ReaderFont.Serif, palette, null, emptyList(), null, VocabularyOverlay())
+            assertEquals("out-of-order echo of earlier scroll must NOT jump backward", afterSecond, view.currentScrollOffset())
+            view.show(laidOut, afterSecond, BookLanguage.Simplified, ReaderFont.Serif, palette, null, emptyList(), null, VocabularyOverlay())
+            assertEquals(afterSecond, view.currentScrollOffset())
+            assertEquals(afterSecond, latestReported)
+
+            // Genuine external navigation back to chapter start (e.g. Contents jump to 0) MUST work.
+            view.show(laidOut, 0, BookLanguage.Simplified, ReaderFont.Serif, palette, null, emptyList(), null, VocabularyOverlay())
+            assertEquals("explicit external jump to 0 must move to top", 0, view.currentScrollOffset())
         }
     }
 

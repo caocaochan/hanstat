@@ -19,7 +19,13 @@ import kotlinx.coroutines.withContext
 internal sealed interface LanState {
     data object Scan : LanState
     data object Connecting : LanState
-    data class Review(val offers: List<LanOffer>, val settings: LanPortableSettings) : LanState
+    data class Review(
+        val offers: List<LanOffer>,
+        val settings: LanPortableSettings,
+        val sessions: List<LanSyncSession>,
+        val localSessionsCount: Int,
+        val localSavedCounts: Map<String, Int>,
+    ) : LanState
     data class Transferring(val message: String) : LanState
     data class Finished(val phone: LanReceipt, val desktop: LanReceipt) : LanState
     data class Failed(val message: String) : LanState
@@ -45,7 +51,17 @@ internal class LanSyncModel(private val library: OfflineLibraryModel, private va
         operation = scope.launch {
             try {
                 val manifest = withContext(Dispatchers.IO) { session.connect() }
-                state = LanState.Review(manifest.offers, manifest.settings)
+                val localSessionsCount = library.exportSyncSessions().size
+                val localSavedCounts = library.books.associate { book ->
+                    book.id to library.exportSavedItems(book).size
+                }
+                state = LanState.Review(
+                    manifest.offers,
+                    manifest.settings,
+                    manifest.sessions,
+                    localSessionsCount,
+                    localSavedCounts,
+                )
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (failure: Exception) {
@@ -59,6 +75,8 @@ internal class LanSyncModel(private val library: OfflineLibraryModel, private va
         upload: List<LanChoice>,
         downloadSettings: LanSettingsChoice,
         uploadSettings: LanSettingsChoice,
+        downloadSessions: Boolean,
+        uploadSessions: Boolean,
         appDark: Boolean,
     ) {
         val review = state as? LanState.Review ?: return
@@ -94,19 +112,31 @@ internal class LanSyncModel(private val library: OfflineLibraryModel, private va
                                 read = book.read,
                             )
                         } else null
+                        val savedItems = if (choice.savedItems) {
+                            library.exportSavedItems(book).takeIf { it.isNotEmpty() }
+                        } else null
                         val filename = book.filename.filterNot { it.isISOControl() || it in "/\\:" }.take(60).ifBlank { "Book" }
                         LanOffer(
                             book.id, book.title.take(250), filename, book.format, bytes, place,
-                            book.options.takeIf { choice.options }, shelf,
+                            book.options.takeIf { choice.options }, shelf, savedItems,
                         )
                     }
                     val offeredSettings = library.exportPortableSettings(uploadSettings, appDark)
-                    val proposal = LanProposal(download, submissions, downloadSettings, offeredSettings)
+                    val outgoingSessions = if (uploadSessions) library.exportSyncSessions() else emptyList()
+                    val proposal = LanProposal(
+                        download,
+                        submissions,
+                        downloadSettings,
+                        offeredSettings,
+                        downloadSessions && review.sessions.isNotEmpty(),
+                        outgoingSessions,
+                    )
                     val plan = session.confirm(proposal)
                     val stored = mutableListOf<String>()
                     val relocated = mutableListOf<String>()
                     val updated = mutableListOf<String>()
                     val shelfUpdated = mutableListOf<String>()
+                    val savedUpdated = mutableListOf<String>()
                     val errors = mutableListOf<String>()
                     for (choice in plan.download) {
                         val offer = offered.getValue(choice.id)
@@ -147,6 +177,15 @@ internal class LanSyncModel(private val library: OfflineLibraryModel, private va
                                 errors.add("${offer.title}: ${bookError(failure)}")
                             }
                         }
+                        if (choice.savedItems && !offer.savedItems.isNullOrEmpty()) {
+                            try {
+                                if (library.mergeSavedItems(offer.id, offer.savedItems)) savedUpdated.add(offer.id)
+                            } catch (cancelled: CancellationException) {
+                                throw cancelled
+                            } catch (failure: Exception) {
+                                errors.add("${offer.title}: ${bookError(failure)}")
+                            }
+                        }
                         if (choice.place && (options == null || offer.id in updated)) {
                             try {
                                 if (library.receivePlace(offer, expected)) relocated.add(offer.id)
@@ -168,8 +207,19 @@ internal class LanSyncModel(private val library: OfflineLibraryModel, private va
                             LanSettingsChoice()
                         }
                     } else LanSettingsChoice()
+                    val appliedSessions = if (plan.downloadSessions && review.sessions.isNotEmpty()) {
+                        try {
+                            library.mergeSyncSessions(review.sessions)
+                        } catch (cancelled: CancellationException) {
+                            throw cancelled
+                        } catch (failure: Exception) {
+                            errors.add(bookError(failure))
+                            0
+                        }
+                    } else 0
                     val receipt = LanReceipt(
-                        stored, relocated, errors.take(MaxLanBooks), updated, shelfUpdated, appliedSettings,
+                        stored, relocated, errors.take(MaxLanBooks), updated, shelfUpdated,
+                        appliedSettings, savedUpdated, appliedSessions,
                     )
                     session.downloaded(receipt)
                     val submitted = submissions.associateBy { it.id }
@@ -180,7 +230,7 @@ internal class LanSyncModel(private val library: OfflineLibraryModel, private va
                         }
                     }
                     report(session, "Waiting for desktop to save the transfer…")
-                    receipt to session.finish(plan)
+                    receipt to session.finish(plan, outgoingSessions.size)
                 }
                 for (id in desktop.places) {
                     // The sending snapshot is the one the desktop approved.

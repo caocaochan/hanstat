@@ -486,6 +486,25 @@ impl Reader {
         );
     }
 
+    /// Where continuous scroll settled this frame.
+    pub(super) fn stats_place_scroll(
+        &mut self,
+        l: &Arc<ChapterLayout>,
+        scroll_y: f32,
+        view_h: f32,
+    ) {
+        self.stats_place_at(
+            Place {
+                spine: self.spine,
+                page: l.flow_unit_at_y(scroll_y),
+                han: l.flow_han_at_y(scroll_y),
+                chapter_han: l.han_total,
+                layout: Arc::as_ptr(l) as usize,
+            },
+            l.flow_han_through_y(scroll_y + view_h),
+        );
+    }
+
     /// `through`: the chapter's Chinese characters to the end of what is shown.
     fn stats_place_at(&mut self, p: Place, through: u32) {
         // A search result shown: reading is still where it was.
@@ -590,10 +609,14 @@ impl Reader {
             self.stats.unsaved = true;
         }
         let state = self.tracker.state();
+        let save_interval = if self.settings.view_mode == super::vn::ViewMode::Scroll {
+            10.0
+        } else {
+            super::tracker::FLUSH_SECS
+        };
         if self.stats.unsaved
             && self.should_persist()
-            && (self.stats.last_state != Some(state)
-                || now - self.stats.saved_at >= super::tracker::FLUSH_SECS)
+            && (self.stats.last_state != Some(state) || now - self.stats.saved_at >= save_interval)
         {
             self.stats_save(now);
         }

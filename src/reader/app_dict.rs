@@ -105,6 +105,16 @@ impl AppDict {
         self.manager = Some(manager);
     }
 
+    /// Refresh the dictionary list and reload the lookup worker after LAN sync updates the manifest.
+    pub(crate) fn reload_after_sync(&mut self) {
+        if let Some(manager) = &mut self.manager {
+            manager.refresh();
+        }
+        if let Some(popup) = &self.popup {
+            popup.reload(self.settings.freq_sort.clone());
+        }
+    }
+
     /// Poll dictionary replies, Anki card thread, and manager background jobs.
     /// Call once at the start of every frame.
     pub(crate) fn poll(&mut self, ctx: &egui::Context) {
