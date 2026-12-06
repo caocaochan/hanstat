@@ -51,6 +51,224 @@ fn navigation_destinations_are_stable() {
     assert_eq!(app.statistics, Statistics::Reading);
 }
 
+fn install_test_fonts(ctx: &egui::Context) {
+    let mut defs = egui::FontDefinitions::default();
+    if let Some(prop) = defs.families.get(&egui::FontFamily::Proportional).cloned() {
+        defs.families
+            .insert(egui::FontFamily::Name(palette::BOLD.into()), prop);
+    }
+    icons::install(&mut defs);
+    reader::fonts::set_base(defs.clone());
+    ctx.set_fonts(defs);
+    palette::install(ctx);
+}
+
+#[test]
+fn category_menu_widens_with_ui_text_scale_without_wrapping() {
+    let ctx = egui::Context::default();
+    ctx.enable_accesskit();
+    install_test_fonts(&ctx);
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1000.0, 740.0));
+
+    let measure =
+        |scale: f32, pages: &[(usize, &'static str)]| -> (f32, Vec<(&'static str, f32)>, f32) {
+            reader::fonts::set_text_scale(&ctx, scale);
+            let mut current = 0usize;
+            let mut content_left = 0.0_f32;
+            let mut line_h = 0.0_f32;
+            let mut heights = Vec::new();
+            let mut out = egui::FullOutput::default();
+            for _ in 0..4 {
+                out = ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(screen),
+                        ..Default::default()
+                    },
+                    |ui| {
+                        egui::CentralPanel::default().show(ui, |ui| {
+                            category(ui, &mut current, pages);
+                            content_left = ui.available_rect_before_wrap().left();
+                            line_h = ui.text_style_height(&egui::TextStyle::Button);
+                        });
+                    },
+                );
+                out.textures_delta.clear();
+            }
+            let mut by_label = HashMap::<String, f32>::new();
+            if let Some(update) = out.platform_output.accesskit_update {
+                for (_, node) in update.nodes {
+                    if let (Some(label), Some(bounds)) = (node.label(), node.bounds()) {
+                        by_label.insert(label.to_owned(), (bounds.y1 - bounds.y0) as f32);
+                    }
+                }
+            }
+            for &(_, label) in pages {
+                let h = *by_label
+                    .get(label)
+                    .unwrap_or_else(|| panic!("missing menu item {label:?} at scale {scale}"));
+                heights.push((label, h));
+            }
+            (content_left, heights, line_h)
+        };
+
+    let pref_pages: Vec<(usize, &'static str)> = Preferences::PAGES
+        .iter()
+        .enumerate()
+        .map(|(i, &(_, l))| (i, l))
+        .collect();
+    let vocab_pages: Vec<(usize, &'static str)> = Vocabulary::PAGES
+        .iter()
+        .enumerate()
+        .map(|(i, &(_, l))| (i, l))
+        .collect();
+
+    for pages in [&pref_pages[..], &vocab_pages[..]] {
+        let (left_100, heights_100, line_100) = measure(1.0, pages);
+        for (label, h) in &heights_100 {
+            assert!(
+                *h < line_100 * 1.75,
+                "wrapped at 100%: {label:?} height {h:.1} vs line {line_100:.1}"
+            );
+        }
+
+        let (left_150, heights_150, line_150) = measure(1.5, pages);
+        assert!(
+            left_150 > left_100 + 20.0,
+            "left menu did not widen at 150%: left_100={left_100:.1}, left_150={left_150:.1}"
+        );
+        for (label, h) in &heights_150 {
+            assert!(
+                *h < line_150 * 1.75,
+                "wrapped at 150%: {label:?} height {h:.1} vs line {line_150:.1}"
+            );
+        }
+
+        let (left_back, _, _) = measure(1.0, pages);
+        assert!(
+            (left_back - left_100).abs() < 1.0,
+            "left menu did not shrink back at 100%: left_100={left_100:.1}, left_back={left_back:.1}"
+        );
+    }
+}
+
+#[test]
+fn ui_text_slider_does_not_snap_on_release() {
+    let ctx = egui::Context::default();
+    ctx.enable_accesskit();
+    install_test_fonts(&ctx);
+    reader::fonts::set_text_scale(&ctx, 1.0);
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1100.0, 740.0));
+    let mut app = App {
+        settings_window: true,
+        preferences: Preferences::Appearance,
+        ..Default::default()
+    };
+    let mut time = 0.0;
+
+    let mut step = |app: &mut App, events: Vec<egui::Event>| -> egui::FullOutput {
+        time += 0.05;
+        let mut out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                time: Some(time),
+                events,
+                ..Default::default()
+            },
+            |ui| {
+                app.apply_pointer_drafts(ui.ctx());
+                app.settings_window(ui.ctx());
+            },
+        );
+        out.textures_delta.clear();
+        out
+    };
+
+    let find_slider = |out: &egui::FullOutput| -> egui::Rect {
+        let update = out
+            .platform_output
+            .accesskit_update
+            .as_ref()
+            .expect("accesskit update");
+        for (_, node) in &update.nodes {
+            if node.role() == egui::accesskit::Role::Slider
+                && let Some(b) = node.bounds()
+            {
+                return egui::Rect::from_min_max(
+                    egui::pos2(b.x0 as f32, b.y0 as f32),
+                    egui::pos2(b.x1 as f32, b.y1 as f32),
+                );
+            }
+        }
+        panic!("UI font size slider not found in Settings -> Appearance");
+    };
+
+    let mut out = egui::FullOutput::default();
+    for _ in 0..4 {
+        out = step(&mut app, vec![]);
+    }
+
+    // Drag up to 150%, then down to 75%, then to ~125%: the value chosen
+    // while dragging must survive mouse release without snapping elsewhere.
+    for target_frac in [1.0_f32, 0.0_f32, 0.67_f32] {
+        let slider = find_slider(&out);
+        let start = slider.center();
+        let target = egui::pos2(
+            egui::lerp(slider.left() + 6.0..=slider.right() - 6.0, target_frac),
+            slider.center().y,
+        );
+
+        step(&mut app, vec![egui::Event::PointerMoved(start)]);
+        step(
+            &mut app,
+            vec![
+                egui::Event::PointerMoved(start),
+                egui::Event::PointerButton {
+                    pos: start,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        step(&mut app, vec![egui::Event::PointerMoved(target)]);
+        let dragged = app
+            .ui_text_draft
+            .expect("dragging the slider sets ui_text_draft");
+
+        // Release frame: must NOT snap the slider under the pointer.
+        let release_out = step(
+            &mut app,
+            vec![
+                egui::Event::PointerMoved(target),
+                egui::Event::PointerButton {
+                    pos: target,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        assert!(
+            release_out
+                .viewport_output
+                .values()
+                .any(|v| v.repaint_delay.is_zero()),
+            "release frame must schedule a repaint to apply the draft scale"
+        );
+
+        // Post-release frames: draft is applied and stays equal to `dragged`.
+        step(&mut app, vec![]);
+        out = step(&mut app, vec![]);
+        assert_eq!(app.ui_text_draft, None);
+        assert!(
+            (app.settings.text_scale() - dragged).abs() < 1e-4,
+            "slider snapped on release: dragged={dragged}, applied={}",
+            app.settings.text_scale()
+        );
+    }
+    reader::fonts::set_text_scale(&ctx, 1.0);
+}
+
 /// Optional off-screen review. Run with an isolated data directory and HANSTAT_UI_OUT.
 #[test]
 #[ignore]

@@ -1,9 +1,14 @@
 package io.github.caocaochan.hanstat
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.LinearProgressIndicator
@@ -19,6 +24,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
 
@@ -91,22 +97,40 @@ private fun DictionarySettings(
             color = p.muted,
         )
     } else {
+        val cardShape = RoundedCornerShape(14.dp)
         dictionaries.forEachIndexed { index, dict ->
             val counts = buildList {
                 add(dict.languageLabel)
-                if (dict.termCount > 0) add("${dict.termCount} terms")
-                if (dict.freqCount > 0) add("${dict.freqCount} freq")
+                if (dict.termCount > 0) add("${formatCount(dict.termCount)} terms")
+                if (dict.freqCount > 0) add("${formatCount(dict.freqCount)} freq")
                 if (dict.revision.isNotBlank()) add(dict.revision)
             }.joinToString(" · ")
-            AnalysisCheckRow(dict.title, counts, dict.enabled) { enabled ->
-                onToggle(dict.id, enabled)
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .clip(cardShape)
+                    .background(p.mantle)
+                    .border(1.dp, p.border.copy(alpha = 0.6f), cardShape)
+                    .padding(start = 8.dp, end = 4.dp, top = 2.dp, bottom = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(Modifier.weight(1f)) {
+                    AnalysisCheckRow(dict.title, counts, dict.enabled) { enabled ->
+                        onToggle(dict.id, enabled)
+                    }
+                }
+                TextButton(
+                    enabled = index > 0,
+                    onClick = { onMove(dict.id, -1) },
+                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp),
+                ) { Text("↑") }
+                TextButton(
+                    enabled = index < dictionaries.lastIndex,
+                    onClick = { onMove(dict.id, 1) },
+                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp),
+                ) { Text("↓") }
+                GlyphButton(Glyph.Close, "Remove ${dict.title}") { onRemove(dict.id) }
             }
-            Row(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-                TextButton(enabled = index > 0, onClick = { onMove(dict.id, -1) }) { Text("Move up") }
-                TextButton(enabled = index < dictionaries.lastIndex, onClick = { onMove(dict.id, 1) }) { Text("Move down") }
-                TextButton(onClick = { onRemove(dict.id) }) { Text("Remove", color = p.red) }
-            }
-            HorizontalDivider(color = p.border)
         }
     }
     Button(onClick = onImport) {

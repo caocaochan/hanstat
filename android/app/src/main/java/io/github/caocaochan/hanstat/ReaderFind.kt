@@ -1,5 +1,6 @@
 package io.github.caocaochan.hanstat
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.PaddingValues
@@ -7,6 +8,8 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -44,23 +47,50 @@ internal fun ReaderContents(
     error: String?,
     onOpen: (Int, String?) -> Unit,
 ) {
+    val p = LocalYedu.current
+    val contents = native?.contents.orEmpty()
+    val targetRow = remember(contents, currentChapter) {
+        val rawIdx = if (contents.isEmpty()) {
+            currentChapter
+        } else {
+            val exact = contents.indexOfLast { it.spine.toInt() <= currentChapter }
+            if (exact >= 0) exact else 0
+        }
+        // Account for the SectionHeading item at index 0; show 2 items of context above.
+        (rawIdx + 1 - 2).coerceAtLeast(0)
+    }
+    val listState = rememberLazyListState(initialFirstVisibleItemIndex = targetRow)
     LazyColumn(
-        Modifier.fillMaxWidth(),
+        modifier = Modifier.fillMaxWidth(),
+        state = listState,
         contentPadding = PaddingValues(start = 22.dp, end = 22.dp, bottom = 22.dp),
         verticalArrangement = Arrangement.spacedBy(9.dp),
     ) {
         item { SectionHeading("Contents") }
-        if (error != null) item { Text(error, color = LocalYedu.current.red) }
-        val contents = native?.contents.orEmpty()
+        if (error != null) item { Text(error, color = p.red) }
         if (contents.isEmpty()) {
             items(book.chapters.size) { index ->
-                ActionRow(book.chapters[index].title, if (index == currentChapter) "Current chapter" else null) { onOpen(index, null) }
+                val isCurrent = index == currentChapter
+                Box(
+                    if (isCurrent) Modifier.fillMaxWidth().background(p.accent.copy(alpha = 0.12f), RoundedCornerShape(12.dp))
+                    else Modifier.fillMaxWidth(),
+                ) {
+                    ActionRow(book.chapters[index].title, if (isCurrent) "Current chapter" else null) { onOpen(index, null) }
+                }
             }
         } else {
             items(contents) { entry ->
-                Box(Modifier.padding(start = (14 * entry.depth.toInt().coerceIn(0, 4)).dp)) {
-                    val index = entry.spine.toInt()
-                    ActionRow(entry.label, if (index == currentChapter) "Current chapter" else null) {
+                val index = entry.spine.toInt()
+                val isCurrent = index == currentChapter
+                Box(
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(start = (14 * entry.depth.toInt().coerceIn(0, 4)).dp)
+                        .let {
+                            if (isCurrent) it.background(p.accent.copy(alpha = 0.12f), RoundedCornerShape(12.dp)) else it
+                        },
+                ) {
+                    ActionRow(entry.label, if (isCurrent) "Current chapter" else null) {
                         onOpen(index, entry.fragment)
                     }
                 }
@@ -124,7 +154,12 @@ internal fun ReaderFind(
                     else if (it.trim() != term) performance.begin("Yedu.reader.search")
                     onQuery(it)
                 },
-                Modifier.fillMaxWidth(), singleLine = true, label = { Text("Search text") },
+                Modifier.fillMaxWidth(),
+                singleLine = true,
+                label = { Text("Search text") },
+                trailingIcon = if (query.isNotEmpty()) {
+                    { GlyphButton(Glyph.Close, "Clear search") { performance.cancel(); onQuery("") } }
+                } else null,
             )
         }
         if (term.isNotEmpty()) {

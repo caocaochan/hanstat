@@ -2,13 +2,18 @@ package io.github.caocaochan.hanstat
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -43,6 +48,7 @@ internal fun ActivityPreview(
     goal: Int,
     statsVersion: Int,
     loadDailyTotals: suspend (Boolean, Long, Long) -> Map<Long, DailyReading>,
+    onOpenBookById: ((String) -> Boolean)? = null,
 ) {
     val p = LocalYedu.current
     val locale = LocalConfiguration.current.locales[0]
@@ -90,9 +96,18 @@ internal fun ActivityPreview(
         else -> "${total / 60} h ${total % 60} min"
     }
     PreviewPanel {
-        AnalysisChoices("Reading language", listOf("Chinese", "Korean"), group) { group = it }
-        AnalysisChoices("Period", ActivityPeriod.entries.map { it.title }, period.title) { label ->
-            period = ActivityPeriod.entries.first { it.title == label }
+        Row(
+            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            listOf("Chinese", "Korean").forEach { option ->
+                FilterChip(group == option, { group = option }, { Text(option) })
+            }
+            Spacer(Modifier.padding(horizontal = 2.dp))
+            ActivityPeriod.entries.forEach { option ->
+                FilterChip(period == option, { period = option }, { Text(option.title) })
+            }
         }
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             GlyphButton(Glyph.Previous, "Previous ${period.title.lowercase()}") { move(-1) }
@@ -137,7 +152,13 @@ internal fun ActivityPreview(
             dayRecord?.books?.forEach { entry ->
                 val entryTime = if (entry.seconds < 60) "${entry.seconds} s" else "${entry.seconds / 60} min"
                 val detail = "$entryTime · ${numberFormat.format(entry.chars)} characters"
-                ActionRow(entry.bookTitle, detail) {}
+                val canOpen = onOpenBookById != null
+                ActionRow(
+                    title = entry.bookTitle,
+                    detail = detail,
+                    showChevron = canOpen,
+                    onClick = if (canOpen) { { onOpenBookById.invoke(entry.bookId) } } else null,
+                )
             }
         }
     }

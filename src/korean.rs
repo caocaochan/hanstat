@@ -186,7 +186,11 @@ impl Analyzer {
         let (input, starts, ends) = mapped_input(text);
         let locked = self.handle.lock().unwrap_or_else(|e| e.into_inner());
         let opts = Options {
-            matching: 0x81003f | 0x003e0000, // default normalization and joined derivational affixes
+            // Default normalization and joined derivational affixes except
+            // JOIN_NOUN_SUFFIX (0x40000), which also glues the plural suffix
+            // -들 onto nouns (애들, 사람들); derivational NNG+XSN pairs are
+            // rejoined below without -들.
+            matching: 0x81003f | 0x003a0000,
             blocklist: std::ptr::null_mut(),
             open_ending: 0,
             dialects: 0,
@@ -206,7 +210,7 @@ impl Analyzer {
             if count < 0 {
                 return Err(api.failure("read the analysis"));
             }
-            (0..count)
+            let tokens = (0..count)
                 .map(|i| {
                     let form = (api.form)(result.0, 0, i);
                     let tag = (api.tag)(result.0, 0, i);
@@ -228,9 +232,33 @@ impl Analyzer {
                         sentence: (api.sentence)(result.0, 0, i),
                     })
                 })
-                .collect()
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok(join_derivational_noun_suffixes(tokens))
         }
     }
+}
+
+/// Re-join derivational noun suffixes (`XSN`) onto an immediately preceding
+/// common noun (`NNG`) so dictionary compounds like `선생님`, `과학적`, and
+/// `세계화` stay whole, while leaving the plural suffix `-들` separate so
+/// `애들` / `사람들` / `선생님들` resolve to their base lemma.
+fn join_derivational_noun_suffixes(tokens: Vec<Morpheme>) -> Vec<Morpheme> {
+    let mut out: Vec<Morpheme> = Vec::with_capacity(tokens.len());
+    for token in tokens {
+        if token.tag == "XSN"
+            && token.form != "들"
+            && let Some(prev) = out.last_mut()
+            && prev.tag == "NNG"
+            && prev.sentence == token.sentence
+            && prev.bytes.end == token.bytes.start
+        {
+            prev.form.push_str(&token.form);
+            prev.bytes.end = token.bytes.end;
+            continue;
+        }
+        out.push(token);
+    }
+    out
 }
 
 pub use crate::chars::is_hangul_syllable as is_syllable;
@@ -414,5 +442,49 @@ mod tests {
         assert_eq!(word.bytes.start, "😀 ".len());
         assert_eq!(nfd[word.bytes.clone()].nfc().collect::<String>(), "꽃");
         assert!(tokens.iter().all(|t| nfd.get(t.bytes.clone()).is_some()));
+
+        // Plural -들 stays separate while derivational noun suffixes rejoin.
+        let plural = analyzer
+            .analyze("애들 사람들 선생님 선생님들 과학적 세계화")
+            .unwrap();
+        let plural_lemmas: Vec<String> = plural.iter().filter_map(Morpheme::lemma).collect();
+        assert_eq!(
+            plural_lemmas,
+            ["애", "사람", "선생님", "선생님", "과학적", "세계화"]
+        );
+    }
+
+    #[test]
+    fn join_derivational_suffixes_keeps_plural_separate() {
+        let m = |form: &str, tag: &str, bytes: Range<usize>, sentence: i32| Morpheme {
+            form: form.into(),
+            tag: tag.into(),
+            bytes,
+            sentence,
+        };
+        let joined = join_derivational_noun_suffixes(vec![
+            m("애", "NNG", 0..3, 0),
+            m("들", "XSN", 3..6, 0),
+            m("선생", "NNG", 7..13, 0),
+            m("님", "XSN", 13..16, 0),
+            m("들", "XSN", 16..19, 0),
+            m("민지", "NNP", 20..26, 0),
+            m("님", "XSN", 26..29, 0),
+            m("과학", "NNG", 30..36, 0),
+            m("적", "XSN", 36..39, 0),
+        ]);
+        let lemmas: Vec<_> = joined
+            .iter()
+            .filter_map(|t| Some((t.lemma()?, t.bytes.clone())))
+            .collect();
+        assert_eq!(
+            lemmas,
+            [
+                ("애".into(), 0..3),
+                ("선생님".into(), 7..16),
+                ("민지".into(), 20..26),
+                ("과학적".into(), 30..39),
+            ]
+        );
     }
 }

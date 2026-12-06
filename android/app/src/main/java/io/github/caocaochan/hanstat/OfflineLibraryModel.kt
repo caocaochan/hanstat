@@ -213,6 +213,19 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
         }
     }
 
+    fun setCurriculumLevels(kind: CurriculumKind, levels: Set<Int>) {
+        viewModelScope.launch {
+            val snap = anki.snapshot
+            val updated = withContext(Dispatchers.IO) {
+                val state = vocabStore.setLevels(kind, levels)
+                rebuildMatcher(state, snap)
+                state
+            }
+            vocabulary = updated
+            vocabVersion++
+        }
+    }
+
     fun importWordList(uri: Uri, korean: Boolean) = runLibraryTask("Importing word list…") {
         val snap = anki.snapshot
         val updated = withContext(Dispatchers.IO) {
@@ -538,6 +551,23 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
         if (book.options == options) return
         runLibraryTask("Updating reading options…") {
             withContext(Dispatchers.IO) { applyOptions(book.id, options) }
+        }
+    }
+
+    fun deleteBook(book: ImportedBook) {
+        runLibraryTask("Removing book…") {
+            withContext(Dispatchers.IO) {
+                synchronized(sessionLock) {
+                    if (cachedSessionKey == book.positionKey) {
+                        runCatching { cachedSession?.reader?.close() }
+                        cachedSession = null
+                        cachedSessionKey = null
+                    }
+                }
+                storage.delete(book)
+            }
+            books = books.filterNot { it.id == book.id }
+            places = places - book.id
         }
     }
 

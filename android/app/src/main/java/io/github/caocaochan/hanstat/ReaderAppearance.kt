@@ -269,14 +269,36 @@ internal fun ReadingAppearancePanel(
         onValueChange = { size.value = it },
         onValueChangeFinished = { onLayout(layout.copy(fontSize = size.value)) },
     )
-    Row(horizontalArrangement = Arrangement.spacedBy(9.dp)) {
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         FilterChip(!layout.continuousScroll, { onLayout(layout.copy(continuousScroll = false)) }, { Text("Pages") })
         FilterChip(layout.continuousScroll, { onLayout(layout.copy(continuousScroll = true, vertical = false)) }, { Text("Continuous scroll") })
     }
-    Row(horizontalArrangement = Arrangement.spacedBy(9.dp)) {
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         FilterChip(!layout.vertical, { onLayout(layout.copy(vertical = false)) }, { Text("Horizontal") })
         FilterChip(layout.vertical, { onLayout(layout.copy(vertical = true, continuousScroll = false)) }, { Text("Vertical") })
     }
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        YeduDropdown(
+            label = "Typeface",
+            options = ReaderFont.entries.map { it.title },
+            selected = layout.font.title,
+            onSelect = { label -> onLayout(layout.copy(font = ReaderFont.entries.first { it.title == label })) },
+            modifier = Modifier.weight(1f),
+        )
+        YeduDropdown(
+            label = "Spacing",
+            options = ReaderSpacing.entries.map { it.title },
+            selected = layout.spacing.title,
+            onSelect = { label -> onLayout(layout.copy(spacing = ReaderSpacing.entries.first { it.title == label })) },
+            modifier = Modifier.weight(1f),
+        )
+    }
+    YeduDropdown(
+        label = "Margins",
+        options = ReaderMargins.entries.map { it.title },
+        selected = layout.margins.title,
+        onSelect = { label -> onLayout(layout.copy(margins = ReaderMargins.entries.first { it.title == label })) },
+    )
     ReaderSwitch(
         "Two pages on wide screens",
         layout.spread,
@@ -285,16 +307,7 @@ internal fun ReadingAppearancePanel(
     )
     ReaderSwitch("Show pronunciation guides", layout.showRuby, { onLayout(layout.copy(showRuby = it)) })
     ReaderSwitch("Tap blank space to show or hide controls", tapToToggle, onTapToToggle)
-    ActionRow("Page colours", theme.title, Glyph.Layout, onTheme)
-    AnalysisChoices("Typeface", ReaderFont.entries.map { it.title }, layout.font.title) { label ->
-        onLayout(layout.copy(font = ReaderFont.entries.first { it.title == label }))
-    }
-    AnalysisChoices("Spacing", ReaderSpacing.entries.map { it.title }, layout.spacing.title) { label ->
-        onLayout(layout.copy(spacing = ReaderSpacing.entries.first { it.title == label }))
-    }
-    AnalysisChoices("Margins", ReaderMargins.entries.map { it.title }, layout.margins.title) { label ->
-        onLayout(layout.copy(margins = ReaderMargins.entries.first { it.title == label }))
-    }
+    ActionRow("Page colours", theme.title, Glyph.Layout, onClick = onTheme)
 }
 
 @Composable

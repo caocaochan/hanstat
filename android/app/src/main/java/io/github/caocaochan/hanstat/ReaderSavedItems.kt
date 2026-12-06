@@ -281,6 +281,9 @@ internal fun ReaderSavedItemsList(
     OutlinedTextField(
         query, onQuery, Modifier.fillMaxWidth(), singleLine = true,
         label = { Text("Search saved items") },
+        trailingIcon = if (query.isNotEmpty()) {
+            { GlyphButton(Glyph.Close, "Clear search") { onQuery("") } }
+        } else null,
     )
     val term = query.trim()
     val matching = items.asReversed().filter { item ->

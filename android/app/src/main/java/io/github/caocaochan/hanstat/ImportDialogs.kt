@@ -2,10 +2,8 @@ package io.github.caocaochan.hanstat
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -13,7 +11,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 
 @Composable
@@ -30,20 +27,31 @@ internal fun BookOptionsDialog(
         title = { Text(if (existingOptions == null) "Add book" else "Reading options") },
         onDismissRequest = onCancel,
         text = {
-            Column(
-                Modifier.heightIn(max = 430.dp).verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                Text(filename)
-                AnalysisChoices("Language", ImportLanguage.entries.map { it.label }, language.label) { label ->
-                    language = ImportLanguage.entries.first { it.label == label }
-                }
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text(filename, color = LocalYedu.current.muted, style = MaterialTheme.typography.bodySmall)
+                YeduDropdown(
+                    label = "Language",
+                    options = ImportLanguage.entries.map { it.label },
+                    selected = language.label,
+                    onSelect = { label ->
+                        language = ImportLanguage.entries.first { it.label == label }
+                    },
+                )
                 if (format == ImportFormat.TXT) {
-                    AnalysisChoices("Text encoding", ImportEncoding.entries.map { it.label }, encoding.label) { label ->
-                        encoding = ImportEncoding.entries.first { it.label == label }
-                    }
+                    YeduDropdown(
+                        label = "Text encoding",
+                        options = ImportEncoding.entries.map { it.label },
+                        selected = encoding.label,
+                        onSelect = { label ->
+                            encoding = ImportEncoding.entries.first { it.label == label }
+                        },
+                    )
                     if (existingOptions != null && encoding != existingOptions.encoding) {
-                        Text("Each encoding keeps its own reading position and saved passages.", color = LocalYedu.current.muted)
+                        Text(
+                            "Each encoding keeps its own reading position and saved passages.",
+                            color = LocalYedu.current.muted,
+                            style = MaterialTheme.typography.bodySmall,
+                        )
                     }
                 }
             }

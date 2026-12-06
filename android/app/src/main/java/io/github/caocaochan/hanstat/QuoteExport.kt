@@ -167,16 +167,25 @@ internal fun QuoteExportPanel(
         AnalysisChoices("Text direction", QuoteDirection.entries.map { it.label }, options.direction.label) { label ->
             changeOptions(options.copy(direction = QuoteDirection.entries.first { it.label == label }))
         }
-        AnalysisChoices("Card theme", QuoteTheme.entries.map { it.label }, options.theme.label) { label ->
-            changeOptions(options.copy(theme = QuoteTheme.entries.first { it.label == label }))
-        }
+        YeduDropdown(
+            label = "Card theme",
+            options = QuoteTheme.entries.map { it.label },
+            selected = options.theme.label,
+            onSelect = { label -> changeOptions(options.copy(theme = QuoteTheme.entries.first { it.label == label })) },
+        )
         val fonts = ReaderFont.entries.map { it.title }
-        AnalysisChoices("Quote font", listOf("Reader font") + fonts, options.font?.title ?: "Reader font") { label ->
-            changeOptions(options.copy(font = ReaderFont.entries.firstOrNull { it.title == label }))
-        }
-        AnalysisChoices("Book title font", fonts, options.titleFont.title) { label ->
-            changeOptions(options.copy(titleFont = ReaderFont.entries.first { it.title == label }))
-        }
+        YeduDropdown(
+            label = "Quote font",
+            options = listOf("Reader font") + fonts,
+            selected = options.font?.title ?: "Reader font",
+            onSelect = { label -> changeOptions(options.copy(font = ReaderFont.entries.firstOrNull { it.title == label })) },
+        )
+        YeduDropdown(
+            label = "Book title font",
+            options = fonts,
+            selected = options.titleFont.title,
+            onSelect = { label -> changeOptions(options.copy(titleFont = ReaderFont.entries.first { it.title == label })) },
+        )
         AnalysisCheckRow("Include chapter title", null, options.showChapter) { changeOptions(options.copy(showChapter = it)) }
     }
     val bitmap = current?.bitmap

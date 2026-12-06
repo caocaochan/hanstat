@@ -603,6 +603,11 @@ fn reader_text_selection() {
     assert_eq!(r.selection, selected);
     let menu = r.text_menu.unwrap();
     assert_eq!(menu.position, right_text);
+    assert!(
+        shown_text(&d)
+            .iter()
+            .any(|label| label.contains("Save passage"))
+    );
     let spot = menu.target.unwrap();
     assert_eq!((spot.spine, spot.src), (0, right_sentence.start));
     let copy = r.probe.text_menu[0].unwrap().center();

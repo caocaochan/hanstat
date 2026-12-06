@@ -48,6 +48,9 @@ internal fun ShelfToolsPreview(
     columns: Set<ShelfColumn>,
     onSort: (ShelfSort) -> Unit,
     onColumns: (ShelfColumn, Boolean) -> Unit,
+    showSampleBooks: Boolean,
+    hasImportedBooks: Boolean,
+    onShowSampleBooks: (Boolean) -> Unit,
     largeShelf: Boolean,
     loadingSamples: Boolean,
     onLargeShelf: (Boolean) -> Unit,
@@ -58,6 +61,14 @@ internal fun ShelfToolsPreview(
         ActionRow("Collection", "Compare Chinese and Korean shelves", Glyph.Books) { onOpen(LibraryTool.Collection) }
         ActionRow("Catalogues", "Browse sample readings and import them", Glyph.Search) { onOpen(LibraryTool.Catalogues) }
         ActionRow("Book audio", "Audio packages and downloads", Glyph.Play) { onOpen(LibraryTool.Audio) }
+        if (hasImportedBooks) {
+            AnalysisCheckRow(
+                "Show sample books",
+                "Include the 3 built-in preview books in Library and Home",
+                showSampleBooks,
+                onShowSampleBooks,
+            )
+        }
         AnalysisCheckRow(
             "Include large sample shelf",
             if (loadingSamples) "Preparing sample books…" else "$LargeShelfSize books including a large volume",
@@ -65,9 +76,12 @@ internal fun ShelfToolsPreview(
             onLargeShelf,
         )
         HorizontalDivider()
-        AnalysisChoices("Sort books", ShelfSort.entries.map { it.label }, sort.label) { label ->
-            onSort(ShelfSort.entries.first { it.label == label })
-        }
+        YeduDropdown(
+            label = "Sort books",
+            options = ShelfSort.entries.map { it.label },
+            selected = sort.label,
+            onSelect = { label -> onSort(ShelfSort.entries.first { it.label == label }) },
+        )
         SectionHeading("Shelf columns")
         ShelfColumn.entries.forEach { column ->
             AnalysisCheckRow(column.label, null, column in columns) { enabled -> onColumns(column, enabled) }
@@ -354,9 +368,15 @@ internal fun BookAudioPreview(books: List<LibraryBook>) {
         when (step) {
             AudioPreviewStep.Library -> {
                 SectionHeading("Downloads and packages")
-                if (books.size > 8) ActionRow("Choose a book", book?.title, Glyph.Books) { pickingBook = true }
-                else FlowRow(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-                    books.forEach { item -> FilterChip(item.id == bookId, { bookId = item.id }, { Text(item.title) }) }
+                if (books.size > 12) {
+                    ActionRow("Choose a book", book?.title, Glyph.Books) { pickingBook = true }
+                } else if (books.isNotEmpty()) {
+                    YeduDropdown(
+                        label = "Book",
+                        options = books.map { it.title },
+                        selected = book?.title.orEmpty(),
+                        onSelect = { title -> books.firstOrNull { it.title == title }?.let { bookId = it.id } },
+                    )
                 }
                 if (book != null) {
                     if (book.id in downloaded) {

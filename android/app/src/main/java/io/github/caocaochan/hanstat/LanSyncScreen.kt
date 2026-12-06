@@ -5,15 +5,20 @@ import android.content.pm.PackageManager
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -24,6 +29,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
@@ -183,59 +189,71 @@ private fun ReviewTransfer(
         ) {
             if (remote.isNotEmpty()) item { SectionHeading("Receive from desktop") }
             items(remote, key = { "receive/${it.id}" }) { offer ->
+                val p = LocalYedu.current
+                val cardShape = RoundedCornerShape(14.dp)
                 val selection = incoming.getValue(offer.id)
                 val localPosition = places[offer.id]?.portable
                 val comparison = offer.place?.let { comparePlaces(localPosition, it) }
                 val hasBook = offer.id in installed
-                Text(offer.title)
-                if (offer.bytes != null && !hasBook) {
-                    AnalysisCheckRow("Book file", null, selection.file) { checked ->
-                        incoming = incoming + (offer.id to selection.copy(
-                            file = checked,
-                            place = checked && selection.place,
-                            options = checked && selection.options,
-                            shelf = checked && selection.shelf,
-                        ))
-                    }
-                }
-                if ((hasBook || selection.file) && offer.shelf != null) {
-                    val shelfDetail = listOfNotNull(
-                        offer.shelf.series?.takeIf(String::isNotBlank)?.let { "Series: $it" },
-                        if (offer.shelf.read == true) "Marked read" else null,
-                    ).joinToString(" · ").ifEmpty { null }
-                    AnalysisCheckRow("Shelf metadata", shelfDetail, selection.shelf) { checked ->
-                        incoming = incoming + (offer.id to selection.copy(shelf = checked))
-                    }
-                }
-                if (!offer.savedItems.isNullOrEmpty()) {
-                    AnalysisCheckRow(
-                        "Saved passages & notes",
-                        "${offer.savedItems.size} item${if (offer.savedItems.size == 1) "" else "s"}",
-                        selection.savedItems,
-                    ) { checked ->
-                        incoming = incoming + (offer.id to selection.copy(savedItems = checked))
-                    }
-                }
-                if ((hasBook || selection.file) && offer.options != null) {
-                    AnalysisCheckRow("Reading options", null, selection.options) { checked ->
-                        incoming = incoming + (offer.id to selection.copy(options = checked))
-                    }
-                }
-                if ((hasBook || selection.file) && offer.place != null) {
-                    if (comparison == LanPlaceChange.Older) {
-                        Text("Phone already has a newer position.", color = LocalYedu.current.muted)
-                    } else {
-                        val detail = if (comparison == LanPlaceChange.Conflict && localPosition != null) {
-                            "Both devices moved. Phone chapter ${localPosition.position.spine + 1u}, desktop chapter ${offer.place.position.spine + 1u}."
-                        } else offer.place.passage?.chapter ?: "Chapter ${offer.place.position.spine + 1u}"
-                        AnalysisCheckRow(
-                            if (comparison == LanPlaceChange.Conflict) "Use desktop position" else "Reading position",
-                            detail, selection.place,
-                        ) { checked ->
-                            incoming = incoming + (offer.id to selection.copy(place = checked))
+                Column(
+                    Modifier
+                        .fillMaxWidth()
+                        .clip(cardShape)
+                        .background(p.mantle)
+                        .border(1.dp, p.border.copy(alpha = 0.6f), cardShape)
+                        .padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    Text(offer.title, style = MaterialTheme.typography.titleSmall)
+                    if (offer.bytes != null && !hasBook) {
+                        AnalysisCheckRow("Book file", null, selection.file) { checked ->
+                            incoming = incoming + (offer.id to selection.copy(
+                                file = checked,
+                                place = checked && selection.place,
+                                options = checked && selection.options,
+                                shelf = checked && selection.shelf,
+                            ))
                         }
-                        offer.place.passage?.excerpt?.takeIf(String::isNotBlank)?.let {
-                            Text(it, color = LocalYedu.current.muted)
+                    }
+                    if ((hasBook || selection.file) && offer.shelf != null) {
+                        val shelfDetail = listOfNotNull(
+                            offer.shelf.series?.takeIf(String::isNotBlank)?.let { "Series: $it" },
+                            if (offer.shelf.read == true) "Marked read" else null,
+                        ).joinToString(" · ").ifEmpty { null }
+                        AnalysisCheckRow("Shelf metadata", shelfDetail, selection.shelf) { checked ->
+                            incoming = incoming + (offer.id to selection.copy(shelf = checked))
+                        }
+                    }
+                    if (!offer.savedItems.isNullOrEmpty()) {
+                        AnalysisCheckRow(
+                            "Saved passages & notes",
+                            "${offer.savedItems.size} item${if (offer.savedItems.size == 1) "" else "s"}",
+                            selection.savedItems,
+                        ) { checked ->
+                            incoming = incoming + (offer.id to selection.copy(savedItems = checked))
+                        }
+                    }
+                    if ((hasBook || selection.file) && offer.options != null) {
+                        AnalysisCheckRow("Reading options", null, selection.options) { checked ->
+                            incoming = incoming + (offer.id to selection.copy(options = checked))
+                        }
+                    }
+                    if ((hasBook || selection.file) && offer.place != null) {
+                        if (comparison == LanPlaceChange.Older) {
+                            Text("Phone already has a newer position.", color = p.muted)
+                        } else {
+                            val detail = if (comparison == LanPlaceChange.Conflict && localPosition != null) {
+                                "Both devices moved. Phone chapter ${localPosition.position.spine + 1u}, desktop chapter ${offer.place.position.spine + 1u}."
+                            } else offer.place.passage?.chapter ?: "Chapter ${offer.place.position.spine + 1u}"
+                            AnalysisCheckRow(
+                                if (comparison == LanPlaceChange.Conflict) "Use desktop position" else "Reading position",
+                                detail, selection.place,
+                            ) { checked ->
+                                incoming = incoming + (offer.id to selection.copy(place = checked))
+                            }
+                            offer.place.passage?.excerpt?.takeIf(String::isNotBlank)?.let {
+                                Text(it, color = p.muted, style = MaterialTheme.typography.bodySmall)
+                            }
                         }
                     }
                 }
@@ -244,7 +262,12 @@ private fun ReviewTransfer(
                 item(key = "receive-settings") {
                     SectionHeading("Receive settings from desktop")
                     remoteSettings.direction?.let { dir ->
-                        val detail = "${if (dir.vertical) "Vertical" else "Horizontal"} · ${if (dir.spread) "Two-page spreads" else "Single page"}"
+                        val detail = when {
+                            dir.continuousScroll -> "Continuous scroll"
+                            dir.vertical -> "Vertical · Single page"
+                            dir.spread -> "Horizontal · Two-page spreads"
+                            else -> "Horizontal · Single page"
+                        }
                         AnalysisCheckRow("Reading direction", detail, incomingSettings.direction) { checked ->
                             incomingSettings = incomingSettings.copy(direction = checked)
                             if (checked) outgoingSettings = outgoingSettings.copy(direction = false)
@@ -304,36 +327,48 @@ private fun ReviewTransfer(
             }
             if (local.isNotEmpty()) item { SectionHeading("Offer to desktop") }
             items(local, key = { "offer/${it.id}" }) { book ->
+                val p = LocalYedu.current
+                val cardShape = RoundedCornerShape(14.dp)
                 val selection = outgoing[book.id] ?: LanChoice(book.id)
                 val conflict = incoming[book.id]?.place == true
-                Text(book.title)
-                AnalysisCheckRow("Book file", null, selection.file) { checked ->
-                    outgoing = outgoing + (book.id to selection.copy(file = checked))
-                }
-                if (incoming[book.id]?.shelf != true) {
-                    val shelfDetail = book.series.takeIf(String::isNotBlank)?.let { "Series: $it" }
-                    AnalysisCheckRow("Shelf metadata", shelfDetail, selection.shelf) { checked ->
-                        outgoing = outgoing + (book.id to selection.copy(shelf = checked))
+                Column(
+                    Modifier
+                        .fillMaxWidth()
+                        .clip(cardShape)
+                        .background(p.mantle)
+                        .border(1.dp, p.border.copy(alpha = 0.6f), cardShape)
+                        .padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    Text(book.title, style = MaterialTheme.typography.titleSmall)
+                    AnalysisCheckRow("Book file", null, selection.file) { checked ->
+                        outgoing = outgoing + (book.id to selection.copy(file = checked))
                     }
-                }
-                if (places.containsKey(book.id) && !conflict) {
-                    AnalysisCheckRow("Reading position", null, selection.place) { checked ->
-                        outgoing = outgoing + (book.id to selection.copy(place = checked))
+                    if (incoming[book.id]?.shelf != true) {
+                        val shelfDetail = book.series.takeIf(String::isNotBlank)?.let { "Series: $it" }
+                        AnalysisCheckRow("Shelf metadata", shelfDetail, selection.shelf) { checked ->
+                            outgoing = outgoing + (book.id to selection.copy(shelf = checked))
+                        }
                     }
-                }
-                val savedCount = localSavedCounts[book.id] ?: 0
-                if (savedCount > 0) {
-                    AnalysisCheckRow(
-                        "Saved passages & notes",
-                        "$savedCount item${if (savedCount == 1) "" else "s"}",
-                        selection.savedItems,
-                    ) { checked ->
-                        outgoing = outgoing + (book.id to selection.copy(savedItems = checked))
+                    if (places.containsKey(book.id) && !conflict) {
+                        AnalysisCheckRow("Reading position", null, selection.place) { checked ->
+                            outgoing = outgoing + (book.id to selection.copy(place = checked))
+                        }
                     }
-                }
-                if (incoming[book.id]?.options != true) {
-                    AnalysisCheckRow("Reading options", null, selection.options) { checked ->
-                        outgoing = outgoing + (book.id to selection.copy(options = checked))
+                    val savedCount = localSavedCounts[book.id] ?: 0
+                    if (savedCount > 0) {
+                        AnalysisCheckRow(
+                            "Saved passages & notes",
+                            "$savedCount item${if (savedCount == 1) "" else "s"}",
+                            selection.savedItems,
+                        ) { checked ->
+                            outgoing = outgoing + (book.id to selection.copy(savedItems = checked))
+                        }
+                    }
+                    if (incoming[book.id]?.options != true) {
+                        AnalysisCheckRow("Reading options", null, selection.options) { checked ->
+                            outgoing = outgoing + (book.id to selection.copy(options = checked))
+                        }
                     }
                 }
             }

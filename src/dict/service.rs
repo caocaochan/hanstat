@@ -240,13 +240,21 @@ fn worker(
                     if let Some(word) = word.as_ref()
                         && let Some(lemma) = word.lemma.as_deref()
                     {
-                        let result = engine.lookup_korean_lemma(&word.text, lemma, word.len);
+                        let (result, at_word_start) = match engine.lookup_korean_lemma(
+                            &word.text,
+                            lemma,
+                            word.len,
+                            word.back == 0,
+                        ) {
+                            (result, true) => (result, true),
+                            (_, false) => (engine.lookup(&text), false),
+                        };
                         if tx
                             .send(Reply::Lookup {
                                 id,
                                 result,
                                 micros: t.elapsed().as_micros() as u64,
-                                at_word_start: true,
+                                at_word_start,
                             })
                             .is_err()
                         {

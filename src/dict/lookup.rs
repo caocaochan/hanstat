@@ -319,7 +319,12 @@ impl Engine {
         if len == 0 || word.chars().count() < len {
             return None;
         }
-        if len <= self.longest && self.lookup(&word).groups.iter().any(|g| g.matched == len) {
+        let max_len = if word.chars().next().is_some_and(hangul::is_hangul) {
+            self.ko_longest
+        } else {
+            self.longest
+        };
+        if len <= max_len && self.lookup(&word).groups.iter().any(|g| g.matched == len) {
             return None;
         }
         let mut l = (*self.lookup(text)).clone();
@@ -335,28 +340,62 @@ impl Engine {
         Some(Arc::new(l))
     }
 
-    pub fn lookup_korean_lemma(&mut self, text: &str, lemma: &str, len: usize) -> Arc<Lookup> {
+    /// Look up Korean `text` starting at a word analyzed as `lemma` (covering
+    /// `len` characters of `text`). When no dictionary has `lemma` and
+    /// `allow_unlisted` is set, inserts an unlisted entry for `lemma` spanning
+    /// `len` characters (so the whole word is highlighted and can be marked
+    /// known, forced as a name, or added to Anki). Returns `(lookup, matched)`,
+    /// where `matched` is true if `lemma` was found or inserted as unlisted.
+    pub fn lookup_korean_lemma(
+        &mut self,
+        text: &str,
+        lemma: &str,
+        len: usize,
+        allow_unlisted: bool,
+    ) -> (Arc<Lookup>, bool) {
         let surface = self.lookup(text);
         let mut result = (*surface).clone();
         if result.groups.iter().any(|g| g.headword == lemma) {
             // Existing matches carry the deinflection trace from the source.
             result.groups.sort_by_key(|g| g.headword != lemma);
-        } else {
-            let dictionary = self.lookup(lemma);
-            let mut matching: Vec<_> = dictionary
-                .groups
-                .iter()
-                .filter(|g| g.headword == lemma)
-                .cloned()
-                .map(|mut g| {
-                    g.matched = len;
-                    g
-                })
-                .collect();
+            return (Arc::new(result), true);
+        }
+        let dictionary = self.lookup(lemma);
+        let mut matching: Vec<_> = dictionary
+            .groups
+            .iter()
+            .filter(|g| g.headword == lemma)
+            .cloned()
+            .map(|mut g| {
+                g.matched = len;
+                g
+            })
+            .collect();
+        if !matching.is_empty() {
+            if result.text.chars().count() < len {
+                result.text = text.chars().take(len).collect();
+            }
             matching.append(&mut result.groups);
             result.groups = matching;
+            return (Arc::new(result), true);
         }
-        Arc::new(result)
+        if allow_unlisted && len > 0 && !lemma.is_empty() {
+            if result.text.chars().count() < len {
+                result.text = text.chars().take(len).collect();
+            }
+            let mut unlisted = Group::unlisted(lemma);
+            unlisted.matched = len;
+            unlisted.freqs = self.freqs(lemma, "");
+            unlisted.pron = self.pron(lemma);
+            let at = result
+                .groups
+                .iter()
+                .position(|g| g.matched < len)
+                .unwrap_or(result.groups.len());
+            result.groups.insert(at, unlisted);
+            return (Arc::new(result), true);
+        }
+        (Arc::new(result), false)
     }
 
     /// `result`, the lookup of `text`, with the listed words written apart

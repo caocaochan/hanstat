@@ -203,14 +203,14 @@ private fun RealBookAnalysisScreen(
                 }
                 item {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        Metric(current.totalCharacters.toString(), "Characters", Modifier.weight(1f))
-                        Metric(current.uniqueCharacters.toString(), "Unique chars", Modifier.weight(1f))
+                        Metric(formatCount(current.totalCharacters.toInt()), "Characters", Modifier.weight(1f))
+                        Metric(formatCount(current.uniqueCharacters.toInt()), "Unique chars", Modifier.weight(1f))
                     }
                 }
                 item {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        Metric(current.totalWords.toString(), "Total words", Modifier.weight(1f))
-                        Metric(current.uniqueWords.toString(), "Unique words", Modifier.weight(1f))
+                        Metric(formatCount(current.totalWords.toInt()), "Total words", Modifier.weight(1f))
+                        Metric(formatCount(current.uniqueWords.toInt()), "Unique words", Modifier.weight(1f))
                     }
                 }
                 item {
@@ -218,9 +218,9 @@ private fun RealBookAnalysisScreen(
                     val knownOcc = current.knownWordOccurrences.toInt()
                     val fraction = if (totalW > 0) knownOcc.toFloat() / totalW else 0f
                     val pct = (fraction * 100f).roundToInt()
-                    Text("$pct% word coverage ($knownOcc of $totalW occurrences known)", style = MaterialTheme.typography.titleSmall)
+                    Text("$pct% word coverage (${formatCount(knownOcc)} of ${formatCount(totalW)} occurrences known)", style = MaterialTheme.typography.titleSmall)
                     Text(
-                        "${current.knownUniqueWords} of ${current.uniqueWords} unique words known",
+                        "${formatCount(current.knownUniqueWords.toInt())} of ${formatCount(current.uniqueWords.toInt())} unique words known",
                         color = p.muted,
                         style = MaterialTheme.typography.bodySmall,
                     )
@@ -248,7 +248,7 @@ private fun RealBookAnalysisScreen(
                 val matches = if (term.isEmpty()) current.characters else current.characters.filter { it.character.contains(term) }
                 if (matches.isEmpty()) item { Text("No matching characters", color = p.muted) }
                 items(matches, key = { it.character }) { row ->
-                    AnalysisCountRow(row.character, row.count.toString())
+                    AnalysisCountRow(row.character, formatCount(row.count.toInt()))
                 }
             }
 
@@ -265,7 +265,7 @@ private fun RealBookAnalysisScreen(
                         row.status == WordKnowledgeStatus.ANKI_YOUNG ||
                         row.status == WordKnowledgeStatus.ANKI_MATURE
                     val subtitle = buildList {
-                        add("${row.count}×")
+                        add("${formatCount(row.count.toInt())}×")
                         addAll(row.badges)
                         when (row.status) {
                             WordKnowledgeStatus.ANKI_MATURE -> add("Anki Mature")
@@ -294,7 +294,7 @@ private fun RealBookAnalysisScreen(
                     val spine = section.spine.toInt()
                     AnalysisCheckRow(
                         title = section.title,
-                        detail = "${section.characters} characters · ${section.words} words",
+                        detail = "${formatCount(section.characters.toInt())} characters · ${formatCount(section.words.toInt())} words",
                         checked = spine !in excluded,
                     ) { checked ->
                         excluded = if (checked) excluded.filter { it != spine }.toIntArray() else excluded + spine
@@ -489,7 +489,16 @@ private fun SampleBookAnalysisScreen(
 
 @Composable
 internal fun AnalysisSearch(label: String, text: String, onChange: (String) -> Unit) {
-    OutlinedTextField(text, onChange, Modifier.fillMaxWidth(), singleLine = true, label = { Text(label) })
+    OutlinedTextField(
+        value = text,
+        onValueChange = onChange,
+        modifier = Modifier.fillMaxWidth(),
+        singleLine = true,
+        label = { Text(label) },
+        trailingIcon = if (text.isNotEmpty()) {
+            { GlyphButton(Glyph.Close, "Clear") { onChange("") } }
+        } else null,
+    )
 }
 
 @Composable

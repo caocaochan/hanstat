@@ -1241,7 +1241,8 @@ impl Popup {
                 let lemma = w.lemma;
                 let w = w.range;
                 let len = (w.end - w.start) as usize;
-                let text = scan_text(chars, w.start as usize, self.scan_len.max(len));
+                let word_scan = self.scan_len_at(chars, w.start as usize).max(len);
+                let text = scan_text(chars, w.start as usize, word_scan);
                 let back = (spot.src - w.start) as usize;
                 (
                     w.start,

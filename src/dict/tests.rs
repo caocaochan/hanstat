@@ -568,6 +568,139 @@ fn korean_lookup() {
     std::fs::remove_dir_all(&root).ok();
 }
 
+#[test]
+fn korean_lemma_unlisted_and_inner_syllables() {
+    use super::service::{BookWord, Reply, Service};
+    use std::sync::Arc;
+
+    let root = temp_dir("ko-lemma-unlisted");
+    let terms = serde_json::json!([
+        ["애", "", "", "n", 0, ["child"], 1, ""],
+        ["박", "", "", "n", 0, ["gourd"], 2, ""],
+        ["서", "", "", "n", 0, ["west"], 3, ""],
+        ["먹다", "", "", "v", 0, ["to eat"], 4, ""],
+    ]);
+    let ko_zip = root.join("ko.zip");
+    let terms_json = terms.to_string();
+    make_zip(
+        &ko_zip,
+        &[
+            (
+                "index.json",
+                br#"{"title":"KO","revision":"1","format":3,"sourceLanguage":"ko"}"#,
+            ),
+            ("term_bank_1.json", terms_json.as_bytes()),
+        ],
+    );
+    import_as(&root, &ko_zip, "000000000000000a");
+    save_manifest(&root, &["000000000000000a"]);
+
+    let (mut e, errors) = Engine::load(&root, None);
+    assert!(errors.is_empty(), "{errors:?}");
+
+    // Unlisted Korean lemma with a shorter dictionary prefix (애 in 애들):
+    // unlisted entry goes first spanning the full word, keeping 애 below.
+    let (r, matched) = e.lookup_korean_lemma("애들 중에", "애들", 2, true);
+    assert!(matched);
+    assert_eq!(r.groups.len(), 2);
+    assert_eq!(r.groups[0].headword, "애들");
+    assert_eq!(r.groups[0].matched, 2);
+    assert!(r.groups[0].is_unlisted());
+    assert_eq!(r.groups[1].headword, "애");
+    assert_eq!(r.groups[1].matched, 1);
+
+    // Unlisted Korean lemma with no dictionary match at all still opens.
+    let (r, matched) = e.lookup_korean_lemma("초딩이", "초딩", 2, true);
+    assert!(matched);
+    assert_eq!(r.groups.len(), 1);
+    assert_eq!(r.groups[0].headword, "초딩");
+    assert_eq!(r.groups[0].matched, 2);
+    assert!(r.groups[0].is_unlisted());
+
+    // Inside an unlisted Korean word (allow_unlisted = false): don't claim match.
+    let (_, matched) = e.lookup_korean_lemma("박서은", "박서은", 3, false);
+    assert!(!matched);
+
+    // Listed Korean lemma via surface deinflection preserves trace & matched span.
+    let (r, matched) = e.lookup_korean_lemma("먹었어요", "먹다", 1, false);
+    assert!(matched);
+    assert_eq!(r.groups[0].headword, "먹다");
+    assert_eq!(r.groups[0].matched, 4);
+    assert!(!r.groups[0].is_unlisted());
+
+    // Service integration: back == 0 on unlisted word shows whole unlisted word;
+    // back > 0 on unlisted word looks up from the hovered syllable; back > 0 on
+    // a listed word snaps to the word start.
+    let mut svc = Service::start(root.clone(), None, Arc::new(|| {}));
+    let recv_lookup = |svc: &Service, want: u64| -> (Arc<super::lookup::Lookup>, bool) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            if let Some(Reply::Lookup {
+                id,
+                result,
+                at_word_start,
+                ..
+            }) = svc.try_recv()
+                && id == want
+            {
+                return (result, at_word_start);
+            }
+            assert!(std::time::Instant::now() < deadline, "lookup timed out");
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+    };
+
+    let id = svc.lookup_word(
+        "박서은 모르는".into(),
+        Some(BookWord {
+            text: "박서은 모르는".into(),
+            len: 3,
+            back: 0,
+            lemma: Some("박서은".into()),
+        }),
+        None,
+    );
+    let (res, at_start) = recv_lookup(&svc, id);
+    assert!(at_start);
+    assert_eq!(res.groups[0].headword, "박서은");
+    assert_eq!(res.groups[0].matched, 3);
+    assert!(res.groups[0].is_unlisted());
+    assert_eq!(res.groups[1].headword, "박");
+
+    let id = svc.lookup_word(
+        "서은 모르는".into(),
+        Some(BookWord {
+            text: "박서은 모르는".into(),
+            len: 3,
+            back: 1,
+            lemma: Some("박서은".into()),
+        }),
+        None,
+    );
+    let (res, at_start) = recv_lookup(&svc, id);
+    assert!(!at_start);
+    assert_eq!(res.groups[0].headword, "서");
+    assert_eq!(res.groups[0].matched, 1);
+
+    let id = svc.lookup_word(
+        "었어요".into(),
+        Some(BookWord {
+            text: "먹었어요".into(),
+            len: 1,
+            back: 1,
+            lemma: Some("먹다".into()),
+        }),
+        None,
+    );
+    let (res, at_start) = recv_lookup(&svc, id);
+    assert!(at_start);
+    assert_eq!(res.groups[0].headword, "먹다");
+    assert_eq!(res.groups[0].matched, 4);
+
+    drop(svc);
+    std::fs::remove_dir_all(&root).ok();
+}
+
 /// The real KRDICT KO-EN zip from `HANSTAT_KO_DICTS` (skipped without it):
 /// common inflected forms find their headword first.
 #[test]

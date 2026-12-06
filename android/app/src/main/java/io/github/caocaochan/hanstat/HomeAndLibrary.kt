@@ -20,9 +20,11 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
@@ -175,6 +177,7 @@ internal fun LibraryScreen(
     sort: ShelfSort,
     columns: Set<ShelfColumn>,
     series: Map<String, String>,
+    onSort: (ShelfSort) -> Unit,
     onBook: (LibraryBook) -> Unit,
 ) {
     val p = LocalYedu.current
@@ -190,16 +193,28 @@ internal fun LibraryScreen(
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         item {
-            OutlinedTextField(
-                query, { query = it }, Modifier.fillMaxWidth(),
-                placeholder = { Text("Search books") }, singleLine = true,
-                leadingIcon = { Symbol(Glyph.Search, p.muted, 18) }, shape = RoundedCornerShape(14.dp),
-            )
-            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                FilterChip(language == null, { language = null }, { Text("All books") })
-                BookLanguage.entries.forEach { option ->
-                    FilterChip(language == option, { language = option }, { Text(option.label) })
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                OutlinedTextField(
+                    query, { query = it }, Modifier.fillMaxWidth(),
+                    placeholder = { Text("Search books") }, singleLine = true,
+                    leadingIcon = { Symbol(Glyph.Search, p.muted, 18) },
+                    trailingIcon = if (query.isNotEmpty()) {
+                        { GlyphButton(Glyph.Close, "Clear search") { query = "" } }
+                    } else null,
+                    shape = RoundedCornerShape(14.dp),
+                )
+                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilterChip(language == null, { language = null }, { Text("All books") })
+                    BookLanguage.entries.forEach { option ->
+                        FilterChip(language == option, { language = option }, { Text(option.label) })
+                    }
                 }
+                YeduDropdown(
+                    label = "Sort by",
+                    options = ShelfSort.entries.map { it.label },
+                    selected = sort.label,
+                    onSelect = { label -> onSort(ShelfSort.entries.first { it.label == label }) },
+                )
             }
         }
         val visible = matches?.takeIf { it.first == filter }?.second
@@ -262,10 +277,12 @@ internal fun BookScreen(
     onAnalysis: () -> Unit,
     onRead: () -> Unit,
     onOptions: () -> Unit,
+    onDelete: (() -> Unit)? = null,
 ) {
     val p = LocalYedu.current
     var editingSeries by rememberSaveable(book.id) { mutableStateOf(false) }
     var seriesDraft by rememberSaveable(book.id) { mutableStateOf("") }
+    var confirmingDelete by rememberSaveable(book.id) { mutableStateOf(false) }
     LazyColumn(contentPadding = PaddingValues(22.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
         item {
             Row(horizontalArrangement = Arrangement.spacedBy(18.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -308,7 +325,30 @@ internal fun BookScreen(
             }
         }
         book.imported?.let { imported ->
-            item { ActionRow("Reading options", imported.filename, Glyph.Settings, onOptions) }
+            item { ActionRow("Reading options", imported.filename, Glyph.Settings, onClick = onOptions) }
+            if (onDelete != null) {
+                item {
+                    HorizontalDivider(color = p.border.copy(alpha = 0.5f))
+                    TextButton(onClick = { confirmingDelete = true }) {
+                        Text("Remove from library", color = p.red)
+                    }
+                }
+            }
         }
+    }
+    if (confirmingDelete && onDelete != null) {
+        AlertDialog(
+            onDismissRequest = { confirmingDelete = false },
+            title = { Text("Remove book?") },
+            text = { Text("“${book.title}” and its local copy will be removed from this phone. Reading history totals stay intact.") },
+            confirmButton = {
+                TextButton(onClick = { confirmingDelete = false; onDelete() }) {
+                    Text("Remove", color = p.red)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmingDelete = false }) { Text("Cancel") }
+            },
+        )
     }
 }

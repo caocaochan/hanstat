@@ -216,6 +216,11 @@ internal class PrivateLibrary(context: Context) {
         return updated
     }
 
+    fun delete(book: ImportedBook) {
+        book.directory.deleteRecursively()
+        places.edit { remove(book.positionKey) }
+    }
+
     private suspend fun copyBook(from: InputStream, format: ImportFormat, target: File): String {
         val digest = MessageDigest.getInstance("SHA-256")
         val limit = format.maxMiB.toLong() * 1024 * 1024

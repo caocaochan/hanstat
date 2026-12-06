@@ -136,6 +136,19 @@ internal class VocabularyStore(context: Context) {
         updated
     }
 
+    fun setLevels(kind: CurriculumKind, levels: Set<Int>): VocabularyState = synchronized(lock) {
+        val cur = load()
+        val updated = when (kind) {
+            CurriculumKind.HSK2025 -> cur.copy(hsk2025Levels = levels)
+            CurriculumKind.HSK2021 -> cur.copy(hsk2021Levels = levels)
+            CurriculumKind.HSK2 -> cur.copy(hsk2Levels = levels)
+            CurriculumKind.TOCFL -> cur.copy(tocflLevels = levels)
+            CurriculumKind.KOREAN -> cur.copy(koreanLevels = levels)
+        }
+        save(updated)
+        updated
+    }
+
     fun addWordList(name: String, korean: Boolean, words: List<String>): VocabularyState = synchronized(lock) {
         val cleanName = name.trim().ifEmpty { "Imported list" }
         val cleanWords = words.map(String::trim).filter(String::isNotEmpty).distinct()

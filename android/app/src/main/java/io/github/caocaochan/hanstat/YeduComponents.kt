@@ -19,13 +19,23 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ExposedDropdownMenu
+import androidx.compose.material3.ExposedDropdownMenuAnchorType
+import androidx.compose.material3.ExposedDropdownMenuBox
+import androidx.compose.material3.ExposedDropdownMenuDefaults
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -160,11 +170,18 @@ internal fun ProgressLine(value: Float, color: Color, modifier: Modifier = Modif
 }
 
 @Composable
-internal fun ActionRow(title: String, detail: String? = null, glyph: Glyph? = null, onClick: () -> Unit) {
+internal fun ActionRow(
+    title: String,
+    detail: String? = null,
+    glyph: Glyph? = null,
+    showChevron: Boolean = true,
+    onClick: (() -> Unit)? = null,
+) {
     val p = LocalYedu.current
+    val base = Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
+    val clickableMod = if (onClick != null) base.clickable(role = Role.Button, onClick = onClick) else base
     Row(
-        Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).clickable(role = Role.Button, onClick = onClick)
-            .padding(horizontal = 14.dp, vertical = 13.dp),
+        clickableMod.padding(horizontal = 14.dp, vertical = 13.dp),
         horizontalArrangement = Arrangement.spacedBy(14.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -173,9 +190,73 @@ internal fun ActionRow(title: String, detail: String? = null, glyph: Glyph? = nu
             Text(title, style = MaterialTheme.typography.titleSmall)
             if (detail != null) Text(detail, color = p.muted, style = MaterialTheme.typography.bodySmall)
         }
-        Symbol(Glyph.Next, p.muted, 17)
+        if (showChevron && onClick != null) Symbol(Glyph.Next, p.muted, 17)
     }
 }
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun YeduDropdown(
+    label: String,
+    options: List<String>,
+    selected: String,
+    onSelect: (String) -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+) {
+    val p = LocalYedu.current
+    var expanded by remember { mutableStateOf(false) }
+    ExposedDropdownMenuBox(
+        expanded = expanded && enabled,
+        onExpandedChange = { if (enabled) expanded = it },
+        modifier = modifier.fillMaxWidth(),
+    ) {
+        OutlinedTextField(
+            value = selected,
+            onValueChange = {},
+            readOnly = true,
+            enabled = enabled,
+            singleLine = true,
+            label = { Text(label) },
+            trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = expanded && enabled) },
+            shape = RoundedCornerShape(12.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .menuAnchor(ExposedDropdownMenuAnchorType.PrimaryNotEditable, enabled),
+        )
+        ExposedDropdownMenu(
+            expanded = expanded && enabled,
+            onDismissRequest = { expanded = false },
+            containerColor = p.mantle,
+        ) {
+            options.forEach { option ->
+                val isSelected = option == selected
+                DropdownMenuItem(
+                    text = {
+                        Text(
+                            option,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            color = if (isSelected) p.accent else p.text,
+                        )
+                    },
+                    trailingIcon = if (isSelected) {
+                        { Symbol(Glyph.Check, p.accent, 18) }
+                    } else {
+                        null
+                    },
+                    onClick = {
+                        expanded = false
+                        onSelect(option)
+                    },
+                )
+            }
+        }
+    }
+}
+
+internal fun formatCount(value: Number): String =
+    java.text.NumberFormat.getIntegerInstance().format(value)
 
 @Composable
 internal fun OperationStatus(message: String, failed: Boolean) {

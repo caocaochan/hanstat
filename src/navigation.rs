@@ -80,7 +80,27 @@ pub(super) fn category<T: Copy + Eq + std::hash::Hash>(
     current: &mut T,
     pages: &[(T, &'static str)],
 ) {
-    if ui.available_width() < 670.0 {
+    let font = egui::TextStyle::Button.resolve(ui.style());
+    let text_w = pages
+        .iter()
+        .map(|&(_, label)| {
+            ui.painter()
+                .layout_no_wrap(label.to_owned(), font.clone(), egui::Color32::TRANSPARENT)
+                .size()
+                .x
+        })
+        .fold(0.0_f32, f32::max);
+    let inner_right = 12_i8;
+    let outer_right = 16_i8;
+    let panel_w = (text_w
+        + ui.spacing().button_padding.x * 2.0
+        + ui.spacing().scroll.allocated_width()
+        + f32::from(inner_right)
+        + f32::from(outer_right)
+        + 6.0)
+        .ceil()
+        .max(194.0);
+    if ui.available_width() < panel_w + 476.0 {
         let title = pages.iter().find(|p| p.0 == *current).unwrap().1;
         egui::ComboBox::from_id_salt("category")
             .selected_text(title)
@@ -93,15 +113,15 @@ pub(super) fn category<T: Copy + Eq + std::hash::Hash>(
     } else {
         egui::Panel::left("categories")
             .resizable(false)
-            .default_size(194.0)
+            .exact_size(panel_w)
             .frame(
                 egui::Frame::NONE
                     .inner_margin(egui::Margin {
-                        right: 12,
+                        right: inner_right,
                         ..Default::default()
                     })
                     .outer_margin(egui::Margin {
-                        right: 16,
+                        right: outer_right,
                         ..Default::default()
                     }),
             )

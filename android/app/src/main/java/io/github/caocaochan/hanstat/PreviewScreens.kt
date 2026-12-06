@@ -9,6 +9,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
@@ -29,17 +30,23 @@ internal fun SettingsPreview(
     onDropbox: () -> Unit, onUpdates: () -> Unit, onDetail: (SettingsGroup) -> Unit,
     onCatalogues: () -> Unit,
 ) {
+    val p = LocalYedu.current
+    val liveGroups = listOf(SettingsGroup.Reader, SettingsGroup.Dictionary, SettingsGroup.Goals, SettingsGroup.Shortcuts)
+    val previewGroups = listOf(SettingsGroup.Analysis, SettingsGroup.Voices, SettingsGroup.Storage)
     PreviewPanel {
         SectionHeading("Appearance")
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Appearance.entries.forEach { mode -> FilterChip(appearance == mode, { onAppearance(mode) }, { Text(mode.title) }) }
         }
-        HorizontalDivider()
-        SettingsGroup.entries.forEach { group -> ActionRow(group.title, group.detail) { onDetail(group) } }
-        ActionRow("Catalogues", "Catalogue sources and sample accounts", Glyph.Books, onCatalogues)
-        HorizontalDivider()
-        ActionRow("Sync with desktop", "Books, settings and reading positions", Glyph.Sync, onSync)
-        ActionRow("Sync with Dropbox", "Automatic sync across devices", Glyph.Sync, onDropbox)
-        ActionRow("About & updates", "Check for a new version of 夜读", Glyph.Info, onUpdates)
+        HorizontalDivider(color = p.border.copy(alpha = 0.6f))
+        liveGroups.forEach { group -> ActionRow(group.title, group.detail) { onDetail(group) } }
+        HorizontalDivider(color = p.border.copy(alpha = 0.6f))
+        ActionRow("Sync with desktop", "Books, settings, vocabulary and reading progress", Glyph.Sync, onClick = onSync)
+        ActionRow("About & updates", "Check for a new version of 夜读", Glyph.Info, onClick = onUpdates)
+        HorizontalDivider(color = p.border.copy(alpha = 0.6f))
+        Text("Preview & upcoming", style = MaterialTheme.typography.titleSmall, color = p.muted)
+        ActionRow("Sync with Dropbox", "Preview · Automatic sync across devices", Glyph.Sync, onClick = onDropbox)
+        ActionRow("Catalogues", "Preview · DuChinese, Slow Chinese and 두루책방", Glyph.Books, onClick = onCatalogues)
+        previewGroups.forEach { group -> ActionRow(group.title, "Preview · ${group.detail}") { onDetail(group) } }
     }
 }

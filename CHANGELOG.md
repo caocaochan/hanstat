@@ -1,5 +1,16 @@
 # Changelog
 
+## [2026.12.06.07] - 2026-12-06
+
+### Changed
+
+- **Android interface and library management polish.** Remove imported books from the library on the book details screen, toggle sample books in Settings, and sort the Library with a dropdown. Refreshed the Vocabulary tabs, curriculum level selectors, Anki deck/note-type dropdowns, dictionary management cards, reader dictionary popup header, and LAN sync review options.
+
+### Fixed
+
+- **Desktop UI font size slider and category sidebar.** Wait until pointer release completes before rescaling interface fonts so dragging or clicking the UI font size slider never snaps to a different percentage on release. Widen the left-hand category menu in Settings and Vocabulary to fit the active UI font size without awkward line breaks.
+- **Korean plural analysis and popup dictionary lookups.** Keep the plural suffix `-들` separate while rejoining derivational noun suffixes (`선생님`, `과학적`, `세계화`), use the Korean scan length in dictionary lookups, and show unlisted Korean lemmas spanning the whole word so they can be marked known, forced as names, or added to Anki.
+
 ## [2026.12.06.06] - 2026-12-06
 
 ### Added

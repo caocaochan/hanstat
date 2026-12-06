@@ -1093,66 +1093,64 @@ internal fun ReaderScreen(
                                         append(firstGlosses.joinToString("; "))
                                     }.trim()
                                 }
-                                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                    Row(
-                                        Modifier.fillMaxWidth(),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    ) {
-                                        Text(group.term, style = MaterialTheme.typography.titleMedium)
-                                        if (group.readings.isNotEmpty()) {
-                                            if (!isKorean) {
-                                                val colored = remember(group.term, group.readings, p) {
-                                                    toneColoredReadings(group.readings, group.term, p)
-                                                }
-                                                Text(colored, style = MaterialTheme.typography.bodyMedium)
-                                            } else {
-                                                Text(
-                                                    group.readings.joinToString(" · "),
-                                                    style = MaterialTheme.typography.bodyMedium,
-                                                    color = p.accentText,
-                                                )
-                                            }
-                                        }
-                                    }
+                                Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
                                     Row(
                                         Modifier.fillMaxWidth(),
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                                     ) {
-                                        val metaBadges = buildList {
-                                            addAll(badges)
-                                            when (status) {
-                                                WordKnowledgeStatus.ANKI_MATURE -> add("Anki Mature")
-                                                WordKnowledgeStatus.ANKI_YOUNG -> add("Anki Young")
-                                                WordKnowledgeStatus.ANKI_LEARNING -> add("Anki Learning")
-                                                WordKnowledgeStatus.ANKI_NEW -> add("Anki New")
-                                                else -> Unit
+                                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                            ) {
+                                                Text(group.term, style = MaterialTheme.typography.titleMedium)
+                                                if (group.readings.isNotEmpty()) {
+                                                    if (!isKorean) {
+                                                        val colored = remember(group.term, group.readings, p) {
+                                                            toneColoredReadings(group.readings, group.term, p)
+                                                        }
+                                                        Text(colored, style = MaterialTheme.typography.bodyMedium)
+                                                    } else {
+                                                        Text(
+                                                            group.readings.joinToString(" · "),
+                                                            style = MaterialTheme.typography.bodyMedium,
+                                                            color = p.accentText,
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                            val metaBadges = buildList {
+                                                addAll(badges)
+                                                when (status) {
+                                                    WordKnowledgeStatus.ANKI_MATURE -> add("Anki Mature")
+                                                    WordKnowledgeStatus.ANKI_YOUNG -> add("Anki Young")
+                                                    WordKnowledgeStatus.ANKI_LEARNING -> add("Anki Learning")
+                                                    WordKnowledgeStatus.ANKI_NEW -> add("Anki New")
+                                                    else -> Unit
+                                                }
+                                                group.freqs.forEach { add("${it.dictionaryTitle} ${it.display}") }
+                                            }
+                                            if (metaBadges.isNotEmpty()) {
+                                                Text(
+                                                    metaBadges.joinToString(" · "),
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = p.tealText,
+                                                )
                                             }
                                         }
-                                        if (metaBadges.isNotEmpty()) {
-                                            Text(
-                                                metaBadges.joinToString(" · "),
-                                                modifier = Modifier.weight(1f),
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = p.accentText,
-                                            )
-                                        } else {
-                                            Box(Modifier.weight(1f))
+                                        TextButton(
+                                            onClick = { onSetWordKnown(group.term, isKorean, !isKnown) },
+                                            contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                                        ) {
+                                            Text(if (isKnown) "✓ Known" else "Known?")
                                         }
-                                        TextButton(onClick = { onSetWordKnown(group.term, isKorean, !isKnown) }) {
-                                            Text(if (isKnown) "✓ Known" else "Mark known")
-                                        }
-                                        TextButton(onClick = { openAnkiCard(group.term, meaningSummary, ReaderPanel.Lookup) }) {
+                                        TextButton(
+                                            onClick = { openAnkiCard(group.term, meaningSummary, ReaderPanel.Lookup) },
+                                            contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                                        ) {
                                             Text("+ Anki")
                                         }
-                                    }
-                                    if (group.freqs.isNotEmpty()) {
-                                        Text(
-                                            group.freqs.joinToString(" · ") { "${it.dictionaryTitle} ${it.display}" },
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = p.tealText,
-                                        )
                                     }
                                     group.senses.forEach { sense ->
                                         val header = listOf(sense.dictionaryTitle, sense.tags)
@@ -1179,16 +1177,34 @@ internal fun ReaderScreen(
                             }
                             if (entries.isEmpty()) Text("No entry in the sample dictionary", color = p.muted)
                         }
-                        !hasDictionaries -> {
-                            Text(selectedText.take(16), style = MaterialTheme.typography.titleMedium)
+                        else -> {
+                            val isKorean = book.language == BookLanguage.Korean
+                            val cleanWord = selectedText.trim().take(16)
+                            val status = remember(cleanWord, isKorean, vocabVersion) {
+                                wordKnowledgeStatus(cleanWord, isKorean)
+                            }
+                            val isKnown = status == WordKnowledgeStatus.KNOWN_LISTED ||
+                                status == WordKnowledgeStatus.ANKI_YOUNG ||
+                                status == WordKnowledgeStatus.ANKI_MATURE
+                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                Text(cleanWord, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
+                                if (cleanWord.isNotEmpty()) {
+                                    TextButton(onClick = { onSetWordKnown(cleanWord, isKorean, !isKnown) }) {
+                                        Text(if (isKnown) "✓ Known" else "Mark known")
+                                    }
+                                    TextButton(onClick = { openAnkiCard(cleanWord, "", ReaderPanel.Lookup) }) {
+                                        Text("+ Anki")
+                                    }
+                                }
+                            }
                             Text(
-                                "No Yomitan dictionaries installed yet. Import a .zip dictionary in Settings → Dictionaries.",
+                                if (!hasDictionaries) {
+                                    "No Yomitan dictionaries installed yet. Import a .zip dictionary in Settings → Dictionaries."
+                                } else {
+                                    "No matching entry in enabled dictionaries."
+                                },
                                 color = p.muted,
                             )
-                        }
-                        else -> {
-                            Text(selectedText.take(16), style = MaterialTheme.typography.titleMedium)
-                            Text("No matching entry in enabled dictionaries.", color = p.muted)
                         }
                     }
                 }

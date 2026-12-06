@@ -3541,6 +3541,42 @@ impl App {
             }
         }
     }
+
+    /// Commit pointer-dragged settings once the button has finished releasing.
+    ///
+    /// On the release frame itself (`pointer.any_released()`), egui still gives a
+    /// slider its `interact_pointer_pos()` via `drag_stopped()`. Rescaling the UI
+    /// fonts before widgets run on that frame shifts the slider under the pointer
+    /// and snaps it to whatever percentage landed there.
+    fn apply_pointer_drafts(&mut self, ctx: &egui::Context) {
+        let (any_down, any_released) =
+            ctx.input(|i| (i.pointer.any_down(), i.pointer.any_released()));
+        if !any_down && !any_released {
+            if let Some(weight) = self.style_weight_draft.take() {
+                self.settings.style_weight = weight;
+                self.settings_unsaved = true;
+            }
+            if self.reader.is_none()
+                && let Some(scale) = self.ui_text_draft.take()
+                && scale != self.settings.ui_text
+            {
+                self.settings.ui_text = scale;
+                self.settings_unsaved = true;
+                reader::fonts::set_text_scale(ctx, self.settings.text_scale());
+            }
+            if std::mem::take(&mut self.plan.settings_dragged)
+                && let Err(e) = self.plan.settings.save()
+            {
+                self.plan.error = Some(e);
+            }
+        } else if any_released
+            && (self.style_weight_draft.is_some()
+                || (self.reader.is_none() && self.ui_text_draft.is_some())
+                || self.plan.settings_dragged)
+        {
+            ctx.request_repaint();
+        }
+    }
 }
 
 impl eframe::App for App {
@@ -3590,25 +3626,7 @@ impl eframe::App for App {
         }
         palette::set_dark(ui.visuals().dark_mode);
         let now = ctx.input(|i| i.time);
-        if !ctx.input(|i| i.pointer.any_down()) {
-            if let Some(weight) = self.style_weight_draft.take() {
-                self.settings.style_weight = weight;
-                self.settings_unsaved = true;
-            }
-            if self.reader.is_none()
-                && let Some(scale) = self.ui_text_draft.take()
-                && scale != self.settings.ui_text
-            {
-                self.settings.ui_text = scale;
-                self.settings_unsaved = true;
-                reader::fonts::set_text_scale(&ctx, self.settings.text_scale());
-            }
-            if std::mem::take(&mut self.plan.settings_dragged)
-                && let Err(e) = self.plan.settings.save()
-            {
-                self.plan.error = Some(e);
-            }
-        }
+        self.apply_pointer_drafts(&ctx);
         self.poll_job(&ctx);
         self.poll_report(false);
         self.poll_profiles(false);
