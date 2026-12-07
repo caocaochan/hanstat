@@ -603,14 +603,20 @@ private fun YeduApp(
                                 DetailScreen.Updates -> UpdatesScreen(updateToInstall)
                                 DetailScreen.Reader -> Unit
                                 null -> when (tab) {
-                                    Destination.Home -> HomeScreen(
-                                        visibleLibrary, visibleLibrary.continuingBook?.let { book ->
-                                            if (book.imported == null) positions[book.id]
-                                            else offlineLibrary.places[book.id]?.position?.let { ReaderPosition(it.spine.toInt()) }
-                                        },
-                                        readingGoal, offlineLibrary.todayStats, openReader, openBook, { tab = Destination.Library },
-                                        { statsPage = StatsPage.Activity; tab = Destination.Stats }, pickBook,
-                                    )
+                                    Destination.Home -> Box(Modifier.fillMaxSize()) {
+                                        HomeScreen(
+                                            visibleLibrary, visibleLibrary.continuingBook?.let { book ->
+                                                if (book.imported == null) positions[book.id]
+                                                else offlineLibrary.places[book.id]?.position?.let { ReaderPosition(it.spine.toInt()) }
+                                            },
+                                            readingGoal, offlineLibrary.todayStats, openReader, openBook, { tab = Destination.Library },
+                                            { statsPage = StatsPage.Activity; tab = Destination.Stats }, pickBook,
+                                        )
+                                        val context = androidx.compose.ui.platform.LocalContext.current
+                                        if (remember(tab) { mascotEnabled(context) }) {
+                                            MascotOnHome(Modifier.align(Alignment.BottomEnd).padding(end = 12.dp, bottom = 8.dp))
+                                        }
+                                    }
                                     Destination.Library -> screenState.SaveableStateProvider("library") {
                                         LibraryScreen(
                                             library = visibleLibrary,

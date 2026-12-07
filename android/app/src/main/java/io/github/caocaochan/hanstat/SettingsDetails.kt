@@ -80,6 +80,12 @@ internal fun SettingsDetail(
                     onDefaultVertical(it == "Vertical")
                 }
                 AnalysisCheckRow("Tap blank space to show or hide controls", null, tapToToggle, onTapToToggle)
+                val prefs = androidx.compose.ui.platform.LocalContext.current.getSharedPreferences("reader", android.content.Context.MODE_PRIVATE)
+                var mascot by rememberSaveable { mutableStateOf(prefs.getBoolean("mascot", true)) }
+                AnalysisCheckRow("Mascot on Home", "The desktop's flautist: tap him for a line", mascot) {
+                    mascot = it
+                    prefs.edit().putBoolean("mascot", it).apply()
+                }
             }
             SettingsGroup.Dictionary -> {
                 DictionarySettings(

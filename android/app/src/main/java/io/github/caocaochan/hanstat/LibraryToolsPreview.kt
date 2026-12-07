@@ -1,5 +1,15 @@
 package io.github.caocaochan.hanstat
 
+import androidx.compose.foundation.layout.height
+
+import androidx.compose.ui.unit.sp
+
+import androidx.compose.ui.text.drawText
+
+import androidx.compose.ui.input.pointer.pointerInput
+
+import androidx.compose.foundation.gestures.detectTapGestures
+
 import android.content.ActivityNotFoundException
 import android.net.Uri
 import androidx.activity.compose.BackHandler
@@ -349,6 +359,7 @@ internal fun CollectionPreview(
                     )
                 }
             }
+            item(key = "lengths/scatter") { LengthDifficultyChart(lengths, isKorean) { b -> books.firstOrNull { it.id == b }?.let(onOpenBook) } }
             if (lengths.size > 15) {
                 item(key = "lengths/more") {
                     TextButton(onClick = { showAllLengths = !showAllLengths }) {
@@ -885,6 +896,80 @@ internal fun BookAudioScreen(
                         }
                     }
                 }
+            }
+        }
+    }
+}
+
+/**
+ * Desktop "Length and difficulty": each book as a point, its length on a log axis and the
+ * share of its words known now upwards, over the difficulty bands; a point opens its book.
+ */
+@Composable
+private fun LengthDifficultyChart(
+    lengths: List<Pair<ImportedBook, io.github.caocaochan.hanstat.readerbridge.ShelfBookSummary>>,
+    korean: Boolean,
+    onOpen: (String) -> Unit,
+) {
+    val p = LocalYedu.current
+    val measurer = androidx.compose.ui.text.rememberTextMeasurer()
+    val axis = androidx.compose.ui.text.TextStyle(fontSize = 10.sp, color = p.muted)
+    val lowest = lengths.minOf { it.second.coveragePercent.toDouble() }
+    val yLo = (kotlin.math.floor(minOf(lowest - 2.0, 78.0) / 5.0) * 5.0).coerceAtLeast(0.0)
+    val lens = lengths.map { kotlin.math.log10(it.second.totalCharacters.toDouble().coerceAtLeast(1.0)) }
+    val xLo = kotlin.math.floor(lens.min() - 0.05)
+    val xHi = kotlin.math.ceil(lens.max() + 0.05).coerceAtLeast(xLo + 1)
+    val bands = listOf(98.0 to p.green, 95.0 to p.teal, 90.0 to p.yellow, 80.0 to p.peach, 0.0 to p.red)
+    val hits = remember { ArrayList<Pair<androidx.compose.ui.geometry.Offset, String>>() }
+    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        SectionHeading("Length and difficulty")
+        Text(
+            "Share of words you know now by book length in ${if (korean) "Hangul syllables" else "characters"} (log scale)",
+            color = p.muted, style = MaterialTheme.typography.bodySmall,
+        )
+        androidx.compose.foundation.Canvas(
+            Modifier.fillMaxWidth().height(200.dp).pointerInput(lengths) {
+                detectTapGestures { at ->
+                    hits.minByOrNull { (it.first - at).getDistance() }
+                        ?.takeIf { (it.first - at).getDistance() < 24.dp.toPx() }
+                        ?.let { onOpen(it.second) }
+                }
+            },
+        ) {
+            val left = 30.dp.toPx()
+            val bottom = size.height - 16.dp.toPx()
+            fun y(v: Double) = (bottom - (v - yLo) / (100.0 - yLo) * bottom).toFloat()
+            fun x(l: Double) = (left + (l - xLo) / (xHi - xLo) * (size.width - left)).toFloat()
+            var hi = 100.0
+            bands.forEach { (lo, colour) ->
+                val top = y(hi)
+                val bot = y(maxOf(lo, yLo))
+                if (bot > top) drawRect(colour.copy(alpha = 0.12f), androidx.compose.ui.geometry.Offset(left, top), androidx.compose.ui.geometry.Size(size.width - left, bot - top))
+                hi = lo
+                if (lo <= yLo) return@forEach
+            }
+            listOf(98.0, 95.0, 90.0, 80.0).filter { it >= yLo }.forEach { v ->
+                val m = measurer.measure("${v.toInt()}%", axis)
+                drawText(m, topLeft = androidx.compose.ui.geometry.Offset(0f, y(v) - m.size.height / 2f))
+            }
+            var d = xLo
+            while (d <= xHi) {
+                val label = when {
+                    d >= 6 -> "${(Math.pow(10.0, d) / 1e6).toInt()}M"
+                    d >= 3 -> "${(Math.pow(10.0, d) / 1e3).toInt()}k"
+                    else -> Math.pow(10.0, d).toInt().toString()
+                }
+                val m = measurer.measure(label, axis)
+                drawText(m, topLeft = androidx.compose.ui.geometry.Offset((x(d) - m.size.width / 2f).coerceIn(left, size.width - m.size.width), bottom + 2.dp.toPx()))
+                d += 1.0
+            }
+            hits.clear()
+            lengths.zip(lens).forEach { (pair, l) ->
+                val cov = pair.second.coveragePercent.toDouble().coerceIn(yLo, 100.0)
+                val colour = bands.first { cov >= it.first }.second
+                val at = androidx.compose.ui.geometry.Offset(x(l), y(cov))
+                drawCircle(colour, 5.dp.toPx(), at)
+                hits += at to pair.first.id
             }
         }
     }

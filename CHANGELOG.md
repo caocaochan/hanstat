@@ -1,5 +1,12 @@
 # Changelog
 
+## [2026.12.07.11] - 2026-12-07
+
+### Added
+
+- **Length and difficulty chart on Android.** **Stats → Collection** plots each book by length (log scale) and the share of its words you know now, over the difficulty bands, as on desktop; tap a point to open the book.
+- **Mascot on Android Home.** The pixel flautist stands in the corner of Home with his night look after dark; tap him for a voice line, and he plays the flute when left alone. Turn him off in **Settings → Reader**.
+
 ## [2026.12.07.10] - 2026-12-07
 
 ### Added
