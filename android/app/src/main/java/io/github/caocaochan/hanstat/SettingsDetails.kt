@@ -2,6 +2,8 @@ package io.github.caocaochan.hanstat
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -21,6 +23,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -31,11 +34,13 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlin.math.roundToInt
 
 internal enum class SettingsGroup(val title: String, val detail: String) {
     Reader("Reader", "Reading direction and fullscreen controls"),
     Dictionary("Dictionaries", "Import, enable and order Yomitan dictionaries"),
     Goals("Reading goal", "Daily reading time"),
+    Mascot("Mascot", "Design, switching at random and night look"),
     Analysis("Analysis options", "Chinese segmenter (LTP), Korean morphology (Kiwi)"),
     Voices("Read-aloud voices", "Azure Speech, offline .hbook, and device TTS"),
     Storage("Storage & models", "Download and remove sample models"),
@@ -80,12 +85,15 @@ internal fun SettingsDetail(
                     onDefaultVertical(it == "Vertical")
                 }
                 AnalysisCheckRow("Tap blank space to show or hide controls", null, tapToToggle, onTapToToggle)
+            }
+            SettingsGroup.Mascot -> {
                 val prefs = androidx.compose.ui.platform.LocalContext.current.getSharedPreferences("reader", android.content.Context.MODE_PRIVATE)
                 var mascot by rememberSaveable { mutableStateOf(prefs.getBoolean("mascot", true)) }
-                AnalysisCheckRow("Mascot on Home", "The desktop's flautist: tap him for a line", mascot) {
+                AnalysisCheckRow("Show him on Home", "Tap him for a line", mascot) {
                     mascot = it
                     prefs.edit().putBoolean("mascot", it).apply()
                 }
+                if (mascot) MascotSettings(prefs)
             }
             SettingsGroup.Dictionary -> {
                 DictionarySettings(
@@ -488,4 +496,82 @@ private fun ModelSettingsPreview() {
     if (pending == null) {
         AnalysisCheckRow("Interrupt the next sample download", null, interrupt) { interrupt = it }
     }
+}
+
+/** Desktop ⚙ Settings › Mascot: design picker, switching at random, the night window. */
+@Composable
+private fun MascotSettings(prefs: android.content.SharedPreferences) {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val p = LocalYedu.current
+    var m by remember { mutableStateOf(MascotPrefs.load(context)) }
+    fun save(next: MascotPrefs) {
+        m = next
+        prefs.edit()
+            .putInt("mascot_design", next.design)
+            .putBoolean("mascot_shuffle", next.shuffle)
+            .putInt("mascot_shuffle_every", next.every)
+            .putInt("mascot_night", next.nightStart)
+            .putInt("mascot_night_end", next.nightEnd)
+            .apply()
+    }
+    val thumbs by androidx.compose.runtime.produceState<List<androidx.compose.ui.graphics.ImageBitmap>?>(null) {
+        value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { mascotThumbnails(context) }
+    }
+    Text("Design", style = MaterialTheme.typography.titleSmall)
+    androidx.compose.foundation.layout.FlowRow(
+        Modifier.fillMaxWidth().padding(vertical = 6.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        thumbs?.forEachIndexed { i, thumb ->
+            val d = i + 1
+            val selected = d == m.design
+            androidx.compose.foundation.Image(
+                thumb,
+                contentDescription = "Design $d",
+                filterQuality = androidx.compose.ui.graphics.FilterQuality.None,
+                modifier = Modifier
+                    .size(56.dp, 64.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(if (selected) p.accent.copy(alpha = 0.22f) else p.surface)
+                    .border(if (selected) 2.dp else 1.dp, if (selected) p.accent else p.border, RoundedCornerShape(10.dp))
+                    .clickable {
+                        // A hand pick restarts the shuffle's timer, as on desktop.
+                        prefs.edit().putLong("mascot_shuffled_at", System.currentTimeMillis()).apply()
+                        save(m.copy(design = d))
+                    }
+                    .padding(4.dp),
+            )
+        }
+    }
+    AnalysisCheckRow("Switch at random", "Another design now and then", m.shuffle) {
+        if (it) prefs.edit().putLong("mascot_shuffled_at", 0).apply()
+        save(m.copy(shuffle = it))
+    }
+    if (m.shuffle) {
+        var step by remember { mutableStateOf(shuffleStep(m.every).toFloat()) }
+        Text(shuffleLabel(shuffleMinutes(step.toInt())), color = p.muted, style = MaterialTheme.typography.bodySmall)
+        androidx.compose.material3.Slider(
+            value = step,
+            onValueChange = { step = it.roundToInt().toFloat() },
+            onValueChangeFinished = { save(m.copy(every = shuffleMinutes(step.toInt()))) },
+            valueRange = 0f..(SHUFFLE_STEPS - 1).toFloat(),
+        )
+    }
+    Row(Modifier.fillMaxWidth().padding(vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f)) {
+            Text("Night look", style = MaterialTheme.typography.titleSmall)
+            Text("Fireflies and night lines", color = p.muted, style = MaterialTheme.typography.bodySmall)
+        }
+        MinuteButton("From", m.nightStart) { save(m.copy(nightStart = it)) }
+        MinuteButton("to", m.nightEnd) { save(m.copy(nightEnd = it)) }
+    }
+}
+
+@Composable
+private fun MinuteButton(label: String, minutes: Int, onPick: (Int) -> Unit) {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    androidx.compose.material3.OutlinedButton(onClick = {
+        android.app.TimePickerDialog(context, { _, h, min -> onPick(h * 60 + min) }, minutes / 60, minutes % 60, true).show()
+    }) { Text("$label %02d:%02d".format(minutes / 60, minutes % 60)) }
 }

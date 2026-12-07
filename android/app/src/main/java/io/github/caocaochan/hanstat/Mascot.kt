@@ -16,6 +16,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -62,8 +63,141 @@ private val LINES = listOf(
 )
 private const val DAY_LINES = 21
 
-/** Night (desktop default): 18:00 to 06:00, local clock. */
-private fun isNight(now: LocalTime = LocalTime.now()) = now.hour >= 18 || now.hour < 6
+/** Wang Lin's own quotes (desktop `WANGLIN_LINES`, `assets/mascot/wanglin/line-01..05`), after [LINES]. */
+private val WANGLIN_LINES = listOf(
+    "顺为凡，逆则仙，只在心中一念间。", "我辈修士，何惜一战！", "不要动，我带你去杀人。",
+    "三息内，还留在此地者，斩！", "求的是一颗逆心，修的是一根逆骨！",
+)
+private val TEXTS = LINES + WANGLIN_LINES
+
+/** The desktop's designs 1–11 (`MascotDesign`): sheets `mascot_dN_day/night`. */
+internal const val MASCOT_DESIGNS = 11
+private fun isWanglin(design: Int) = design in 8..11
+private fun isFemale(design: Int) = design == 2 || design == 6 || design == 7
+
+/** Desktop thumbnail: the first idle frame, cropped to the figure. */
+private const val THUMB_X = 4
+private const val THUMB_Y = 5
+private const val THUMB_W = 62
+private const val THUMB_H = 71
+
+private const val DAY_MINUTES = 24 * 60
+
+/** Desktop `Settings::night_start`/`night_end`: night from `start` to `end` (minutes after
+ * midnight), across midnight when `end` ≤ `start`, so equal ends mean night all day. */
+internal fun isNight(start: Int, end: Int, now: LocalTime = LocalTime.now()): Boolean {
+    val m = now.hour * 60 + now.minute
+    return if (start < end) m in start until end else m >= start || m < end
+}
+
+/** Desktop `shuffle_minutes`: slider step → minutes between switches (0 = only at app
+ * start), slowest on the left: start, 24…2 h by hours, 119…1 min by minutes. */
+internal const val SHUFFLE_STEPS = 1 + 23 + 119
+internal fun shuffleMinutes(step: Int): Int = when (step) {
+    0 -> 0
+    in 1..23 -> (25 - step) * 60
+    else -> (143 - step).coerceAtLeast(1)
+}
+internal fun shuffleStep(minutes: Int): Int = (0 until SHUFFLE_STEPS).minBy { s ->
+    val m = shuffleMinutes(s)
+    when {
+        m == 0 && minutes == 0 -> 0
+        m == 0 || minutes == 0 -> Int.MAX_VALUE
+        else -> kotlin.math.abs(m - minutes)
+    }
+}
+internal fun shuffleLabel(minutes: Int) = when {
+    minutes == 0 -> "Only when the app starts"
+    minutes % 60 == 0 -> "Every ${minutes / 60} h"
+    else -> "Every $minutes min"
+}
+
+/** The mascot's settings (prefs "reader"), as the desktop's `settings.json` fields. */
+internal data class MascotPrefs(
+    val design: Int,
+    val shuffle: Boolean,
+    val every: Int,
+    val nightStart: Int,
+    val nightEnd: Int,
+) {
+    companion object {
+        fun load(context: Context): MascotPrefs {
+            val p = context.getSharedPreferences("reader", Context.MODE_PRIVATE)
+            return MascotPrefs(
+                design = p.getInt("mascot_design", 1).coerceIn(1, MASCOT_DESIGNS),
+                shuffle = p.getBoolean("mascot_shuffle", false),
+                every = p.getInt("mascot_shuffle_every", 0).coerceAtLeast(0),
+                nightStart = p.getInt("mascot_night", 18 * 60).coerceIn(0, DAY_MINUTES - 1),
+                nightEnd = p.getInt("mascot_night_end", 6 * 60).coerceIn(0, DAY_MINUTES - 1),
+            )
+        }
+    }
+}
+
+/** Switched once in this process ("only when the app starts" and every interval do that). */
+private var shuffledThisRun = false
+
+/** Desktop `Mascot::shuffle`: another design than `design` when one is due, else null. */
+private fun shuffleDue(context: Context, prefs: MascotPrefs): Int? {
+    if (!prefs.shuffle) return null
+    val p = context.getSharedPreferences("reader", Context.MODE_PRIVATE)
+    val now = System.currentTimeMillis()
+    if (shuffledThisRun) {
+        if (prefs.every == 0) return null
+        if (now - p.getLong("mascot_shuffled_at", 0) < prefs.every * 60_000L) return null
+    }
+    shuffledThisRun = true
+    val next = (1..MASCOT_DESIGNS).filter { it != prefs.design }.random()
+    p.edit().putInt("mascot_design", next).putLong("mascot_shuffled_at", now).apply()
+    return next
+}
+
+/** Desktop `next_line_for`: each line once per bag in a new order, never twice running; at
+ * night heads or tails a night line; for Wang Lin about one in three his own quotes. */
+private class LineBags {
+    private val bags = Array(3) { ArrayList<Int>() }
+    private var last = -1
+    fun next(design: Int, night: Boolean): Int {
+        val own = when {
+            isWanglin(design) && (0..2).random() == 0 -> 2
+            night && Math.random() < 0.5 -> 1
+            else -> 0
+        }
+        val bag = bags[own]
+        if (bag.isEmpty()) {
+            bag += when (own) {
+                1 -> DAY_LINES until LINES.size
+                2 -> LINES.size until TEXTS.size
+                else -> 0 until DAY_LINES
+            }
+            bag.shuffle()
+            if (bag.size > 1 && bag.last() == last) java.util.Collections.swap(bag, 0, bag.size - 1)
+        }
+        return bag.removeAt(bag.size - 1).also { last = it }
+    }
+}
+
+/** The raw resource of line `i` (index into [TEXTS]) in `design`'s voice. */
+private fun lineResource(context: Context, design: Int, i: Int): Int {
+    val name = when {
+        i >= LINES.size -> "mascot_wanglin_%02d".format(i - LINES.size + 1)
+        isFemale(design) -> "mascot_female_%02d".format(i + 1)
+        else -> "mascot_line_%02d".format(i + 1)
+    }
+    return context.resources.getIdentifier(name, "raw", context.packageName)
+}
+
+private fun sheetResource(context: Context, design: Int, night: Boolean): Int =
+    context.resources.getIdentifier("mascot_d${design}_${if (night) "night" else "day"}", "drawable", context.packageName)
+
+/** Thumbnails of every design's day look, for the picker. */
+internal fun mascotThumbnails(context: Context): List<androidx.compose.ui.graphics.ImageBitmap> =
+    (1..MASCOT_DESIGNS).map { d ->
+        val sheet = BitmapFactory.decodeResource(context.resources, sheetResource(context, d, false))
+        val thumb = android.graphics.Bitmap.createBitmap(sheet, THUMB_X, THUMB_Y, THUMB_W, THUMB_H)
+        if (thumb !== sheet) sheet.recycle()
+        thumb.asImageBitmap()
+    }
 
 /** Desktop `idle`: sway through the frames, then stand, blinking twice per cycle. */
 private fun idleFrame(t: Double): Pair<Int, Int> {
@@ -81,36 +215,51 @@ internal fun mascotEnabled(context: Context) =
     context.getSharedPreferences("reader", Context.MODE_PRIVATE).getBoolean("mascot", true)
 
 /**
- * The desktop's pixel flautist on Home: idles and blinks, plays the flute after two quiet
- * minutes, says one of the desktop's lines (with a hop and a bubble) when tapped. Night
- * look and lines from 18:00 to 06:00.
+ * The desktop's mascot on Home, in the chosen design (or switching at random): idles and
+ * blinks, plays the flute after two quiet minutes, says one of the desktop's lines in its
+ * voice (with a hop and a bubble) when tapped. Night look and lines in the night window.
  */
 @Composable
 internal fun MascotOnHome(modifier: Modifier = Modifier) {
     val context = LocalContext.current
     val p = LocalYedu.current
-    val night = remember { isNight() }
-    val sheet = remember(night) {
-        BitmapFactory.decodeResource(context.resources, if (night) R.drawable.mascot_night else R.drawable.mascot_sheet)
-            .asImageBitmap()
+    var prefs by remember { mutableStateOf(MascotPrefs.load(context)) }
+    var design by remember { mutableIntStateOf(shuffleDue(context, prefs) ?: prefs.design) }
+    var night by remember { mutableStateOf(isNight(prefs.nightStart, prefs.nightEnd)) }
+    val sheet = remember(design, night) {
+        BitmapFactory.decodeResource(context.resources, sheetResource(context, design, night)).asImageBitmap()
     }
+    val bags = remember { LineBags() }
     var now by remember { mutableLongStateOf(System.nanoTime()) }
     var quietSince by remember { mutableLongStateOf(System.nanoTime()) }
+    // A new design or the night coming: he hops (desktop `turned`).
+    var turned by remember { mutableLongStateOf(0L) }
     var speech by remember { mutableStateOf<Pair<Int, Long>?>(null) }
     var player by remember { mutableStateOf<android.media.MediaPlayer?>(null) }
     DisposableEffect(Unit) { onDispose { player?.release() } }
-    // 10 frames a second is the desktop's fastest; Home only, so cheap.
+    // 10 frames a second is the desktop's fastest; Home only, so cheap. Once a second, the
+    // clock and the shuffle are looked at (never while he speaks).
     LaunchedEffect(Unit) {
+        var tick = 0
         while (true) {
             now = System.nanoTime()
+            if (++tick % 10 == 0 && speech == null) {
+                prefs = MascotPrefs.load(context)
+                val n = isNight(prefs.nightStart, prefs.nightEnd)
+                val d = shuffleDue(context, prefs) ?: prefs.design
+                if (n != night || d != design) {
+                    night = n
+                    design = d
+                    turned = now
+                }
+            }
             kotlinx.coroutines.delay(100)
         }
     }
     fun say() {
         if (speech != null) return
-        val pool = if (night && Math.random() < 0.5) DAY_LINES until LINES.size else 0 until DAY_LINES
-        val line = pool.random()
-        val id = context.resources.getIdentifier("mascot_line_%02d".format(line + 1), "raw", context.packageName)
+        val line = bags.next(design, night)
+        val id = lineResource(context, design, line)
         speech = line to System.nanoTime()
         player?.release()
         player = runCatching {
@@ -144,11 +293,14 @@ internal fun MascotOnHome(modifier: Modifier = Modifier) {
             Triple(ROW_FLUTE, ((quiet - FLUTE_AFTER) * FAST_FPS * 0.8).toInt() % FRAMES, 0)
         }
         else -> idleFrame(quiet).let { Triple(it.first, it.second, 0) }
+    }.let { (r, f, u) ->
+        val t = (now - turned) / 1e9
+        if (talking == null && turned != 0L && t < 0.8) Triple(r, f, (sin(t / 0.8 * PI) * 3).roundToInt()) else Triple(r, f, u)
     }
     Column(modifier, horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(4.dp)) {
         if (talking != null) {
             Text(
-                LINES[talking.first],
+                TEXTS[talking.first],
                 Modifier.background(p.surface, RoundedCornerShape(10.dp)).padding(horizontal = 10.dp, vertical = 6.dp),
                 style = MaterialTheme.typography.bodyMedium,
             )

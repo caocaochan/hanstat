@@ -1,5 +1,11 @@
 # Changelog
 
+## [2026.12.07.12] - 2026-12-07
+
+### Added
+
+- **All the mascots on Android.** **Settings → Mascot** (moved out of Reader) has the desktop's eleven designs to pick from, each in its own voice (Wang Lin also says his own quotes), **Switch at random** with the desktop's slider from "only when the app starts" down to every minute, and the hours of the night look.
+
 ## [2026.12.07.11] - 2026-12-07
 
 ### Added
