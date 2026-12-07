@@ -29,6 +29,9 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
+import androidx.compose.foundation.text.TextAutoSize
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -269,9 +272,33 @@ internal fun OperationStatus(message: String, failed: Boolean) {
 internal fun Metric(value: String, label: String, modifier: Modifier = Modifier, accent: Color = LocalYedu.current.text) {
     val p = LocalYedu.current
     Column(modifier, verticalArrangement = Arrangement.spacedBy(3.dp)) {
-        Text(value, color = accent, style = MaterialTheme.typography.titleLarge)
-        Text(label, color = p.muted, style = MaterialTheme.typography.bodySmall)
+        FitText(value, MaterialTheme.typography.titleLarge, color = accent)
+        WordWrapText(label, MaterialTheme.typography.bodySmall, color = p.muted)
     }
+}
+
+private fun fitSize(style: TextStyle): TextAutoSize {
+    val max: TextUnit = if (style.fontSize.isSp) style.fontSize else 14.sp
+    return TextAutoSize.StepBased(minFontSize = 8.sp, maxFontSize = max, stepSize = 0.5.sp)
+}
+
+/**
+ * One line that shrinks to fit rather than wrap or clip: labels in tight rows (navigation, tabs,
+ * metrics) at large system text sizes.
+ */
+@Composable
+internal fun FitText(text: String, style: TextStyle, modifier: Modifier = Modifier, color: Color = Color.Unspecified) {
+    Text(text, modifier, color = color, style = style, maxLines = 1, softWrap = false, autoSize = fitSize(style))
+}
+
+/**
+ * Wraps only between words: when a word is too long for the width, the text shrinks instead of
+ * splitting it ("character/s"). A split word needs one more line than there are words.
+ */
+@Composable
+internal fun WordWrapText(text: String, style: TextStyle, modifier: Modifier = Modifier, color: Color = Color.Unspecified) {
+    val words = text.split(' ').count { it.isNotEmpty() }.coerceAtLeast(1)
+    Text(text, modifier, color = color, style = style, maxLines = words, autoSize = fitSize(style))
 }
 
 @Composable

@@ -121,7 +121,7 @@ internal fun VocabularyScreen(
                 Tab(
                     selected = section == option,
                     onClick = { if (section != option) tab = option.pages.first() },
-                    text = { Text(option.label, maxLines = 1) },
+                    text = { FitText(option.label, MaterialTheme.typography.titleSmall) },
                     selectedContentColor = p.accentText,
                     unselectedContentColor = p.muted,
                 )

@@ -1,5 +1,11 @@
 # Changelog
 
+## [2026.12.07.17] - 2026-12-07
+
+### Fixed
+
+- **Large system text on Android.** At big font sizes, the bottom navigation, the Vocabulary and Stats tabs and the Home figures shrink to fit instead of breaking words in half ("Vocabu-lary", "character-s") or cutting off letters. The Library book count stays on one line.
+
 ## [2026.12.07.16] - 2026-12-07
 
 ### Added

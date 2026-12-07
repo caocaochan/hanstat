@@ -275,13 +275,19 @@ internal fun LibraryScreen(
                     val shown = matches?.takeIf { it.first == filter }?.second?.size
                     Text(
                         shown?.let { "${formatCount(it)} book${if (it == 1) "" else "s"}" }.orEmpty(),
-                        Modifier.weight(1f),
                         color = p.muted,
                         style = MaterialTheme.typography.bodySmall,
+                        maxLines = 1,
+                        softWrap = false,
                     )
+                    // The count keeps one line; the sort label takes the rest of the row and
+                    // shrinks only if it doesn't fit (large text sizes).
+                    Spacer(Modifier.weight(1f))
                     var sortOpen by remember { mutableStateOf(false) }
                     Box {
-                        TextButton(onClick = { sortOpen = true }) { Text("Sort: ${sort.label} ▾") }
+                        TextButton(onClick = { sortOpen = true }) {
+                            FitText("Sort: ${sort.label} ▾", MaterialTheme.typography.labelLarge)
+                        }
                         DropdownMenu(sortOpen, { sortOpen = false }) {
                             ShelfSort.entries.forEach { option ->
                                 DropdownMenuItem(

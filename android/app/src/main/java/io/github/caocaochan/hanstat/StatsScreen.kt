@@ -4,6 +4,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.SecondaryTabRow
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -34,7 +35,7 @@ internal fun StatsScreen(
                 Tab(
                     selected = page == option,
                     onClick = { onPage(option) },
-                    text = { Text(option.label, maxLines = 1) },
+                    text = { FitText(option.label, MaterialTheme.typography.titleSmall) },
                     selectedContentColor = p.accentText,
                     unselectedContentColor = p.muted,
                 )

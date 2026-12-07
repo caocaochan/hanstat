@@ -437,7 +437,7 @@ private fun YeduApp(
                                     selected = tab == destination,
                                     onClick = { tab = destination },
                                     icon = { Symbol(destination.glyph, if (tab == destination) p.accent else p.muted, filled = tab == destination) },
-                                    label = { Text(destination.title) },
+                                    label = { FitText(destination.title, MaterialTheme.typography.labelMedium, Modifier.padding(horizontal = 2.dp)) },
                                     colors = NavigationRailItemDefaults.colors(indicatorColor = p.accent.copy(alpha = 0.13f)),
                                 )
                             }
@@ -665,7 +665,7 @@ private fun YeduApp(
                                         selected = tab == destination,
                                         onClick = { tab = destination },
                                         icon = { Symbol(destination.glyph, if (tab == destination) p.accent else p.muted, filled = tab == destination) },
-                                        label = { Text(destination.title, style = MaterialTheme.typography.labelSmall) },
+                                        label = { FitText(destination.title, MaterialTheme.typography.labelSmall, Modifier.padding(horizontal = 2.dp)) },
                                         colors = NavigationBarItemDefaults.colors(indicatorColor = p.accent.copy(alpha = 0.13f), selectedTextColor = p.text, unselectedTextColor = p.muted),
                                     )
                                 }
