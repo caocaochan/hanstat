@@ -574,6 +574,9 @@ internal class NativePageView(context: Context) : View(context) {
         val highlightsChanged = matchRange != match || lookupHighlightRange != lookupHighlight ||
             savedHighlights != saved || spokenHighlight != spoken || this.vocabulary != vocabulary
 
+        // The screen forgets its page when the chapter changes, so a one-page chapter
+        // after another one-page chapter (cover, then title page) must still report.
+        if (chapterChanged) lastReportedPage = null
         laidOut = chapter
         appliedPropOffset = sourceOffset
         if (!chapter.continuous) {

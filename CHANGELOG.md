@@ -1,5 +1,11 @@
 # Changelog
 
+## [2026.12.07.18] - 2026-12-07
+
+### Fixed
+
+- **Android reader stuck after a one-page chapter.** In books that start with a one-page cover followed by a one-page title page, the reader could not go past the title page: swiping did nothing and both arrows were greyed out.
+
 ## [2026.12.07.17] - 2026-12-07
 
 ### Fixed
