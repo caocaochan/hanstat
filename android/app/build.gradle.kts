@@ -12,7 +12,10 @@ plugins {
 
 val desktopAssets = rootProject.layout.projectDirectory.dir("../assets")
 val releaseTag = providers.environmentVariable("YEDU_RELEASE_TAG").orNull
-val readerAbis = providers.gradleProperty("yedu.androidAbis").orElse("arm64-v8a,armeabi-v7a,x86_64,x86")
+// No 32-bit x86: only old emulators run it on Android 10+.
+val readerAbis = providers.gradleProperty("yedu.androidAbis").orElse("arm64-v8a,armeabi-v7a,x86_64")
+// Release builds in CI (YEDU_RELEASE_TAG set) make one APK per ABI; other builds stay one APK.
+val abiSplits = providers.gradleProperty("yedu.abiSplits").map { it.toBoolean() }.orElse(releaseTag != null)
 val ndkRevision = "30.0.16248370"
 
 abstract class GenerateBrandAssets : DefaultTask() {
@@ -77,7 +80,16 @@ android {
         // Built-in sample books exist only in test builds (preview, benchmark), never in releases.
         buildConfigField("boolean", "SAMPLE_BOOKS", "false")
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
-        ndk.abiFilters += readerAbis.get().split(',')
+        if (!abiSplits.get()) ndk.abiFilters += readerAbis.get().split(',')
+    }
+
+    splits {
+        abi {
+            isEnable = abiSplits.get()
+            reset()
+            include(*readerAbis.get().split(',').toTypedArray())
+            isUniversalApk = false
+        }
     }
 
     buildTypes {

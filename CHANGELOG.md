@@ -1,5 +1,15 @@
 # Changelog
 
+## [2026.12.07.13] - 2026-12-07
+
+### Changed
+
+- **Smaller Android downloads.** Each release now has one APK per processor type instead of one APK for all of them: `hanstat-android.apk` for almost every phone (about a third of the old size), `hanstat-android-armeabi-v7a.apk` for 32-bit devices and `hanstat-android-x86_64.apk` for Chromebooks and emulators. **Settings → About & updates** picks the right one. 32-bit x86 is no longer built.
+
+### Fixed
+
+- **DuChinese imports on Android.** Adding a DuChinese book failed with "Invalid DuChinese chapter JSON: invalid type: integer `2`, expected a string", because DuChinese now sends the chapter format version as a number.
+
 ## [2026.12.07.12] - 2026-12-07
 
 ### Added

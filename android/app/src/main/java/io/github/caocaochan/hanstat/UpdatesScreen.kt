@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Build
 import android.provider.Settings
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -46,6 +47,12 @@ import java.security.MessageDigest
 
 private const val REPO = "caocaochan/hanstat"
 private const val APK = "hanstat-android.apk"
+// Releases carry one APK per ABI (see .github/workflows/ci.yml); arm64-v8a keeps the old single-APK name.
+private val apkForAbi = mapOf(
+    "arm64-v8a" to APK,
+    "armeabi-v7a" to "hanstat-android-armeabi-v7a.apk",
+    "x86_64" to "hanstat-android-x86_64.apk",
+)
 private const val MAX_APK = 256L * 1024 * 1024
 private val releaseTag = Regex("20[0-9]{2}\\.[0-9]{2}\\.[0-9]{2}\\.[0-9]{2}")
 private val releaseHosts = setOf("api.github.com", "github.com", "release-assets.githubusercontent.com", "objects.githubusercontent.com")
@@ -190,11 +197,14 @@ private suspend fun latestRelease(): AndroidRelease? {
     val tag = result.getString("tag_name")
     check(releaseTag.matches(tag)) { "GitHub returned an unsupported release tag." }
     val files = result.getJSONArray("assets")
-    for (index in 0 until files.length()) {
-        val item = files.getJSONObject(index)
-        if (item.optString("name") != APK || item.optString("state") != "uploaded") continue
+    val uploaded = (0 until files.length()).map { files.getJSONObject(it) }
+        .filter { it.optString("state") == "uploaded" }
+        .associateBy { it.optString("name") }
+    // The device's preferred ABI first (a 64-bit phone lists arm64-v8a before armeabi-v7a).
+    for (name in Build.SUPPORTED_ABIS.mapNotNull { apkForAbi[it] }.distinct()) {
+        val item = uploaded[name] ?: continue
         val url = URI(item.getString("browser_download_url"))
-        check(url == URI("https://github.com/$REPO/releases/download/$tag/$APK")) { "Unexpected Android download URL." }
+        check(url == URI("https://github.com/$REPO/releases/download/$tag/$name")) { "Unexpected Android download URL." }
         val size = item.getLong("size")
         check(size in 1..MAX_APK) { "Unexpected Android APK size." }
         val sha = item.getString("digest")

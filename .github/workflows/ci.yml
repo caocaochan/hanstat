@@ -5,7 +5,7 @@ name: CI
 # whose Cargo.toml version has no tag yet, publish-flatpak updates the Flatpak
 # OSTree repository (caocaochan/yedu-flatpak) and publish tags yyyy.mm.dd.nn
 # and creates a GitHub release with the Windows/macOS zips, hanstat.flatpakref,
-# and the signed Android APK.
+# and the signed Android APKs (one per ABI; arm64-v8a keeps the old name).
 # Pushes that don't bump the version are tested only.
 
 on:
@@ -223,7 +223,7 @@ jobs:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: aarch64-linux-android,armv7-linux-androideabi,x86_64-linux-android,i686-linux-android
+          targets: aarch64-linux-android,armv7-linux-androideabi,x86_64-linux-android
       - uses: Swatinem/rust-cache@v2
         with:
           key: android-reader
@@ -249,13 +249,13 @@ jobs:
           path: android/app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
           retention-days: 7
-      - name: Build release APK
+      - name: Build release APKs
         if: needs.version.outputs.release == 'true'
         working-directory: android
         env:
           YEDU_RELEASE_TAG: ${{ needs.version.outputs.tag }}
         run: bash ./gradlew --no-daemon :app:assembleRelease
-      - name: Sign release APK
+      - name: Sign release APKs
         if: needs.version.outputs.release == 'true'
         shell: pwsh
         env:
@@ -270,18 +270,28 @@ jobs:
           $apksigner = Join-Path $env:ANDROID_HOME 'build-tools/36.0.0/apksigner'
           $zipalign = Join-Path $env:ANDROID_HOME 'build-tools/36.0.0/zipalign'
           New-Item -ItemType Directory -Force android/release | Out-Null
+          # The updater (UpdatesScreen.kt) picks these names by Build.SUPPORTED_ABIS;
+          # arm64-v8a keeps the single APK's old name so older installs still update.
+          $apks = [ordered]@{
+            'arm64-v8a' = 'hanstat-android.apk'
+            'armeabi-v7a' = 'hanstat-android-armeabi-v7a.apk'
+            'x86_64' = 'hanstat-android-x86_64.apk'
+          }
+          $expected = '287b89997a9f304ee52eb7d340234b257cfc6bf2dc9cda6390a79fecca7540be'
           try {
             [IO.File]::WriteAllBytes($store, [Convert]::FromBase64String($signing.keystore))
-            & $apksigner sign --ks $store --ks-key-alias yedu --ks-pass env:YEDU_SIGN_STORE_PASS `
-              --out android/release/hanstat-android.apk android/app/build/outputs/apk/release/app-release-unsigned.apk
-            if ($LASTEXITCODE -ne 0) { throw 'Android signing failed.' }
-            $certs = & $apksigner verify --print-certs android/release/hanstat-android.apk
-            $expected = '287b89997a9f304ee52eb7d340234b257cfc6bf2dc9cda6390a79fecca7540be'
-            if ($LASTEXITCODE -ne 0 -or $certs -notcontains "Signer #1 certificate SHA-256 digest: $expected") {
-              throw 'Android APK did not verify against the Yedu release certificate.'
+            foreach ($abi in $apks.Keys) {
+              $out = "android/release/$($apks[$abi])"
+              & $apksigner sign --ks $store --ks-key-alias yedu --ks-pass env:YEDU_SIGN_STORE_PASS `
+                --out $out "android/app/build/outputs/apk/release/app-$abi-release-unsigned.apk"
+              if ($LASTEXITCODE -ne 0) { throw "Android signing failed ($abi)." }
+              $certs = & $apksigner verify --print-certs $out
+              if ($LASTEXITCODE -ne 0 -or $certs -notcontains "Signer #1 certificate SHA-256 digest: $expected") {
+                throw "Android APK ($abi) did not verify against the Yedu release certificate."
+              }
+              & $zipalign -c -P 16 4 $out
+              if ($LASTEXITCODE -ne 0) { throw "Android APK ($abi) failed its 16 KB zip alignment check." }
             }
-            & $zipalign -c -P 16 4 android/release/hanstat-android.apk
-            if ($LASTEXITCODE -ne 0) { throw 'Android APK failed its 16 KB zip alignment check.' }
           } finally {
             Remove-Item Env:YEDU_SIGN_STORE_PASS -ErrorAction SilentlyContinue
             Remove-Item -LiteralPath $store -ErrorAction SilentlyContinue
@@ -290,7 +300,7 @@ jobs:
         if: needs.version.outputs.release == 'true'
         with:
           name: hanstat-android
-          path: android/release/hanstat-android.apk
+          path: android/release/*.apk
           if-no-files-found: error
           retention-days: 14
 

@@ -526,6 +526,8 @@ pub fn build_slow_chinese_epub(
 #[derive(Deserialize, Default)]
 #[serde(default)]
 struct DuCrd {
+    /// Served as `2` (every chapter checked 2026-12-07) or `"2"`.
+    #[serde(deserialize_with = "de_str_or_num")]
     version: String,
     words: Vec<DuWord>,
     #[serde(deserialize_with = "de_usize_vec")]
@@ -540,6 +542,7 @@ struct DuCrd {
 struct DuWord {
     #[serde(deserialize_with = "de_str_or_num")]
     hanzi: String,
+    #[serde(deserialize_with = "de_opt_str_or_num")]
     tc_hanzi: Option<String>,
 }
 
@@ -570,6 +573,15 @@ fn de_str_or_num<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Er
         serde_json::Value::String(s) => s,
         serde_json::Value::Number(n) => n.to_string(),
         _ => String::new(),
+    })
+}
+
+fn de_opt_str_or_num<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+    let v = serde_json::Value::deserialize(d)?;
+    Ok(match v {
+        serde_json::Value::String(s) => Some(s),
+        serde_json::Value::Number(n) => Some(n.to_string()),
+        _ => None,
     })
 }
 
@@ -929,5 +941,22 @@ mod tests {
         assert!(ch.text.contains("起霧"));
         assert!(ch.text.contains("Fog rose at the ferry."));
         let _ = std::fs::remove_file(&dest);
+    }
+
+    #[test]
+    fn duchinese_crd_accepts_numeric_fields() {
+        // The live site sends `"version":2` (a number) after the words.
+        let crd = r#"{"words":[{"hanzi":2000,"tc_hanzi":2000},{"hanzi":"年","tc_hanzi":"年"}],
+            "sentence_indices":[],"sentence_translations":[null],"version":2}"#
+            .as_bytes();
+        let text = parse_du_crd(crd, true).unwrap();
+        assert!(text.paragraphs.iter().any(|(p, _)| p.contains("2000年")));
+        assert!(parse_du_crd(br#"{"version":3,"words":[{"hanzi":"x"}]}"#, false).is_err());
+        // A real chapter, if one is given (e.g. a .crd saved from static.duchinese.net).
+        if let Ok(path) = std::env::var("DUCHINESE_CRD") {
+            let bytes = std::fs::read(path).unwrap();
+            let text = parse_du_crd(&bytes, false).unwrap();
+            assert!(!text.paragraphs.is_empty());
+        }
     }
 }
