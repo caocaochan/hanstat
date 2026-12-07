@@ -1,4 +1,4 @@
-use crate::vocab::{AnalyzedWordRow, VocabMatcher, WordKnowledgeStatus, analyze_section};
+use crate::vocab::{AnalyzedWordRow, VocabMatcher, WordKnowledgeStatus};
 use crate::{ReaderBook, ReaderError};
 use hanstat_reading_core::script::fold_t2s;
 use hanstat_reading_core::vocab;
@@ -9,7 +9,7 @@ use std::fs;
 use std::path::Path;
 use std::sync::Arc;
 
-const PROFILE_VERSION: u32 = 1;
+const PROFILE_VERSION: u32 = 2;
 const STUDY_LOOKAHEAD: f64 = 2.0;
 
 #[derive(Serialize, Deserialize)]
@@ -198,11 +198,7 @@ pub fn build_and_save_book_profile(
 ) -> Result<ShelfBookSummary, ReaderError> {
     let info = book.info();
     let korean = korean_override.unwrap_or(info.korean);
-    let raw_chapters = book.extract_all_chapters_for_analysis();
-    let sections: Vec<_> = raw_chapters
-        .into_par_iter()
-        .map(|(spine, title, text)| analyze_section(spine, title, &text, korean, &matcher))
-        .collect();
+    let sections = crate::analysis::book_sections(&book, korean, &matcher);
 
     let mut chars: FxHashMap<char, u32> = FxHashMap::default();
     let mut words: FxHashMap<String, u32> = FxHashMap::default();
@@ -220,6 +216,7 @@ pub fn build_and_save_book_profile(
         }
     }
 
+    let chars = crate::vocab::fold_char_counts(chars, !korean && matcher.matches_script_variants());
     let mut char_vec: Vec<(char, u32)> = chars.into_iter().collect();
     char_vec.sort_unstable_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
 

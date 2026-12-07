@@ -5,6 +5,7 @@ import android.util.LruCache
 import io.github.caocaochan.hanstat.readerbridge.DictInfo
 import io.github.caocaochan.hanstat.readerbridge.DictLookupGroup
 import io.github.caocaochan.hanstat.readerbridge.DictionaryEngine
+import io.github.caocaochan.hanstat.readerbridge.VocabMatcher
 import java.io.File
 import java.io.InputStream
 
@@ -48,6 +49,8 @@ internal data class DictionaryFreqBadge(
 
 internal data class DictionaryLookupGroup(
     val term: String,
+    /** Korean: endings taken off and irregular changes undone, outermost first. */
+    val trace: List<String> = emptyList(),
     val matchedLength: Int,
     val readings: List<String>,
     val freqs: List<DictionaryFreqBadge>,
@@ -125,13 +128,20 @@ internal class YomitanDictionaryStore(
         return synchronized(lookupCache) { lookupCache.get(key) }
     }
 
-    fun lookup(rawText: String): List<DictionaryLookupGroup> {
+    /**
+     * Look up [rawText]. With [matcher] (the reader's word cut), Chinese
+     * words written apart (说了梦话) and doubled forms (高高兴兴) are found
+     * too, as on the desktop.
+     */
+    fun lookup(rawText: String, matcher: VocabMatcher? = null): List<DictionaryLookupGroup> {
         val key = rawText.trim()
         if (key.isEmpty()) return emptyList()
         synchronized(lookupCache) {
             lookupCache.get(key)?.let { return it }
         }
-        val results = openEngine().lookup(key).map { it.toModel() }
+        val engine = openEngine()
+        val raw = if (matcher == null) engine.lookup(key) else engine.lookupInBook(key, matcher)
+        val results = raw.map { it.toModel() }
         synchronized(lookupCache) { lookupCache.put(key, results) }
         return results
     }
@@ -160,6 +170,7 @@ internal class YomitanDictionaryStore(
 
     private fun DictLookupGroup.toModel() = DictionaryLookupGroup(
         term = term,
+        trace = trace,
         matchedLength = matchedLength.toInt(),
         readings = readings,
         freqs = freqs.map { DictionaryFreqBadge(it.dictionaryTitle, it.display, it.value) },

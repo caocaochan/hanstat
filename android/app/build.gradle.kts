@@ -1,3 +1,6 @@
+import java.io.File
+import java.net.URI
+import java.security.MessageDigest
 import java.util.Locale
 import javax.inject.Inject
 import org.gradle.process.ExecOperations
@@ -111,7 +114,9 @@ val nativeReader = tasks.register<BuildNativeReader>("buildNativeReader") {
     script.set(rootProject.layout.projectDirectory.file("build-native-reader.ps1"))
     sources.from(
         repo.file("Cargo.toml"), repo.file("Cargo.lock"),
-        repo.dir("crates/android-reader"), repo.dir("crates/reading-core"),
+        repo.dir("crates/android-reader"), repo.dir("crates/reading-core"), repo.dir("crates/analysis"),
+        repo.file("data/CEDICT-words.txt"), repo.file("data/chengyu.txt"), repo.file("data/extra-words.txt"),
+        repo.file("data/normative-words.txt"), repo.file("data/Korean-curriculum-grammar.tsv"),
         repo.file("data/TSCharacters.txt"), repo.file("data/STCharacters.txt"), repo.file("data/STPhrases.txt"),
         repo.file("data/HSK30-2025.tsv"), repo.file("data/HSK30-2021.tsv"), repo.file("data/HSK20-2012.tsv"),
         repo.file("data/TOCFL-2024.tsv"), repo.file("data/Korean-curriculum-words.tsv"),
@@ -124,6 +129,52 @@ val nativeReader = tasks.register<BuildNativeReader>("buildNativeReader") {
     abis.set(readerAbis)
     jniOutput.set(layout.buildDirectory.dir("generated/nativeReader/jni"))
     kotlinOutput.set(layout.buildDirectory.dir("generated/nativeReader/kotlin"))
+}
+
+/**
+ * Kiwi's Android binding (Java API + `libKiwiJava.so` for arm64-v8a and
+ * x86_64), the release asset the desktop's Kiwi version comes from, pinned
+ * by SHA-256. Android cannot load native code downloaded at run time, so
+ * the runtime ships in the APK; the 88 MB model is downloaded on request.
+ */
+abstract class FetchPinned : DefaultTask() {
+    @get:Input abstract val url: Property<String>
+    @get:Input abstract val sha256: Property<String>
+    @get:OutputFile abstract val output: RegularFileProperty
+
+    @TaskAction
+    fun fetch() {
+        val target = output.get().asFile
+        fun sha(file: File): String {
+            val digest = MessageDigest.getInstance("SHA-256")
+            file.inputStream().use { input ->
+                val buf = ByteArray(1 shl 16)
+                while (true) {
+                    val n = input.read(buf)
+                    if (n < 0) break
+                    digest.update(buf, 0, n)
+                }
+            }
+            return digest.digest().joinToString("") { b -> "%02x".format(b) }
+        }
+        if (target.isFile && sha(target) == sha256.get()) return
+        target.parentFile.mkdirs()
+        val part = File(target.path + ".part")
+        URI(url.get()).toURL().openStream().use { input -> part.outputStream().use { out -> input.copyTo(out) } }
+        val got = sha(part)
+        if (got != sha256.get()) {
+            part.delete()
+            throw GradleException("${url.get()} has SHA-256 $got, expected ${sha256.get()}")
+        }
+        if (target.exists()) target.delete()
+        if (!part.renameTo(target)) throw GradleException("Cannot move ${part.path} to ${target.path}")
+    }
+}
+
+val fetchKiwi = tasks.register<FetchPinned>("fetchKiwiAndroid") {
+    url.set("https://github.com/bab2min/Kiwi/releases/download/v0.24.1/kiwi-android-v0.24.1.aar")
+    sha256.set("4b25fe2dc37c6b8efa1f9a677e7e5f40c6bd97d48e7534bf14fa13a1b959ec21")
+    output.set(rootProject.layout.projectDirectory.file(".tooling/kiwi/kiwi-android-v0.24.1.aar"))
 }
 
 androidComponents.onVariants { variant ->
@@ -157,6 +208,7 @@ dependencies {
     implementation("com.google.zxing:core:3.5.4")
     debugImplementation("androidx.compose.ui:ui-tooling")
     implementation("net.java.dev.jna:jna:5.19.1@aar")
+    implementation(files(fetchKiwi.flatMap { it.output }).builtBy(fetchKiwi))
     androidTestImplementation("androidx.test:runner:1.7.0")
     androidTestImplementation("androidx.test.ext:junit:1.3.0")
 }

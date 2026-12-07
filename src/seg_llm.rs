@@ -8,7 +8,7 @@
 //!    Reviews relaxed raw-text pre-discovery candidates ([`crate::discover::pre_discover_candidates`])
 //!    with short context snippets from the book. Confirms missed character names,
 //!    titles, places, organizations, and book-specific terms (`尚藥局`, `鈴麗公主`,
-//!    `芙蓉公主`, `高侍衛`) *before* LTP/CKIP runs, and vetoes statistical false
+//!    `芙蓉公主`, `高侍衛`) *before* LTP runs, and vetoes statistical false
 //!    positives (`谢谢观阅`, `话音未落`, `臉上浮現`).
 //! 2. **Post-segmentation OOV cleanup ([`review`]):**
 //!    Reviews surviving non-dictionary Han words (skipping user words, known

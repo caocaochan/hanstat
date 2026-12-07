@@ -1,6 +1,8 @@
+mod analysis;
 mod audio;
 mod catalogues;
 mod dict;
+mod korean;
 mod library;
 mod vocab;
 pub use audio::{
@@ -22,10 +24,11 @@ pub use library::{
     reading_path_step_study_tsv, summarize_cached_profiles,
 };
 pub use vocab::{
-    AnalyzedCharRow, AnalyzedNameRow, AnalyzedSectionRow, AnalyzedWordRow, BookAnalysisReport,
-    BookAnalysisSession, CurriculumKind, CurriculumLevelMeta, HighlightSpan, KnownWordEntry,
-    PinyinToneSpan, VocabMatcher, VocabSnapshotInput, WordKnowledgeStatus, curriculum_level_metas,
-    fold_chinese_t2s, parse_imported_word_list, pinyin_tone_spans, word_level_badges,
+    AnalyzedCharRow, AnalyzedGrammarRow, AnalyzedNameRow, AnalyzedSectionRow, AnalyzedWordRow,
+    BookAnalysisReport, BookAnalysisSession, CurriculumKind, CurriculumLevelMeta, HighlightSpan,
+    KnownWordEntry, PinyinToneSpan, VocabMatcher, VocabSnapshotInput, WordKnowledgeStatus,
+    curriculum_level_metas, fold_chinese_t2s, parse_imported_word_list, pinyin_tone_spans,
+    word_level_badges,
 };
 
 use hanstat_reading_core::epub::Epub;
@@ -212,6 +215,9 @@ struct ChapterCache {
 pub struct ReaderBook {
     epub: Epub,
     cache: Mutex<ChapterCache>,
+    /// The file and options it was opened with: analysis reads the text
+    /// again the way the desktop does (`extract`).
+    source: (std::path::PathBuf, EncodingChoice, LanguageChoice),
 }
 
 #[uniffi::export]
@@ -227,6 +233,7 @@ impl ReaderBook {
         Ok(Arc::new(Self {
             epub,
             cache: Mutex::default(),
+            source: (path.into(), encoding.into(), language.into()),
         }))
     }
 

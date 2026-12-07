@@ -713,7 +713,7 @@ pub struct Reader {
     /// The words marked on the pages.
     words: words::Words,
     /// The book's words as the popup offers those no dictionary has: cut as
-    /// the marks are, but never with CKIP (LTP instead).
+    /// the marks are.
     popup_words: words::Words,
     /// The popup has dictionaries: its words are wanted.
     popup_words_wanted: bool,
@@ -921,7 +921,6 @@ impl Reader {
             .korean(epub.korean);
         let popup_words =
             words::Words::new(chapters.clone(), chapters_built.clone(), traditional, ctx)
-                .without_ckip()
                 .korean(epub.korean);
         Ok(Reader {
             words,

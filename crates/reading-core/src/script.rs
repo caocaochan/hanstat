@@ -137,7 +137,7 @@ pub fn fold_s2t(s: &str) -> String {
 }
 
 /// Simplified → Traditional, first OpenCC candidate (length-preserving; used
-/// only as model input for the Traditional-trained CKIP segmenter).
+/// used to match a word in the other script).
 #[inline]
 pub fn s2t_char(c: char) -> char {
     S2T.get(&c).copied().unwrap_or(c)

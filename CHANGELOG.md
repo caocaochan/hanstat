@@ -1,5 +1,25 @@
 # Changelog
 
+## [2026.12.07.03] - 2026-12-07
+
+### Added
+
+- **Android Korean analysis with Kiwi, matching the desktop.** Download the Kiwi model (84 MB) in **Settings → Analysis options** or from a Korean book's analysis: Korean books then get the desktop's counts (dictionary-form words, particles and endings as grammar, sentences), with your Korean names as proper nouns. Until then Android approximates as before. Kiwi runs on 64-bit ARM and x86 devices.
+- **Android Korean dictionary lookups find the dictionary form.** Tapping an inflected word (떴다, 먹었어요, 추워) looks up its dictionary form (뜨다, 먹다, 춥다) with the desktop's deinflection rules, checks the dictionary's part of speech, and shows the endings it took off. Korean dictionaries imported before this version still work; import them again so verbs and nouns are told apart.
+- **Android lookups find words written apart and doubled, and Korean highlights follow Kiwi.** Tapping 说 in 说了梦话 also offers 说梦话, and 高高兴兴 offers 高兴, as on the desktop. With Kiwi loaded, Korean vocabulary highlights mark each word without its particles and endings and judge it by its dictionary form.
+- **Android Name button in the lookup sheet.** Mark a word as a name (or take it back) straight from the dictionary popup; analysis and highlights follow.
+- **Android Korean grammar list.** A Korean book's analysis has a **Grammar** tab listing the particles, endings and constructions Kiwi found, with counts and national curriculum grammar levels, as on the desktop.
+- **Android year heatmap.** **Activity → Year** shows the whole year as small day squares shaded by reading time, with goal days ringed; tap a day to open its week.
+
+### Changed
+
+- **CKIP is removed; LTP segments Chinese in both scripts.** CKIP took minutes per novel. **Auto** now uses LTP for Simplified and Traditional text alike (Traditional is folded to Simplified for the model, as before). Books analysed with CKIP are analysed again with LTP in the background, and the downloaded CKIP model files are deleted.
+- **Android word counts now match the desktop.** Book analysis, the shelf columns, Collection and Reading path use the desktop's analysis: the same text extraction, name discovery, idioms, your names and imported word lists, and the same clean-up of the segmenter's output. Download the LTP model (30 MB, checksum-verified) in **Settings → Analysis options** or from a book's analysis; until then Android counts with jieba through the same pipeline. Traditional and Simplified forms of a character count as one when matching across scripts, as on the desktop.
+
+### Fixed
+
+- **Android options no longer hide off-screen.** Tab and filter chips (Book analysis, Library languages, Activity, Vocabulary) wrap onto a second line instead of scrolling sideways. One or two **Recent books** on Home keep the same small cover size instead of stretching across the screen.
+
 ## [2026.12.07.02] - 2026-12-07
 
 ### Added

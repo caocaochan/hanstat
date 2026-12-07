@@ -6,3 +6,6 @@
 
 # UniFFI generated JNA native library interfaces and structs
 -keep class io.github.caocaochan.hanstat.readerbridge.** { *; }
+
+# Kiwi's JNI code reads and writes its Java classes' fields and methods by name.
+-keep class kr.pe.bab2min.** { *; }

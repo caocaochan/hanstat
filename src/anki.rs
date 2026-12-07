@@ -23,7 +23,7 @@
 
 use crate::chars;
 use crate::script::{self, Variant};
-use crate::segment::{Segmenter, SegmenterKind};
+use crate::segment::SegmenterKind;
 use regex::Regex;
 use rusqlite::{Connection, OpenFlags};
 use serde::{Deserialize, Serialize};
@@ -1094,7 +1094,7 @@ impl Collection {
                 .map(|w| chars::normalize(w.trim(), &mut nd))
                 .filter(|w| !w.is_empty())
                 .collect();
-            let segmenter = Segmenter::new(seg.kind, &forced, variant)?;
+            let segmenter = crate::segment::new(seg.kind, &forced, variant)?;
             let mut chunks: Vec<&str> = Vec::new();
             let mut chunk_status: Vec<Status> = Vec::new();
             for (text, st) in &to_segment {

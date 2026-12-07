@@ -1,6 +1,6 @@
 //! Command-line front-end.
 //!
-//! hanstat-cli <file> [--ckip|--ltp|--jieba] [--dict words.txt] [--json] [--top N]
+//! hanstat-cli <file> [--ltp|--jieba] [--dict words.txt] [--json] [--top N]
 //!             [--include-all] [--exclude N,M,..] [--chars-csv out.csv] [--words-csv out.csv] [--suggest N] [--auto-dict] [--library]
 //! hanstat-cli --plan [--read [--read-percent P] [--min-count M] | --target P | --learn N] [--incidental M] [--lookahead X] [--objective peak|total] [--keep-series] [--width W] [--study-lists DIR] [--json]
 
@@ -1051,7 +1051,6 @@ fn main() {
             }
             "--jieba" => kind = SegmenterKind::Jieba,
             "--ltp" => kind = SegmenterKind::Ltp,
-            "--ckip" => kind = SegmenterKind::Ckip,
             "--dict" => dict = args.next().map(PathBuf::from),
             "--json" => json = true,
             "--top" => top = args.next().and_then(|s| s.parse().ok()).unwrap_or(20),
@@ -1138,7 +1137,7 @@ fn main() {
             }
             "-h" | "--help" => {
                 eprintln!(
-                    "usage: hanstat-cli <file.epub|file.txt> [--language auto|chinese|korean] [--encoding ENCODING] [--korean-level 1..6] [--ckip|--ltp|--jieba] [--dict words.txt] [--llm-review] [--json] [--top N] [--include-all] [--exclude i,j] [--chars-csv f] [--words-csv f] [--suggest N] [--auto-dict] [--no-cache] [--library]\n\
+                    "usage: hanstat-cli <file.epub|file.txt> [--language auto|chinese|korean] [--encoding ENCODING] [--korean-level 1..6] [--ltp|--jieba] [--dict words.txt] [--llm-review] [--json] [--top N] [--include-all] [--exclude i,j] [--chars-csv f] [--words-csv f] [--suggest N] [--auto-dict] [--no-cache] [--library]\n\
                      \x20      hanstat-cli --plan [--language chinese|korean] [--read [--read-percent P] [--min-count M] | --target P | --learn N] [--incidental M] [--lookahead X] [--objective peak|total] [--keep-series] [--width W] [--study-lists DIR] [--json]\n\
                      \x20      [--anki] [--anki-list] [--anki-collection collection.anki2] [--anki-deck NAME]... [--anki-field \"NOTE TYPE:FIELD\"]... [--anki-mature-stability DAYS] [--anki-save]\n\
                      \x20      [--known] [--level N] [--hsk2021 N] [--hsk2 N] [--tocfl N] [--known-list words.txt]...\n\
@@ -1339,7 +1338,7 @@ fn main() {
             &included,
             &r.word_freq,
             &known,
-            &hanstat::discover::Options::for_report(&r),
+            &hanstat::analyze::discover_options(&r),
         );
         let rec: Vec<String> = found
             .into_iter()
@@ -1378,7 +1377,7 @@ fn main() {
                 &included,
                 &r.word_freq,
                 &known,
-                &hanstat::discover::Options::for_report(&r),
+                &hanstat::analyze::discover_options(&r),
             );
             (found, t.elapsed())
         });

@@ -1,5 +1,5 @@
 //! Saved analysis results. Segmenting a book takes seconds (LTP, jieba) to
-//! minutes (CKIP); the outcome, the per-section counts of
+//! minutes; the outcome, the per-section counts of
 //! [`crate::analyze::analyze_book`], is kept in `cache` in
 //! [`crate::models::cache_dir`] (`%LOCALAPPDATA%\hanstat\cache`; override: `HANSTAT_CACHE_DIR`; off: `HANSTAT_NO_CACHE`) and read back the
 //! next time nothing it depends on has changed.

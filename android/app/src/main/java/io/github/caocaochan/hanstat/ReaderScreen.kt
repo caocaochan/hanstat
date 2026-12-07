@@ -137,6 +137,8 @@ internal fun ReaderScreen(
     onAddAnkiNote: suspend (String, String, String) -> AnkiAddResult = { _, _, _ -> AnkiAddResult.Failed("Not connected") },
     wordKnowledgeStatus: (String, Boolean) -> WordKnowledgeStatus = { _, _ -> WordKnowledgeStatus.UNKNOWN },
     onSetWordKnown: (String, Boolean, Boolean) -> Unit = { _, _, _ -> },
+    isName: (String, Boolean) -> Boolean = { _, _ -> false },
+    onToggleName: (String, Boolean) -> Unit = { _, _ -> },
     highlightChapter: (suspend (String, Boolean, VocabularyHighlightMode) -> List<HighlightSpan>)? = null,
     onFullscreen: (Boolean) -> Unit,
     onTapToToggle: (Boolean) -> Unit,
@@ -1223,6 +1225,13 @@ internal fun ReaderScreen(
                                                     }
                                                 }
                                             }
+                                            if (group.trace.isNotEmpty()) {
+                                                Text(
+                                                    group.trace.joinToString(" · "),
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = p.muted,
+                                                )
+                                            }
                                             val metaBadges = buildList {
                                                 addAll(badges)
                                                 when (status) {
@@ -1247,6 +1256,13 @@ internal fun ReaderScreen(
                                             contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 8.dp, vertical = 4.dp),
                                         ) {
                                             Text(if (isKnown) "✓ Known" else "Known?")
+                                        }
+                                        val named = remember(group.term, isKorean, vocabVersion) { isName(group.term, isKorean) }
+                                        TextButton(
+                                            onClick = { onToggleName(group.term, isKorean) },
+                                            contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                                        ) {
+                                            Text(if (named) "✓ Name" else "Name?")
                                         }
                                         TextButton(
                                             onClick = { openAnkiCard(group.term, meaningSummary, ReaderPanel.Lookup) },
@@ -1294,6 +1310,10 @@ internal fun ReaderScreen(
                                 if (cleanWord.isNotEmpty()) {
                                     TextButton(onClick = { onSetWordKnown(cleanWord, isKorean, !isKnown) }) {
                                         Text(if (isKnown) "✓ Known" else "Mark known")
+                                    }
+                                    val named = remember(cleanWord, isKorean, vocabVersion) { isName(cleanWord, isKorean) }
+                                    TextButton(onClick = { onToggleName(cleanWord, isKorean) }) {
+                                        Text(if (named) "✓ Name" else "Name?")
                                     }
                                     TextButton(onClick = { openAnkiCard(cleanWord, "", ReaderPanel.Lookup) }) {
                                         Text("+ Anki")

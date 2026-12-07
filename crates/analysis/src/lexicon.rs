@@ -52,14 +52,14 @@ fn list(src: &'static str) -> HashSet<&'static str> {
 /// 第7版, 國語辭典簡編本), in Simplified, from `data/normative-words.txt`.
 pub fn normative_words() -> &'static HashSet<&'static str> {
     static SET: OnceLock<HashSet<&'static str>> = OnceLock::new();
-    SET.get_or_init(|| list(include_str!("../data/normative-words.txt")))
+    SET.get_or_init(|| list(include_str!("../../../data/normative-words.txt")))
 }
 
 /// CC-CEDICT's general-language common-noun headwords (that jieba's dictionary
 /// lacks), from `data/CEDICT-words.txt` (built by examples/cedict_words.rs).
 pub fn cedict_words() -> &'static HashSet<&'static str> {
     static SET: OnceLock<HashSet<&'static str>> = OnceLock::new();
-    SET.get_or_init(|| list(include_str!("../data/CEDICT-words.txt")))
+    SET.get_or_init(|| list(include_str!("../../../data/CEDICT-words.txt")))
 }
 
 /// Supplementary headwords of CC-CEDICT (including proper places, weekdays and
@@ -68,7 +68,7 @@ pub fn cedict_words() -> &'static HashSet<&'static str> {
 /// Not used by word discovery: proper nouns would hide character names.
 pub fn extra_words() -> &'static HashSet<&'static str> {
     static SET: OnceLock<HashSet<&'static str>> = OnceLock::new();
-    SET.get_or_init(|| list(include_str!("../data/extra-words.txt")))
+    SET.get_or_init(|| list(include_str!("../../../data/extra-words.txt")))
 }
 
 /// Idioms of 4+ characters in Simplified, from `data/chengyu.txt` (examples/headwords.rs).
@@ -79,7 +79,7 @@ pub fn chengyu() -> &'static [&'static str] {
 
 fn chengyu_set() -> &'static HashSet<&'static str> {
     static SET: OnceLock<HashSet<&'static str>> = OnceLock::new();
-    SET.get_or_init(|| list(include_str!("../data/chengyu.txt")))
+    SET.get_or_init(|| list(include_str!("../../../data/chengyu.txt")))
 }
 
 /// True if `s` (Simplified) is in the authoritative normative dictionaries or

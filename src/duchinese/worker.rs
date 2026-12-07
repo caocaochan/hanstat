@@ -1514,7 +1514,7 @@ pub fn known_share(text: &Text, inputs: &EstimateInputs) -> Result<f64, String> 
             &[true],
             &report.word_freq,
             &have,
-            &discover::Options::for_report(&report),
+            &hanstat::analyze::discover_options(&report),
         )
         .into_iter()
         .filter(|c| c.recommended)

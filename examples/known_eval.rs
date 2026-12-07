@@ -2,7 +2,7 @@
 //! none vs. hard forcing (user dictionary) vs. the boundary-respecting merge.
 //! cargo run --release --example known_eval -- <dir with *_gold.utf8> [max HSK band, default 6]
 use hanstat::script::Variant;
-use hanstat::segment::{Segmenter, SegmenterKind};
+use hanstat::segment::SegmenterKind;
 use rayon::prelude::*;
 use std::collections::HashSet;
 
@@ -45,7 +45,7 @@ fn main() {
             "AS",
             "as_testing_gold.utf8",
             Variant::Traditional,
-            SegmenterKind::Ckip,
+            SegmenterKind::Ltp,
         ),
     ];
     println!(
@@ -64,11 +64,14 @@ fn main() {
         let raws: Vec<String> = gold.iter().map(|ws| ws.concat()).collect();
         let refs: Vec<&str> = raws.iter().map(String::as_str).collect();
         let segs = [
-            ("none", Segmenter::new(kind, &[], variant).unwrap()),
-            ("forced", Segmenter::new(kind, &known, variant).unwrap()),
+            ("none", hanstat::segment::new(kind, &[], variant).unwrap()),
+            (
+                "forced",
+                hanstat::segment::new(kind, &known, variant).unwrap(),
+            ),
             (
                 "merged",
-                Segmenter::new(kind, &[], variant)
+                hanstat::segment::new(kind, &[], variant)
                     .unwrap()
                     .with_known(&known)
                     .unwrap(),

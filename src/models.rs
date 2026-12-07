@@ -167,43 +167,6 @@ pub const LTP: Model = Model {
     }],
 };
 
-macro_rules! ckip_url {
-    ($f:literal) => {
-        concat!("https://huggingface.co/ckiplab/bert-tiny-chinese-ws/resolve/f4a11d4b00b06502c260d8134a375a4000b09d7b/", $f)
-    };
-}
-
-pub const CKIP: Model = Model {
-    id: "ckip-bert-tiny-chinese-ws",
-    title: "CKIP bert-tiny-chinese-ws (Academia Sinica CKIP Lab)",
-    description: "An alternative Chinese word segmenter using a compact BERT model.",
-    licence: "GPL-3.0",
-    homepage: "https://huggingface.co/ckiplab/bert-tiny-chinese-ws",
-    files: &[
-        ModelFile {
-            name: "config.json",
-            url: ckip_url!("config.json"),
-            sha256: "ce3c02e59fd3456a2d1cda726c3fbf86dfaa4bc544590aceaa0c29d5ac60d463",
-            size: 861,
-            unpack: Unpack::Keep,
-        },
-        ModelFile {
-            name: "vocab.txt",
-            url: ckip_url!("vocab.txt"),
-            sha256: "45bbac6b341c319adc98a532532882e91a9cefc0329aa57bac9ae761c27b291c",
-            size: 109_540,
-            unpack: Unpack::Keep,
-        },
-        ModelFile {
-            name: "pytorch_model.bin",
-            url: ckip_url!("pytorch_model.bin"),
-            sha256: "29d3ccfe939242b1691e8293d0cd30b5fd6b80333bf11967f22a6a7d5a213189",
-            size: 45_802_231,
-            unpack: Unpack::Keep,
-        },
-    ],
-};
-
 macro_rules! llama_url {
     ($f:literal) => {
         concat!(
@@ -765,7 +728,7 @@ pub const QWEN_TTS_DESIGN: Model = Model {
 /// Some entries are runtimes or fonts rather than model weights; they share
 /// the same verified-download cache and are managed in the same place.
 pub fn all() -> Vec<&'static Model> {
-    let mut models = vec![&LTP, &CKIP];
+    let mut models = vec![&LTP];
     if let Some(kiwi) = KIWI.as_ref() {
         models.push(kiwi);
     }
@@ -814,6 +777,15 @@ fn unique_by_id<'a>(models: impl IntoIterator<Item = &'a Model>) -> Vec<&'a Mode
 /// (`%LOCALAPPDATA%\hanstat`, on macOS `~/Library/Application Support/hanstat`,
 /// on Linux `$XDG_DATA_HOME/hanstat`, normally `~/.local/share/hanstat`; in
 /// the Flatpak `~/.var/app/io.github.caocaochan.hanstat/data/hanstat`).
+/// Remove the files of models the app no longer uses: CKIP's (removed in
+/// 2026.12.07.03 as too slow; LTP segments both scripts now).
+pub fn remove_retired() {
+    let dir = cache_root().join("ckip-bert-tiny-chinese-ws");
+    if dir.is_dir() {
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}
+
 pub fn app_dir() -> PathBuf {
     let base = if cfg!(windows) {
         std::env::var_os("LOCALAPPDATA").map(PathBuf::from)

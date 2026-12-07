@@ -380,6 +380,8 @@ private fun YeduApp(
                     onAddAnkiNote = offlineLibrary::addAnkiNote,
                     wordKnowledgeStatus = offlineLibrary::wordStatus,
                     onSetWordKnown = offlineLibrary::setWordKnown,
+                    isName = offlineLibrary::isName,
+                    onToggleName = offlineLibrary::toggleName,
                     highlightChapter = offlineLibrary::highlightChapter,
                     onFullscreen = { fullscreen = it },
                     onTapToToggle = onTapToToggle,
@@ -592,6 +594,13 @@ private fun YeduApp(
                                         azureVoices = offlineLibrary.azureVoices,
                                         onUpdateReadAloud = offlineLibrary::updateReadAloudConfig,
                                         onFetchAzureVoices = offlineLibrary::refreshAzureVoices,
+                                        ltpState = offlineLibrary.ltpState,
+                                        ltpSizeBytes = offlineLibrary.ltpStore.sizeBytes,
+                                        onDownloadLtp = offlineLibrary::downloadLtpModel,
+                                        kiwiState = offlineLibrary.kiwiState,
+                                        kiwiSizeBytes = offlineLibrary.kiwiStore.sizeBytes,
+                                        kiwiUnpackedBytes = offlineLibrary.kiwiStore.unpackedBytes,
+                                        onDownloadKiwi = offlineLibrary::downloadKiwiModel,
                                     )
                                 }
                                 DetailScreen.Updates -> UpdatesScreen()

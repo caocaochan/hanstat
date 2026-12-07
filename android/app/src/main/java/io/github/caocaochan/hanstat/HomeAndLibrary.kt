@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -96,7 +97,8 @@ internal fun HomeScreen(
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     SectionHeading("Recent books", "Library", onLibrary)
                     Row(horizontalArrangement = Arrangement.spacedBy(13.dp)) {
-                        library.books.take(3).forEach { book ->
+                        val recent = library.books.take(3)
+                        recent.forEach { book ->
                             Column(
                                 Modifier.weight(1f).clip(RoundedCornerShape(8.dp)).clickable { onBook(book) },
                                 verticalArrangement = Arrangement.spacedBy(5.dp),
@@ -106,6 +108,8 @@ internal fun HomeScreen(
                                 Text("${book.progress}% read", color = LocalYedu.current.muted, style = MaterialTheme.typography.bodySmall)
                             }
                         }
+                        // Keep three slots so one or two books stay the same small size.
+                        repeat(3 - recent.size) { Spacer(Modifier.weight(1f)) }
                     }
                 }
             }
@@ -215,7 +219,7 @@ internal fun LibraryScreen(
                     } else null,
                     shape = RoundedCornerShape(14.dp),
                 )
-                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     FilterChip(language == null, { language = null }, { Text("All books") })
                     BookLanguage.entries.forEach { option ->
                         FilterChip(language == option, { language = option }, { Text(option.label) })

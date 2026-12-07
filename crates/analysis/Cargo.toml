@@ -1,0 +1,19 @@
+[package]
+name = "hanstat-analysis"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+publish = false
+description = "Chinese word segmentation (LTP, jieba) and counting shared by the desktop app and Android"
+
+[dependencies]
+aho-corasick = "1.1.5"
+hanstat-reading-core = { path = "../reading-core" }
+jieba-rs = "0.11.0"
+ltp = { version = "0.1.9", features = ["serialization", "near-char-type"] }
+rayon = "1.11"
+rustc-hash = "2.1.3"
+serde = { version = "1.0.229", features = ["derive"] }
+unicode-general-category = "1.1.0"
+unicode-normalization = "0.1.26"
+unicode-segmentation = "1.13.3"

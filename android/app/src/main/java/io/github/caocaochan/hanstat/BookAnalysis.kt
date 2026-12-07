@@ -40,6 +40,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
+import io.github.caocaochan.hanstat.readerbridge.AnalyzedGrammarRow
 import io.github.caocaochan.hanstat.readerbridge.BookAnalysisReport
 import io.github.caocaochan.hanstat.readerbridge.BookAnalysisSession
 import io.github.caocaochan.hanstat.readerbridge.WordKnowledgeStatus
@@ -74,7 +75,7 @@ internal val PreviewWords = listOf(
 )
 
 private enum class AnalysisTab(val title: String) {
-    Overview("Overview"), Characters("Characters"), Words("Words"), Sections("Sections"), Names("Names"),
+    Overview("Overview"), Characters("Characters"), Words("Words"), Sections("Sections"), Names("Names"), Grammar("Grammar"),
 }
 
 private data class SectionCount(val index: Int, val title: String, val characters: Int)
@@ -128,7 +129,11 @@ private fun RealBookAnalysisScreen(
     var exportFailed by rememberSaveable { mutableStateOf(false) }
 
     val koreanOverride = override?.let { it == BookLanguage.Korean }
-    val session by produceState<BookAnalysisSession?>(null, imported.positionKey, koreanOverride) {
+    val ltpState = offlineLibrary.ltpState
+    val ltpReady = ltpState == LtpModelState.Ready
+    val kiwiState = offlineLibrary.kiwiState
+    val kiwiReady = kiwiState == LtpModelState.Ready
+    val session by produceState<BookAnalysisSession?>(null, imported.positionKey, koreanOverride, ltpReady, kiwiReady) {
         value = offlineLibrary.openBookAnalysis(imported, koreanOverride)
     }
     val report by produceState<BookAnalysisReport?>(null, session, excluded, vocabVersion) {
@@ -181,8 +186,8 @@ private fun RealBookAnalysisScreen(
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         item {
-            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-                AnalysisTab.entries.forEach { option ->
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                AnalysisTab.entries.filter { it != AnalysisTab.Grammar || report?.korean == true }.forEach { option ->
                     FilterChip(tab == option, { tab = option; query = "" }, { Text(option.title) })
                 }
             }
@@ -197,6 +202,16 @@ private fun RealBookAnalysisScreen(
         when (tab) {
             AnalysisTab.Overview -> {
                 item { SectionHeading(book.title, "Options") { optionsOpen = true } }
+                if (!isKorean && !ltpReady) {
+                    item {
+                        LtpModelPanel(ltpState, offlineLibrary.ltpStore.sizeBytes, offlineLibrary::downloadLtpModel)
+                    }
+                }
+                if (isKorean && !kiwiReady) {
+                    item {
+                        KiwiModelPanel(kiwiState, offlineLibrary.kiwiStore.sizeBytes, offlineLibrary.kiwiStore.unpackedBytes, offlineLibrary::downloadKiwiModel)
+                    }
+                }
                 item {
                     val langLabel = if (isKorean) "Korean" else book.language.label
                     Text("${book.format} · $langLabel · ${current.includedSections} of ${current.sections.size} sections", color = p.muted)
@@ -323,6 +338,23 @@ private fun RealBookAnalysisScreen(
                     }
                 }
             }
+
+            AnalysisTab.Grammar -> {
+                val matches = current.grammar.filter { query.isBlank() || it.form.contains(query.trim()) }
+                item { SectionHeading("Particles and endings") }
+                item {
+                    Text(
+                        "Kiwi's particles, endings and constructions in the included sections, with the national curriculum grammar level where the list has one.",
+                        color = p.muted,
+                    )
+                }
+                if (current.grammar.isEmpty()) {
+                    item { Text(if (kiwiReady) "No grammar counted in these sections" else "Download the Kiwi model to count grammar", color = p.muted) }
+                } else {
+                    item { AnalysisSearch("Search grammar", query) { query = it } }
+                }
+                items(matches, key = { "${it.form}/${it.tag}" }) { row -> GrammarCountRow(row) }
+            }
         }
     }
 
@@ -381,8 +413,8 @@ private fun SampleBookAnalysisScreen(
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         item {
-            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-                AnalysisTab.entries.forEach { option ->
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                AnalysisTab.entries.filter { it != AnalysisTab.Grammar }.forEach { option ->
                     FilterChip(tab == option, { tab = option; query = "" }, { Text(option.title) })
                 }
             }
@@ -458,6 +490,8 @@ private fun SampleBookAnalysisScreen(
                     Button(onClick = { onAddNames(selected) }, enabled = selected.isNotEmpty()) { Text("Add to names and terms") }
                 }
             }
+
+            AnalysisTab.Grammar -> Unit
         }
     }
 
@@ -476,7 +510,7 @@ private fun SampleBookAnalysisScreen(
                     }
                 }
                 if (language != BookLanguage.Korean) {
-                    AnalysisChoices("Segmenter", listOf("Auto", "LTP", "CKIP"), segmenter) { segmenter = it }
+                    AnalysisChoices("Segmenter", listOf("Auto", "LTP", "jieba"), segmenter) { segmenter = it }
                 }
                 if (book.format == "TXT") {
                     AnalysisChoices("TXT encoding", listOf("Auto", "UTF-8", "EUC-KR", "GB18030"), encoding) { encoding = it }
@@ -523,6 +557,51 @@ internal fun AnalysisCheckRow(title: String, detail: String?, checked: Boolean, 
             detail?.let { Text(it, color = p.muted, style = MaterialTheme.typography.bodySmall) }
         }
     }
+}
+
+@Composable
+private fun GrammarCountRow(row: AnalyzedGrammarRow) {
+    val p = LocalYedu.current
+    Row(
+        Modifier.fillMaxWidth().padding(vertical = 7.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text(row.form, style = MaterialTheme.typography.titleMedium)
+            val level = row.level?.let { " · Curriculum ${it.toInt()}" } ?: ""
+            Text(grammarTagLabel(row.tag) + level, color = p.muted, style = MaterialTheme.typography.bodySmall)
+        }
+        Text(formatCount(row.count.toInt()), color = p.muted)
+    }
+    HorizontalDivider(color = p.border)
+}
+
+/** Plain-English names for the Kiwi (Sejong) tags that count as grammar. */
+private fun grammarTagLabel(tag: String): String = when (tag.removeSuffix("-I")) {
+    "construction" -> "Construction"
+    "JKS" -> "Subject particle (JKS)"
+    "JKC" -> "Complement particle (JKC)"
+    "JKG" -> "Possessive particle (JKG)"
+    "JKO" -> "Object particle (JKO)"
+    "JKB" -> "Adverbial particle (JKB)"
+    "JKV" -> "Vocative particle (JKV)"
+    "JKQ" -> "Quotative particle (JKQ)"
+    "JX" -> "Auxiliary particle (JX)"
+    "JC" -> "Conjunctive particle (JC)"
+    "EP" -> "Pre-final ending (EP)"
+    "EF" -> "Final ending (EF)"
+    "EC" -> "Connective ending (EC)"
+    "ETN" -> "Nominalizing ending (ETN)"
+    "ETM" -> "Adnominal ending (ETM)"
+    "XPN" -> "Noun prefix (XPN)"
+    "XSN" -> "Noun suffix (XSN)"
+    "XSV" -> "Verb suffix (XSV)"
+    "XSA" -> "Adjective suffix (XSA)"
+    "XSM" -> "Adverb suffix (XSM)"
+    "VCP" -> "Copula (VCP)"
+    "VCN" -> "Negative copula (VCN)"
+    else -> tag
 }
 
 @Composable

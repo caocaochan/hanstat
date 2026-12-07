@@ -1,8 +1,7 @@
 //! Word-segmentation accuracy on SIGHAN 2005 (icwb2) gold test sets.
-//! cargo run --release --example cws_eval -- <dir with *_gold.utf8> [--base models/ckip/bert-base-chinese-ws]
-use hanstat::ckip::Ckip;
+//! cargo run --release --example cws_eval -- <dir with *_gold.utf8>
 use hanstat::script::Variant;
-use hanstat::segment::{Segmenter, SegmenterKind};
+use hanstat::segment::SegmenterKind;
 use rayon::prelude::*;
 use std::collections::HashSet;
 use std::time::Instant;
@@ -21,15 +20,7 @@ fn spans<S: AsRef<str>>(words: &[S]) -> HashSet<(usize, usize)> {
 }
 
 fn main() {
-    let mut a = std::env::args().skip(1);
-    let dir = a.next().expect("gold dir");
-    let mut base_dir = None;
-    while let Some(x) = a.next() {
-        if x == "--base" {
-            base_dir = a.next();
-        }
-    }
-    let base = base_dir.map(|d| Ckip::from_pth_dir(std::path::Path::new(&d)).expect("load base"));
+    let dir = std::env::args().nth(1).expect("gold dir");
 
     let sets = [
         ("PKU (simp)", "pku_test_gold.utf8", Variant::Simplified),
@@ -57,28 +48,12 @@ fn main() {
 
         type Run<'a> = Box<dyn Fn(&[&str]) -> Vec<Vec<String>> + Sync + 'a>;
         let mut runs: Vec<(String, Run)> = Vec::new();
-        for kind in [
-            SegmenterKind::Jieba,
-            SegmenterKind::Ltp,
-            SegmenterKind::Ckip,
-        ] {
-            let seg = Segmenter::new(kind, &[], variant).unwrap();
+        for kind in [SegmenterKind::Jieba, SegmenterKind::Ltp] {
+            let seg = hanstat::segment::new(kind, &[], variant).unwrap();
             runs.push((
                 kind.label().to_owned(),
                 Box::new(move |c: &[&str]| {
                     seg.cut_many(c)
-                        .into_iter()
-                        .map(|v| v.into_iter().map(str::to_owned).collect())
-                        .collect()
-                }),
-            ));
-        }
-        if let Some(b) = &base {
-            let fold = variant != Variant::Traditional;
-            runs.push((
-                "CKIP BERT-base".to_owned(),
-                Box::new(move |c: &[&str]| {
-                    b.segment_many(c, fold)
                         .into_iter()
                         .map(|v| v.into_iter().map(str::to_owned).collect())
                         .collect()

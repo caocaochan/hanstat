@@ -1,11 +1,16 @@
 package io.github.caocaochan.hanstat
 
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -25,6 +30,11 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.semantics.Role
@@ -96,11 +106,7 @@ internal fun ActivityPreview(
         else -> "${total / 60} h ${total % 60} min"
     }
     PreviewPanel {
-        Row(
-            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
+        FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             listOf("Chinese", "Korean").forEach { option ->
                 FilterChip(group == option, { group = option }, { Text(option) })
             }
@@ -128,6 +134,10 @@ internal fun ActivityPreview(
             ActivityPeriod.Week -> ActivityWeek(days, day, today, minutesOf, locale) { selectedDay = it.toEpochDay() }
             ActivityPeriod.Month -> ActivityMonth(days, day, today, minutesOf, locale) { selectedDay = it.toEpochDay() }
             ActivityPeriod.Year -> {
+                ActivityYearHeatmap(days, today, goal, { d -> totals[d.toEpochDay()] }, dateTitle) {
+                    selectedDay = it.toEpochDay()
+                    period = ActivityPeriod.Week
+                }
                 days.groupBy { it.month }.forEach { (name, dates) ->
                     val minutes = dates.sumOf(minutesOf)
                     ActionRow(name.getDisplayName(TextStyle.FULL, locale), "$minutes min") {
@@ -161,6 +171,84 @@ internal fun ActivityPreview(
                 )
             }
         }
+    }
+}
+
+/** Desktop's shade steps (`library_reading::day_level`): none, <15, <30, <60, 60+ min. */
+private fun heatLevel(record: DailyReading?): Int {
+    val minutes = (record?.seconds ?: 0) / 60
+    return when {
+        record == null || (minutes < 1 && record.chars == 0) -> 0
+        minutes < 15 -> 1
+        minutes < 30 -> 2
+        minutes < 60 -> 3
+        else -> 4
+    }
+}
+
+/**
+ * The whole year as small day squares, a column per week (Monday on top), like
+ * the desktop Home activity. Goal days get a ring. Tapping a day opens its week.
+ */
+@Composable
+private fun ActivityYearHeatmap(
+    days: List<LocalDate>,
+    today: LocalDate,
+    goal: Int,
+    recordOf: (LocalDate) -> DailyReading?,
+    dateTitle: DateTimeFormatter,
+    onDay: (LocalDate) -> Unit,
+) {
+    val p = LocalYedu.current
+    val first = days.first()
+    val lead = first.dayOfWeek.value - 1
+    val weeks = (lead + days.size + 6) / 7
+    val shades = listOf(p.border.copy(alpha = .55f), p.teal.copy(alpha = .28f), p.teal.copy(alpha = .5f), p.teal.copy(alpha = .75f), p.teal)
+    val goalDays = days.count { (recordOf(it)?.seconds ?: 0) >= goal * 60 }
+    val active = days.count { heatLevel(recordOf(it)) > 0 }
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val gap = 2.dp
+        val cell = (maxWidth - gap * (weeks - 1)) / weeks
+        Canvas(
+            Modifier.fillMaxWidth().height(cell * 7 + gap * 6)
+                .semantics { contentDescription = "Year heatmap: $active reading days, $goalDays goal days" }
+                .pointerInput(days.first(), weeks) {
+                    detectTapGestures { offset ->
+                        val step = (cell + gap).toPx()
+                        val col = (offset.x / step).toInt()
+                        val row = (offset.y / step).toInt().coerceIn(0, 6)
+                        val index = col * 7 + row - lead
+                        val day = days.getOrNull(index) ?: return@detectTapGestures
+                        if (!day.isAfter(today)) onDay(day)
+                    }
+                },
+        ) {
+            val c = cell.toPx()
+            val g = gap.toPx()
+            val radius = CornerRadius(c * .22f)
+            days.forEachIndexed { i, day ->
+                val slot = i + lead
+                val topLeft = Offset((slot / 7) * (c + g), (slot % 7) * (c + g))
+                val record = recordOf(day)
+                val future = day.isAfter(today)
+                drawRoundRect(
+                    if (future) shades[0].copy(alpha = .2f) else shades[heatLevel(record)],
+                    topLeft, Size(c, c), radius,
+                )
+                if (!future && (record?.seconds ?: 0) >= goal * 60 && goal > 0) {
+                    drawRoundRect(p.accent, topLeft, Size(c, c), radius, style = Stroke(width = 1.2.dp.toPx()))
+                }
+                if (day == today) {
+                    drawRoundRect(p.text, topLeft, Size(c, c), radius, style = Stroke(width = 1.dp.toPx()))
+                }
+            }
+        }
+    }
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text("$active reading days · $goalDays goal days", Modifier.weight(1f), color = p.muted, style = MaterialTheme.typography.bodySmall)
+        Text("Less", color = p.muted, style = MaterialTheme.typography.bodySmall)
+        shades.forEach { shade -> Box(Modifier.size(10.dp).background(shade, RoundedCornerShape(2.dp))) }
+        Text("More", color = p.muted, style = MaterialTheme.typography.bodySmall)
     }
 }
 

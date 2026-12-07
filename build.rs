@@ -91,6 +91,16 @@ const NOT_ANALYSIS: &[&str] = &[
     "src/popup_info.rs",
 ];
 
+/// Shared-crate sources that are part of the analysis: all of
+/// `crates/analysis` (segmenting, word lists, name discovery, counting) and
+/// what it reads text with in `crates/reading-core`.
+const SHARED_ANALYSIS: &[&str] = &[
+    "crates/analysis/Cargo.toml",
+    "crates/analysis/src",
+    "crates/reading-core/src/chars.rs",
+    "crates/reading-core/src/script.rs",
+];
+
 /// Bundled data that is not read by the analysis: licences and the
 /// vocabulary lists of `known.rs`. (The word lists of `lexicon.rs`, which
 /// word discovery shares, decide which tokens are split again.)
@@ -113,12 +123,23 @@ const NOT_ANALYSIS_DATA: &[&str] = &[
 /// analysis differs are never read, while a release that only touches the
 /// rest keeps the cache.
 fn analysis_fingerprint() {
-    for p in ["src", "data", "Cargo.toml", "Cargo.lock", "build.rs"] {
+    for p in ["src", "data", "Cargo.toml", "Cargo.lock", "build.rs"]
+        .into_iter()
+        .chain(SHARED_ANALYSIS.iter().copied())
+    {
         println!("cargo:rerun-if-changed={p}");
     }
     let mut files = Vec::new();
     walk(Path::new("src"), &mut files);
     walk(Path::new("data"), &mut files);
+    for p in SHARED_ANALYSIS {
+        let p = Path::new(p);
+        if p.is_dir() {
+            walk(p, &mut files);
+        } else {
+            files.push(p.to_path_buf());
+        }
+    }
     let mut files: Vec<(String, PathBuf)> = files
         .into_iter()
         .map(|p| (p.to_string_lossy().replace('\\', "/"), p))
@@ -219,7 +240,7 @@ const READER_TEXT_SOURCES: &[&str] = &[
 /// (`App::lang_inputs`); and the coverage, in [`COVERAGE_SOURCES`].
 const LIBRARY_SOURCES: &[&str] = &[
     "src/extract",
-    "src/discover.rs",
+    "crates/analysis/src/discover.rs",
     "src/history/row.rs",
     "src/profile.rs",
 ];

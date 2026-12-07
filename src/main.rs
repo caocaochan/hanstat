@@ -585,11 +585,9 @@ struct ModelFetch {
 /// Download missing models (LTP first: it is the default and the smallest),
 /// then load every model into memory. `None` if nothing needs downloading.
 fn fetch_models(ctx: &egui::Context) -> Option<Arc<ModelFetch>> {
-    use hanstat::models::{CKIP, LTP};
-    let missing: Vec<&'static hanstat::models::Model> = [&LTP, &CKIP]
-        .into_iter()
-        .filter(|m| !m.is_cached())
-        .collect();
+    use hanstat::models::LTP;
+    let missing: Vec<&'static hanstat::models::Model> =
+        [&LTP].into_iter().filter(|m| !m.is_cached()).collect();
     let state = Arc::new(ModelFetch::default());
     state.total.store(
         missing.iter().map(|m| m.total_size() as usize).sum(),
@@ -597,6 +595,7 @@ fn fetch_models(ctx: &egui::Context) -> Option<Arc<ModelFetch>> {
     );
     let (s, ctx) = (state.clone(), ctx.clone());
     std::thread::spawn(move || {
+        hanstat::models::remove_retired();
         let mut base = 0usize;
         for m in &missing {
             *s.current.lock().unwrap() = m.title;
@@ -615,9 +614,6 @@ fn fetch_models(ctx: &egui::Context) -> Option<Arc<ModelFetch>> {
         // Load into memory so the first analysis doesn't wait for it.
         if LTP.is_cached() {
             let _ = hanstat::segment::ltp_model();
-        }
-        if CKIP.is_cached() {
-            let _ = hanstat::segment::ckip_model();
         }
     });
     (state.total.load(Ordering::Relaxed) != 0).then_some(state)
@@ -2334,7 +2330,7 @@ impl App {
             (book.clone(), self.included.clone(), r.word_freq.clone());
         let mut known: HashSet<String> = self.user_words.iter().cloned().collect();
         known.extend(r.auto_names.iter().cloned());
-        let opts = discover::Options::for_report(r);
+        let opts = hanstat::analyze::discover_options(r);
         let cancel = Arc::new(AtomicBool::new(false));
         let c2 = cancel.clone();
         let ctx = ctx.clone();
@@ -7926,14 +7922,10 @@ fn coverage_only(
 
 /// The segmenter a Library row names (`SegmenterKind::label`); `Auto` if none does.
 fn segmenter_by_label(label: &str) -> SegmenterKind {
-    [
-        SegmenterKind::Ckip,
-        SegmenterKind::Ltp,
-        SegmenterKind::Jieba,
-    ]
-    .into_iter()
-    .find(|k| k.label() == label)
-    .unwrap_or(SegmenterKind::Auto)
+    [SegmenterKind::Ltp, SegmenterKind::Jieba]
+        .into_iter()
+        .find(|k| k.label() == label)
+        .unwrap_or(SegmenterKind::Auto)
 }
 
 fn status_debug_bytes(s: Status) -> &'static [u8] {

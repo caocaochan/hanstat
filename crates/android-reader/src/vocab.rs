@@ -4,7 +4,6 @@ use hanstat_reading_core::pinyin;
 use hanstat_reading_core::script::{fold_s2t, fold_t2s};
 use hanstat_reading_core::vocab::{self, Curriculum};
 use jieba_rs::Jieba;
-use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::sync::{Arc, LazyLock};
 
@@ -158,6 +157,16 @@ pub struct AnalyzedSectionRow {
     pub words: u32,
 }
 
+/// A Korean particle or ending as Kiwi tagged it, with its national
+/// curriculum grammar level (1–6) when the list has it.
+#[derive(uniffi::Record)]
+pub struct AnalyzedGrammarRow {
+    pub form: String,
+    pub tag: String,
+    pub count: u32,
+    pub level: Option<u8>,
+}
+
 #[derive(uniffi::Record)]
 pub struct AnalyzedNameRow {
     pub name: String,
@@ -178,6 +187,9 @@ pub struct BookAnalysisReport {
     pub characters: Vec<AnalyzedCharRow>,
     pub words: Vec<AnalyzedWordRow>,
     pub name_suggestions: Vec<AnalyzedNameRow>,
+    /// Korean particles and endings, most frequent first (empty for Chinese
+    /// and for Korean books analysed without Kiwi).
+    pub grammar: Vec<AnalyzedGrammarRow>,
 }
 
 #[uniffi::export]
@@ -230,6 +242,12 @@ pub struct VocabMatcher {
     /// Display entries for fast vocabulary search: `(display_word, source_label, marked_manually)`.
     entries_zh: Vec<(String, String, bool)>,
     entries_ko: Vec<(String, String, bool)>,
+    /// What the desktop analysis gets for Chinese, as given: the names and
+    /// terms are forced as one word (the desktop's `dictionary.txt`), the
+    /// imported word lists join tokens the model split.
+    pub(crate) seg_user_zh: Vec<String>,
+    pub(crate) seg_user_ko: Vec<String>,
+    pub(crate) seg_known_zh: Vec<String>,
 }
 
 #[uniffi::export]
@@ -445,7 +463,39 @@ impl VocabMatcher {
             anki_ko,
             entries_zh,
             entries_ko,
+            seg_user_zh: input.names_zh.clone(),
+            seg_user_ko: input.names_ko.clone(),
+            seg_known_zh: input.list_words_zh.clone(),
         })
+    }
+
+    /// What segmentation depends on besides the book and the models: the
+    /// Chinese names and terms (forced), the imported word lists (joined) and
+    /// the Korean names (Kiwi user words), as a short hex digest for cache
+    /// keys. Changing any of them changes the counts.
+    pub fn segmentation_digest(&self) -> String {
+        fn clean(words: &[String]) -> Vec<&str> {
+            let mut out: Vec<&str> = words
+                .iter()
+                .map(|w| w.trim())
+                .filter(|w| !w.is_empty())
+                .collect();
+            out.sort_unstable();
+            out.dedup();
+            out
+        }
+        let user = clean(&self.seg_user_zh);
+        let known = clean(&self.seg_known_zh);
+        let korean = clean(&self.seg_user_ko);
+        let mut buf = Vec::new();
+        for list in [&user, &known, &korean] {
+            buf.extend_from_slice(&(list.len() as u64).to_le_bytes());
+            for w in list {
+                buf.extend_from_slice(&(w.len() as u64).to_le_bytes());
+                buf.extend_from_slice(w.as_bytes());
+            }
+        }
+        format!("{:016x}", hanstat_reading_core::xxh64::xxh64(&buf, 0))
     }
 
     pub fn known_word_count(&self, korean: bool) -> u32 {
@@ -510,6 +560,30 @@ impl VocabMatcher {
         self.status_of(word.trim(), korean).is_known()
     }
 
+    /// Where the words of `text` end, in characters from its start, as the
+    /// reader's Chinese highlights cut it: for lookups of words written
+    /// apart or doubled ([`crate::dict::DictionaryEngine::lookup_in_text`]).
+    pub fn word_ends(&self, text: String) -> Vec<u32> {
+        use hanstat_reading_core::split;
+        let chars: Vec<char> = text.chars().take(split::SCAN).collect();
+        // Cut only when a split or doubled word could start here: most taps
+        // need no cut at all. Empty: look up without word ends.
+        if !split::may_start(&chars) {
+            return Vec::new();
+        }
+        // The scan window and a little after it, so its last word is whole.
+        let run: String = text
+            .chars()
+            .take_while(|&c| hanstat_reading_core::chars::is_han(c))
+            .take(split::SCAN + 4)
+            .collect();
+        let mut out = Vec::new();
+        for (_, end, _) in self.segment_chinese_run(&run) {
+            out.push(run[..end].chars().count() as u32);
+        }
+        out
+    }
+
     /// Compute sorted UTF-16 vocabulary highlight spans for a chapter's raw text.
     /// `mode`: `1` = Unknown words only, `2` = Anki status (all words colored by status).
     pub fn highlight_chapter(&self, text: String, korean: bool, mode: u8) -> Vec<HighlightSpan> {
@@ -518,7 +592,12 @@ impl VocabMatcher {
         }
         let mut out = Vec::new();
         if korean {
-            self.highlight_korean(&text, mode, &mut out);
+            let kiwi = crate::korean::morphology()
+                .and_then(|m| self.highlight_korean_kiwi(&text, mode, m).ok());
+            match kiwi {
+                Some(spans) => out = spans,
+                None => self.highlight_korean(&text, mode, &mut out),
+            }
         } else {
             self.highlight_chinese(&text, mode, &mut out);
         }
@@ -533,6 +612,10 @@ impl VocabMatcher {
         } else {
             self.norm_zh(word)
         }
+    }
+
+    pub(crate) fn matches_script_variants(&self) -> bool {
+        self.match_script_variants
     }
 
     pub(crate) fn is_name(&self, word: &str, korean: bool) -> bool {
@@ -742,6 +825,62 @@ impl VocabMatcher {
         }
     }
 
+    /// Korean highlights as the desktop reader cuts them: each Kiwi
+    /// morpheme with a dictionary form, judged by that form (먹었다 → 먹다).
+    fn highlight_korean_kiwi(
+        &self,
+        text: &str,
+        mode: u8,
+        morphology: std::sync::Arc<dyn crate::korean::KoreanMorphology>,
+    ) -> Result<Vec<HighlightSpan>, String> {
+        let mut paragraphs = Vec::new();
+        let mut starts = Vec::new();
+        let mut at = 0;
+        for line in text.split('\n') {
+            if line.chars().any(is_hangul_syllable) {
+                paragraphs.push(line.to_owned());
+                starts.push(at);
+            }
+            at += line.len() + 1;
+        }
+        let names = hanstat_analysis::analyze::normalize_words(&self.seg_user_ko);
+        let analyze = crate::korean::analyzer(morphology, &names);
+        let tokens = analyze(&paragraphs)?;
+        // UTF-16 offset of every char boundary, by byte.
+        let mut utf16_at = vec![u32::MAX; text.len() + 1];
+        let mut u = 0u32;
+        for (b, c) in text.char_indices() {
+            utf16_at[b] = u;
+            u += c.len_utf16() as u32;
+        }
+        utf16_at[text.len()] = u;
+        let mut out: Vec<HighlightSpan> = Vec::new();
+        for (base, tokens) in starts.into_iter().zip(tokens) {
+            for token in tokens {
+                let Some(lemma) = token.lemma() else { continue };
+                let (start, end) = (
+                    utf16_at[base + token.bytes.start],
+                    utf16_at[base + token.bytes.end],
+                );
+                if start == u32::MAX
+                    || end == u32::MAX
+                    || start >= end
+                    || out.last().is_some_and(|s| start < s.end)
+                {
+                    continue;
+                }
+                if let Some(code) = highlight_code(mode, self.status_of(&lemma, true)) {
+                    out.push(HighlightSpan {
+                        start,
+                        end,
+                        status: code,
+                    });
+                }
+            }
+        }
+        Ok(out)
+    }
+
     fn highlight_korean(&self, text: &str, mode: u8, out: &mut Vec<HighlightSpan>) {
         let mut iter = text.char_indices().peekable();
         let mut utf16_pos = 0u32;
@@ -821,6 +960,8 @@ pub(crate) struct SectionAnalysis {
     pub(crate) words: FxHashMap<String, u32>,
     pub(crate) total_chars: u32,
     pub(crate) total_words: u32,
+    /// Kiwi grammar morphemes keyed `form / tag`, as on desktop.
+    pub(crate) grammar: FxHashMap<String, u32>,
 }
 
 #[derive(uniffi::Object)]
@@ -839,11 +980,7 @@ impl BookAnalysisSession {
     ) -> Arc<Self> {
         let info = book.info();
         let korean = korean_override.unwrap_or(info.korean);
-        let raw_chapters = book.extract_all_chapters_for_analysis();
-        let sections: Vec<SectionAnalysis> = raw_chapters
-            .into_par_iter()
-            .map(|(spine, title, text)| analyze_section(spine, title, &text, korean, &matcher))
-            .collect();
+        let sections = crate::analysis::book_sections(&book, korean, &matcher);
         Arc::new(Self { korean, sections })
     }
 
@@ -856,6 +993,7 @@ impl BookAnalysisSession {
         let excluded: FxHashSet<u32> = excluded_spines.into_iter().collect();
         let mut chars: FxHashMap<char, u32> = FxHashMap::default();
         let mut words: FxHashMap<String, u32> = FxHashMap::default();
+        let mut grammar: FxHashMap<&str, u32> = FxHashMap::default();
         let mut total_characters = 0u32;
         let mut total_words = 0u32;
         let mut included_sections = 0u32;
@@ -880,8 +1018,30 @@ impl BookAnalysisSession {
             for (w, &n) in &sec.words {
                 *words.entry(w.clone()).or_default() += n;
             }
+            for (g, &n) in &sec.grammar {
+                *grammar.entry(g.as_str()).or_default() += n;
+            }
         }
+        let mut grammar_rows: Vec<AnalyzedGrammarRow> = grammar
+            .into_iter()
+            .map(|(key, count)| {
+                let (form, tag) = key.split_once(" / ").unwrap_or((key, ""));
+                AnalyzedGrammarRow {
+                    form: form.to_owned(),
+                    tag: tag.to_owned(),
+                    count,
+                    level: hanstat_analysis::korean::grammar_level(form, tag),
+                }
+            })
+            .collect();
+        grammar_rows.sort_unstable_by(|a, b| {
+            b.count
+                .cmp(&a.count)
+                .then_with(|| a.form.cmp(&b.form))
+                .then_with(|| a.tag.cmp(&b.tag))
+        });
 
+        let chars = fold_char_counts(chars, !self.korean && matcher.match_script_variants);
         let unique_characters = chars.len() as u32;
         let unique_words = words.len() as u32;
 
@@ -951,6 +1111,7 @@ impl BookAnalysisSession {
             characters: char_rows,
             words: word_rows,
             name_suggestions,
+            grammar: grammar_rows,
         }
     }
 
@@ -982,6 +1143,27 @@ impl BookAnalysisSession {
         }
         out
     }
+}
+
+/// Characters counted as one when they are the Traditional and Simplified
+/// forms of each other (with "match across scripts", as on the desktop:
+/// `analyze::folded_freq`), each under the book's most frequent form.
+pub(crate) fn fold_char_counts(chars: FxHashMap<char, u32>, on: bool) -> FxHashMap<char, u32> {
+    if !on {
+        return chars;
+    }
+    let t2s = &hanstat_reading_core::script::TABLES.t2s;
+    let mut groups: FxHashMap<char, (u32, char, u32)> = FxHashMap::default();
+    for (c, n) in chars {
+        let key = t2s.get(&c).copied().unwrap_or(c);
+        let g = groups.entry(key).or_insert((0, c, 0));
+        g.0 += n;
+        if n > g.2 || (n == g.2 && c < g.1) {
+            g.1 = c;
+            g.2 = n;
+        }
+    }
+    groups.into_values().map(|(n, c, _)| (c, n)).collect()
 }
 
 pub(crate) fn analyze_section(
@@ -1049,6 +1231,7 @@ pub(crate) fn analyze_section(
         words,
         total_chars,
         total_words,
+        grammar: FxHashMap::default(),
     }
 }
 
@@ -1147,5 +1330,48 @@ mod tests {
         assert_eq!(spans[1].tone, 4);
         let badges = word_level_badges("說話".to_owned(), false);
         assert!(badges.iter().any(|b| b.starts_with("HSK")));
+    }
+}
+
+#[cfg(test)]
+mod word_ends_bench {
+    use super::*;
+
+    #[test]
+    #[ignore = "timing only"]
+    fn word_ends_timing() {
+        let e = Vec::<String>::new;
+        let m = VocabMatcher::new(VocabSnapshotInput {
+            hsk2025_levels: vec![1, 2, 3],
+            hsk2021_levels: vec![],
+            hsk2_levels: vec![],
+            tocfl_levels: vec![],
+            korean_levels: vec![],
+            marked_known_zh: e(),
+            marked_unknown_zh: e(),
+            list_words_zh: e(),
+            names_zh: e(),
+            marked_known_ko: e(),
+            marked_unknown_ko: e(),
+            list_words_ko: e(),
+            names_ko: e(),
+            learned_reading_zh: e(),
+            learned_reading_ko: e(),
+            taken_back_zh: e(),
+            taken_back_ko: e(),
+            match_script_variants: true,
+            match_korean_forms: false,
+            anki_new: e(),
+            anki_learning: e(),
+            anki_young: e(),
+            anki_mature: e(),
+        });
+        m.word_ends("渡口".into());
+        let t = std::time::Instant::now();
+        for i in 0..1000 {
+            let q = format!("说了梦话就醒了{}", char::from_u32(0x4E00 + i).unwrap());
+            std::hint::black_box(m.word_ends(q));
+        }
+        eprintln!("word_ends: {:?} per call", t.elapsed() / 1000);
     }
 }

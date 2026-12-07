@@ -1,6 +1,6 @@
 [package]
 name = "hanstat"
-version = "2026.1207.2"
+version = "2026.1207.3"
 edition = "2024"
 description = "Reading and vocabulary analysis for Chinese and Korean EPUB and TXT files"
 license = "MIT OR Apache-2.0"
@@ -10,7 +10,7 @@ keywords = ["chinese", "epub", "word-segmentation", "text-analysis", "hsk"]
 default-run = "hanstat"
 
 [workspace]
-members = ["crates/android-reader", "crates/reading-core"]
+members = ["crates/analysis", "crates/android-reader", "crates/reading-core"]
 default-members = ["."]
 resolver = "3"
 
@@ -24,9 +24,6 @@ path = "src/bin/hanstat-cli.rs"
 
 [dependencies]
 aho-corasick = "1.1.5"
-candle-core = "0.11.1"
-candle-nn = "0.11.1"
-candle-transformers = "0.11.1"
 chardetng = "1.0.0"
 # Reader read-aloud (src/reader/tts): sound output and MP3 decoding.
 cpal = "0.18.2"
@@ -36,6 +33,7 @@ egui_extras = { version = "0.37.0", features = ["datepicker", "serde"] }
 encoding_rs = "0.8.44"
 flate2 = { version = "1.1.11", default-features = false, features = ["zlib-rs"] }
 getrandom = "0.4.3"
+hanstat-analysis = { path = "crates/analysis" }
 hanstat-reading-core = { path = "crates/reading-core" }
 if-addrs = { version = "0.15.0", features = ["link-local"] }
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "gif", "webp"] }

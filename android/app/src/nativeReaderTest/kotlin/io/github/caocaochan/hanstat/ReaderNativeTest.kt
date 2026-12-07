@@ -714,6 +714,101 @@ class ReaderNativeTest {
         }
     }
 
+    /**
+     * The reader's popup lookup as the app runs it, on real dictionaries
+     * staged by hand (skipped otherwise): Chinese with the book's word ends
+     * (words written apart and doubled), Korean through deinflection.
+     * Chinese: zips in /data/local/tmp/yedu-dict-bench; Korean: zips in
+     * /data/local/tmp/yedu-dict-bench-ko.
+     */
+    @Test
+    fun popupLookupLatencyChineseAndKorean() {
+        val zips = { dir: String ->
+            File(dir).listFiles { f -> f.isFile && f.name.endsWith(".zip", ignoreCase = true) }
+                ?.sortedBy { it.length() }
+                .orEmpty()
+        }
+        val zh = zips("/data/local/tmp/yedu-dict-bench")
+        val ko = zips("/data/local/tmp/yedu-dict-bench-ko")
+        org.junit.Assume.assumeTrue("real dictionaries not staged", zh.isNotEmpty() && ko.isNotEmpty())
+        val target = InstrumentationRegistry.getInstrumentation().targetContext
+        val dirName = "dict_popup_${UUID.randomUUID()}"
+        val store = YomitanDictionaryStore(target, dirName)
+        try {
+            for (zip in zh + ko) store.importZipFile(zip)
+            val matcher = VocabMatcher(VocabularyState().toSnapshotInput(AnkiCardSnapshot()))
+            val zhProbes = listOf(
+                "说了梦话就醒了", "高高兴兴地回家去", "他帮了我一个大忙", "睡不着觉的晚上",
+                "渡口就只剩下那盏灯了", "江面起雾时岸上的声音", "竹篮里传来一阵轻响", "喜不喜欢都要吃",
+                "温柔的春风吹过湖面", "仔细听见门外的脚步声", "莫名其妙地笑了起来", "见了一面就走了",
+                "经济发展的速度很快", "图书馆里安静极了", "火车站门口人山人海", "突然下起了一阵大雨",
+                "朋友之间互相帮助", "学习语言需要坚持", "看看这本书怎么样", "传统文化的传承与发展",
+            )
+            val koProbes = listOf(
+                "먹었어요", "눈을 떴다", "공부하셨겠습니다", "추워서 집에", "들어오는 어슴푸레한 빛이",
+                "확인할 수 있었다", "파악되지 않았다", "친하다고 하더라도", "내려다볼 일이 뭐가",
+                "생겼나 싶어 그의", "살피려 해도", "등지고 역광을", "보이지 않았다", "분명한 건 룸메이트",
+                "앉아 저를 내려다보고", "있다는 점이었다", "걸치고 앉아 있는", "비추고 있어 그",
+                "어렵지 않게", "같이 쓰고 있는",
+            )
+            store.lookup("渡口")
+            store.lookup("먹다")
+            matcher.wordEnds("渡口") // jieba's dictionary loads once per process
+            // Where the Chinese time goes: the cut alone, and the lookup without it.
+            run {
+                val cut = DoubleArray(zhProbes.size)
+                val plain = DoubleArray(zhProbes.size)
+                for ((i, probe) in zhProbes.withIndex()) {
+                    val q = "$probe${(0x5E00 + i).toChar()}"
+                    var t = System.nanoTime()
+                    matcher.wordEnds(q)
+                    cut[i] = (System.nanoTime() - t) / 1_000_000.0
+                    t = System.nanoTime()
+                    store.lookup(q)
+                    plain[i] = (System.nanoTime() - t) / 1_000_000.0
+                }
+                cut.sort()
+                plain.sort()
+                android.util.Log.i(
+                    "YeduPopupBench",
+                    "zh cut median=${"%.3f".format(cut[cut.size / 2])} max=${"%.3f".format(cut.last())} | plain lookup median=${"%.2f".format(plain[plain.size / 2])} max=${"%.2f".format(plain.last())}",
+                )
+            }
+            fun measure(probes: List<String>, korean: Boolean): DoubleArray {
+                val samples = DoubleArray(probes.size * 5)
+                var n = 0
+                for (round in 0 until 5) {
+                    for ((i, probe) in probes.withIndex()) {
+                        // A distinct string each time: past the Kotlin cache.
+                        val q = if (korean) "$probe ${(0xAC00 + round * 97 + i).toChar()}" else "$probe${(0x4E00 + round * 97 + i).toChar()}"
+                        val t = System.nanoTime()
+                        val groups = store.lookup(q, matcher)
+                        samples[n++] = (System.nanoTime() - t) / 1_000_000.0
+                        if (round == 0 && i < 4) {
+                            android.util.Log.i("YeduPopupBench", "probe=$probe first=${groups.firstOrNull()?.term} trace=${groups.firstOrNull()?.trace}")
+                        }
+                    }
+                }
+                samples.sort()
+                return samples
+            }
+            val zhMs = measure(zhProbes, false)
+            val koMs = measure(koProbes, true)
+            fun p(a: DoubleArray, q: Int) = a[minOf(a.size - 1, a.size * q / 100)]
+            android.util.Log.i(
+                "YeduPopupBench",
+                "zh dicts=${zh.size} median=${"%.2f".format(p(zhMs, 50))} p95=${"%.2f".format(p(zhMs, 95))} max=${"%.2f".format(zhMs.last())} | " +
+                    "ko dicts=${ko.size} median=${"%.2f".format(p(koMs, 50))} p95=${"%.2f".format(p(koMs, 95))} max=${"%.2f".format(koMs.last())}",
+            )
+            assertEquals("说梦话", store.lookup("说了梦话就醒了", matcher).first().term)
+            assertTrue("Chinese popup lookup median ${p(zhMs, 50)} ms", p(zhMs, 50) < 8.0)
+            assertTrue("Korean popup lookup median ${p(koMs, 50)} ms", p(koMs, 50) < 8.0)
+        } finally {
+            store.close()
+            File(target.filesDir, dirName).deleteRecursively()
+        }
+    }
+
     @Test
     fun yomitanMultiDictionaryRealOrScaledBenchmark() {
         val target = InstrumentationRegistry.getInstrumentation().targetContext
@@ -1212,7 +1307,9 @@ class ReaderNativeTest {
                 assertTrue(chapter1Only.totalCharacters < fullReport.totalCharacters)
                 val tsv = session.studyListTsv(matcher, emptyList())
                 assertTrue(tsv.startsWith("word\tcount\n"))
-                assertTrue(tsv.contains("缆桩\t"))
+                // Desktop analysis: the rare out-of-dictionary 缆桩 is split again (缆/桩).
+                assertTrue(tsv.contains("雨水\t"))
+                assertTrue(tsv.contains("\n缆\t"))
                 assertFalse("known word 渡口 must not appear in unknown study list", tsv.contains("\n渡口\t"))
             }
 
@@ -1300,7 +1397,8 @@ class ReaderNativeTest {
                 writeText("第一章 雾起\n" + "灯笼 石阶 ".repeat(12) + "河堤 ".repeat(5) + "缆桩 ".repeat(4), Charsets.UTF_8)
             }
             val b3 = File(tempRoot, "b3.txt").apply {
-                writeText("第一章 归航\n" + "灯笼 石阶 竹篙 ".repeat(10), Charsets.UTF_8)
+                // Long enough that its heading's words (counted, as on the desktop) stay under 10%.
+                writeText("第一章 归航\n" + "灯笼 石阶 竹篙 ".repeat(20), Charsets.UTF_8)
             }
             val p1 = File(tempRoot, "cache/b1.bin")
             val p2 = File(tempRoot, "cache/b2.bin")

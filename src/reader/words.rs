@@ -196,9 +196,6 @@ pub(super) struct Words {
     asked: Option<Want>,
     pages: Vec<PageMesh>,
     frame: u64,
-    /// Cut with LTP where the book was cut with CKIP (the popup's words:
-    /// CKIP is too slow to cut while the reader points).
-    no_ckip: bool,
     korean: bool,
     /// The last [`Words::word_around`] asked, and its answer.
     last_word: std::cell::Cell<Option<(WordAsked, Option<WordHere>)>>,
@@ -237,18 +234,11 @@ impl Words {
             asked: None,
             pages: Vec::new(),
             frame: 0,
-            no_ckip: false,
             korean: false,
             last_word: std::cell::Cell::new(None),
             #[cfg(test)]
             built_meshes: 0,
         }
-    }
-
-    /// Words for the popup: never cut with CKIP (LTP instead).
-    pub(super) fn without_ckip(mut self) -> Words {
-        self.no_ckip = true;
-        self
     }
 
     pub(super) fn korean(mut self, korean: bool) -> Words {
@@ -276,16 +266,15 @@ impl Words {
             return;
         };
         self.started = true;
-        let (shared, chapters, trad, ctx, no_ckip) = (
+        let (shared, chapters, trad, ctx) = (
             self.shared.clone(),
             self.chapters.clone(),
             self.traditional,
             self.ctx.clone(),
-            self.no_ckip,
         );
         let spawned = std::thread::Builder::new()
             .name("reader-words".into())
-            .spawn(move || work(&shared, &chapters, &setup, trad, no_ckip, &ctx));
+            .spawn(move || work(&shared, &chapters, &setup, trad, &ctx));
         if let Err(e) = spawned {
             self.shared.state.lock().unwrap().error = Some(e.to_string());
         }
@@ -773,7 +762,6 @@ fn work(
     chapters: &Chapters,
     setup: &Setup,
     traditional: bool,
-    no_ckip: bool,
     ctx: &egui::Context,
 ) {
     let mut engine: Option<Engine> = None;
@@ -820,7 +808,7 @@ fn work(
             continue;
         };
         if engine.is_none() {
-            match Engine::new(setup, traditional, no_ckip) {
+            match Engine::new(setup, traditional) {
                 Ok(e) => {
                     shared.state.lock().unwrap().kind = Some(match &e.backend {
                         Backend::Chinese(seg) => seg.kind,
@@ -891,16 +879,12 @@ fn jobs(
 }
 
 /// The segmenter the book was analysed with (its label; `None`: no word
-/// data), as it is for text in `variant`; `no_ckip`: LTP for CKIP.
-fn segmenter_kind(label: Option<&str>, variant: Variant, no_ckip: bool) -> SegmenterKind {
-    let kind = label
+/// data), as it is for text in `variant`. A book analysed with CKIP (since
+/// removed) is cut with LTP.
+fn segmenter_kind(label: Option<&str>, variant: Variant) -> SegmenterKind {
+    label
         .map_or(SegmenterKind::Auto, crate::segmenter_by_label)
-        .resolve(variant);
-    if no_ckip && kind == SegmenterKind::Ckip {
-        SegmenterKind::Ltp
-    } else {
-        kind
-    }
+        .resolve(variant)
 }
 
 /// The book's segmenter and what it needs to cut as the analysis did.
@@ -919,8 +903,7 @@ enum Backend {
 }
 
 impl Engine {
-    /// `no_ckip`: LTP where the book was cut with CKIP.
-    fn new(setup: &Setup, traditional: bool, no_ckip: bool) -> Result<Engine, String> {
+    fn new(setup: &Setup, traditional: bool) -> Result<Engine, String> {
         let profile = Profile::load(&setup.profile);
         let variant = match profile.as_ref().map(|p| p.variant.as_str()) {
             Some("Simplified") => Variant::Simplified,
@@ -930,11 +913,7 @@ impl Engine {
             None if traditional => Variant::Traditional,
             None => Variant::Simplified,
         };
-        let kind = segmenter_kind(
-            profile.as_ref().map(|p| p.segmenter.as_str()),
-            variant,
-            no_ckip,
-        );
+        let kind = segmenter_kind(profile.as_ref().map(|p| p.segmenter.as_str()), variant);
         let mut nd = chars::NormStats::default();
         let mut normal = |v: &[String]| -> Vec<String> {
             v.iter()
@@ -953,7 +932,7 @@ impl Engine {
         let backend = if setup.korean || kind.is_korean() {
             Backend::Korean(hanstat::korean::Analyzer::shared(&forced)?)
         } else {
-            Backend::Chinese(Segmenter::new(kind, &forced, variant)?.with_known(&known)?)
+            Backend::Chinese(hanstat::segment::new(kind, &forced, variant)?.with_known(&known)?)
         };
         // The profile's names hold the user's words as they were when the
         // book was analysed; one forced since (from the popup) is a name too.
@@ -1406,33 +1385,21 @@ mod tests {
     }
 
     #[test]
-    fn the_popup_never_cuts_with_ckip() {
+    fn books_cut_with_ckip_are_cut_with_ltp() {
         use SegmenterKind as K;
-        let ckip = K::Ckip.label();
-        let auto = K::Auto.label();
         assert_eq!(
-            segmenter_kind(Some(ckip), Variant::Simplified, false),
-            K::Ckip
-        );
-        assert_eq!(
-            segmenter_kind(Some(ckip), Variant::Simplified, true),
+            segmenter_kind(Some("CKIP BERT"), Variant::Traditional),
             K::Ltp
         );
         assert_eq!(
-            segmenter_kind(Some(auto), Variant::Traditional, false),
-            K::Ckip
-        );
-        assert_eq!(
-            segmenter_kind(Some(auto), Variant::Traditional, true),
+            segmenter_kind(Some(K::Auto.label()), Variant::Traditional),
             K::Ltp
         );
-        assert_eq!(segmenter_kind(None, Variant::Traditional, true), K::Ltp);
-        assert_eq!(segmenter_kind(None, Variant::Simplified, false), K::Ltp);
-        let jieba = K::Jieba.label();
         assert_eq!(
-            segmenter_kind(Some(jieba), Variant::Traditional, true),
+            segmenter_kind(Some(K::Jieba.label()), Variant::Simplified),
             K::Jieba
         );
+        assert_eq!(segmenter_kind(None, Variant::Traditional), K::Ltp);
     }
 
     #[test]
@@ -1524,7 +1491,7 @@ mod tests {
             ..Default::default()
         };
         let t = Instant::now();
-        let e = Engine::new(&setup, false, false).unwrap();
+        let e = Engine::new(&setup, false).unwrap();
         eprintln!("engine: {:?}", t.elapsed());
         let mut sheets = super::super::tree::SheetCache::default();
         let mut got: HashMap<String, u32> = HashMap::new();

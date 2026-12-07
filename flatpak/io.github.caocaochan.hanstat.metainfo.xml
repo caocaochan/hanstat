@@ -20,7 +20,7 @@
       path that teaches the words each next book needs.
     </p>
     <p>
-      The word segmenters (LTP, CKIP and Kiwi) are downloaded on first use.
+      The word segmenters (LTP and Kiwi) are downloaded on first use.
     </p>
   </description>
   <launchable type="desktop-id">io.github.caocaochan.hanstat.desktop</launchable>

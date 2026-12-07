@@ -2544,7 +2544,7 @@ fn popup_header_info() {
 /// chapter `READER_SPINE` pointed at in turn (`READER_EPUB`, its word data
 /// `READER_PROFILE`, the dictionaries in `READER_DICT_ROOT`, opened read
 /// only). Prints the words shown as entries of their own and the slowest
-/// lookup frame; the popup's segmenter is never CKIP. PNGs of the first
+/// lookup frame; the popup's segmenter is LTP. PNGs of the first
 /// three in `READER_OUT`.
 #[test]
 #[ignore]
@@ -2588,7 +2588,7 @@ fn unlisted_words_real() {
     }
     let kind = r.popup_words.segmenter();
     eprintln!("page cut after {:?} with {kind:?}", t.elapsed());
-    assert_ne!(kind, Some(hanstat::segment::SegmenterKind::Ckip));
+    assert_eq!(kind, Some(hanstat::segment::SegmenterKind::Ltp));
     let ch = r.chapter(r.spine).unwrap();
     let shift = egui::Modifiers::SHIFT;
     let (mut unlisted, mut listed, mut worst) = (Vec::new(), 0, std::time::Duration::ZERO);

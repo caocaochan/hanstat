@@ -1,166 +1,16 @@
-//! Counting. Each section is analysed independently (paragraphs in parallel),
-//! then included sections are merged into a [`Report`]. Toggling a section
-//! only re-merges; it does not re-segment.
+//! Book analysis on the desktop: the shared counting of
+//! [`hanstat_analysis::analyze`] with the analysis cache, Korean (Kiwi), the
+//! optional local-LLM review, and the report the windows show.
+
+pub use hanstat_analysis::analyze::*;
 
 use crate::cache::{Cache, Key};
-use crate::chars::{self, Class, NormStats};
+use crate::chars::{self, NormStats};
 use crate::extract::{Book, SectionKind};
-use crate::lexicon;
 use crate::script::{self, Variant};
-use crate::segment::{self, Segmenter, SegmenterKind};
-use rayon::prelude::*;
+use crate::segment::{self, SegmenterKind};
 use serde::Serialize;
 use std::collections::HashMap;
-use unicode_segmentation::UnicodeSegmentation;
-
-pub const COVERAGE_TARGETS: [f64; 8] = [50.0, 80.0, 90.0, 95.0, 98.0, 99.0, 99.5, 100.0];
-
-#[derive(Default, Clone, Debug, PartialEq)]
-pub struct SectionStats {
-    /// Indexed by `class_index`.
-    pub class_counts: [u64; 9],
-    pub han: HashMap<char, u32>,
-    pub words: HashMap<String, u32>,
-    pub grammar: HashMap<String, u32>,
-    pub proper_names: HashMap<String, u32>,
-    pub eojeol: u64,
-    pub hanja: u64,
-    /// Name → how many of its occurrences in `words` the segmenter had glued
-    /// to another word, over and over ([`lexicon::Resplit::frequent_glued`]).
-    /// Word discovery counts them as wrong, and so still finds the name.
-    pub unglued: HashMap<String, u32>,
-    pub foreign_words: HashMap<String, u32>,
-    pub numbers: u64,
-    pub norm: NormStats,
-    pub paragraphs: u64,
-    pub sentences: u64,
-    pub trad_marks: u64,
-    pub simp_marks: u64,
-}
-
-pub fn class_index(c: Class) -> usize {
-    match c {
-        Class::Han => 0,
-        Class::Letter => 1,
-        Class::Digit => 2,
-        Class::Punct => 3,
-        Class::Symbol => 4,
-        Class::Space => 5,
-        Class::PrivateUse => 6,
-        Class::Replacement => 7,
-        Class::Other => 8,
-    }
-}
-
-impl SectionStats {
-    fn add_ref(&mut self, o: &SectionStats) {
-        for i in 0..9 {
-            self.class_counts[i] += o.class_counts[i];
-        }
-        for (k, v) in &o.han {
-            *self.han.entry(*k).or_default() += v;
-        }
-        for (k, v) in &o.words {
-            if let Some(e) = self.words.get_mut(k) {
-                *e += v;
-            } else {
-                self.words.insert(k.clone(), *v);
-            }
-        }
-        for (k, v) in &o.grammar {
-            *self.grammar.entry(k.clone()).or_default() += v;
-        }
-        for (k, v) in &o.proper_names {
-            *self.proper_names.entry(k.clone()).or_default() += v;
-        }
-        self.eojeol += o.eojeol;
-        self.hanja += o.hanja;
-        for (k, v) in &o.unglued {
-            *self.unglued.entry(k.clone()).or_default() += v;
-        }
-        for (k, v) in &o.foreign_words {
-            if let Some(e) = self.foreign_words.get_mut(k) {
-                *e += v;
-            } else {
-                self.foreign_words.insert(k.clone(), *v);
-            }
-        }
-        self.numbers += o.numbers;
-        self.norm.add(&o.norm);
-        self.paragraphs += o.paragraphs;
-        self.sentences += o.sentences;
-        self.trad_marks += o.trad_marks;
-        self.simp_marks += o.simp_marks;
-    }
-
-    fn merge(mut self, o: SectionStats) -> SectionStats {
-        for i in 0..9 {
-            self.class_counts[i] += o.class_counts[i];
-        }
-        for (k, v) in o.han {
-            *self.han.entry(k).or_default() += v;
-        }
-        for (k, v) in o.words {
-            *self.words.entry(k).or_default() += v;
-        }
-        for (k, v) in o.grammar {
-            *self.grammar.entry(k).or_default() += v;
-        }
-        for (k, v) in o.proper_names {
-            *self.proper_names.entry(k).or_default() += v;
-        }
-        self.eojeol += o.eojeol;
-        self.hanja += o.hanja;
-        for (k, v) in o.unglued {
-            *self.unglued.entry(k).or_default() += v;
-        }
-        for (k, v) in o.foreign_words {
-            *self.foreign_words.entry(k).or_default() += v;
-        }
-        self.numbers += o.numbers;
-        self.norm.add(&o.norm);
-        self.paragraphs += o.paragraphs;
-        self.sentences += o.sentences;
-        self.trad_marks += o.trad_marks;
-        self.simp_marks += o.simp_marks;
-        self
-    }
-}
-
-/// Book-wide Traditional/Simplified evidence (needed before segmentation).
-pub fn detect_variant(book: &Book) -> (u64, u64) {
-    let t = &*script::TABLES;
-    book.sections
-        .par_iter()
-        .flat_map_iter(|s| s.paragraphs.iter())
-        .map(|p| {
-            p.chars().fold((0u64, 0u64), |(a, b), c| {
-                (
-                    a + t.trad_only.contains(&c) as u64,
-                    b + t.simp_only.contains(&c) as u64,
-                )
-            })
-        })
-        .reduce(|| (0, 0), |x, y| (x.0 + y.0, x.1 + y.1))
-}
-
-pub struct Prepared {
-    pub segmenter_kind: SegmenterKind,
-    pub variant: Variant,
-    pub folding_note: Option<&'static str>,
-    pub stats: Vec<SectionStats>,
-    pub user_words: usize,
-    /// High-confidence book names pre-discovered on raw text and forced during
-    /// segmentation (preventing split-name cascades in one pass).
-    pub auto_names: Vec<String>,
-    /// The known words given to the segmenter, as passed in. Compared to see
-    /// if the book needs re-segmenting.
-    pub known_words: Vec<String>,
-    /// The counts were read from the analysis cache instead of segmenting the book.
-    pub cached: bool,
-    /// Summary or skip reason when local-LLM segmentation review was enabled.
-    pub llm_note: Option<String>,
-}
 
 /// Optional stages of book analysis.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -181,9 +31,6 @@ pub enum LlmProgress {
     /// Pass 2: reviewing surviving non-dictionary words (`done` of `total`).
     Reviewing(usize, usize),
 }
-
-/// Paragraphs per work unit: CKIP batches the chunks of one group together.
-const GROUP: usize = 128;
 
 /// Full analysis of every section of the book (included or not) with
 /// segmenter `kind`. `known_words` (word lists, marked words) join tokens
@@ -214,9 +61,6 @@ pub fn analyze_book_cached(
     let never = std::sync::atomic::AtomicBool::new(false);
     analyze_book_cancellable(book, kind, user_words, known_words, cache, progress, &never)
 }
-
-/// The error [`analyze_book_cancellable`] returns once cancelled.
-pub const CANCELLED: &str = "Analysis cancelled";
 
 /// [`analyze_book_cached`] that stops, with the error [`CANCELLED`], soon
 /// after `cancel` is set (another book was opened meanwhile). Nothing is
@@ -321,17 +165,8 @@ fn analyze_book_impl(
         })
     };
     let llm_review = options.llm_review && !korean;
-    let mut norm_dummy = NormStats::default();
-    let words: Vec<String> = user_words
-        .iter()
-        .map(|w| chars::normalize(w.trim(), &mut norm_dummy))
-        .filter(|w| !w.is_empty())
-        .collect();
-    let known: Vec<String> = known_words
-        .iter()
-        .map(|w| chars::normalize(w.trim(), &mut norm_dummy))
-        .filter(|w| !w.is_empty())
-        .collect();
+    let words = normalize_words(user_words);
+    let known = normalize_words(known_words);
     let resolved = kind.for_book(book, variant);
     let total: usize = book.sections.iter().map(|s| s.paragraphs.len()).sum();
     let prepared = |stats: Vec<SectionStats>,
@@ -384,20 +219,13 @@ fn analyze_book_impl(
     }
     if korean {
         let analyzer = crate::korean::Analyzer::shared(&words)?;
-        let mut done = 0;
-        let mut stats = Vec::with_capacity(book.sections.len());
-        for section in &book.sections {
-            let mut section_stats = SectionStats::default();
-            for paragraph in &section.paragraphs {
-                if cancelled() {
-                    return Err(CANCELLED.to_owned());
-                }
-                count_korean(&mut section_stats, paragraph, &analyzer)?;
-                done += 1;
-                progress(done, total);
-            }
-            stats.push(section_stats);
-        }
+        let stats = hanstat_analysis::korean::analyze_korean(
+            book,
+            &|text| analyzer.analyze(text),
+            &|done, _| progress(done, total),
+            &cancelled,
+        )?
+        .ok_or_else(|| CANCELLED.to_owned())?;
         if let (Some(cache), Some(key)) = (cache, &base_key) {
             let _ = cache.put(key, &stats, &[], None);
         }
@@ -456,52 +284,9 @@ fn analyze_book_impl(
     };
 
     let forced: Vec<String> = words.iter().chain(&auto_names).cloned().collect();
-    let seg = Segmenter::new(resolved, &forced, variant)?.with_known(&known)?;
-    let done = std::sync::atomic::AtomicUsize::new(0);
-    let section_results: Vec<(SectionStats, Vec<String>)> = book
-        .sections
-        .par_iter()
-        .map(|s| {
-            let chunks: Vec<(SectionStats, Vec<String>)> = s
-                .paragraphs
-                .par_chunks(GROUP)
-                .map(|raw| {
-                    if cancelled() {
-                        return (SectionStats::default(), Vec::new());
-                    }
-                    let mut acc = SectionStats::default();
-                    let paras: Vec<String> = raw
-                        .iter()
-                        .map(|p| chars::normalize(p, &mut acc.norm))
-                        .collect();
-                    analyze_group(&mut acc, &paras, &seg);
-                    let d =
-                        done.fetch_add(raw.len(), std::sync::atomic::Ordering::Relaxed) + raw.len();
-                    progress(d, total);
-                    (acc, paras)
-                })
-                .collect();
-            let mut iter = chunks.into_iter();
-            let (mut sec_stats, mut sec_paras) = match iter.next() {
-                Some((st, ps)) => (st, ps),
-                None => (SectionStats::default(), Vec::new()),
-            };
-            for (st, mut ps) in iter {
-                sec_stats = sec_stats.merge(st);
-                sec_paras.append(&mut ps);
-            }
-            (sec_stats, sec_paras)
-        })
-        .collect();
-    if cancelled() {
-        return Err(CANCELLED.to_owned());
-    }
-    let mut stats = Vec::with_capacity(section_results.len());
-    let mut text = Vec::with_capacity(total);
-    for (st, mut ps) in section_results {
-        stats.push(st);
-        text.append(&mut ps);
-    }
+    let seg = segment::new(resolved, &forced, variant)?.with_known(&known)?;
+    let (mut stats, text) =
+        segment_book(book, &seg, progress, cancel).ok_or_else(|| CANCELLED.to_owned())?;
     let protected: Vec<String> = forced.iter().chain(&known).cloned().collect();
     resplit(&mut stats, &protected, &text);
 
@@ -543,200 +328,9 @@ fn analyze_book_impl(
     Ok(prepared(stats, auto_names, false, llm_note))
 }
 
-fn count_korean(
-    stats: &mut SectionStats,
-    text: &str,
-    analyzer: &crate::korean::Analyzer,
-) -> Result<(), String> {
-    use unicode_normalization::UnicodeNormalization;
-    for c in text.nfc() {
-        if crate::korean::is_syllable(c) {
-            stats.class_counts[0] += 1;
-            *stats.han.entry(c).or_default() += 1;
-        } else if chars::is_han(c) {
-            stats.hanja += 1;
-            stats.class_counts[class_index(Class::Letter)] += 1;
-        } else {
-            stats.class_counts[class_index(chars::classify(c))] += 1;
-        }
-    }
-    stats.eojeol += text
-        .split_whitespace()
-        .filter(|w| w.chars().any(char::is_alphanumeric))
-        .count() as u64;
-    let tokens = analyzer.analyze(text)?;
-    if tokens.iter().any(|token| token.lemma().is_some()) {
-        stats.paragraphs += 1;
-        stats.sentences += crate::korean::sentence_starts(text, &tokens).len() as u64;
-    }
-    for form in crate::korean::constructions(&tokens) {
-        *stats
-            .grammar
-            .entry(format!("{form} / construction"))
-            .or_default() += 1;
-    }
-    for token in tokens {
-        if token.grammar() {
-            *stats
-                .grammar
-                .entry(format!("{} / {}", token.form, token.tag))
-                .or_default() += 1;
-        } else if let Some(lemma) = token.lemma() {
-            if token.tag == "NNP" {
-                *stats.proper_names.entry(lemma.clone()).or_default() += 1;
-            }
-            *stats.words.entry(lemma).or_default() += 1;
-        } else if token.tag == "SL" {
-            *stats
-                .foreign_words
-                .entry(token.form.to_lowercase())
-                .or_default() += 1;
-        } else if token.tag == "SN" {
-            stats.numbers += 1;
-        }
-    }
-    Ok(())
-}
-
-/// Split again the tokens the segmenter invented (see [`lexicon::resplit`]).
-/// Judged on the whole book, included sections or not, so that ticking a
-/// section never changes how a word is counted.
-fn resplit(stats: &mut [SectionStats], protected: &[String], text: &[String]) {
-    let mut total: HashMap<String, u32> = HashMap::new();
-    for s in stats.iter() {
-        for (w, n) in &s.words {
-            *total.entry(w.clone()).or_default() += n;
-        }
-    }
-    let lexicon::Resplit {
-        pieces: map,
-        frequent_glued,
-    } = lexicon::resplit(&total, protected, text);
-    apply_splits(stats, &map, Some(&frequent_glued));
-}
-
-fn apply_splits(
-    stats: &mut [SectionStats],
-    map: &HashMap<String, Vec<String>>,
-    frequent_glued: Option<&HashMap<String, String>>,
-) {
-    if map.is_empty() {
-        return;
-    }
-    stats.par_iter_mut().for_each(|s| {
-        let hits: Vec<String> = s
-            .words
-            .keys()
-            .filter(|w| map.contains_key(*w))
-            .cloned()
-            .collect();
-        for w in hits {
-            let n = s.words.remove(&w).unwrap_or_default();
-            if let Some(name) = frequent_glued.and_then(|fg| fg.get(&w)) {
-                *s.unglued.entry(name.clone()).or_default() += n;
-            }
-            for p in &map[&w] {
-                *s.words.entry(p.clone()).or_default() += n;
-            }
-        }
-    });
-}
-
-fn analyze_group(acc: &mut SectionStats, paras: &[String], seg: &Segmenter) {
-    for p in paras {
-        count_paragraph(acc, p);
-    }
-    // Chinese words: segment whitespace-free chunks that contain Han, all at once.
-    let chunks: Vec<&str> = paras
-        .iter()
-        .flat_map(|p| p.split(char::is_whitespace))
-        .filter(|c| c.chars().any(chars::is_han))
-        .collect();
-    for toks in seg.cut_many(&chunks) {
-        for t in toks {
-            if !t.chars().any(chars::is_han) {
-                continue;
-            }
-            let clean = t.chars().all(|c| {
-                matches!(
-                    chars::classify(c),
-                    Class::Han | Class::Letter | Class::Digit
-                )
-            });
-            if clean {
-                *acc.words.entry(t.to_owned()).or_default() += 1;
-            } else {
-                // Rare: a token glued to punctuation. Keep only the Han-bearing runs.
-                for run in t.split(|c: char| {
-                    !matches!(
-                        chars::classify(c),
-                        Class::Han | Class::Letter | Class::Digit
-                    )
-                }) {
-                    if run.chars().any(chars::is_han) {
-                        *acc.words.entry(run.to_owned()).or_default() += 1;
-                    }
-                }
-            }
-        }
-    }
-}
-
-/// Character classes, sentences and non-Chinese words of one normalised paragraph.
-fn count_paragraph(acc: &mut SectionStats, p: &str) {
-    let tables = &*script::TABLES;
-
-    // Characters and sentences.
-    let mut has_content = false;
-    let mut para_has_content = false;
-    let cs: Vec<char> = p.chars().collect();
-    for (i, &c) in cs.iter().enumerate() {
-        let cl = chars::classify(c);
-        acc.class_counts[class_index(cl)] += 1;
-        match cl {
-            Class::Han => {
-                *acc.han.entry(c).or_default() += 1;
-                if tables.trad_only.contains(&c) {
-                    acc.trad_marks += 1;
-                } else if tables.simp_only.contains(&c) {
-                    acc.simp_marks += 1;
-                }
-                has_content = true;
-            }
-            Class::Letter | Class::Digit | Class::PrivateUse => has_content = true,
-            _ => {}
-        }
-        let ascii_stop = c == '.'
-            && i > 0
-            && !cs[i - 1].is_ascii_digit()
-            && cs.get(i + 1).is_none_or(|n| {
-                n.is_whitespace() || matches!(n, '"' | '\'' | '”' | '’' | '」' | '』')
-            });
-        if (chars::is_sentence_end(c) || ascii_stop) && has_content {
-            acc.sentences += 1;
-            has_content = false;
-            para_has_content = true;
-        }
-    }
-    if has_content {
-        acc.sentences += 1;
-        para_has_content = true;
-    }
-    if para_has_content {
-        acc.paragraphs += 1;
-    }
-
-    // Non-Chinese words (UAX #29), excluding anything containing Han.
-    for w in p.unicode_words() {
-        if w.chars().any(chars::is_han) {
-            continue;
-        }
-        if w.chars().any(char::is_alphabetic) {
-            *acc.foreign_words.entry(w.to_lowercase()).or_default() += 1;
-        } else {
-            acc.numbers += 1;
-        }
-    }
+/// The word-discovery options for the book (and its included sections) of `report`.
+pub fn discover_options(report: &Report) -> crate::discover::Options {
+    crate::discover::Options::new(report.han_total, report.unglued.clone())
 }
 
 #[derive(Clone, Debug, Serialize)]

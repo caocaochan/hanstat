@@ -2,6 +2,7 @@ use flate2::read::ZlibDecoder;
 use flate2::{Decompress, FlushDecompress, Status};
 use hanstat_reading_core::script::{fold_s2t, fold_t2s};
 use hanstat_reading_core::xxh64;
+use hanstat_reading_core::{hangul, ko, split};
 use memmap2::Mmap;
 use rayon::prelude::*;
 use rustc_hash::FxHashMap;
@@ -21,13 +22,21 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use zip::ZipArchive;
 
 const STORE_VERSION_V1: u32 = 1;
-const STORE_VERSION: u32 = 2;
+/// zstd glossary blocks.
+const STORE_VERSION_V2: u32 = 2;
+/// Version 2 plus each term's Yomitan rule identifiers (`v adj`), which
+/// Korean deinflection checks.
+const STORE_VERSION: u32 = 3;
 const GLOSS_BLOCK_TARGET: usize = 32 * 1024;
 const MAX_GLOSS_ENTRY_BYTES: usize = 16 * 1024;
 const MAX_RAW_GLOSS_BYTES: usize = 2 * 1024 * 1024;
 const MAX_BANK_UNZIPPED: u64 = 256 << 20;
 const MAX_PROBE_CODEPOINTS: usize = 24;
 const MAX_LOOKUP_GROUPS: usize = 6;
+/// A Korean lookup reads the longest Korean headword and this many more
+/// characters, but no more than [`KO_MAX_SCAN`] (the desktop's limits).
+const KO_EXTRA: usize = 6;
+const KO_MAX_SCAN: usize = 24;
 const GLOSS_BLOCK_CACHE_CAP: usize = 128;
 const ZSTD_COMPRESS_LEVEL: i32 = 1;
 
@@ -87,6 +96,9 @@ pub struct DictFreqBadge {
 #[derive(Clone, Debug, uniffi::Record)]
 pub struct DictLookupGroup {
     pub term: String,
+    /// Korean: the endings taken off and the irregular changes undone to
+    /// reach `term`, outermost first (먹었어요: -아/어요, -았/었-).
+    pub trace: Vec<String>,
     pub matched_length: u32,
     pub readings: Vec<String>,
     pub freqs: Vec<DictFreqBadge>,
@@ -278,6 +290,7 @@ impl Manifest {
 }
 
 struct LoadedDict {
+    korean: bool,
     meta: DictMeta,
     enabled: bool,
     keys_bloom: Option<Bloom>,
@@ -296,7 +309,10 @@ impl LoadedDict {
             fs::read(dir.join("meta.json")).map_err(|e| DictError::msg(e.to_string()))?;
         let meta: DictMeta =
             serde_json::from_slice(&meta_bytes).map_err(|e| DictError::msg(e.to_string()))?;
-        if meta.version != STORE_VERSION && meta.version != STORE_VERSION_V1 {
+        if !matches!(
+            meta.version,
+            STORE_VERSION_V1 | STORE_VERSION_V2 | STORE_VERSION
+        ) {
             return Err(DictError::msg("Unsupported dictionary store version"));
         }
         let keys_bloom = fs::read(dir.join("keys.bloom"))
@@ -305,7 +321,8 @@ impl LoadedDict {
         let freq_bloom = fs::read(dir.join("freq.bloom"))
             .ok()
             .and_then(|b| Bloom::from_bytes(&b));
-        Ok(Self {
+        let mut dict = Self {
+            korean: false,
             meta,
             enabled,
             keys_bloom,
@@ -316,7 +333,26 @@ impl LoadedDict {
             freq_bloom,
             freq_idx: Mapped::open(&dir.join("freq.idx"))?,
             freq_bin: Mapped::open(&dir.join("freq.bin"))?,
-        })
+        };
+        // As on the desktop: the declared language, else the script of a
+        // headword. A Korean dictionary serves Korean lookups only.
+        let lang = dict.meta.source_language.to_ascii_lowercase();
+        dict.korean = if lang.is_empty() {
+            dict.first_headword()
+                .and_then(|h| h.chars().next())
+                .is_some_and(hangul::is_hangul)
+        } else {
+            lang == "ko" || lang.starts_with("ko-")
+        };
+        Ok(dict)
+    }
+
+    /// The headword of the first key, if there is one.
+    fn first_headword(&self) -> Option<&str> {
+        let idx = self.keys_idx.bytes();
+        let off = u64::from_le_bytes(idx.get(8..16)?.try_into().ok()?) as usize;
+        let mut p = off;
+        read_str(self.terms_bin.bytes(), &mut p)
     }
 
     fn info(&self, position: usize) -> DictInfo {
@@ -378,6 +414,11 @@ impl LoadedDict {
             let Some(gloss_len) = read_u32(terms, &mut p) else {
                 continue;
             };
+            let rules = if self.meta.version >= STORE_VERSION {
+                read_str(terms, &mut p)
+            } else {
+                None
+            };
             out.push(RawTermHit {
                 dict_pos,
                 dict_id: &self.meta.id,
@@ -389,6 +430,7 @@ impl LoadedDict {
                 gloss_block,
                 gloss_off,
                 gloss_len,
+                rules,
                 match_len,
                 exact,
             });
@@ -440,7 +482,7 @@ impl LoadedDict {
         let comp_len = u32::from_le_bytes(entry[8..12].try_into().unwrap()) as usize;
         let raw_len = u32::from_le_bytes(entry[12..16].try_into().unwrap()) as usize;
         let compressed = self.gloss_bin.bytes().get(file_off..file_off + comp_len)?;
-        if self.meta.version == STORE_VERSION {
+        if self.meta.version >= STORE_VERSION_V2 {
             ZSTD_DEC.with(|dec| dec.borrow_mut().decompress(compressed, raw_len).ok())
         } else {
             let mut decoder = ZlibDecoder::new(compressed);
@@ -462,6 +504,8 @@ struct RawTermHit<'a> {
     gloss_block: u32,
     gloss_off: u32,
     gloss_len: u32,
+    /// Yomitan rule identifiers; `None` in a store from before they were kept.
+    rules: Option<&'a str>,
     match_len: u32,
     exact: bool,
 }
@@ -645,20 +689,100 @@ impl DictionaryEngine {
         }
     }
 
+    /// Look up `text` as the reader does on the desktop (`with_split`): the
+    /// listed words written apart from its first character (说了梦话 →
+    /// 说梦话) first, then the lookup of `text`, with the word of a doubled
+    /// or A-not-A form (高高兴兴 → 高兴) after any entry for the whole form.
+    /// `ends`: where the book's words end, in characters from `text`'s start.
+    pub fn lookup_in_book(
+        &self,
+        text: String,
+        matcher: Option<Arc<crate::vocab::VocabMatcher>>,
+    ) -> Vec<DictLookupGroup> {
+        // One call from Kotlin: the cut (microseconds, and only when a split
+        // or doubled word could start here) happens on this side.
+        let ends = matcher
+            .map(|m| m.word_ends(clean_query(&text).to_owned()))
+            .unwrap_or_default();
+        if ends.is_empty() {
+            self.lookup(text)
+        } else {
+            self.lookup_in_text(text, ends)
+        }
+    }
+
+    /// [`Self::lookup_in_book`] with the word ends given.
+    pub fn lookup_in_text(&self, text: String, ends: Vec<u32>) -> Vec<DictLookupGroup> {
+        let cleaned = clean_query(&text).to_owned();
+        let result = self.lookup(cleaned.clone());
+        if cleaned.chars().next().is_some_and(hangul::is_hangul) {
+            return result;
+        }
+        let ends: Vec<usize> = ends.into_iter().map(|e| e as usize).collect();
+        let chars: Vec<char> = cleaned.chars().take(split::SCAN).collect();
+        let mut apart: Vec<DictLookupGroup> = Vec::new();
+        for f in split::find(&chars, &ends) {
+            let n = f.word.chars().count() as u32;
+            for mut g in self.lookup(f.word.clone()) {
+                if g.matched_length != n || apart.iter().any(|a| a.term == g.term) {
+                    continue;
+                }
+                g.matched_length = f.span as u32;
+                g.trace = vec![format!(
+                    "written apart: {}",
+                    chars[..f.span].iter().collect::<String>()
+                )];
+                apart.push(g);
+            }
+        }
+        let mut doubled: Vec<DictLookupGroup> = Vec::new();
+        if let Some(d) = split::doubled(&chars, &ends) {
+            for mut g in self.lookup(d.word.clone()) {
+                if g.matched_length != 2 {
+                    continue;
+                }
+                g.matched_length = split::DOUBLED as u32;
+                g.trace = vec![format!(
+                    "doubled: {}",
+                    chars[..split::DOUBLED].iter().collect::<String>()
+                )];
+                doubled.push(g);
+            }
+        }
+        if apart.is_empty() && doubled.is_empty() {
+            return result;
+        }
+        let mut out = result;
+        let at = out
+            .iter()
+            .take_while(|g| g.matched_length as usize >= split::DOUBLED)
+            .count();
+        out.splice(at..at, doubled);
+        out.splice(0..0, apart);
+        out.truncate(MAX_LOOKUP_GROUPS);
+        out
+    }
+
     pub fn lookup(&self, text: String) -> Vec<DictLookupGroup> {
         let cleaned = clean_query(&text);
         if cleaned.is_empty() {
             return Vec::new();
         }
         let guard = self.dicts.read().unwrap();
+        if cleaned.chars().next().is_some_and(hangul::is_hangul) {
+            return self.lookup_ko(&guard, cleaned);
+        }
         let max_probe = guard
             .iter()
-            .filter(|d| d.enabled && d.meta.term_count > 0)
+            .filter(|d| d.enabled && !d.korean && d.meta.term_count > 0)
             .map(|d| d.meta.max_len as usize)
             .max()
             .unwrap_or(0)
             .clamp(1, MAX_PROBE_CODEPOINTS);
-        if !guard.iter().any(|d| d.enabled && d.meta.term_count > 0) {
+        if !guard
+            .iter()
+            .any(|d| d.enabled && !d.korean && d.meta.term_count > 0)
+        {
             return Vec::new();
         }
 
@@ -713,7 +837,7 @@ impl DictionaryEngine {
 
         let mut hits: Vec<RawTermHit<'_>> = Vec::with_capacity(32);
         for (dict_pos, dict) in guard.iter().enumerate() {
-            if !dict.enabled || dict.meta.term_count == 0 {
+            if !dict.enabled || dict.korean || dict.meta.term_count == 0 {
                 continue;
             }
             for &(expr, hash, match_len, exact) in &candidates {
@@ -749,12 +873,131 @@ impl DictionaryEngine {
                 .then_with(|| max_score_b.cmp(&max_score_a))
         });
         groups.truncate(MAX_LOOKUP_GROUPS);
+        let groups = groups.into_iter().map(|g| (g, Vec::new())).collect();
+        self.build_groups(&guard, groups)
+    }
+}
 
+impl DictionaryEngine {
+    /// Korean lookup as on the desktop: the text's prefixes, longest first,
+    /// each with the dictionary forms it may be inflected from
+    /// ([`ko::deinflect_jamo`]). A deinflected form matches a term only if
+    /// the term's rule identifiers allow it (먹었 → 먹다 for a verb, not for
+    /// a noun 먹다). Groups: longest match first, then fewest endings taken
+    /// off, then the first dictionary that has it, then its best score.
+    fn lookup_ko(&self, guard: &[LoadedDict], text: &str) -> Vec<DictLookupGroup> {
+        let max_probe = guard
+            .iter()
+            .filter(|d| d.enabled && d.korean && d.meta.term_count > 0)
+            .map(|d| d.meta.max_len as usize)
+            .max()
+            .unwrap_or(0);
+        if max_probe == 0 {
+            return Vec::new();
+        }
+        // The longest Korean headword and its endings (공부하셨겠습니다 is
+        // 공부하다 and 4 more), as on the desktop.
+        let window = (max_probe + KO_EXTRA).min(KO_MAX_SCAN);
+        let chars: Vec<char> = text.chars().take(window).collect();
+        let text: String = chars.iter().collect();
+        let mut jamo = Vec::with_capacity(chars.len() * 3);
+        // Where each character ends in jamo and in the UTF-8.
+        let mut ends = Vec::with_capacity(chars.len());
+        let mut bytes = 0;
+        for &c in &chars {
+            hangul::push_jamo(c, &mut jamo);
+            bytes += c.len_utf8();
+            ends.push((jamo.len(), bytes));
+        }
+        let mut found: Vec<(RawTermHit<'_>, Vec<&'static str>)> = Vec::new();
+        let mut seen: HashSet<(usize, u32, u32, &str, &str)> = HashSet::new();
+        let mut buf = Vec::new();
+        for len in (1..=chars.len()).rev() {
+            // A word ends in a syllable (not a space or a mark).
+            if !hangul::is_syllable(chars[len - 1]) {
+                continue;
+            }
+            let (jamo_end, text_end) = ends[len - 1];
+            let continues_word = chars.get(len).copied().is_some_and(hangul::is_hangul);
+            let mut exact = false;
+            for cand in ko::deinflect_jamo(&jamo[..jamo_end], &text[..text_end]) {
+                if (exact && cand.kind == ko::CandidateKind::Ambiguous)
+                    || (continues_word && cand.kind == ko::CandidateKind::BareStem)
+                {
+                    continue;
+                }
+                let hash = key_hash(&cand.text);
+                let clen = cand.text.chars().count() as u32;
+                for (pos, dict) in guard.iter().enumerate() {
+                    if !dict.enabled
+                        || !dict.korean
+                        || dict.meta.term_count == 0
+                        || clen > dict.meta.max_len
+                    {
+                        continue;
+                    }
+                    buf.clear();
+                    dict.lookup_terms(
+                        &cand.text,
+                        hash,
+                        &mut buf,
+                        pos,
+                        len as u32,
+                        cand.cls == ko::class::ANY,
+                    );
+                    for hit in buf.drain(..) {
+                        // A store from before rules were kept accepts any form.
+                        let ok = hit.rules.is_none_or(|r| cand.accepts(ko::term_flags(r)));
+                        if !ok {
+                            continue;
+                        }
+                        exact |= cand.cls == ko::class::ANY;
+                        let key = (
+                            hit.dict_pos,
+                            hit.gloss_block,
+                            hit.gloss_off,
+                            hit.expression,
+                            hit.reading,
+                        );
+                        if seen.insert(key) {
+                            found.push((hit, cand.trace.clone()));
+                        }
+                    }
+                }
+            }
+        }
+        let mut by_expr: HashMap<&str, usize> = HashMap::new();
+        let mut groups: Vec<(Vec<RawTermHit<'_>>, Vec<&'static str>)> = Vec::new();
+        for (hit, trace) in found {
+            let gi = *by_expr.entry(hit.expression).or_insert_with(|| {
+                groups.push((Vec::new(), trace));
+                groups.len() - 1
+            });
+            groups[gi].0.push(hit);
+        }
+        groups.sort_by_key(|(g, trace)| {
+            (
+                std::cmp::Reverse(g.iter().map(|x| x.match_len).max().unwrap_or(0)),
+                trace.len(),
+                g.iter().map(|x| x.dict_pos).min().unwrap_or(usize::MAX),
+                std::cmp::Reverse(g.iter().map(|x| x.score).max().unwrap_or(i32::MIN)),
+            )
+        });
+        groups.truncate(MAX_LOOKUP_GROUPS);
+        self.build_groups(guard, groups)
+    }
+
+    /// Each group's readings, frequencies and senses (glossaries decoded).
+    fn build_groups(
+        &self,
+        guard: &[LoadedDict],
+        groups: Vec<(Vec<RawTermHit<'_>>, Vec<&'static str>)>,
+    ) -> Vec<DictLookupGroup> {
         // Decompress needed glossary blocks using a persistent LRU + per-call cache.
         let mut local_blocks: HashMap<(usize, u32), Arc<Vec<u8>>> = HashMap::new();
         let mut out = Vec::with_capacity(groups.len());
 
-        for mut group in groups {
+        for (mut group, trace) in groups {
             group.sort_by(|a, b| {
                 a.dict_pos
                     .cmp(&b.dict_pos)
@@ -813,7 +1056,7 @@ impl DictionaryEngine {
                 let glosses = raw_block
                     .get(start..end)
                     .map(|slice| {
-                        if version == STORE_VERSION {
+                        if version >= STORE_VERSION_V2 {
                             extract_gloss_lines(slice)
                         } else {
                             std::str::from_utf8(slice)
@@ -844,6 +1087,7 @@ impl DictionaryEngine {
             if !senses.is_empty() {
                 out.push(DictLookupGroup {
                     term: expr.to_string(),
+                    trace: trace.iter().map(|t| t.to_string()).collect(),
                     matched_length,
                     readings,
                     freqs,
@@ -980,6 +1224,7 @@ struct WorkerState<'a> {
     scratch_def_tags: String,
     scratch_term_tags: String,
     scratch_tags: String,
+    scratch_rules: String,
 }
 
 impl<'a> WorkerState<'a> {
@@ -998,6 +1243,7 @@ impl<'a> WorkerState<'a> {
             scratch_def_tags: String::with_capacity(32),
             scratch_term_tags: String::with_capacity(32),
             scratch_tags: String::with_capacity(64),
+            scratch_rules: String::with_capacity(16),
         }
     }
 
@@ -2028,6 +2274,7 @@ fn parse_term_bank_fast(
             let mut score = 0i32;
             let mut gloss_range: Option<(usize, usize)> = None;
             let mut term_tags = "";
+            let mut rules = "";
 
             if next_col(&mut pos) {
                 // Column 1: reading
@@ -2040,9 +2287,15 @@ fn parse_term_bank_fast(
                         def_tags = dt.trim();
                     }
                     if next_col(&mut pos) {
-                        // Column 3: rules (skipped)
-                        if !skip_json_value(b, &mut pos) {
-                            break;
+                        // Column 3: rules (Korean deinflection checks them)
+                        let at = pos;
+                        if let Some(r) = parse_json_str(b, &mut pos, &mut state.scratch_rules) {
+                            rules = r.trim();
+                        } else {
+                            pos = at;
+                            if !skip_json_value(b, &mut pos) {
+                                break;
+                            }
                         }
                         if next_col(&mut pos) {
                             // Column 4: score
@@ -2172,6 +2425,7 @@ fn parse_term_bank_fast(
             out.terms.extend_from_slice(&block.to_le_bytes());
             out.terms.extend_from_slice(&off.to_le_bytes());
             out.terms.extend_from_slice(&len.to_le_bytes());
+            put_str_vec(&mut out.terms, rules);
 
             out.term_keys.push(KeyEntry {
                 hash: key_hash(expr),
@@ -2795,6 +3049,108 @@ fn generate_id() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Words written apart (说了梦话) and doubled (高高兴兴) are found from
+    /// their first character, given where the book's words end.
+    #[test]
+    fn chinese_lookup_in_text_finds_split_and_doubled_words() {
+        use zip::write::SimpleFileOptions;
+        let root = std::env::temp_dir().join(format!("hanstat-zh-split-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        let zip_path = root.join("zh.zip");
+        {
+            let mut zip = zip::ZipWriter::new(File::create(&zip_path).unwrap());
+            let opts = SimpleFileOptions::default();
+            zip.start_file("index.json", opts).unwrap();
+            zip.write_all(
+                br#"{"title":"Zh test","revision":"1","format":3,"sourceLanguage":"zh"}"#,
+            )
+            .unwrap();
+            zip.start_file("term_bank_1.json", opts).unwrap();
+            zip.write_all(
+                r#"[["说","shuō","","",1,["to speak"],1,""],
+                    ["说梦话","shuō mènghuà","","",1,["to talk in one's sleep"],2,""],
+                    ["高兴","gāoxìng","","",1,["happy"],3,""],
+                    ["高","gāo","","",1,["tall"],4,""]]"#
+                    .as_bytes(),
+            )
+            .unwrap();
+            zip.finish().unwrap();
+        }
+        let engine =
+            DictionaryEngine::open(root.join("dicts").to_string_lossy().into_owned()).unwrap();
+        engine
+            .import_zip(zip_path.to_string_lossy().into_owned())
+            .unwrap();
+        // 说 | 了 | 梦话 | 。
+        let res = engine.lookup_in_text("说了梦话。".to_string(), vec![1, 2, 4, 5]);
+        assert_eq!(res[0].term, "说梦话");
+        assert_eq!(res[0].matched_length, 4);
+        assert_eq!(res[1].term, "说");
+        // 高高兴兴 | 地
+        let res = engine.lookup_in_text("高高兴兴地".to_string(), vec![4, 5]);
+        let terms: Vec<&str> = res.iter().map(|g| g.term.as_str()).collect();
+        assert_eq!(terms, ["高兴", "高"]);
+        assert_eq!(res[0].matched_length, 4);
+        drop(engine);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// A Korean Yomitan dictionary imported as the app imports one: the
+    /// lookup deinflects, checks rule identifiers and reports the trace.
+    #[test]
+    fn korean_lookup_deinflects_with_rules() {
+        use zip::write::SimpleFileOptions;
+        let root = std::env::temp_dir().join(format!("hanstat-ko-dict-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        let zip_path = root.join("ko.zip");
+        {
+            let mut zip = zip::ZipWriter::new(File::create(&zip_path).unwrap());
+            let opts = SimpleFileOptions::default();
+            zip.start_file("index.json", opts).unwrap();
+            zip.write_all(
+                br#"{"title":"Ko test","revision":"1","format":3,"sourceLanguage":"ko"}"#,
+            )
+            .unwrap();
+            zip.start_file("term_bank_1.json", opts).unwrap();
+            zip.write_all(
+                r#"[["먹다","먹다","","v",10,["to eat"],1,""],
+                    ["먹다","먹다","","n",5,["(noun reading)"],2,""],
+                    ["춥다","춥다","","adj",8,["to be cold"],3,""],
+                    ["밥","밥","","n",9,["rice"],4,""]]"#
+                    .as_bytes(),
+            )
+            .unwrap();
+            zip.finish().unwrap();
+        }
+        let engine =
+            DictionaryEngine::open(root.join("dicts").to_string_lossy().into_owned()).unwrap();
+        engine
+            .import_zip(zip_path.to_string_lossy().into_owned())
+            .unwrap();
+
+        let res = engine.lookup("먹었어요.".to_string());
+        assert_eq!(res[0].term, "먹다");
+        assert_eq!(res[0].matched_length, 4);
+        assert!(!res[0].trace.is_empty());
+        let glosses: Vec<&str> = res[0]
+            .senses
+            .iter()
+            .flat_map(|s| s.glosses.iter().map(String::as_str))
+            .collect();
+        assert_eq!(glosses, ["to eat"], "the noun 먹다 is not a verb form");
+
+        let res = engine.lookup("추워요".to_string());
+        assert_eq!(res[0].term, "춥다");
+        // The word as written matches anything; no Chinese path for Hangul.
+        let res = engine.lookup("밥을 먹고".to_string());
+        assert_eq!(res[0].term, "밥");
+        assert!(res[0].trace.is_empty());
+        drop(engine);
+        let _ = fs::remove_dir_all(&root);
+    }
 
     #[test]
     fn neon_skip_compound_handles_escapes_across_64byte_boundaries() {

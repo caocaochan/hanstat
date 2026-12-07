@@ -457,7 +457,7 @@ pub fn analyse_file_ext(
                 &included,
                 &report.word_freq,
                 &have,
-                &discover::Options::for_report(&report),
+                &crate::analyze::discover_options(&report),
             )
             .into_iter()
             .filter(|c| c.recommended)

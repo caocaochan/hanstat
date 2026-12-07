@@ -397,11 +397,12 @@ pub struct Options {
 }
 
 impl Options {
-    /// For the book (and its included sections) of `report`.
-    pub fn for_report(report: &crate::analyze::Report) -> Self {
+    /// For a book (or its included sections) with `han_total` Han
+    /// characters and the names its segmenter glued, `unglued`.
+    pub fn new(han_total: u64, unglued: HashMap<String, u32>) -> Self {
         Options {
-            min_occurrences: ((report.han_total / 200_000) as u32).clamp(5, 50),
-            unglued: report.unglued.clone(),
+            min_occurrences: ((han_total / 200_000) as u32).clamp(5, 50),
+            unglued,
         }
     }
 }

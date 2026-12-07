@@ -36,7 +36,7 @@ internal enum class SettingsGroup(val title: String, val detail: String) {
     Reader("Reader", "Reading direction and fullscreen controls"),
     Dictionary("Dictionaries", "Import, enable and order Yomitan dictionaries"),
     Goals("Reading goal", "Daily reading time"),
-    Analysis("Analysis options", "Segmenters and writing style"),
+    Analysis("Analysis options", "Chinese segmenter (LTP), Korean morphology (Kiwi)"),
     Voices("Read-aloud voices", "Azure Speech, offline .hbook, and device TTS"),
     Storage("Storage & models", "Download and remove sample models"),
     Shortcuts("Shortcuts", "Reader keyboard controls"),
@@ -62,6 +62,13 @@ internal fun SettingsDetail(
     azureVoices: List<AzureVoiceInfo>,
     onUpdateReadAloud: ((ReadAloudConfig) -> ReadAloudConfig) -> Unit,
     onFetchAzureVoices: suspend () -> Result<Int>,
+    ltpState: LtpModelState,
+    ltpSizeBytes: Long,
+    onDownloadLtp: () -> Unit,
+    kiwiState: LtpModelState,
+    kiwiSizeBytes: Long,
+    kiwiUnpackedBytes: Long,
+    onDownloadKiwi: () -> Unit,
 ) {
     PreviewPanel {
         when (group) {
@@ -82,7 +89,7 @@ internal fun SettingsDetail(
                 val options = listOf(15, 25, 30, 45, 60)
                 AnalysisChoices("Minutes per day", options.map(Int::toString), goal.toString()) { onGoal(it.toInt()) }
             }
-            SettingsGroup.Analysis -> AnalysisDefaultsPreview()
+            SettingsGroup.Analysis -> AnalysisSettings(ltpState, ltpSizeBytes, onDownloadLtp, kiwiState, kiwiSizeBytes, kiwiUnpackedBytes, onDownloadKiwi)
             SettingsGroup.Voices -> VoiceSettingsScreen(
                 config = readAloudConfig,
                 voices = azureVoices,
@@ -152,13 +159,80 @@ private fun DictionarySettings(
 }
 
 @Composable
-private fun AnalysisDefaultsPreview() {
-    var simplified by rememberSaveable { mutableStateOf("LTP") }
-    var traditional by rememberSaveable { mutableStateOf("CKIP") }
-    var writingStyle by rememberSaveable { mutableStateOf(false) }
-    AnalysisChoices("Simplified Chinese segmenter", listOf("LTP", "CKIP"), simplified) { simplified = it }
-    AnalysisChoices("Traditional Chinese segmenter", listOf("LTP", "CKIP"), traditional) { traditional = it }
-    AnalysisCheckRow("Rate writing style", "Sample local-model setting", writingStyle) { writingStyle = it }
+private fun AnalysisSettings(
+    state: LtpModelState,
+    sizeBytes: Long,
+    onDownload: () -> Unit,
+    kiwiState: LtpModelState,
+    kiwiSizeBytes: Long,
+    kiwiUnpackedBytes: Long,
+    onDownloadKiwi: () -> Unit,
+) {
+    SectionHeading("Chinese segmenter")
+    LtpModelPanel(state, sizeBytes, onDownload)
+    SectionHeading("Korean morphology")
+    KiwiModelPanel(kiwiState, kiwiSizeBytes, kiwiUnpackedBytes, onDownloadKiwi)
+}
+
+/** The Kiwi model's state and its download action (Settings and Book analysis). */
+@Composable
+internal fun KiwiModelPanel(state: LtpModelState, sizeBytes: Long, unpackedBytes: Long, onDownload: () -> Unit) {
+    val p = LocalYedu.current
+    val mb = (sizeBytes + 524_288) / 1_048_576
+    val unpackedMb = (unpackedBytes + 524_288) / 1_048_576
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        when (state) {
+            LtpModelState.Ready -> Text(
+                "Kiwi CoNg, as on the desktop: Korean books get the same word, grammar and sentence counts on both.",
+                color = p.muted,
+            )
+            LtpModelState.Loading -> Text("Loading the Kiwi model…", color = p.muted)
+            is LtpModelState.Downloading -> {
+                Text("Downloading the Kiwi model…", color = p.muted)
+                LinearProgressIndicator(progress = { state.fraction }, modifier = Modifier.fillMaxWidth())
+            }
+            LtpModelState.Missing, is LtpModelState.Failed -> {
+                Text(
+                    "Korean counts are approximate (words split at spaces, common particles removed) until the Kiwi model ($mb MB download, $unpackedMb MB unpacked) is downloaded. With Kiwi they match the desktop.",
+                    color = p.muted,
+                )
+                if (state is LtpModelState.Failed) OperationStatus(state.message, failed = true)
+                Button(onClick = onDownload) {
+                    Text(if (state is LtpModelState.Failed) "Retry download" else "Download Kiwi model ($mb MB)")
+                }
+            }
+        }
+    }
+}
+
+/** The LTP model's state and its download action (Settings and Book analysis). */
+@Composable
+internal fun LtpModelPanel(state: LtpModelState, sizeBytes: Long, onDownload: () -> Unit) {
+    val p = LocalYedu.current
+    val mb = (sizeBytes + 524_288) / 1_048_576
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        when (state) {
+            LtpModelState.Ready -> Text(
+                "LTP perceptron, as on the desktop: Simplified and Traditional books get the same word counts on both.",
+                color = p.muted,
+            )
+            LtpModelState.Loading -> Text("Loading the LTP model…", color = p.muted)
+            is LtpModelState.Downloading -> {
+                Text("Downloading the LTP model…", color = p.muted)
+                LinearProgressIndicator(progress = { state.fraction }, modifier = Modifier.fillMaxWidth())
+            }
+            LtpModelState.Missing, is LtpModelState.Failed -> {
+                Text(
+                    "Word counts use jieba until the LTP model ($mb MB) is downloaded. With LTP they match the desktop.",
+                    color = p.muted,
+                )
+                if (state is LtpModelState.Failed) OperationStatus(state.message, failed = true)
+                Button(onClick = onDownload) {
+                    Text(if (state is LtpModelState.Failed) "Retry download" else "Download LTP model ($mb MB)")
+                }
+            }
+        }
+    }
 }
 
 @Composable

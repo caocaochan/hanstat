@@ -56,6 +56,8 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
     private val audioStore = BookAudioStore(application)
     private val cataloguesStore = CataloguesStore(application)
     private val analysisCacheDir = File(application.filesDir, "analysis_cache")
+    val ltpStore = LtpModelStore(application)
+    val kiwiStore = KiwiModelStore(application)
     private val resolver = application.contentResolver
     private val sessionLock = Any()
     private var cachedSessionKey: String? = null
@@ -96,6 +98,10 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
         private set
     var analysisProgress by mutableStateOf<String?>(null)
         private set
+    var ltpState by mutableStateOf<LtpModelState>(LtpModelState.Missing)
+        private set
+    var kiwiState by mutableStateOf<LtpModelState>(LtpModelState.Missing)
+        private set
     var readAloudConfig by mutableStateOf(audioStore.loadConfig())
         private set
     var azureVoices by mutableStateOf(audioStore.cachedAzureVoices(readAloudConfig.azureRegion))
@@ -117,6 +123,14 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
     internal val lan = LanSyncModel(this, viewModelScope)
 
     init {
+        if (ltpStore.isDownloaded()) {
+            ltpState = LtpModelState.Loading
+            viewModelScope.launch { loadLtpModel() }
+        }
+        if (kiwiStore.isDownloaded()) {
+            kiwiState = LtpModelState.Loading
+            viewModelScope.launch { loadKiwiModel() }
+        }
         runLibraryTask(null) {
             val loaded = withContext(Dispatchers.IO) {
                 val books = storage.readBooks()
@@ -197,8 +211,14 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
         return next
     }
 
-    internal fun profileFileFor(book: ImportedBook): File {
-        val safeKey = "${book.id}_${book.options.encoding.name}_${book.options.language.name}"
+    /** Which segmenters the counts come from now (part of the cache keys). */
+    private fun segmenterTag(): String =
+        (if (ltpStore.isLoaded()) "ltp" else "jieba") + (if (kiwiStore.isLoaded()) "-kiwi" else "")
+
+    internal fun profileFileFor(book: ImportedBook, matcher: VocabMatcher? = matcherInstance): File {
+        // Names and word lists change Chinese segmentation, as on the desktop.
+        val words = matcher?.segmentationDigest()?.take(8) ?: "none"
+        val safeKey = "${book.id}_${book.options.encoding.name}_${book.options.language.name}_${segmenterTag()}_$words"
         return File(analysisCacheDir, "$safeKey.bin")
     }
 
@@ -207,7 +227,7 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
         matcher: VocabMatcher,
     ): Map<String, ShelfBookSummary> {
         if (bookList.isEmpty()) return emptyMap()
-        val paths = bookList.map { profileFileFor(it).path }
+        val paths = bookList.map { profileFileFor(it, matcher).path }
         val results = summarizeCachedProfiles(paths, matcher)
         return buildMap(bookList.size) {
             bookList.forEachIndexed { idx, book ->
@@ -224,7 +244,16 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
                 loadCachedSummariesInternal(currentBooks, matcher)
             }
             shelfSummaries = updated
+            // Names or word lists changed: those books are counted again.
+            if (currentBooks.any { it.id !in updated }) ensureProfilesAnalyzed(currentBooks)
         }
+    }
+
+    /** Delete a book's profiles other than `keep` (older versions, segmenters, word lists). */
+    private fun pruneProfiles(book: ImportedBook, keep: File) {
+        analysisCacheDir.listFiles()
+            ?.filter { it.name.startsWith("${book.id}_") && it.name != keep.name }
+            ?.forEach { it.delete() }
     }
 
     suspend fun ensureBookProfile(book: ImportedBook): ShelfBookSummary? {
@@ -243,7 +272,7 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
             runCatching {
                 book.open().use { reader ->
                     buildAndSaveBookProfile(reader, matcher, file.path, null)
-                }
+                }.also { pruneProfiles(book, file) }
             }.getOrNull()
         }?.also { summary ->
             withContext(Dispatchers.Main) { shelfSummaries = shelfSummaries + (book.id to summary) }
@@ -252,7 +281,9 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
 
     suspend fun ensureProfilesAnalyzed(targetBooks: List<ImportedBook>) {
         val matcher = matcherInstance ?: return
-        val uncached = targetBooks.filter { !profileFileFor(it).isFile }
+        // Missing or unreadable (written by an older profile version or another segmenter).
+        val readable = withContext(Dispatchers.Default) { loadCachedSummariesInternal(targetBooks, matcher) }
+        val uncached = targetBooks.filter { it.id !in readable }
         if (uncached.isEmpty()) {
             val refreshed = withContext(Dispatchers.Default) {
                 loadCachedSummariesInternal(books, matcher)
@@ -267,9 +298,10 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
                 }
                 val summary = withContext(Dispatchers.Default) {
                     runCatching {
+                        val file = profileFileFor(book, matcher)
                         book.open().use { reader ->
-                            buildAndSaveBookProfile(reader, matcher, profileFileFor(book).path, null)
-                        }
+                            buildAndSaveBookProfile(reader, matcher, file.path, null)
+                        }.also { pruneProfiles(book, file) }
                     }.getOrNull()
                 }
                 if (summary != null) {
@@ -839,9 +871,98 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
         }
     }
 
+    private suspend fun loadLtpModel() {
+        val result = withContext(Dispatchers.Default) { runCatching { ltpStore.load() } }
+        ltpState = result.fold(
+            onSuccess = { LtpModelState.Ready },
+            onFailure = { LtpModelState.Failed(it.localizedMessage ?: "Could not load the LTP model.") },
+        )
+        if (result.isSuccess) {
+            // Counts change with the segmenter: analyse the shelf again with LTP.
+            synchronized(vocabLock) {
+                analysisCacheKey = null
+                analysisCacheSession = null
+            }
+            if (books.isNotEmpty()) ensureProfilesAnalyzed(books)
+        }
+    }
+
+    private suspend fun loadKiwiModel() {
+        val result = withContext(Dispatchers.Default) {
+            runCatching {
+                if (!kiwiStore.isSupported()) error("Kiwi is not available for this device's processor.")
+                kiwiStore.load()
+            }
+        }
+        kiwiState = result.fold(
+            onSuccess = { LtpModelState.Ready },
+            onFailure = { LtpModelState.Failed(it.localizedMessage ?: "Could not load the Kiwi model.") },
+        )
+        if (result.isSuccess) {
+            // Korean counts change with Kiwi: analyse the shelf again.
+            synchronized(vocabLock) {
+                analysisCacheKey = null
+                analysisCacheSession = null
+            }
+            if (books.isNotEmpty()) ensureProfilesAnalyzed(books)
+        }
+    }
+
+    /** Download the Kiwi model (88 MB, checksum-verified), unpack and load it. */
+    fun downloadKiwiModel() {
+        if (kiwiState is LtpModelState.Downloading || kiwiState is LtpModelState.Loading) return
+        if (!kiwiStore.isSupported()) {
+            kiwiState = LtpModelState.Failed("Kiwi is not available for this device's processor.")
+            return
+        }
+        viewModelScope.launch {
+            kiwiState = LtpModelState.Downloading(0f)
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    kiwiStore.download { fraction ->
+                        viewModelScope.launch(Dispatchers.Main) {
+                            if (kiwiState is LtpModelState.Downloading) kiwiState = LtpModelState.Downloading(fraction)
+                        }
+                    }
+                }
+            }
+            result.fold(
+                onSuccess = {
+                    kiwiState = LtpModelState.Loading
+                    loadKiwiModel()
+                },
+                onFailure = { kiwiState = LtpModelState.Failed(it.localizedMessage ?: "The download failed.") },
+            )
+        }
+    }
+
+    /** Download the LTP model (32 MB, checksum-verified) and load it. */
+    fun downloadLtpModel() {
+        if (ltpState is LtpModelState.Downloading || ltpState is LtpModelState.Loading) return
+        viewModelScope.launch {
+            ltpState = LtpModelState.Downloading(0f)
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    ltpStore.download { fraction ->
+                        viewModelScope.launch(Dispatchers.Main) {
+                            if (ltpState is LtpModelState.Downloading) ltpState = LtpModelState.Downloading(fraction)
+                        }
+                    }
+                }
+            }
+            result.fold(
+                onSuccess = {
+                    ltpState = LtpModelState.Loading
+                    loadLtpModel()
+                },
+                onFailure = { ltpState = LtpModelState.Failed(it.localizedMessage ?: "The download failed.") },
+            )
+        }
+    }
+
     suspend fun openBookAnalysis(book: ImportedBook, koreanOverride: Boolean?): BookAnalysisSession? {
         val matcher = matcherInstance ?: return null
-        val key = "${book.positionKey}|${koreanOverride}|$vocabVersion"
+        val key = "${book.positionKey}|${koreanOverride}|$vocabVersion|${segmenterTag()}"
         synchronized(vocabLock) {
             if (analysisCacheKey == key && analysisCacheSession != null) return analysisCacheSession
         }
@@ -962,6 +1083,17 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
             vocabVersion++
             refreshShelfSummariesAsync()
         }
+    }
+
+    /** Whether [word] is in the names list (forced whole, counted as a name). */
+    fun isName(word: String, korean: Boolean): Boolean =
+        (if (korean) vocabulary.namesKo else vocabulary.namesZh).contains(word.trim())
+
+    /** The lookup sheet's name button: add [word] to the names or take it out. */
+    fun toggleName(word: String, korean: Boolean) {
+        val w = word.trim()
+        if (w.isEmpty()) return
+        if (isName(w, korean)) removeName(w, korean) else addNames(listOf(w), korean)
     }
 
     fun removeName(name: String, korean: Boolean) {
@@ -1178,7 +1310,7 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
 
     suspend fun lookupWord(text: String): List<DictionaryLookupGroup> =
         withContext(Dispatchers.IO) {
-            dictStore.lookup(text)
+            dictStore.lookup(text, matcherInstance)
         }
 
     fun recordSession(session: ReadingSessionRecord, sync: Boolean = false) {
