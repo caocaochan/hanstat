@@ -303,8 +303,14 @@ impl App {
             tile_grid(ui, overview_tiles);
             if korean && !r.grammar.is_empty() {
                 ui.collapsing("Korean particles and endings", |ui| {
-                    for (form, count) in &r.grammar {
-                        let level = form.split_once(" / ").and_then(|(form, tag)| hanstat::korean::grammar_level(form, tag));
+                    for (key, count) in &r.grammar {
+                        let split = key.split_once(" / ");
+                        let level = split.and_then(|(form, tag)| hanstat::korean::grammar_level(form, tag));
+                        // Textbook forms (-었-, -ㄴ) instead of Kiwi's raw jamo, tag kept.
+                        let form = split.map_or_else(
+                            || key.clone(),
+                            |(form, tag)| format!("{} / {tag}", hanstat::korean::grammar_form(form, tag)),
+                        );
                         ui.label(format!("{form}  ·  {}{}", fmt_int(*count as u64), level.map(|l| format!("  ·  Curriculum {l}")).unwrap_or_default()));
                     }
                 });

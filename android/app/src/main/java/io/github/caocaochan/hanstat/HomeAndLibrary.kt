@@ -93,11 +93,12 @@ internal fun HomeScreen(
                 }
             }
             if (!wide && current != null) item { TodayCard(readingGoal, todayStats, onActivity) }
-            if (library.books.isNotEmpty()) item {
+            // The book in the Continue card isn't repeated here; with no other book, no section.
+            val recent = library.books.filter { it.id != current?.id }.take(3)
+            if (recent.isNotEmpty()) item {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     SectionHeading("Recent books", "Library", onLibrary)
                     Row(horizontalArrangement = Arrangement.spacedBy(13.dp)) {
-                        val recent = library.books.take(3)
                         recent.forEach { book ->
                             Column(
                                 Modifier.weight(1f).clip(RoundedCornerShape(8.dp)).clickable { onBook(book) },

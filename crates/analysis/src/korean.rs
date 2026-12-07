@@ -146,6 +146,31 @@ pub fn curriculum_level(lemma: &str) -> Option<u8> {
     LEVEL.get(lemma).copied()
 }
 
+/// A Kiwi grammar form as a learner reads it: lone final consonants (ᆫ,
+/// U+11A8…U+11C2) as the compatibility jamo (ㄴ), endings hyphenated as in
+/// textbooks (-었-, -다, -ㄴ). Same rule as Android's `grammarForm`.
+pub fn grammar_form(form: &str, tag: &str) -> String {
+    const FINALS: [char; 27] = [
+        'ㄱ', 'ㄲ', 'ㄳ', 'ㄴ', 'ㄵ', 'ㄶ', 'ㄷ', 'ㄹ', 'ㄺ', 'ㄻ', 'ㄼ', 'ㄽ', 'ㄾ', 'ㄿ', 'ㅀ',
+        'ㅁ', 'ㅂ', 'ㅄ', 'ㅅ', 'ㅆ', 'ㅇ', 'ㅈ', 'ㅊ', 'ㅋ', 'ㅌ', 'ㅍ', 'ㅎ',
+    ];
+    let shown: String = form
+        .chars()
+        .map(|c| match c {
+            '\u{11A8}'..='\u{11C2}' => FINALS[c as usize - 0x11A8],
+            _ => c,
+        })
+        .collect();
+    let tag = tag.strip_suffix("-I").unwrap_or(tag);
+    if tag == "EP" {
+        format!("-{shown}-")
+    } else if tag.starts_with('E') {
+        format!("-{shown}")
+    } else {
+        shown
+    }
+}
+
 pub fn grammar_level(form: &str, tag: &str) -> Option<u8> {
     use std::collections::HashMap;
     use std::sync::LazyLock;
@@ -342,6 +367,16 @@ pub fn analyze_korean(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn grammar_forms_read_like_a_textbook() {
+        assert_eq!(grammar_form("었", "EP"), "-었-");
+        assert_eq!(grammar_form("다", "EF"), "-다");
+        assert_eq!(grammar_form("\u{11AB}", "ETM"), "-ㄴ");
+        assert_eq!(grammar_form("\u{11AF}", "ETM-I"), "-ㄹ");
+        assert_eq!(grammar_form("이", "JKS"), "이");
+        assert_eq!(grammar_form("는 것", "construction"), "는 것");
+    }
 
     #[test]
     fn join_derivational_suffixes_keeps_plural_separate() {

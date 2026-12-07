@@ -36,6 +36,8 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.text.drawText
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.semantics.Role
@@ -228,17 +230,23 @@ private fun ActivityYearHeatmap(
     val shades = listOf(p.border.copy(alpha = .55f), p.teal.copy(alpha = .28f), p.teal.copy(alpha = .5f), p.teal.copy(alpha = .75f), p.teal)
     val goalDays = days.count { (recordOf(it)?.seconds ?: 0) >= goal * 60 }
     val active = days.count { heatLevel(recordOf(it)) > 0 }
+    val measurer = rememberTextMeasurer()
+    val labelStyle = MaterialTheme.typography.labelSmall.copy(color = p.muted)
+    val locale = LocalConfiguration.current.locales[0]
     BoxWithConstraints(Modifier.fillMaxWidth()) {
         val gap = 2.dp
         val cell = (maxWidth - gap * (weeks - 1)) / weeks
+        val labelHeight = 16.dp
         Canvas(
-            Modifier.fillMaxWidth().height(cell * 7 + gap * 6)
+            Modifier.fillMaxWidth().height(labelHeight + cell * 7 + gap * 6)
                 .semantics { contentDescription = "Year heatmap: $active reading days, $goalDays goal days" }
                 .pointerInput(days.first(), weeks) {
                     detectTapGestures { offset ->
                         val step = (cell + gap).toPx()
                         val col = (offset.x / step).toInt()
-                        val row = (offset.y / step).toInt().coerceIn(0, 6)
+                        val y = offset.y - labelHeight.toPx()
+                        if (y < 0) return@detectTapGestures
+                        val row = (y / step).toInt().coerceIn(0, 6)
                         val index = col * 7 + row - lead
                         val day = days.getOrNull(index) ?: return@detectTapGestures
                         if (!day.isAfter(today)) onDay(day)
@@ -247,10 +255,19 @@ private fun ActivityYearHeatmap(
         ) {
             val c = cell.toPx()
             val g = gap.toPx()
+            val top = labelHeight.toPx()
             val radius = CornerRadius(c * .22f)
+            // Month names over the week column holding each month's first day.
+            days.forEachIndexed { i, day ->
+                if (day.dayOfMonth != 1) return@forEachIndexed
+                val x = ((i + lead) / 7) * (c + g)
+                val name = day.month.getDisplayName(TextStyle.SHORT, locale)
+                val layout = measurer.measure(name, labelStyle)
+                if (x + layout.size.width <= size.width) drawText(layout, topLeft = Offset(x, 0f))
+            }
             days.forEachIndexed { i, day ->
                 val slot = i + lead
-                val topLeft = Offset((slot / 7) * (c + g), (slot % 7) * (c + g))
+                val topLeft = Offset((slot / 7) * (c + g), top + (slot % 7) * (c + g))
                 val record = recordOf(day)
                 val future = day.isAfter(today)
                 drawRoundRect(

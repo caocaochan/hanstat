@@ -1,5 +1,12 @@
 # Changelog
 
+## [2026.12.07.05] - 2026-12-07
+
+### Changed
+
+- **Desktop Korean grammar list reads like a textbook**, as on Android: endings show with hyphens (-었-, -다) and lone final consonants as ㄴ, ㄹ, ㅁ.
+- **Android year heatmap has month labels**, and Home's **Recent books** no longer repeats the book in the Continue card (and is hidden when there's no other book).
+
 ## [2026.12.07.04] - 2026-12-07
 
 ### Changed
