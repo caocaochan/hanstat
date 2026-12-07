@@ -13,7 +13,8 @@ pub struct InputOptions {
 
 impl InputOptions {
     pub fn load(self, path: &Path, cache: Option<&crate::cache::Cache>) -> Result<Book, String> {
-        let mut book = crate::book_cache::load(path, self.encoding, self.language, cache)?;
+        let mut book =
+            crate::book_cache::load_for_language(path, self.encoding, self.language, cache)?;
         book.korean = self.language.korean(book.korean);
         Ok(book)
     }

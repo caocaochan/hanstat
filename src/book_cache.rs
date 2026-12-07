@@ -39,7 +39,11 @@ enum SavedKind {
     FrontMatter,
 }
 
-pub fn load(
+pub fn load(path: &Path, encoding: EncodingChoice, cache: Option<&Cache>) -> Result<Book, String> {
+    load_for_language(path, encoding, LanguageChoice::Auto, cache)
+}
+
+pub fn load_for_language(
     path: &Path,
     encoding: EncodingChoice,
     language: LanguageChoice,
