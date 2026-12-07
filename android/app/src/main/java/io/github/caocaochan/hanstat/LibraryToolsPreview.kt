@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -74,7 +75,7 @@ internal enum class ShelfColumn(val label: String) {
 }
 
 internal enum class LibraryTool(val title: String) {
-    Tools("Library tools"), Collection("Collection"), Path("Reading path"), Catalogues("Catalogues"), Audio("Book audio"),
+    Tools("Library tools"), Path("Reading path"), Catalogues("Catalogues"), Audio("Book audio"),
 }
 
 @Composable
@@ -100,7 +101,6 @@ internal fun ShelfToolsPreview(
     var newColumnType by rememberSaveable { mutableStateOf(CustomColumnType.Text) }
     PreviewPanel {
         ActionRow("Reading path", "Plan books and vocabulary study", Glyph.Open) { onOpen(LibraryTool.Path) }
-        ActionRow("Collection", "Compare Chinese and Korean shelves", Glyph.Books) { onOpen(LibraryTool.Collection) }
         ActionRow("Catalogues", "DuChinese, Slow Chinese and 두루책방", Glyph.Search) { onOpen(LibraryTool.Catalogues) }
         ActionRow("Book audio", "Import or export .hbook packages and offline audio", Glyph.Play) { onOpen(LibraryTool.Audio) }
         if (BuildConfig.SAMPLE_BOOKS && hasImportedBooks) {
@@ -177,7 +177,7 @@ internal fun CollectionPreview(
     books: List<LibraryBook>,
     offlineLibrary: OfflineLibraryModel,
     onOpenBook: (LibraryBook) -> Unit,
-    onActivity: () -> Unit,
+    onActivity: (() -> Unit)?,
 ) {
     val p = LocalYedu.current
     val hasKoreanImported = remember(offlineLibrary.books) {
@@ -205,8 +205,13 @@ internal fun CollectionPreview(
     val report by produceState<CollectionReport?>(null, importedInLang, isKorean, vocabVersion) {
         value = if (importedInLang.isEmpty()) null else offlineLibrary.computeCollection(isKorean)
     }
+    // Computed after the collection report, which analyses any book not yet analysed.
+    val stats by produceState<io.github.caocaochan.hanstat.readerbridge.LibraryStatsReport?>(null, report, vocabVersion) {
+        value = if (report == null || report!!.analyzedBooks == 0u) null else offlineLibrary.computeLibraryStats(isKorean)
+    }
     val analyzing = offlineLibrary.analysisProgress
     var showTopUnknown by rememberSaveable(group) { mutableStateOf(false) }
+    var showAllLengths by rememberSaveable(group) { mutableStateOf(false) }
 
     LazyColumn(
         contentPadding = PaddingValues(22.dp),
@@ -243,21 +248,48 @@ internal fun CollectionPreview(
                             style = MaterialTheme.typography.titleSmall,
                         )
                         ProgressLine((current.coveragePercent / 100f).coerceIn(0f, 1f), p.teal, Modifier.fillMaxWidth())
-                        if (current.topUnknownWords.isNotEmpty()) {
+                        stats?.let { s ->
+                            CoverageNeeds("Words", s.coverAt)
+                            if (!isKorean && s.charsUnique > 0uL) CoverageNeeds("Characters", s.charsCoverAt)
+                            if (s.books > 1u) WordSpreadChart(s.spread)
+                        }
+                        if ((stats?.widespread ?: current.topUnknownWords).isNotEmpty()) {
                             TextButton(onClick = { showTopUnknown = !showTopUnknown }) {
                                 Text(
-                                    if (showTopUnknown) "Hide top unknown words"
-                                    else "Show top unknown words (${formatCount(current.unknownUniqueWords.toInt())} total)",
+                                    if (showTopUnknown) "Hide unknown words in the most books"
+                                    else "Unknown words in the most books (${formatCount(current.unknownUniqueWords.toInt())} unknown)",
                                 )
                             }
                         }
                     }
                 }
-                ActionRow("Reading activity", glyph = Glyph.Today, onClick = onActivity)
+                if (onActivity != null) ActionRow("Reading activity", glyph = Glyph.Today, onClick = onActivity)
                 CollectionImageExport(group, selected, report)
             }
         }
-        if (showTopUnknown && report != null) {
+        val wide = stats?.widespread
+        if (showTopUnknown && wide != null) {
+            items(wide, key = { "wide/${it.word}" }) { row ->
+                val detail = "${formatCount(row.books.toInt())} book${if (row.books == 1u) "" else "s"} · ${formatCount(row.count.toInt())}×"
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(p.mantle)
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text(row.word, style = MaterialTheme.typography.titleMedium)
+                        Text(detail, color = p.muted, style = MaterialTheme.typography.bodySmall)
+                    }
+                    TextButton(onClick = { offlineLibrary.setWordKnown(row.word, isKorean, true) }) {
+                        Text("Mark known")
+                    }
+                }
+            }
+        } else if (showTopUnknown && report != null) {
             items(report!!.topUnknownWords.take(40), key = { "unk/${it.word}" }) { row ->
                 val detail = buildList {
                     add("${formatCount(row.count.toInt())}×")
@@ -282,10 +314,94 @@ internal fun CollectionPreview(
                 }
             }
         }
+        // Desktop "Book lengths": longest first, coloured by how hard each is now.
+        val lengths = importedInLang.mapNotNull { b ->
+            offlineLibrary.shelfSummaries[b.id]?.takeIf { it.totalCharacters > 0u }?.let { b to it }
+        }.sortedByDescending { it.second.totalCharacters }
+        if (lengths.isNotEmpty()) {
+            item(key = "lengths/head") {
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    SectionHeading(if (isKorean) "Book lengths (Hangul syllables)" else "Book lengths (characters)")
+                    Text("Longest first, coloured by how hard each is now", color = p.muted, style = MaterialTheme.typography.bodySmall)
+                    Text(
+                        "Easy 98%+ · Moderate 95% · Challenging 90% · Hard 80% · Very hard",
+                        color = p.muted, style = MaterialTheme.typography.labelSmall,
+                    )
+                }
+            }
+            val longest = lengths.first().second.totalCharacters.toFloat()
+            items(lengths.take(if (showAllLengths) lengths.size else 15), key = { "len/${it.first.id}" }) { (b, s) ->
+                val colour = when {
+                    s.coveragePercent >= 98f -> p.green
+                    s.coveragePercent >= 95f -> p.teal
+                    s.coveragePercent >= 90f -> p.yellow
+                    s.coveragePercent >= 80f -> p.peach
+                    else -> p.red
+                }
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(b.title, Modifier.width(110.dp), maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall)
+                    ProgressLine(s.totalCharacters.toFloat() / longest, colour, Modifier.weight(1f))
+                    Text(
+                        formatCompactCount(s.totalCharacters.toLong()),
+                        Modifier.width(52.dp),
+                        style = MaterialTheme.typography.bodySmall,
+                        textAlign = androidx.compose.ui.text.style.TextAlign.End,
+                    )
+                }
+            }
+            if (lengths.size > 15) {
+                item(key = "lengths/more") {
+                    TextButton(onClick = { showAllLengths = !showAllLengths }) {
+                        Text(if (showAllLengths) "Show fewer" else "Show all ${lengths.size}")
+                    }
+                }
+            }
+        }
         item { SectionHeading("In progress") }
         if (reading.isEmpty()) item { Text("No books in progress", color = p.muted) }
         items(reading, key = { it.id }) { book ->
             ActionRow(book.title, "${book.progress}% read", Glyph.Books) { onOpenBook(book) }
+        }
+    }
+}
+
+/** "Words for 80% · 90% · 95% · 98%" of the running text (desktop "Words for 98%"). */
+@Composable
+private fun CoverageNeeds(what: String, coverAt: List<ULong>) {
+    if (coverAt.size < 4) return
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Text("${what} needed for this share of the text", style = MaterialTheme.typography.titleSmall)
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            listOf(80, 90, 95, 98).forEachIndexed { i, pct ->
+                Metric(formatCount(coverAt[i].toInt()), "$pct%", Modifier.weight(1f))
+            }
+        }
+    }
+}
+
+/** Desktop "How widely words are shared": unique words by the number of books they appear in. */
+@Composable
+private fun WordSpreadChart(buckets: List<io.github.caocaochan.hanstat.readerbridge.SpreadBucket>) {
+    val p = LocalYedu.current
+    val most = buckets.maxOfOrNull { it.words }?.coerceAtLeast(1uL) ?: return
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text("How widely words are shared", style = MaterialTheme.typography.titleSmall)
+        Text("Unique words by the number of books they appear in", color = p.muted, style = MaterialTheme.typography.bodySmall)
+        buckets.forEach { b ->
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    "${b.label} book${if (b.label == "1") "" else "s"}",
+                    Modifier.width(84.dp),
+                    style = MaterialTheme.typography.bodySmall,
+                )
+                ProgressLine((b.words.toFloat() / most.toFloat()).coerceIn(0f, 1f), p.accent, Modifier.weight(1f))
+                Text(
+                    formatCount(b.words.toInt()),
+                    Modifier.width(64.dp),
+                    style = MaterialTheme.typography.bodySmall,
+                    textAlign = androidx.compose.ui.text.style.TextAlign.End,
+                )
+            }
         }
     }
 }

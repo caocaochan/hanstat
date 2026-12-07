@@ -1,9 +1,11 @@
 mod analysis;
 mod audio;
 mod catalogues;
+mod cut;
 mod dict;
 mod korean;
 mod library;
+mod library_stats;
 mod vocab;
 pub use audio::{
     AudioProfileSummary, BookAudioSummary, HbookImportResult, HbookInspectInfo, NativeAudioClip,
@@ -24,9 +26,9 @@ pub use library::{
     reading_path_step_study_tsv, summarize_cached_profiles,
 };
 pub use vocab::{
-    AnalyzedCharRow, AnalyzedGrammarRow, AnalyzedNameRow, AnalyzedSectionRow, AnalyzedWordRow,
-    BookAnalysisReport, BookAnalysisSession, CurriculumKind, CurriculumLevelMeta, HighlightSpan,
-    KnownWordEntry, PinyinToneSpan, VocabMatcher, VocabSnapshotInput, WordKnowledgeStatus,
+    AnalyzedCharRow, AnalyzedGrammarRow, AnalyzedSectionRow, AnalyzedWordRow, BookAnalysisReport,
+    BookAnalysisSession, CurriculumKind, CurriculumLevelMeta, HighlightSpan, KnownWordEntry,
+    PinyinToneSpan, SuggestedWord, VocabMatcher, VocabSnapshotInput, WordKnowledgeStatus,
     curriculum_level_metas, fold_chinese_t2s, parse_imported_word_list, pinyin_tone_spans,
     word_level_badges,
 };

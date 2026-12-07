@@ -1,0 +1,213 @@
+package io.github.caocaochan.hanstat
+
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.drawText
+import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import java.text.NumberFormat
+import java.time.LocalDate
+import java.time.format.DateTimeFormatter
+import java.util.Locale
+
+/** A book on the running-total chart: its dot sits where half its characters had been read. */
+private data class RunBook(val id: String, val title: String, val chars: Long, val halfDay: Long)
+
+/**
+ * Desktop Library Stats › "Characters read over time": the running total of characters
+ * read from the first reading day to today (at least 7 days), a dot per book at the day
+ * half its characters had been read, its title beside it where there is room (most
+ * characters first, as on desktop); a title opens its book.
+ */
+@Composable
+internal fun CharactersOverTime(
+    timed: Map<Long, DailyReading>,
+    dated: List<ReadBookRecord>,
+    korean: Boolean,
+    today: LocalDate,
+    locale: Locale,
+    onOpenBookById: ((String) -> Boolean)?,
+) {
+    val p = LocalYedu.current
+    val end = today.toEpochDay()
+    val all = remember(timed, dated) { withDatedBooks(timed, dated.filter { it.korean == korean }) }
+    val read = all.filterValues { it.chars > 0 }
+    if (read.isEmpty()) return
+    val first = minOf(read.keys.min(), end - 6)
+    val running = remember(read, first, end) {
+        var sum = 0L
+        LongArray((end - first + 1).toInt()) { i -> sum += read[first + i]?.chars ?: 0; sum }
+    }
+    val books = remember(read) {
+        val perBook = LinkedHashMap<String, MutableList<Pair<Long, Int>>>()
+        val titles = HashMap<String, String>()
+        read.toSortedMap().forEach { (day, rec) ->
+            rec.books.filter { it.chars > 0 }.forEach {
+                perBook.getOrPut(it.bookId, ::mutableListOf).add(day to it.chars)
+                titles[it.bookId] = it.bookTitle
+            }
+        }
+        perBook.map { (id, days) ->
+            val total = days.sumOf { it.second.toLong() }
+            var cum = 0L
+            val half = days.first { cum += it.second; cum * 2 >= total }.first
+            val raw = titles[id].orEmpty().ifBlank { "?" }
+            val short = if (raw.length > 16) raw.take(15) + "…" else raw
+            RunBook(id, if (korean) short else "《$short》", total, half)
+        }.sortedByDescending { it.chars }
+    }
+    val total = running.last()
+    val measurer = rememberTextMeasurer()
+    val labelStyle = MaterialTheme.typography.labelSmall.copy(color = p.text)
+    val axisStyle = TextStyle(fontSize = 10.sp, color = p.muted)
+    val number = NumberFormat.getIntegerInstance(locale)
+    // Title boxes of the last drawing, for taps.
+    val hits = remember { ArrayList<Pair<Rect, String>>() }
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        SectionHeading("Characters read over time")
+        Text(
+            "${number.format(total)} characters since ${LocalDate.ofEpochDay(first).format(DateTimeFormatter.ofPattern("d MMM yyyy", locale))}",
+            color = p.muted,
+            style = MaterialTheme.typography.bodySmall,
+        )
+        Canvas(
+            Modifier.fillMaxWidth().height(220.dp).pointerInput(onOpenBookById, books) {
+                detectTapGestures { at ->
+                    val hit = hits.firstOrNull { it.first.inflate(8.dp.toPx()).contains(at) } ?: return@detectTapGestures
+                    onOpenBookById?.invoke(hit.second)
+                }
+            },
+        ) {
+            val axisH = 18.dp.toPx()
+            val top = 8.dp.toPx()
+            val plot = Rect(0f, top, size.width, size.height - axisH)
+            val span = (end - first).coerceAtLeast(1).toFloat()
+            val max = total.coerceAtLeast(1).toFloat()
+            fun x(day: Long) = plot.left + (day - first) / span * plot.width
+            fun y(v: Long) = plot.bottom - v / max * plot.height
+            // Curve with a light fill.
+            val line = Path()
+            running.forEachIndexed { i, v ->
+                val px = x(first + i)
+                if (i == 0) line.moveTo(px, y(v)) else line.lineTo(px, y(v))
+            }
+            val fill = Path().apply {
+                addPath(line)
+                lineTo(plot.right, plot.bottom)
+                lineTo(plot.left, plot.bottom)
+                close()
+            }
+            drawPath(fill, p.accent.copy(alpha = 0.14f))
+            drawPath(line, p.accent, style = Stroke(2.dp.toPx(), cap = StrokeCap.Round))
+            drawLine(p.border, Offset(plot.left, plot.bottom), Offset(plot.right, plot.bottom), 1.dp.toPx())
+            // Date labels: as many as fit, days or months by span.
+            val room = (size.width / 72.dp.toPx()).toInt().coerceAtLeast(2)
+            val days = end - first
+            val ticks: List<Pair<Long, String>> = if (days / 30 >= room - 1) {
+                val months = ((days / 30) / (room - 1) + 1).toInt().coerceAtLeast(1)
+                val fmt = DateTimeFormatter.ofPattern("MMM yy", locale)
+                generateSequence(LocalDate.ofEpochDay(first).withDayOfMonth(1).plusMonths(1)) { it.plusMonths(months.toLong()) }
+                    .takeWhile { it.toEpochDay() <= end }
+                    .map { it.toEpochDay() to fmt.format(it) }
+                    .toList()
+            } else {
+                val step = ((days + room - 1) / room).coerceAtLeast(1)
+                val fmt = DateTimeFormatter.ofPattern("d MMM", locale)
+                generateSequence(first) { it + step }.takeWhile { it <= end }
+                    .map { it to fmt.format(LocalDate.ofEpochDay(it)) }.toList()
+            }
+            ticks.forEach { (d, label) ->
+                val m = measurer.measure(label, axisStyle)
+                val lx = (x(d) - m.size.width / 2f).coerceIn(0f, size.width - m.size.width)
+                drawText(m, topLeft = Offset(lx, plot.bottom + 3.dp.toPx()))
+            }
+            // Dots, then titles where they fit clear of each other and of the curve.
+            hits.clear()
+            val placed = ArrayList<Rect>()
+            val gap = 6.dp.toPx()
+            books.forEach { b ->
+                val dot = Offset(x(b.halfDay), y(running[(b.halfDay - first).toInt().coerceIn(0, running.lastIndex)]))
+                drawCircle(p.peach, 4.dp.toPx(), dot)
+                val m = measurer.measure(b.title, labelStyle)
+                val w = m.size.width.toFloat()
+                val h = m.size.height.toFloat()
+                // The curve only rises: above-left clears it if its bottom is above the curve at its right edge.
+                val candidates = listOf(
+                    Offset(dot.x - w - gap, dot.y - h - gap),
+                    Offset(dot.x - w - gap, dot.y + gap),
+                    Offset(dot.x - w / 2f, dot.y - h - 3 * gap),
+                    Offset(dot.x + gap, dot.y + gap),
+                    Offset(dot.x - w - gap, dot.y - 2 * h - gap),
+                )
+                val spot = candidates.map { Rect(it, Size(w, h)) }.firstOrNull { r ->
+                    r.left >= 0f && r.right <= size.width && r.top >= 0f && r.bottom <= plot.bottom &&
+                        placed.none { it.overlaps(r) } && clearOfCurve(r, plot, span, running, ::y)
+                } ?: return@forEach
+                placed += spot
+                hits += spot to b.id
+                drawLine(p.muted, dot, Offset(spot.center.x.coerceIn(spot.left, spot.right), if (spot.bottom < dot.y) spot.bottom else spot.top), 1.dp.toPx())
+                drawText(m, topLeft = spot.topLeft)
+            }
+        }
+    }
+}
+
+/** Whether a label box stays off the running-total curve (which never falls). */
+private fun clearOfCurve(r: Rect, plot: Rect, span: Float, running: LongArray, y: (Long) -> Float): Boolean {
+    fun curveAt(px: Float): Float {
+        val i = ((px - plot.left) / plot.width * span).toInt().coerceIn(0, running.lastIndex)
+        return y(running[i])
+    }
+    return r.bottom <= curveAt(r.right) || r.top >= curveAt(r.left)
+}
+
+/**
+ * Desktop `run_books`: a book marked read with dates spreads the characters the reader
+ * didn't time (its characters when marked, less those timed) evenly over its days. A start
+ * alone runs to the day it was marked; a finish alone is one day.
+ */
+internal fun withDatedBooks(timed: Map<Long, DailyReading>, dated: List<ReadBookRecord>): Map<Long, DailyReading> {
+    val books = dated.filter { (it.started != null || it.finished != null) && it.han > 0 }
+    if (books.isEmpty()) return timed
+    val out = timed.toMutableMap()
+    for (b in books) {
+        val markedDay = b.markedAt / 86_400_000L
+        val first = b.started ?: b.finished!!
+        val last = maxOf(first, b.finished ?: markedDay)
+        val alreadyTimed = timed.values.sumOf { day -> day.books.filter { it.bookId == b.bookId }.sumOf { it.chars.toLong() } }
+        val rest = b.han - alreadyTimed
+        if (rest <= 0) continue
+        val days = (last - first + 1).toInt()
+        for (i in 0 until days) {
+            // Spread evenly; the remainder goes to the first days.
+            val share = (rest / days + if (i < rest % days) 1 else 0).toInt()
+            if (share == 0) continue
+            val day = first + i
+            val prev = out[day] ?: DailyReading(day)
+            val list = prev.books.toMutableList()
+            val at = list.indexOfFirst { it.bookId == b.bookId }
+            if (at >= 0) list[at] = list[at].copy(chars = list[at].chars + share)
+            else list += BookDayReading(b.bookId, b.title, 0, share)
+            out[day] = prev.copy(chars = prev.chars + share, books = list)
+        }
+    }
+    return out
+}

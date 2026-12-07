@@ -11,6 +11,8 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import io.github.caocaochan.hanstat.readerbridge.BookAnalysisSession
 import io.github.caocaochan.hanstat.readerbridge.BookAudioSummary
+import io.github.caocaochan.hanstat.readerbridge.BookWord
+import io.github.caocaochan.hanstat.readerbridge.ChineseCutter
 import io.github.caocaochan.hanstat.readerbridge.CollectionReport
 import io.github.caocaochan.hanstat.readerbridge.CurriculumKind
 import io.github.caocaochan.hanstat.readerbridge.DuruEditionEntry
@@ -26,7 +28,9 @@ import io.github.caocaochan.hanstat.readerbridge.SlowChineseEpisodeEntry
 import io.github.caocaochan.hanstat.readerbridge.SourcePosition
 import io.github.caocaochan.hanstat.readerbridge.SpokenSentence
 import io.github.caocaochan.hanstat.readerbridge.VocabMatcher
+import io.github.caocaochan.hanstat.readerbridge.WordCounts
 import io.github.caocaochan.hanstat.readerbridge.WordKnowledgeStatus
+import io.github.caocaochan.hanstat.readerbridge.wordCountsLine
 import io.github.caocaochan.hanstat.readerbridge.buildAndSaveBookProfile
 import io.github.caocaochan.hanstat.readerbridge.computeAcrossBooksLearned
 import io.github.caocaochan.hanstat.readerbridge.computeCollectionReport
@@ -362,7 +366,7 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
         }
     }
 
-    fun markBookRead(book: ImportedBook, percent: Int, minCount: Int) {
+    fun markBookRead(book: ImportedBook, percent: Int, minCount: Int, started: Long? = null, finished: Long? = null) {
         viewModelScope.launch {
             val cleanPercent = percent.coerceIn(10, 100)
             val cleanMin = minCount.coerceIn(1, 50)
@@ -382,6 +386,9 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
                     percent = cleanPercent,
                     words = preview.selectedWords,
                     markedAt = System.currentTimeMillis(),
+                    started = started,
+                    finished = finished,
+                    han = shelfSummaries[book.id]?.totalCharacters?.toLong() ?: 0L,
                 )
                 val existingVocab = vocabStore.load()
                 val allReadInLang = existingVocab.readBooks.filter { it.korean == isKorean && it.bookId != book.id } + record
@@ -481,6 +488,15 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
         val paths = targets.map { profileFileFor(it).path }
         return withContext(Dispatchers.Default) {
             computeCollectionReport(paths, matcher, 120u)
+        }
+    }
+
+    /** Desktop Library Stats › Vocabulary for one language's shelf (coverage, spread, widespread words). */
+    suspend fun computeLibraryStats(korean: Boolean): io.github.caocaochan.hanstat.readerbridge.LibraryStatsReport? {
+        val matcher = matcherInstance ?: return null
+        val paths = books.filter { (it.language == BookLanguage.Korean) == korean }.map { profileFileFor(it, matcher).path }
+        return withContext(Dispatchers.Default) {
+            io.github.caocaochan.hanstat.readerbridge.libraryStats(paths, matcher, korean, 100u)
         }
     }
 
@@ -859,16 +875,50 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
             matcherInstance?.searchKnownWords(query, korean, markedOnly, limit.toUInt()).orEmpty()
         }
 
-    suspend fun highlightChapter(text: String, korean: Boolean, mode: VocabularyHighlightMode): List<HighlightSpan> {
+    suspend fun highlightChapter(
+        text: String,
+        korean: Boolean,
+        mode: VocabularyHighlightMode,
+        bookId: String? = null,
+    ): List<HighlightSpan> {
         val modeCode: UByte = when (mode) {
             VocabularyHighlightMode.Off -> return emptyList()
             VocabularyHighlightMode.Unknown -> 1u
             VocabularyHighlightMode.Anki -> 2u
         }
         val matcher = matcherInstance ?: return emptyList()
+        val book = bookId?.let { id -> books.firstOrNull { it.id == id } }
         return withContext(Dispatchers.Default) {
-            matcher.highlightChapter(text, korean, modeCode)
+            val cutter = if (!korean && book != null) chineseCutterFor(book, matcher) else null
+            cutter?.highlight(matcher, text, modeCode) ?: matcher.highlightChapter(text, korean, modeCode)
         }
+    }
+
+    /**
+     * The book's word round the character at [offset] of a chapter's [text], cut as its
+     * highlights are (Chinese only): for the popup's entry of a word no dictionary has.
+     */
+    suspend fun bookWordAt(bookId: String, text: String, offset: Int): BookWord? {
+        val matcher = matcherInstance ?: return null
+        val book = books.firstOrNull { it.id == bookId }?.takeIf { it.language != BookLanguage.Korean } ?: return null
+        return withContext(Dispatchers.Default) {
+            runCatching { chineseCutterFor(book, matcher)?.wordAround(text, offset.toUInt()) }.getOrNull()
+        }
+    }
+
+    @Volatile private var chineseCutter: Pair<String, ChineseCutter>? = null
+
+    /**
+     * The book's own cut for highlights (desktop `reader::words`): its segmenter, names and
+     * re-split by its word counts, so a highlighted word is the word the Library counts.
+     */
+    private fun chineseCutterFor(book: ImportedBook, matcher: VocabMatcher): ChineseCutter? {
+        val profile = profileFileFor(book, matcher)
+        val key = "${book.id}|${profile.name}|${profile.isFile}"
+        chineseCutter?.let { (k, c) -> if (k == key) return c }
+        return runCatching {
+            ChineseCutter(matcher, profile.path.takeIf { profile.isFile }, book.language == BookLanguage.Traditional)
+        }.getOrNull()?.also { chineseCutter = key to it }
     }
 
     private suspend fun loadLtpModel() {
@@ -962,7 +1012,7 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
 
     suspend fun openBookAnalysis(book: ImportedBook, koreanOverride: Boolean?): BookAnalysisSession? {
         val matcher = matcherInstance ?: return null
-        val key = "${book.positionKey}|${koreanOverride}|$vocabVersion|${segmenterTag()}"
+        val key = "${book.positionKey}|${koreanOverride}|${matcher.segmentationDigest()}|${segmenterTag()}"
         synchronized(vocabLock) {
             if (analysisCacheKey == key && analysisCacheSession != null) return analysisCacheSession
         }
@@ -1083,6 +1133,112 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
             vocabVersion++
             refreshShelfSummariesAsync()
         }
+    }
+
+    // ----- Popup header: Library/book counts and lookup history (desktop popup_info) -----
+
+    private val popupPrefs = application.getSharedPreferences("popup", android.content.Context.MODE_PRIVATE)
+
+    /** Popup header toggles (desktop `show_counts` / `show_lookups`). */
+    var popupShowCounts by mutableStateOf(popupPrefs.getBoolean("show_counts", true))
+        private set
+    var popupShowLookups by mutableStateOf(popupPrefs.getBoolean("show_lookups", true))
+        private set
+
+    fun setPopupInfo(showCounts: Boolean, showLookups: Boolean) {
+        popupShowCounts = showCounts
+        popupShowLookups = showLookups
+        popupPrefs.edit().putBoolean("show_counts", showCounts).putBoolean("show_lookups", showLookups).apply()
+        lookupsVersion++
+    }
+
+    /** Bumped when lookups are recorded or forgotten. */
+    var lookupsVersion by mutableIntStateOf(0)
+        private set
+
+    /** Bumped when the Library or book word counts are rebuilt. */
+    var wordCountsVersion by mutableIntStateOf(0)
+        private set
+
+    @Volatile private var libraryWordCounts: WordCounts? = null
+    private var libraryWordCountsKey: List<String>? = null
+    private val bookWordCounts = java.util.concurrent.ConcurrentHashMap<String, WordCounts>()
+    private val bookWordCountsLoading = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+
+    /** A popup shown for a second counts as a lookup, as on the desktop. */
+    fun recordLookup(word: String, korean: Boolean, bookId: String) {
+        val key = lookupKey(word, korean)
+        if (key.isEmpty()) return
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) { stats.recordLookup(key, word.trim(), bookId, korean) }
+            lookupsVersion++
+        }
+    }
+
+    fun lookupCount(word: String, korean: Boolean): Int {
+        val key = lookupKey(word, korean)
+        return if (key.isEmpty()) 0 else stats.lookupOf(key)?.count ?: 0
+    }
+
+    suspend fun lookedUpWords(korean: Boolean): List<LookedUpWord> =
+        withContext(Dispatchers.IO) { stats.lookups(korean) }
+
+    fun forgetLookup(key: String) {
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) { stats.forgetLookup(key) }
+            lookupsVersion++
+        }
+    }
+
+    /**
+     * "12× in this book · 340× in 25 books · Looked up 3×" for the popup
+     * header, from the shelf profiles. Counts still loading are left out and
+     * arrive with [wordCountsVersion].
+     */
+    fun wordInfoLine(word: String, korean: Boolean, bookId: String?): String? {
+        val w = word.trim()
+        if (w.isEmpty()) return null
+        val counts = if (popupShowCounts) {
+            val library = libraryWordCountsFor()
+            val bookCount = bookId?.let { id -> bookWordCountsFor(id)?.get(w)?.times }
+            wordCountsLine(bookCount, library?.get(w))
+        } else {
+            null
+        }
+        val looked = if (popupShowLookups) lookupCount(w, korean) else 0
+        val lookedText = if (looked > 0) "Looked up ${looked}×" else null
+        return listOfNotNull(counts, lookedText).joinToString(" · ").ifEmpty { null }
+    }
+
+    private fun libraryWordCountsFor(): WordCounts? {
+        val matcher = matcherInstance ?: return null
+        val paths = books.map { profileFileFor(it, matcher).path }.filter { File(it).isFile }.sorted()
+        if (paths != libraryWordCountsKey) {
+            libraryWordCountsKey = paths
+            viewModelScope.launch {
+                val built = withContext(Dispatchers.Default) { WordCounts.ofProfiles(paths) }
+                if (libraryWordCountsKey == paths) {
+                    libraryWordCounts = built
+                    wordCountsVersion++
+                }
+            }
+        }
+        return libraryWordCounts
+    }
+
+    private fun bookWordCountsFor(bookId: String): WordCounts? {
+        val book = books.firstOrNull { it.id == bookId } ?: return null
+        val path = profileFileFor(book).path
+        bookWordCounts[path]?.let { return it }
+        if (File(path).isFile && bookWordCountsLoading.add(path)) {
+            viewModelScope.launch {
+                val built = withContext(Dispatchers.Default) { WordCounts.ofProfiles(listOf(path)) }
+                bookWordCounts[path] = built
+                bookWordCountsLoading.remove(path)
+                wordCountsVersion++
+            }
+        }
+        return null
     }
 
     /** Whether [word] is in the names list (forced whole, counted as a name). */

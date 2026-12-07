@@ -25,6 +25,7 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -32,6 +33,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -43,6 +45,8 @@ import androidx.compose.ui.unit.dp
 import io.github.caocaochan.hanstat.readerbridge.AnalyzedGrammarRow
 import io.github.caocaochan.hanstat.readerbridge.BookAnalysisReport
 import io.github.caocaochan.hanstat.readerbridge.BookAnalysisSession
+import io.github.caocaochan.hanstat.readerbridge.ReadingWordRow
+import io.github.caocaochan.hanstat.readerbridge.SuggestedWord
 import io.github.caocaochan.hanstat.readerbridge.WordKnowledgeStatus
 import java.io.IOException
 import kotlinx.coroutines.Dispatchers
@@ -75,7 +79,7 @@ internal val PreviewWords = listOf(
 )
 
 private enum class AnalysisTab(val title: String) {
-    Overview("Overview"), Characters("Characters"), Words("Words"), Sections("Sections"), Names("Names"), Grammar("Grammar"),
+    Overview("Overview"), Characters("Characters"), Words("Words"), Sections("Sections"), Names("Names"), Grammar("Grammar"), FromReading("From reading"), Notes("Notes"),
 }
 
 private data class SectionCount(val index: Int, val title: String, val characters: Int)
@@ -122,7 +126,6 @@ private fun RealBookAnalysisScreen(
     var tab by rememberSaveable { mutableStateOf(AnalysisTab.Overview) }
     var query by rememberSaveable { mutableStateOf("") }
     var excluded by rememberSaveable { mutableStateOf(intArrayOf()) }
-    var unselectedNames by rememberSaveable { mutableStateOf<List<String>>(arrayListOf()) }
     var optionsOpen by rememberSaveable { mutableStateOf(false) }
     var override by rememberSaveable { mutableStateOf<BookLanguage?>(null) }
     var exportStatus by rememberSaveable { mutableStateOf<String?>(null) }
@@ -133,8 +136,31 @@ private fun RealBookAnalysisScreen(
     val ltpReady = ltpState == LtpModelState.Ready
     val kiwiState = offlineLibrary.kiwiState
     val kiwiReady = kiwiState == LtpModelState.Ready
-    val session by produceState<BookAnalysisSession?>(null, imported.positionKey, koreanOverride, ltpReady, kiwiReady) {
+    // Names and word lists change the cut; known marks don't.
+    val segmentationDigest = remember(vocabVersion) { offlineLibrary.currentVocabMatcher()?.segmentationDigest() }
+    val session by produceState<BookAnalysisSession?>(null, imported.positionKey, koreanOverride, ltpReady, kiwiReady, segmentationDigest) {
         value = offlineLibrary.openBookAnalysis(imported, koreanOverride)
+    }
+    // Word discovery: seconds on a novel, so separate from the report.
+    val suggestions by produceState<List<SuggestedWord>?>(null, session, excluded) {
+        value = null
+        val activeSession = session
+        val matcher = offlineLibrary.currentVocabMatcher()
+        if (activeSession != null && matcher != null) {
+            value = withContext(Dispatchers.Default) {
+                activeSession.suggestWords(matcher, excluded.map(Int::toUInt))
+            }
+        }
+    }
+    val readingWords by produceState<List<ReadingWordRow>?>(null, session, excluded, vocabVersion) {
+        val activeSession = session
+        val matcher = offlineLibrary.currentVocabMatcher()
+        value = if (activeSession == null || matcher == null) null else withContext(Dispatchers.Default) {
+            activeSession.readingWords(matcher, excluded.map(Int::toUInt))
+        }
+    }
+    var ticked by remember(suggestions) {
+        mutableStateOf(suggestions.orEmpty().filter { it.recommended }.map { it.word }.toSet())
     }
     val report by produceState<BookAnalysisReport?>(null, session, excluded, vocabVersion) {
         val activeSession = session
@@ -210,6 +236,15 @@ private fun RealBookAnalysisScreen(
                 if (isKorean && !kiwiReady) {
                     item {
                         KiwiModelPanel(kiwiState, offlineLibrary.kiwiStore.sizeBytes, offlineLibrary.kiwiStore.unpackedBytes, offlineLibrary::downloadKiwiModel)
+                    }
+                }
+                val bestGuesses = suggestions.orEmpty().count { it.recommended && it.word !in activeNames }
+                if (bestGuesses > 0) {
+                    item {
+                        val msg = if (bestGuesses == 1) "1 likely name is" else "${formatCount(bestGuesses)} likely names are"
+                        TextButton(onClick = { tab = AnalysisTab.Names; query = "" }, contentPadding = PaddingValues(0.dp)) {
+                            Text("$msg cut wrongly in this book. Review them in Names.", color = p.peach)
+                        }
                     }
                 }
                 item {
@@ -318,23 +353,124 @@ private fun RealBookAnalysisScreen(
             }
 
             AnalysisTab.Names -> {
-                val suggestions = current.nameSuggestions.filter { it.name !in activeNames }
-                val selected = suggestions.map { it.name }.toSet() - unselectedNames.toSet()
                 item { SectionHeading("Name suggestions") }
-                if (suggestions.isEmpty()) {
-                    item { Text("No new name suggestions in these sections", color = p.muted) }
+                item {
+                    Text(
+                        if (isKorean) {
+                            "Proper nouns Kiwi found in the included sections. Saved names count as one word and are left out of difficulty in every book."
+                        } else {
+                            "Words the analyser seems to cut wrongly in this book, mostly names. Saved names count as one word and are left out of difficulty in every book."
+                        },
+                        color = p.muted,
+                    )
                 }
-                items(suggestions, key = { it.name }) { name ->
-                    AnalysisCheckRow(name.name, "${name.count} occurrences", name.name in selected) { checked ->
-                        unselectedNames = ArrayList(if (checked) unselectedNames - name.name else unselectedNames + name.name)
+                val found = suggestions
+                if (found == null) {
+                    item { Text("Looking for names in this book…", color = p.muted) }
+                } else {
+                    val rows = found.filter { it.word !in activeNames }
+                    val visible = if (term.isEmpty()) rows else rows.filter { it.word.contains(term) }
+                    val selected = ticked.intersect(rows.map { it.word }.toSet())
+                    val guesses = rows.count { it.recommended }
+                    item {
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Button(
+                                onClick = { offlineLibrary.addNames(selected, isKorean) },
+                                enabled = selected.isNotEmpty(),
+                            ) { Text("Add to names (${selected.size})") }
+                            if (guesses > 0) {
+                                OutlinedButton(onClick = { ticked = rows.filter { it.recommended }.map { it.word }.toSet() }) {
+                                    Text("Tick best guesses")
+                                }
+                            }
+                            OutlinedButton(onClick = { ticked = emptySet() }, enabled = selected.isNotEmpty()) { Text("Untick all") }
+                        }
+                    }
+                    item {
+                        Text(
+                            "${formatCount(rows.size)} suggestion${if (rows.size == 1) "" else "s"}" +
+                                (if (isKorean) "" else " · ${formatCount(guesses)} best guess${if (guesses == 1) "" else "es"}") +
+                                (if (activeNames.isEmpty()) "" else " · ${formatCount(activeNames.size)} saved"),
+                            color = p.muted,
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                    }
+                    if (rows.size > 8) item { AnalysisSearch("Search suggestions", query, { query = it }) }
+                    if (rows.isEmpty()) {
+                        item { Text("No new name suggestions in these sections", color = p.muted) }
+                    }
+                    items(visible, key = { it.word }) { row ->
+                        AnalysisCheckRow(row.word, suggestionDetail(row, isKorean), row.word in ticked) { checked ->
+                            ticked = if (checked) ticked + row.word else ticked - row.word
+                        }
                     }
                 }
-                if (suggestions.isNotEmpty()) {
+            }
+
+            AnalysisTab.Notes -> {
+                item { SectionHeading("Book information") }
+                item {
+                    val segmenter = when {
+                        isKorean && kiwiReady -> "Kiwi"
+                        isKorean -> "eojeol count (Kiwi not downloaded)"
+                        ltpReady -> "LTP"
+                        else -> "jieba (LTP not downloaded)"
+                    }
+                    Text("${book.format} · $segmenter", color = p.muted)
+                }
+                val notes = buildList {
+                    addAll(session?.notes().orEmpty())
+                    if (activeNames.isNotEmpty()) add("Your names: ${formatCount(activeNames.size)} applied.")
+                }
+                if (notes.isEmpty()) item { Text("Nothing to note about this book's text.", color = p.muted) }
+                items(notes) { note -> Text("• $note") }
+            }
+
+            AnalysisTab.FromReading -> {
+                item { SectionHeading("Words from reading") }
+                item {
+                    Text(
+                        "This book's words that marking books read made known, most frequent first. Take one back if you don't know it after all; levels, lists and Anki can still make it known.",
+                        color = p.muted,
+                    )
+                }
+                val rows = readingWords
+                if (rows == null) {
+                    item { Text("Loading…", color = p.muted) }
+                } else if (rows.isEmpty()) {
+                    item { Text("None yet. Mark finished books as read to learn their frequent words.", color = p.muted) }
+                } else {
                     item {
-                        Button(
-                            onClick = { offlineLibrary.addNames(selected, isKorean) },
-                            enabled = selected.isNotEmpty(),
-                        ) { Text("Add to names and terms") }
+                        val back = rows.count { it.takenBack }
+                        Text(
+                            "${formatCount(rows.size)} words" + (if (back > 0) " · ${formatCount(back)} taken back" else ""),
+                            color = p.muted,
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                    }
+                    item { AnalysisSearch("Search words", query, { query = it }) }
+                    val visible = if (term.isEmpty()) rows else rows.filter { it.word.contains(term) }
+                    items(visible, key = { "reading/${it.word}" }) { row ->
+                        val also = when (row.status) {
+                            WordKnowledgeStatus.ANKI_MATURE -> "Anki Mature"
+                            WordKnowledgeStatus.ANKI_YOUNG -> "Anki Young"
+                            WordKnowledgeStatus.KNOWN_LISTED -> if (row.takenBack) "still known (list, level or mark)" else null
+                            else -> null
+                        }
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(row.word, style = MaterialTheme.typography.titleMedium, color = if (row.takenBack) p.muted else p.text)
+                                Text(
+                                    listOfNotNull("${formatCount(row.count.toInt())}×", "taken back".takeIf { row.takenBack }, also).joinToString(" · "),
+                                    color = p.muted,
+                                    style = MaterialTheme.typography.bodySmall,
+                                )
+                            }
+                            TextButton(onClick = { offlineLibrary.setLearnedWordTakenBack(row.word, isKorean, !row.takenBack) }) {
+                                Text(if (row.takenBack) "Restore" else "Take back")
+                            }
+                        }
+                        HorizontalDivider(color = p.border)
                     }
                 }
             }
@@ -416,7 +552,7 @@ private fun SampleBookAnalysisScreen(
     ) {
         item {
             FlowRow(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-                AnalysisTab.entries.filter { it != AnalysisTab.Grammar }.forEach { option ->
+                AnalysisTab.entries.filter { it != AnalysisTab.Grammar && it != AnalysisTab.FromReading && it != AnalysisTab.Notes }.forEach { option ->
                     FilterChip(tab == option, { tab = option; query = "" }, { Text(option.title) })
                 }
             }
@@ -493,7 +629,7 @@ private fun SampleBookAnalysisScreen(
                 }
             }
 
-            AnalysisTab.Grammar -> Unit
+            AnalysisTab.Grammar, AnalysisTab.FromReading, AnalysisTab.Notes -> Unit
         }
     }
 
@@ -522,6 +658,20 @@ private fun SampleBookAnalysisScreen(
         }
     }
 }
+
+/** Occurrences, how often the cut got it wrong, and the desktop's note. */
+private fun suggestionDetail(row: SuggestedWord, korean: Boolean): String = buildList {
+    add("${formatCount(row.occurrences.toInt())}×")
+    if (!korean && row.occurrences > 0u) {
+        val pct = (row.splitOccurrences.toDouble() * 100.0 / row.occurrences.toDouble()).roundToInt()
+        add("cut wrongly ${formatCount(row.splitOccurrences.toInt())} ($pct%)")
+    }
+    when {
+        row.recommended -> add("best guess")
+        row.inDictionary -> add("common word")
+        !korean && row.splitOccurrences == row.occurrences -> add("always cut apart")
+    }
+}.joinToString(" · ")
 
 @Composable
 internal fun AnalysisSearch(label: String, text: String, onChange: (String) -> Unit) {

@@ -62,6 +62,7 @@ internal fun ActivityPreview(
     statsVersion: Int,
     loadDailyTotals: suspend (Boolean, Long, Long) -> Map<Long, DailyReading>,
     onOpenBookById: ((String) -> Boolean)? = null,
+    readBooks: List<ReadBookRecord> = emptyList(),
 ) {
     val p = LocalYedu.current
     val locale = LocalConfiguration.current.locales[0]
@@ -195,6 +196,10 @@ internal fun ActivityPreview(
                 )
             }
         }
+        val allTime by produceState(emptyMap<Long, DailyReading>(), korean, statsVersion) {
+            value = loadDailyTotals(korean, 0L, today.toEpochDay())
+        }
+        CharactersOverTime(allTime, readBooks, korean, today, locale, onOpenBookById)
     }
 }
 

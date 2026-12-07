@@ -93,7 +93,7 @@ impl WordKnowledgeStatus {
     }
 }
 
-#[derive(uniffi::Record)]
+#[derive(Debug, uniffi::Record)]
 pub struct HighlightSpan {
     pub start: u32,
     pub end: u32,
@@ -167,10 +167,33 @@ pub struct AnalyzedGrammarRow {
     pub level: Option<u8>,
 }
 
-#[derive(uniffi::Record)]
-pub struct AnalyzedNameRow {
-    pub name: String,
+/// One of a book's words that marking books read made known (desktop book
+/// tab "Words from reading", scope "This book").
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct ReadingWordRow {
+    pub word: String,
     pub count: u32,
+    /// Taken back: no longer known through reading.
+    pub taken_back: bool,
+    /// Known some other way too (levels, lists, Anki, a + mark).
+    pub status: WordKnowledgeStatus,
+}
+
+/// A word the desktop's discovery thinks the segmenter cut wrongly in this
+/// book, usually a name (desktop Book analysis → Name suggestions).
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct SuggestedWord {
+    pub word: String,
+    pub occurrences: u32,
+    /// Occurrences the segmenter split or glued to a neighbour.
+    pub split_occurrences: u32,
+    pub dependency: f64,
+    /// The lower of the left and right boundary entropies (nats).
+    pub boundary_freedom: f64,
+    /// In jieba's or CC-CEDICT's dictionary: likely a granularity difference.
+    pub in_dictionary: bool,
+    /// The desktop's "best guess": ticked at first.
+    pub recommended: bool,
 }
 
 #[derive(uniffi::Record)]
@@ -186,7 +209,6 @@ pub struct BookAnalysisReport {
     pub sections: Vec<AnalyzedSectionRow>,
     pub characters: Vec<AnalyzedCharRow>,
     pub words: Vec<AnalyzedWordRow>,
-    pub name_suggestions: Vec<AnalyzedNameRow>,
     /// Korean particles and endings, most frequent first (empty for Chinese
     /// and for Korean books analysed without Kiwi).
     pub grammar: Vec<AnalyzedGrammarRow>,
@@ -229,6 +251,12 @@ pub fn parse_imported_word_list(text: String) -> Vec<String> {
 
 #[derive(uniffi::Object)]
 pub struct VocabMatcher {
+    /// Words marking books read made known, taken back or not (desktop
+    /// `ReadBook::words` + `across`), keyed like `taken_back_*`.
+    learned_zh: FxHashSet<String>,
+    learned_ko: FxHashSet<String>,
+    taken_back_zh: FxHashSet<String>,
+    taken_back_ko: FxHashSet<String>,
     match_script_variants: bool,
     match_korean_forms: bool,
     known_zh: FxHashSet<String>,
@@ -450,7 +478,23 @@ impl VocabMatcher {
         let mut entries_ko: Vec<(String, String, bool)> = entries_ko_map.into_values().collect();
         entries_ko.sort_unstable_by(|a, b| b.2.cmp(&a.2).then_with(|| a.0.cmp(&b.0)));
 
+        let learned_zh = input
+            .learned_reading_zh
+            .iter()
+            .map(|w| norm_zh(w))
+            .filter(|k| !k.is_empty())
+            .collect();
+        let learned_ko = input
+            .learned_reading_ko
+            .iter()
+            .map(|w| w.trim().to_owned())
+            .filter(|k| !k.is_empty())
+            .collect();
         Arc::new(Self {
+            learned_zh,
+            learned_ko,
+            taken_back_zh,
+            taken_back_ko,
             match_script_variants: fold,
             match_korean_forms: input.match_korean_forms,
             known_zh,
@@ -916,7 +960,7 @@ impl VocabMatcher {
     }
 }
 
-fn highlight_code(mode: u8, status: WordKnowledgeStatus) -> Option<u8> {
+pub(crate) fn highlight_code(mode: u8, status: WordKnowledgeStatus) -> Option<u8> {
     match mode {
         1 => {
             // Unknown words mode: mark everything not yet known.
@@ -962,12 +1006,24 @@ pub(crate) struct SectionAnalysis {
     pub(crate) total_words: u32,
     /// Kiwi grammar morphemes keyed `form / tag`, as on desktop.
     pub(crate) grammar: FxHashMap<String, u32>,
+    /// Index of this section in the desktop extraction
+    /// ([`BookSections::parsed`]), for word discovery.
+    pub(crate) extract_index: Option<usize>,
+    /// Han characters as the desktop counts them (`class_counts[0]`).
+    pub(crate) han_total: u64,
+    /// See `SectionStats::unglued`.
+    pub(crate) unglued: FxHashMap<String, u32>,
+    /// Kiwi's proper nouns (Korean books).
+    pub(crate) proper_names: FxHashMap<String, u32>,
 }
 
 #[derive(uniffi::Object)]
 pub struct BookAnalysisSession {
     korean: bool,
     sections: Vec<SectionAnalysis>,
+    parsed: Option<hanstat_reading_core::extract::Book>,
+    auto_names: Vec<String>,
+    notes: Vec<String>,
 }
 
 #[uniffi::export]
@@ -980,8 +1036,162 @@ impl BookAnalysisSession {
     ) -> Arc<Self> {
         let info = book.info();
         let korean = korean_override.unwrap_or(info.korean);
-        let sections = crate::analysis::book_sections(&book, korean, &matcher);
-        Arc::new(Self { korean, sections })
+        let full = crate::analysis::book_sections_full(&book, korean, &matcher);
+        Arc::new(Self {
+            korean,
+            sections: full.sections,
+            parsed: full.parsed,
+            auto_names: full.auto_names,
+            notes: full.notes,
+        })
+    }
+
+    /// The desktop report's notes on the book's text (extraction, Private
+    /// Use Area characters, script folding, normalisation).
+    pub fn notes(&self) -> Vec<String> {
+        self.notes.clone()
+    }
+
+    /// This book's words (included sections, most frequent first) that
+    /// books marked read made known, taken back ones included and flagged.
+    pub fn reading_words(
+        &self,
+        matcher: Arc<VocabMatcher>,
+        excluded_spines: Vec<u32>,
+    ) -> Vec<ReadingWordRow> {
+        let excluded: FxHashSet<u32> = excluded_spines.into_iter().collect();
+        let mut words: FxHashMap<&str, u32> = FxHashMap::default();
+        for sec in self
+            .sections
+            .iter()
+            .filter(|s| !excluded.contains(&s.spine))
+        {
+            for (w, &n) in &sec.words {
+                *words.entry(w.as_str()).or_default() += n;
+            }
+        }
+        let (learned, taken_back) = if self.korean {
+            (&matcher.learned_ko, &matcher.taken_back_ko)
+        } else {
+            (&matcher.learned_zh, &matcher.taken_back_zh)
+        };
+        let mut rows: Vec<ReadingWordRow> = words
+            .into_iter()
+            .filter_map(|(w, count)| {
+                let key = if self.korean {
+                    w.trim().to_owned()
+                } else {
+                    matcher.norm_zh(w).into_owned()
+                };
+                learned.contains(&key).then(|| ReadingWordRow {
+                    word: w.to_owned(),
+                    count,
+                    taken_back: taken_back.contains(&key),
+                    status: matcher.status_of(w, self.korean),
+                })
+            })
+            .collect();
+        rows.sort_unstable_by(|a, b| b.count.cmp(&a.count).then_with(|| a.word.cmp(&b.word)));
+        rows
+    }
+
+    /// The desktop's name suggestions for the included sections: word
+    /// discovery for Chinese (a few seconds on a novel: call off the main
+    /// thread), Kiwi's proper nouns for Korean. Saved names never show.
+    pub fn suggest_words(
+        &self,
+        matcher: Arc<VocabMatcher>,
+        excluded_spines: Vec<u32>,
+    ) -> Vec<SuggestedWord> {
+        let excluded: FxHashSet<u32> = excluded_spines.into_iter().collect();
+        let included: Vec<&SectionAnalysis> = self
+            .sections
+            .iter()
+            .filter(|s| !excluded.contains(&s.spine))
+            .collect();
+        if self.korean {
+            let saved: FxHashSet<&str> = matcher.seg_user_ko.iter().map(String::as_str).collect();
+            let mut names: FxHashMap<&str, u32> = FxHashMap::default();
+            for sec in &included {
+                for (w, &n) in &sec.proper_names {
+                    *names.entry(w.as_str()).or_default() += n;
+                }
+            }
+            let mut rows: Vec<SuggestedWord> = names
+                .into_iter()
+                .filter(|(w, _)| !saved.contains(w))
+                .map(|(w, n)| SuggestedWord {
+                    word: w.to_owned(),
+                    occurrences: n,
+                    split_occurrences: 0,
+                    dependency: 0.0,
+                    boundary_freedom: 0.0,
+                    in_dictionary: false,
+                    recommended: false,
+                })
+                .collect();
+            rows.sort_unstable_by(|a, b| {
+                b.occurrences
+                    .cmp(&a.occurrences)
+                    .then_with(|| a.word.cmp(&b.word))
+            });
+            return rows;
+        }
+        let Some(parsed) = &self.parsed else {
+            return Vec::new();
+        };
+        let mut mask = vec![false; parsed.sections.len()];
+        let mut words: FxHashMap<&str, u32> = FxHashMap::default();
+        let mut unglued: std::collections::HashMap<String, u32> = Default::default();
+        let mut han_total = 0u64;
+        for sec in &included {
+            if let Some(i) = sec.extract_index
+                && let Some(slot) = mask.get_mut(i)
+            {
+                *slot = true;
+            }
+            han_total += sec.han_total;
+            for (w, &n) in &sec.words {
+                *words.entry(w.as_str()).or_default() += n;
+            }
+            for (w, &n) in &sec.unglued {
+                *unglued.entry(w.clone()).or_default() += n;
+            }
+        }
+        let mut word_freq: Vec<(String, u32)> =
+            words.into_iter().map(|(w, n)| (w.to_owned(), n)).collect();
+        word_freq.sort_unstable_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+        let mut known: std::collections::HashSet<String> =
+            matcher.seg_user_zh.iter().cloned().collect();
+        known.extend(self.auto_names.iter().cloned());
+        let opts = hanstat_analysis::discover::Options::new(han_total, unglued);
+        let mut found =
+            hanstat_analysis::discover::discover(parsed, &mask, &word_freq, &known, &opts);
+        // The desktop's default order: best guesses, other suggestions,
+        // always cut apart, common words; discovery's order within each.
+        found.sort_by_key(|c| {
+            if c.recommended {
+                0
+            } else if c.in_dictionary {
+                3
+            } else if c.split_occurrences() == c.occurrences {
+                2
+            } else {
+                1
+            }
+        });
+        found
+            .into_iter()
+            .map(|c| SuggestedWord {
+                split_occurrences: c.split_occurrences(),
+                boundary_freedom: c.left_entropy.min(c.right_entropy),
+                word: c.word,
+                occurrences: c.occurrences,
+                dependency: c.dependency,
+                in_dictionary: c.in_dictionary,
+                recommended: c.recommended,
+            })
+            .collect()
     }
 
     pub fn report(
@@ -1053,7 +1263,6 @@ impl BookAnalysisSession {
 
         let mut known_word_occurrences = 0u32;
         let mut known_unique_words = 0u32;
-        let mut name_suggestions = Vec::new();
         let limit = (max_rows as usize).clamp(50, 2000);
         let mut word_rows = Vec::with_capacity(word_vec.len().min(limit));
 
@@ -1062,21 +1271,6 @@ impl BookAnalysisSession {
             if status.is_known() {
                 known_word_occurrences = known_word_occurrences.saturating_add(count);
                 known_unique_words += 1;
-            } else if count >= 3 && name_suggestions.len() < 80 {
-                let len = w.chars().count();
-                let is_candidate = if self.korean {
-                    (2..=4).contains(&len) && vocab::word_level(Curriculum::Korean, &w).is_none()
-                } else {
-                    (2..=4).contains(&len)
-                        && vocab::word_level(Curriculum::Hsk2025, &w).is_none()
-                        && vocab::word_level(Curriculum::Tocfl, &w).is_none()
-                };
-                if is_candidate {
-                    name_suggestions.push(AnalyzedNameRow {
-                        name: w.clone(),
-                        count,
-                    });
-                }
             }
             if word_rows.len() < limit {
                 let badges = vocab::word_level_badges(&w, self.korean);
@@ -1110,7 +1304,6 @@ impl BookAnalysisSession {
             sections: section_rows,
             characters: char_rows,
             words: word_rows,
-            name_suggestions,
             grammar: grammar_rows,
         }
     }
@@ -1232,6 +1425,10 @@ pub(crate) fn analyze_section(
         total_chars,
         total_words,
         grammar: FxHashMap::default(),
+        extract_index: None,
+        han_total: u64::from(total_chars),
+        unglued: FxHashMap::default(),
+        proper_names: FxHashMap::default(),
     }
 }
 
@@ -1320,6 +1517,62 @@ mod tests {
         assert!(!matcher.is_known("등대에서".to_owned(), true));
         let spans = matcher.highlight_chapter("가게에서 등대를 보았다.".to_owned(), true, 1);
         assert!(!spans.is_empty());
+    }
+
+    #[test]
+    fn suggest_words_finds_an_invented_name_and_skips_saved_names() {
+        let dir = std::env::temp_dir().join(format!("yedu-suggest-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let path = dir.join("book.txt");
+        let lines = [
+            "蒋舸推开门，看见院子里没有人。",
+            "她想了想，蒋舸还是走了进去。",
+            "第二天早上，蒋舸又去了河边。",
+            "老人问蒋舸要不要喝茶。",
+            "雨停以后蒋舸慢慢回家。",
+            "孩子们都很喜欢蒋舸讲的故事。",
+        ];
+        let mut text = String::from("第一章\n\n");
+        for i in 0..12 {
+            text.push_str(lines[i % lines.len()]);
+            text.push_str("天气很好，大家都在外面。\n\n");
+        }
+        std::fs::write(&path, text).unwrap();
+        let book = ReaderBook::open(
+            path.to_string_lossy().into_owned(),
+            crate::TextEncoding::Utf8,
+            crate::TextLanguage::Chinese,
+        )
+        .unwrap();
+        let matcher = VocabMatcher::new(empty_input());
+        let session = BookAnalysisSession::build(book.clone(), matcher.clone(), Some(false));
+        let found = session.suggest_words(matcher, vec![]);
+        let name = found
+            .iter()
+            .find(|c| c.word == "蒋舸")
+            .expect("蒋舸 suggested");
+        assert_eq!(name.occurrences, 12);
+        assert_eq!(name.split_occurrences, 12, "{found:?}");
+
+        let mut input = empty_input();
+        input.names_zh = vec!["蒋舸".to_owned()];
+        let with_name = VocabMatcher::new(input);
+        let session = BookAnalysisSession::build(book, with_name.clone(), Some(false));
+        let found = session.suggest_words(with_name, vec![]);
+        assert!(found.iter().all(|c| c.word != "蒋舸"), "{found:?}");
+
+        // Words from reading: learned ones in this book, taken back flagged, T/S folded.
+        let mut input = empty_input();
+        input.learned_reading_zh = vec!["天氣".to_owned(), "外面".to_owned(), "飞机".to_owned()];
+        input.taken_back_zh = vec!["外面".to_owned()];
+        let learned = VocabMatcher::new(input);
+        let rows = session.reading_words(learned, vec![]);
+        let words: Vec<(&str, u32, bool)> = rows
+            .iter()
+            .map(|r| (r.word.as_str(), r.count, r.taken_back))
+            .collect();
+        assert_eq!(words, vec![("外面", 12, true), ("天气", 12, false)]);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

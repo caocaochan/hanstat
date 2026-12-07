@@ -1,0 +1,56 @@
+package io.github.caocaochan.hanstat
+
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.SecondaryTabRow
+import androidx.compose.material3.Tab
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Modifier
+
+/** The Stats tab's pages (desktop Library Stats: Reading activity, Collection). */
+internal enum class StatsPage(val label: String) { Activity("Reading activity"), Collection("Collection") }
+
+/** Reading activity and the shelf's collection and vocabulary statistics, one tab of the app. */
+@Composable
+internal fun StatsScreen(
+    page: StatsPage,
+    onPage: (StatsPage) -> Unit,
+    books: List<LibraryBook>,
+    offlineLibrary: OfflineLibraryModel,
+    readingGoal: Int,
+    onOpenBook: (LibraryBook) -> Unit,
+) {
+    val p = LocalYedu.current
+    Column(Modifier.fillMaxSize()) {
+        SecondaryTabRow(
+            selectedTabIndex = page.ordinal,
+            containerColor = p.base,
+            contentColor = p.accentText,
+            divider = { HorizontalDivider(color = p.border.copy(alpha = 0.6f)) },
+        ) {
+            StatsPage.entries.forEach { option ->
+                Tab(
+                    selected = page == option,
+                    onClick = { onPage(option) },
+                    text = { Text(option.label, maxLines = 1) },
+                    selectedContentColor = p.accentText,
+                    unselectedContentColor = p.muted,
+                )
+            }
+        }
+        when (page) {
+            StatsPage.Activity -> ActivityPreview(
+                readingGoal,
+                offlineLibrary.statsVersion,
+                offlineLibrary::loadDailyTotals,
+                onOpenBookById = { id ->
+                    books.firstOrNull { it.id == id }?.let { onOpenBook(it); true } ?: false
+                },
+                readBooks = offlineLibrary.vocabulary.readBooks,
+            )
+            StatsPage.Collection -> CollectionPreview(books, offlineLibrary, onOpenBook, onActivity = null)
+        }
+    }
+}

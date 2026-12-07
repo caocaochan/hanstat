@@ -63,7 +63,7 @@ pub fn chinese_segmenter_label() -> String {
     current_kind().label().to_owned()
 }
 
-fn current_kind() -> SegmenterKind {
+pub(crate) fn current_kind() -> SegmenterKind {
     if segment::loaded_ltp().is_some() {
         SegmenterKind::Ltp
     } else {
@@ -71,35 +71,53 @@ fn current_kind() -> SegmenterKind {
     }
 }
 
-/// Each section's counts, for the analysis screens and the shelf profile.
-pub(crate) fn book_sections(
+/// The sections' counts plus what word discovery needs: the desktop's
+/// extraction of the book and the names found before segmenting.
+pub(crate) struct BookSections {
+    pub(crate) sections: Vec<SectionAnalysis>,
+    /// The desktop extraction (Chinese and Kiwi analyses; `None` for the
+    /// lightweight fallback).
+    pub(crate) parsed: Option<extract::Book>,
+    /// Names the analysis forced on its own (desktop `auto_names`).
+    pub(crate) auto_names: Vec<String>,
+    /// The desktop report's notes: extraction, Private Use Area,
+    /// script folding, normalisation.
+    pub(crate) notes: Vec<String>,
+}
+
+/// Each section's counts and the kept extraction, for the analysis
+/// screens and the shelf profile.
+pub(crate) fn book_sections_full(
     book: &ReaderBook,
     korean: bool,
     matcher: &VocabMatcher,
-) -> Vec<SectionAnalysis> {
-    if !korean && let Ok(sections) = chinese_sections(book, matcher) {
-        return sections;
+) -> BookSections {
+    if !korean && let Ok(full) = chinese_sections(book, matcher) {
+        return full;
     }
     if korean
         && let Some(morphology) = crate::korean::morphology()
-        && let Ok(sections) = korean_sections(book, matcher, morphology)
+        && let Ok(full) = korean_sections(book, matcher, morphology)
     {
-        return sections;
+        return full;
     }
-    book.extract_all_chapters_for_analysis()
-        .into_par_iter()
-        .map(|(spine, title, text)| analyze_section(spine, title, &text, korean, matcher))
-        .collect()
+    BookSections {
+        sections: book
+            .extract_all_chapters_for_analysis()
+            .into_par_iter()
+            .map(|(spine, title, text)| analyze_section(spine, title, &text, korean, matcher))
+            .collect(),
+        parsed: None,
+        auto_names: Vec::new(),
+        notes: Vec::new(),
+    }
 }
 
 /// The desktop's Chinese analysis of the book's file. Sections are the
 /// extraction's (as on the desktop) without the navigation document, which
 /// the desktop leaves out by default; each is matched to the reader's
 /// chapter where it can be.
-fn chinese_sections(
-    book: &ReaderBook,
-    matcher: &VocabMatcher,
-) -> Result<Vec<SectionAnalysis>, String> {
+fn chinese_sections(book: &ReaderBook, matcher: &VocabMatcher) -> Result<BookSections, String> {
     let (path, encoding, _) = &book.source;
     let mut parsed = extract::load(path, *encoding)?;
     parsed.korean = false;
@@ -107,7 +125,7 @@ fn chinese_sections(
     let variant = script::classify(tr, si);
     let kind = current_kind();
     let never = AtomicBool::new(false);
-    let (stats, _names) = analyze::analyze_chinese(
+    let (stats, auto_names) = analyze::analyze_chinese(
         &parsed,
         kind,
         variant,
@@ -116,7 +134,14 @@ fn chinese_sections(
         &|_, _| {},
         &never,
     )?;
-    Ok(sections_for_reader(book, &parsed, stats))
+    let notes = report_notes(&parsed, &stats, false, segment::folding_note(kind, variant));
+    let sections = sections_for_reader(book, &parsed, stats);
+    Ok(BookSections {
+        sections,
+        parsed: Some(parsed),
+        auto_names,
+        notes,
+    })
 }
 
 /// The desktop's Korean analysis (Kiwi) of the book's file.
@@ -124,7 +149,7 @@ fn korean_sections(
     book: &ReaderBook,
     matcher: &VocabMatcher,
     morphology: std::sync::Arc<dyn crate::korean::KoreanMorphology>,
-) -> Result<Vec<SectionAnalysis>, String> {
+) -> Result<BookSections, String> {
     let (path, encoding, _) = &book.source;
     let mut parsed = extract::load(path, *encoding)?;
     parsed.korean = true;
@@ -139,7 +164,52 @@ fn korean_sections(
         }
         stats.push(section_stats);
     }
-    Ok(sections_for_reader(book, &parsed, stats))
+    let notes = report_notes(&parsed, &stats, true, None);
+    let sections = sections_for_reader(book, &parsed, stats);
+    Ok(BookSections {
+        sections,
+        parsed: Some(parsed),
+        auto_names: Vec::new(),
+        notes,
+    })
+}
+
+/// The desktop report's notes (`analyze::build_report`) over the sections
+/// the desktop includes by default (all but the navigation document).
+fn report_notes(
+    parsed: &extract::Book,
+    stats: &[analyze::SectionStats],
+    korean: bool,
+    folding: Option<&str>,
+) -> Vec<String> {
+    let mut total = analyze::SectionStats::default();
+    for (section, st) in parsed.sections.iter().zip(stats) {
+        if section.kind != SectionKind::Nav {
+            total.add_ref(st);
+        }
+    }
+    let mut notes = parsed.notes.clone();
+    if total.class_counts[6] > 0 && !korean {
+        notes.push(format!(
+            "{} Private Use Area characters found. Some Chinese e-books encode rare or anti-copy characters this way and render them with an embedded font; they are NOT counted as Chinese characters.",
+            total.class_counts[6]
+        ));
+    }
+    notes.extend(folding.map(str::to_owned));
+    let n = &total.norm;
+    if n.compat_ideographs
+        + n.radicals_folded
+        + n.variation_selectors
+        + n.fullwidth_folded
+        + n.invisible_removed
+        > 0
+    {
+        notes.push(format!(
+            "Normalisation: {} compatibility ideographs unified, {} Kangxi/CJK radicals folded to ideographs, {} variation selectors dropped, {} fullwidth letters/digits folded, {} invisible characters removed.",
+            n.compat_ideographs, n.radicals_folded, n.variation_selectors, n.fullwidth_folded, n.invisible_removed
+        ));
+    }
+    notes
 }
 
 /// Sections of the extraction (without the navigation document, which the
@@ -169,6 +239,9 @@ fn sections_for_reader(
             let words: FxHashMap<String, u32> = st.words.into_iter().collect();
             let grammar: FxHashMap<String, u32> = st.grammar.into_iter().collect();
             let total_chars = chars.values().copied().sum();
+            let han_total = st.class_counts[0];
+            let unglued: FxHashMap<String, u32> = st.unglued.into_iter().collect();
+            let proper_names: FxHashMap<String, u32> = st.proper_names.into_iter().collect();
             let total_words = words.values().copied().sum();
             let title = if section.label.trim().is_empty() {
                 format!("Chapter {}", i + 1)
@@ -183,6 +256,10 @@ fn sections_for_reader(
                 total_chars,
                 total_words,
                 grammar,
+                extract_index: Some(i),
+                han_total,
+                unglued,
+                proper_names,
             }
         })
         .collect()

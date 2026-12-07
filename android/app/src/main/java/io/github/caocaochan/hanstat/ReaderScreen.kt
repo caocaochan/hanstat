@@ -56,6 +56,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.CustomAccessibilityAction
@@ -134,6 +135,10 @@ internal fun ReaderScreen(
     onSetWordKnown: (String, Boolean, Boolean) -> Unit = { _, _, _ -> },
     isName: (String, Boolean) -> Boolean = { _, _ -> false },
     onToggleName: (String, Boolean) -> Unit = { _, _ -> },
+    todaySeconds: Int = 0,
+    wordInfo: (String, Boolean) -> String? = { _, _ -> null },
+    wordInfoVersion: Int = 0,
+    onLookedUp: (String, Boolean) -> Unit = { _, _ -> },
     highlightChapter: (suspend (String, Boolean, VocabularyHighlightMode) -> List<HighlightSpan>)? = null,
     onFullscreen: (Boolean) -> Unit,
     onTapToToggle: (Boolean) -> Unit,
@@ -145,6 +150,7 @@ internal fun ReaderScreen(
     hasDictionaries: Boolean = false,
     cachedLookup: (String) -> List<DictionaryLookupGroup>? = { null },
     lookupWord: suspend (String) -> List<DictionaryLookupGroup> = { emptyList() },
+    bookWordAt: (suspend (String, Int) -> io.github.caocaochan.hanstat.readerbridge.BookWord?)? = null,
     loadChapterSpokenSentences: suspend (ImportedBook, Int) -> List<SpokenSentence> = { _, _ -> emptyList() },
     loadNativeChapterAudio: suspend (ImportedBook, Int) -> NativeChapterAudio? = { _, _ -> null },
     initialReadAloudSpeed: Float = 1.0f,
@@ -158,6 +164,21 @@ internal fun ReaderScreen(
     var layout by rememberSaveable(stateSaver = ReaderLayoutSaver) { mutableStateOf(initialDisplay?.layout ?: ReaderLayout(vertical = defaultVertical)) }
     val readerPrefs = remember(context) { context.getSharedPreferences("reader", Context.MODE_PRIVATE) }
     var vocabMode by rememberSaveable { mutableStateOf(loadVocabHighlightMode(readerPrefs)) }
+    // Daily goal met while reading: say so and play the desktop's built-in cheer (once per day and goal).
+    var goalSeen by remember { mutableStateOf<Pair<String, Boolean>?>(null) }
+    var glowStart by remember { mutableStateOf<Long?>(null) }
+    LaunchedEffect(todaySeconds) {
+        val goalMinutes = readerPrefs.getInt("reading_goal_minutes", 25).coerceIn(5, 240)
+        val key = "${java.time.LocalDate.now()}|$goalMinutes"
+        val met = todaySeconds >= goalMinutes * 60
+        val was = goalSeen?.takeIf { it.first == key }?.second
+        if (was == false && met) {
+            android.widget.Toast.makeText(context, "Daily reading goal met", android.widget.Toast.LENGTH_SHORT).show()
+            if (readerPrefs.getBoolean("goal_sound", true)) playGoalSound(context)
+            if (readerPrefs.getBoolean("goal_glow", true)) glowStart = System.nanoTime()
+        }
+        goalSeen = key to (met || was == true)
+    }
     var vocabDecoration by rememberSaveable { mutableStateOf(loadVocabHighlightDecoration(readerPrefs)) }
     var theme by rememberSaveable { mutableStateOf(initialDisplay?.theme ?: ReaderTheme.FollowApp) }
     var pageColor by rememberSaveable { mutableStateOf(initialDisplay?.paper ?: "#F6EEE3") }
@@ -335,6 +356,11 @@ internal fun ReaderScreen(
                 return@launch
             }
             val chapSentences = loadChapterSpokenSentences(imported, targetChapter)
+            if (chapSentences.isEmpty()) {
+                // A cover or picture page: start with the next chapter that has text.
+                onEnd(targetChapter)
+                return@launch
+            }
             val startIdx = chapSentences.indexOfFirst { targetOffset < it.utf16End.toInt() }.let { idx ->
                 if (idx >= 0) idx else (chapSentences.lastIndex).coerceAtLeast(0)
             }
@@ -727,6 +753,11 @@ internal fun ReaderScreen(
                             Text(book.title, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             Text(entry.title, style = MaterialTheme.typography.bodySmall, color = p.muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
+                        // Common actions stay one tap away; the rest are under Reading tools.
+                        GlyphButton(Glyph.Search, "Find in book") { panel = ReaderPanel.Find }
+                        if (book.imported != null) {
+                            GlyphButton(Glyph.Play, "Read aloud") { startLiveReadAloud(startOfPage.chapter, startOfPage.offset) }
+                        }
                         GlyphButton(Glyph.Contents, "Contents") { panel = ReaderPanel.Contents }
                         TextButton(
                             onClick = { panel = ReaderPanel.Appearance },
@@ -863,13 +894,37 @@ internal fun ReaderScreen(
                                 panel = ReaderPanel.Lookup
                             }
                             val cached = cachedLookup(tapped.text)
-                            if (cached != null) {
-                                showLookup(cached)
-                            } else {
-                                // Bring the fitted sheet and the result highlight into view together.
-                                pendingLookupJob = lookupScope.launch {
-                                    showLookup(lookupWord(tapped.text))
+                            if (cached != null) showLookup(cached)
+                            // Bring the fitted sheet and the result highlight into view together.
+                            pendingLookupJob = lookupScope.launch {
+                                val results = cached ?: lookupWord(tapped.text).also { showLookup(it) }
+                                // The book's word, when no dictionary has it whole, as an entry of its
+                                // own from the word's start (desktop: 黛 in 林黛玉 → 林黛玉, then 林).
+                                val raw = entry.source?.raw ?: return@launch
+                                val word = bookWordAt?.takeIf { hasDictionaries }?.invoke(raw, tapped.offset) ?: return@launch
+                                val chars = word.word.codePointCount(0, word.word.length)
+                                if (chars < 2) return@launch
+                                val start = word.start.toInt().coerceIn(0, raw.length)
+                                val fromStart = if (start == tapped.offset) {
+                                    tapped.text to results
+                                } else {
+                                    val text = raw.substring(start, (tapped.offset + tapped.text.length).coerceIn(start, raw.length))
+                                    text to lookupWord(text)
                                 }
+                                if (fromStart.second.any { it.matchedLength >= chars }) return@launch
+                                if (panel != ReaderPanel.Lookup || selectedText != tapped.text) return@launch
+                                val unlisted = DictionaryLookupGroup(
+                                    term = word.word,
+                                    matchedLength = chars,
+                                    readings = emptyList(),
+                                    freqs = emptyList(),
+                                    senses = emptyList(),
+                                    unlisted = true,
+                                )
+                                selectedText = fromStart.first
+                                selectionPosition = visible.copy(offset = start)
+                                selectionEnd = word.end.toInt()
+                                preloadedLookup = fromStart.first to (listOf(unlisted) + fromStart.second)
                             }
                         }
                     },
@@ -997,6 +1052,14 @@ internal fun ReaderScreen(
             } else {
                 retained
             }
+            // Shown for a second: counted as a lookup of the first headword (desktop `note_dwell`).
+            val dwellTerm = groups?.firstOrNull()?.term?.takeIf { lookupOpen && native != null }
+            if (dwellTerm != null) {
+                LaunchedEffect(groups) {
+                    delay(1000)
+                    onLookedUp(dwellTerm, book.language == BookLanguage.Korean)
+                }
+            }
             val tools: (() -> Unit)? = selectionPosition?.let { location ->
                 {
                     groups?.firstOrNull()?.term?.let { primaryTerm ->
@@ -1019,6 +1082,8 @@ internal fun ReaderScreen(
                 onMarkKnown = onSetWordKnown,
                 isName = isName,
                 onToggleName = onToggleName,
+                wordInfo = wordInfo,
+                wordInfoVersion = wordInfoVersion,
                 onSampleMarkKnown = onKnownWord,
                 onAnki = { word, meaning -> openAnkiCard(word, meaning, ReaderPanel.Lookup) },
                 onTools = tools,
@@ -1031,11 +1096,12 @@ internal fun ReaderScreen(
                 },
             )
         }
+        glowStart?.let { start -> GoalGlow(start) { if (glowStart == start) glowStart = null } }
     }
 
     val activePanel = panel ?: return
     if (activePanel == ReaderPanel.Lookup) return
-    ModalBottomSheet(onDismissRequest = dismissPanel, sheetState = rememberModalBottomSheetState()) {
+    ModalBottomSheet(onDismissRequest = dismissPanel, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
         when (activePanel) {
             ReaderPanel.Contents -> {
                 ReaderContents(book, native, position.chapter, contentsError) { chapter, fragment ->
@@ -1139,14 +1205,16 @@ internal fun ReaderScreen(
                         }
                     }
                     ActionRow("Saved passages and bookmarks", glyph = Glyph.Books) { panel = ReaderPanel.SavedItems }
+                    // Read aloud works from any page (it moves on to the next text), so it never hides.
+                    if (book.imported != null) {
+                        ActionRow("Read aloud", glyph = Glyph.Play) {
+                            panel = null
+                            startLiveReadAloud(startOfPage.chapter, startOfPage.offset)
+                        }
+                    }
                     if (entry.paragraphs.isNotEmpty()) {
                         ActionRow("Visual Novel") { openMode(ReaderPanel.Novel, visible) }
-                        if (book.imported != null) {
-                            ActionRow("Read aloud", glyph = Glyph.Play) {
-                                panel = null
-                                startLiveReadAloud(startOfPage.chapter, startOfPage.offset)
-                            }
-                        } else {
+                        if (book.imported == null) {
                             ActionRow("Read aloud", glyph = Glyph.Play) { openMode(ReaderPanel.Playback, visible) }
                             ActionRow("Translate this sentence") { openMode(ReaderPanel.Translation, visible) }
                         }
@@ -1435,4 +1503,119 @@ private fun extractSurroundingSentence(chapter: ReaderChapter, offset: Int): Str
         }
     }
     return result
+}
+
+/** How long the goal-met glow lasts, in seconds (as on desktop). */
+private const val GLOW_SECS = 5f
+
+/**
+ * The desktop's goal-met glow: a rainbow round the edge of the screen, its
+ * hues turning, fading in, then out by [GLOW_SECS]. Draws only; touches pass through.
+ */
+@Composable
+private fun GoalGlow(start: Long, onDone: () -> Unit) {
+    val clock = remember(start) { androidx.compose.animation.core.Animatable(0f) }
+    LaunchedEffect(start) {
+        clock.animateTo(
+            GLOW_SECS,
+            tween((GLOW_SECS * 1000).toInt(), easing = androidx.compose.animation.core.LinearEasing),
+        )
+        onDone()
+    }
+    val paint = remember { android.graphics.Paint() }
+    androidx.compose.foundation.Canvas(Modifier.fillMaxSize()) {
+        val t = clock.value
+        val up = (t / 0.4f).coerceIn(0f, 1f)
+        val down = ((GLOW_SECS - t) / 1.5f).coerceIn(0f, 1f)
+        var a = minOf(up, down)
+        a = a * a * (3f - 2f * a)
+        if (a <= 0f) return@Canvas
+        val spin = t * 0.3f
+        val breathe = 1f + 0.12f * kotlin.math.sin(t * 2f * Math.PI.toFloat() * 0.7f)
+        val canvas = drawContext.canvas.nativeCanvas
+        glowBand(canvas, paint, size.width, size.height, 30.dp.toPx() * breathe, 0.6f * a, 0f, spin, 12.dp.toPx())
+        glowBand(canvas, paint, size.width, size.height, 4.dp.toPx(), 0.95f * a, 0.7f * a, spin, 12.dp.toPx())
+    }
+}
+
+/**
+ * A band [width] wide inside the edge of a [w]×[h] area, its hue going once round
+ * the edge (turned by [spin]), [outer]/[inner] its opacity at each side.
+ */
+private fun glowBand(
+    canvas: android.graphics.Canvas,
+    paint: android.graphics.Paint,
+    w: Float,
+    h: Float,
+    width: Float,
+    outer: Float,
+    inner: Float,
+    spin: Float,
+    step: Float,
+) {
+    val bw = minOf(width, w / 2f, h / 2f)
+    val ox = floatArrayOf(0f, w, w, 0f)
+    val oy = floatArrayOf(0f, 0f, h, h)
+    val ix = floatArrayOf(bw, w - bw, w - bw, bw)
+    val iy = floatArrayOf(bw, bw, h - bw, h - bw)
+    val perimeter = 2f * (w + h)
+    val hsv = floatArrayOf(0f, 0.85f, 1f)
+    fun colour(hue: Float, alpha: Float): Int {
+        hsv[0] = ((hue + spin) % 1f + 1f) % 1f * 360f
+        return android.graphics.Color.HSVToColor((alpha * 255f).toInt().coerceIn(0, 255), hsv)
+    }
+    val verts = ArrayList<Float>()
+    val colours = ArrayList<Int>()
+    val indices = ArrayList<Short>()
+    var along = 0f
+    for (side in 0 until 4) {
+        val next = (side + 1) % 4
+        val len = kotlin.math.hypot(ox[next] - ox[side], oy[next] - oy[side])
+        val n = kotlin.math.ceil(len / step).toInt().coerceAtLeast(1)
+        for (k in 0..n) {
+            val f = k.toFloat() / n
+            val hue = (along + len * f) / perimeter
+            val base = colours.size
+            verts += ox[side] + (ox[next] - ox[side]) * f
+            verts += oy[side] + (oy[next] - oy[side]) * f
+            colours += colour(hue, outer)
+            verts += ix[side] + (ix[next] - ix[side]) * f
+            verts += iy[side] + (iy[next] - iy[side]) * f
+            colours += colour(hue, inner)
+            if (k > 0) {
+                indices += (base - 2).toShort(); indices += (base - 1).toShort(); indices += base.toShort()
+                indices += (base - 1).toShort(); indices += (base + 1).toShort(); indices += base.toShort()
+            }
+        }
+        along += len
+    }
+    val v = verts.toFloatArray()
+    val c = colours.toIntArray()
+    val i = indices.toShortArray()
+    canvas.drawVertices(
+        android.graphics.Canvas.VertexMode.TRIANGLES, v.size, v, 0, null, 0, c, 0, i, 0, i.size, paint,
+    )
+}
+
+/**
+ * The desktop's built-in goal sound (`assets/goal-met.opus`) on the media stream:
+ * the sonification stream follows the ringer, so a phone on silent swallowed it.
+ */
+private fun playGoalSound(context: Context) {
+    runCatching {
+        val player = android.media.MediaPlayer()
+        player.setAudioAttributes(
+            android.media.AudioAttributes.Builder()
+                .setUsage(android.media.AudioAttributes.USAGE_MEDIA)
+                .setContentType(android.media.AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                .build(),
+        )
+        context.resources.openRawResourceFd(R.raw.goal_met).use { fd ->
+            player.setDataSource(fd.fileDescriptor, fd.startOffset, fd.length)
+        }
+        player.setOnCompletionListener { it.release() }
+        player.setOnErrorListener { mp, _, _ -> mp.release(); true }
+        player.prepare()
+        player.start()
+    }
 }

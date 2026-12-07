@@ -25,6 +25,11 @@ internal data class ReadBookRecord(
     val percent: Int,
     val words: List<String>,
     val markedAt: Long,
+    /** Optional reading dates (epoch days), for Stats › Characters read over time (desktop `ReadBook.started`/`finished`). */
+    val started: Long? = null,
+    val finished: Long? = null,
+    /** The book's characters when it was marked: a dated book spreads those the reader didn't time over its days. */
+    val han: Long = 0,
 )
 
 internal data class VocabularyState(
@@ -368,6 +373,9 @@ internal class VocabularyStore(context: Context) {
                     put("percent", book.percent)
                     put("words", JSONArray(book.words))
                     put("markedAt", book.markedAt)
+                    book.started?.let { put("started", it) }
+                    book.finished?.let { put("finished", it) }
+                    if (book.han > 0) put("han", book.han)
                 })
             }
         })
@@ -456,6 +464,9 @@ internal class VocabularyStore(context: Context) {
                             percent = obj.optInt("percent", 90).coerceIn(10, 100),
                             words = words,
                             markedAt = obj.optLong("markedAt", 0L),
+                            started = if (obj.has("started")) obj.optLong("started") else null,
+                            finished = if (obj.has("finished")) obj.optLong("finished") else null,
+                            han = obj.optLong("han", 0L),
                         ),
                     )
                 }

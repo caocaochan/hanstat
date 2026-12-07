@@ -9,7 +9,8 @@ use std::fs;
 use std::path::Path;
 use std::sync::Arc;
 
-const PROFILE_VERSION: u32 = 2;
+// 3: profiles keep the analysis-found names for the reader's cut.
+const PROFILE_VERSION: u32 = 3;
 const STUDY_LOOKAHEAD: f64 = 2.0;
 
 #[derive(Serialize, Deserialize)]
@@ -20,6 +21,102 @@ struct PersistedProfile {
     total_words: u32,
     chars: Vec<(char, u32)>,
     words: Vec<(String, u32)>,
+    /// Names the analysis forced on its own (desktop profile `names`), for
+    /// the reader's cut. Absent in older profiles.
+    #[serde(default)]
+    names: Vec<String>,
+}
+
+/// How often some books use a word, for the dictionary popup's header
+/// (desktop `reader::word_info::WordCounts`): keyed by the word folded to
+/// Simplified, so either script finds it.
+#[derive(uniffi::Object, Default)]
+pub struct WordCounts {
+    /// Folded word → (times, books it is in).
+    words: FxHashMap<String, (u32, u32)>,
+    books: u32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct WordCount {
+    pub times: u32,
+    pub books: u32,
+}
+
+impl WordCounts {
+    fn add(&mut self, words: &[(String, u32)]) {
+        self.books += 1;
+        // A word written in both scripts in one book counts once as a book.
+        let mut seen: FxHashSet<String> = FxHashSet::default();
+        for (w, n) in words {
+            let key = fold_t2s(w);
+            let e = self.words.entry(key.clone()).or_default();
+            e.0 = e.0.saturating_add(*n);
+            if seen.insert(key) {
+                e.1 += 1;
+            }
+        }
+    }
+}
+
+#[uniffi::export]
+impl WordCounts {
+    /// Count the words of the profiles at `paths` (missing or unreadable
+    /// ones left out). Call off the main thread.
+    #[uniffi::constructor]
+    pub fn of_profiles(paths: Vec<String>) -> Arc<Self> {
+        let mut c = WordCounts::default();
+        for p in paths {
+            if let Some(profile) = load_profile(Path::new(&p)) {
+                c.add(&profile.words);
+            }
+        }
+        Arc::new(c)
+    }
+
+    /// Books counted.
+    pub fn books(&self) -> u32 {
+        self.books
+    }
+
+    /// (times, books) for `word`, in either script.
+    pub fn get(&self, word: String) -> Option<WordCount> {
+        self.words
+            .get(&fold_t2s(&word))
+            .filter(|c| c.0 > 0)
+            .map(|&(times, books)| WordCount { times, books })
+    }
+}
+
+/// "12× in this book · 340× in 25 books", or what of it is known (desktop
+/// `word_info::counts_line`).
+#[uniffi::export]
+pub fn word_counts_line(book: Option<u32>, library: Option<WordCount>) -> Option<String> {
+    let mut parts = Vec::new();
+    if let Some(n) = book {
+        parts.push(format!("{}× in this book", group_thousands(n)));
+    }
+    if let Some(WordCount { times, books }) = library {
+        parts.push(format!(
+            "{}× in {} {}",
+            group_thousands(times),
+            group_thousands(books),
+            if books == 1 { "book" } else { "books" }
+        ));
+    }
+    (!parts.is_empty()).then(|| parts.join(" · "))
+}
+
+fn group_thousands(n: u32) -> String {
+    let s = n.to_string();
+    let mut out = String::new();
+    for (i, c) in s.chars().enumerate() {
+        if i > 0 && (s.len() - i).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(c);
+    }
+    out
 }
 
 #[derive(Clone, Debug, uniffi::Record)]
@@ -112,6 +209,14 @@ fn save_profile(path: &Path, profile: &PersistedProfile) -> Result<(), ReaderErr
     Ok(())
 }
 
+/// A profile's word counts, then the names its analysis found.
+pub(crate) type ProfileWords = (Vec<(String, u32)>, Vec<String>);
+
+/// A profile's word counts and analysis-found names, for the reader's cut.
+pub(crate) fn load_profile_words(path: &Path) -> Option<ProfileWords> {
+    load_profile(path).map(|p| (p.words, p.names))
+}
+
 fn load_profile(path: &Path) -> Option<PersistedProfile> {
     let raw = fs::read(path).ok()?;
     let decoded = zstd::stream::decode_all(raw.as_slice()).ok()?;
@@ -198,7 +303,9 @@ pub fn build_and_save_book_profile(
 ) -> Result<ShelfBookSummary, ReaderError> {
     let info = book.info();
     let korean = korean_override.unwrap_or(info.korean);
-    let sections = crate::analysis::book_sections(&book, korean, &matcher);
+    let full = crate::analysis::book_sections_full(&book, korean, &matcher);
+    let names = full.auto_names;
+    let sections = full.sections;
 
     let mut chars: FxHashMap<char, u32> = FxHashMap::default();
     let mut words: FxHashMap<String, u32> = FxHashMap::default();
@@ -230,6 +337,7 @@ pub fn build_and_save_book_profile(
         total_words,
         chars: char_vec,
         words: word_vec,
+        names,
     };
 
     save_profile(Path::new(&cache_path), &profile)?;
@@ -1009,10 +1117,47 @@ mod tests {
             total_words,
             chars: chars.into_iter().collect(),
             words: word_vec,
+            names: Vec::new(),
         };
         let path = dir.join(format!("{name}.bin"));
         save_profile(&path, &profile).unwrap();
         path.to_string_lossy().into_owned()
+    }
+
+    #[test]
+    fn word_counts_fold_scripts_and_count_books_once() {
+        let dir = std::env::temp_dir().join(format!("yedu-wc-test-{}", std::process::id()));
+        let _ = fs::create_dir_all(&dir);
+        let p1 = write_test_profile(&dir, "w1", &[("说话", 3), ("說話", 2), ("渡口", 1)]);
+        let p2 = write_test_profile(&dir, "w2", &[("说话", 10)]);
+        let all = WordCounts::of_profiles(vec![
+            p1.clone(),
+            p2,
+            dir.join("missing.bin").to_string_lossy().into_owned(),
+        ]);
+        assert_eq!(all.books(), 2);
+        assert_eq!(
+            all.get("說話".to_owned()),
+            Some(WordCount {
+                times: 15,
+                books: 2
+            })
+        );
+        assert_eq!(all.get("灯笼".to_owned()), None);
+        let one = WordCounts::of_profiles(vec![p1]);
+        assert_eq!(
+            word_counts_line(
+                one.get("说话".to_owned()).map(|c| c.times),
+                all.get("说话".to_owned())
+            )
+            .as_deref(),
+            Some("5× in this book · 15× in 2 books")
+        );
+        assert_eq!(
+            word_counts_line(Some(1234), None).as_deref(),
+            Some("1,234× in this book")
+        );
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

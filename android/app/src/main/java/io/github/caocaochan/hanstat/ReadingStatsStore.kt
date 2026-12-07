@@ -73,9 +73,26 @@ internal fun countReadingChars(text: String, korean: Boolean): Int {
 
 internal const val DayReadStreakSeconds = 60
 
+internal data class LookedUpWord(
+    val key: String,
+    val word: String,
+    val book: String,
+    val korean: Boolean,
+    val count: Int,
+    val firstS: Long,
+    val lastS: Long,
+)
+
+/** The desktop's lookup key: Chinese folded to Simplified, Korean apart. */
+internal fun lookupKey(word: String, korean: Boolean): String {
+    val w = word.trim()
+    if (w.isEmpty()) return ""
+    return if (korean) "\u0000ko:$w" else io.github.caocaochan.hanstat.readerbridge.foldChineseT2s(w)
+}
+
 /** SQLite-backed reading session tracker with stable UUID session IDs for idempotent sync. */
 internal class ReadingStatsStore(context: Context, name: String = "reading_stats.db") :
-    SQLiteOpenHelper(context.applicationContext, name, null, 1) {
+    SQLiteOpenHelper(context.applicationContext, name, null, 2) {
 
     override fun onConfigure(db: SQLiteDatabase) {
         super.onConfigure(db)
@@ -101,9 +118,74 @@ internal class ReadingStatsStore(context: Context, name: String = "reading_stats
         )
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_sessions_day_lang ON sessions(korean, day_epoch)")
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_sessions_book ON sessions(book_id)")
+        createLookups(db)
     }
 
-    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) = Unit
+    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
+        if (oldVersion < 2) createLookups(db)
+    }
+
+    /** Words looked up in the reader, as the desktop keeps them: one row per word folded to Simplified (Korean keyed apart). */
+    private fun createLookups(db: SQLiteDatabase) {
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS lookups (
+                key TEXT PRIMARY KEY NOT NULL,
+                word TEXT NOT NULL,
+                book TEXT NOT NULL,
+                korean INTEGER NOT NULL,
+                count INTEGER NOT NULL,
+                first_s INTEGER NOT NULL,
+                last_s INTEGER NOT NULL
+            )
+            """.trimIndent(),
+        )
+    }
+
+    /** Count one lookup of [word] (as shown) under [key] (see [lookupKey]). */
+    fun recordLookup(key: String, word: String, book: String, korean: Boolean, nowS: Long = System.currentTimeMillis() / 1000) {
+        if (key.isEmpty()) return
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            val updated = db.compileStatement(
+                "UPDATE lookups SET count = count + 1, last_s = ?, word = ?, book = ? WHERE key = ?",
+            ).apply {
+                bindLong(1, nowS); bindString(2, word); bindString(3, book); bindString(4, key)
+            }.executeUpdateDelete()
+            if (updated == 0) {
+                db.insert("lookups", null, ContentValues().apply {
+                    put("key", key); put("word", word); put("book", book)
+                    put("korean", if (korean) 1 else 0); put("count", 1)
+                    put("first_s", nowS); put("last_s", nowS)
+                })
+            }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    fun lookupOf(key: String): LookedUpWord? =
+        readableDatabase.rawQuery(
+            "SELECT key, word, book, korean, count, first_s, last_s FROM lookups WHERE key = ?", arrayOf(key),
+        ).use { c -> if (c.moveToFirst()) c.toLookedUp() else null }
+
+    /** Every looked-up word of one language, most looked up first. */
+    fun lookups(korean: Boolean): List<LookedUpWord> =
+        readableDatabase.rawQuery(
+            "SELECT key, word, book, korean, count, first_s, last_s FROM lookups WHERE korean = ? ORDER BY count DESC, last_s DESC",
+            arrayOf(if (korean) "1" else "0"),
+        ).use { c -> buildList { while (c.moveToNext()) add(c.toLookedUp()) } }
+
+    fun forgetLookup(key: String) {
+        writableDatabase.delete("lookups", "key = ?", arrayOf(key))
+    }
+
+    private fun android.database.Cursor.toLookedUp() = LookedUpWord(
+        key = getString(0), word = getString(1), book = getString(2), korean = getInt(3) != 0,
+        count = getInt(4), firstS = getLong(5), lastS = getLong(6),
+    )
 
     fun upsertSession(session: ReadingSessionRecord) {
         if (session.seconds <= 0 && session.chars <= 0 && session.pageTurns <= 0) return

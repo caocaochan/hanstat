@@ -58,6 +58,9 @@ internal fun SettingsDetail(
     onToggleDictionary: (String, Boolean) -> Unit,
     onMoveDictionary: (String, Int) -> Unit,
     onRemoveDictionary: (String) -> Unit,
+    popupShowCounts: Boolean,
+    popupShowLookups: Boolean,
+    onPopupInfo: (Boolean, Boolean) -> Unit,
     readAloudConfig: ReadAloudConfig,
     azureVoices: List<AzureVoiceInfo>,
     onUpdateReadAloud: ((ReadAloudConfig) -> ReadAloudConfig) -> Unit,
@@ -78,16 +81,40 @@ internal fun SettingsDetail(
                 }
                 AnalysisCheckRow("Tap blank space to show or hide controls", null, tapToToggle, onTapToToggle)
             }
-            SettingsGroup.Dictionary -> DictionarySettings(
-                dictionaries = dictionaries,
-                onImport = onImportDictionary,
-                onToggle = onToggleDictionary,
-                onMove = onMoveDictionary,
-                onRemove = onRemoveDictionary,
-            )
+            SettingsGroup.Dictionary -> {
+                DictionarySettings(
+                    dictionaries = dictionaries,
+                    onImport = onImportDictionary,
+                    onToggle = onToggleDictionary,
+                    onMove = onMoveDictionary,
+                    onRemove = onRemoveDictionary,
+                )
+                SectionHeading("Popup header")
+                AnalysisCheckRow(
+                    "Show how often books use the word",
+                    "\"12× in this book · 340× in 25 books\", from the Library's analysis",
+                    popupShowCounts,
+                ) { onPopupInfo(it, popupShowLookups) }
+                AnalysisCheckRow(
+                    "Show how often you looked it up",
+                    "Lookups are still recorded for Vocabulary → Looked up",
+                    popupShowLookups,
+                ) { onPopupInfo(popupShowCounts, it) }
+            }
             SettingsGroup.Goals -> {
                 val options = listOf(15, 25, 30, 45, 60)
                 AnalysisChoices("Minutes per day", options.map(Int::toString), goal.toString()) { onGoal(it.toInt()) }
+                val prefs = androidx.compose.ui.platform.LocalContext.current.getSharedPreferences("reader", android.content.Context.MODE_PRIVATE)
+                var goalSound by rememberSaveable { mutableStateOf(prefs.getBoolean("goal_sound", true)) }
+                AnalysisCheckRow("Play a sound when the goal is met", "While reading, once a day", goalSound) {
+                    goalSound = it
+                    prefs.edit().putBoolean("goal_sound", it).apply()
+                }
+                var goalGlow by rememberSaveable { mutableStateOf(prefs.getBoolean("goal_glow", true)) }
+                AnalysisCheckRow("Glow round the screen when it's met", "A rainbow round the edge for a few seconds", goalGlow) {
+                    goalGlow = it
+                    prefs.edit().putBoolean("goal_glow", it).apply()
+                }
             }
             SettingsGroup.Analysis -> AnalysisSettings(ltpState, ltpSizeBytes, onDownloadLtp, kiwiState, kiwiSizeBytes, kiwiUnpackedBytes, onDownloadKiwi)
             SettingsGroup.Voices -> VoiceSettingsScreen(

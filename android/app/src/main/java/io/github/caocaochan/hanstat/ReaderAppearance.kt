@@ -270,11 +270,9 @@ internal fun ReadingAppearancePanel(
         onValueChangeFinished = { onLayout(layout.copy(fontSize = size.value)) },
     )
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        FilterChip(!layout.continuousScroll, { onLayout(layout.copy(continuousScroll = false)) }, { Text("Pages") })
-        FilterChip(layout.continuousScroll, { onLayout(layout.copy(continuousScroll = true, vertical = false)) }, { Text("Continuous scroll") })
-    }
-    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        FilterChip(!layout.vertical, { onLayout(layout.copy(vertical = false)) }, { Text("Horizontal") })
+        // One three-way choice: vertical text is paged, scrolling is horizontal only.
+        FilterChip(!layout.continuousScroll && !layout.vertical, { onLayout(layout.copy(continuousScroll = false, vertical = false)) }, { Text("Pages") })
+        FilterChip(layout.continuousScroll, { onLayout(layout.copy(continuousScroll = true, vertical = false)) }, { Text("Scroll") })
         FilterChip(layout.vertical, { onLayout(layout.copy(vertical = true, continuousScroll = false)) }, { Text("Vertical") })
     }
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {

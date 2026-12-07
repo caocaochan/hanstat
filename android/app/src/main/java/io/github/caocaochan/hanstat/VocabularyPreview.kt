@@ -26,7 +26,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.SecondaryScrollableTabRow
+import androidx.compose.material3.SecondaryTabRow
 import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -49,16 +49,25 @@ import io.github.caocaochan.hanstat.readerbridge.curriculumLevelMetas
 private enum class VocabularyTab(val label: String) {
     Known("Known words"),
     Learned("Learned"),
+    LookedUp("Looked up"),
     Levels("Levels"),
-    Lists("Lists"),
+    Lists("Word lists"),
     Names("Names & terms"),
-    Matching("Matching"),
+    Matching("Matching rules"),
     Anki("Anki"),
 }
 
+/** The top tabs; each holds one or more pages picked with chips, so nothing hides off-screen. */
+private enum class VocabularySection(val label: String, val pages: List<VocabularyTab>) {
+    Words("Words", listOf(VocabularyTab.Known, VocabularyTab.Learned, VocabularyTab.LookedUp)),
+    Levels("Levels", listOf(VocabularyTab.Levels, VocabularyTab.Lists)),
+    Names("Names", listOf(VocabularyTab.Names)),
+    Anki("Anki", listOf(VocabularyTab.Anki, VocabularyTab.Matching)),
+}
+
 private enum class KnownFilter(val label: String) {
-    AllKnown("All known"),
-    Marked("Marked known"),
+    AllKnown("All"),
+    Marked("Marked"),
 }
 
 private enum class CurriculumChoice(val label: String, val kind: CurriculumKind) {
@@ -86,6 +95,8 @@ internal fun VocabularyScreen(
     var curriculum by rememberSaveable { mutableStateOf(CurriculumChoice.Hsk2025) }
     var termInput by rememberSaveable { mutableStateOf("") }
     var pickerError by rememberSaveable { mutableStateOf<String?>(null) }
+    var lookedUpAll by rememberSaveable { mutableStateOf(false) }
+    var lookedUpHideKnown by rememberSaveable { mutableStateOf(true) }
 
     val listPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
         if (uri != null) offlineLibrary.importWordList(uri, koreanTab)
@@ -99,21 +110,31 @@ internal fun VocabularyScreen(
     }
 
     Column(Modifier.fillMaxSize()) {
-        SecondaryScrollableTabRow(
-            selectedTabIndex = tab.ordinal,
+        val section = VocabularySection.entries.first { tab in it.pages }
+        SecondaryTabRow(
+            selectedTabIndex = section.ordinal,
             containerColor = p.base,
             contentColor = p.accentText,
-            edgePadding = 16.dp,
             divider = { HorizontalDivider(color = p.border.copy(alpha = 0.6f)) },
         ) {
-            VocabularyTab.entries.forEach { option ->
+            VocabularySection.entries.forEach { option ->
                 Tab(
-                    selected = tab == option,
-                    onClick = { tab = option },
+                    selected = section == option,
+                    onClick = { if (section != option) tab = option.pages.first() },
                     text = { Text(option.label, maxLines = 1) },
                     selectedContentColor = p.accentText,
                     unselectedContentColor = p.muted,
                 )
+            }
+        }
+        if (section.pages.size > 1) {
+            FlowRow(
+                Modifier.fillMaxWidth().padding(start = 22.dp, end = 22.dp, top = 10.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                section.pages.forEach { page ->
+                    FilterChip(tab == page, { tab = page; query = "" }, { Text(page.label, maxLines = 1) })
+                }
             }
         }
 
@@ -158,6 +179,11 @@ internal fun VocabularyScreen(
                     .map { (w, sources) -> Triple(w, sources.distinct().joinToString(" · "), w in takenBackSet) }
                     .take(300)
             }
+        }
+
+        val lookupsVersion = offlineLibrary.lookupsVersion
+        val lookedUp by produceState<List<LookedUpWord>?>(null, tab, koreanTab, lookupsVersion) {
+            value = if (tab == VocabularyTab.LookedUp) offlineLibrary.lookedUpWords(koreanTab) else null
         }
 
         LazyColumn(
@@ -298,6 +324,66 @@ internal fun VocabularyScreen(
                                 }) {
                                     Text(if (takenBack) "Restore" else "Take back")
                                 }
+                            }
+                            HorizontalDivider(color = p.border)
+                        }
+                    }
+                }
+
+                VocabularyTab.LookedUp -> {
+                    item(key = "lookedup-header") {
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                FilterChip(!koreanTab, { koreanTab = false }, { Text("Chinese", maxLines = 1) })
+                                FilterChip(koreanTab, { koreanTab = true }, { Text("Korean", maxLines = 1) })
+                                Spacer(Modifier.width(4.dp))
+                                FilterChip(!lookedUpAll, { lookedUpAll = !lookedUpAll }, { Text("3+ times", maxLines = 1) })
+                                FilterChip(lookedUpHideKnown, { lookedUpHideKnown = !lookedUpHideKnown }, { Text("Hide known", maxLines = 1) })
+                            }
+                            Text(
+                                "Words whose dictionary popup stayed open for a second while reading. Words you keep looking up are worth studying.",
+                                color = p.muted,
+                                style = MaterialTheme.typography.bodySmall,
+                            )
+                            AnalysisSearch("Search looked-up words", query, { query = it })
+                        }
+                    }
+                    val all = lookedUp
+                    if (all == null) {
+                        item(key = "lookedup-loading") { Text("Loading…", color = p.muted) }
+                    } else {
+                        val q = query.trim()
+                        val rows = all.filter { row ->
+                            (lookedUpAll || row.count >= 3) &&
+                                (q.isEmpty() || row.word.contains(q)) &&
+                                (!lookedUpHideKnown || !offlineLibrary.isWordKnown(row.word, koreanTab))
+                        }
+                        if (rows.isEmpty()) {
+                            item(key = "lookedup-empty") {
+                                Text(
+                                    if (all.isEmpty()) "No lookups yet. Tap words while reading; each popup shown for a second counts."
+                                    else "No matching words (${formatCount(all.size)} looked up in all)",
+                                    color = p.muted,
+                                )
+                            }
+                        }
+                        items(rows, key = { "lookedup/${it.key}" }) { row ->
+                            val known = remember(row.word, koreanTab, vocabVersion) { offlineLibrary.isWordKnown(row.word, koreanTab) }
+                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    Text(row.word, style = MaterialTheme.typography.titleMedium)
+                                    val last = java.time.Instant.ofEpochSecond(row.lastS)
+                                        .atZone(java.time.ZoneId.systemDefault()).toLocalDate()
+                                    Text(
+                                        "Looked up ${formatCount(row.count)}× · last $last",
+                                        color = p.muted,
+                                        style = MaterialTheme.typography.bodySmall,
+                                    )
+                                }
+                                TextButton(onClick = { offlineLibrary.setWordKnown(row.word, koreanTab, !known) }) {
+                                    Text(if (known) "✓ Known" else "Mark known")
+                                }
+                                TextButton(onClick = { offlineLibrary.forgetLookup(row.key) }) { Text("Forget") }
                             }
                             HorizontalDivider(color = p.border)
                         }

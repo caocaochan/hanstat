@@ -160,12 +160,12 @@ internal class MainActivity : ComponentActivity() {
 
 private enum class Destination(val title: String, val glyph: Glyph) {
     Home("Home", Glyph.Home), Library("Library", Glyph.Books),
-    Vocabulary("Vocabulary", Glyph.Vocabulary), Settings("Settings", Glyph.Settings),
+    Vocabulary("Vocabulary", Glyph.Vocabulary), Stats("Stats", Glyph.Stats), Settings("Settings", Glyph.Settings),
 }
 
 private enum class DetailScreen(val title: String) {
     Book("Book"), Reader("Reader"), Sync("Sync with desktop"), Dropbox("Sync with Dropbox"),
-    Activity("Reading activity"), Updates("About & updates"), Analysis("Book analysis"), ShelfTools("Library tools"), SettingsDetail("Settings"),
+    Updates("About & updates"), Analysis("Book analysis"), ShelfTools("Library tools"), SettingsDetail("Settings"),
 }
 
 private val ReadingPositionsSaver = mapSaver(
@@ -244,7 +244,7 @@ private fun YeduApp(
     val shelfColumns = offlineLibrary.shelfPrefs.columns
     var largeShelf by rememberSaveable { mutableStateOf(false) }
     var series by rememberSaveable { mutableStateOf<Map<String, String>>(hashMapOf()) }
-    var activityFromCollection by rememberSaveable { mutableStateOf(false) }
+    var statsPage by rememberSaveable { mutableStateOf(StatsPage.Activity) }
     var shelfFromSettings by rememberSaveable { mutableStateOf(false) }
     var settingsGroup by rememberSaveable { mutableStateOf(SettingsGroup.Reader) }
     val extraBooks by produceState(emptyList<LibraryBook>(), largeShelf) {
@@ -323,7 +323,6 @@ private fun YeduApp(
             detail == DetailScreen.Analysis -> DetailScreen.Book
             detail == DetailScreen.Reader && returnToBook -> DetailScreen.Book
             detail == DetailScreen.Book -> bookParent
-            detail == DetailScreen.Activity && activityFromCollection -> DetailScreen.ShelfTools
             detail == DetailScreen.ShelfTools && shelfFromSettings -> null
             detail == DetailScreen.ShelfTools && shelfTool != LibraryTool.Tools -> {
                 shelfTool = LibraryTool.Tools
@@ -393,7 +392,12 @@ private fun YeduApp(
                     onSetWordKnown = offlineLibrary::setWordKnown,
                     isName = offlineLibrary::isName,
                     onToggleName = offlineLibrary::toggleName,
-                    highlightChapter = offlineLibrary::highlightChapter,
+                    todaySeconds = offlineLibrary.todayStats.secondsToday,
+                    wordInfo = { word, korean -> offlineLibrary.wordInfoLine(word, korean, selectedBook.id) },
+                    wordInfoVersion = offlineLibrary.lookupsVersion * 31 + offlineLibrary.wordCountsVersion,
+                    onLookedUp = { word, korean -> offlineLibrary.recordLookup(word, korean, selectedBook.id) },
+                    highlightChapter = { text, korean, mode -> offlineLibrary.highlightChapter(text, korean, mode, selectedBook.id) },
+                    bookWordAt = { text, offset -> offlineLibrary.bookWordAt(selectedBook.id, text, offset) },
                     onFullscreen = { fullscreen = it },
                     onTapToToggle = onTapToToggle,
                     onBack = back,
@@ -502,7 +506,7 @@ private fun YeduApp(
                                             { pct, minCount -> offlineLibrary.previewMarkBookRead(book, pct, minCount) }
                                         },
                                         onMarkRead = imported?.let { book ->
-                                            { pct, minCount -> offlineLibrary.markBookRead(book, pct, minCount) }
+                                            { pct, minCount, started, finished -> offlineLibrary.markBookRead(book, pct, minCount, started, finished) }
                                         },
                                         onUnmarkRead = imported?.let { book ->
                                             { offlineLibrary.unmarkBookRead(book) }
@@ -547,15 +551,6 @@ private fun YeduApp(
                                             onLargeShelf = { largeShelf = it },
                                             onOpen = { shelfTool = it },
                                         )
-                                        LibraryTool.Collection -> CollectionPreview(
-                                            books = visibleLibrary.books,
-                                            offlineLibrary = offlineLibrary,
-                                            onOpenBook = openBook,
-                                            onActivity = {
-                                                activityFromCollection = true
-                                                detail = DetailScreen.Activity
-                                            },
-                                        )
                                         LibraryTool.Path -> ReadingPathPreview(
                                             books = visibleLibrary.books,
                                             offlineLibrary = offlineLibrary,
@@ -578,18 +573,6 @@ private fun YeduApp(
                                         )
                                     }
                                 }
-                                DetailScreen.Activity -> ActivityPreview(
-                                    readingGoal,
-                                    offlineLibrary.statsVersion,
-                                    offlineLibrary::loadDailyTotals,
-                                    onOpenBookById = { id ->
-                                        val found = visibleLibrary.books.firstOrNull { it.id == id }
-                                        if (found != null) {
-                                            openBook(found)
-                                            true
-                                        } else false
-                                    },
-                                )
                                 DetailScreen.SettingsDetail -> screenState.SaveableStateProvider("settings/${settingsGroup.name}") {
                                     SettingsDetail(
                                         settingsGroup, tapToToggle, onTapToToggle,
@@ -601,6 +584,9 @@ private fun YeduApp(
                                         onToggleDictionary = offlineLibrary::setDictionaryEnabled,
                                         onMoveDictionary = offlineLibrary::moveDictionary,
                                         onRemoveDictionary = offlineLibrary::removeDictionary,
+                                        popupShowCounts = offlineLibrary.popupShowCounts,
+                                        popupShowLookups = offlineLibrary.popupShowLookups,
+                                        onPopupInfo = offlineLibrary::setPopupInfo,
                                         readAloudConfig = offlineLibrary.readAloudConfig,
                                         azureVoices = offlineLibrary.azureVoices,
                                         onUpdateReadAloud = offlineLibrary::updateReadAloudConfig,
@@ -623,7 +609,7 @@ private fun YeduApp(
                                             else offlineLibrary.places[book.id]?.position?.let { ReaderPosition(it.spine.toInt()) }
                                         },
                                         readingGoal, offlineLibrary.todayStats, openReader, openBook, { tab = Destination.Library },
-                                        { activityFromCollection = false; detail = DetailScreen.Activity }, pickBook,
+                                        { statsPage = StatsPage.Activity; tab = Destination.Stats }, pickBook,
                                     )
                                     Destination.Library -> screenState.SaveableStateProvider("library") {
                                         LibraryScreen(
@@ -642,6 +628,9 @@ private fun YeduApp(
                                     }
                                     Destination.Vocabulary -> screenState.SaveableStateProvider("vocabulary") {
                                         VocabularyScreen(offlineLibrary)
+                                    }
+                                    Destination.Stats -> screenState.SaveableStateProvider("stats/${statsPage.name}") {
+                                        StatsScreen(statsPage, { statsPage = it }, visibleLibrary.books, offlineLibrary, readingGoal, openBook)
                                     }
                                     Destination.Settings -> SettingsPreview(
                                         appearance, onAppearance,

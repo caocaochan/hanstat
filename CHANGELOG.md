@@ -1,5 +1,21 @@
 # Changelog
 
+## [2026.12.07.09] - 2026-12-07
+
+### Added
+
+- **Android Stats tab.** A new **Stats** button next to Vocabulary holds **Reading activity** and **Collection** (moved out of Library tools). Collection now shows the words and characters needed for 80–98% of your books, how widely words are shared between books, the unknown words found in the most books (with **Mark known**), and book lengths coloured by difficulty.
+- **Characters read over time on Android.** Reading activity charts your running total of characters with a dot per book; tap a title to open the book. **Mark read** takes optional start and finish dates, and a dated book's characters are spread over those days, as on desktop.
+- **Name suggestions on Android.** Book analysis → **Names** runs the desktop's word discovery: likely names that are cut wrongly, best guesses ticked, **Add to names**. Book analysis also gains **From reading** (words this book taught you, with take back) and **Notes**.
+- **Popup word counts and lookup history on Android.** The dictionary sheet shows how often a word occurs in this book and your library and how often you've looked it up; **Vocabulary → Looked up** lists them. Both can be turned off in **Settings → Dictionaries**.
+- **Words no dictionary has, on Android.** Tapping inside a name or other word no dictionary knows shows the whole word first, with **Reading** and **Definition** boxes that fill the Anki card.
+- **Goal-met cheer and rainbow on Android.** Reaching the daily goal while reading plays the desktop's sound and its rainbow glow round the screen; each has a switch in **Settings → Reading goal**.
+
+### Changed
+
+- **Android highlights cut words like the Library counts them** (the book's LTP cut, your names and the names its analysis found kept whole). Android shelves are analysed once more after updating.
+- **Android layout pass.** Vocabulary's eight sideways tabs are four fixed tabs with page chips; the Library header takes one row; **Book analysis** is a full row on the book page; the reader's top bar has **Find** and **Read aloud**; reader sheets open fully; Pages / Scroll / Vertical is one row.
+
 ## [2026.12.07.08] - 2026-12-07
 
 ### Fixed

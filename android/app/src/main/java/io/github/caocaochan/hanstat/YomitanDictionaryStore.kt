@@ -55,6 +55,8 @@ internal data class DictionaryLookupGroup(
     val readings: List<String>,
     val freqs: List<DictionaryFreqBadge>,
     val senses: List<DictionarySense>,
+    /** The book's word, which no dictionary has whole (desktop `Group::unlisted`). */
+    val unlisted: Boolean = false,
 )
 
 internal class YomitanDictionaryStore(

@@ -61,6 +61,8 @@ internal fun ReaderLookupSheet(
     onMarkKnown: (String, Boolean, Boolean) -> Unit,
     isName: (String, Boolean) -> Boolean,
     onToggleName: (String, Boolean) -> Unit,
+    wordInfo: (String, Boolean) -> String?,
+    wordInfoVersion: Int,
     onSampleMarkKnown: (PreviewWord, Boolean) -> Unit,
     onAnki: (String, String) -> Unit,
     onTools: (() -> Unit)?,
@@ -121,13 +123,20 @@ internal fun ReaderLookupSheet(
                             val term = group.term
                             val status = remember(term, korean, vocabVersion) { knowledgeStatus(term, korean) }
                             val named = remember(term, korean, vocabVersion) { isName(term, korean) }
+                            val info = remember(term, korean, wordInfoVersion) { wordInfo(term, korean) }
                             LookupTerm(
-                                group, korean, status, named,
+                                group, korean, status, named, info,
                                 Modifier.measureLookupResult(performance, performanceId.takeIf { index == 0 }),
                                 onMarkKnown = { onMarkKnown(term, korean, !status.listedOrStudied) },
                                 onToggleName = { onToggleName(term, korean) },
-                                onAnki = { onAnki(term, group.ankiMeaning()) },
+                                onAnki = {
+                                    val typed = typedUnlisted[term]
+                                    onAnki(term, if (group.unlisted) typed.ankiMeaning() else group.ankiMeaning())
+                                },
                             )
+                        }
+                        if (group.unlisted) {
+                            item(contentType = "unlisted") { UnlistedFields(group.term) }
                         }
                         group.senses.forEach { sense ->
                             item(contentType = "dictionary") {
@@ -196,6 +205,42 @@ private val WordKnowledgeStatus.listedOrStudied: Boolean
     get() = this == WordKnowledgeStatus.KNOWN_LISTED || this == WordKnowledgeStatus.ANKI_YOUNG ||
         this == WordKnowledgeStatus.ANKI_MATURE
 
+/**
+ * What was typed for words no dictionary has, by word: kept while the app runs, not saved
+ * (desktop `Popup.typed`). Reading, then definition.
+ */
+private val typedUnlisted = androidx.compose.runtime.mutableStateMapOf<String, Pair<String, String>>()
+
+private fun Pair<String, String>?.ankiMeaning(): String =
+    listOf(this?.first.orEmpty(), this?.second.orEmpty()).filter { it.isNotBlank() }.joinToString("\n").trim()
+
+/** Reading and definition boxes for the book's word that no dictionary has. */
+@Composable
+private fun UnlistedFields(word: String) {
+    val palette = LocalYedu.current
+    val typed = typedUnlisted[word]
+    Column(Modifier.fillMaxWidth().padding(top = 2.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text(
+            "Not in your dictionaries. Type a reading and a definition for an Anki card (both optional).",
+            style = MaterialTheme.typography.labelSmall,
+            color = palette.muted,
+        )
+        androidx.compose.material3.OutlinedTextField(
+            value = typed?.first.orEmpty(),
+            onValueChange = { typedUnlisted[word] = it to typed?.second.orEmpty() },
+            modifier = Modifier.fillMaxWidth(),
+            label = { Text("Reading") },
+            singleLine = true,
+        )
+        androidx.compose.material3.OutlinedTextField(
+            value = typed?.second.orEmpty(),
+            onValueChange = { typedUnlisted[word] = typed?.first.orEmpty() to it },
+            modifier = Modifier.fillMaxWidth(),
+            label = { Text("Definition") },
+        )
+    }
+}
+
 private fun DictionaryLookupGroup.ankiMeaning(): String = buildString {
     if (readings.isNotEmpty()) appendLine(readings.joinToString(" · "))
     append(senses.firstOrNull()?.glosses?.take(3).orEmpty().joinToString("; "))
@@ -207,6 +252,7 @@ private fun LookupTerm(
     korean: Boolean,
     status: WordKnowledgeStatus,
     named: Boolean,
+    info: String?,
     termModifier: Modifier,
     onMarkKnown: () -> Unit,
     onToggleName: () -> Unit,
@@ -250,6 +296,9 @@ private fun LookupTerm(
             }
             if (badges.isNotEmpty()) {
                 Text(badges.joinToString(" · "), style = MaterialTheme.typography.labelSmall, color = palette.tealText)
+            }
+            if (info != null) {
+                Text(info, style = MaterialTheme.typography.labelSmall, color = palette.muted)
             }
         }
         val padding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)

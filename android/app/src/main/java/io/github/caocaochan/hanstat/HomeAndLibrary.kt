@@ -31,6 +31,8 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -134,8 +136,13 @@ private fun ContinueCard(book: LibraryBook, position: ReaderPosition?, onContinu
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text(book.language.label, color = p.accentText, style = MaterialTheme.typography.labelMedium)
                 Text(book.title, fontFamily = FontFamily.Serif, fontSize = 34.sp, lineHeight = 42.sp)
-                book.chapters.getOrNull(position?.chapter ?: 0)?.let { chapter ->
-                    Text(chapter.title, color = p.text, style = MaterialTheme.typography.bodyMedium)
+                if (book.imported?.read == true) {
+                    // Marked as read: the place is wherever reading stopped, so say what matters.
+                    Text("✓ Read", color = p.tealText, style = MaterialTheme.typography.bodyMedium)
+                } else {
+                    book.chapters.getOrNull(position?.chapter ?: 0)?.let { chapter ->
+                        Text(chapter.title, color = p.text, style = MaterialTheme.typography.bodyMedium)
+                    }
                 }
                 if (book.duration.isNotBlank()) Text(book.duration, color = p.muted, style = MaterialTheme.typography.bodySmall)
             }
@@ -235,18 +242,34 @@ internal fun LibraryScreen(
                     } else null,
                     shape = RoundedCornerShape(14.dp),
                 )
+                // Short labels keep the language filter on one row.
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    FilterChip(language == null, { language = null }, { Text("All books") })
+                    FilterChip(language == null, { language = null }, { Text("All") })
                     BookLanguage.entries.forEach { option ->
-                        FilterChip(language == option, { language = option }, { Text(option.label) })
+                        FilterChip(language == option, { language = option }, { Text(option.label.removeSuffix(" Chinese")) })
                     }
                 }
-                YeduDropdown(
-                    label = "Sort by",
-                    options = ShelfSort.entries.map { it.label },
-                    selected = sort.label,
-                    onSelect = { label -> onSort(ShelfSort.entries.first { it.label == label }) },
-                )
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    val shown = matches?.takeIf { it.first == filter }?.second?.size
+                    Text(
+                        shown?.let { "${formatCount(it)} book${if (it == 1) "" else "s"}" }.orEmpty(),
+                        Modifier.weight(1f),
+                        color = p.muted,
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                    var sortOpen by remember { mutableStateOf(false) }
+                    Box {
+                        TextButton(onClick = { sortOpen = true }) { Text("Sort: ${sort.label} ▾") }
+                        DropdownMenu(sortOpen, { sortOpen = false }) {
+                            ShelfSort.entries.forEach { option ->
+                                DropdownMenuItem(
+                                    text = { Text(if (option == sort) "✓ ${option.label}" else option.label) },
+                                    onClick = { sortOpen = false; onSort(option) },
+                                )
+                            }
+                        }
+                    }
+                }
                 if (analysisProgress != null) {
                     Text(analysisProgress, color = p.muted, style = MaterialTheme.typography.bodySmall)
                     LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
@@ -348,7 +371,7 @@ internal fun BookScreen(
     onRead: () -> Unit,
     onOptions: () -> Unit,
     onPreviewMarkRead: (suspend (Int, Int) -> MarkReadPreview?)? = null,
-    onMarkRead: ((Int, Int) -> Unit)? = null,
+    onMarkRead: ((Int, Int, Long?, Long?) -> Unit)? = null,
     onUnmarkRead: (() -> Unit)? = null,
     onSetCustomValue: (String, String) -> Unit = { _, _ -> },
     onDelete: (() -> Unit)? = null,
@@ -362,6 +385,8 @@ internal fun BookScreen(
     var markReadOpen by rememberSaveable(book.id) { mutableStateOf(false) }
     var readMinCount by rememberSaveable(book.id) { mutableIntStateOf(defaultReadMinCount) }
     var readPercent by rememberSaveable(book.id) { mutableIntStateOf(defaultReadPercent) }
+    var readStarted by rememberSaveable(book.id) { mutableStateOf<Long?>(null) }
+    var readFinished by rememberSaveable(book.id) { mutableStateOf<Long?>(null) }
     val isMarkedRead = book.imported?.read == true
 
     LazyColumn(contentPadding = PaddingValues(22.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
@@ -401,7 +426,7 @@ internal fun BookScreen(
             }
         }
         item {
-            SectionHeading("Overview", "Analysis", onAnalysis)
+            SectionHeading("Overview")
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 if (summary != null) {
                     Metric("${summary.coveragePercent.roundToInt()}%", "Vocabulary coverage", Modifier.weight(1f), p.tealText)
@@ -422,13 +447,14 @@ internal fun BookScreen(
             }
         }
         item {
-            Box(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(p.mantle).padding(14.dp)) {
+            // The way into words, names, chapters and notes: a full row, not a small link.
+            Box(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(p.mantle)) {
                 val detail = listOfNotNull(
                     "${book.chapters.size} chapters",
                     summary?.let { "${formatCount(it.uniqueCharacters.toInt())} unique chars · ${formatCount(it.uniqueWords.toInt())} unique words" },
                     book.duration.takeIf(String::isNotBlank),
                 ).joinToString(" · ")
-                Text(detail, color = p.muted)
+                ActionRow("Book analysis", detail, onClick = onAnalysis)
             }
         }
         item {
@@ -530,6 +556,11 @@ internal fun BookScreen(
                             style = MaterialTheme.typography.bodyMedium,
                         )
                     }
+                    Text("Reading dates (optional, for Stats › Characters read over time)", style = MaterialTheme.typography.labelMedium)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        DayButton("Started", readStarted, Modifier.weight(1f)) { readStarted = it }
+                        DayButton("Finished", readFinished, Modifier.weight(1f)) { readFinished = it }
+                    }
                 }
             },
             confirmButton = {
@@ -537,7 +568,8 @@ internal fun BookScreen(
                     enabled = preview != null,
                     onClick = {
                         markReadOpen = false
-                        onMarkRead(readPercent, readMinCount)
+                        val (s, f) = readStarted to readFinished
+                        onMarkRead(readPercent, readMinCount, if (s != null && f != null) minOf(s, f) else s, if (s != null && f != null) maxOf(s, f) else f)
                     },
                 ) { Text("Mark read") }
             },
@@ -561,5 +593,34 @@ internal fun BookScreen(
                 TextButton(onClick = { confirmingDelete = false }) { Text("Cancel") }
             },
         )
+    }
+}
+
+/** A day chooser button: "Started: 3 Dec 2026" or "Started: set", with clear in the picker. */
+@OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
+@Composable
+private fun DayButton(label: String, day: Long?, modifier: Modifier = Modifier, onDay: (Long?) -> Unit) {
+    var open by remember { mutableStateOf(false) }
+    val fmt = remember { java.time.format.DateTimeFormatter.ofPattern("d MMM yyyy") }
+    androidx.compose.material3.OutlinedButton(onClick = { open = true }, modifier = modifier) {
+        Text("$label: ${day?.let { fmt.format(java.time.LocalDate.ofEpochDay(it)) } ?: "—"}", maxLines = 1)
+    }
+    if (open) {
+        val today = java.time.LocalDate.now().toEpochDay()
+        val state = androidx.compose.material3.rememberDatePickerState(
+            initialSelectedDateMillis = (day ?: today) * 86_400_000L,
+            selectableDates = object : androidx.compose.material3.SelectableDates {
+                override fun isSelectableDate(utcTimeMillis: Long) = utcTimeMillis / 86_400_000L <= today
+            },
+        )
+        androidx.compose.material3.DatePickerDialog(
+            onDismissRequest = { open = false },
+            confirmButton = {
+                TextButton(onClick = { open = false; onDay(state.selectedDateMillis?.let { it / 86_400_000L }) }) { Text("OK") }
+            },
+            dismissButton = {
+                TextButton(onClick = { open = false; onDay(null) }) { Text("Clear") }
+            },
+        ) { androidx.compose.material3.DatePicker(state) }
     }
 }

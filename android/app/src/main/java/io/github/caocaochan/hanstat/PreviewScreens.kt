@@ -44,9 +44,12 @@ internal fun SettingsPreview(
         ActionRow("Catalogues", "DuChinese, Slow Chinese and 두루책방", Glyph.Books, onClick = onCatalogues)
         ActionRow("Sync with desktop", "Books, settings, vocabulary and reading progress", Glyph.Sync, onClick = onSync)
         ActionRow("About & updates", "Check for a new version of 夜读", Glyph.Info, onClick = onUpdates)
-        HorizontalDivider(color = p.border.copy(alpha = 0.6f))
-        Text("Preview & upcoming", style = MaterialTheme.typography.titleSmall, color = p.muted)
-        ActionRow("Sync with Dropbox", "Preview · Automatic sync across devices", Glyph.Sync, onClick = onDropbox)
-        previewGroups.forEach { group -> ActionRow(group.title, "Preview · ${group.detail}") { onDetail(group) } }
+        // Mock screens of unfinished features: test builds only.
+        if (BuildConfig.SAMPLE_BOOKS) {
+            HorizontalDivider(color = p.border.copy(alpha = 0.6f))
+            Text("Preview & upcoming", style = MaterialTheme.typography.titleSmall, color = p.muted)
+            ActionRow("Sync with Dropbox", "Preview · Automatic sync across devices", Glyph.Sync, onClick = onDropbox)
+            previewGroups.forEach { group -> ActionRow(group.title, "Preview · ${group.detail}") { onDetail(group) } }
+        }
     }
 }
