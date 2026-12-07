@@ -84,6 +84,7 @@ internal data class ImportedBook(
     val coverFile get() = File(directory, "cover.webp")
     val document get() = File(directory, "book.${format.extension}")
     val positionKey get() = "$id/${options.encoding.name}"
+    val isKoreanTxt get() = format == ImportFormat.TXT && language == BookLanguage.Korean
 
     fun open(): ReaderBook = ReaderBook.open(document.path, options.encoding.native, options.language.native)
 

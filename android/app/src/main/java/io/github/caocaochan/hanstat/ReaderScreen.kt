@@ -29,10 +29,11 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.SheetValue
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.material3.rememberBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -164,7 +165,9 @@ internal fun ReaderScreen(
     var layout by rememberSaveable(stateSaver = ReaderLayoutSaver) { mutableStateOf(initialDisplay?.layout ?: ReaderLayout(vertical = defaultVertical)) }
     val readerPrefs = remember(context) { context.getSharedPreferences("reader", Context.MODE_PRIVATE) }
     var vocabMode by rememberSaveable { mutableStateOf(loadVocabHighlightMode(readerPrefs)) }
-    // Daily goal met while reading: say so and play the desktop's built-in cheer (once per day and goal).
+    val goalSound = remember(context) { GoalSound(context) }
+    DisposableEffect(goalSound) { onDispose { goalSound.stop() } }
+    // Daily goal met while reading (once per day and goal).
     var goalSeen by remember { mutableStateOf<Pair<String, Boolean>?>(null) }
     var glowStart by remember { mutableStateOf<Long?>(null) }
     LaunchedEffect(todaySeconds) {
@@ -174,7 +177,7 @@ internal fun ReaderScreen(
         val was = goalSeen?.takeIf { it.first == key }?.second
         if (was == false && met) {
             android.widget.Toast.makeText(context, "Daily reading goal met", android.widget.Toast.LENGTH_SHORT).show()
-            if (readerPrefs.getBoolean("goal_sound", true)) playGoalSound(context)
+            if (readerPrefs.getBoolean("goal_sound", true)) goalSound.play()
             if (readerPrefs.getBoolean("goal_glow", true)) glowStart = System.nanoTime()
         }
         goalSeen = key to (met || was == true)
@@ -259,6 +262,22 @@ internal fun ReaderScreen(
         }
     }
     val currentChapter = (syncChapter ?: asyncLoaded)?.takeIf { it.index == visible.chapter }
+    val textContents = native?.contents.orEmpty().takeIf { book.imported?.isKoreanTxt == true }.orEmpty()
+    val textPoints by produceState<Pair<Int, List<ContentsPoint>>?>(null, native, visible.chapter) {
+        value = if (native != null && textContents.isNotEmpty()) withContext(Dispatchers.IO) {
+            runCatching { visible.chapter to native.contentsPoints(visible.chapter) }.getOrNull()
+        } else null
+    }
+    val textEntryIndex = textPoints?.takeIf { it.first == visible.chapter }?.second
+        ?.lastOrNull { it.utf16Offset <= visible.offset }?.entryIndex
+    val textHeading = textEntryIndex?.let { textContents.getOrNull(it)?.label }
+    val firstNumberedEntry = if (textContents.firstOrNull()?.label == "Front matter") 1 else 0
+    val chapterIndicator = when {
+        textContents.isEmpty() -> "Chapter ${visible.chapter + 1} of ${book.chapters.size}"
+        textEntryIndex != null && textEntryIndex >= firstNumberedEntry ->
+            "Chapter ${textEntryIndex + 1 - firstNumberedEntry} of ${textContents.size - firstNumberedEntry}"
+        else -> null
+    }
     val entry = currentChapter?.chapter ?: shelfEntry
     val isPageReady = native == null || currentChapter?.chapter != null
     var prefetchedNext by remember(native, visible.chapter) {
@@ -751,7 +770,10 @@ internal fun ReaderScreen(
                         GlyphButton(Glyph.Back, "Back", onClick = if (peek != null) clearPeek else onBack)
                         Column(Modifier.weight(1f)) {
                             Text(book.title, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            Text(entry.title, style = MaterialTheme.typography.bodySmall, color = p.muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            val heading = if (textContents.isEmpty()) entry.title else textHeading
+                            if (heading != null) {
+                                Text(heading, style = MaterialTheme.typography.bodySmall, color = p.muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
                         }
                         // Common actions stay one tap away; the rest are under Reading tools.
                         GlyphButton(Glyph.Search, "Find in book") { panel = ReaderPanel.Find }
@@ -1002,7 +1024,7 @@ internal fun ReaderScreen(
                         GlyphButton(Glyph.Previous, if (isContinuous) "Scroll up" else "Previous page", enabled = previous != null) { stepViewport(false) }
                         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
                             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                                Text("Chapter ${visible.chapter + 1} of ${book.chapters.size}", color = p.muted, style = MaterialTheme.typography.bodySmall)
+                                Text(chapterIndicator.orEmpty(), color = p.muted, style = MaterialTheme.typography.bodySmall)
                                 if (isContinuous) {
                                     Text(
                                         "Scroll · $scrollPercent%",
@@ -1108,10 +1130,13 @@ internal fun ReaderScreen(
 
     val activePanel = panel ?: return
     if (activePanel == ReaderPanel.Lookup) return
-    ModalBottomSheet(onDismissRequest = dismissPanel, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
+    ModalBottomSheet(
+        onDismissRequest = dismissPanel,
+        sheetState = rememberBottomSheetState(SheetValue.Hidden, setOf(SheetValue.Hidden, SheetValue.Expanded)),
+    ) {
         when (activePanel) {
             ReaderPanel.Contents -> {
-                ReaderContents(book, native, position.chapter, contentsError) { chapter, fragment ->
+                ReaderContents(book, native, position, contentsError) { chapter, fragment ->
                     clearPeek()
                     if (fragment == null) {
                         peek = ReaderPosition(chapter)
@@ -1175,6 +1200,7 @@ internal fun ReaderScreen(
                 ReaderPanel.Theme -> ReaderThemePanel(
                     theme, pageColor, textColor, entry.paragraphs.firstOrNull()?.take(65) ?: entry.title, { theme = it; saveDisplay() },
                     onColors = { paper, ink ->
+                        theme = ReaderTheme.Custom
                         pageColor = paper
                         textColor = ink
                         saveDisplay()
@@ -1602,27 +1628,4 @@ private fun glowBand(
     canvas.drawVertices(
         android.graphics.Canvas.VertexMode.TRIANGLES, v.size, v, 0, null, 0, c, 0, i, 0, i.size, paint,
     )
-}
-
-/**
- * The desktop's built-in goal sound (`assets/goal-met.opus`) on the media stream:
- * the sonification stream follows the ringer, so a phone on silent swallowed it.
- */
-private fun playGoalSound(context: Context) {
-    runCatching {
-        val player = android.media.MediaPlayer()
-        player.setAudioAttributes(
-            android.media.AudioAttributes.Builder()
-                .setUsage(android.media.AudioAttributes.USAGE_MEDIA)
-                .setContentType(android.media.AudioAttributes.CONTENT_TYPE_SONIFICATION)
-                .build(),
-        )
-        context.resources.openRawResourceFd(R.raw.goal_met).use { fd ->
-            player.setDataSource(fd.fileDescriptor, fd.startOffset, fd.length)
-        }
-        player.setOnCompletionListener { it.release() }
-        player.setOnErrorListener { mp, _, _ -> mp.release(); true }
-        player.prepare()
-        player.start()
-    }
 }

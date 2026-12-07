@@ -1,0 +1,3 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources xmlns:tools="http://schemas.android.com/tools"
+    tools:keep="@drawable/mascot_d*_day,@drawable/mascot_d*_night,@raw/mascot_line_*,@raw/mascot_female_*,@raw/mascot_wanglin_*" />

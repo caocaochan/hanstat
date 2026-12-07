@@ -1,24 +1,35 @@
 package io.github.caocaochan.hanstat
 
+import android.content.ActivityNotFoundException
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.SheetValue
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -30,14 +41,19 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
+import java.io.IOException
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlin.math.roundToInt
 
 internal enum class SettingsGroup(val title: String, val detail: String) {
-    Reader("Reader", "Reading direction and fullscreen controls"),
+    Reader("Reader", "Default text size, layout, page colours and fullscreen controls"),
     Dictionary("Dictionaries", "Import, enable and order Yomitan dictionaries"),
     Goals("Reading goal", "Daily reading time"),
     Mascot("Mascot", "Design, switching at random and night look"),
@@ -80,12 +96,9 @@ internal fun SettingsDetail(
 ) {
     PreviewPanel {
         when (group) {
-            SettingsGroup.Reader -> {
-                AnalysisChoices("Default reading direction", listOf("Horizontal", "Vertical"), if (defaultVertical) "Vertical" else "Horizontal") {
-                    onDefaultVertical(it == "Vertical")
-                }
-                AnalysisCheckRow("Tap blank space to show or hide controls", null, tapToToggle, onTapToToggle)
-            }
+            SettingsGroup.Reader -> ReaderDefaultSettings(
+                defaultVertical, onDefaultVertical, tapToToggle, onTapToToggle,
+            )
             SettingsGroup.Mascot -> {
                 val prefs = androidx.compose.ui.platform.LocalContext.current.getSharedPreferences("reader", android.content.Context.MODE_PRIVATE)
                 var mascot by rememberSaveable { mutableStateOf(prefs.getBoolean("mascot", true)) }
@@ -129,6 +142,7 @@ internal fun SettingsDetail(
                     goalGlow = it
                     prefs.edit().putBoolean("goal_glow", it).apply()
                 }
+                if (goalSound) GoalClipSettings()
             }
             SettingsGroup.Analysis -> AnalysisSettings(ltpState, ltpSizeBytes, onDownloadLtp, kiwiState, kiwiSizeBytes, kiwiUnpackedBytes, onDownloadKiwi)
             SettingsGroup.Voices -> VoiceSettingsScreen(
@@ -142,6 +156,113 @@ internal fun SettingsDetail(
         }
     }
 }
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun ReaderDefaultSettings(
+    defaultVertical: Boolean,
+    onDefaultVertical: (Boolean) -> Unit,
+    tapToToggle: Boolean,
+    onTapToToggle: (Boolean) -> Unit,
+) {
+    val context = LocalContext.current
+    val store = remember(context) { ReaderDefaultsStore(context) }
+    var display by remember(store) { mutableStateOf(store.get()) }
+    var colours by rememberSaveable { mutableStateOf(false) }
+    ReadingAppearancePanel(
+        layout = display.layout.copy(vertical = defaultVertical),
+        onLayout = {
+            display = display.copy(layout = it)
+            store.saveLayout(it)
+            onDefaultVertical(it.vertical)
+        },
+        theme = display.theme,
+        onTheme = { colours = true },
+        tapToToggle = tapToToggle,
+        onTapToToggle = onTapToToggle,
+        title = "Default reading appearance",
+    )
+    if (colours) {
+        ModalBottomSheet(
+            onDismissRequest = { colours = false },
+            sheetState = rememberBottomSheetState(SheetValue.Hidden, setOf(SheetValue.Hidden, SheetValue.Expanded)),
+        ) {
+            Column(
+                Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(22.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                ReaderThemePanel(
+                    display.theme, display.paper, display.ink, "夜深了，還想再讀一頁。",
+                    onTheme = {
+                        display = display.copy(theme = it)
+                        store.saveTheme(display)
+                    },
+                    onColors = { paper, ink ->
+                        display = display.copy(theme = ReaderTheme.Custom, paper = paper, ink = ink)
+                        store.saveTheme(display)
+                    },
+                    onBack = { colours = false },
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun GoalClipSettings() {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val store = remember(context) { GoalClipStore(context) }
+    val sound = remember(context) { GoalSound(context) }
+    DisposableEffect(sound) { onDispose { sound.stop() } }
+    var custom by remember { mutableStateOf(store.hasCustom) }
+    var busy by remember { mutableStateOf(false) }
+    var error by rememberSaveable { mutableStateOf<String?>(null) }
+
+    fun changeClip(change: suspend () -> Unit) {
+        sound.stop()
+        busy = true
+        error = null
+        scope.launch {
+            try {
+                custom = withContext(Dispatchers.IO) {
+                    change()
+                    store.hasCustom
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                error = bookError(failure)
+            } finally {
+                busy = false
+            }
+        }
+    }
+
+    val pickClip = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) changeClip {
+            context.contentResolver.openInputStream(uri)?.use { store.install(it) }
+                ?: throw IOException("Could not open the sound file.")
+        }
+    }
+    SectionHeading("Goal sound")
+    Text(if (custom) "Custom sound selected" else "Built-in cheer", color = LocalYedu.current.muted)
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Button(enabled = !busy, onClick = {
+            try {
+                pickClip.launch(arrayOf("audio/*", "application/ogg"))
+            } catch (_: ActivityNotFoundException) {
+                error = "No Android file picker is available."
+            }
+        }) { Text("Choose audio") }
+        TextButton(onClick = { sound.play() }, enabled = !busy) { Text("Preview sound") }
+        if (custom) {
+            TextButton(onClick = { changeClip { store.reset() } }, enabled = !busy) { Text("Use built-in cheer") }
+        }
+    }
+    error?.let { Text(it, color = LocalYedu.current.red) }
+}
+
 @Composable
 private fun DictionarySettings(
     dictionaries: List<InstalledDictionary>,
@@ -514,7 +635,7 @@ private fun MascotSettings(prefs: android.content.SharedPreferences) {
             .putInt("mascot_night_end", next.nightEnd)
             .apply()
     }
-    val thumbs by androidx.compose.runtime.produceState<List<androidx.compose.ui.graphics.ImageBitmap>?>(null) {
+    val thumbs by androidx.compose.runtime.produceState<List<androidx.compose.ui.graphics.ImageBitmap?>?>(null) {
         value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { mascotThumbnails(context) }
     }
     Text("Design", style = MaterialTheme.typography.titleSmall)
@@ -524,6 +645,7 @@ private fun MascotSettings(prefs: android.content.SharedPreferences) {
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         thumbs?.forEachIndexed { i, thumb ->
+            if (thumb == null) return@forEachIndexed
             val d = i + 1
             val selected = d == m.design
             androidx.compose.foundation.Image(

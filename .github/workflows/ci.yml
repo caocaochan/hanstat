@@ -267,6 +267,7 @@ jobs:
           Remove-Item Env:YEDU_ANDROID_SIGNING
           $env:YEDU_SIGN_STORE_PASS = $signing.password
           $store = Join-Path $env:RUNNER_TEMP 'yedu-android-signing.p12'
+          $aapt2 = Join-Path $env:ANDROID_HOME 'build-tools/36.0.0/aapt2'
           $apksigner = Join-Path $env:ANDROID_HOME 'build-tools/36.0.0/apksigner'
           $zipalign = Join-Path $env:ANDROID_HOME 'build-tools/36.0.0/zipalign'
           New-Item -ItemType Directory -Force android/release | Out-Null
@@ -278,6 +279,13 @@ jobs:
             'x86_64' = 'hanstat-android-x86_64.apk'
           }
           $expected = '287b89997a9f304ee52eb7d340234b257cfc6bf2dc9cda6390a79fecca7540be'
+          # The mascot looks these up by name. Check the shrunk package before publishing it.
+          $mascotResources = @(
+            Get-ChildItem android/app/src/main/res/drawable-nodpi -Filter 'mascot_d*.png' |
+              ForEach-Object { "drawable/$($_.BaseName)" }
+            Get-ChildItem android/app/src/main/res/raw -Filter 'mascot_*.ogg' |
+              ForEach-Object { "raw/$($_.BaseName)" }
+          )
           try {
             [IO.File]::WriteAllBytes($store, [Convert]::FromBase64String($signing.keystore))
             foreach ($abi in $apks.Keys) {
@@ -291,6 +299,13 @@ jobs:
               }
               & $zipalign -c -P 16 4 $out
               if ($LASTEXITCODE -ne 0) { throw "Android APK ($abi) failed its 16 KB zip alignment check." }
+              $resources = & $aapt2 dump resources $out
+              if ($LASTEXITCODE -ne 0) { throw "Could not read the resources in the Android APK ($abi)." }
+              $packedMascot = [regex]::Matches(($resources -join "`n"), '\b(?:drawable|raw)/mascot_\w+\b').Value
+              $missing = @($mascotResources | Where-Object { $_ -notin $packedMascot })
+              if ($missing.Count -gt 0) {
+                throw "Android APK ($abi) is missing mascot resources: $($missing -join ', ')."
+              }
             }
           } finally {
             Remove-Item Env:YEDU_SIGN_STORE_PASS -ErrorAction SilentlyContinue

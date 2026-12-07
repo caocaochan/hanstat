@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.OutlinedTextField
@@ -15,6 +16,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.produceState
@@ -43,23 +45,27 @@ private data class SearchResults(val bookId: String, val term: String, val reque
 internal fun ReaderContents(
     book: LibraryBook,
     native: NativeBookSession?,
-    currentChapter: Int,
+    position: ReaderPosition,
     error: String?,
     onOpen: (Int, String?) -> Unit,
 ) {
     val p = LocalYedu.current
     val contents = native?.contents.orEmpty()
-    val targetRow = remember(contents, currentChapter) {
-        val rawIdx = if (contents.isEmpty()) {
-            currentChapter
-        } else {
-            val exact = contents.indexOfLast { it.spine.toInt() <= currentChapter }
-            if (exact >= 0) exact else 0
-        }
-        // Account for the SectionHeading item at index 0; show 2 items of context above.
-        (rawIdx + 1 - 2).coerceAtLeast(0)
+    val currentChapter = position.chapter
+    val previousEntry = remember(contents, currentChapter) {
+        contents.indexOfLast { it.spine.toInt() < currentChapter }
     }
+    val currentEntry by produceState(previousEntry, native, position) {
+        value = if (native == null) {
+            previousEntry
+        } else {
+            withContext(Dispatchers.IO) { native.contentsIndex(position) }
+        }
+    }
+    // Account for the heading row and show two rows of context.
+    val targetRow = ((if (contents.isEmpty()) currentChapter else currentEntry) - 1).coerceAtLeast(0)
     val listState = rememberLazyListState(initialFirstVisibleItemIndex = targetRow)
+    LaunchedEffect(targetRow) { listState.scrollToItem(targetRow) }
     LazyColumn(
         modifier = Modifier.fillMaxWidth(),
         state = listState,
@@ -79,9 +85,9 @@ internal fun ReaderContents(
                 }
             }
         } else {
-            items(contents) { entry ->
+            itemsIndexed(contents) { entryIndex, entry ->
                 val index = entry.spine.toInt()
-                val isCurrent = index == currentChapter
+                val isCurrent = entryIndex == currentEntry
                 Box(
                     Modifier
                         .fillMaxWidth()

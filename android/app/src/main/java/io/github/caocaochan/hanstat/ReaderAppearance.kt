@@ -18,6 +18,7 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderState
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -30,9 +31,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import androidx.core.content.edit
+import org.json.JSONArray
+import org.json.JSONException
+import org.json.JSONObject
 
 internal enum class ReaderFont(val title: String, val css: String) {
     Serif("Serif", "serif"), Sans("Sans serif", "sans-serif"),
@@ -132,6 +137,22 @@ internal class ReaderDefaultsStore(context: Context) {
         }
     }
 
+    fun saveLayout(layout: ReaderLayout) {
+        saveDirection(layout.vertical, layout.spread, layout.continuousScroll)
+        saveTypography(layout.font, layout.fontSize, layout.spacing, layout.margins)
+        preferences.edit { putBoolean("default_ruby", layout.showRuby) }
+    }
+
+    fun saveTheme(display: ReaderDisplay) {
+        val themeId = when (display.theme) {
+            ReaderTheme.Paper -> "paper"
+            ReaderTheme.DarkPaper -> "paper-dark"
+            ReaderTheme.FollowApp -> null
+            ReaderTheme.Custom -> desktopThemeId()
+        }
+        saveTheme(display.theme, display.paper, display.ink, themeId)
+    }
+
     fun saveTheme(theme: ReaderTheme, paper: String, ink: String, desktopThemeId: String?) {
         preferences.edit {
             putString("default_theme", theme.name)
@@ -212,13 +233,7 @@ internal class ReaderDisplayStore(context: Context, id: String) {
         }
         globalDefaults.saveDirection(display.layout.vertical, display.layout.spread, display.layout.continuousScroll)
         globalDefaults.saveTypography(display.layout.font, display.layout.fontSize, display.layout.spacing, display.layout.margins)
-        val themeId = when (display.theme) {
-            ReaderTheme.Paper -> "paper"
-            ReaderTheme.DarkPaper -> "paper-dark"
-            ReaderTheme.FollowApp -> null
-            ReaderTheme.Custom -> globalDefaults.desktopThemeId()
-        }
-        globalDefaults.saveTheme(display.theme, display.paper, display.ink, themeId)
+        globalDefaults.saveTheme(display)
     }
 }
 
@@ -251,6 +266,55 @@ private fun parsePageColor(value: String): Color? {
     return Color(0xFF000000.toInt() or text.removePrefix("#").toInt(16))
 }
 
+internal data class SavedReaderTheme(val name: String, val paper: String, val ink: String)
+
+/** Presets are device-local. A book keeps its copied colours if a preset is removed. */
+internal class ReaderThemeStore(context: Context) {
+    private val preferences = context.getSharedPreferences("reader", Context.MODE_PRIVATE)
+
+    fun all(): List<SavedReaderTheme> {
+        val raw = preferences.getString("custom_themes", null) ?: return emptyList()
+        val rows = try {
+            JSONArray(raw)
+        } catch (_: JSONException) {
+            return emptyList()
+        }
+        return buildList {
+            for (index in 0 until rows.length()) {
+                val row = rows.optJSONObject(index) ?: continue
+                val theme = SavedReaderTheme(row.optString("name"), row.optString("paper"), row.optString("ink"))
+                if (theme.name.isNotBlank() && parsePageColor(theme.paper) != null && parsePageColor(theme.ink) != null) {
+                    add(theme)
+                }
+            }
+        }
+    }
+
+    fun save(theme: SavedReaderTheme): List<SavedReaderTheme> = synchronized(ReaderThemeStore::class.java) {
+        val themes = all().toMutableList()
+        val clean = SavedReaderTheme(theme.name.trim(), theme.paper.trim(), theme.ink.trim())
+        if (clean.name.isEmpty() || parsePageColor(clean.paper) == null || parsePageColor(clean.ink) == null) {
+            return@synchronized themes
+        }
+        val at = themes.indexOfFirst { it.name.equals(clean.name, ignoreCase = true) }
+        if (at == -1) themes.add(clean) else themes[at] = clean
+        store(themes)
+    }
+
+    fun remove(name: String): List<SavedReaderTheme> = synchronized(ReaderThemeStore::class.java) {
+        store(all().filterNot { it.name.equals(name, ignoreCase = true) })
+    }
+
+    private fun store(themes: List<SavedReaderTheme>): List<SavedReaderTheme> {
+        val rows = JSONArray()
+        for (theme in themes) {
+            rows.put(JSONObject().put("name", theme.name).put("paper", theme.paper).put("ink", theme.ink))
+        }
+        preferences.edit { putString("custom_themes", rows.toString()) }
+        return themes
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun ReadingAppearancePanel(
@@ -260,8 +324,9 @@ internal fun ReadingAppearancePanel(
     onTheme: () -> Unit,
     tapToToggle: Boolean,
     onTapToToggle: (Boolean) -> Unit,
+    title: String = "Reading appearance",
 ) {
-    SectionHeading("Reading appearance")
+    SectionHeading(title)
     val size = remember { SliderState(layout.fontSize, steps = 18, trackRange = 16f..35f) }
     Text("Text size · ${size.value.toInt()}", style = MaterialTheme.typography.labelLarge)
     Slider(
@@ -269,7 +334,7 @@ internal fun ReadingAppearancePanel(
         onValueChange = { size.value = it },
         onValueChangeFinished = { onLayout(layout.copy(fontSize = size.value)) },
     )
-    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+    FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         // One three-way choice: vertical text is paged, scrolling is horizontal only.
         FilterChip(!layout.continuousScroll && !layout.vertical, { onLayout(layout.copy(continuousScroll = false, vertical = false)) }, { Text("Pages") })
         FilterChip(layout.continuousScroll, { onLayout(layout.copy(continuousScroll = true, vertical = false)) }, { Text("Scroll") })
@@ -319,8 +384,12 @@ internal fun ReaderThemePanel(
     onBack: () -> Unit,
 ) {
     val app = LocalYedu.current
+    val context = LocalContext.current
+    val store = remember(context) { ReaderThemeStore(context) }
+    var saved by remember(store) { mutableStateOf(store.all()) }
     var paper by rememberSaveable { mutableStateOf(pageColor) }
     var ink by rememberSaveable { mutableStateOf(textColor) }
+    var themeName by rememberSaveable { mutableStateOf("") }
     SectionHeading("Page colours", "Back", onBack)
     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         ReaderTheme.entries.forEach { theme ->
@@ -334,10 +403,36 @@ internal fun ReaderThemePanel(
     if (selected == ReaderTheme.Custom) {
         AnalysisSearch("Paper color (#RRGGBB)", paper, { paper = it })
         AnalysisSearch("Text color (#RRGGBB)", ink, { ink = it })
+        val valid = parsePageColor(paper) != null && parsePageColor(ink) != null
         Button(
-            enabled = parsePageColor(paper) != null && parsePageColor(ink) != null,
+            enabled = valid,
             onClick = { onColors(paper.trim(), ink.trim()) },
         ) { Text("Apply colours") }
+        AnalysisSearch("Theme name", themeName, { themeName = it })
+        val existing = saved.firstOrNull { it.name.equals(themeName.trim(), ignoreCase = true) }
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Button(enabled = valid && themeName.isNotBlank(), onClick = {
+                saved = store.save(SavedReaderTheme(themeName, paper, ink))
+                onColors(paper.trim(), ink.trim())
+            }) { Text(if (existing == null) "Save theme" else "Update theme") }
+            if (existing != null) {
+                TextButton(onClick = {
+                    saved = store.remove(existing.name)
+                    themeName = ""
+                }) { Text("Remove saved theme") }
+            }
+        }
+    }
+    if (saved.isNotEmpty()) {
+        SectionHeading("Saved themes")
+        for (preset in saved) {
+            ActionRow(preset.name, "${preset.paper} · ${preset.ink}") {
+                themeName = preset.name
+                paper = preset.paper
+                ink = preset.ink
+                onColors(preset.paper, preset.ink)
+            }
+        }
     }
 }
 

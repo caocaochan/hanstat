@@ -1,10 +1,11 @@
 //! Plain-text loading: encoding detection, paragraphs, chapter detection.
 
-use super::{Book, EncodingChoice, Section, SectionKind};
+use super::{Book, EncodingChoice, LanguageChoice, Section, SectionKind};
 use crate::chars::{is_han, is_sentence_end};
 use encoding_rs::Encoding;
 use regex::Regex;
 use std::sync::LazyLock;
+use unicode_normalization::{UnicodeNormalization, is_nfc};
 
 static CHAPTER_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
@@ -12,6 +13,26 @@ static CHAPTER_RE: LazyLock<Regex> = LazyLock::new(|| {
     )
     .unwrap()
 });
+
+static KOREAN_HEADING_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"^(?:(?:제\s*)?[0-9０-９]+\s*(?:화|회|장|부|권|편)|프롤로그|에필로그|(?:외전|번외)\s*[0-9０-９]*)(?:\s*[:：.\-–—]\s*\S.*|\s+\S.*)?$",
+    )
+    .unwrap()
+});
+
+pub(crate) fn is_korean_heading(line: &str) -> bool {
+    let normalized;
+    let line = if is_nfc(line) {
+        line
+    } else {
+        normalized = line.nfc().collect::<String>();
+        &normalized
+    };
+    line.chars().take(41).count() <= 40
+        && !line.ends_with(['.', '。', '!', '！', '?', '？', '…'])
+        && KOREAN_HEADING_RE.is_match(line)
+}
 
 /// Decode with BOM sniffing, strict UTF-8, BOM-less UTF-16 heuristics, then chardetng.
 pub fn decode(
@@ -109,16 +130,29 @@ fn strip_bom<'a>(bytes: &'a [u8], enc: &'static Encoding) -> &'a [u8] {
 }
 
 pub fn load(bytes: &[u8], choice: EncodingChoice) -> Book {
-    load_with_encoding(bytes, choice).0
+    load_for_language(bytes, choice, LanguageChoice::Auto)
 }
 
-pub(crate) fn load_with_encoding(
+pub fn load_for_language(bytes: &[u8], choice: EncodingChoice, language: LanguageChoice) -> Book {
+    load_with_encoding(bytes, choice, Some(language)).0
+}
+
+/// Preserve the synthetic spine used for saved reader positions.
+pub(crate) fn load_reader_parts(bytes: &[u8], choice: EncodingChoice) -> (Book, &'static Encoding) {
+    load_with_encoding(bytes, choice, None)
+}
+
+fn load_with_encoding(
     bytes: &[u8],
     choice: EncodingChoice,
+    analysis_language: Option<LanguageChoice>,
 ) -> (Book, &'static Encoding) {
     let (text, enc, how, _) = decode(bytes, choice);
-    let korean = enc == encoding_rs::EUC_KR
+    let detected_korean = enc == encoding_rs::EUC_KR
         || super::epub::mostly_hangul(std::iter::once(text.chars().take(16_384).collect()));
+    let korean = analysis_language
+        .unwrap_or_default()
+        .korean(detected_korean);
     let decode_errors = text.chars().filter(|&c| c == '\u{FFFD}').count() as u64;
     let mut notes = vec![format!("Encoding: {} ({how}).", enc.name())];
     if decode_errors > 0 {
@@ -170,7 +204,9 @@ pub(crate) fn load_with_encoding(
             flush(&mut para, &mut cur);
             continue;
         }
-        if trimmed.chars().count() <= 40 && CHAPTER_RE.is_match(trimmed) {
+        let heading = (analysis_language.is_some() && korean && is_korean_heading(trimmed))
+            || (CHAPTER_RE.is_match(trimmed) && trimmed.chars().take(41).count() <= 40);
+        if heading {
             flush(&mut para, &mut cur);
             let done = std::mem::replace(
                 &mut cur,
@@ -260,5 +296,32 @@ mod tests {
         );
         let labels: Vec<_> = b.sections.iter().map(|s| s.label.as_str()).collect();
         assert_eq!(labels, ["Front matter", "第一章 起", "第2章 承"]);
+    }
+
+    #[test]
+    fn korean_analysis_sections_keep_heading_text_and_skip_prose() {
+        let text = "소설 제목\n\n프롤로그\n\n제 1 화: 첫날\n2화에는 무슨 일이 일어날까?\n\n2화 — 집\n집에 돌아왔다.";
+        let book = load(text.as_bytes(), EncodingChoice::Auto);
+        let labels: Vec<_> = book.sections.iter().map(|s| s.label.as_str()).collect();
+        assert_eq!(
+            labels,
+            ["Front matter", "프롤로그", "제 1 화: 첫날", "2화 — 집"]
+        );
+        assert_eq!(
+            book.sections[2].paragraphs,
+            ["제 1 화: 첫날", "2화에는 무슨 일이 일어날까?"]
+        );
+        let decomposed = "제1화: 첫날".nfd().collect::<String>();
+        assert!(is_korean_heading(&decomposed));
+        assert_eq!(
+            load_for_language(
+                text.as_bytes(),
+                EncodingChoice::Auto,
+                LanguageChoice::Chinese
+            )
+            .sections
+            .len(),
+            1
+        );
     }
 }

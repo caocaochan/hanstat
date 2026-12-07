@@ -222,7 +222,9 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
     internal fun profileFileFor(book: ImportedBook, matcher: VocabMatcher? = matcherInstance): File {
         // Names and word lists change Chinese segmentation, as on the desktop.
         val words = matcher?.segmentationDigest()?.take(8) ?: "none"
-        val safeKey = "${book.id}_${book.options.encoding.name}_${book.options.language.name}_${segmenterTag()}_$words"
+        // Korean TXT now analyses named sections and keeps the paragraph boundaries in its fallback.
+        val sections = if (book.isKoreanTxt) "_chapters" else ""
+        val safeKey = "${book.id}_${book.options.encoding.name}_${book.options.language.name}_${segmenterTag()}_${words}$sections"
         return File(analysisCacheDir, "$safeKey.bin")
     }
 

@@ -806,6 +806,9 @@ internal object NativeReaderLayoutEngine {
                     offsetsList.add(colY)
                     cursor += charLen
                 }
+                cursor = cjkBreak(paragraph, colStart, cursor)
+                val offsetCount = cursor - colStart + 1
+                colY = offsetsList[offsetCount - 1]
                 val colText = paragraph.substring(colStart, cursor)
                 val colRuby = if (readings.isEmpty()) emptyList() else readings.mapNotNull { (rs, re, rt) ->
                     if (re > colStart && rs < cursor) {
@@ -832,7 +835,7 @@ internal object NativeReaderLayoutEngine {
                         muted = isQuote,
                         vertical = true,
                         ruby = colRuby,
-                        charOffsets = offsetsList.toFloatArray(),
+                        charOffsets = FloatArray(offsetCount) { offsetsList[it] },
                     ),
                 )
                 maxOffsetSeen = maxOf(maxOffsetSeen, start + cursor)
@@ -895,11 +898,21 @@ internal object NativeReaderLayoutEngine {
                 if (text[i] == ' ' || text[i] == '-') return i - start + 1
             }
         }
-        // Avoid leaving closing CJK punctuation orphaned at the start of the next line.
-        if (text[adjEnd] in NoLineStartChars && count > 2) {
-            return count - 1
+        return cjkBreak(text, start, adjEnd) - start
+    }
+
+    /** Move the break back over whole code points until both sides permit it. */
+    private fun cjkBreak(text: String, start: Int, end: Int): Int {
+        if (end == text.length) return end
+        var candidate = end
+        while (candidate > start) {
+            if (text[candidate] !in NoLineStartChars && text[candidate - 1] !in NoLineEndChars) {
+                return candidate
+            }
+            candidate -= Character.charCount(text.codePointBefore(candidate))
         }
-        return count
+        // A very narrow layout or a run of punctuation may leave no legal break.
+        return end
     }
 
     private fun Char.isAsciiWord(): Boolean =
@@ -918,4 +931,5 @@ internal object NativeReaderLayoutEngine {
     }
 
     private const val NoLineStartChars = "，。、；：！？）》」』】〉”’,.!?;:)]}"
+    private const val NoLineEndChars = "（《「『【〈“‘([{"
 }

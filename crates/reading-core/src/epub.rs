@@ -26,8 +26,14 @@ pub struct TocEntry {
 
 struct TextBook {
     title: String,
-    /// Paragraphs per chapter, and whether the first paragraph is a heading.
-    chapters: Vec<(Vec<String>, bool)>,
+    chapters: Vec<TextChapter>,
+}
+
+struct TextChapter {
+    paragraphs: Vec<String>,
+    first_is_heading: bool,
+    /// Paragraph indices of Korean headings within this portion of the spine.
+    korean_headings: Vec<usize>,
 }
 
 trait ZipReader: Read + Seek + Send {}
@@ -192,8 +198,8 @@ impl Epub {
                 Some(v)
             }
             Files::Text(tb) => {
-                let (paras, heading) = tb.chapters.get(text_chapter_index(real)?)?;
-                Some(chapter_xhtml(&tb.title, paras, *heading).into_bytes())
+                let chapter = tb.chapters.get(text_chapter_index(real)?)?;
+                Some(chapter_xhtml(&tb.title, chapter).into_bytes())
             }
         }
     }
@@ -215,15 +221,28 @@ impl Epub {
         language: LanguageChoice,
     ) -> Epub {
         const PART_CHARS: usize = 20_000;
-        let (book, decoded_as) = extract::txt::load_with_encoding(bytes, encoding);
+        let (book, decoded_as) = extract::txt::load_reader_parts(bytes, encoding);
         let korean = language.korean(book.korean);
         let title = stem.trim().to_owned();
-        let mut chapters: Vec<(Vec<String>, bool)> = Vec::new();
+        let mut chapters = Vec::new();
         let mut spine: Vec<String> = Vec::new();
         let mut toc = Vec::new();
         let mut doc = |spine: &mut Vec<String>, paragraphs: Vec<String>, heading: bool| {
             let name = format!("text/{:05}.xhtml", spine.len() + 1);
-            chapters.push((paragraphs, heading));
+            let korean_headings = if korean {
+                paragraphs
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(i, p)| extract::txt::is_korean_heading(p).then_some(i))
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            chapters.push(TextChapter {
+                paragraphs,
+                first_is_heading: heading,
+                korean_headings,
+            });
             spine.push(name);
         };
         for section in book.sections {
@@ -264,6 +283,17 @@ impl Epub {
         if toc.len() == 1 {
             toc.clear();
         }
+        // Keep the old chunk boundaries and paragraph count. Saved places and
+        // annotations already address this spine and its source character offsets.
+        for (index, chapter) in chapters.iter().enumerate() {
+            toc.extend(chapter.korean_headings.iter().map(|&i| TocEntry {
+                label: chapter.paragraphs[i].clone(),
+                depth: 0,
+                spine: index,
+                fragment: Some(txt_heading_id(i)),
+            }));
+        }
+        toc.sort_by_key(|entry| entry.spine);
         let names = spine
             .iter()
             .map(|n| (n.to_lowercase(), n.clone()))
@@ -292,8 +322,8 @@ impl Epub {
     pub fn read_text(&self, name: &str) -> Option<String> {
         if let Files::Text(tb) = &self.files {
             let real = self.names.get(&name.to_lowercase())?;
-            let (paras, heading) = tb.chapters.get(text_chapter_index(real)?)?;
-            return Some(chapter_xhtml(&tb.title, paras, *heading));
+            let chapter = tb.chapters.get(text_chapter_index(real)?)?;
+            return Some(chapter_xhtml(&tb.title, chapter));
         }
         self.read(name).map(|b| extract::epub::decode_markup(&b).0)
     }
@@ -498,9 +528,12 @@ fn extract_author(doc: &roxmltree::Document<'_>) -> String {
     chosen.join(if cjk { "、" } else { ", " })
 }
 
-/// One chapter of a plain-text book as XHTML: paragraphs indented by two
-/// characters, the first drawn as a heading when `heading`.
-fn chapter_xhtml(title: &str, paragraphs: &[String], heading: bool) -> String {
+fn txt_heading_id(paragraph: usize) -> String {
+    format!("txt-heading-{paragraph}")
+}
+
+/// One portion of a plain-text book as XHTML with indented paragraphs and headings.
+fn chapter_xhtml(title: &str, chapter: &TextChapter) -> String {
     fn escape(s: &str, out: &mut String) {
         for c in s.chars() {
             match c {
@@ -511,8 +544,14 @@ fn chapter_xhtml(title: &str, paragraphs: &[String], heading: bool) -> String {
             }
         }
     }
-    let mut out =
-        String::with_capacity(paragraphs.iter().map(|p| p.len() + 8).sum::<usize>() + 400);
+    let mut out = String::with_capacity(
+        chapter
+            .paragraphs
+            .iter()
+            .map(|p| p.len() + 8)
+            .sum::<usize>()
+            + 400,
+    );
     out.push_str(
         "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<html xmlns=\"http://www.w3.org/1999/xhtml\"><head><title>",
     );
@@ -521,10 +560,20 @@ fn chapter_xhtml(title: &str, paragraphs: &[String], heading: bool) -> String {
         "</title><style>p { margin: 0 0 0.4em; text-indent: 2em } \
          h2 { font-size: 1.3em; margin: 0.5em 0 1.5em; text-align: center }</style></head><body>\n",
     );
-    for (i, p) in paragraphs.iter().enumerate() {
-        let tag = if heading && i == 0 { "h2" } else { "p" };
+    for (i, p) in chapter.paragraphs.iter().enumerate() {
+        let anchored = chapter.korean_headings.binary_search(&i).is_ok();
+        let tag = if anchored || (chapter.first_is_heading && i == 0) {
+            "h2"
+        } else {
+            "p"
+        };
         out.push('<');
         out.push_str(tag);
+        if anchored {
+            out.push_str(" id=\"");
+            out.push_str(&txt_heading_id(i));
+            out.push('"');
+        }
         out.push('>');
         escape(p, &mut out);
         out.push_str("</");
@@ -739,6 +788,47 @@ mod tests {
             .map(|p| e.read_text(p).unwrap().matches("<p>").count())
             .sum();
         assert_eq!(paras, 9);
+    }
+
+    #[test]
+    fn korean_text_headings_keep_legacy_positions_across_chunks() {
+        let body = "오늘도 길을 걸었다. ".repeat(1_800);
+        let text = format!(
+            "프롤로그\n{body}\n제 1 장: 마을\n첫 번째 이야기다.\n2화의 제목은 무엇일까?\n2화 — 귀가\n집에 돌아왔다.\n외전 1\n다음 날이었다."
+        );
+        let legacy = Epub::from_text_with_input(
+            text.as_bytes(),
+            "소설",
+            EncodingChoice::Auto,
+            LanguageChoice::Chinese,
+        );
+        let book = Epub::from_text(text.as_bytes(), "소설");
+        assert!(book.korean);
+        assert_eq!(book.spine, legacy.spine);
+        let toc: Vec<_> = book
+            .toc
+            .iter()
+            .map(|t| (t.label.as_str(), t.spine))
+            .collect();
+        assert_eq!(
+            toc,
+            [
+                ("프롤로그", 0),
+                ("제 1 장: 마을", 1),
+                ("2화 — 귀가", 1),
+                ("외전 1", 1)
+            ]
+        );
+        for (i, path) in book.spine.iter().enumerate() {
+            let before = crate::tree::build(&legacy, path, &mut Default::default());
+            let after = crate::tree::build(&book, path, &mut Default::default());
+            assert_eq!(after.chars, before.chars);
+            for entry in book.toc.iter().filter(|e| e.spine == i) {
+                let offset = after.source_anchors[entry.fragment.as_ref().unwrap()];
+                let text: String = after.chars[offset as usize..].iter().collect();
+                assert!(text.starts_with(&entry.label), "{text}");
+            }
+        }
     }
 
     #[test]

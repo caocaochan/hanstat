@@ -3290,8 +3290,15 @@ mod tests {
             std::env::var("DICT_BENCH_DIR")
                 .unwrap_or_else(|_| "/data/local/tmp/yedu-dict-bench".to_string()),
         );
-        let out_root = PathBuf::from("/data/local/tmp/yedu-dict-bench-out");
-        let _ = fs::remove_dir_all(&out_root);
+        let out_root = std::env::temp_dir().join(format!(
+            "yedu-dict-bench-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir(&out_root).unwrap();
         let engine = DictionaryEngine::open(out_root.to_string_lossy().into_owned()).unwrap();
         let mut zips: Vec<PathBuf> = fs::read_dir(&bench_dir)
             .unwrap()

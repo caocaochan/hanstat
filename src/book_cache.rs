@@ -2,7 +2,7 @@
 //! segmentation results and can share them across different EPUB files.
 
 use crate::cache::Cache;
-use crate::extract::{self, Book, EncodingChoice, Section, SectionKind};
+use crate::extract::{self, Book, EncodingChoice, LanguageChoice, Section, SectionKind};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::fs::{self, File};
@@ -39,9 +39,14 @@ enum SavedKind {
     FrontMatter,
 }
 
-pub fn load(path: &Path, encoding: EncodingChoice, cache: Option<&Cache>) -> Result<Book, String> {
+pub fn load(
+    path: &Path,
+    encoding: EncodingChoice,
+    language: LanguageChoice,
+    cache: Option<&Cache>,
+) -> Result<Book, String> {
     let Some(cache) = cache else {
-        return extract::load(path, encoding);
+        return extract::load_for_language(path, encoding, language);
     };
     let bytes = fs::read(path).map_err(|e| format!("Cannot read {}: {e}", path.display()))?;
     if !bytes.starts_with(b"PK\x03\x04") {
@@ -51,7 +56,7 @@ pub fn load(path: &Path, encoding: EncodingChoice, cache: Option<&Cache>) -> Res
         {
             return Err("File has .epub extension but is not a ZIP archive.".into());
         }
-        return Ok(extract::txt::load(&bytes, encoding));
+        return Ok(extract::txt::load_for_language(&bytes, encoding, language));
     }
 
     let dir = cache.dir().join("epub-text");

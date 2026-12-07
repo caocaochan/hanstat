@@ -140,6 +140,14 @@ impl LanguageChoice {
 }
 
 pub fn load(path: &Path, enc: EncodingChoice) -> Result<Book, String> {
+    load_for_language(path, enc, LanguageChoice::Auto)
+}
+
+pub fn load_for_language(
+    path: &Path,
+    enc: EncodingChoice,
+    language: LanguageChoice,
+) -> Result<Book, String> {
     let bytes = std::fs::read(path).map_err(|e| format!("Cannot read {}: {e}", path.display()))?;
     let is_zip = bytes.starts_with(b"PK\x03\x04");
     let ext = path
@@ -151,8 +159,10 @@ pub fn load(path: &Path, enc: EncodingChoice) -> Result<Book, String> {
         if !is_zip {
             return Err("File has .epub extension but is not a ZIP archive.".into());
         }
-        epub::load(bytes)
+        let mut book = epub::load(bytes)?;
+        book.korean = language.korean(book.korean);
+        Ok(book)
     } else {
-        Ok(txt::load(&bytes, enc))
+        Ok(txt::load_for_language(&bytes, enc, language))
     }
 }

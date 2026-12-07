@@ -26,6 +26,8 @@ internal data class ParagraphLayout(
     val breakBefore: Boolean = false,
 )
 
+internal data class ContentsPoint(val entryIndex: Int, val utf16Offset: Int)
+
 /** UTF-16 boundaries taken from the same source string as the Rust chapter tree. */
 internal class ImportedChapter(
     val starts: List<Int>,
@@ -55,6 +57,26 @@ internal class NativeBookSession(val reader: ReaderBook, private val cachePrefix
     private var lastResumed: Pair<SourcePosition, ReaderPosition>? = null
 
     suspend fun find(term: String, limit: Int) = searchLock.withLock { reader.find(term, limit.toUInt()) }
+
+    fun contentsIndex(position: ReaderPosition): Int = contents.indexOfLast { entry ->
+        val spine = entry.spine.toInt()
+        if (spine != position.chapter) return@indexOfLast spine < position.chapter
+        val fragment = entry.fragment ?: return@indexOfLast true
+        val offset = runCatching { reader.fragmentOffset(entry.spine, fragment) }.getOrNull()
+        offset != null && offset.toInt() <= position.offset
+    }
+
+    fun contentsPoints(chapter: Int): List<ContentsPoint> = buildList {
+        val previous = contents.indexOfLast { it.spine.toInt() < chapter }
+        if (previous >= 0) add(ContentsPoint(previous, 0))
+        for (index in previous + 1 until contents.size) {
+            val entry = contents[index]
+            if (entry.spine.toInt() != chapter) break
+            val fragment = entry.fragment
+            val offset = if (fragment == null) 0u else reader.fragmentOffset(entry.spine, fragment)
+            if (offset != null) add(ContentsPoint(index, offset.toInt()))
+        }
+    }
 
     fun resume(position: SourcePosition?): ReaderPosition {
         if (position == null) return ReaderPosition(0)

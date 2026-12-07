@@ -4,7 +4,7 @@ import android.content.Context
 import android.graphics.BitmapFactory
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
-import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.padding
@@ -24,9 +24,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.FilterQuality
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.IntOffset
@@ -40,6 +41,7 @@ import kotlin.math.sin
 /** Sprite sheet geometry (desktop `src/mascot.rs`): a row per expression, 12 frames of 70×78. */
 private const val W = 70
 private const val H = 78
+internal val HomeMascotHeight = (H * 1.5f).dp
 private const val FRAMES = 12
 private const val ROW_IDLE = 0
 private const val ROW_BLINK = 1
@@ -190,10 +192,16 @@ private fun lineResource(context: Context, design: Int, i: Int): Int {
 private fun sheetResource(context: Context, design: Int, night: Boolean): Int =
     context.resources.getIdentifier("mascot_d${design}_${if (night) "night" else "day"}", "drawable", context.packageName)
 
+private fun loadMascotSheet(context: Context, design: Int, night: Boolean): android.graphics.Bitmap? {
+    val resource = sheetResource(context, design, night)
+    if (resource == 0) return null
+    return BitmapFactory.decodeResource(context.resources, resource)
+}
+
 /** Thumbnails of every design's day look, for the picker. */
-internal fun mascotThumbnails(context: Context): List<androidx.compose.ui.graphics.ImageBitmap> =
+internal fun mascotThumbnails(context: Context): List<ImageBitmap?> =
     (1..MASCOT_DESIGNS).map { d ->
-        val sheet = BitmapFactory.decodeResource(context.resources, sheetResource(context, d, false))
+        val sheet = loadMascotSheet(context, d, false) ?: return@map null
         val thumb = android.graphics.Bitmap.createBitmap(sheet, THUMB_X, THUMB_Y, THUMB_W, THUMB_H)
         if (thumb !== sheet) sheet.recycle()
         thumb.asImageBitmap()
@@ -227,8 +235,8 @@ internal fun MascotOnHome(modifier: Modifier = Modifier) {
     var design by remember { mutableIntStateOf(shuffleDue(context, prefs) ?: prefs.design) }
     var night by remember { mutableStateOf(isNight(prefs.nightStart, prefs.nightEnd)) }
     val sheet = remember(design, night) {
-        BitmapFactory.decodeResource(context.resources, sheetResource(context, design, night)).asImageBitmap()
-    }
+        loadMascotSheet(context, design, night)?.asImageBitmap()
+    } ?: return
     val bags = remember { LineBags() }
     var now by remember { mutableLongStateOf(System.nanoTime()) }
     var quietSince by remember { mutableLongStateOf(System.nanoTime()) }
@@ -260,6 +268,7 @@ internal fun MascotOnHome(modifier: Modifier = Modifier) {
         if (speech != null) return
         val line = bags.next(design, night)
         val id = lineResource(context, design, line)
+        if (id == 0) return
         speech = line to System.nanoTime()
         player?.release()
         player = runCatching {
@@ -306,9 +315,12 @@ internal fun MascotOnHome(modifier: Modifier = Modifier) {
             )
         }
         Canvas(
-            Modifier.size((W * 1.5f).dp, (H * 1.5f).dp)
+            Modifier.size((W * 1.5f).dp, HomeMascotHeight)
                 .semantics { contentDescription = "Mascot" }
-                .pointerInput(Unit) { detectTapGestures { say() } },
+                .clickable(
+                    interactionSource = null, indication = null, role = Role.Button,
+                    onClickLabel = "Play a voice line", onClick = ::say,
+                ),
         ) {
             val scale = size.width / W
             drawImage(

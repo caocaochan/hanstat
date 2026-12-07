@@ -604,16 +604,20 @@ private fun YeduApp(
                                 DetailScreen.Reader -> Unit
                                 null -> when (tab) {
                                     Destination.Home -> Box(Modifier.fillMaxSize()) {
+                                        val context = androidx.compose.ui.platform.LocalContext.current
+                                        val showMascot = remember { mascotEnabled(context) }
+                                        val currentBook = visibleLibrary.continuingBook
+                                        val sourcePosition = currentBook?.let { offlineLibrary.places[it.id]?.position }
                                         HomeScreen(
-                                            visibleLibrary, visibleLibrary.continuingBook?.let { book ->
+                                            visibleLibrary, currentBook?.let { book ->
                                                 if (book.imported == null) positions[book.id]
-                                                else offlineLibrary.places[book.id]?.position?.let { ReaderPosition(it.spine.toInt()) }
+                                                else sourcePosition?.let { ReaderPosition(it.spine.toInt()) }
                                             },
-                                            readingGoal, offlineLibrary.todayStats, openReader, openBook, { tab = Destination.Library },
+                                            sourcePosition,
+                                            readingGoal, offlineLibrary.todayStats, showMascot, openReader, openBook, { tab = Destination.Library },
                                             { statsPage = StatsPage.Activity; tab = Destination.Stats }, pickBook,
                                         )
-                                        val context = androidx.compose.ui.platform.LocalContext.current
-                                        if (remember(tab) { mascotEnabled(context) }) {
+                                        if (showMascot) {
                                             MascotOnHome(Modifier.align(Alignment.BottomEnd).padding(end = 12.dp, bottom = 8.dp))
                                         }
                                     }

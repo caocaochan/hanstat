@@ -160,6 +160,79 @@ class ReaderNativeTest {
     }
 
     @Test
+    fun koreanTxtContentsLinksResolveWithoutMovingSavedPositions() {
+        val file = File.createTempFile("reader-korean-", ".txt", cacheDir)
+        try {
+            file.writeText("프롤로그\n\n어느 밤이었다.\n\n제1화: 마을\n\n그가 길을 걸었다.\n\n2화 — 귀가\n\n집에 돌아왔다.")
+            val saved = ReaderBook.open(file.path, TextEncoding.UTF8, TextLanguage.CHINESE).use { legacy ->
+                val match = legacy.find("돌아왔다", 1u).single()
+                SourcePosition(match.spine, match.start)
+            }
+            ReaderBook.open(file.path, TextEncoding.UTF8, TextLanguage.KOREAN).use { book ->
+                val contents = book.info().contents
+                assertEquals(listOf("프롤로그", "제1화: 마을", "2화 — 귀가"), contents.map { it.label })
+                assertEquals(listOf(0u, 0u, 0u), contents.map { it.spine })
+                val chapter = book.chapter(0u)
+                for (entry in contents) {
+                    val start = requireNotNull(book.fragmentOffset(entry.spine, requireNotNull(entry.fragment)))
+                    assertTrue(chapter.text.startsWith(entry.label, start.toInt()))
+                }
+                val start = requireNotNull(book.utf16Offset(saved)).toInt()
+                assertTrue(chapter.text.startsWith("돌아왔다", start))
+            }
+        } finally {
+            file.delete()
+        }
+    }
+
+    @Test
+    fun customGoalAudioRejectsInvalidReplacementAndCanBeReset() = runBlocking {
+        val target = InstrumentationRegistry.getInstrumentation().targetContext
+        val home = Files.createTempDirectory(cacheDir.toPath(), "goal-sound-").toFile()
+        val context = object : ContextWrapper(target) {
+            override fun getFilesDir(): File = home
+        }
+        try {
+            val store = GoalClipStore(context)
+            assertFalse(store.hasCustom)
+            val clip = target.resources.openRawResource(R.raw.goal_met).use { it.readBytes() }
+            clip.inputStream().use { store.install(it) }
+            assertTrue(store.hasCustom)
+            val invalid = runCatching { "plain text".byteInputStream().use { store.install(it) } }
+            assertTrue(invalid.isFailure)
+            assertTrue(clip.contentEquals(store.file.readBytes()))
+            GoalClipStore(context).reset()
+            assertFalse(store.hasCustom)
+        } finally {
+            home.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun namedReaderThemesPersistAndRejectInvalidUpdates() {
+        val target = InstrumentationRegistry.getInstrumentation().targetContext
+        val preferences = "theme_test_${UUID.randomUUID()}"
+        val context = object : ContextWrapper(target) {
+            override fun getSharedPreferences(name: String, mode: Int) = target.getSharedPreferences(preferences, mode)
+        }
+        try {
+            val store = ReaderThemeStore(context)
+            val day = SavedReaderTheme("Day", "#FFFBF0", "#241B11")
+            val dusk = SavedReaderTheme("Dusk", "#212330", "#F8EEDD")
+            assertEquals(listOf(day), store.save(day))
+            assertEquals(listOf(day, dusk), store.save(dusk))
+            assertEquals(listOf(day, dusk), ReaderThemeStore(context).all())
+            assertEquals(listOf(day, dusk), store.save(dusk.copy(ink = "invalid")))
+            val updated = dusk.copy(name = "dusk", ink = "#ECDFC3")
+            assertEquals(listOf(day, updated), store.save(updated))
+            assertEquals(listOf(day), store.remove("DUSK"))
+            assertEquals(listOf(day), ReaderThemeStore(context).all())
+        } finally {
+            target.deleteSharedPreferences(preferences)
+        }
+    }
+
+    @Test
     fun mixedContentEpubPreservesIllustrationsRulesAndParagraphStyles() {
         val file = File.createTempFile("reader-mixed-", ".epub", cacheDir)
         try {
@@ -432,6 +505,37 @@ class ReaderNativeTest {
             }
         } finally {
             file.delete()
+        }
+    }
+
+    @Test
+    fun nativeCjkBreaksKeepPunctuationAndSupplementaryHanTogether() {
+        val text = "甲乙丙丁戊𠀀。」己庚辛壬《癸子》丑寅卯辰。"
+        val chapter = ReaderChapter(
+            "CJK wrapping", listOf(text),
+            source = ImportedChapter(listOf(0), text, null),
+        )
+        for (vertical in listOf(false, true)) {
+            for (axisSize in 140..230 step 5) {
+                val layout = NativeReaderLayoutEngine.layout(
+                    language = BookLanguage.Traditional,
+                    chapter = chapter,
+                    fullPageBitmap = null,
+                    widthPx = if (vertical) 440 else axisSize,
+                    heightPx = if (vertical) axisSize else 440,
+                    density = 1f,
+                    fontScale = 1f,
+                    layout = ReaderLayout(fontSize = 20f, vertical = vertical),
+                )
+                val lines = layout.pages.flatMap { it.lines }
+                assertTrue(lines.size > 1)
+                assertEquals(text, lines.joinToString("") { it.text })
+                assertTrue(lines.drop(1).none { it.text.first() in "。」》" || it.text.first().isLowSurrogate() })
+                assertTrue(lines.dropLast(1).none { it.text.last() == '《' || it.text.last().isHighSurrogate() })
+                for (line in lines) {
+                    assertEquals(text.substring(line.utf16Start, line.utf16End), line.text)
+                }
+            }
         }
     }
 

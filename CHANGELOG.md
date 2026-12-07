@@ -1,5 +1,20 @@
 # Changelog
 
+## [2026.12.07.14] - 2026-12-07
+
+### Added
+
+- **Korean TXT chapters.** 夜读 recognizes headings such as 제1화, 프롤로그, and 외전 in Contents and Book analysis. Existing reading places and bookmarks still point to the same passages.
+- **Saved reader themes on Android.** In **Aa → Page colours**, name and save your paper and ink colours, then apply them in any book.
+- **Reader defaults in Android Settings.** Set text size, reading mode, typeface, spacing, margins, pronunciation guides and page colours from **Settings → Reader**.
+- **Custom goal audio on Android.** In **Settings → Reading goal**, choose an audio file, preview it, or switch back to the built-in cheer.
+
+### Fixed
+
+- **Android startup crash in 2026.12.07.13.** The release build keeps the mascot's artwork and voice lines. Home also opens if a sprite cannot be loaded.
+- **CJK wrapping on Android.** Opening and closing punctuation stay with the text when a line or column has room. Wrapping keeps supplementary Han characters intact.
+- **Android Home.** Today stays visible with an empty library, recent covers stay compact on wide screens, and the mascot has a voice-line action for screen readers.
+
 ## [2026.12.07.13] - 2026-12-07
 
 ### Changed

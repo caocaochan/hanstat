@@ -12,7 +12,7 @@ use crate::vocab::{SectionAnalysis, VocabMatcher, analyze_section};
 use crate::{ReaderBook, ReaderError};
 use hanstat_analysis::analyze;
 use hanstat_analysis::segment::{self, SegmenterKind};
-use hanstat_reading_core::extract::{self, SectionKind};
+use hanstat_reading_core::extract::{self, LanguageChoice, SectionKind};
 use hanstat_reading_core::script;
 use rayon::prelude::*;
 use rustc_hash::FxHashMap;
@@ -101,6 +101,31 @@ pub(crate) fn book_sections_full(
     {
         return full;
     }
+    let (path, encoding, _) = &book.source;
+    if korean
+        && book.epub_ref().text_encoding.is_some()
+        && let Ok(parsed) = extract::load_for_language(path, *encoding, LanguageChoice::Korean)
+    {
+        return BookSections {
+            sections: parsed
+                .sections
+                .into_par_iter()
+                .enumerate()
+                .map(|(i, section)| {
+                    analyze_section(
+                        i as u32,
+                        section.label,
+                        &section.paragraphs.join("\n"),
+                        true,
+                        matcher,
+                    )
+                })
+                .collect(),
+            parsed: None,
+            auto_names: Vec::new(),
+            notes: parsed.notes,
+        };
+    }
     BookSections {
         sections: book
             .extract_all_chapters_for_analysis()
@@ -119,8 +144,7 @@ pub(crate) fn book_sections_full(
 /// chapter where it can be.
 fn chinese_sections(book: &ReaderBook, matcher: &VocabMatcher) -> Result<BookSections, String> {
     let (path, encoding, _) = &book.source;
-    let mut parsed = extract::load(path, *encoding)?;
-    parsed.korean = false;
+    let parsed = extract::load_for_language(path, *encoding, LanguageChoice::Chinese)?;
     let (tr, si) = analyze::detect_variant(&parsed);
     let variant = script::classify(tr, si);
     let kind = current_kind();
@@ -151,8 +175,7 @@ fn korean_sections(
     morphology: std::sync::Arc<dyn crate::korean::KoreanMorphology>,
 ) -> Result<BookSections, String> {
     let (path, encoding, _) = &book.source;
-    let mut parsed = extract::load(path, *encoding)?;
-    parsed.korean = true;
+    let parsed = extract::load_for_language(path, *encoding, LanguageChoice::Korean)?;
     let names = analyze::normalize_words(&matcher.seg_user_ko);
     let analyze = crate::korean::analyzer(morphology, &names);
     let mut stats = Vec::with_capacity(parsed.sections.len());
@@ -229,12 +252,17 @@ fn sections_for_reader(
         .enumerate()
         .filter(|(_, (s, _))| s.kind != SectionKind::Nav)
         .map(|(i, (section, st))| {
-            let index = section
-                .href
-                .as_deref()
-                .and_then(|h| spine.iter().position(|p| p.eq_ignore_ascii_case(h)))
-                .or_else(|| (section.href.is_none() && same_count).then_some(i))
-                .map_or(10_000 + i as u32, |n| n as u32);
+            let index = if parsed.korean && parsed.format == "TXT" {
+                // Analysis selection uses logical section IDs even when chapters share a spine item.
+                i as u32
+            } else {
+                section
+                    .href
+                    .as_deref()
+                    .and_then(|h| spine.iter().position(|p| p.eq_ignore_ascii_case(h)))
+                    .or_else(|| (section.href.is_none() && same_count).then_some(i))
+                    .map_or(10_000 + i as u32, |n| n as u32)
+            };
             let chars: FxHashMap<char, u32> = st.han.into_iter().collect();
             let words: FxHashMap<String, u32> = st.words.into_iter().collect();
             let grammar: FxHashMap<String, u32> = st.grammar.into_iter().collect();

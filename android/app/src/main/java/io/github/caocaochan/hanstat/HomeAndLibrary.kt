@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
@@ -52,6 +53,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.caocaochan.hanstat.readerbridge.MarkReadPreview
 import io.github.caocaochan.hanstat.readerbridge.ShelfBookSummary
+import io.github.caocaochan.hanstat.readerbridge.SourcePosition
 import kotlin.math.roundToInt
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -60,8 +62,10 @@ import kotlinx.coroutines.withContext
 internal fun HomeScreen(
     library: LibraryReader,
     position: ReaderPosition?,
+    sourcePosition: SourcePosition?,
     readingGoal: Int,
     todayStats: TodayReadingSummary,
+    showMascot: Boolean,
     onContinue: (LibraryBook) -> Unit,
     onBook: (LibraryBook) -> Unit,
     onLibrary: () -> Unit,
@@ -71,19 +75,34 @@ internal fun HomeScreen(
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val wide = maxWidth >= 740.dp
         val current = library.continuingBook
+        val koreanText = current?.imported?.takeIf { it.isKoreanTxt }
+        val heading by produceState<String?>(null, koreanText, sourcePosition) {
+            value = if (koreanText == null) null else withContext(Dispatchers.IO) {
+                runCatching {
+                    koreanText.open().use { reader ->
+                        val session = NativeBookSession(reader)
+                        session.contents.getOrNull(session.contentsIndex(session.resume(sourcePosition)))?.label
+                    }
+                }.getOrNull()
+            }
+        }
+        val chapter = if (koreanText != null) heading else current?.chapters?.getOrNull(position?.chapter ?: 0)?.title
         LazyColumn(
             Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(start = 22.dp, end = 22.dp, top = 13.dp, bottom = 22.dp),
+            contentPadding = PaddingValues(
+                start = 22.dp, end = 22.dp, top = 13.dp,
+                bottom = if (showMascot) HomeMascotHeight + 22.dp else 22.dp,
+            ),
             verticalArrangement = Arrangement.spacedBy(20.dp),
         ) {
             if (current != null) {
                 item {
                     if (wide) {
                         Row(horizontalArrangement = Arrangement.spacedBy(20.dp)) {
-                            ContinueCard(current, position, { onContinue(current) }, Modifier.weight(1.35f))
+                            ContinueCard(current, chapter, { onContinue(current) }, Modifier.weight(1.35f))
                             TodayCard(readingGoal, todayStats, onActivity, Modifier.weight(1f))
                         }
-                    } else ContinueCard(current, position, { onContinue(current) })
+                    } else ContinueCard(current, chapter, { onContinue(current) })
                 }
             } else {
                 item {
@@ -94,13 +113,13 @@ internal fun HomeScreen(
                     }
                 }
             }
-            if (!wide && current != null) item { TodayCard(readingGoal, todayStats, onActivity) }
+            if (!wide || current == null) item { TodayCard(readingGoal, todayStats, onActivity) }
             // The book in the Continue card isn't repeated here; with no other book, no section.
             val recent = library.books.filter { it.id != current?.id }.take(3)
             if (recent.isNotEmpty()) item {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     SectionHeading("Recent books", "Library", onLibrary)
-                    Row(horizontalArrangement = Arrangement.spacedBy(13.dp)) {
+                    Row(Modifier.widthIn(max = 570.dp), horizontalArrangement = Arrangement.spacedBy(13.dp)) {
                         recent.forEach { book ->
                             Column(
                                 Modifier.weight(1f).clip(RoundedCornerShape(8.dp)).clickable { onBook(book) },
@@ -121,7 +140,7 @@ internal fun HomeScreen(
 }
 
 @Composable
-private fun ContinueCard(book: LibraryBook, position: ReaderPosition?, onContinue: () -> Unit, modifier: Modifier = Modifier) {
+private fun ContinueCard(book: LibraryBook, chapter: String?, onContinue: () -> Unit, modifier: Modifier = Modifier) {
     val p = LocalYedu.current
     val shape = RoundedCornerShape(22.dp)
     Column(
@@ -135,13 +154,16 @@ private fun ContinueCard(book: LibraryBook, position: ReaderPosition?, onContinu
             Cover(book, Modifier.width(93.dp))
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text(book.language.label, color = p.accentText, style = MaterialTheme.typography.labelMedium)
-                Text(book.title, fontFamily = FontFamily.Serif, fontSize = 34.sp, lineHeight = 42.sp)
+                Text(
+                    book.title, fontFamily = FontFamily.Serif, fontSize = 34.sp, lineHeight = 42.sp,
+                    maxLines = 2, overflow = TextOverflow.Ellipsis,
+                )
                 if (book.imported?.read == true) {
                     // Marked as read: the place is wherever reading stopped, so say what matters.
                     Text("✓ Read", color = p.tealText, style = MaterialTheme.typography.bodyMedium)
                 } else {
-                    book.chapters.getOrNull(position?.chapter ?: 0)?.let { chapter ->
-                        Text(chapter.title, color = p.text, style = MaterialTheme.typography.bodyMedium)
+                    if (chapter != null) {
+                        Text(chapter, color = p.text, style = MaterialTheme.typography.bodyMedium)
                     }
                 }
                 if (book.duration.isNotBlank()) Text(book.duration, color = p.muted, style = MaterialTheme.typography.bodySmall)
@@ -388,6 +410,17 @@ internal fun BookScreen(
     var readStarted by rememberSaveable(book.id) { mutableStateOf<Long?>(null) }
     var readFinished by rememberSaveable(book.id) { mutableStateOf<Long?>(null) }
     val isMarkedRead = book.imported?.read == true
+    val koreanText = book.imported?.takeIf { it.isKoreanTxt }
+    val headingCount by produceState<Int?>(null, koreanText) {
+        value = if (koreanText == null) null else withContext(Dispatchers.IO) {
+            runCatching {
+                koreanText.open().use { reader ->
+                    reader.info().contents.count { it.label != "Front matter" }.takeIf { it > 0 }
+                }
+            }.getOrNull()
+        }
+    }
+    val chapterCount = if (koreanText != null) headingCount else book.chapters.size
 
     LazyColumn(contentPadding = PaddingValues(22.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
         item {
@@ -450,7 +483,7 @@ internal fun BookScreen(
             // The way into words, names, chapters and notes: a full row, not a small link.
             Box(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(p.mantle)) {
                 val detail = listOfNotNull(
-                    "${book.chapters.size} chapters",
+                    chapterCount?.let { if (it == 1) "1 chapter" else "$it chapters" },
                     summary?.let { "${formatCount(it.uniqueCharacters.toInt())} unique chars · ${formatCount(it.uniqueWords.toInt())} unique words" },
                     book.duration.takeIf(String::isNotBlank),
                 ).joinToString(" · ")
