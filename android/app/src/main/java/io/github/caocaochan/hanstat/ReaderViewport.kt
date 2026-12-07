@@ -103,12 +103,14 @@ internal fun ReaderViewport(
     layout: ReaderLayout,
     palette: YeduPalette,
     performance: ReaderPerformance,
+    coveredByLookup: Boolean = false,
     controller: ReaderViewportController? = null,
     onPage: (ReaderPage) -> Unit,
     onScrollProgress: (ReaderScrollProgress) -> Unit = {},
     onChapterAdvance: (Boolean) -> Unit = {},
     onScrollInteraction: () -> Unit = {},
-    onWordTap: ((ViewportSelection) -> Unit)? = null,
+    lookupPerformance: ReaderPerformance? = null,
+    onWordTap: ((ViewportSelection, Int?) -> Unit)? = null,
     onSelection: (ViewportSelection) -> Unit,
     onBlankTap: (() -> Unit)?,
     onPageSwipe: (Boolean) -> Unit,
@@ -200,11 +202,18 @@ internal fun ReaderViewport(
                 },
                 update = { view ->
                     controller?.view = view
+                    view.isFocusable = !coveredByLookup
+                    view.importantForAccessibility = if (coveredByLookup) {
+                        View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+                    } else {
+                        View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
+                    }
                     view.onPage = onPage
                     view.onScrollProgress = onScrollProgress
                     view.onChapterAdvance = onChapterAdvance
                     view.onScrollInteraction = onScrollInteraction
                     view.onWordTap = onWordTap
+                    view.lookupPerformance = lookupPerformance
                     view.onSelection = onSelection
                     view.onBlankTap = onBlankTap
                     view.onPageSwipe = onPageSwipe
@@ -241,7 +250,8 @@ internal class NativePageView(context: Context) : View(context) {
     var onScrollProgress: (ReaderScrollProgress) -> Unit = {}
     var onChapterAdvance: (Boolean) -> Unit = {}
     var onScrollInteraction: () -> Unit = {}
-    var onWordTap: ((ViewportSelection) -> Unit)? = null
+    var onWordTap: ((ViewportSelection, Int?) -> Unit)? = null
+    var lookupPerformance: ReaderPerformance? = null
     var onSelection: (ViewportSelection) -> Unit = {}
     var onBlankTap: (() -> Unit)? = null
     var onPageSwipe: (Boolean) -> Unit = {}
@@ -464,11 +474,16 @@ internal class NativePageView(context: Context) : View(context) {
             }
             val wordHandler = onWordTap
             if (wordHandler != null) {
+                val perf = lookupPerformance
+                perf?.begin("Yedu.reader.lookup.${if (language == BookLanguage.Korean) "ko" else "zh"}")
                 val tapSelection = buildTapLookupSelection(e.x, e.y)
                 if (tapSelection != null) {
-                    wordHandler.invoke(tapSelection)
+                    val id = perf?.pendingId
+                    if (id != null) perf.mark(id, "hit")
+                    wordHandler(tapSelection, id)
                     return true
                 }
+                perf?.cancel()
             }
             val tapHandler = onBlankTap ?: return false
             if (isBlankPoint(e.x, e.y)) {
@@ -669,6 +684,7 @@ internal class NativePageView(context: Context) : View(context) {
         onBlankTap = null
         onPageSwipe = {}
         performance = null
+        lookupPerformance = null
         laidOut = null
         presenting = false
     }

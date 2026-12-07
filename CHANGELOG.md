@@ -1,5 +1,11 @@
 # Changelog
 
+## [2026.12.07.07] - 2026-12-07
+
+### Fixed
+
+- **Faster Android dictionary popup.** The reader preloads the sheet in its own window, shows the results immediately, and renders long glossaries as you scroll. On the Pixel 8 Pro, median Korean tap-to-visible time fell from 232 to 48 ms on the first pass and from 231 to 28 ms for cached lookups.
+
 ## [2026.12.07.06] - 2026-12-07
 
 ### Added

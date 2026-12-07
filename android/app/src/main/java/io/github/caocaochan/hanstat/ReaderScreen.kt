@@ -17,7 +17,6 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.systemBarsIgnoringVisibility
@@ -51,12 +50,13 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.Layout
-import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -64,9 +64,6 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.hideFromAccessibility
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.AnnotatedString
-import androidx.compose.ui.text.SpanStyle
-import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
@@ -79,8 +76,6 @@ import io.github.caocaochan.hanstat.readerbridge.NativeChapterAudio
 import io.github.caocaochan.hanstat.readerbridge.SourcePosition
 import io.github.caocaochan.hanstat.readerbridge.SpokenSentence
 import io.github.caocaochan.hanstat.readerbridge.WordKnowledgeStatus
-import io.github.caocaochan.hanstat.readerbridge.pinyinToneSpans
-import io.github.caocaochan.hanstat.readerbridge.wordLevelBadges
 import java.time.LocalDate
 import java.util.UUID
 import kotlinx.coroutines.CancellationException
@@ -190,6 +185,9 @@ internal fun ReaderScreen(
     var preloadedLookup by remember { mutableStateOf<Pair<String, List<DictionaryLookupGroup>>?>(null) }
     var pendingLookupJob by remember { mutableStateOf<Job?>(null) }
     val lookupScope = rememberCoroutineScope()
+    val lookupPerformance = remember { ReaderPerformance() }
+    var lookupPerformanceId by remember { mutableStateOf<Int?>(null) }
+    DisposableEffect(lookupPerformance) { onDispose { lookupPerformance.cancel() } }
     var query by rememberSaveable { mutableStateOf("") }
     var loadSentences by rememberSaveable { mutableStateOf(false) }
     var pendingContents by remember { mutableStateOf<Pair<Int, String>?>(null) }
@@ -361,6 +359,13 @@ internal fun ReaderScreen(
     val viewportController = remember { ReaderViewportController() }
     val isContinuous = layout.continuousScroll && !layout.vertical
     var page by remember(visible.chapter, layout) { mutableStateOf<ReaderPage?>(null) }
+    var lookupPrepared by remember { mutableStateOf(false) }
+    LaunchedEffect(page != null) {
+        if (page != null && !lookupPrepared) {
+            withFrameNanos { }
+            lookupPrepared = true
+        }
+    }
     var scrollPercent by remember(visible.chapter, isContinuous) { mutableIntStateOf(0) }
     val liveScroll = remember(visible.chapter, isContinuous) {
         LiveScrollState(topOffset = visible.offset, bottomOffset = visible.offset)
@@ -701,273 +706,336 @@ internal fun ReaderScreen(
     BackHandler(enabled = fullscreen || peek != null) {
         if (fullscreen) onFullscreen(false) else clearPeek()
     }
-    Layout(
-        modifier = Modifier.fillMaxSize().background(p.base),
-        content = {
-            SlidingReaderControls(slide, fullscreen, overlayControls, towardTop = true) {
-                Row(Modifier.fillMaxWidth().padding(horizontal = 3.dp), verticalAlignment = Alignment.CenterVertically) {
-                    GlyphButton(Glyph.Back, "Back", onClick = if (peek != null) clearPeek else onBack)
-                    Column(Modifier.weight(1f)) {
-                        Text(book.title, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Text(entry.title, style = MaterialTheme.typography.bodySmall, color = p.muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    }
-                    GlyphButton(Glyph.Contents, "Contents") { panel = ReaderPanel.Contents }
-                    TextButton(
-                        onClick = { panel = ReaderPanel.Appearance },
-                        modifier = Modifier.semantics { contentDescription = "Reading appearance" },
-                    ) { Text("Aa") }
-                    GlyphButton(Glyph.More, "Reading tools") { panel = ReaderPanel.Actions }
-                }
-                HorizontalDivider(color = p.border.copy(alpha = 0.6f))
-                if (peek != null) {
-                    Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Text(
-                            if (searchHit != null) "Search result" else savedPreviewLabel ?: "Chapter preview",
-                            Modifier.weight(1f), color = p.muted, style = MaterialTheme.typography.bodySmall,
-                        )
-                        TextButton(onClick = clearPeek) { Text("Back to place") }
+    val lookupOpen = panel == ReaderPanel.Lookup
+    val coveredReader = if (lookupOpen) {
+        Modifier.clearAndSetSemantics { hideFromAccessibility() }.focusProperties { canFocus = false }
+    } else {
+        Modifier
+    }
+    val dismissPanel = {
+        pendingContents = null
+        panel = null
+    }
+    Box(Modifier.fillMaxSize()) {
+        Layout(
+            modifier = Modifier.fillMaxSize().background(p.base).then(coveredReader),
+            content = {
+                SlidingReaderControls(slide, fullscreen, overlayControls, towardTop = true) {
+                    Row(Modifier.fillMaxWidth().padding(horizontal = 3.dp), verticalAlignment = Alignment.CenterVertically) {
+                        GlyphButton(Glyph.Back, "Back", onClick = if (peek != null) clearPeek else onBack)
+                        Column(Modifier.weight(1f)) {
+                            Text(book.title, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(entry.title, style = MaterialTheme.typography.bodySmall, color = p.muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                        GlyphButton(Glyph.Contents, "Contents") { panel = ReaderPanel.Contents }
                         TextButton(
-                            enabled = page != null,
-                            onClick = {
-                                val target = if (isContinuous) startOfPage else visible
-                                if (isContinuous) {
-                                    scrollHighWater[target.chapter] = maxOf(scrollHighWater[target.chapter] ?: 0, target.offset)
+                            onClick = { panel = ReaderPanel.Appearance },
+                            modifier = Modifier.semantics { contentDescription = "Reading appearance" },
+                        ) { Text("Aa") }
+                        GlyphButton(Glyph.More, "Reading tools") { panel = ReaderPanel.Actions }
+                    }
+                    HorizontalDivider(color = p.border.copy(alpha = 0.6f))
+                    if (peek != null) {
+                        Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                if (searchHit != null) "Search result" else savedPreviewLabel ?: "Chapter preview",
+                                Modifier.weight(1f), color = p.muted, style = MaterialTheme.typography.bodySmall,
+                            )
+                            TextButton(onClick = clearPeek) { Text("Back to place") }
+                            TextButton(
+                                enabled = page != null,
+                                onClick = {
+                                    val target = if (isContinuous) startOfPage else visible
+                                    if (isContinuous) {
+                                        scrollHighWater[target.chapter] = maxOf(scrollHighWater[target.chapter] ?: 0, target.offset)
+                                    }
+                                    page?.let(saveMeasured)
+                                    flushPendingProgress(true)
+                                    onProgress(target)
+                                    clearPeek()
+                                },
+                            ) { Text("Read here") }
+                        }
+                    }
+                }
+                LaunchedEffect(liveAudioActive, liveAudio.spine, liveAudio.utf16Start, liveAudio.utf16End) {
+                    if (!liveAudioActive) return@LaunchedEffect
+                    val targetSpine = liveAudio.spine.coerceIn(0, book.chapters.lastIndex)
+                    val targetOffset = liveAudio.utf16Start
+                    if (visible.chapter != targetSpine) {
+                        move(ReaderPosition(targetSpine, targetOffset))
+                    } else if (!isContinuous) {
+                        val currentPage = page
+                        val pageEnd = currentPage?.next ?: Int.MAX_VALUE
+                        if (currentPage != null && (targetOffset < currentPage.start || targetOffset >= pageEnd)) {
+                            move(ReaderPosition(targetSpine, targetOffset))
+                        }
+                    } else {
+                        if (targetOffset < liveScroll.topOffset || liveAudio.utf16End > liveScroll.bottomOffset) {
+                            move(ReaderPosition(targetSpine, targetOffset))
+                        }
+                    }
+                }
+                val spokenHighlightRange = when {
+                    liveAudioActive && liveAudio.spine == visible.chapter && liveAudio.utf16End > liveAudio.utf16Start -> liveAudio.range
+                    spoken != null && spoken.position.chapter == visible.chapter -> spoken.range
+                    else -> null
+                }
+                ReaderViewport(
+                    language = book.language,
+                    chapter = entry,
+                    offset = visible.offset,
+                    match = match,
+                    lookupHighlight = lookupHighlight,
+                    savedHighlights = highlights,
+                    spokenHighlight = spokenHighlightRange,
+                    vocabulary = wordMarks,
+                    layout = layout,
+                    palette = pagePalette,
+                    performance = performance,
+                    coveredByLookup = lookupOpen,
+                    controller = viewportController,
+                    onPage = { measured ->
+                        page = measured
+                        if (!isContinuous) {
+                            if (visible.offset == Int.MAX_VALUE) move(visible.copy(offset = measured.start))
+                            if (!previewing) saveMeasured(measured)
+                        }
+                    },
+                    onScrollProgress = { sp ->
+                        liveScroll.fraction = sp.chapterFraction
+                        liveScroll.topOffset = sp.topOffset
+                        liveScroll.bottomOffset = sp.bottomOffset
+                        val pctInt = (sp.chapterFraction * 100f).roundToInt().coerceIn(0, 100)
+                        if (scrollPercent != pctInt) scrollPercent = pctInt
+                        if (visible.offset == Int.MAX_VALUE) move(visible.copy(offset = sp.topOffset))
+                        if (!previewing) {
+                            if (sp.settled && visible.offset != sp.topOffset) {
+                                onProgress(visible.copy(offset = sp.topOffset))
+                            }
+                            entry.source?.let { source ->
+                                val pct = (((visible.chapter + sp.chapterFraction) / book.chapters.size) * 100).roundToInt()
+                                liveScroll.pendingSave = SourcePosition(visible.chapter.toUInt(), source.sourceOffset(sp.topOffset)) to pct
+                                if (sp.settled) {
+                                    flushPendingProgress(false)
+                                } else {
+                                    scrollSaveSeq++
                                 }
-                                page?.let(saveMeasured)
-                                flushPendingProgress(true)
-                                onProgress(target)
-                                clearPeek()
-                            },
-                        ) { Text("Read here") }
-                    }
-                }
-            }
-            LaunchedEffect(liveAudioActive, liveAudio.spine, liveAudio.utf16Start, liveAudio.utf16End) {
-                if (!liveAudioActive) return@LaunchedEffect
-                val targetSpine = liveAudio.spine.coerceIn(0, book.chapters.lastIndex)
-                val targetOffset = liveAudio.utf16Start
-                if (visible.chapter != targetSpine) {
-                    move(ReaderPosition(targetSpine, targetOffset))
-                } else if (!isContinuous) {
-                    val currentPage = page
-                    val pageEnd = currentPage?.next ?: Int.MAX_VALUE
-                    if (currentPage != null && (targetOffset < currentPage.start || targetOffset >= pageEnd)) {
-                        move(ReaderPosition(targetSpine, targetOffset))
-                    }
-                } else {
-                    if (targetOffset < liveScroll.topOffset || liveAudio.utf16End > liveScroll.bottomOffset) {
-                        move(ReaderPosition(targetSpine, targetOffset))
-                    }
-                }
-            }
-            val spokenHighlightRange = when {
-                liveAudioActive && liveAudio.spine == visible.chapter && liveAudio.utf16End > liveAudio.utf16Start -> liveAudio.range
-                spoken != null && spoken.position.chapter == visible.chapter -> spoken.range
-                else -> null
-            }
-            ReaderViewport(
-                language = book.language,
-                chapter = entry,
-                offset = visible.offset,
-                match = match,
-                lookupHighlight = lookupHighlight,
-                savedHighlights = highlights,
-                spokenHighlight = spokenHighlightRange,
-                vocabulary = wordMarks,
-                layout = layout,
-                palette = pagePalette,
-                performance = performance,
-                controller = viewportController,
-                onPage = { measured ->
-                    page = measured
-                    if (!isContinuous) {
-                        if (visible.offset == Int.MAX_VALUE) move(visible.copy(offset = measured.start))
-                        if (!previewing) saveMeasured(measured)
-                    }
-                },
-                onScrollProgress = { sp ->
-                    liveScroll.fraction = sp.chapterFraction
-                    liveScroll.topOffset = sp.topOffset
-                    liveScroll.bottomOffset = sp.bottomOffset
-                    val pctInt = (sp.chapterFraction * 100f).roundToInt().coerceIn(0, 100)
-                    if (scrollPercent != pctInt) scrollPercent = pctInt
-                    if (visible.offset == Int.MAX_VALUE) move(visible.copy(offset = sp.topOffset))
-                    if (!previewing) {
-                        if (sp.settled && visible.offset != sp.topOffset) {
-                            onProgress(visible.copy(offset = sp.topOffset))
-                        }
-                        entry.source?.let { source ->
-                            val pct = (((visible.chapter + sp.chapterFraction) / book.chapters.size) * 100).roundToInt()
-                            liveScroll.pendingSave = SourcePosition(visible.chapter.toUInt(), source.sourceOffset(sp.topOffset)) to pct
-                            if (sp.settled) {
-                                flushPendingProgress(false)
+                            }
+                            if (!sp.isUserScroll) {
+                                val existing = scrollHighWater[visible.chapter] ?: 0
+                                scrollHighWater[visible.chapter] = maxOf(existing, sp.topOffset)
                             } else {
-                                scrollSaveSeq++
+                                lastInteractionRef[0] = System.currentTimeMillis()
+                                val hw = scrollHighWater[visible.chapter] ?: sp.topOffset
+                                val targetEnd = if (sp.atBottom) sp.bottomOffset else sp.topOffset
+                                if (targetEnd > hw) {
+                                    charsRead += countChapterCharsInRange(
+                                        entry,
+                                        hw,
+                                        targetEnd,
+                                        book.language == BookLanguage.Korean,
+                                    )
+                                    scrollHighWater[visible.chapter] = targetEnd
+                                }
+                                if (sp.settled && charsRead - lastFlushedChars >= 80) {
+                                    flushSession(false)
+                                }
                             }
                         }
-                        if (!sp.isUserScroll) {
-                            val existing = scrollHighWater[visible.chapter] ?: 0
-                            scrollHighWater[visible.chapter] = maxOf(existing, sp.topOffset)
-                        } else {
-                            lastInteractionRef[0] = System.currentTimeMillis()
-                            val hw = scrollHighWater[visible.chapter] ?: sp.topOffset
-                            val targetEnd = if (sp.atBottom) sp.bottomOffset else sp.topOffset
-                            if (targetEnd > hw) {
-                                charsRead += countChapterCharsInRange(
-                                    entry,
-                                    hw,
-                                    targetEnd,
-                                    book.language == BookLanguage.Korean,
-                                )
-                                scrollHighWater[visible.chapter] = targetEnd
-                            }
-                            if (sp.settled && charsRead - lastFlushedChars >= 80) {
-                                flushSession(false)
-                            }
-                        }
-                    }
-                },
-                onChapterAdvance = handleChapterAdvance,
-                onScrollInteraction = { lastInteractionRef[0] = System.currentTimeMillis() },
-                hasPreviousChapter = visible.chapter > 0,
-                hasNextChapter = visible.chapter < book.chapters.lastIndex,
-                onWordTap = { tapped ->
-                    if (tapped.text.isNotBlank()) {
-                        pendingLookupJob?.cancel()
-                        selectedText = tapped.text
-                        selectionPosition = visible.copy(offset = tapped.offset)
-                        selectionEnd = tapped.endOffset
-                        val cached = cachedLookup(tapped.text)
-                        if (cached != null) {
-                            preloadedLookup = tapped.text to cached
-                            panel = ReaderPanel.Lookup
-                        } else {
-                            // Resolve the fast Rust mmap lookup before mounting the sheet so its
-                            // measured height is known on frame 0 (no mid-animation height snap).
-                            pendingLookupJob = lookupScope.launch {
-                                val results = lookupWord(tapped.text)
+                    },
+                    onChapterAdvance = handleChapterAdvance,
+                    onScrollInteraction = { lastInteractionRef[0] = System.currentTimeMillis() },
+                    hasPreviousChapter = visible.chapter > 0,
+                    hasNextChapter = visible.chapter < book.chapters.lastIndex,
+                    lookupPerformance = lookupPerformance,
+                    onWordTap = { tapped, performanceId ->
+                        if (tapped.text.isNotBlank()) {
+                            pendingLookupJob?.cancel()
+                            val location = visible.copy(offset = tapped.offset)
+                            fun showLookup(results: List<DictionaryLookupGroup>) {
+                                performanceId?.let { lookupPerformance.mark(it, "ready") }
+                                lookupPerformanceId = performanceId
+                                selectedText = tapped.text
+                                selectionPosition = location
+                                selectionEnd = tapped.endOffset
                                 preloadedLookup = tapped.text to results
                                 panel = ReaderPanel.Lookup
                             }
-                        }
-                    }
-                },
-                onSelection = { selection ->
-                    if (selection.text.isNotBlank()) {
-                        selectedText = selection.text
-                        selectionPosition = visible.copy(offset = selection.offset)
-                        selectionEnd = selection.endOffset
-                        panel = ReaderPanel.Selection
-                    }
-                },
-                onBlankTap = toggleControls.takeIf { tapToToggle || fullscreen },
-                onPageSwipe = { forward -> (if (forward) next else previous)?.let(turnPage) },
-                modifier = Modifier.semantics {
-                    if (tapToToggle || fullscreen) {
-                        customActions = listOf(CustomAccessibilityAction(
-                            if (fullscreen) "Show reading controls" else "Hide reading controls",
-                        ) {
-                            toggleControls()
-                            true
-                        })
-                    }
-                },
-                chapterReady = isPageReady,
-                nextChapter = prefetchedNext,
-                loading = {
-                    if (native != null) Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                        val failure = currentChapter?.error
-                        if (failure == null) CircularProgressIndicator(Modifier.semantics { contentDescription = "Loading chapter" })
-                        else Column(Modifier.padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                            Text(failure, color = p.red)
-                            TextButton(onClick = { retryChapter++ }) { Text("Retry") }
-                        }
-                    }
-                }
-            )
-            SlidingReaderControls(slide, fullscreen, overlayControls, towardTop = false) {
-                HorizontalDivider(color = p.border.copy(alpha = 0.6f))
-                if (liveAudioActive) {
-                    LivePlaybackControls(
-                        state = liveAudio,
-                        onPrevious = ReadAloudEngine::previousSentence,
-                        onPlayPause = ReadAloudEngine::togglePlayPause,
-                        onNext = ReadAloudEngine::nextSentence,
-                        onSettings = { panel = ReaderPanel.Playback },
-                        onStop = ReadAloudEngine::stop,
-                    )
-                } else if (spoken != null) {
-                    PreviewPlaybackControls(
-                        playing = playing,
-                        hasPrevious = playbackIndex > 0,
-                        hasNext = playbackIndex < sentences.lastIndex,
-                        onPrevious = { beginPlaybackAt(playbackIndex - 1) },
-                        onPlayPause = {
-                            if (!playing) beginPlaybackAt(playbackIndex)
-                            playing = !playing
-                        },
-                        onNext = { beginPlaybackAt(playbackIndex + 1) },
-                        onSettings = { panel = ReaderPanel.Playback },
-                        onStop = clearPeek,
-                    )
-                }
-                Row(
-                    Modifier.fillMaxWidth().padding(horizontal = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(3.dp),
-                ) {
-                    GlyphButton(Glyph.Previous, if (isContinuous) "Scroll up" else "Previous page", enabled = previous != null) { stepViewport(false) }
-                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                            Text("Chapter ${visible.chapter + 1} of ${book.chapters.size}", color = p.muted, style = MaterialTheme.typography.bodySmall)
-                            if (isContinuous) {
-                                Text(
-                                    "Scroll · $scrollPercent%",
-                                    color = p.accentText,
-                                    style = MaterialTheme.typography.labelSmall,
-                                )
+                            val cached = cachedLookup(tapped.text)
+                            if (cached != null) {
+                                showLookup(cached)
                             } else {
-                                page?.let {
-                                    val label = if (it.firstIndex == it.lastIndex) {
-                                        "Page ${it.firstIndex + 1} of ${it.count}"
-                                    } else {
-                                        "Pages ${it.firstIndex + 1}–${it.lastIndex + 1} of ${it.count}"
-                                    }
-                                    Text(label, color = p.accentText, style = MaterialTheme.typography.labelSmall)
+                                // Bring the fitted sheet and the result highlight into view together.
+                                pendingLookupJob = lookupScope.launch {
+                                    showLookup(lookupWord(tapped.text))
                                 }
                             }
                         }
-                        ProgressLine(progress, p.accent, Modifier.fillMaxWidth())
+                    },
+                    onSelection = { selection ->
+                        if (selection.text.isNotBlank()) {
+                            selectedText = selection.text
+                            selectionPosition = visible.copy(offset = selection.offset)
+                            selectionEnd = selection.endOffset
+                            panel = ReaderPanel.Selection
+                        }
+                    },
+                    onBlankTap = toggleControls.takeIf { tapToToggle || fullscreen },
+                    onPageSwipe = { forward -> (if (forward) next else previous)?.let(turnPage) },
+                    modifier = Modifier.semantics {
+                        if (tapToToggle || fullscreen) {
+                            customActions = listOf(CustomAccessibilityAction(
+                                if (fullscreen) "Show reading controls" else "Hide reading controls",
+                            ) {
+                                toggleControls()
+                                true
+                            })
+                        }
+                    },
+                    chapterReady = isPageReady,
+                    nextChapter = prefetchedNext,
+                    loading = {
+                        if (native != null) Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                            val failure = currentChapter?.error
+                            if (failure == null) CircularProgressIndicator(Modifier.semantics { contentDescription = "Loading chapter" })
+                            else Column(Modifier.padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                                Text(failure, color = p.red)
+                                TextButton(onClick = { retryChapter++ }) { Text("Retry") }
+                            }
+                        }
                     }
-                    GlyphButton(Glyph.Next, if (isContinuous) "Scroll down" else "Next page", enabled = next != null) { stepViewport(true) }
+                )
+                SlidingReaderControls(slide, fullscreen, overlayControls, towardTop = false) {
+                    HorizontalDivider(color = p.border.copy(alpha = 0.6f))
+                    if (liveAudioActive) {
+                        LivePlaybackControls(
+                            state = liveAudio,
+                            onPrevious = ReadAloudEngine::previousSentence,
+                            onPlayPause = ReadAloudEngine::togglePlayPause,
+                            onNext = ReadAloudEngine::nextSentence,
+                            onSettings = { panel = ReaderPanel.Playback },
+                            onStop = ReadAloudEngine::stop,
+                        )
+                    } else if (spoken != null) {
+                        PreviewPlaybackControls(
+                            playing = playing,
+                            hasPrevious = playbackIndex > 0,
+                            hasNext = playbackIndex < sentences.lastIndex,
+                            onPrevious = { beginPlaybackAt(playbackIndex - 1) },
+                            onPlayPause = {
+                                if (!playing) beginPlaybackAt(playbackIndex)
+                                playing = !playing
+                            },
+                            onNext = { beginPlaybackAt(playbackIndex + 1) },
+                            onSettings = { panel = ReaderPanel.Playback },
+                            onStop = clearPeek,
+                        )
+                    }
+                    Row(
+                        Modifier.fillMaxWidth().padding(horizontal = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(3.dp),
+                    ) {
+                        GlyphButton(Glyph.Previous, if (isContinuous) "Scroll up" else "Previous page", enabled = previous != null) { stepViewport(false) }
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                Text("Chapter ${visible.chapter + 1} of ${book.chapters.size}", color = p.muted, style = MaterialTheme.typography.bodySmall)
+                                if (isContinuous) {
+                                    Text(
+                                        "Scroll · $scrollPercent%",
+                                        color = p.accentText,
+                                        style = MaterialTheme.typography.labelSmall,
+                                    )
+                                } else {
+                                    page?.let {
+                                        val label = if (it.firstIndex == it.lastIndex) {
+                                            "Page ${it.firstIndex + 1} of ${it.count}"
+                                        } else {
+                                            "Pages ${it.firstIndex + 1}–${it.lastIndex + 1} of ${it.count}"
+                                        }
+                                        Text(label, color = p.accentText, style = MaterialTheme.typography.labelSmall)
+                                    }
+                                }
+                            }
+                            ProgressLine(progress, p.accent, Modifier.fillMaxWidth())
+                        }
+                        GlyphButton(Glyph.Next, if (isContinuous) "Scroll down" else "Next page", enabled = next != null) { stepViewport(true) }
+                    }
+                }
+            },
+        ) { children, constraints ->
+            val (toolbar, viewport, progressBar) = children
+            val barConstraints = constraints.copy(minHeight = 0)
+            val top = toolbar.measure(barConstraints)
+            val bottom = progressBar.measure(barConstraints)
+            val pageTop = if (overlayControls) 0 else top.height
+            val pageBottom = if (overlayControls) 0 else bottom.height
+            val pageHeight = (constraints.maxHeight - pageTop - pageBottom).coerceAtLeast(0)
+            val pageView = viewport.measure(Constraints.fixed(constraints.maxWidth, pageHeight))
+            layout(constraints.maxWidth, constraints.maxHeight) {
+                pageView.placeRelative(0, pageTop)
+                top.placeRelative(0, 0, zIndex = 1f)
+                bottom.placeRelative(0, constraints.maxHeight - bottom.height, zIndex = 1f)
+            }
+        }
+
+        if (lookupOpen || lookupPrepared) {
+            val retained = preloadedLookup?.takeIf { it.first == selectedText }?.second
+            val groups = if (lookupOpen) {
+                val syncLookup = remember(selectedText, retained) { retained ?: cachedLookup(selectedText) }
+                val lookupResults by produceState(syncLookup, selectedText) {
+                    if (syncLookup != null) {
+                        value = syncLookup
+                    } else {
+                        val fetched = lookupWord(selectedText)
+                        preloadedLookup = selectedText to fetched
+                        value = fetched
+                    }
+                }
+                syncLookup ?: lookupResults
+            } else {
+                retained
+            }
+            val tools: (() -> Unit)? = selectionPosition?.let { location ->
+                {
+                    groups?.firstOrNull()?.term?.let { primaryTerm ->
+                        selectedText = primaryTerm
+                        selectionEnd = location.offset + primaryTerm.length
+                    }
+                    panel = ReaderPanel.Selection
                 }
             }
-        },
-    ) { children, constraints ->
-        val (toolbar, viewport, progressBar) = children
-        val barConstraints = constraints.copy(minHeight = 0)
-        val top = toolbar.measure(barConstraints)
-        val bottom = progressBar.measure(barConstraints)
-        val pageTop = if (overlayControls) 0 else top.height
-        val pageBottom = if (overlayControls) 0 else bottom.height
-        val pageHeight = (constraints.maxHeight - pageTop - pageBottom).coerceAtLeast(0)
-        val pageView = viewport.measure(Constraints.fixed(constraints.maxWidth, pageHeight))
-        layout(constraints.maxWidth, constraints.maxHeight) {
-            pageView.placeRelative(0, pageTop)
-            top.placeRelative(0, 0, zIndex = 1f)
-            bottom.placeRelative(0, constraints.maxHeight - bottom.height, zIndex = 1f)
+            ReaderLookupSheet(
+                visible = lookupOpen,
+                groups = groups,
+                selectedText = selectedText,
+                language = book.language,
+                sample = native == null,
+                knownWords = knownWords,
+                hasDictionaries = hasDictionaries,
+                vocabVersion = vocabVersion,
+                knowledgeStatus = wordKnowledgeStatus,
+                onMarkKnown = onSetWordKnown,
+                isName = isName,
+                onToggleName = onToggleName,
+                onSampleMarkKnown = onKnownWord,
+                onAnki = { word, meaning -> openAnkiCard(word, meaning, ReaderPanel.Lookup) },
+                onTools = tools,
+                performance = lookupPerformance,
+                performanceId = lookupPerformanceId.takeIf { lookupOpen },
+                onDismiss = {
+                    lookupPerformance.cancel()
+                    lookupPerformanceId = null
+                    dismissPanel()
+                },
+            )
         }
     }
 
     val activePanel = panel ?: return
-    val isLookupPanel = activePanel == ReaderPanel.Lookup
-    val maxLookupHeight = (LocalConfiguration.current.screenHeightDp.dp * 0.50f).coerceIn(260.dp, 460.dp)
-    androidx.compose.runtime.key(isLookupPanel) {
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = isLookupPanel)
-    ModalBottomSheet(
-        onDismissRequest = { pendingContents = null; panel = null },
-        sheetState = sheetState,
-    ) {
+    if (activePanel == ReaderPanel.Lookup) return
+    ModalBottomSheet(onDismissRequest = dismissPanel, sheetState = rememberModalBottomSheetState()) {
         when (activePanel) {
             ReaderPanel.Contents -> {
                 ReaderContents(book, native, position.chapter, contentsError) { chapter, fragment ->
@@ -994,15 +1062,9 @@ internal fun ReaderScreen(
             }
             else -> Unit
         }
-        val columnModifier = if (activePanel == ReaderPanel.Lookup) {
-            Modifier.fillMaxWidth().heightIn(max = maxLookupHeight).verticalScroll(rememberScrollState())
-                .padding(start = 22.dp, end = 22.dp, bottom = 22.dp)
-        } else {
-            Modifier.fillMaxWidth().verticalScroll(rememberScrollState())
-                .padding(start = 22.dp, end = 22.dp, bottom = 22.dp)
-        }
         Column(
-            columnModifier,
+            Modifier.fillMaxWidth().verticalScroll(rememberScrollState())
+                .padding(start = 22.dp, end = 22.dp, bottom = 22.dp),
             verticalArrangement = Arrangement.spacedBy(9.dp),
         ) {
             if (activePanel in listOf(ReaderPanel.Novel, ReaderPanel.Backlog, ReaderPanel.Translation) ||
@@ -1095,6 +1157,8 @@ internal fun ReaderScreen(
                     SectionHeading("Selected text")
                     Text(selectedText, color = p.muted)
                     ActionRow("Look up selection", glyph = Glyph.Search) {
+                        lookupPerformance.cancel()
+                        lookupPerformanceId = null
                         val cached = cachedLookup(selectedText)
                         if (cached != null) {
                             preloadedLookup = selectedText to cached
@@ -1152,185 +1216,7 @@ internal fun ReaderScreen(
                         }
                     }
                 }
-                ReaderPanel.Lookup -> {
-                    val syncLookup = remember(selectedText, preloadedLookup) {
-                        preloadedLookup?.takeIf { it.first == selectedText }?.second ?: cachedLookup(selectedText)
-                    }
-                    val lookupResults by produceState(syncLookup, selectedText) {
-                        if (syncLookup != null) {
-                            value = syncLookup
-                        } else {
-                            val fetched = lookupWord(selectedText)
-                            preloadedLookup = selectedText to fetched
-                            value = fetched
-                        }
-                    }
-                    val groups = syncLookup ?: lookupResults
-                    val primaryTerm = groups?.firstOrNull()?.term
-                    SectionHeading("Dictionary", if (selectionPosition != null) "Tools" else null) {
-                        if (primaryTerm != null && selectionPosition != null) {
-                            selectedText = primaryTerm
-                            selectionEnd = selectionPosition!!.offset + primaryTerm.length
-                        }
-                        panel = ReaderPanel.Selection
-                    }
-                    when {
-                        groups == null -> Text("Looking up…", color = p.muted)
-                        groups.isNotEmpty() -> {
-                            val isKorean = book.language == BookLanguage.Korean
-                            groups.forEach { group ->
-                                val status = remember(group.term, isKorean, vocabVersion) {
-                                    wordKnowledgeStatus(group.term, isKorean)
-                                }
-                                val isKnown = status == WordKnowledgeStatus.KNOWN_LISTED ||
-                                    status == WordKnowledgeStatus.ANKI_YOUNG ||
-                                    status == WordKnowledgeStatus.ANKI_MATURE
-                                val badges = remember(group.term, isKorean) {
-                                    wordLevelBadges(group.term, isKorean)
-                                }
-                                val meaningSummary = remember(group) {
-                                    buildString {
-                                        if (group.readings.isNotEmpty()) {
-                                            append(group.readings.joinToString(" · "))
-                                            append("\n")
-                                        }
-                                        val firstGlosses = group.senses.firstOrNull()?.glosses?.take(3).orEmpty()
-                                        append(firstGlosses.joinToString("; "))
-                                    }.trim()
-                                }
-                                Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                                    Row(
-                                        Modifier.fillMaxWidth(),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                    ) {
-                                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
-                                            Row(
-                                                verticalAlignment = Alignment.CenterVertically,
-                                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                            ) {
-                                                Text(group.term, style = MaterialTheme.typography.titleMedium)
-                                                if (group.readings.isNotEmpty()) {
-                                                    if (!isKorean) {
-                                                        val colored = remember(group.term, group.readings, p) {
-                                                            toneColoredReadings(group.readings, group.term, p)
-                                                        }
-                                                        Text(colored, style = MaterialTheme.typography.bodyMedium)
-                                                    } else {
-                                                        Text(
-                                                            group.readings.joinToString(" · "),
-                                                            style = MaterialTheme.typography.bodyMedium,
-                                                            color = p.accentText,
-                                                        )
-                                                    }
-                                                }
-                                            }
-                                            if (group.trace.isNotEmpty()) {
-                                                Text(
-                                                    group.trace.joinToString(" · "),
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    color = p.muted,
-                                                )
-                                            }
-                                            val metaBadges = buildList {
-                                                addAll(badges)
-                                                when (status) {
-                                                    WordKnowledgeStatus.ANKI_MATURE -> add("Anki Mature")
-                                                    WordKnowledgeStatus.ANKI_YOUNG -> add("Anki Young")
-                                                    WordKnowledgeStatus.ANKI_LEARNING -> add("Anki Learning")
-                                                    WordKnowledgeStatus.ANKI_NEW -> add("Anki New")
-                                                    else -> Unit
-                                                }
-                                                group.freqs.forEach { add("${it.dictionaryTitle} ${it.display}") }
-                                            }
-                                            if (metaBadges.isNotEmpty()) {
-                                                Text(
-                                                    metaBadges.joinToString(" · "),
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    color = p.tealText,
-                                                )
-                                            }
-                                        }
-                                        TextButton(
-                                            onClick = { onSetWordKnown(group.term, isKorean, !isKnown) },
-                                            contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 8.dp, vertical = 4.dp),
-                                        ) {
-                                            Text(if (isKnown) "✓ Known" else "Known?")
-                                        }
-                                        val named = remember(group.term, isKorean, vocabVersion) { isName(group.term, isKorean) }
-                                        TextButton(
-                                            onClick = { onToggleName(group.term, isKorean) },
-                                            contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 8.dp, vertical = 4.dp),
-                                        ) {
-                                            Text(if (named) "✓ Name" else "Name?")
-                                        }
-                                        TextButton(
-                                            onClick = { openAnkiCard(group.term, meaningSummary, ReaderPanel.Lookup) },
-                                            contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 8.dp, vertical = 4.dp),
-                                        ) {
-                                            Text("+ Anki")
-                                        }
-                                    }
-                                    group.senses.forEach { sense ->
-                                        val header = listOf(sense.dictionaryTitle, sense.tags)
-                                            .filter { it.isNotBlank() }
-                                            .joinToString(" · ")
-                                        Text(header, style = MaterialTheme.typography.labelSmall, color = p.muted)
-                                        sense.glosses.forEach { gloss ->
-                                            Text("• $gloss", style = MaterialTheme.typography.bodyMedium)
-                                        }
-                                    }
-                                }
-                                HorizontalDivider(color = p.border)
-                            }
-                        }
-                        native == null -> {
-                            Text(selectedText.take(16), style = MaterialTheme.typography.titleMedium)
-                            val entries = PreviewWords.filter { it.language == book.language && selectedText.contains(it.term) }
-                            entries.forEach { word ->
-                                val known = word.id in knownWords
-                                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                                    Text("${word.term} · ${word.gloss}", Modifier.weight(1f))
-                                    TextButton(onClick = { onKnownWord(word, !known) }) { Text(if (known) "Known" else "Mark known") }
-                                }
-                            }
-                            if (entries.isEmpty()) Text("No entry in the sample dictionary", color = p.muted)
-                        }
-                        else -> {
-                            val isKorean = book.language == BookLanguage.Korean
-                            val cleanWord = selectedText.trim().take(16)
-                            val status = remember(cleanWord, isKorean, vocabVersion) {
-                                wordKnowledgeStatus(cleanWord, isKorean)
-                            }
-                            val isKnown = status == WordKnowledgeStatus.KNOWN_LISTED ||
-                                status == WordKnowledgeStatus.ANKI_YOUNG ||
-                                status == WordKnowledgeStatus.ANKI_MATURE
-                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                                Text(cleanWord, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
-                                if (cleanWord.isNotEmpty()) {
-                                    TextButton(onClick = { onSetWordKnown(cleanWord, isKorean, !isKnown) }) {
-                                        Text(if (isKnown) "✓ Known" else "Mark known")
-                                    }
-                                    val named = remember(cleanWord, isKorean, vocabVersion) { isName(cleanWord, isKorean) }
-                                    TextButton(onClick = { onToggleName(cleanWord, isKorean) }) {
-                                        Text(if (named) "✓ Name" else "Name?")
-                                    }
-                                    TextButton(onClick = { openAnkiCard(cleanWord, "", ReaderPanel.Lookup) }) {
-                                        Text("+ Anki")
-                                    }
-                                }
-                            }
-                            Text(
-                                if (!hasDictionaries) {
-                                    "No Yomitan dictionaries installed yet. Import a .zip dictionary in Settings → Dictionaries."
-                                } else {
-                                    "No matching entry in enabled dictionaries."
-                                },
-                                color = p.muted,
-                            )
-                        }
-                    }
-                }
+                ReaderPanel.Lookup -> Unit
                 ReaderPanel.SavedItems -> {
                     ReaderSavedItemsList(book, saved, savedQuery, { savedQuery = it }) {
                         activeItemId = it.id
@@ -1462,7 +1348,6 @@ internal fun ReaderScreen(
             }
         }
     }
-    }
 }
 
 @Composable
@@ -1532,48 +1417,6 @@ internal fun countChapterCharsInRange(
         }
     }
     return counted
-}
-
-private fun toneColoredReadings(
-    readings: List<String>,
-    headword: String,
-    palette: YeduPalette,
-): AnnotatedString = buildAnnotatedString {
-    readings.forEachIndexed { idx, reading ->
-        if (idx > 0) {
-            pushStyle(SpanStyle(color = palette.muted))
-            append(" · ")
-            pop()
-        }
-        val spans = pinyinToneSpans(reading, headword)
-        if (spans.isEmpty()) {
-            pushStyle(SpanStyle(color = palette.accentText))
-            append(reading)
-            pop()
-        } else {
-            var cursor = 0
-            for (span in spans) {
-                val start = span.start.toInt().coerceIn(cursor, reading.length)
-                val end = span.end.toInt().coerceIn(start, reading.length)
-                if (start > cursor) {
-                    pushStyle(SpanStyle(color = palette.muted))
-                    append(reading.substring(cursor, start))
-                    pop()
-                }
-                if (end > start) {
-                    pushStyle(SpanStyle(color = palette.toneColor(span.tone.toInt())))
-                    append(reading.substring(start, end))
-                    pop()
-                }
-                cursor = end
-            }
-            if (cursor < reading.length) {
-                pushStyle(SpanStyle(color = palette.muted))
-                append(reading.substring(cursor))
-                pop()
-            }
-        }
-    }
 }
 
 private fun extractSurroundingSentence(chapter: ReaderChapter, offset: Int): String {
