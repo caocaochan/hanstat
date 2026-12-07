@@ -5,6 +5,7 @@ import android.util.LruCache
 import io.github.caocaochan.hanstat.readerbridge.DictInfo
 import io.github.caocaochan.hanstat.readerbridge.DictLookupGroup
 import io.github.caocaochan.hanstat.readerbridge.DictionaryEngine
+import io.github.caocaochan.hanstat.readerbridge.GlossLine
 import io.github.caocaochan.hanstat.readerbridge.VocabMatcher
 import java.io.File
 import java.io.InputStream
@@ -37,8 +38,11 @@ internal data class DictionarySense(
     val dictionaryTitle: String,
     val reading: String,
     val tags: String,
+    /** Plain lines, for Anki and text uses. */
     val glosses: List<String>,
     val score: Int,
+    /** The glossary with its look, for the popup. */
+    val lines: List<GlossLine> = emptyList(),
 )
 
 internal data class DictionaryFreqBadge(
@@ -177,7 +181,7 @@ internal class YomitanDictionaryStore(
         readings = readings,
         freqs = freqs.map { DictionaryFreqBadge(it.dictionaryTitle, it.display, it.value) },
         senses = senses.map {
-            DictionarySense(it.dictionaryId, it.dictionaryTitle, it.reading, it.tags, it.glosses, it.score)
+            DictionarySense(it.dictionaryId, it.dictionaryTitle, it.reading, it.tags, it.glosses, it.score, it.lines)
         },
     )
 }

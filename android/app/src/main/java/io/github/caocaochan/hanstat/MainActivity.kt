@@ -294,8 +294,8 @@ private fun YeduApp(
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) offlineLibrary.select(uri)
     }
-    val dictPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null) offlineLibrary.importDictionary(uri)
+    val dictPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+        offlineLibrary.importDictionaries(uris)
     }
     LaunchedEffect(offlineLibrary.addedBook) {
         val added = offlineLibrary.addedBook ?: return@LaunchedEffect

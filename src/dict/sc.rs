@@ -44,9 +44,14 @@ fn safe_name(s: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 
-/// A structured-content `style` object as CSS declarations.
-fn style(v: &Value, out: &mut String) {
+/// A structured-content `style` object as CSS declarations. A `span` with a
+/// background of its own (a part-of-speech or level badge, as 한국어기초사전
+/// writes them) is an inline block, so the reader draws its box as a chip.
+fn style(v: &Value, span: bool, out: &mut String) {
     let Some(o) = v.as_object() else { return };
+    if span && o.contains_key("backgroundColor") && !o.contains_key("display") {
+        out.push_str("display:inline-block;");
+    }
     for (k, val) in o {
         let value = match val {
             Value::String(s) => s.clone(),
@@ -66,7 +71,7 @@ fn style(v: &Value, out: &mut String) {
     }
 }
 
-fn attrs(o: &serde_json::Map<String, Value>, out: &mut String) {
+fn attrs(o: &serde_json::Map<String, Value>, span: bool, out: &mut String) {
     if let Some(d) = o.get("data").and_then(|d| d.as_object()) {
         for (k, v) in d {
             if let Some(v) = v.as_str()
@@ -87,7 +92,7 @@ fn attrs(o: &serde_json::Map<String, Value>, out: &mut String) {
     }
     if let Some(s) = o.get("style") {
         let mut css = String::new();
-        style(s, &mut css);
+        style(s, span, &mut css);
         if !css.is_empty() {
             out.push_str(" style=\"");
             escape(&css, out);
@@ -134,7 +139,7 @@ fn img(o: &serde_json::Map<String, Value>, out: &mut String) {
 
 fn container(t: &str, o: &serde_json::Map<String, Value>, out: &mut String) {
     let _ = write!(out, "<{t} class=\"gloss-sc-{t}\"");
-    attrs(o, out);
+    attrs(o, t == "span", out);
     if t == "details" && o.get("open").and_then(|v| v.as_bool()) == Some(true) {
         out.push_str(" open");
     }
@@ -169,7 +174,7 @@ fn content(v: &Value, out: &mut String) {
                         out.push_str("<a href=\"");
                         escape(href, out);
                         out.push('"');
-                        attrs(o, out);
+                        attrs(o, false, out);
                         out.push('>');
                         if let Some(c) = o.get("content") {
                             content(c, out);
@@ -184,7 +189,7 @@ fn content(v: &Value, out: &mut String) {
                         // Short plain items (CC-CEDICT senses) on one line, as
                         // Yomitan's compact glossaries: "to speak; to say; talk".
                         out.push_str("<span class=\"gloss-sc-list\"");
-                        attrs(o, out);
+                        attrs(o, false, out);
                         out.push('>');
                         for (i, li) in items.into_iter().enumerate() {
                             // A classifier (CL: 個) starts a line of its own.

@@ -2,13 +2,20 @@ package io.github.caocaochan.hanstat
 
 import android.content.Context
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -28,9 +35,12 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
@@ -80,8 +90,106 @@ internal val ReaderLayoutSaver = listSaver<ReaderLayout, Any>(
     },
 )
 
-internal enum class ReaderTheme(val title: String) {
-    FollowApp("Follow app"), Paper("Paper"), DarkPaper("Paper (dark)"), Custom("Custom"),
+/**
+ * A built-in theme's colours, as the desktop reader has them (`src/reader/theme.rs` `THEMES`):
+ * `page, desk, bar, ink, text, subtle, muted, accent, yellow, cyan, red, orange`, then the word
+ * colours (unseen, new, learning, young, mature). Palette colours are used as published, never
+ * adjusted for contrast. `tests/android_reader_themes.rs` checks this table against the desktop's.
+ */
+internal class ReaderColors(c: IntArray, w: IntArray) {
+    val page = rgb(c[0])
+    val desk = rgb(c[1])
+    val bar = rgb(c[2])
+    val ink = rgb(c[3])
+    val text = rgb(c[4])
+    val subtle = rgb(c[5])
+    val muted = rgb(c[6])
+    val accent = rgb(c[7])
+    val yellow = rgb(c[8])
+    val cyan = rgb(c[9])
+    val red = rgb(c[10])
+    val orange = rgb(c[11])
+    val words = w.map(::rgb)
+
+    private companion object {
+        fun rgb(x: Int) = Color(0xFF000000.toInt() or x)
+    }
+}
+
+/**
+ * Follow app, the desktop reader's built-in themes (light first, then dark, as its chooser lists
+ * them), then Custom. Saved by enum name; [id] is the desktop's theme id for LAN sync.
+ */
+internal enum class ReaderTheme(
+    val title: String,
+    val id: String? = null,
+    val dark: Boolean = false,
+    c: IntArray? = null,
+    w: IntArray? = null,
+) {
+    FollowApp("Follow app"),
+    SolarizedLight("Solarized Light", "solarized-light", false,
+        intArrayOf(0xfdf6e3, 0xeee8d5, 0xeee8d5, 0x657b83, 0x586e75, 0x657b83, 0x93a1a1, 0x268bd2, 0xb58900, 0x2aa198, 0xdc322f, 0xcb4b16),
+        intArrayOf(0xdc322f, 0x268bd2, 0xb58900, 0x2aa198, 0x859900)),
+    Ecru("Ecru", "ecru", false,
+        intArrayOf(0xf7f6eb, 0xf7f6eb, 0xf7f6eb, 0x20201f, 0x20201f, 0x63625e, 0xa5a59d, 0x979797, 0xf0b400, 0x2a9d9d, 0xcf222e, 0xbc4c00),
+        intArrayOf(0xcf222e, 0x1f6feb, 0xf0b400, 0x2a9d9d, 0x1a7f37)),
+    Paper("Paper", "paper", false,
+        intArrayOf(0xfdfdfc, 0xe6e6e3, 0xf1f1ef, 0x1b1b1b, 0x3a3a3a, 0x5c5c5c, 0x8c8c8c, 0x1f6feb, 0xf0b400, 0x2a9d9d, 0xcf222e, 0xbc4c00),
+        intArrayOf(0xcf222e, 0x1f6feb, 0xf0b400, 0x2a9d9d, 0x1a7f37)),
+    CatppuccinLatte("Catppuccin Latte", "catppuccin-latte", false,
+        intArrayOf(0xeff1f5, 0xdce0e8, 0xe6e9ef, 0x4c4f69, 0x4c4f69, 0x5c5f77, 0x8c8fa1, 0x1e66f5, 0xdf8e1d, 0x179299, 0xd20f39, 0xfe640b),
+        intArrayOf(0xd20f39, 0x1e66f5, 0xdf8e1d, 0x179299, 0x40a02b)),
+    RosePineDawn("Rosé Pine Dawn", "rose-pine-dawn", false,
+        intArrayOf(0xfaf4ed, 0xf2e9e1, 0xf2e9e1, 0x464261, 0x464261, 0x797593, 0x9893a5, 0x286983, 0xea9d34, 0x56949f, 0xb4637a, 0xd7827e),
+        intArrayOf(0xb4637a, 0x907aa9, 0xea9d34, 0x56949f, 0x286983)),
+    GruvboxLight("Gruvbox Light", "gruvbox-light", false,
+        intArrayOf(0xfbf1c7, 0xebdbb2, 0xf2e5bc, 0x3c3836, 0x3c3836, 0x665c54, 0x928374, 0x076678, 0xd79921, 0x689d6a, 0x9d0006, 0xaf3a03),
+        intArrayOf(0x9d0006, 0x076678, 0xd79921, 0x689d6a, 0x79740e)),
+    DarkPaper("Paper (dark)", "paper-dark", true,
+        intArrayOf(0x2c1f1b, 0x211713, 0x3d3324, 0xede6d3, 0xede6d3, 0xc4b8a5, 0xae9d87, 0xd4ad75, 0xc19753, 0xa9b5a0, 0xd78a80, 0xd3956d),
+        intArrayOf(0xd78a80, 0x9fb3c1, 0xc19753, 0x8db8ad, 0xb2b988)),
+    SolarizedDark("Solarized Dark", "solarized-dark", true,
+        intArrayOf(0x002b36, 0x073642, 0x073642, 0x839496, 0x93a1a1, 0x839496, 0x586e75, 0x268bd2, 0xb58900, 0x2aa198, 0xdc322f, 0xcb4b16),
+        intArrayOf(0xdc322f, 0x268bd2, 0xb58900, 0x2aa198, 0x859900)),
+    CatppuccinFrappe("Catppuccin Frappé", "catppuccin-frappe", true,
+        intArrayOf(0x303446, 0x232634, 0x292c3c, 0xc6d0f5, 0xc6d0f5, 0xb5bfe2, 0x838ba7, 0x8caaee, 0xe5c890, 0x81c8be, 0xe78284, 0xef9f76),
+        intArrayOf(0xe78284, 0x8caaee, 0xe5c890, 0x81c8be, 0xa6d189)),
+    CatppuccinMacchiato("Catppuccin Macchiato", "catppuccin-macchiato", true,
+        intArrayOf(0x24273a, 0x181926, 0x1e2030, 0xcad3f5, 0xcad3f5, 0xb8c0e0, 0x8087a2, 0x8aadf4, 0xeed49f, 0x8bd5ca, 0xed8796, 0xf5a97f),
+        intArrayOf(0xed8796, 0x8aadf4, 0xeed49f, 0x8bd5ca, 0xa6da95)),
+    CatppuccinMocha("Catppuccin Mocha", "catppuccin-mocha", true,
+        intArrayOf(0x1e1e2e, 0x11111b, 0x181825, 0xcdd6f4, 0xcdd6f4, 0xbac2de, 0x7f849c, 0x89b4fa, 0xf9e2af, 0x94e2d5, 0xf38ba8, 0xfab387),
+        intArrayOf(0xf38ba8, 0x89b4fa, 0xf9e2af, 0x94e2d5, 0xa6e3a1)),
+    RosePine("Rosé Pine", "rose-pine", true,
+        intArrayOf(0x191724, 0x1f1d2e, 0x1f1d2e, 0xe0def4, 0xe0def4, 0x908caa, 0x6e6a86, 0xc4a7e7, 0xf6c177, 0x9ccfd8, 0xeb6f92, 0xebbcba),
+        intArrayOf(0xeb6f92, 0xc4a7e7, 0xf6c177, 0x9ccfd8, 0x31748f)),
+    RosePineMoon("Rosé Pine Moon", "rose-pine-moon", true,
+        intArrayOf(0x232136, 0x2a273f, 0x2a273f, 0xe0def4, 0xe0def4, 0x908caa, 0x6e6a86, 0xc4a7e7, 0xf6c177, 0x9ccfd8, 0xeb6f92, 0xea9a97),
+        intArrayOf(0xeb6f92, 0xc4a7e7, 0xf6c177, 0x9ccfd8, 0x3e8fb0)),
+    GruvboxDark("Gruvbox Dark", "gruvbox-dark", true,
+        intArrayOf(0x282828, 0x1d2021, 0x32302f, 0xebdbb2, 0xebdbb2, 0xd5c4a1, 0x928374, 0x83a598, 0xfabd2f, 0x8ec07c, 0xfb4934, 0xfe8019),
+        intArrayOf(0xfb4934, 0x83a598, 0xfabd2f, 0x8ec07c, 0xb8bb26)),
+    Nord("Nord", "nord", true,
+        intArrayOf(0x2e3440, 0x3b4252, 0x3b4252, 0xd8dee9, 0xe5e9f0, 0xd8dee9, 0x4c566a, 0x88c0d0, 0xebcb8b, 0x8fbcbb, 0xbf616a, 0xd08770),
+        intArrayOf(0xbf616a, 0x5e81ac, 0xebcb8b, 0x8fbcbb, 0xa3be8c)),
+    TokyoNight("Tokyo Night", "tokyo-night", true,
+        intArrayOf(0x1a1b26, 0x16161e, 0x16161e, 0xc0caf5, 0xc0caf5, 0xa9b1d6, 0x565f89, 0x7aa2f7, 0xe0af68, 0x7dcfff, 0xf7768e, 0xff9e64),
+        intArrayOf(0xf7768e, 0x7aa2f7, 0xe0af68, 0x73daca, 0x9ece6a)),
+    Black("Black", "black", true,
+        intArrayOf(0x000000, 0x000000, 0x111111, 0xbdbdbd, 0xc8c8c8, 0x9e9e9e, 0x6e6e6e, 0x6ea8fe, 0xe0b000, 0x4fb3b3, 0xff6b6b, 0xff9f43),
+        intArrayOf(0xff6b6b, 0x6ea8fe, 0xe0b000, 0x4fb3b3, 0x7cc46f)),
+    Custom("Custom");
+
+    /** The desktop theme's colours; null for Follow app and Custom. */
+    val colors: ReaderColors? = if (c != null && w != null) ReaderColors(c, w) else null
+
+    companion object {
+        val builtIn: List<ReaderTheme> get() = entries.filter { it.colors != null }
+
+        /** The built-in theme the desktop saves as [id], if Android has it. */
+        fun byId(id: String): ReaderTheme? = entries.firstOrNull { it.id == id && it.colors != null }
+    }
 }
 
 internal data class ReaderDisplay(
@@ -145,10 +253,10 @@ internal class ReaderDefaultsStore(context: Context) {
 
     fun saveTheme(display: ReaderDisplay) {
         val themeId = when (display.theme) {
-            ReaderTheme.Paper -> "paper"
-            ReaderTheme.DarkPaper -> "paper-dark"
             ReaderTheme.FollowApp -> null
-            ReaderTheme.Custom -> desktopThemeId()
+            // Keep the id of a custom theme received from the desktop, never a built-in's.
+            ReaderTheme.Custom -> desktopThemeId()?.takeIf { ReaderTheme.byId(it) == null }
+            else -> display.theme.id
         }
         saveTheme(display.theme, display.paper, display.ink, themeId)
     }
@@ -237,27 +345,33 @@ internal class ReaderDisplayStore(context: Context, id: String) {
     }
 }
 
-internal fun ReaderTheme.palette(app: YeduPalette, custom: String, ink: String): YeduPalette = when (this) {
-    ReaderTheme.FollowApp -> app
-    ReaderTheme.Paper -> app.copy(
-        dark = false, base = Color(0xFFFDFDFC), mantle = Color(0xFFFDFDFC),
-        text = Color(0xFF1B1B1B), muted = Color(0xFF5C5C5C), accent = Color(0xFF1F6FEB),
-        teal = Color(0xFF2A9D9D), border = Color(0xFFE6E6E3),
-    )
-    ReaderTheme.DarkPaper -> app.copy(
-        dark = true, base = Color(0xFF2C1F1B), mantle = Color(0xFF2C1F1B),
-        text = Color(0xFFEDE6D3), muted = Color(0xFFC4B8A5), accent = Color(0xFFD4AD75),
-        teal = Color(0xFFA9B5A0), border = Color(0xFF756658),
-    )
-    ReaderTheme.Custom -> {
-        val paper = parsePageColor(custom) ?: app.base
-        val text = parsePageColor(ink) ?: app.text
-        app.copy(
-            dark = paper.luminance() < 0.4f, base = paper, mantle = paper,
-            text = text, muted = lerp(paper, text, .76f), border = lerp(paper, text, .22f),
+internal fun ReaderTheme.palette(app: YeduPalette, custom: String, ink: String): YeduPalette {
+    colors?.let { c ->
+        // Desktop roles onto the reader's: secondary text (ruby, muted lines) is `subtle`,
+        // rules and the chapter-end buttons `muted`, saved passages and the sentence read
+        // aloud `cyan` (the desktop's read-aloud colour), word marks the theme's own.
+        return app.copy(
+            dark = dark, base = c.page, mantle = c.page, crust = c.desk, surface = c.bar,
+            border = c.muted, text = c.ink, muted = c.subtle, accent = c.accent,
+            teal = c.cyan, mauve = c.cyan, red = c.red, peach = c.orange, yellow = c.yellow,
+            green = c.words[4], words = c.words, onAccent = if (dark) c.desk else c.page,
         )
     }
+    return when (this) {
+        ReaderTheme.Custom -> {
+            val paper = parsePageColor(custom) ?: app.base
+            val text = parsePageColor(ink) ?: app.text
+            app.copy(
+                dark = paper.luminance() < 0.4f, base = paper, mantle = paper,
+                text = text, muted = lerp(paper, text, .76f), border = lerp(paper, text, .22f),
+                crust = lerp(paper, text, .06f), surface = lerp(paper, text, .1f),
+            )
+        }
+        else -> app
+    }
 }
+
+internal fun Color.toHex(): String = "#%06x".format(toArgb() and 0xFFFFFF)
 
 private val HexColor = Regex("#?[0-9a-fA-F]{6}")
 private fun parsePageColor(value: String): Color? {
@@ -382,8 +496,9 @@ internal fun ReaderThemePanel(
     onTheme: (ReaderTheme) -> Unit,
     onColors: (String, String) -> Unit,
     onBack: () -> Unit,
+    /** The app's own palette, for Follow app's swatch (the reader may provide its theme's). */
+    app: YeduPalette = LocalYedu.current,
 ) {
-    val app = LocalYedu.current
     val context = LocalContext.current
     val store = remember(context) { ReaderThemeStore(context) }
     var saved by remember(store) { mutableStateOf(store.all()) }
@@ -391,11 +506,14 @@ internal fun ReaderThemePanel(
     var ink by rememberSaveable { mutableStateOf(textColor) }
     var themeName by rememberSaveable { mutableStateOf("") }
     SectionHeading("Page colours", "Back", onBack)
-    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        ReaderTheme.entries.forEach { theme ->
-            FilterChip(selected == theme, { onTheme(theme) }, { Text(theme.title) })
-        }
+    val swatch: @Composable RowScope.(ReaderTheme) -> Unit = { theme ->
+        ThemeSwatch(theme, selected == theme, theme.palette(app, paper, ink)) { onTheme(theme) }
     }
+    ThemeGrid(listOf(ReaderTheme.FollowApp, ReaderTheme.Custom), swatch)
+    Text("Light", style = MaterialTheme.typography.labelLarge, color = LocalYedu.current.muted)
+    ThemeGrid(ReaderTheme.builtIn.filterNot { it.dark }, swatch)
+    Text("Dark", style = MaterialTheme.typography.labelLarge, color = LocalYedu.current.muted)
+    ThemeGrid(ReaderTheme.builtIn.filter { it.dark }, swatch)
     val palette = selected.palette(app, paper, ink)
     Column(Modifier.fillMaxWidth().background(palette.base, RoundedCornerShape(12.dp)).padding(18.dp)) {
         Text(sample, color = palette.text, style = MaterialTheme.typography.bodyLarge)
@@ -432,6 +550,46 @@ internal fun ReaderThemePanel(
                 ink = preset.ink
                 onColors(preset.paper, preset.ink)
             }
+        }
+    }
+}
+
+/** Rows of three equal tiles; a short last row keeps the tile width. */
+@Composable
+private fun ThemeGrid(themes: List<ReaderTheme>, item: @Composable RowScope.(ReaderTheme) -> Unit) {
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        for (row in themes.chunked(3)) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                for (theme in row) item(theme)
+                repeat(3 - row.size) { Spacer(Modifier.weight(1f)) }
+            }
+        }
+    }
+}
+
+/** A theme's page with its name in its ink, and dots of its link, highlight and read-aloud colours (as on the desktop). */
+@Composable
+private fun RowScope.ThemeSwatch(
+    theme: ReaderTheme,
+    selected: Boolean,
+    p: YeduPalette,
+    onClick: () -> Unit,
+) {
+    val chrome = LocalYedu.current
+    val shape = RoundedCornerShape(10.dp)
+    Column(
+        Modifier.weight(1f).clip(shape).background(p.base)
+            .border(if (selected) 2.dp else 1.dp, if (selected) chrome.accent else chrome.border, shape)
+            .selectable(selected, role = Role.RadioButton, onClick = onClick)
+            .padding(horizontal = 10.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Text(
+            theme.title, color = p.text, style = MaterialTheme.typography.labelMedium,
+            minLines = 2, maxLines = 2, overflow = TextOverflow.Ellipsis,
+        )
+        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            for (c in listOf(p.accent, p.yellow, p.teal)) Box(Modifier.size(8.dp).background(c, CircleShape))
         }
     }
 }

@@ -761,6 +761,9 @@ internal fun ReaderScreen(
         pendingContents = null
         panel = null
     }
+    val appPalette = p
+    ReaderChrome(pagePalette) {
+    @Suppress("NAME_SHADOWING") val p = LocalYedu.current
     Box(Modifier.fillMaxSize()) {
         Layout(
             modifier = Modifier.fillMaxSize().background(p.base).then(coveredReader),
@@ -1128,8 +1131,8 @@ internal fun ReaderScreen(
         glowStart?.let { start -> GoalGlow(start) { if (glowStart == start) glowStart = null } }
     }
 
-    val activePanel = panel ?: return
-    if (activePanel == ReaderPanel.Lookup) return
+    val activePanel = panel ?: return@ReaderChrome
+    if (activePanel == ReaderPanel.Lookup) return@ReaderChrome
     ModalBottomSheet(
         onDismissRequest = dismissPanel,
         sheetState = rememberBottomSheetState(SheetValue.Hidden, setOf(SheetValue.Hidden, SheetValue.Expanded)),
@@ -1206,6 +1209,7 @@ internal fun ReaderScreen(
                         saveDisplay()
                     },
                     onBack = { panel = ReaderPanel.Appearance },
+                    app = appPalette,
                 )
                 ReaderPanel.Actions -> {
                     SectionHeading("Reading tools")
@@ -1448,6 +1452,7 @@ internal fun ReaderScreen(
                 )
             }
         }
+    }
     }
 }
 

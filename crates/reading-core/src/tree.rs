@@ -320,6 +320,7 @@ pub fn build_doc(doc: &scraper::Html, ua: &RuleSet, author: &RuleSet, source: So
         details: 0,
         spoilers: 0,
         summary: None,
+        lead: Vec::new(),
         text_len: 0,
         han_seen: 0,
         anchors: Vec::new(),
@@ -446,6 +447,9 @@ struct Builder<'a> {
     spoilers: u32,
     /// A `<summary>` about to be built: its marker and toggle link.
     summary: Option<(String, u32)>,
+    /// A list item's marker for the first line of the block it starts with
+    /// (`<li><div>…`), as browsers place it.
+    lead: Vec<Inline>,
     text_len: usize,
     /// Counted letters ([`counted`]) in the text so far (for the anchors).
     han_seen: u32,
@@ -463,6 +467,8 @@ struct Run {
     /// unless the line starts or the space is a removable line break).
     pending: Option<(bool, StyleId)>,
     last: Option<char>,
+    /// Items at the start that are a list item's marker, nothing else yet.
+    marker: usize,
 }
 
 impl Run {
@@ -724,6 +730,7 @@ impl Builder<'_> {
             paragraph: el.value().name() == "p",
         };
         let mut run = Run::default();
+        run.items.append(&mut self.lead);
         let mut link = None;
         if let Some((marker, l)) = self.summary.take() {
             run.items.push(Inline::Text {
@@ -755,6 +762,7 @@ impl Builder<'_> {
                 src: 0,
             });
             run.last = Some(' ');
+            run.marker = run.items.len();
         }
         self.children(el, &style, sid, &mut block, &mut run, link);
         self.flush(&mut block, &mut run);
@@ -972,6 +980,11 @@ impl Builder<'_> {
         }
         let is_block = matches!(style.display, Display::Block | Display::ListItem);
         if is_block {
+            if run.marker > 0 && run.items.len() == run.marker {
+                self.lead = std::mem::take(&mut run.items);
+                run.last = None;
+            }
+            run.marker = 0;
             self.flush(block, run);
             let child = self.block(el, style);
             block.children.push(Child::Block(child));

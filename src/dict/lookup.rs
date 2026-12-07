@@ -521,6 +521,11 @@ impl Engine {
                 members.push(Vec::new());
                 groups.len() - 1
             });
+            // "Guō" and "guō" are one group: show the lowercase form.
+            let lower = |x: &str| !x.chars().any(char::is_uppercase);
+            if lower(r.reading) && !lower(&groups[gi].reading) {
+                groups[gi].reading = r.reading.to_owned();
+            }
             members[gi].push((si, t, r.order));
         }
         // Only query the sorting frequency dictionary before truncating to

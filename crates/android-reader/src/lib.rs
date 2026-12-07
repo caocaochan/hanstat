@@ -3,6 +3,7 @@ mod audio;
 mod catalogues;
 mod cut;
 mod dict;
+mod gloss;
 mod korean;
 mod library;
 mod library_stats;

@@ -82,7 +82,10 @@ pub struct DictSense {
     pub dictionary_title: String,
     pub reading: String,
     pub tags: String,
+    /// Plain lines, for Anki and text uses.
     pub glosses: Vec<String>,
+    /// The same glossary with its look, for the popup.
+    pub lines: Vec<crate::gloss::GlossLine>,
     pub score: i32,
 }
 
@@ -301,6 +304,8 @@ struct LoadedDict {
     freq_bloom: Option<Bloom>,
     freq_idx: Mapped,
     freq_bin: Mapped,
+    /// The rules of the dictionary's `styles.css` the popup can use.
+    sheet: crate::gloss::Sheet,
 }
 
 impl LoadedDict {
@@ -333,6 +338,9 @@ impl LoadedDict {
             freq_bloom,
             freq_idx: Mapped::open(&dir.join("freq.idx"))?,
             freq_bin: Mapped::open(&dir.join("freq.bin"))?,
+            sheet: fs::read_to_string(dir.join("styles.css"))
+                .map(|css| crate::gloss::Sheet::parse(&css))
+                .unwrap_or_default(),
         };
         // As on the desktop: the declared language, else the script of a
         // headword. A Korean dictionary serves Korean lookups only.
@@ -440,7 +448,8 @@ impl LoadedDict {
         }
     }
 
-    fn lookup_freqs(&self, expr: &str, hash: u64, out: &mut Vec<DictFreqBadge>) {
+    /// Badges for `expr`; a badge given for another reading is left out (desktop `freq_in`).
+    fn lookup_freqs(&self, expr: &str, hash: u64, reading: &str, out: &mut Vec<DictFreqBadge>) {
         let Some(bloom) = &self.freq_bloom else {
             return;
         };
@@ -457,9 +466,12 @@ impl LoadedDict {
             if rec_expr != expr {
                 continue;
             }
-            let Some(_reading) = read_str(bin, &mut p) else {
+            let Some(rec_reading) = read_str(bin, &mut p) else {
                 continue;
             };
+            if !rec_reading.is_empty() && rec_reading != reading {
+                continue;
+            }
             let Some(display) = read_str(bin, &mut p) else {
                 continue;
             };
@@ -491,6 +503,22 @@ impl LoadedDict {
             Some(raw)
         }
     }
+}
+
+/// A reading as grouping compares it: no spaces or apostrophes, lower case
+/// (desktop `src/dict/lookup.rs` `reading_key`).
+/// Of two readings with the same key, whether `new` reads better than
+/// `old`: lowercase over capitalised (a surname's "Guō" vs "guō").
+fn prefer_reading(new: &str, old: &str) -> bool {
+    let lower = |r: &str| !r.chars().any(char::is_uppercase);
+    lower(new) && !lower(old)
+}
+
+fn reading_key(r: &str) -> String {
+    r.chars()
+        .filter(|c| !c.is_whitespace() && !matches!(c, '\'' | '’' | '·' | '-'))
+        .flat_map(char::to_lowercase)
+        .collect()
 }
 
 struct RawTermHit<'a> {
@@ -724,7 +752,11 @@ impl DictionaryEngine {
         for f in split::find(&chars, &ends) {
             let n = f.word.chars().count() as u32;
             for mut g in self.lookup(f.word.clone()) {
-                if g.matched_length != n || apart.iter().any(|a| a.term == g.term) {
+                if g.matched_length != n
+                    || apart
+                        .iter()
+                        .any(|a| a.term == g.term && a.readings == g.readings)
+                {
                     continue;
                 }
                 g.matched_length = f.span as u32;
@@ -851,12 +883,20 @@ impl DictionaryEngine {
             return Vec::new();
         }
 
-        // Group hits by expression, sort groups by longest match -> exact -> dictionary order -> score.
-        let mut grouped: HashMap<&str, Vec<RawTermHit<'_>>> = HashMap::new();
+        // Group hits by (expression, reading) as the desktop and Yomitan do, so each
+        // pronunciation is its own entry; sort groups by longest match -> exact ->
+        // dictionary order -> score, keeping the dictionaries' own order on ties.
+        let mut by_key: HashMap<(&str, String), usize> = HashMap::new();
+        let mut groups: Vec<Vec<RawTermHit<'_>>> = Vec::new();
         for hit in hits {
-            grouped.entry(hit.expression).or_default().push(hit);
+            let gi = *by_key
+                .entry((hit.expression, reading_key(hit.reading)))
+                .or_insert_with(|| {
+                    groups.push(Vec::new());
+                    groups.len() - 1
+                });
+            groups[gi].push(hit);
         }
-        let mut groups: Vec<Vec<RawTermHit<'_>>> = grouped.into_values().collect();
         groups.sort_by(|a, b| {
             let max_len_a = a.iter().map(|x| x.match_len).max().unwrap_or(0);
             let max_len_b = b.iter().map(|x| x.match_len).max().unwrap_or(0);
@@ -966,10 +1006,11 @@ impl DictionaryEngine {
                 }
             }
         }
-        let mut by_expr: HashMap<&str, usize> = HashMap::new();
+        let mut by_key: HashMap<(&str, String), usize> = HashMap::new();
         let mut groups: Vec<(Vec<RawTermHit<'_>>, Vec<&'static str>)> = Vec::new();
         for (hit, trace) in found {
-            let gi = *by_expr.entry(hit.expression).or_insert_with(|| {
+            let key = (hit.expression, reading_key(hit.reading));
+            let gi = *by_key.entry(key).or_insert_with(|| {
                 groups.push((Vec::new(), trace));
                 groups.len() - 1
             });
@@ -1004,13 +1045,25 @@ impl DictionaryEngine {
                     .then_with(|| b.score.cmp(&a.score))
             });
             let expr = group[0].expression;
+            let reading = group[0].reading;
             let expr_hash = key_hash(expr);
             let matched_length = group.iter().map(|x| x.match_len).max().unwrap_or(1);
 
+            // One reading per spelling: "Guō" and "guō" (or "huàshé tiānzú"
+            // and "huàshétiānzú") show once, the lowercase form if there is one.
             let mut readings: Vec<String> = Vec::new();
             for item in &group {
-                if !item.reading.is_empty() && !readings.iter().any(|r| r == item.reading) {
-                    readings.push(item.reading.to_string());
+                if item.reading.is_empty() {
+                    continue;
+                }
+                let key = reading_key(item.reading);
+                match readings.iter_mut().find(|r| reading_key(r) == key) {
+                    Some(r) => {
+                        if prefer_reading(item.reading, r) {
+                            *r = item.reading.to_string();
+                        }
+                    }
+                    None => readings.push(item.reading.to_string()),
                 }
             }
 
@@ -1018,7 +1071,7 @@ impl DictionaryEngine {
             let mut freqs = Vec::new();
             for dict in guard.iter() {
                 if dict.enabled && dict.meta.freq_count > 0 {
-                    dict.lookup_freqs(expr, expr_hash, &mut freqs);
+                    dict.lookup_freqs(expr, expr_hash, reading, &mut freqs);
                 }
             }
             freqs.sort_by_key(|f| f.value);
@@ -1053,10 +1106,13 @@ impl DictionaryEngine {
                     });
                 let start = item.gloss_off as usize;
                 let end = start.saturating_add(item.gloss_len as usize);
+                let mut lines = Vec::new();
                 let glosses = raw_block
                     .get(start..end)
                     .map(|slice| {
                         if version >= STORE_VERSION_V2 {
+                            lines =
+                                crate::gloss::gloss_lines(slice, Some(&guard[item.dict_pos].sheet));
                             extract_gloss_lines(slice)
                         } else {
                             std::str::from_utf8(slice)
@@ -1074,12 +1130,16 @@ impl DictionaryEngine {
                 if glosses.is_empty() {
                     continue;
                 }
+                if lines.is_empty() {
+                    lines = crate::gloss::plain_lines(&glosses);
+                }
                 senses.push(DictSense {
                     dictionary_id: item.dict_id.to_string(),
                     dictionary_title: item.dict_title.to_string(),
                     reading: item.reading.to_string(),
                     tags: item.tags.to_string(),
                     glosses,
+                    lines,
                     score: item.score,
                 });
             }
@@ -1361,6 +1421,7 @@ fn build_dictionary_dir(zip_bytes: &[u8], dir: &Path, id: &str) -> Result<DictMe
         .map_err(|_| DictError::msg("Could not open this ZIP archive as a Yomitan dictionary."))?;
 
     let mut index_entry: Option<usize> = None;
+    let mut css_entry: Option<usize> = None;
     let mut banks: Vec<(usize, BankKind)> = Vec::new();
     for i in 0..archive.len() {
         let Some(Ok(full_name)) = archive.name_for_index(i) else {
@@ -1372,6 +1433,8 @@ fn build_dictionary_dir(zip_bytes: &[u8], dir: &Path, id: &str) -> Result<DictMe
         let name = full_name.rsplit('/').next().unwrap_or(full_name.as_ref());
         if name == "index.json" {
             index_entry = Some(i);
+        } else if name == "styles.css" {
+            css_entry = Some(i);
         } else if name.starts_with("term_bank_") && name.ends_with(".json") {
             banks.push((i, BankKind::Term));
         } else if name.starts_with("term_meta_bank_") && name.ends_with(".json") {
@@ -1420,6 +1483,17 @@ fn build_dictionary_dir(zip_bytes: &[u8], dir: &Path, id: &str) -> Result<DictMe
         return Err(DictError::msg(
             "This Yomitan dictionary contains no term or frequency entries.",
         ));
+    }
+
+    // The popup draws with the simple rules of the dictionary's stylesheet.
+    if let Some(i) = css_entry
+        && let Ok(f) = archive.by_index(i)
+        && f.size() <= 256 * 1024
+    {
+        let mut css = Vec::new();
+        if f.take(256 * 1024).read_to_end(&mut css).is_ok() {
+            fs::write(dir.join("styles.css"), css).map_err(|e| DictError::msg(e.to_string()))?;
+        }
     }
 
     let t_scan = t_start.elapsed();
@@ -3093,6 +3167,60 @@ mod tests {
         let terms: Vec<&str> = res.iter().map(|g| g.term.as_str()).collect();
         assert_eq!(terms, ["高兴", "高"]);
         assert_eq!(res[0].matched_length, 4);
+        drop(engine);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// Each pronunciation is its own group, as on the desktop (CC-CEDICT's 过
+    /// is Guō, guò and guo); readings differing only in spacing are one.
+    #[test]
+    fn chinese_lookup_groups_by_reading() {
+        use zip::write::SimpleFileOptions;
+        let root = std::env::temp_dir().join(format!("hanstat-zh-readings-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        let zip_path = root.join("zh.zip");
+        {
+            let mut zip = zip::ZipWriter::new(File::create(&zip_path).unwrap());
+            let opts = SimpleFileOptions::default();
+            zip.start_file("index.json", opts).unwrap();
+            zip.write_all(
+                br#"{"title":"Zh test","revision":"1","format":3,"sourceLanguage":"zh"}"#,
+            )
+            .unwrap();
+            zip.start_file("term_bank_1.json", opts).unwrap();
+            zip.write_all(
+                r#"[["过","Guō","","",0,["surname Guo"],1,""],
+                    ["过","guō","","",0,["a lowercase twin"],1,""],
+                    ["过","guò","","",0,["to cross"],2,""],
+                    ["过","guo","","",0,["(experienced action marker)"],3,""],
+                    ["画蛇添足","huàshé tiānzú","","",0,["to ruin by adding"],4,""],
+                    ["画蛇添足","huàshétiānzú","","",0,["to overdo it"],5,""]]"#
+                    .as_bytes(),
+            )
+            .unwrap();
+            zip.finish().unwrap();
+        }
+        let engine =
+            DictionaryEngine::open(root.join("dicts").to_string_lossy().into_owned()).unwrap();
+        engine
+            .import_zip(zip_path.to_string_lossy().into_owned())
+            .unwrap();
+        let res = engine.lookup("过".to_string());
+        let readings: Vec<&[String]> = res.iter().map(|g| g.readings.as_slice()).collect();
+        assert_eq!(
+            readings,
+            [["guō"], ["guò"], ["guo"]],
+            "Guō and guō show once, lowercase"
+        );
+        assert_eq!(
+            res.iter().map(|g| g.senses.len()).collect::<Vec<_>>(),
+            [2, 1, 1]
+        );
+        assert!(res.iter().all(|g| g.term == "过"));
+        let res = engine.lookup("画蛇添足".to_string());
+        assert_eq!(res.len(), 1);
+        assert_eq!(res[0].senses.len(), 2);
         drop(engine);
         let _ = fs::remove_dir_all(&root);
     }

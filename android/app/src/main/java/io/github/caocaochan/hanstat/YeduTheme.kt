@@ -1,6 +1,11 @@
 package io.github.caocaochan.hanstat
 
+import android.app.Activity
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.remember
+import androidx.compose.ui.platform.LocalView
+import androidx.core.view.WindowCompat
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Typography
@@ -35,7 +40,11 @@ internal data class YeduPalette(
     val peach: Color = if (dark) Color(0xFFFAB387) else Color(0xFFAD4810),
     val yellow: Color = if (dark) Color(0xFFF9E2AF) else Color(0xFFDF8E1D),
     val green: Color = if (dark) Color(0xFFA6E3A1) else Color(0xFF327526),
+    /** A reader theme's word-status colours (unseen, new, learning, young, mature), if it has its own. */
+    val words: List<Color>? = null,
 ) {
+    val wordColors: List<Color> get() = words ?: listOf(red, accent, yellow, teal, green)
+
     // Latte's Blue and Teal work for icons and graphics. Use Text for small labels.
     val accentText: Color get() = if (dark) accent else text
     val tealText: Color get() = if (dark) teal else text
@@ -90,6 +99,38 @@ private val YeduType = Typography(
 
 private val MochaScheme by lazy { colorScheme(Mocha) }
 private val LatteScheme by lazy { colorScheme(Latte) }
+
+/**
+ * The reader's own colours for its bars, sheets and popup, as the desktop reader's theme colours
+ * its bar and menus. Light/dark system-bar icons follow the page while the reader is open.
+ */
+@Composable
+internal fun ReaderChrome(palette: YeduPalette, content: @Composable () -> Unit) {
+    val app = LocalYedu.current
+    val view = LocalView.current
+    if (!view.isInEditMode) {
+        DisposableEffect(palette.dark, app.dark) {
+            val window = (view.context as? Activity)?.window
+            val insets = window?.let { WindowCompat.getInsetsController(it, view) }
+            insets?.isAppearanceLightStatusBars = !palette.dark
+            insets?.isAppearanceLightNavigationBars = !palette.dark
+            onDispose {
+                insets?.isAppearanceLightStatusBars = !app.dark
+                insets?.isAppearanceLightNavigationBars = !app.dark
+            }
+        }
+    }
+    if (palette == app) {
+        content()
+        return
+    }
+    val scheme = remember(palette) { colorScheme(palette) }
+    CompositionLocalProvider(LocalYedu provides palette) {
+        MaterialTheme(colorScheme = scheme, typography = YeduType) {
+            CompositionLocalProvider(LocalContentColor provides palette.text, content = content)
+        }
+    }
+}
 
 private fun colorScheme(p: YeduPalette) =
     (if (p.dark) darkColorScheme() else lightColorScheme()).copy(

@@ -1420,24 +1420,53 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
         }
     }
 
-    fun importDictionary(uri: Uri) = runLibraryTask("Importing dictionary…") {
-        val updated = withContext(Dispatchers.IO) {
-            val pfd = runCatching { resolver.openFileDescriptor(uri, "r") }.getOrNull()
-            if (pfd != null) {
-                val fd = try {
-                    pfd.detachFd()
-                } catch (e: Throwable) {
-                    runCatching { pfd.close() }
-                    throw e
+    fun importDictionary(uri: Uri) = importDictionaries(listOf(uri))
+
+    /**
+     * Imports the zips one after another (one dictionary in memory at a time). A file that
+     * fails doesn't stop the rest; the failures are listed together at the end.
+     */
+    fun importDictionaries(uris: List<Uri>) {
+        if (uris.isEmpty()) return
+        runLibraryTask(if (uris.size == 1) "Importing dictionary…" else "Importing dictionary 1 of ${uris.size}…") {
+            val failures = mutableListOf<String>()
+            uris.forEachIndexed { index, uri ->
+                if (uris.size > 1) working = "Importing dictionary ${index + 1} of ${uris.size}…"
+                try {
+                    val updated = withContext(Dispatchers.IO) {
+                        importDictionaryZip(uri)
+                        dictStore.list()
+                    }
+                    dictionaries = updated
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (failure: Exception) {
+                    if (uris.size == 1) throw failure
+                    val name = withContext(Dispatchers.IO) { queryDisplayName(uri) } ?: "Dictionary ${index + 1}"
+                    failures += "$name: ${bookError(failure)}"
                 }
-                dictStore.importZipFd(fd)
-            } else {
-                val stream = resolver.openInputStream(uri) ?: throw IOException("Could not open the selected dictionary file.")
-                stream.use { dictStore.importZip(it) }
             }
-            dictStore.list()
+            if (failures.isNotEmpty()) {
+                val imported = uris.size - failures.size
+                error = "Imported $imported of ${uris.size} dictionaries.\n" + failures.joinToString("\n")
+            }
         }
-        dictionaries = updated
+    }
+
+    private fun importDictionaryZip(uri: Uri) {
+        val pfd = runCatching { resolver.openFileDescriptor(uri, "r") }.getOrNull()
+        if (pfd != null) {
+            val fd = try {
+                pfd.detachFd()
+            } catch (e: Throwable) {
+                runCatching { pfd.close() }
+                throw e
+            }
+            dictStore.importZipFd(fd)
+        } else {
+            val stream = resolver.openInputStream(uri) ?: throw IOException("Could not open the selected dictionary file.")
+            stream.use { dictStore.importZip(it) }
+        }
     }
 
     fun setDictionaryEnabled(id: String, enabled: Boolean) {
@@ -1595,15 +1624,16 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
             )
         } else null
         val theme = if (choice.theme) {
-            when (current.theme) {
-                ReaderTheme.Paper -> LanThemeSettings("paper", false, "#fdfdfc", "#1b1b1b")
-                ReaderTheme.DarkPaper -> LanThemeSettings("paper-dark", true, "#2c1f1b", "#ede6d3")
+            val builtIn = current.theme.colors
+            if (builtIn != null) {
+                LanThemeSettings(current.theme.id!!, current.theme.dark, builtIn.page.toHex(), builtIn.ink.toHex())
+            } else when (current.theme) {
                 ReaderTheme.FollowApp -> if (appDark) {
                     LanThemeSettings("catppuccin-mocha", true, "#1e1e2e", "#cdd6f4")
                 } else {
                     LanThemeSettings("catppuccin-latte", false, "#eff1f5", "#4c4f69")
                 }
-                ReaderTheme.Custom -> {
+                else -> {
                     val paper = normalizeHex(current.paper, "#f6eee3")
                     val ink = normalizeHex(current.ink, "#302723")
                     val dark = hexIsDark(paper)
@@ -1676,10 +1706,10 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
         }
         if (choice.theme && incoming.theme != null) {
             val th = incoming.theme
-            val (theme, paper, ink, desktopId) = when (th.id) {
-                "paper" -> Quad(ReaderTheme.Paper, "#fdfdfc", "#1b1b1b", "paper")
-                "paper-dark" -> Quad(ReaderTheme.DarkPaper, "#2c1f1b", "#ede6d3", "paper-dark")
-                "follow-app" -> Quad(ReaderTheme.FollowApp, th.paper, th.ink, null)
+            val builtIn = ReaderTheme.byId(th.id)
+            val (theme, paper, ink, desktopId) = when {
+                builtIn != null -> Quad(builtIn, builtIn.colors!!.page.toHex(), builtIn.colors.ink.toHex(), builtIn.id)
+                th.id == "follow-app" -> Quad(ReaderTheme.FollowApp, th.paper, th.ink, null)
                 else -> Quad(ReaderTheme.Custom, normalizeHex(th.paper, "#f6eee3"), normalizeHex(th.ink, "#302723"), th.id)
             }
             defaults.saveTheme(theme, paper, ink, desktopId)

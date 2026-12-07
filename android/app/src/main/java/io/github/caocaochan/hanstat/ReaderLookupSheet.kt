@@ -81,6 +81,7 @@ internal fun ReaderLookupSheet(
         )
     }
     val listState = rememberSaveable(visible, selectedText, saver = LazyListState.Saver) { LazyListState() }
+    val openFolds = remember(groups) { androidx.compose.runtime.mutableStateMapOf<String, Boolean>() }
     // Measure the shell while reading. An unplaced sheet cannot draw, take focus, or intercept taps.
     Box(Modifier.fillMaxSize().clipToBounds().layout { measurable, constraints ->
         val popup = measurable.measure(constraints)
@@ -138,13 +139,24 @@ internal fun ReaderLookupSheet(
                         if (group.unlisted) {
                             item(contentType = "unlisted") { UnlistedFields(group.term) }
                         }
-                        group.senses.forEach { sense ->
+                        group.senses.forEachIndexed { senseIndex, sense ->
                             item(contentType = "dictionary") {
                                 val header = listOf(sense.dictionaryTitle, sense.tags).filter { it.isNotBlank() }.joinToString(" · ")
                                 Text(header, style = MaterialTheme.typography.labelSmall, color = palette.muted)
                             }
-                            items(sense.glosses, contentType = { "gloss" }) { gloss ->
-                                Text("• $gloss", style = MaterialTheme.typography.bodyMedium)
+                            if (sense.lines.isEmpty()) {
+                                items(sense.glosses, contentType = { "gloss" }) { gloss ->
+                                    Text("• $gloss", style = MaterialTheme.typography.bodyMedium)
+                                }
+                            } else {
+                                // Folds (examples) start closed unless the dictionary opens them; a tap toggles.
+                                val foldKey = "$index/$senseIndex"
+                                val shown = visibleGlossLines(sense.lines) { fold, open -> openFolds["$foldKey/$fold"] ?: open }
+                                items(shown, contentType = { "gloss" }) { line ->
+                                    val id = "$foldKey/${line.summary}"
+                                    val open = openFolds[id] ?: line.open
+                                    GlossLineRow(line, open) { openFolds[id] = !open }
+                                }
                             }
                         }
                         item(contentType = "divider") {

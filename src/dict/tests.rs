@@ -19,9 +19,11 @@ fn term(expr: &str, reading: &str, gloss: &str) -> String {
 fn sample(dir: &std::path::Path) -> std::path::PathBuf {
     let shared = r#"[{"type":"structured-content","content":{"tag":"span","data":{"x":"y"},"content":"to speak"}}]"#;
     let bank1 = format!(
-        "[{},{},{},{}]",
+        "[{},{},{},{},{}]",
         term("说话", "shuō huà", shared),
         term("說話", "shuō huà", shared),
+        // A capitalised twin (a surname's reading): one group, shown lowercase.
+        term("说", "Shuō", r#"["to say"]"#),
         term("说", "shuō", r#"["to say"]"#),
         term("话", "huà", r#"["word"]"#),
     );
@@ -211,7 +213,7 @@ fn import_and_look_up() {
     .unwrap();
     manage::swap(&root, id).unwrap();
     assert_eq!(m.title, "Sample [1]");
-    assert_eq!((m.terms, m.freqs, m.media), (7, 4, 1));
+    assert_eq!((m.terms, m.freqs, m.media), (8, 4, 1));
     assert_eq!(m.glossaries, 5, "the shared glossary (3 terms) once");
     assert_eq!(m.max_len, 3);
     assert!(m.update.is_some() && m.styles.contains("data-sc-x"));

@@ -1,5 +1,18 @@
 # Changelog
 
+## [2026.12.07.15] - 2026-12-07
+
+### Added
+
+- **The desktop's reader themes on Android.** **Aa → Page colours** now offers all 17 desktop themes, from Solarized and Catppuccin to Nord, Gruvbox and Tokyo Night, as swatches grouped into Light and Dark. A theme colours the whole reader, including the toolbars, sheets, status bar icons and word highlights.
+- **Import several dictionaries at once on Android.** Select multiple .zip files in **Settings → Dictionaries → Import**. If one fails, the others still import, and the failures are listed by file name.
+
+### Changed
+
+- **Better-looking dictionary entries on Android.** Entries keep their dictionary's layout instead of becoming a flat list of lines: bold headwords, grey secondary text, part-of-speech and level badges, numbered senses, and simplified and traditional forms in coloured boxes. Example lists (용례, 例证) start folded; tap to open them. Dictionaries that bring their own stylesheet (现代汉语规范词典, 现代汉语词典, 國語辭典, 现代汉语大词典, 표준국어대사전 and others) need importing again to pick up their layout.
+- **One dictionary entry per reading.** A word with several readings, such as 过 (guō, guò, guo), now shows a separate entry for each instead of repeating the dictionary's name in one entry. Readings that differ only in capitals show once, in lowercase (guō rather than Guō · guō), on desktop too.
+- **Korean dictionary layout on desktop.** In KRDICT entries, word-class and level labels are badges, and each sense number sits on the line of its definition.
+
 ## [2026.12.07.14] - 2026-12-07
 
 ### Added

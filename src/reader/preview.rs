@@ -1961,6 +1961,71 @@ fn popup_chinese_dicts() {
     r.close(&d.ctx);
 }
 
+/// The popup over a Korean word with real 한국어기초사전 entries, for a look at
+/// how its structured content lays out. `HANSTAT_KO_BANK`: a folder with the
+/// dictionary's `index.json` and a `term_bank_1.json` holding 보이다's entries.
+#[test]
+#[ignore = "opens the reader with system fonts for visual inspection"]
+fn popup_korean_krdict() {
+    let Some(bank) = env("HANSTAT_KO_BANK").map(std::path::PathBuf::from) else {
+        return;
+    };
+    let temp = tempfile::tempdir().unwrap();
+    let mut d = Driver::new();
+    let epub = temp.path().join("ko.epub");
+    write_zip(
+        &epub,
+        &[
+            ("mimetype", "application/epub+zip"),
+            (
+                "META-INF/container.xml",
+                r#"<container><rootfiles><rootfile full-path="c.opf"/></rootfiles></container>"#,
+            ),
+            (
+                "c.opf",
+                r#"<package><metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>보이다</dc:title><dc:language>ko</dc:language></metadata>
+                <manifest><item id="c1" href="c1.xhtml" media-type="application/xhtml+xml"/></manifest>
+                <spine><itemref idref="c1"/></spine></package>"#,
+            ),
+            (
+                "c1.xhtml",
+                "<html><body><p>창밖으로 산이 보였다.</p></body></html>",
+            ),
+        ],
+    );
+    let mut r = d.open(&epub.to_string_lossy());
+    d.ready(&mut r);
+    let root = temp.path().join("dictionaries");
+    let index = std::fs::read_to_string(bank.join("index.json")).unwrap();
+    let terms = std::fs::read_to_string(bank.join("term_bank_1.json")).unwrap();
+    import_test_dict(
+        temp.path(),
+        &root,
+        "0000000000000021",
+        &[("index.json", &index), ("term_bank_1.json", &terms)],
+    );
+    d.dict.popup = Some(popup::Popup::with_root(&d.ctx, None, root));
+    // 창밖으로 산이 |보|였다
+    let word = displayed_char(&r, 8).center();
+    let since = Instant::now();
+    while !d.popup().is_open() {
+        d.frame_with(
+            &mut r,
+            vec![egui::Event::PointerMoved(word)],
+            egui::Modifiers::SHIFT,
+        );
+        assert!(since.elapsed().as_secs() < 10);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    d.dict.settings.popup_size = Some([540.0, 760.0]);
+    for id in ["catppuccin-mocha", "catppuccin-latte"] {
+        d.dict.settings.popup_theme = id.to_owned();
+        d.idle(&mut r, 3);
+        d.snap(&format!("popup-krdict-{id}"));
+    }
+    r.close(&d.ctx);
+}
+
 /// A popup's entries: (headword, no dictionary has it).
 type Heads = Vec<(String, bool)>;
 

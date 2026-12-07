@@ -273,6 +273,8 @@ internal class NativePageView(context: Context) : View(context) {
     private var redArgb: Int = 0xFFB4637A.toInt()
     private var yellowArgb: Int = 0xFFF9E2AF.toInt()
     private var greenArgb: Int = 0xFFA6E3A1.toInt()
+    private var newArgb: Int = 0xFF907AA9.toInt()
+    private var youngArgb: Int = 0xFF286983.toInt()
 
     private var presenting = false
     private var offset = 0
@@ -585,9 +587,12 @@ internal class NativePageView(context: Context) : View(context) {
         accentArgb = palette.accent.toArgb()
         tealArgb = palette.teal.toArgb()
         mauveArgb = palette.mauve.toArgb()
-        redArgb = palette.red.toArgb()
-        yellowArgb = palette.yellow.toArgb()
-        greenArgb = palette.green.toArgb()
+        val words = palette.wordColors
+        redArgb = words[0].toArgb()
+        newArgb = words[1].toArgb()
+        yellowArgb = words[2].toArgb()
+        youngArgb = words[3].toArgb()
+        greenArgb = words[4].toArgb()
         matchRange = match
         lookupHighlightRange = lookupHighlight
         savedHighlights = saved
@@ -1129,9 +1134,9 @@ internal class NativePageView(context: Context) : View(context) {
             if (spans.isEmpty()) continue
             val baseColor = when (kind) {
                 VocabularyMark.Unseen -> redArgb
-                VocabularyMark.New -> accentArgb
+                VocabularyMark.New -> newArgb
                 VocabularyMark.Learning -> yellowArgb
-                VocabularyMark.Young -> tealArgb
+                VocabularyMark.Young -> youngArgb
                 VocabularyMark.Mature -> greenArgb
             }
             val paint = if (vocabUnderline) {
