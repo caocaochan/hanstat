@@ -1,5 +1,12 @@
 # Changelog
 
+## [2026.12.07.01] - 2026-12-07
+
+### Added
+
+- **Android desktop-compatible `.hbook` audiobooks and Media3 playback.** Import desktop-generated `.hbook` audio packages (including MP3 and Ogg Opus local-voice clips, with or without the embedded book file) in **Library tools → Book audio**, scan per-voice clip coverage, and export cached audio back to `.hbook` for desktop. Read aloud now runs on imported books through Android Media3 (`ExoPlayer` + foreground `MediaSessionService`) with live sentence highlighting, automatic page/chapter following, audio-focus & Bluetooth disconnect auto-pause, lock-screen/headset controls, variable playback speed (`0.75×`–`2×`), automatic pause during dictionary lookup, and built-in device TTS fallback.
+- **Android Azure Neural TTS voices and pre-generation.** Configure your device-local Azure Speech region and key in **Settings → Read-aloud voices**, fetch Chinese and Korean neural voices, stream & cache sentences in the shared desktop `.hbook` cache format with prefetching, or pre-generate whole books offline.
+
 ## [2026.12.07.00] - 2026-12-07
 
 ### Added

@@ -1,0 +1,342 @@
+package io.github.caocaochan.hanstat
+
+import android.content.Context
+import androidx.core.content.edit
+import io.github.caocaochan.hanstat.readerbridge.BookAudioSummary
+import io.github.caocaochan.hanstat.readerbridge.HbookImportResult
+import io.github.caocaochan.hanstat.readerbridge.HbookInspectInfo
+import io.github.caocaochan.hanstat.readerbridge.ReaderBook
+import io.github.caocaochan.hanstat.readerbridge.SpokenSentence
+import io.github.caocaochan.hanstat.readerbridge.azureClipFilename
+import io.github.caocaochan.hanstat.readerbridge.chapterSpokenSentences
+import io.github.caocaochan.hanstat.readerbridge.exportHbook
+import io.github.caocaochan.hanstat.readerbridge.importHbook
+import io.github.caocaochan.hanstat.readerbridge.inspectHbook
+import io.github.caocaochan.hanstat.readerbridge.recordAzureProfile
+import io.github.caocaochan.hanstat.readerbridge.scanBookAudio
+import java.io.File
+import java.io.IOException
+import java.net.HttpURLConnection
+import java.net.URL
+import org.json.JSONArray
+import org.json.JSONObject
+
+internal data class AzureVoiceInfo(
+    val shortName: String,
+    val displayName: String,
+    val localName: String,
+    val gender: String,
+    val locale: String,
+) {
+    val label: String
+        get() = buildString {
+            if (localName.isNotBlank() && localName != displayName) {
+                append(localName).append(" ").append(displayName)
+            } else {
+                append(displayName.ifBlank { shortName })
+            }
+            if (gender.isNotBlank()) append(" · ").append(gender)
+            if (locale.isNotBlank()) append(" · ").append(locale)
+        }
+}
+
+internal data class ReadAloudConfig(
+    val azureRegion: String = "",
+    val azureKey: String = "",
+    val voiceZhSimp: String = "zh-CN-XiaoxiaoNeural",
+    val voiceZhTrad: String = "zh-TW-HsiaoChenNeural",
+    val voiceKo: String = "ko-KR-SunHiNeural",
+    val azureRate: Int = 0,
+    val playbackSpeed: Float = 1.0f,
+    val pauseOnLookup: Boolean = true,
+) {
+    val hasAzure: Boolean
+        get() = validAzureRegion(azureRegion) && azureKey.trim().isNotEmpty()
+
+    fun voiceFor(language: BookLanguage): String = when (language) {
+        BookLanguage.Simplified -> voiceZhSimp.ifBlank { "zh-CN-XiaoxiaoNeural" }
+        BookLanguage.Traditional -> voiceZhTrad.ifBlank { "zh-TW-HsiaoChenNeural" }
+        BookLanguage.Korean -> voiceKo.ifBlank { "ko-KR-SunHiNeural" }
+    }
+}
+
+internal fun validAzureRegion(region: String): Boolean {
+    val r = region.trim()
+    return r.isNotEmpty() && r.length <= 40 && r.all { it in 'a'..'z' || it in '0'..'9' }
+}
+
+internal class BookAudioStore(context: Context, prefsName: String = "read_aloud") {
+    private val appContext = context.applicationContext
+    private val prefs = appContext.getSharedPreferences(prefsName, Context.MODE_PRIVATE)
+    val audioRoot = File(appContext.filesDir, "audio")
+    private val stagingDir = File(appContext.cacheDir, "hbook_staging")
+
+    fun bookAudioDir(bookId: String): File = File(audioRoot, bookId)
+
+    fun loadConfig(): ReadAloudConfig = ReadAloudConfig(
+        azureRegion = prefs.getString("azure_region", "").orEmpty(),
+        azureKey = prefs.getString("azure_key", "").orEmpty(),
+        voiceZhSimp = prefs.getString("voice_zh_simp", "zh-CN-XiaoxiaoNeural").orEmpty().ifBlank { "zh-CN-XiaoxiaoNeural" },
+        voiceZhTrad = prefs.getString("voice_zh_trad", "zh-TW-HsiaoChenNeural").orEmpty().ifBlank { "zh-TW-HsiaoChenNeural" },
+        voiceKo = prefs.getString("voice_ko", "ko-KR-SunHiNeural").orEmpty().ifBlank { "ko-KR-SunHiNeural" },
+        azureRate = prefs.getInt("azure_rate", 0).coerceIn(-30, 50),
+        playbackSpeed = prefs.getFloat("playback_speed", 1.0f).coerceIn(0.5f, 2.5f),
+        pauseOnLookup = prefs.getBoolean("pause_on_lookup", true),
+    )
+
+    fun saveConfig(config: ReadAloudConfig) {
+        prefs.edit {
+            putString("azure_region", config.azureRegion.trim().lowercase())
+            putString("azure_key", config.azureKey.trim())
+            putString("voice_zh_simp", config.voiceZhSimp.trim())
+            putString("voice_zh_trad", config.voiceZhTrad.trim())
+            putString("voice_ko", config.voiceKo.trim())
+            putInt("azure_rate", config.azureRate.coerceIn(-30, 50))
+            putFloat("playback_speed", config.playbackSpeed.coerceIn(0.5f, 2.5f))
+            putBoolean("pause_on_lookup", config.pauseOnLookup)
+        }
+    }
+
+    fun inspectPackage(bundleFile: File): HbookInspectInfo =
+        inspectHbook(bundleFile.absolutePath)
+
+    fun importPackage(bundleFile: File, existingBookFile: File?): HbookImportResult {
+        audioRoot.mkdirs()
+        val extractDir = File(stagingDir, "extract_${System.nanoTime()}").apply { mkdirs() }
+        return importHbook(
+            bundlePath = bundleFile.absolutePath,
+            audioRoot = audioRoot.absolutePath,
+            extractBookDir = extractDir.absolutePath,
+            existingBookPath = existingBookFile?.absolutePath,
+        )
+    }
+
+    fun exportPackage(book: ImportedBook, destFile: File, includeBook: Boolean): Int {
+        val dir = bookAudioDir(book.id)
+        return exportHbook(
+            bookId = book.id,
+            bookFilename = book.filename,
+            bookFilePath = book.document.absolutePath,
+            audioDir = dir.absolutePath,
+            destPath = destFile.absolutePath,
+            includeBook = includeBook,
+        ).toInt()
+    }
+
+    fun scan(reader: ReaderBook, bookId: String): BookAudioSummary =
+        scanBookAudio(reader, bookAudioDir(bookId).absolutePath)
+
+    fun chapterSentences(
+        reader: ReaderBook,
+        spine: Int,
+        bookId: String,
+        preferredProfileId: String? = null,
+    ): List<SpokenSentence> {
+        val dir = bookAudioDir(bookId)
+        val audioDirPath = if (dir.isDirectory) dir.absolutePath else null
+        return chapterSpokenSentences(reader, spine.toUInt(), audioDirPath, preferredProfileId)
+    }
+
+    fun azureClipFile(bookId: String, voice: String, rate: Int, text: String): File {
+        val dir = bookAudioDir(bookId)
+        val name = azureClipFilename(voice, rate, text)
+        return File(dir, name)
+    }
+
+    fun recordAzureVoiceProfile(bookId: String, voice: String, rate: Int, setPreferred: Boolean = true): String {
+        val dir = bookAudioDir(bookId).apply { mkdirs() }
+        return recordAzureProfile(dir.absolutePath, voice, rate, setPreferred)
+    }
+
+    fun clearBookAudio(bookId: String) {
+        bookAudioDir(bookId).deleteRecursively()
+    }
+
+    fun cachedAzureVoices(region: String): List<AzureVoiceInfo> {
+        val clean = region.trim().lowercase()
+        if (!validAzureRegion(clean)) return defaultAzureVoices()
+        val file = File(audioRoot, "azure_voices_$clean.json")
+        if (!file.isFile) return defaultAzureVoices()
+        return runCatching {
+            val arr = JSONArray(file.readText(Charsets.UTF_8))
+            buildList(arr.length()) {
+                for (i in 0 until arr.length()) {
+                    val obj = arr.optJSONObject(i) ?: continue
+                    val shortName = obj.optString("ShortName").trim()
+                    if (shortName.isEmpty()) continue
+                    add(
+                        AzureVoiceInfo(
+                            shortName = shortName,
+                            displayName = obj.optString("DisplayName").trim(),
+                            localName = obj.optString("LocalName").trim(),
+                            gender = obj.optString("Gender").trim(),
+                            locale = obj.optString("Locale").trim(),
+                        ),
+                    )
+                }
+            }
+        }.getOrDefault(defaultAzureVoices()).ifEmpty { defaultAzureVoices() }
+    }
+
+    fun fetchAzureVoices(region: String, apiKey: String): List<AzureVoiceInfo> {
+        val cleanRegion = region.trim().lowercase()
+        val cleanKey = apiKey.trim()
+        if (!validAzureRegion(cleanRegion)) throw IOException("Enter a valid Azure region (e.g. eastus, westeurope).")
+        if (cleanKey.isEmpty()) throw IOException("Enter your Azure Speech subscription key.")
+        val url = URL("https://$cleanRegion.tts.speech.microsoft.com/cognitiveservices/voices/list")
+        val conn = (url.openConnection() as HttpURLConnection).apply {
+            requestMethod = "GET"
+            connectTimeout = 12_000
+            readTimeout = 20_000
+            setRequestProperty("Ocp-Apim-Subscription-Key", cleanKey)
+        }
+        try {
+            val code = conn.responseCode
+            if (code == 401 || code == 403) {
+                throw IOException("Azure rejected the key or region (HTTP $code). Check your Speech resource.")
+            }
+            if (code !in 200..299) {
+                throw IOException("Azure voice list request failed (HTTP $code).")
+            }
+            val body = conn.inputStream.bufferedReader(Charsets.UTF_8).readText()
+            val arr = JSONArray(body)
+            val filtered = JSONArray()
+            val parsed = buildList {
+                for (i in 0 until arr.length()) {
+                    val obj = arr.optJSONObject(i) ?: continue
+                    val locale = obj.optString("Locale")
+                    val localeName = obj.optString("LocaleName")
+                    val voiceType = obj.optString("VoiceType")
+                    val status = obj.optString("Status")
+                    if ((localeName.startsWith("Chinese") || locale == "ko-KR") &&
+                        voiceType.contains("Neural") &&
+                        status.equals("GA", ignoreCase = true)
+                    ) {
+                        val info = AzureVoiceInfo(
+                            shortName = obj.optString("ShortName"),
+                            displayName = obj.optString("DisplayName"),
+                            localName = obj.optString("LocalName"),
+                            gender = obj.optString("Gender"),
+                            locale = locale,
+                        )
+                        add(info)
+                        filtered.put(
+                            JSONObject().apply {
+                                put("ShortName", info.shortName)
+                                put("DisplayName", info.displayName)
+                                put("LocalName", info.localName)
+                                put("Gender", info.gender)
+                                put("Locale", info.locale)
+                            },
+                        )
+                    }
+                }
+            }.sortedWith(compareBy({ localeRank(it.locale) }, { it.shortName }))
+            audioRoot.mkdirs()
+            File(audioRoot, "azure_voices_$cleanRegion.json").writeText(filtered.toString(), Charsets.UTF_8)
+            return parsed
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    fun synthesizeAzureSentence(
+        region: String,
+        apiKey: String,
+        voice: String,
+        rate: Int,
+        text: String,
+        destFile: File,
+    ): File {
+        if (destFile.isFile && destFile.length() > 0L) return destFile
+        val cleanRegion = region.trim().lowercase()
+        val cleanKey = apiKey.trim()
+        if (!validAzureRegion(cleanRegion) || cleanKey.isEmpty()) {
+            throw IOException("Configure Azure region and key in Settings → Read-aloud voices.")
+        }
+        val locale = voice.split('-').take(2).joinToString("-").ifBlank { "zh-CN" }
+        val escaped = escapeXml(text)
+        val inner = if (rate != 0) {
+            val sign = if (rate > 0) "+" else ""
+            "<prosody rate='$sign$rate%'>$escaped</prosody>"
+        } else {
+            escaped
+        }
+        val ssml = "<speak version='1.0' xml:lang='$locale'><voice name='$voice'>$inner</voice></speak>"
+        val url = URL("https://$cleanRegion.tts.speech.microsoft.com/cognitiveservices/v1")
+        val conn = (url.openConnection() as HttpURLConnection).apply {
+            requestMethod = "POST"
+            doOutput = true
+            connectTimeout = 12_000
+            readTimeout = 25_000
+            setRequestProperty("Ocp-Apim-Subscription-Key", cleanKey)
+            setRequestProperty("Content-Type", "application/ssml+xml")
+            setRequestProperty("X-Microsoft-OutputFormat", "audio-24khz-48kbitrate-mono-mp3")
+            setRequestProperty("User-Agent", "YeduAndroid")
+        }
+        try {
+            conn.outputStream.use { it.write(ssml.toByteArray(Charsets.UTF_8)) }
+            val code = conn.responseCode
+            if (code == 401 || code == 403) {
+                throw IOException("Azure Speech rejected the key or region (HTTP $code).")
+            }
+            if (code == 429) {
+                throw IOException("Azure Speech is busy (HTTP 429). Try again shortly.")
+            }
+            if (code !in 200..299) {
+                throw IOException("Azure Speech synthesis failed (HTTP $code).")
+            }
+            destFile.parentFile?.mkdirs()
+            val tmp = File(destFile.parentFile, "${destFile.name}.tmp")
+            conn.inputStream.use { input ->
+                tmp.outputStream().use { output -> input.copyTo(output) }
+            }
+            if (tmp.length() == 0L) {
+                tmp.delete()
+                throw IOException("Azure Speech returned an empty audio clip.")
+            }
+            if (!tmp.renameTo(destFile)) {
+                tmp.copyTo(destFile, overwrite = true)
+                tmp.delete()
+            }
+            return destFile
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    companion object {
+        private fun localeRank(locale: String): Int = when (locale) {
+            "zh-CN" -> 0
+            "zh-TW" -> 1
+            "zh-HK" -> 2
+            "ko-KR" -> 3
+            else -> 4
+        }
+
+        private fun escapeXml(s: String): String = buildString(s.length + 16) {
+            s.forEach { c ->
+                when (c) {
+                    '&' -> append("&amp;")
+                    '<' -> append("&lt;")
+                    '>' -> append("&gt;")
+                    '"' -> append("&quot;")
+                    '\'' -> append("&apos;")
+                    else -> append(c)
+                }
+            }
+        }
+
+        fun defaultAzureVoices(): List<AzureVoiceInfo> = listOf(
+            AzureVoiceInfo("zh-CN-XiaoxiaoNeural", "Xiaoxiao", "晓晓", "Female", "zh-CN"),
+            AzureVoiceInfo("zh-CN-YunxiNeural", "Yunxi", "云希", "Male", "zh-CN"),
+            AzureVoiceInfo("zh-CN-YunjianNeural", "Yunjian", "云健", "Male", "zh-CN"),
+            AzureVoiceInfo("zh-CN-XiaoyiNeural", "Xiaoyi", "晓伊", "Female", "zh-CN"),
+            AzureVoiceInfo("zh-TW-HsiaoChenNeural", "HsiaoChen", "曉臻", "Female", "zh-TW"),
+            AzureVoiceInfo("zh-TW-YunJheNeural", "YunJhe", "雲哲", "Male", "zh-TW"),
+            AzureVoiceInfo("zh-HK-HiuMaanNeural", "HiuMaan", "曉曼", "Female", "zh-HK"),
+            AzureVoiceInfo("ko-KR-SunHiNeural", "SunHi", "선희", "Female", "ko-KR"),
+            AzureVoiceInfo("ko-KR-InJoonNeural", "InJoon", "인준", "Male", "ko-KR"),
+        )
+    }
+}

@@ -13,6 +13,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -20,20 +21,23 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 internal enum class SettingsGroup(val title: String, val detail: String) {
     Reader("Reader", "Reading direction and fullscreen controls"),
     Dictionary("Dictionaries", "Import, enable and order Yomitan dictionaries"),
     Goals("Reading goal", "Daily reading time"),
     Analysis("Analysis options", "Segmenters and writing style"),
-    Voices("Read-aloud voices", "Sample voices and voice profiles"),
+    Voices("Read-aloud voices", "Azure Speech, offline .hbook, and device TTS"),
     Storage("Storage & models", "Download and remove sample models"),
     Shortcuts("Shortcuts", "Reader keyboard controls"),
 }
@@ -54,6 +58,10 @@ internal fun SettingsDetail(
     onToggleDictionary: (String, Boolean) -> Unit,
     onMoveDictionary: (String, Int) -> Unit,
     onRemoveDictionary: (String) -> Unit,
+    readAloudConfig: ReadAloudConfig,
+    azureVoices: List<AzureVoiceInfo>,
+    onUpdateReadAloud: ((ReadAloudConfig) -> ReadAloudConfig) -> Unit,
+    onFetchAzureVoices: suspend () -> Result<Int>,
 ) {
     PreviewPanel {
         when (group) {
@@ -75,7 +83,12 @@ internal fun SettingsDetail(
                 AnalysisChoices("Minutes per day", options.map(Int::toString), goal.toString()) { onGoal(it.toInt()) }
             }
             SettingsGroup.Analysis -> AnalysisDefaultsPreview()
-            SettingsGroup.Voices -> VoiceSettingsPreview()
+            SettingsGroup.Voices -> VoiceSettingsScreen(
+                config = readAloudConfig,
+                voices = azureVoices,
+                onUpdate = onUpdateReadAloud,
+                onFetchVoices = onFetchAzureVoices,
+            )
             SettingsGroup.Storage -> ModelSettingsPreview()
             SettingsGroup.Shortcuts -> ReaderShortcutSettings(shortcuts, onShortcuts)
         }
@@ -149,35 +162,154 @@ private fun AnalysisDefaultsPreview() {
 }
 
 @Composable
-private fun VoiceSettingsPreview() {
+private fun VoiceSettingsScreen(
+    config: ReadAloudConfig,
+    voices: List<AzureVoiceInfo>,
+    onUpdate: ((ReadAloudConfig) -> ReadAloudConfig) -> Unit,
+    onFetchVoices: suspend () -> Result<Int>,
+) {
     val p = LocalYedu.current
-    var language by rememberSaveable { mutableStateOf("Chinese") }
-    var chineseVoice by rememberSaveable { mutableStateOf("Meadow") }
-    var koreanVoice by rememberSaveable { mutableStateOf("Harbor") }
-    var profileName by rememberSaveable { mutableStateOf("") }
-    var profiles by rememberSaveable { mutableStateOf<List<String>>(arrayListOf()) }
-    var preview by rememberSaveable { mutableStateOf<String?>(null) }
-    val chinese = language == "Chinese"
-    val chosen = if (chinese) chineseVoice else koreanVoice
-    AnalysisChoices("Voice language", listOf("Chinese", "Korean"), language) { language = it; preview = null }
-    AnalysisChoices("Sample voice", if (chinese) listOf("Meadow", "River") else listOf("Harbor", "Pine"), chosen) {
-        if (chinese) chineseVoice = it else koreanVoice = it
-        preview = null
+    val scope = rememberCoroutineScope()
+    var regionDraft by rememberSaveable(config.azureRegion) { mutableStateOf(config.azureRegion) }
+    var keyDraft by rememberSaveable(config.azureKey) { mutableStateOf(config.azureKey) }
+    var fetching by rememberSaveable { mutableStateOf(false) }
+    var status by rememberSaveable { mutableStateOf<String?>(null) }
+    var statusFailed by rememberSaveable { mutableStateOf(false) }
+
+    Text(
+        "Imported .hbook packages always play offline first. Configure Azure Speech below for online neural voices and pre-generation, or leave it blank to use Android's built-in TTS offline.",
+        color = p.muted,
+    )
+
+    SectionHeading("Playback")
+    val speeds = listOf(0.75f, 1.0f, 1.25f, 1.5f, 1.75f, 2.0f)
+    AnalysisChoices(
+        "Default playback speed",
+        speeds.map { "${it.toString().removeSuffix(".0")}×" },
+        "${config.playbackSpeed.toString().removeSuffix(".0")}×",
+    ) { label ->
+        val speed = label.removeSuffix("×").toFloatOrNull() ?: 1.0f
+        onUpdate { it.copy(playbackSpeed = speed) }
+        ReadAloudEngine.setSpeed(speed)
     }
-    TextButton(onClick = { preview = chosen }) { Text("Preview voice") }
-    preview?.let { Text("Sample voice selected · $it", color = p.tealText) }
-    SectionHeading("Voice profiles")
-    AnalysisSearch("Profile name", profileName, { profileName = it })
-    val name = profileName.trim()
-    Button(
-        enabled = name.isNotEmpty() && name !in profiles,
-        onClick = { profiles = ArrayList(profiles + name); profileName = "" },
-    ) { Text("Save sample profile") }
-    profiles.forEach { profile ->
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Text(profile, Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
-            TextButton(onClick = { profiles = ArrayList(profiles - profile) }) { Text("Remove") }
+    AnalysisCheckRow(
+        "Pause when opening dictionary lookup",
+        "Automatically resumes when you close the dictionary popup",
+        config.pauseOnLookup,
+    ) { enabled -> onUpdate { it.copy(pauseOnLookup = enabled) } }
+
+    HorizontalDivider(color = p.border.copy(alpha = 0.6f))
+    SectionHeading("Azure Speech (optional)")
+    OutlinedTextField(
+        value = regionDraft,
+        onValueChange = { regionDraft = it },
+        label = { Text("Azure region (e.g. eastus, westeurope)") },
+        singleLine = true,
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(12.dp),
+    )
+    OutlinedTextField(
+        value = keyDraft,
+        onValueChange = { keyDraft = it },
+        label = { Text("Subscription key (stays on this device)") },
+        singleLine = true,
+        visualTransformation = PasswordVisualTransformation(),
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(12.dp),
+    )
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Button(
+            enabled = !fetching,
+            onClick = {
+                val cleanRegion = regionDraft.trim().lowercase()
+                val cleanKey = keyDraft.trim()
+                onUpdate { it.copy(azureRegion = cleanRegion, azureKey = cleanKey) }
+                if (cleanRegion.isEmpty() && cleanKey.isEmpty()) {
+                    statusFailed = false
+                    status = "Cleared Azure credentials. Device TTS will be used for uncached chapters."
+                } else {
+                    fetching = true
+                    status = null
+                    scope.launch {
+                        val res = onFetchVoices()
+                        fetching = false
+                        res.fold(
+                            onSuccess = { count ->
+                                statusFailed = false
+                                status = "Connected · Loaded $count Chinese and Korean Azure neural voices."
+                            },
+                            onFailure = { err ->
+                                statusFailed = true
+                                status = err.localizedMessage ?: "Could not connect to Azure Speech."
+                            },
+                        )
+                    }
+                }
+            },
+        ) { Text(if (fetching) "Connecting…" else "Save & fetch voices") }
+        if (config.hasAzure) {
+            TextButton(onClick = {
+                regionDraft = ""
+                keyDraft = ""
+                onUpdate { it.copy(azureRegion = "", azureKey = "") }
+                statusFailed = false
+                status = "Cleared Azure credentials."
+            }) { Text("Clear") }
         }
+    }
+    status?.let { OperationStatus(it, failed = statusFailed) }
+
+    val zhSimpVoices = voices.filter { it.locale == "zh-CN" || it.locale == "yue-CN" }.ifEmpty { voices }
+    val zhTradVoices = voices.filter { it.locale == "zh-TW" || it.locale == "zh-HK" }.ifEmpty { voices }
+    val koVoices = voices.filter { it.locale == "ko-KR" }.ifEmpty { voices }
+
+    if (zhSimpVoices.isNotEmpty()) {
+        val selected = zhSimpVoices.firstOrNull { it.shortName == config.voiceZhSimp }?.label ?: config.voiceZhSimp
+        YeduDropdown(
+            label = "Simplified Chinese voice",
+            options = zhSimpVoices.map { it.label },
+            selected = selected,
+            onSelect = { label ->
+                zhSimpVoices.firstOrNull { it.label == label }?.let { v ->
+                    onUpdate { it.copy(voiceZhSimp = v.shortName) }
+                }
+            },
+        )
+    }
+    if (zhTradVoices.isNotEmpty()) {
+        val selected = zhTradVoices.firstOrNull { it.shortName == config.voiceZhTrad }?.label ?: config.voiceZhTrad
+        YeduDropdown(
+            label = "Traditional Chinese voice",
+            options = zhTradVoices.map { it.label },
+            selected = selected,
+            onSelect = { label ->
+                zhTradVoices.firstOrNull { it.label == label }?.let { v ->
+                    onUpdate { it.copy(voiceZhTrad = v.shortName) }
+                }
+            },
+        )
+    }
+    if (koVoices.isNotEmpty()) {
+        val selected = koVoices.firstOrNull { it.shortName == config.voiceKo }?.label ?: config.voiceKo
+        YeduDropdown(
+            label = "Korean voice",
+            options = koVoices.map { it.label },
+            selected = selected,
+            onSelect = { label ->
+                koVoices.firstOrNull { it.label == label }?.let { v ->
+                    onUpdate { it.copy(voiceKo = v.shortName) }
+                }
+            },
+        )
+    }
+    val rates = listOf(-20, -10, 0, 10, 20)
+    AnalysisChoices(
+        "Azure synthesis rate",
+        rates.map { if (it > 0) "+$it%" else "$it%" },
+        if (config.azureRate > 0) "+${config.azureRate}%" else "${config.azureRate}%",
+    ) { label ->
+        val parsed = label.removeSuffix("%").toIntOrNull() ?: 0
+        onUpdate { it.copy(azureRate = parsed) }
     }
 }
 

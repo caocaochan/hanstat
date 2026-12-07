@@ -41,11 +41,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import io.github.caocaochan.hanstat.readerbridge.BookAudioSummary
 import io.github.caocaochan.hanstat.readerbridge.CollectionReport
 import io.github.caocaochan.hanstat.readerbridge.ReadingPathResult
 import java.io.IOException
 import kotlin.math.roundToInt
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -101,7 +103,7 @@ internal fun ShelfToolsPreview(
         ActionRow("Reading path", "Plan books and vocabulary study", Glyph.Open) { onOpen(LibraryTool.Path) }
         ActionRow("Collection", "Compare Chinese and Korean shelves", Glyph.Books) { onOpen(LibraryTool.Collection) }
         ActionRow("Catalogues", "Preview · Browse sample readings", Glyph.Search) { onOpen(LibraryTool.Catalogues) }
-        ActionRow("Book audio", "Preview · Audio packages and downloads", Glyph.Play) { onOpen(LibraryTool.Audio) }
+        ActionRow("Book audio", "Import or export .hbook packages and offline audio", Glyph.Play) { onOpen(LibraryTool.Audio) }
         if (hasImportedBooks) {
             AnalysisCheckRow(
                 "Show sample books",
@@ -684,146 +686,232 @@ internal fun CataloguePreview(
     }
 }
 
-private enum class AudioPreviewStep { Library, Download, DownloadInterrupted, Export, Import, MissingBook, InvalidPackage, Done }
-private enum class AudioPackageSample(val label: String) {
-    Full("Book and audio"), Matching("Audio with a matching book"), Missing("Audio without a matching book"), Damaged("Damaged package"),
-}
-
 @Composable
-internal fun BookAudioPreview(books: List<LibraryBook>) {
+internal fun BookAudioScreen(
+    offlineLibrary: OfflineLibraryModel,
+    onOpenVoiceSettings: () -> Unit,
+) {
     val p = LocalYedu.current
-    var step by rememberSaveable { mutableStateOf(AudioPreviewStep.Library) }
-    var bookId by rememberSaveable { mutableStateOf(books.firstOrNull()?.id) }
-    var progress by rememberSaveable { mutableFloatStateOf(0f) }
-    var interrupt by rememberSaveable { mutableStateOf(false) }
-    var includeBook by rememberSaveable { mutableStateOf(false) }
-    var message by rememberSaveable { mutableStateOf("") }
-    var downloaded by rememberSaveable { mutableStateOf(arrayListOf<String>()) }
-    var pickingBook by rememberSaveable { mutableStateOf(false) }
-    var packageSample by rememberSaveable { mutableStateOf(AudioPackageSample.Full) }
-    val book = books.firstOrNull { it.id == bookId }
-    val startDownload: (Boolean) -> Unit = {
-        interrupt = it
-        progress = 0f
-        step = AudioPreviewStep.Download
+    val scope = rememberCoroutineScope()
+    val books = offlineLibrary.books
+    val audioVersion = offlineLibrary.audioVersion
+    var selectedBookId by rememberSaveable { mutableStateOf(books.firstOrNull()?.id) }
+    val selectedBook = books.firstOrNull { it.id == selectedBookId } ?: books.firstOrNull()
+    var includeBookInExport by rememberSaveable { mutableStateOf(true) }
+    var status by rememberSaveable { mutableStateOf<String?>(null) }
+    var statusFailed by rememberSaveable { mutableStateOf(false) }
+    var busyLabel by rememberSaveable { mutableStateOf<String?>(null) }
+    var genDone by rememberSaveable { mutableIntStateOf(0) }
+    var genTotal by rememberSaveable { mutableIntStateOf(0) }
+    var genJob by remember { mutableStateOf<Job?>(null) }
+
+    val summary by produceState<BookAudioSummary?>(null, selectedBook?.id, audioVersion) {
+        value = selectedBook?.let { offlineLibrary.scanBookAudioSummary(it) }
     }
-    BackHandler(enabled = step != AudioPreviewStep.Library) {
-        step = when (step) {
-            AudioPreviewStep.MissingBook, AudioPreviewStep.InvalidPackage -> AudioPreviewStep.Import
-            else -> AudioPreviewStep.Library
+
+    val importPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        busyLabel = "Importing .hbook package…"
+        status = null
+        scope.launch {
+            val res = offlineLibrary.importHbookUri(uri)
+            busyLabel = null
+            res.fold(
+                onSuccess = { msg ->
+                    statusFailed = false
+                    status = msg
+                },
+                onFailure = { err ->
+                    statusFailed = true
+                    status = err.localizedMessage ?: "Failed to import .hbook package."
+                },
+            )
         }
     }
-    LaunchedEffect(step) {
-        if (step == AudioPreviewStep.Download) {
-            while (progress < 1f) {
-                delay(110)
-                progress = (progress + 0.1f).coerceAtMost(1f)
-                if (interrupt && progress >= .5f) {
-                    step = AudioPreviewStep.DownloadInterrupted
-                    return@LaunchedEffect
-                }
-            }
-            if (book != null && book.id !in downloaded) downloaded = ArrayList(downloaded + book.id)
-            message = "Sample chapter audio is available offline"
-            step = AudioPreviewStep.Done
+
+    val exportPicker = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("application/octet-stream"),
+    ) { uri: Uri? ->
+        val book = selectedBook ?: return@rememberLauncherForActivityResult
+        if (uri == null) return@rememberLauncherForActivityResult
+        busyLabel = "Exporting .hbook package…"
+        status = null
+        scope.launch {
+            val res = offlineLibrary.exportHbookUri(book, uri, includeBookInExport)
+            busyLabel = null
+            res.fold(
+                onSuccess = { clips ->
+                    statusFailed = false
+                    status = "Exported ${formatCount(clips)} clips for ${book.title}."
+                },
+                onFailure = { err ->
+                    statusFailed = true
+                    status = err.localizedMessage ?: "Failed to export .hbook package."
+                },
+            )
         }
     }
+
     PreviewPanel {
-        when (step) {
-            AudioPreviewStep.Library -> {
-                SectionHeading("Downloads and packages")
-                if (books.size > 12) {
-                    ActionRow("Choose a book", book?.title, Glyph.Books) { pickingBook = true }
-                } else if (books.isNotEmpty()) {
-                    YeduDropdown(
-                        label = "Book",
-                        options = books.map { it.title },
-                        selected = book?.title.orEmpty(),
-                        onSelect = { title -> books.firstOrNull { it.title == title }?.let { bookId = it.id } },
-                    )
+        SectionHeading("Audio packages (.hbook)")
+        Text(
+            "Import a desktop-generated .hbook package (with or without its book file) for instant offline playback, or export audio cached on this phone back to desktop.",
+            color = p.muted,
+        )
+        Button(
+            enabled = busyLabel == null && genJob == null,
+            onClick = {
+                status = null
+                try {
+                    importPicker.launch(arrayOf("*/*"))
+                } catch (_: ActivityNotFoundException) {
+                    statusFailed = true
+                    status = "No Android file picker is available."
                 }
-                if (book != null) {
-                    if (book.id in downloaded) {
-                        OperationStatus("Sample audio available offline", failed = false)
-                        TextButton(onClick = { downloaded = ArrayList(downloaded - book.id) }) { Text("Remove download") }
-                    } else {
-                        ActionRow("Download sample audio", book.title, Glyph.Import) { startDownload(false) }
-                        TextButton(onClick = { startDownload(true) }) { Text("Preview interrupted download") }
+            },
+        ) { Text("Import .hbook audio package") }
+
+        busyLabel?.let { label ->
+            Text(label, color = p.muted, style = MaterialTheme.typography.bodySmall)
+            LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+        }
+        status?.let { OperationStatus(it, failed = statusFailed) }
+
+        HorizontalDivider(color = p.border.copy(alpha = 0.6f))
+        SectionHeading("Offline book audio")
+        if (books.isEmpty()) {
+            Text("Import an EPUB/TXT book or a full .hbook package to manage book audio.", color = p.muted)
+        } else {
+            YeduDropdown(
+                label = "Book",
+                options = books.map { it.title },
+                selected = selectedBook?.title.orEmpty(),
+                onSelect = { title ->
+                    books.firstOrNull { it.title == title }?.let { selectedBookId = it.id }
+                },
+            )
+            if (selectedBook != null) {
+                val cur = summary
+                if (cur == null) {
+                    Text("Scanning offline audio…", color = p.muted)
+                } else {
+                    val mb = cur.totalBytes.toDouble() / (1024.0 * 1024.0)
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Metric(formatCount(cur.cachedFiles.toInt()), "Cached clips", Modifier.weight(1f))
+                        Metric(formatCount(cur.totalSentences.toInt()), "Sentences", Modifier.weight(1f))
+                        Metric(String.format(java.util.Locale.US, "%.1f MB", mb), "On disk", Modifier.weight(1f))
                     }
-                    ActionRow("Export audio package", book.title, Glyph.Export) { step = AudioPreviewStep.Export }
-                }
-                ActionRow("Import sample audio package", ".hbook", Glyph.Import) { step = AudioPreviewStep.Import }
-            }
-            AudioPreviewStep.Download -> {
-                SectionHeading("Downloading sample audio")
-                LinearProgressIndicator(progress = { progress }, modifier = Modifier.fillMaxWidth())
-                TextButton(onClick = { step = AudioPreviewStep.Library }) { Text("Cancel download") }
-            }
-            AudioPreviewStep.DownloadInterrupted -> {
-                SectionHeading("Audio download interrupted")
-                OperationStatus("The sample audio is unavailable offline until the download finishes.", failed = true)
-                Button(onClick = { startDownload(false) }) { Text("Retry download") }
-                TextButton(onClick = { step = AudioPreviewStep.Library }) { Text("Cancel") }
-            }
-            AudioPreviewStep.Export -> {
-                SectionHeading("Export audio package")
-                Text(book?.title.orEmpty(), color = p.muted)
-                AnalysisCheckRow("Include the book file", null, includeBook) { includeBook = it }
-                Button(onClick = {
-                    message = if (includeBook) "Sample package prepared with the book" else "Audio-only sample package prepared"
-                    step = AudioPreviewStep.Done
-                }) { Text("Prepare sample package") }
-                TextButton(onClick = { step = AudioPreviewStep.Library }) { Text("Cancel") }
-            }
-            AudioPreviewStep.Import -> {
-                SectionHeading("Import sample audio package")
-                AnalysisChoices("Sample package", AudioPackageSample.entries.map { it.label }, packageSample.label) { label ->
-                    packageSample = AudioPackageSample.entries.first { it.label == label }
-                }
-                Button(onClick = {
-                    step = when (packageSample) {
-                        AudioPackageSample.Missing -> AudioPreviewStep.MissingBook
-                        AudioPackageSample.Damaged -> AudioPreviewStep.InvalidPackage
-                        AudioPackageSample.Matching -> {
-                            if (book == null) AudioPreviewStep.MissingBook else {
-                                if (book.id !in downloaded) downloaded = ArrayList(downloaded + book.id)
-                                message = "Sample package matched ${book.title}"
-                                AudioPreviewStep.Done
+                    if (cur.profiles.isNotEmpty()) {
+                        SectionHeading("Saved voice profiles")
+                        cur.profiles.forEach { prof ->
+                            val pct = if (prof.totalSentences > 0u) {
+                                ((prof.cachedClips.toFloat() / prof.totalSentences.toFloat()) * 100f).roundToInt()
+                            } else 0
+                            val detail = "${formatCount(prof.cachedClips.toInt())} / ${formatCount(prof.totalSentences.toInt())} sentences ($pct%) · ${prof.ext.uppercase()}"
+                            Row(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(p.mantle)
+                                    .border(1.dp, p.border.copy(alpha = 0.6f), RoundedCornerShape(12.dp))
+                                    .padding(12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Column(Modifier.weight(1f)) {
+                                    Text(prof.label, style = MaterialTheme.typography.titleSmall)
+                                    Text(detail, color = p.muted, style = MaterialTheme.typography.bodySmall)
+                                }
+                                if (prof.preferred) {
+                                    Text("Active", color = p.tealText, style = MaterialTheme.typography.labelSmall)
+                                }
                             }
                         }
-                        AudioPackageSample.Full -> {
-                            message = "Sample package with book and audio imported"
-                            AudioPreviewStep.Done
+                    }
+
+                    if (genJob != null) {
+                        val frac = if (genTotal > 0) genDone.toFloat() / genTotal else 0f
+                        Text(
+                            "Generating Azure audio: $genDone / $genTotal sentences…",
+                            color = p.muted,
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                        LinearProgressIndicator(progress = { frac }, modifier = Modifier.fillMaxWidth())
+                        TextButton(onClick = {
+                            genJob?.cancel()
+                            genJob = null
+                            statusFailed = false
+                            status = "Pre-generation cancelled. Completed clips were saved."
+                        }) { Text("Cancel generation") }
+                    } else {
+                        if (offlineLibrary.readAloudConfig.hasAzure) {
+                            ActionRow(
+                                "Pre-generate book with Azure",
+                                offlineLibrary.readAloudConfig.voiceFor(selectedBook.language),
+                                Glyph.Import,
+                            ) {
+                                status = null
+                                genDone = 0
+                                genTotal = cur.totalSentences.toInt()
+                                genJob = scope.launch {
+                                    val res = offlineLibrary.pregenerateAzureAudio(selectedBook, null) { done, total ->
+                                        genDone = done
+                                        genTotal = total
+                                    }
+                                    genJob = null
+                                    res.fold(
+                                        onSuccess = { added ->
+                                            statusFailed = false
+                                            status = "Audio ready · Synthesized $added new clips for ${selectedBook.title}."
+                                        },
+                                        onFailure = { err ->
+                                            statusFailed = true
+                                            status = err.localizedMessage ?: "Azure pre-generation failed."
+                                        },
+                                    )
+                                }
+                            }
+                        } else {
+                            ActionRow(
+                                "Set up Azure neural voices",
+                                "Optional · Pre-generate chapters or stream online",
+                                Glyph.Settings,
+                                onClick = onOpenVoiceSettings,
+                            )
                         }
                     }
-                }) { Text("Review sample package") }
-                TextButton(onClick = { step = AudioPreviewStep.Library }) { Text("Cancel") }
+
+                    if (cur.cachedFiles > 0u) {
+                        HorizontalDivider(color = p.border.copy(alpha = 0.6f))
+                        AnalysisCheckRow(
+                            "Include the book file in .hbook export",
+                            "Makes the package self-contained for desktop or another phone",
+                            includeBookInExport,
+                        ) { includeBookInExport = it }
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Button(
+                                enabled = busyLabel == null && genJob == null,
+                                onClick = {
+                                    status = null
+                                    try {
+                                        exportPicker.launch("${selectedBook.title.take(36).ifBlank { "book" }}.hbook")
+                                    } catch (_: ActivityNotFoundException) {
+                                        statusFailed = true
+                                        status = "No Android file picker is available."
+                                    }
+                                },
+                            ) { Text("Export .hbook") }
+                            TextButton(
+                                enabled = busyLabel == null && genJob == null,
+                                onClick = {
+                                    offlineLibrary.clearBookAudio(selectedBook)
+                                    statusFailed = false
+                                    status = "Removed cached offline audio for ${selectedBook.title}."
+                                },
+                            ) { Text("Clear audio", color = p.red) }
+                        }
+                    }
+                }
             }
-            AudioPreviewStep.MissingBook -> {
-                SectionHeading("Matching book required")
-                Text("Choose the matching EPUB or TXT to attach the audio.", color = p.muted)
-                Button(onClick = {
-                    message = "Matching sample book found and audio attached"
-                    if (book != null && book.id !in downloaded) downloaded = ArrayList(downloaded + book.id)
-                    step = AudioPreviewStep.Done
-                }) { Text("Use matching sample book") }
-                TextButton(onClick = { step = AudioPreviewStep.Import }) { Text("Choose another package") }
-            }
-            AudioPreviewStep.InvalidPackage -> {
-                SectionHeading("Audio package could not be opened")
-                OperationStatus("Sample package verification failed.", failed = true)
-                Button(onClick = { step = AudioPreviewStep.Import }) { Text("Choose another package") }
-            }
-            AudioPreviewStep.Done -> {
-                Text(message, style = MaterialTheme.typography.titleMedium)
-                Button(onClick = { step = AudioPreviewStep.Library }) { Text("Done") }
-            }
-        }
-    }
-    if (pickingBook) PreviewBookPicker("Choose a book", books, { pickingBook = false }) { item ->
-        ActionRow(item.title, item.language.label) {
-            bookId = item.id
-            pickingBook = false
         }
     }
 }

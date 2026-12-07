@@ -39,6 +39,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.State
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -75,6 +76,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import io.github.caocaochan.hanstat.readerbridge.HighlightSpan
 import io.github.caocaochan.hanstat.readerbridge.SourcePosition
+import io.github.caocaochan.hanstat.readerbridge.SpokenSentence
 import io.github.caocaochan.hanstat.readerbridge.WordKnowledgeStatus
 import io.github.caocaochan.hanstat.readerbridge.pinyinToneSpans
 import io.github.caocaochan.hanstat.readerbridge.wordLevelBadges
@@ -145,6 +147,8 @@ internal fun ReaderScreen(
     hasDictionaries: Boolean = false,
     cachedLookup: (String) -> List<DictionaryLookupGroup>? = { null },
     lookupWord: suspend (String) -> List<DictionaryLookupGroup> = { emptyList() },
+    loadChapterSpokenSentences: suspend (ImportedBook, Int) -> List<SpokenSentence> = { _, _ -> emptyList() },
+    initialReadAloudSpeed: Float = 1.0f,
 ) {
     val p = LocalYedu.current
     val context = LocalContext.current
@@ -297,6 +301,42 @@ internal fun ReaderScreen(
             .map { it.position.offset until it.endOffset }
     }
     val spoken = if (playbackStarted) sentences.getOrNull(playbackIndex) else null
+    val liveAudio by ReadAloudEngine.state.collectAsState()
+    val liveAudioActive = liveAudio.active && liveAudio.bookId == book.id
+    val audioScope = rememberCoroutineScope()
+    fun startLiveReadAloud(targetChapter: Int, targetOffset: Int) {
+        val imported = book.imported ?: return
+        audioScope.launch {
+            val chapSentences = loadChapterSpokenSentences(imported, targetChapter)
+            val startIdx = chapSentences.indexOfFirst { targetOffset < it.utf16End.toInt() }.let { idx ->
+                if (idx >= 0) idx else (chapSentences.lastIndex).coerceAtLeast(0)
+            }
+            val speed = if (liveAudioActive) liveAudio.speed else initialReadAloudSpeed
+            ReadAloudEngine.startChapter(
+                context = context,
+                book = imported,
+                spine = targetChapter,
+                chapterSentences = chapSentences,
+                startIndex = startIdx,
+                speed = speed,
+                onChapterEnd = { finishedSpine ->
+                    val nextSpine = finishedSpine + 1
+                    if (nextSpine < book.chapters.size) {
+                        startLiveReadAloud(nextSpine, 0)
+                    } else {
+                        ReadAloudEngine.stop()
+                    }
+                },
+            )
+        }
+    }
+    LaunchedEffect(panel) {
+        if (panel == ReaderPanel.Lookup) {
+            ReadAloudEngine.pauseForLookup()
+        } else {
+            ReadAloudEngine.resumeAfterLookup()
+        }
+    }
     val viewportController = remember { ReaderViewportController() }
     val isContinuous = layout.continuousScroll && !layout.vertical
     var page by remember(visible.chapter, layout) { mutableStateOf<ReaderPage?>(null) }
@@ -681,6 +721,29 @@ internal fun ReaderScreen(
                     }
                 }
             }
+            LaunchedEffect(liveAudioActive, liveAudio.spine, liveAudio.utf16Start, liveAudio.utf16End) {
+                if (!liveAudioActive) return@LaunchedEffect
+                val targetSpine = liveAudio.spine.coerceIn(0, book.chapters.lastIndex)
+                val targetOffset = liveAudio.utf16Start
+                if (visible.chapter != targetSpine) {
+                    move(ReaderPosition(targetSpine, targetOffset))
+                } else if (!isContinuous) {
+                    val currentPage = page
+                    val pageEnd = currentPage?.next ?: Int.MAX_VALUE
+                    if (currentPage != null && (targetOffset < currentPage.start || targetOffset >= pageEnd)) {
+                        move(ReaderPosition(targetSpine, targetOffset))
+                    }
+                } else {
+                    if (targetOffset < liveScroll.topOffset || targetOffset > liveScroll.bottomOffset) {
+                        move(ReaderPosition(targetSpine, targetOffset))
+                    }
+                }
+            }
+            val spokenHighlightRange = when {
+                liveAudioActive && liveAudio.spine == visible.chapter && liveAudio.utf16End > liveAudio.utf16Start -> liveAudio.range
+                spoken != null && spoken.position.chapter == visible.chapter -> spoken.range
+                else -> null
+            }
             ReaderViewport(
                 language = book.language,
                 chapter = entry,
@@ -688,7 +751,7 @@ internal fun ReaderScreen(
                 match = match,
                 lookupHighlight = lookupHighlight,
                 savedHighlights = highlights,
-                spokenHighlight = spoken?.takeIf { it.position.chapter == visible.chapter }?.range,
+                spokenHighlight = spokenHighlightRange,
                 vocabulary = wordMarks,
                 layout = layout,
                 palette = pagePalette,
@@ -803,7 +866,16 @@ internal fun ReaderScreen(
             )
             SlidingReaderControls(slide, fullscreen, overlayControls, towardTop = false) {
                 HorizontalDivider(color = p.border.copy(alpha = 0.6f))
-                if (spoken != null) {
+                if (liveAudioActive) {
+                    LivePlaybackControls(
+                        state = liveAudio,
+                        onPrevious = ReadAloudEngine::previousSentence,
+                        onPlayPause = ReadAloudEngine::togglePlayPause,
+                        onNext = ReadAloudEngine::nextSentence,
+                        onSettings = { panel = ReaderPanel.Playback },
+                        onStop = ReadAloudEngine::stop,
+                    )
+                } else if (spoken != null) {
                     PreviewPlaybackControls(
                         playing = playing,
                         hasPrevious = playbackIndex > 0,
@@ -912,7 +984,9 @@ internal fun ReaderScreen(
             columnModifier,
             verticalArrangement = Arrangement.spacedBy(9.dp),
         ) {
-            if (activePanel in listOf(ReaderPanel.Novel, ReaderPanel.Backlog, ReaderPanel.Playback, ReaderPanel.Translation)) {
+            if (activePanel in listOf(ReaderPanel.Novel, ReaderPanel.Backlog, ReaderPanel.Translation) ||
+                (activePanel == ReaderPanel.Playback && !liveAudioActive)
+            ) {
                 if (preparedSentences == null || modeLocation != null) {
                     Text("Preparing sample text…", color = p.muted)
                     return@Column
@@ -984,7 +1058,12 @@ internal fun ReaderScreen(
                     ActionRow("Saved passages and bookmarks", glyph = Glyph.Books) { panel = ReaderPanel.SavedItems }
                     if (entry.paragraphs.isNotEmpty()) {
                         ActionRow("Visual Novel") { openMode(ReaderPanel.Novel, visible) }
-                        if (native == null) {
+                        if (book.imported != null) {
+                            ActionRow("Read aloud", glyph = Glyph.Play) {
+                                panel = null
+                                startLiveReadAloud(startOfPage.chapter, startOfPage.offset)
+                            }
+                        } else {
                             ActionRow("Read aloud", glyph = Glyph.Play) { openMode(ReaderPanel.Playback, visible) }
                             ActionRow("Translate this sentence") { openMode(ReaderPanel.Translation, visible) }
                         }
@@ -1039,8 +1118,13 @@ internal fun ReaderScreen(
                             openQuote(selectedText, location, ReaderPanel.Selection)
                         }
                         ActionRow("Create Anki card") { openAnkiCard(selectedText, "", ReaderPanel.Selection) }
-                        if (native == null) {
-                            if (entry.paragraphs.isNotEmpty()) {
+                        if (entry.paragraphs.isNotEmpty()) {
+                            if (book.imported != null) {
+                                ActionRow("Read aloud from here", glyph = Glyph.Play) {
+                                    panel = null
+                                    startLiveReadAloud(location.chapter, location.offset)
+                                }
+                            } else {
                                 ActionRow("Read aloud from here", glyph = Glyph.Play) { openMode(ReaderPanel.Playback, location) }
                                 ActionRow("Translate sentence") { openMode(ReaderPanel.Translation, location) }
                             }
@@ -1304,11 +1388,25 @@ internal fun ReaderScreen(
                     )
                 }
                 ReaderPanel.Backlog -> NovelBacklog(book, sentences, novelHistory, { panel = ReaderPanel.Novel }, openNovelCard)
-                ReaderPanel.Playback -> sentences.getOrNull(playbackIndex)?.let { sentence ->
-                    ReadAloudPreview(sentence, playbackRate, { playbackRate = it }) {
-                        beginPlaybackAt(playbackIndex)
-                        playing = true
-                        panel = null
+                ReaderPanel.Playback -> if (liveAudioActive) {
+                    LiveReadAloudSheet(
+                        state = liveAudio,
+                        onSpeed = ReadAloudEngine::setSpeed,
+                        onPlayPause = ReadAloudEngine::togglePlayPause,
+                        onPrevious = ReadAloudEngine::previousSentence,
+                        onNext = ReadAloudEngine::nextSentence,
+                        onStop = {
+                            ReadAloudEngine.stop()
+                            panel = null
+                        },
+                    )
+                } else {
+                    sentences.getOrNull(playbackIndex)?.let { sentence ->
+                        ReadAloudPreview(sentence, playbackRate, { playbackRate = it }) {
+                            beginPlaybackAt(playbackIndex)
+                            playing = true
+                            panel = null
+                        }
                     }
                 }
                 ReaderPanel.Translation -> sentences.getOrNull(translationIndex)?.let { sentence ->

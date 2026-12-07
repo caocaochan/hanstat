@@ -13,15 +13,22 @@ import io.github.caocaochan.hanstat.readerbridge.TextEncoding
 import io.github.caocaochan.hanstat.readerbridge.TextLanguage
 import io.github.caocaochan.hanstat.readerbridge.VocabMatcher
 import io.github.caocaochan.hanstat.readerbridge.WordKnowledgeStatus
+import io.github.caocaochan.hanstat.readerbridge.azureClipFilename
 import io.github.caocaochan.hanstat.readerbridge.buildAndSaveBookProfile
+import io.github.caocaochan.hanstat.readerbridge.chapterSpokenSentences
 import io.github.caocaochan.hanstat.readerbridge.computeAcrossBooksLearned
 import io.github.caocaochan.hanstat.readerbridge.computeCollectionReport
 import io.github.caocaochan.hanstat.readerbridge.computeReadingPath
 import io.github.caocaochan.hanstat.readerbridge.curriculumLevelMetas
+import io.github.caocaochan.hanstat.readerbridge.exportHbook
+import io.github.caocaochan.hanstat.readerbridge.importHbook
+import io.github.caocaochan.hanstat.readerbridge.inspectHbook
 import io.github.caocaochan.hanstat.readerbridge.parseImportedWordList
 import io.github.caocaochan.hanstat.readerbridge.pinyinToneSpans
 import io.github.caocaochan.hanstat.readerbridge.previewMarkRead
 import io.github.caocaochan.hanstat.readerbridge.readingPathStepStudyTsv
+import io.github.caocaochan.hanstat.readerbridge.recordAzureProfile
+import io.github.caocaochan.hanstat.readerbridge.scanBookAudio
 import io.github.caocaochan.hanstat.readerbridge.summarizeCachedProfiles
 import io.github.caocaochan.hanstat.readerbridge.wordLevelBadges
 import java.io.File
@@ -1359,6 +1366,92 @@ class ReaderNativeTest {
             vocab = vocabStore.setTakenBack("河堤", false, false)
             val restoredMatcher = VocabMatcher(vocab.toSnapshotInput(AnkiCardSnapshot()))
             assertTrue("restored learned word should count as known again", restoredMatcher.isKnown("河堤", false))
+        } finally {
+            tempRoot.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun stage4aHbookImportExportScanAndAudioStoreRoundTrip() {
+        val baseContext = InstrumentationRegistry.getInstrumentation().targetContext
+        val tempRoot = File(baseContext.cacheDir, "stage4a_test_${System.nanoTime()}").apply { mkdirs() }
+        val isolated = object : ContextWrapper(baseContext) {
+            override fun getFilesDir(): File = tempRoot
+            override fun getCacheDir(): File = File(tempRoot, "cache").apply { mkdirs() }
+        }
+        try {
+            val txtFile = File(tempRoot, "ferry.txt").apply {
+                writeText("第一章 渡口\n江面起雾时，渡口就只剩下那盏灯了。「快上船！」他说。\n", Charsets.UTF_8)
+            }
+            val sha = java.security.MessageDigest.getInstance("SHA-256")
+                .digest(txtFile.readBytes())
+                .joinToString("") { "%02x".format(it) }
+
+            val srcAudio = File(tempRoot, "src_audio").apply { mkdirs() }
+            val profileId = recordAzureProfile(srcAudio.absolutePath, "zh-CN-XiaoxiaoNeural", 0, true)
+            assertEquals(16, profileId.length)
+
+            val sentences = ReaderBook.open(txtFile.absolutePath, TextEncoding.UTF8, TextLanguage.CHINESE).use { reader ->
+                chapterSpokenSentences(reader, 0u, null, null)
+            }
+            assertTrue("expected >= 3 spoken sentences, got ${sentences.size}", sentences.size >= 3)
+            sentences.forEach { s ->
+                val clipName = azureClipFilename("zh-CN-XiaoxiaoNeural", 0, s.text)
+                assertTrue(clipName.endsWith(".mp3"))
+                File(srcAudio, clipName).writeBytes("FAKE_MP3_CLIP_${s.index}".toByteArray())
+            }
+
+            // Export desktop-compatible .hbook including the book bytes.
+            val bundle = File(tempRoot, "ferry.hbook")
+            val exportedCount = exportHbook(
+                bookId = sha,
+                bookFilename = "ferry.txt",
+                bookFilePath = txtFile.absolutePath,
+                audioDir = srcAudio.absolutePath,
+                destPath = bundle.absolutePath,
+                includeBook = true,
+            )
+            assertEquals(sentences.size.toUInt(), exportedCount)
+
+            val info = inspectHbook(bundle.absolutePath)
+            assertEquals(sha, info.bookId)
+            assertEquals("ferry.txt", info.filename)
+            assertTrue(info.includesBook)
+            assertEquals(sentences.size.toUInt(), info.clipCount)
+
+            // Import into isolated BookAudioStore & verify scan + clip path resolution.
+            val prefsName = "read_aloud_test_${System.nanoTime()}"
+            val store = BookAudioStore(isolated, prefsName)
+            try {
+            val imported = store.importPackage(bundle, null)
+            assertEquals(sha, imported.bookId)
+            assertNotNull(imported.extractedBookPath)
+            assertTrue(File(imported.extractedBookPath!!).isFile)
+
+            ReaderBook.open(imported.extractedBookPath!!, TextEncoding.UTF8, TextLanguage.CHINESE).use { reader ->
+                val summary = store.scan(reader, sha)
+                assertEquals(sentences.size.toUInt(), summary.cachedFiles)
+                assertEquals(1, summary.profiles.size)
+                assertEquals(sentences.size.toUInt(), summary.profiles[0].cachedClips)
+                assertTrue(summary.profiles[0].preferred)
+
+                val resolved = store.chapterSentences(reader, 0, sha)
+                assertEquals(sentences.size, resolved.size)
+                assertTrue("every sentence should resolve to its imported offline clip", resolved.all { it.clipPath != null && File(it.clipPath!!).isFile })
+            }
+
+            // Verify config round trip and validAzureRegion helper.
+            assertTrue(validAzureRegion("eastus"))
+            assertFalse(validAzureRegion("east us!"))
+            store.saveConfig(ReadAloudConfig(azureRegion = "westeurope", azureKey = "test-key", playbackSpeed = 1.25f))
+            val loadedCfg = store.loadConfig()
+            assertEquals("westeurope", loadedCfg.azureRegion)
+            assertEquals("test-key", loadedCfg.azureKey)
+            assertEquals(1.25f, loadedCfg.playbackSpeed)
+            assertTrue(loadedCfg.hasAzure)
+            } finally {
+                baseContext.deleteSharedPreferences(prefsName)
+            }
         } finally {
             tempRoot.deleteRecursively()
         }

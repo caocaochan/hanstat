@@ -31,8 +31,8 @@ internal fun SettingsPreview(
     onCatalogues: () -> Unit,
 ) {
     val p = LocalYedu.current
-    val liveGroups = listOf(SettingsGroup.Reader, SettingsGroup.Dictionary, SettingsGroup.Goals, SettingsGroup.Shortcuts)
-    val previewGroups = listOf(SettingsGroup.Analysis, SettingsGroup.Voices, SettingsGroup.Storage)
+    val liveGroups = listOf(SettingsGroup.Reader, SettingsGroup.Dictionary, SettingsGroup.Goals, SettingsGroup.Voices, SettingsGroup.Shortcuts)
+    val previewGroups = listOf(SettingsGroup.Analysis, SettingsGroup.Storage)
     PreviewPanel {
         SectionHeading("Appearance")
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {

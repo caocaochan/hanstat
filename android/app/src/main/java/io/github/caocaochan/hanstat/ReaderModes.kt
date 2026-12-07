@@ -168,6 +168,93 @@ internal fun ReadAloudPreview(
 }
 
 @Composable
+internal fun LiveReadAloudSheet(
+    state: ReadAloudState,
+    onSpeed: (Float) -> Unit,
+    onPlayPause: () -> Unit,
+    onPrevious: () -> Unit,
+    onNext: () -> Unit,
+    onStop: () -> Unit,
+) {
+    val p = LocalYedu.current
+    SectionHeading("Read aloud")
+    if (state.sourceLabel.isNotBlank()) {
+        val countLabel = if (state.totalSentences > 0) " · Sentence ${state.sentenceIndex + 1} of ${state.totalSentences}" else ""
+        Text("${state.sourceLabel}$countLabel", style = MaterialTheme.typography.labelLarge, color = p.accentText)
+    }
+    if (state.sentenceText.isNotBlank()) {
+        Text(state.sentenceText)
+    }
+    state.error?.let { OperationStatus(it, failed = true) }
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        listOf(0.75f, 1f, 1.25f, 1.5f, 1.75f, 2f).forEach { rate ->
+            FilterChip(
+                selected = kotlin.math.abs(state.speed - rate) < 0.01f,
+                onClick = { onSpeed(rate) },
+                label = { Text("${rate.toString().removeSuffix(".0")}×") },
+            )
+        }
+    }
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+        TextButton(onClick = onPrevious, enabled = state.sentenceIndex > 0) { Text("Previous") }
+        Button(onClick = onPlayPause) {
+            Text(when {
+                state.loading -> "Loading…"
+                state.playing -> "Pause"
+                state.error != null -> "Retry"
+                else -> "Resume"
+            })
+        }
+        TextButton(onClick = onNext, enabled = state.sentenceIndex + 1 < state.totalSentences) { Text("Next") }
+        TextButton(onClick = onStop) { Text("Stop", color = p.red) }
+    }
+}
+
+@Composable
+internal fun LivePlaybackControls(
+    state: ReadAloudState,
+    onPrevious: () -> Unit,
+    onPlayPause: () -> Unit,
+    onNext: () -> Unit,
+    onSettings: () -> Unit,
+    onStop: () -> Unit,
+) {
+    val p = LocalYedu.current
+    Column(Modifier.fillMaxWidth()) {
+        state.error?.let { err ->
+            Text(
+                err,
+                color = p.red,
+                style = MaterialTheme.typography.bodySmall,
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp),
+            )
+        }
+        Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+            GlyphButton(Glyph.Previous, "Previous sentence", state.sentenceIndex > 0, onPrevious)
+            GlyphButton(
+                if (state.playing) Glyph.Pause else Glyph.Play,
+                if (state.playing) "Pause read aloud" else "Play read aloud",
+                onClick = onPlayPause,
+            )
+            GlyphButton(Glyph.Next, "Next sentence", state.sentenceIndex + 1 < state.totalSentences, onNext)
+            TextButton(onClick = onSettings, modifier = Modifier.weight(1f)) {
+                val statusText = buildString {
+                    append(if (state.loading) "Loading…" else state.sourceLabel.ifBlank { "Read aloud" })
+                    if (state.totalSentences > 0) {
+                        append(" · ${state.sentenceIndex + 1}/${state.totalSentences}")
+                    }
+                    if (kotlin.math.abs(state.speed - 1f) > 0.01f) {
+                        append(" · ${state.speed.toString().removeSuffix(".0")}×")
+                    }
+                }
+                Text(statusText, color = p.accentText, maxLines = 1)
+            }
+            GlyphButton(Glyph.Close, "Stop read aloud", onClick = onStop)
+        }
+    }
+}
+
+@Composable
 internal fun PreviewPlaybackControls(
     playing: Boolean,
     hasPrevious: Boolean,

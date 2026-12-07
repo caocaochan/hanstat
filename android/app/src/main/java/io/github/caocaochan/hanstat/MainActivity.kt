@@ -392,6 +392,8 @@ private fun YeduApp(
                     hasDictionaries = offlineLibrary.dictionaries.isNotEmpty(),
                     cachedLookup = offlineLibrary::cachedLookup,
                     lookupWord = offlineLibrary::lookupWord,
+                    loadChapterSpokenSentences = offlineLibrary::loadChapterSpokenSentences,
+                    initialReadAloudSpeed = offlineLibrary.readAloudConfig.playbackSpeed,
                     )
                 }
                 if (imported == null) {
@@ -554,7 +556,13 @@ private fun YeduApp(
                                             { catalogueImports = ArrayList(catalogueImports + it.id) },
                                             openBook,
                                         )
-                                        LibraryTool.Audio -> BookAudioPreview(fixtureLibrary)
+                                        LibraryTool.Audio -> BookAudioScreen(
+                                            offlineLibrary = offlineLibrary,
+                                            onOpenVoiceSettings = {
+                                                settingsGroup = SettingsGroup.Voices
+                                                detail = DetailScreen.SettingsDetail
+                                            },
+                                        )
                                     }
                                 }
                                 DetailScreen.Activity -> ActivityPreview(
@@ -580,6 +588,10 @@ private fun YeduApp(
                                         onToggleDictionary = offlineLibrary::setDictionaryEnabled,
                                         onMoveDictionary = offlineLibrary::moveDictionary,
                                         onRemoveDictionary = offlineLibrary::removeDictionary,
+                                        readAloudConfig = offlineLibrary.readAloudConfig,
+                                        azureVoices = offlineLibrary.azureVoices,
+                                        onUpdateReadAloud = offlineLibrary::updateReadAloudConfig,
+                                        onFetchAzureVoices = offlineLibrary::refreshAzureVoices,
                                     )
                                 }
                                 DetailScreen.Updates -> UpdatesScreen()

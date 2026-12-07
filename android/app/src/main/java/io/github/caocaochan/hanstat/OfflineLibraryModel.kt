@@ -10,6 +10,7 @@ import androidx.compose.runtime.setValue
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import io.github.caocaochan.hanstat.readerbridge.BookAnalysisSession
+import io.github.caocaochan.hanstat.readerbridge.BookAudioSummary
 import io.github.caocaochan.hanstat.readerbridge.CollectionReport
 import io.github.caocaochan.hanstat.readerbridge.CurriculumKind
 import io.github.caocaochan.hanstat.readerbridge.HighlightSpan
@@ -20,6 +21,7 @@ import io.github.caocaochan.hanstat.readerbridge.ReadingPathBookInput
 import io.github.caocaochan.hanstat.readerbridge.ReadingPathResult
 import io.github.caocaochan.hanstat.readerbridge.ShelfBookSummary
 import io.github.caocaochan.hanstat.readerbridge.SourcePosition
+import io.github.caocaochan.hanstat.readerbridge.SpokenSentence
 import io.github.caocaochan.hanstat.readerbridge.VocabMatcher
 import io.github.caocaochan.hanstat.readerbridge.WordKnowledgeStatus
 import io.github.caocaochan.hanstat.readerbridge.buildAndSaveBookProfile
@@ -48,6 +50,7 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
     private val vocabStore = VocabularyStore(application)
     private val ankiStore = AnkiDroidStore(application)
     private val libraryMetaStore = LibraryMetadataStore(application)
+    private val audioStore = BookAudioStore(application)
     private val analysisCacheDir = File(application.filesDir, "analysis_cache")
     private val resolver = application.contentResolver
     private val sessionLock = Any()
@@ -88,6 +91,12 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
     var bookSeconds by mutableStateOf<Map<String, Int>>(emptyMap())
         private set
     var analysisProgress by mutableStateOf<String?>(null)
+        private set
+    var readAloudConfig by mutableStateOf(audioStore.loadConfig())
+        private set
+    var azureVoices by mutableStateOf(audioStore.cachedAzureVoices(readAloudConfig.azureRegion))
+        private set
+    var audioVersion by mutableIntStateOf(0)
         private set
     var pendingImport by mutableStateOf<PendingImport?>(null)
         private set
@@ -480,6 +489,145 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
         val inputs = buildReadingPathInputs(korean)
         return withContext(Dispatchers.Default) {
             readingPathStepStudyTsv(inputs, matcher, targetBookId, targetPercent)
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // Stage 4A: Book audio (.hbook), Azure Neural TTS, and chapter sentences
+    // -------------------------------------------------------------------------
+
+    fun updateReadAloudConfig(transform: (ReadAloudConfig) -> ReadAloudConfig) {
+        val next = transform(readAloudConfig)
+        readAloudConfig = next
+        viewModelScope.launch(Dispatchers.IO) {
+            audioStore.saveConfig(next)
+            val cached = audioStore.cachedAzureVoices(next.azureRegion)
+            withContext(Dispatchers.Main) { azureVoices = cached }
+        }
+    }
+
+    suspend fun refreshAzureVoices(): Result<Int> {
+        val cfg = readAloudConfig
+        return withContext(Dispatchers.IO) {
+            runCatching {
+                val list = audioStore.fetchAzureVoices(cfg.azureRegion, cfg.azureKey)
+                withContext(Dispatchers.Main) { azureVoices = list }
+                list.size
+            }
+        }
+    }
+
+    suspend fun scanBookAudioSummary(book: ImportedBook): BookAudioSummary? = withContext(Dispatchers.IO) {
+        runCatching {
+            book.open().use { reader -> audioStore.scan(reader, book.id) }
+        }.getOrNull()
+    }
+
+    suspend fun loadChapterSpokenSentences(
+        book: ImportedBook,
+        spine: Int,
+        preferredProfileId: String? = null,
+    ): List<SpokenSentence> = withContext(Dispatchers.IO) {
+        runCatching {
+            book.open().use { reader -> audioStore.chapterSentences(reader, spine, book.id, preferredProfileId) }
+        }.getOrDefault(emptyList())
+    }
+
+    suspend fun importHbookUri(uri: Uri): Result<String> = withContext(Dispatchers.IO) {
+        val tempFile = File(appContext.cacheDir, "import_${System.nanoTime()}.hbook")
+        try {
+            val stream = resolver.openInputStream(uri) ?: throw IOException("Could not open the selected .hbook file.")
+            stream.use { input ->
+                tempFile.outputStream().use { output -> input.copyTo(output) }
+            }
+            val info = audioStore.inspectPackage(tempFile)
+            val existing = books.firstOrNull { it.id == info.bookId }
+            val result = audioStore.importPackage(tempFile, existing?.document)
+            var importedBook = existing
+            if (importedBook == null && result.extractedBookPath != null) {
+                val extractedFile = File(result.extractedBookPath)
+                importedBook = storage.addFile(extractedFile, result.filename, result.bookId)
+                extractedFile.parentFile?.deleteRecursively()
+                val finalBook = importedBook
+                withContext(Dispatchers.Main) {
+                    if (books.none { it.id == finalBook.id }) books = books + finalBook
+                }
+                viewModelScope.launch { ensureBookProfile(finalBook) }
+            } else if (result.extractedBookPath != null) {
+                File(result.extractedBookPath).parentFile?.deleteRecursively()
+            }
+            withContext(Dispatchers.Main) { audioVersion++ }
+            val title = importedBook?.title ?: result.filename
+            Result.success("Imported ${result.clipCount} audio clips for $title.")
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(IOException(bookError(e), e))
+        } finally {
+            tempFile.delete()
+        }
+    }
+
+    suspend fun exportHbookUri(book: ImportedBook, uri: Uri, includeBook: Boolean): Result<Int> =
+        withContext(Dispatchers.IO) {
+            val tempFile = File(appContext.cacheDir, "export_${System.nanoTime()}.hbook")
+            try {
+                val count = audioStore.exportPackage(book, tempFile, includeBook)
+                val out = resolver.openOutputStream(uri)
+                    ?: throw IOException("Could not write to the chosen destination.")
+                out.use { output ->
+                    tempFile.inputStream().use { input -> input.copyTo(output) }
+                }
+                Result.success(count)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Result.failure(IOException(bookError(e), e))
+            } finally {
+                tempFile.delete()
+            }
+        }
+
+    suspend fun pregenerateAzureAudio(
+        book: ImportedBook,
+        spineOnly: Int?,
+        onProgress: (done: Int, total: Int) -> Unit,
+    ): Result<Int> = withContext(Dispatchers.IO) {
+        val cfg = readAloudConfig
+        if (!cfg.hasAzure) {
+            return@withContext Result.failure(
+                IOException("Configure your Azure Speech region and key in Settings → Read-aloud voices first."),
+            )
+        }
+        val voice = cfg.voiceFor(book.language)
+        runCatching {
+            val allSentences = book.open().use { reader ->
+                val spines = if (spineOnly != null) listOf(spineOnly) else (0 until book.chapterCount).toList()
+                spines.flatMap { spine -> audioStore.chapterSentences(reader, spine, book.id, null) }
+            }
+            audioStore.recordAzureVoiceProfile(book.id, voice, cfg.azureRate, setPreferred = true)
+            val total = allSentences.size
+            var synthesized = 0
+            allSentences.forEachIndexed { idx, sentence ->
+                val clipFile = audioStore.azureClipFile(book.id, voice, cfg.azureRate, sentence.text)
+                if (!clipFile.isFile || clipFile.length() == 0L) {
+                    audioStore.synthesizeAzureSentence(cfg.azureRegion, cfg.azureKey, voice, cfg.azureRate, sentence.text, clipFile)
+                    synthesized++
+                }
+                withContext(Dispatchers.Main) { onProgress(idx + 1, total) }
+            }
+            withContext(Dispatchers.Main) { audioVersion++ }
+            synthesized
+        }
+    }
+
+    fun clearBookAudio(book: ImportedBook) {
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) { audioStore.clearBookAudio(book.id) }
+            if (ReadAloudEngine.state.value.bookId == book.id) {
+                ReadAloudEngine.stop()
+            }
+            audioVersion++
         }
     }
 
@@ -923,6 +1071,7 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
                     }
                 }
                 storage.delete(book)
+                audioStore.clearBookAudio(book.id)
                 analysisCacheDir.listFiles()?.filter { it.name.startsWith("${book.id}_") }?.forEach { it.delete() }
                 libraryMetaStore.removeBookValues(book.id)
             }

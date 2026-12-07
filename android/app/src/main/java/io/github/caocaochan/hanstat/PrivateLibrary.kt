@@ -161,6 +161,11 @@ internal class PrivateLibrary(context: Context) {
     suspend fun receive(offer: LanOffer, input: IncomingBook, options: ImportOptions?): ImportedBook =
         importBook(offer.filename, offer.format, options ?: ImportOptions(), offer.id) { input }
 
+    suspend fun addFile(file: File, filename: String, expectedId: String? = null): ImportedBook {
+        val format = if (filename.endsWith(".txt", ignoreCase = true)) ImportFormat.TXT else ImportFormat.EPUB
+        return importBook(filename, format, ImportOptions(), expectedId) { file.inputStream() }
+    }
+
     private suspend fun importBook(
         filename: String,
         format: ImportFormat,

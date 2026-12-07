@@ -1,6 +1,12 @@
+mod audio;
 mod dict;
 mod library;
 mod vocab;
+pub use audio::{
+    AudioProfileSummary, BookAudioSummary, HbookImportResult, HbookInspectInfo, SpokenSentence,
+    azure_clip_filename, chapter_spoken_sentences, export_hbook, import_hbook, inspect_hbook,
+    record_azure_profile, scan_book_audio,
+};
 pub use dict::{DictError, DictFreqBadge, DictInfo, DictLookupGroup, DictSense, DictionaryEngine};
 pub use library::{
     CollectionReport, MarkReadPreview, ReadingPathBookInput, ReadingPathResult, ReadingPathStep,
@@ -183,10 +189,10 @@ pub struct ReaderMatch {
     pub excerpt: String,
 }
 
-struct CachedChapter {
-    spine: u32,
-    tree: Chapter,
-    offsets: ChapterOffsets,
+pub(crate) struct CachedChapter {
+    pub(crate) spine: u32,
+    pub(crate) tree: Chapter,
+    pub(crate) offsets: ChapterOffsets,
 }
 
 #[derive(Default)]
@@ -391,7 +397,11 @@ impl ReaderBook {
             .collect()
     }
 
-    fn with_chapter<T>(
+    pub(crate) fn epub_ref(&self) -> &Epub {
+        &self.epub
+    }
+
+    pub(crate) fn with_chapter<T>(
         &self,
         spine: u32,
         run: impl FnOnce(&str, &CachedChapter) -> T,
