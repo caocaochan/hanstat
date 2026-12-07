@@ -1,5 +1,11 @@
 # Changelog
 
+## [2026.12.07.08] - 2026-12-07
+
+### Fixed
+
+- **Desktop reader stats fit on one row.** The footer uses compact labels for session, chapter, and book stats. On narrow pages, **Stats** opens the full values. The page number or scroll percentage now appears in the header.
+
 ## [2026.12.07.07] - 2026-12-07
 
 ### Fixed

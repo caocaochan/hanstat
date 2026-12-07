@@ -2786,41 +2786,19 @@ impl Reader {
                         painter.rect_filled(r.translate(off), 2.0, ui.visuals().selection.bg_fill);
                     }
                 }
-                // Running head and folio.
                 let small = egui::FontId::new((self.settings.size * 0.62).max(11.0), fonts::fixed(&ctx));
-                if let Some(t) = &label {
-                    let mut job = egui::text::LayoutJob::simple_singleline(
-                        t.to_string(),
-                        small.clone(),
-                        th.muted,
-                    );
-                    job.wrap.max_width = (page_rect.width() - 2.0 * g.inset.x).max(1.0);
-                    job.wrap.max_rows = 1;
-                    job.wrap.break_anywhere = true;
-                    let galley = ui.fonts_mut(|f| f.layout_job(job));
-                    let at = pos2(page_rect.center().x, page_rect.top() + g.inset.y * 0.45);
-                    let rect = egui::Align2::CENTER_CENTER.anchor_size(at, galley.size());
-                    painter_free(ui).galley(rect.min, galley, th.muted);
-                }
-                if self.settings.bottom_bar.page_number {
-                    let folio = painter_free(ui).text(
-                        pos2(page_rect.center().x, page_rect.bottom() - g.inset.y * 0.5),
-                        egui::Align2::CENTER_CENTER,
-                        format!("{} / {}", idx + 1, l.pages.len()),
-                        small,
-                        th.muted,
-                    );
-                    ui.interact(
-                        folio.expand(3.0),
+                let folio = self.settings.bottom_bar.page_number.then(|| {
+                    (
                         egui::Id::unique(("reader-folio", side)),
-                        egui::Sense::hover(),
+                        format!("{} / {}", idx + 1, l.pages.len()),
+                        format!(
+                            "Page {} of {} in this chapter (pages change with the window, page size, text size and margins)",
+                            idx + 1,
+                            l.pages.len()
+                        ),
                     )
-                    .on_hover_text(format!(
-                        "Page {} of {} in this chapter (pages change with the window, page size, text size and margins)",
-                        idx + 1,
-                        l.pages.len()
-                    ));
-                }
+                });
+                draw_page_header(ui, th, page_rect, g.inset, &small, label.as_deref(), folio);
             }
             // Clicking the session pauses or starts timing, or opens Stats when listening.
             if let Some(line) = &stats_line {
@@ -2832,7 +2810,6 @@ impl Reader {
                     step,
                     line,
                     &small,
-                    self.settings.bottom_bar.page_number,
                 );
                 for (i, (r, hover, click)) in parts.into_iter().enumerate() {
                     let sense = if click {
@@ -4993,6 +4970,45 @@ fn paint_item(
 
 fn painter_free(ui: &egui::Ui) -> egui::Painter {
     ui.painter().clone()
+}
+
+fn draw_page_header(
+    ui: &egui::Ui,
+    th: &Theme,
+    page: Rect,
+    inset: Vec2,
+    font: &egui::FontId,
+    label: Option<&str>,
+    folio: Option<(egui::Id, String, String)>,
+) {
+    let head = ui.painter();
+    let y = page.top() + inset.y * 0.45;
+    let mut title_width = page.width() - 2.0 * inset.x;
+    if let Some((id, text, hover)) = folio {
+        let rect = head.text(
+            pos2(page.right() - inset.x, y),
+            egui::Align2::RIGHT_CENTER,
+            text,
+            font.clone(),
+            th.muted,
+        );
+        ui.interact(rect.expand(3.0), id, egui::Sense::hover())
+            .on_hover_text(hover);
+        // Reserve the same space on both sides to keep the title centered.
+        title_width -= 2.0 * (rect.width() + 8.0);
+    }
+    if let Some(title) = label
+        && title_width > 1.0
+    {
+        let mut job =
+            egui::text::LayoutJob::simple_singleline(title.to_owned(), font.clone(), th.muted);
+        job.wrap.max_width = title_width;
+        job.wrap.max_rows = 1;
+        job.wrap.break_anywhere = true;
+        let galley = ui.fonts_mut(|f| f.layout_job(job));
+        let rect = egui::Align2::CENTER_CENTER.anchor_size(pos2(page.center().x, y), galley.size());
+        head.galley(rect.min, galley, th.muted);
+    }
 }
 
 fn centered_note(ui: &egui::Ui, area: Rect, text: &str) {

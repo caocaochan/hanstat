@@ -120,7 +120,7 @@ fn navigation_ui(ui: &mut egui::Ui, settings: &mut Settings, persist: bool) -> b
                 .spacing([12.0, 4.0])
                 .show(ui, |ui| {
                     ui.checkbox(&mut bb.page_number, "Page number")
-                        .on_hover_text("Show current page / slide number");
+                        .on_hover_text("Show the page number or scroll progress in the header, or the slide number below");
                     ui.checkbox(&mut bb.goal_bar, "Daily goal bar")
                         .on_hover_text("A thin progress bar at the bottom of the page");
                     ui.end_row();

@@ -10,8 +10,8 @@
 use super::layout::{ChapterLayout, Item, Params};
 use super::theme::Theme;
 use super::{
-    AppDict, Geometry, Reader, Target, TextMenu, centered_note, draw_page, fonts, paint_item,
-    paint_spoiler_blur, painter_free, popup, tree, tts,
+    AppDict, Geometry, Reader, Target, TextMenu, centered_note, draw_page, draw_page_header, fonts,
+    paint_item, paint_spoiler_blur, painter_free, popup, tree, tts,
 };
 use crate::icons;
 use eframe::egui::{self, Pos2, Rect, pos2, vec2};
@@ -843,48 +843,22 @@ impl Reader {
             );
         }
 
-        // Running head and chapter progress indicator in the top/bottom margins.
         let small = egui::FontId::new((self.settings.size * 0.62).max(11.0), fonts::fixed(ctx));
-        if let Some(t) = self.toc_label().map(str::to_owned) {
-            let mut job = egui::text::LayoutJob::simple_singleline(t, small.clone(), th.muted);
-            job.wrap.max_width = (page_rect.width() - 2.0 * g.inset.x).max(1.0);
-            job.wrap.max_rows = 1;
-            job.wrap.break_anywhere = true;
-            let galley = ui.fonts_mut(|f| f.layout_job(job));
-            let at = pos2(page_rect.center().x, page_rect.top() + g.inset.y * 0.45);
-            let rect = egui::Align2::CENTER_CENTER.anchor_size(at, galley.size());
-            painter_free(ui).galley(rect.min, galley, th.muted);
-        }
-        if self.settings.bottom_bar.page_number {
+        let folio = self.settings.bottom_bar.page_number.then(|| {
             let pct = if max_y <= 0.5 {
                 100
             } else {
                 ((scroll_y / max_y).clamp(0.0, 1.0) * 100.0).round() as u32
             };
-            let folio = painter_free(ui).text(
-                pos2(page_rect.center().x, page_rect.bottom() - g.inset.y * 0.5),
-                egui::Align2::CENTER_CENTER,
-                format!("{pct}%"),
-                small.clone(),
-                th.muted,
-            );
-            ui.interact(
-                folio.expand(3.0),
+            (
                 egui::Id::unique("reader-scroll-folio"),
-                egui::Sense::hover(),
+                format!("{pct}%"),
+                format!("Continuous scroll · {pct}% through this chapter"),
             )
-            .on_hover_text(format!("Continuous scroll · {pct}% through this chapter"));
-        }
+        });
+        draw_page_header(ui, th, page_rect, g.inset, &small, self.toc_label(), folio);
         if let Some(line) = &stats_line {
-            let parts = Self::draw_stats_line(
-                ui,
-                th,
-                &g,
-                1,
-                line,
-                &small,
-                self.settings.bottom_bar.page_number,
-            );
+            let parts = Self::draw_stats_line(ui, th, &g, 1, line, &small);
             for (i, (r, hover, click)) in parts.into_iter().enumerate() {
                 let sense = if click {
                     egui::Sense::click()

@@ -17,3 +17,4 @@
 # Plans and notes in docs/ stay local (docs/screenshot.png is published)
 /docs/*.md
 CLAUDE.local.md
+AGENTS.md

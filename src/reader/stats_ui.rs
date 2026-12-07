@@ -94,8 +94,61 @@ pub(super) struct Line {
     /// Chapter and book (time left, characters, percentages): the texts to
     /// try, longest first, and the hover text.
     pub(super) right: Option<(Vec<String>, String)>,
+    footer: [FooterGroup; 3],
     /// Today's goal: how far (0..=1) and the bar's hover text.
     goal: Option<(f32, String)>,
+}
+
+#[derive(Default)]
+struct FooterGroup {
+    exact: String,
+    summary: String,
+    details: String,
+}
+
+fn progress_group(
+    label: &str,
+    short_label: &str,
+    counts: Option<(u64, u64)>,
+    percent: Option<String>,
+    seconds_left: Option<f64>,
+) -> (Vec<String>, FooterGroup) {
+    let mut full = Vec::new();
+    let mut compact = Vec::new();
+    let mut summary = Vec::new();
+    if let Some((through, total)) = counts {
+        let (through, total) = (fmt_int(through), fmt_int(total));
+        full.push(format!("{through} / {total}"));
+        compact.push(format!("{through}/{total}"));
+    }
+    if let Some(percent) = percent {
+        full.push(percent.clone());
+        compact.push(percent.clone());
+        summary.push(percent);
+    }
+    if let Some(secs) = seconds_left {
+        full.push(mins(secs));
+        let time = duration(secs, true);
+        compact.push(time.clone());
+        summary.push(time);
+    }
+    if full.is_empty() {
+        return (full, FooterGroup::default());
+    }
+    if summary.is_empty() {
+        summary.clone_from(&compact);
+    }
+    let details = if seconds_left.is_some() {
+        format!("{label} {} left", full.join(" · "))
+    } else {
+        format!("{label} {}", full.join(" · "))
+    };
+    let group = FooterGroup {
+        exact: format!("{short_label} {}", compact.join(" · ")),
+        summary: format!("{short_label} {}", summary.join(" · ")),
+        details,
+    };
+    (full, group)
 }
 
 /// The goal bar's hover text: what it measures and where today stands.
@@ -220,6 +273,46 @@ fn speed_source(c: &Cache, cpm: f32, by_hand: bool) -> (f64, &'static str, u8) {
 
 /// Gap between the line's left and right parts when nothing is between them.
 const ENDS_GAP: f32 = 24.0;
+const FOOTER_GAP: f32 = 12.0;
+type FooterLabel = (usize, Arc<egui::Galley>);
+
+fn compact_footer(
+    painter: &egui::Painter,
+    th: &Theme,
+    font: &FontId,
+    groups: &[FooterGroup; 3],
+    width: f32,
+) -> (Vec<FooterLabel>, Option<Arc<egui::Galley>>) {
+    let measure = |text: fn(&FooterGroup) -> &str| {
+        groups
+            .iter()
+            .map(text)
+            .enumerate()
+            .filter(|(_, s)| !s.is_empty())
+            .map(|(i, s)| {
+                (
+                    i,
+                    painter.layout_no_wrap(s.to_owned(), font.clone(), th.muted),
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    let width_of =
+        |galleys: &[FooterLabel]| galleys.iter().map(|(_, gal)| gal.size().x).sum::<f32>();
+    let exact = measure(|g| &g.exact);
+    if width_of(&exact) + FOOTER_GAP * exact.len().saturating_sub(1) as f32 <= width {
+        return (exact, None);
+    }
+
+    let more = painter.layout_no_wrap("Stats".to_owned(), font.clone(), th.accent);
+    let mut summaries = measure(|g| &g.summary);
+    while !summaries.is_empty()
+        && width_of(&summaries) + FOOTER_GAP * summaries.len() as f32 + more.size().x > width
+    {
+        summaries.pop();
+    }
+    (summaries, (more.size().x <= width).then_some(more))
+}
 
 /// The line's session part at the left of `span` and its chapter/book part
 /// at the right, each the longest text that fits, at height `y`. `clear`:
@@ -274,13 +367,20 @@ fn draw_ends(
 
 /// "<1 min", "42 min", "1 h 05 min".
 pub(crate) fn mins(secs: f64) -> String {
+    duration(secs, false)
+}
+
+fn duration(secs: f64, compact: bool) -> String {
+    let (space, unit) = if compact { ("", "m") } else { (" ", "min") };
     let m = (secs.max(0.0) / 60.0).floor() as u64;
     if secs < 1.0 {
-        "0 min".to_owned()
+        format!("0{space}{unit}")
     } else if m == 0 {
-        "<1 min".to_owned()
+        format!("<1{space}{unit}")
     } else if m < 60 {
-        format!("{m} min")
+        format!("{m}{space}{unit}")
+    } else if compact {
+        format!("{}h{:02}m", m / 60, m % 60)
     } else {
         format!("{} h {:02} min", m / 60, m % 60)
     }
@@ -737,6 +837,7 @@ impl Reader {
             return Some(line.clone());
         }
         let mut parts = Vec::new();
+        let mut compact = Vec::new();
         let state = match t.state() {
             State::Running if listening => Some("Listening".to_owned()),
             State::Running => None,
@@ -746,17 +847,26 @@ impl Reader {
         if show_left {
             if let Some(s) = &state {
                 parts.push(s.clone());
+                compact.push(if matches!(t.state(), State::Paused(_)) {
+                    "Paused".to_owned()
+                } else {
+                    s.clone()
+                });
             }
             if bb.session_time {
                 parts.push(mins(time));
+                compact.push(duration(time, true));
             }
             if bb.session_chars {
-                parts.push(crate::plural(n, "char"));
+                let count = crate::plural(n, "char");
+                parts.push(count.clone());
+                compact.push(count);
             }
             if bb.session_speed
                 && !listening
                 && let Some(sp) = speed_text(chars, read)
             {
+                compact.push(format!("{} cpm", sp.trim_end_matches("/min")));
                 parts.push(sp);
             }
         }
@@ -769,6 +879,15 @@ impl Reader {
             mins(time)
         } else {
             parts.first().cloned().unwrap_or_default()
+        };
+        let session = FooterGroup {
+            exact: compact.join(" · "),
+            summary: compact.first().cloned().unwrap_or_default(),
+            details: if left.is_empty() {
+                String::new()
+            } else {
+                format!("Session {left}")
+            },
         };
         let how = format!(
             "{}{}: paging back takes them off again, and jumps (contents, links) don't count.",
@@ -831,6 +950,8 @@ impl Reader {
         };
         // Chapter and book: characters and percentages through this page,
         // and time left (at the best speed known).
+        let mut chapter_footer = FooterGroup::default();
+        let mut book_footer = FooterGroup::default();
         let right = base_place.and_then(|p| {
             let book_before = match (self.stats.book_han, self.stats.before) {
                 (Some(total), Some((spine, before))) if spine == p.spine => Some((total, before)),
@@ -849,39 +970,27 @@ impl Reader {
                     read.min(total) as f32 / total as f32
                 })
             };
-            let mut chapter = Vec::new();
+            let (chapter, footer) = progress_group(
+                "Chapter",
+                "Ch.",
+                bb.chapter_chars.then_some((through as u64, p.chapter_han as u64)),
+                bb.chapter_percent
+                    .then(|| percent(through as u64, p.chapter_han as u64)),
+                bb.chapter_time_left
+                    .then(|| p.chapter_han.saturating_sub(p.han) as f64 / right_speed * 60.0),
+            );
+            chapter_footer = footer;
             let mut book = Vec::new();
-            if bb.chapter_chars {
-                chapter.push(format!(
-                    "{} / {}",
-                    fmt_int(through as u64),
-                    fmt_int(p.chapter_han as u64)
-                ));
-            }
-            if bb.chapter_percent {
-                chapter.push(percent(through as u64, p.chapter_han as u64));
-            }
-            if bb.chapter_time_left {
-                let secs = p.chapter_han.saturating_sub(p.han) as f64 / right_speed * 60.0;
-                chapter.push(mins(secs));
-            }
             if let Some((total, before)) = book_before {
                 let book_through = (before + through as u64).min(total);
-                if bb.book_chars {
-                    book.push(format!(
-                        "{} / {}",
-                        fmt_int(book_through),
-                        fmt_int(total)
-                    ));
-                }
-                if bb.book_percent {
-                    book.push(percent(book_through, total));
-                }
-                if bb.book_time_left {
-                    let secs =
-                        total.saturating_sub(before + p.han as u64) as f64 / right_speed * 60.0;
-                    book.push(mins(secs));
-                }
+                (book, book_footer) = progress_group(
+                    "Book",
+                    "Bk.",
+                    bb.book_chars.then_some((book_through, total)),
+                    bb.book_percent.then(|| percent(book_through, total)),
+                    bb.book_time_left
+                        .then(|| total.saturating_sub(before + p.han as u64) as f64 / right_speed * 60.0),
+                );
             }
             let group = |name: &str, items: &[String]| -> Option<String> {
                 (!items.is_empty()).then(|| format!("{name} {}", items.join(", ")))
@@ -966,15 +1075,15 @@ impl Reader {
             left_short,
             left_hover,
             right,
+            footer: [session, chapter_footer, book_footer],
             goal,
         });
         self.stats.line_cache = Some((key, line.clone()));
         Some(line)
     }
 
-    /// Draw the line under the pages; returns the clickable part (the
-    /// session), the time-left part and the goal bar with their hover text.
-    /// `folio`: the page number is shown in the middle of each page.
+    /// Draw the stats in one row and make any overflow available in a popup.
+    /// Returns the hitboxes and hover text for the session, progress and goal.
     pub(super) fn draw_stats_line(
         ui: &egui::Ui,
         th: &Theme,
@@ -982,22 +1091,59 @@ impl Reader {
         step: usize,
         line: &Line,
         font: &FontId,
-        folio: bool,
     ) -> Vec<(Rect, String, bool)> {
         let first = g.pages[0];
         let last = g.pages[step - 1];
         let y = first.bottom() - g.inset.y * 0.5;
-        // Clear of the folio: 36 points either side of each page's middle.
-        let clear = folio.then(|| (first.center().x - 36.0, last.center().x + 36.0));
-        let mut out = draw_ends(
-            ui.painter(),
-            th,
-            font,
-            line,
-            (first.left() + g.inset.x, last.right() - g.inset.x),
-            y,
-            clear,
-        );
+        let left = first.left() + g.inset.x;
+        let right = last.right() - g.inset.x;
+        let painter = ui.painter();
+        let (shown, more) = compact_footer(painter, th, font, &line.footer, right - left);
+        let count = shown.len() + usize::from(more.is_some());
+        let text_width = shown.iter().map(|(_, gal)| gal.size().x).sum::<f32>()
+            + more.as_ref().map_or(0.0, |gal| gal.size().x);
+        let gap = (right - left - text_width) / count.saturating_sub(1).max(1) as f32;
+        let mut x = if count == 1 && shown.first().is_some_and(|(i, _)| *i != 0) {
+            right - text_width
+        } else {
+            left
+        };
+        let mut out = Vec::new();
+        for (i, gal) in shown {
+            let rect = Rect::from_min_size(pos2(x, y - gal.size().y * 0.5), gal.size());
+            painter.galley(rect.min, gal, th.muted);
+            x = rect.right() + gap;
+            if i == 0 {
+                out.push((rect, line.left_hover.clone(), true));
+            } else if let Some((_, hover)) = &line.right {
+                out.push((rect, hover.clone(), false));
+            }
+        }
+        if let Some(gal) = more {
+            let rect = egui::Align2::RIGHT_CENTER.anchor_size(pos2(right, y), gal.size());
+            let button = ui.interact(
+                rect.expand(3.0),
+                egui::Id::unique("reader-footer-stats"),
+                egui::Sense::click(),
+            );
+            button.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Stats"));
+            if button.hovered() {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                painter.rect_filled(button.rect, 3.0, ui.visuals().widgets.hovered.weak_bg_fill);
+            }
+            painter.galley(rect.min, gal, th.accent);
+            egui::Popup::from_toggle_button_response(&button)
+                .align(egui::RectAlign::TOP_END)
+                .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+                .show(|ui| {
+                    ui.set_max_width((ui.ctx().content_rect().width() - 24.0).clamp(64.0, 360.0));
+                    for group in &line.footer {
+                        if !group.details.is_empty() {
+                            ui.label(&group.details);
+                        }
+                    }
+                });
+        }
         // Today's goal: a hairline along the foot of the pages, its hover
         // area the whole width and a few points taller, so it can be found.
         if let Some((f, hover)) = &line.goal {
@@ -1570,8 +1716,80 @@ mod tests {
         assert_eq!(super::mins(59.0), "<1 min");
         assert_eq!(super::mins(61.0), "1 min");
         assert_eq!(super::mins(3600.0 + 300.0), "1 h 05 min");
+        assert_eq!(super::duration(59.0, true), "<1m");
+        assert_eq!(super::duration(3600.0 + 300.0, true), "1h05m");
         assert_eq!(super::speed_text(300, 59.0), None);
         assert_eq!(super::speed_text(300, 60.0).as_deref(), Some("300/min"));
+    }
+
+    #[test]
+    fn compact_footer_keeps_both_progress_groups_and_exposes_overflow() {
+        use super::{FOOTER_GAP, FooterGroup, compact_footer, progress_group};
+        use eframe::egui;
+
+        let (_, chapter) = progress_group(
+            "Chapter",
+            "Ch.",
+            Some((541, 2_380)),
+            Some("22%".into()),
+            Some(1_020.0),
+        );
+        let (_, book) = progress_group(
+            "Book",
+            "Bk.",
+            Some((541, 56_250)),
+            Some("<1%".into()),
+            Some(30_900.0),
+        );
+        assert_eq!(chapter.details, "Chapter 541 / 2,380 · 22% · 17 min left");
+        assert_eq!(book.details, "Book 541 / 56,250 · <1% · 8 h 35 min left");
+        let groups = [
+            FooterGroup {
+                exact: "5m · 541 chars · 108 cpm".into(),
+                summary: "5m".into(),
+                details: "5 min · 541 chars · 108/min".into(),
+            },
+            chapter,
+            book,
+        ];
+        let ctx = egui::Context::default();
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let th = super::super::theme::get(ui.ctx());
+            let p = ui.painter();
+            let font = egui::FontId::proportional(14.0);
+            let width = |s: &str| {
+                p.layout_no_wrap(s.to_owned(), font.clone(), th.muted)
+                    .size()
+                    .x
+            };
+            let full_width = groups.iter().map(|g| width(&g.exact)).sum::<f32>() + 2.0 * FOOTER_GAP;
+            let narrow_width = groups.iter().map(|g| width(&g.summary)).sum::<f32>()
+                + 3.0 * FOOTER_GAP
+                + width("Stats");
+
+            let (full, more) = compact_footer(p, &th, &font, &groups, full_width);
+            assert!(more.is_none());
+            assert_eq!(
+                full.iter().map(|(_, g)| g.text()).collect::<Vec<_>>(),
+                [
+                    "5m · 541 chars · 108 cpm",
+                    "Ch. 541/2,380 · 22% · 17m",
+                    "Bk. 541/56,250 · <1% · 8h35m"
+                ]
+            );
+
+            let (summaries, more) = compact_footer(p, &th, &font, &groups, narrow_width);
+            assert_eq!(more.unwrap().text(), "Stats");
+            assert_eq!(
+                summaries.iter().map(|(_, g)| g.text()).collect::<Vec<_>>(),
+                ["5m", "Ch. 22% · 17m", "Bk. <1% · 8h35m"]
+            );
+
+            let (summaries, more) = compact_footer(p, &th, &font, &groups, width("Stats") + 1.0);
+            assert!(summaries.is_empty());
+            assert_eq!(more.unwrap().text(), "Stats");
+        });
+        out.textures_delta.clear();
     }
 
     /// The chapter/book part takes the room that's free: all of it with no
@@ -1587,6 +1805,7 @@ mod tests {
             left: left.to_owned(),
             left_short: String::new(),
             left_hover: String::new(),
+            footer: Default::default(),
             right: Some((
                 vec![
                     full.to_owned(),

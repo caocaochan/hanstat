@@ -4806,17 +4806,15 @@ fn reader_hover_texts() {
     let g = r.last_geom.expect("pages drawn");
     let page = g.pages[0];
     let aa = r.probe.aa.expect("Aa drawn");
+    let folio = text_center(&d, "1 / 3").expect("page number drawn");
+    assert!(folio.y < page.top() + g.inset.y && folio.x > page.center().x);
     for (name, at, want) in [
         (
             "hover-goal",
             pos2(page.center().x - 100.0, page.bottom() - 1.0),
             "Today's reading goal: 0 of 30 min, 0 of 1,000 characters. The bar follows whichever is further behind.",
         ),
-        (
-            "hover-folio",
-            pos2(page.center().x, page.bottom() - g.inset.y * 0.5),
-            "Page 1 of 3 in this chapter",
-        ),
+        ("hover-folio", folio, "Page 1 of 3 in this chapter"),
         ("hover-aa", aa.center(), "Theme, fonts, text size"),
     ] {
         d.frame(&mut r, vec![egui::Event::PointerMoved(at)]);
@@ -4828,6 +4826,39 @@ fn reader_hover_texts() {
             "{name}: {want:?} not in {texts:?}"
         );
     }
+
+    r.settings.bottom_bar.chapter_chars = true;
+    r.settings.bottom_bar.book_chars = true;
+    r.settings.bottom_bar.chapter_percent = true;
+    r.settings.bottom_bar.book_percent = true;
+    d.idle(&mut r, 1);
+    let texts = shown_text(&d);
+    let chapter = texts.iter().find(|t| t.starts_with("Ch. ")).unwrap();
+    let book = texts.iter().find(|t| t.starts_with("Bk. ")).unwrap();
+    assert!(chapter.contains("/90") && book.contains("/102"));
+    let chapter = text_center(&d, chapter).unwrap();
+    let book = text_center(&d, book).unwrap();
+    assert_eq!(chapter.y, book.y);
+
+    r.settings.page_width = Some(230.0);
+    d.idle(&mut r, 20); // Let the reader settle and reflow at the new width.
+    d.ready(&mut r);
+    let stats = text_center(&d, "Stats")
+        .unwrap_or_else(|| panic!("no overflow button on narrow page: {:?}", shown_text(&d)));
+    assert!(d.click(&mut r, stats));
+    let details = shown_text(&d);
+    assert!(
+        details
+            .iter()
+            .any(|t| t.starts_with("Chapter ") && t.contains(" / 90"))
+    );
+    assert!(
+        details
+            .iter()
+            .any(|t| t.starts_with("Book ") && t.contains(" / 102"))
+    );
+    d.key(&mut r, Key::Escape);
+    assert!(!egui::Popup::is_any_open(&d.ctx));
     rs::set_test_clock(None);
 }
 
