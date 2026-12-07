@@ -1,5 +1,11 @@
 # Changelog
 
+## [2026.12.07.06] - 2026-12-07
+
+### Added
+
+- **Android checks for updates at start.** When GitHub has a newer 夜读 release, the app asks on start-up; **Update** downloads and verifies it and opens the installer, **Later** asks again next start.
+
 ## [2026.12.07.05] - 2026-12-07
 
 ### Changed

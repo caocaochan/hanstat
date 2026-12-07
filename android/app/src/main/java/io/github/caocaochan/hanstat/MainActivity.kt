@@ -211,6 +211,17 @@ private fun YeduApp(
     val readerPerformance = remember { ReaderPerformance() }
     var tab by rememberSaveable { mutableStateOf(Destination.Home) }
     var detail by rememberSaveable { mutableStateOf<DetailScreen?>(null) }
+    // Release builds look for a newer GitHub release once per start and ask.
+    var startupUpdate by remember { mutableStateOf<AndroidRelease?>(null) }
+    var updateToInstall by remember { mutableStateOf<AndroidRelease?>(null) }
+    LaunchedEffect(Unit) { startupUpdate = startupUpdateCheck() }
+    startupUpdate?.let { release ->
+        StartupUpdatePrompt(
+            release,
+            onUpdate = { startupUpdate = null; updateToInstall = release; detail = DetailScreen.Updates },
+            onLater = { startupUpdate = null },
+        )
+    }
     var bookId by rememberSaveable { mutableStateOf(library.continuingBook?.id) }
     val screenState = rememberSaveableStateHolder()
     var positions by rememberSaveable(stateSaver = ReadingPositionsSaver) {
@@ -603,7 +614,7 @@ private fun YeduApp(
                                         onDownloadKiwi = offlineLibrary::downloadKiwiModel,
                                     )
                                 }
-                                DetailScreen.Updates -> UpdatesScreen()
+                                DetailScreen.Updates -> UpdatesScreen(updateToInstall)
                                 DetailScreen.Reader -> Unit
                                 null -> when (tab) {
                                     Destination.Home -> HomeScreen(

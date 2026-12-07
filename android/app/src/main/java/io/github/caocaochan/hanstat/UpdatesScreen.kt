@@ -11,11 +11,13 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -48,7 +50,7 @@ private const val MAX_APK = 256L * 1024 * 1024
 private val releaseTag = Regex("20[0-9]{2}\\.[0-9]{2}\\.[0-9]{2}\\.[0-9]{2}")
 private val releaseHosts = setOf("api.github.com", "github.com", "release-assets.githubusercontent.com", "objects.githubusercontent.com")
 
-private data class AndroidRelease(val tag: String, val code: Long, val url: URI, val size: Long, val sha256: ByteArray)
+internal data class AndroidRelease(val tag: String, val code: Long, val url: URI, val size: Long, val sha256: ByteArray)
 
 private sealed interface UpdateState {
     data object Idle : UpdateState
@@ -61,13 +63,57 @@ private sealed interface UpdateState {
     data class Failed(val message: String) : UpdateState
 }
 
+/**
+ * The newer release on GitHub, or null (none, same or older, a test build,
+ * or the check failed). Used by the start-up prompt; failures stay quiet.
+ */
+internal suspend fun startupUpdateCheck(): AndroidRelease? {
+    if (BuildConfig.DEBUG || BuildConfig.PERFORMANCE_BENCHMARK) return null
+    return try {
+        withContext(Dispatchers.IO) { latestRelease() }?.takeIf { it.code > BuildConfig.VERSION_CODE }
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (_: Exception) {
+        null
+    }
+}
+
+/** Asks once per start whether to install [release]; Update opens the Updates screen. */
 @Composable
-internal fun UpdatesScreen() {
+internal fun StartupUpdatePrompt(release: AndroidRelease, onUpdate: () -> Unit, onLater: () -> Unit) {
+    AlertDialog(
+        onDismissRequest = onLater,
+        title = { Text("Update available") },
+        text = { Text("夜读 ${release.tag} is available. You have ${BuildConfig.VERSION_NAME}.") },
+        confirmButton = { Button(onUpdate) { Text("Update") } },
+        dismissButton = { TextButton(onLater) { Text("Later") } },
+    )
+}
+
+/** [initial]: a release the start-up prompt found; its download starts at once. */
+@Composable
+internal fun UpdatesScreen(initial: AndroidRelease? = null) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val p = LocalYedu.current
-    var status by remember { mutableStateOf<UpdateState>(UpdateState.Idle) }
+    var status by remember { mutableStateOf<UpdateState>(initial?.let { UpdateState.Available(it) } ?: UpdateState.Idle) }
     val current = status
+    val download: (AndroidRelease) -> Unit = { release ->
+        status = UpdateState.Downloading
+        scope.launch {
+            try {
+                val file = withContext(Dispatchers.IO) { downloadUpdate(context, release) }
+                status = UpdateState.VerifyComplete(file)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                status = UpdateState.Failed(failure.localizedMessage ?: "Download failed.")
+            }
+        }
+    }
+    LaunchedEffect(initial) {
+        if (initial != null && !BuildConfig.DEBUG && status is UpdateState.Available) download(initial)
+    }
     val check = {
         status = UpdateState.Checking
         scope.launch {
@@ -112,19 +158,7 @@ internal fun UpdatesScreen() {
                 Text("Version ${current.release.tag} is available.")
                 if (BuildConfig.DEBUG) {
                     Text("Development builds are updated through Android Studio or ADB.", color = p.muted)
-                } else Button(onClick = {
-                    status = UpdateState.Downloading
-                    scope.launch {
-                        try {
-                            val file = withContext(Dispatchers.IO) { downloadUpdate(context, current.release) }
-                            status = UpdateState.VerifyComplete(file)
-                        } catch (cancelled: CancellationException) {
-                            throw cancelled
-                        } catch (failure: Exception) {
-                            status = UpdateState.Failed(failure.localizedMessage ?: "Download failed.")
-                        }
-                    }
-                }) { Text("Download update") }
+                } else Button(onClick = { download(current.release) }) { Text("Download update") }
             }
             is UpdateState.VerifyComplete -> {
                 Text("Update verified and ready to install.")
