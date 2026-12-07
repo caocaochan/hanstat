@@ -1,5 +1,12 @@
 # Changelog
 
+## [2026.12.07.10] - 2026-12-07
+
+### Added
+
+- **Book strip under the Android characters chart.** A bar per book from its first to its last reading day sits under the dates, as on desktop; tap a bar to open the book.
+- **Korean words no dictionary has, on Android.** With the Kiwi model, tapping a Korean word that no dictionary lists under Kiwi's dictionary form shows it first with **Reading** and **Definition** boxes for the Anki card. Names Kiwi splits need adding to your names first.
+
 ## [2026.12.07.09] - 2026-12-07
 
 ### Added

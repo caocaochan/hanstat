@@ -29,7 +29,7 @@ import java.time.format.DateTimeFormatter
 import java.util.Locale
 
 /** A book on the running-total chart: its dot sits where half its characters had been read. */
-private data class RunBook(val id: String, val title: String, val chars: Long, val halfDay: Long)
+private data class RunBook(val id: String, val title: String, val chars: Long, val halfDay: Long, val firstDay: Long, val lastDay: Long)
 
 /**
  * Desktop Library Stats › "Characters read over time": the running total of characters
@@ -71,7 +71,7 @@ internal fun CharactersOverTime(
             val half = days.first { cum += it.second; cum * 2 >= total }.first
             val raw = titles[id].orEmpty().ifBlank { "?" }
             val short = if (raw.length > 16) raw.take(15) + "…" else raw
-            RunBook(id, if (korean) short else "《$short》", total, half)
+            RunBook(id, if (korean) short else "《$short》", total, half, days.first().first, days.last().first)
         }.sortedByDescending { it.chars }
     }
     val total = running.last()
@@ -166,6 +166,53 @@ internal fun CharactersOverTime(
                 drawLine(p.muted, dot, Offset(spot.center.x.coerceIn(spot.left, spot.right), if (spot.bottom < dot.y) spot.bottom else spot.top), 1.dp.toPx())
                 drawText(m, topLeft = spot.topLeft)
             }
+        }
+        BookStrip(books, first, end, onOpenBookById)
+    }
+}
+
+/**
+ * Desktop's book strip under the chart: a bar per book from its first to its last day,
+ * packed into up to 6 rows first come first (one shared day is no overlap), shades
+ * alternating along a row; a bar opens its book.
+ */
+@Composable
+private fun BookStrip(books: List<RunBook>, first: Long, end: Long, onOpenBookById: ((String) -> Boolean)?) {
+    val p = LocalYedu.current
+    val rows = remember(books) {
+        val ends = ArrayList<Long>()
+        books.sortedBy { it.firstDay }.map { b ->
+            var k = ends.indexOfFirst { it <= b.firstDay }
+            if (k < 0) {
+                if (ends.size < 6) { ends += Long.MIN_VALUE; k = ends.lastIndex } else k = ends.indices.minBy { ends[it] }
+            }
+            ends[k] = maxOf(ends[k], b.lastDay)
+            b to k
+        }
+    }
+    val count = (rows.maxOfOrNull { it.second } ?: return) + 1
+    val hits = remember { ArrayList<Pair<Rect, String>>() }
+    Canvas(
+        Modifier.fillMaxWidth().height((count * 12).dp).pointerInput(onOpenBookById, books) {
+            detectTapGestures { at ->
+                hits.firstOrNull { it.first.inflate(6.dp.toPx()).contains(at) }?.let { onOpenBookById?.invoke(it.second) }
+            }
+        },
+    ) {
+        hits.clear()
+        val span = (end - first).coerceAtLeast(1).toFloat()
+        fun x(day: Long) = (day - first) / span * size.width
+        val h = 8.dp.toPx()
+        val seen = IntArray(count)
+        rows.forEach { (b, k) ->
+            // Centred on its days, half a day either side.
+            val half = size.width / span / 2f
+            val left = (x(b.firstDay) - half).coerceIn(0f, size.width - 4.dp.toPx())
+            val right = maxOf(x(b.lastDay) + half, left + 4.dp.toPx()).coerceAtMost(size.width)
+            val rect = Rect(left, k * 12.dp.toPx(), right, k * 12.dp.toPx() + h)
+            val shade = if (seen[k]++ % 2 == 0) p.accent else p.mauve
+            drawRoundRect(shade.copy(alpha = 0.8f), rect.topLeft, rect.size, androidx.compose.ui.geometry.CornerRadius(3.dp.toPx()))
+            hits += rect to b.id
         }
     }
 }

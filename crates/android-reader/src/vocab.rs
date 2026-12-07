@@ -628,6 +628,43 @@ impl VocabMatcher {
         out
     }
 
+    /// The Korean word round the syllable at UTF-16 `offset` of `text`, cut
+    /// as the highlights are (Kiwi, with the user's names): its dictionary
+    /// form and UTF-16 span, for the popup's entry of a word no dictionary
+    /// has. `None` without the Kiwi model or off Hangul.
+    pub fn korean_word_around(&self, text: String, offset: u32) -> Option<crate::cut::BookWord> {
+        let morphology = crate::korean::morphology()?;
+        // The paragraph holding the offset, and its UTF-16 start.
+        let (mut base_b, mut base_u, mut u) = (0usize, 0u32, 0u32);
+        let mut para = None;
+        for (b, c) in text.char_indices() {
+            if c == '\n' {
+                if offset < u {
+                    para = Some(&text[base_b..b]);
+                    break;
+                }
+                base_b = b + 1;
+                base_u = u + 1;
+            }
+            u += c.len_utf16() as u32;
+        }
+        let para = para.unwrap_or(&text[base_b..]);
+        if !para.chars().any(is_hangul_syllable) {
+            return None;
+        }
+        let names = hanstat_analysis::analyze::normalize_words(&self.seg_user_ko);
+        let analyze = crate::korean::analyzer(morphology, &names);
+        let tokens = analyze(&[para.to_owned()]).ok()?.into_iter().next()?;
+        let u16_of = |b: usize| para[..b].encode_utf16().count() as u32 + base_u;
+        tokens.into_iter().find_map(|t| {
+            let (start, end) = (u16_of(t.bytes.start), u16_of(t.bytes.end));
+            (offset >= start && offset < end)
+                .then(|| t.lemma())
+                .flatten()
+                .map(|word| crate::cut::BookWord { start, end, word })
+        })
+    }
+
     /// Compute sorted UTF-16 vocabulary highlight spans for a chapter's raw text.
     /// `mode`: `1` = Unknown words only, `2` = Anki status (all words colored by status).
     pub fn highlight_chapter(&self, text: String, korean: bool, mode: u8) -> Vec<HighlightSpan> {

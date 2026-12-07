@@ -911,7 +911,14 @@ internal fun ReaderScreen(
                                     val text = raw.substring(start, (tapped.offset + tapped.text.length).coerceIn(start, raw.length))
                                     text to lookupWord(text)
                                 }
-                                if (fromStart.second.any { it.matchedLength >= chars }) return@launch
+                                // Korean: the deinflector can cover a name's syllables with another
+                                // word (하남 → 하다 + -남), so it is listed only under Kiwi's own form.
+                                val listed = if (book.language == BookLanguage.Korean) {
+                                    fromStart.second.any { it.term == word.word }
+                                } else {
+                                    fromStart.second.any { it.matchedLength >= chars }
+                                }
+                                if (listed) return@launch
                                 if (panel != ReaderPanel.Lookup || selectedText != tapped.text) return@launch
                                 val unlisted = DictionaryLookupGroup(
                                     term = word.word,

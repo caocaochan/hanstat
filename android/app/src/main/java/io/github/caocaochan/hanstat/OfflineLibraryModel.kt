@@ -896,13 +896,16 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
 
     /**
      * The book's word round the character at [offset] of a chapter's [text], cut as its
-     * highlights are (Chinese only): for the popup's entry of a word no dictionary has.
+     * highlights are (Chinese: the book's cut; Korean: Kiwi): for the popup's entry of a word no dictionary has.
      */
     suspend fun bookWordAt(bookId: String, text: String, offset: Int): BookWord? {
         val matcher = matcherInstance ?: return null
-        val book = books.firstOrNull { it.id == bookId }?.takeIf { it.language != BookLanguage.Korean } ?: return null
+        val book = books.firstOrNull { it.id == bookId } ?: return null
         return withContext(Dispatchers.Default) {
-            runCatching { chineseCutterFor(book, matcher)?.wordAround(text, offset.toUInt()) }.getOrNull()
+            runCatching {
+                if (book.language == BookLanguage.Korean) matcher.koreanWordAround(text, offset.toUInt())
+                else chineseCutterFor(book, matcher)?.wordAround(text, offset.toUInt())
+            }.getOrNull()
         }
     }
 
