@@ -30,6 +30,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -106,11 +107,13 @@ internal fun ActivityPreview(
         else -> "${total / 60} h ${total % 60} min"
     }
     PreviewPanel {
+        // Language and period on their own rows, so neither wraps oddly.
         FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             listOf("Chinese", "Korean").forEach { option ->
                 FilterChip(group == option, { group = option }, { Text(option) })
             }
-            Spacer(Modifier.padding(horizontal = 2.dp))
+        }
+        FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             ActivityPeriod.entries.forEach { option ->
                 FilterChip(period == option, { period = option }, { Text(option.title) })
             }
@@ -138,11 +141,30 @@ internal fun ActivityPreview(
                     selectedDay = it.toEpochDay()
                     period = ActivityPeriod.Week
                 }
-                days.groupBy { it.month }.forEach { (name, dates) ->
-                    val minutes = dates.sumOf(minutesOf)
-                    ActionRow(name.getDisplayName(TextStyle.FULL, locale), "$minutes min") {
-                        selectedDay = minOf(dates.first(), today).toEpochDay()
-                        period = ActivityPeriod.Month
+                // Months as a compact 3-column grid (a long list pushed the year off screen).
+                days.groupBy { it.month }.entries.chunked(3).forEach { row ->
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        row.forEach { (name, dates) ->
+                            val minutes = dates.sumOf(minutesOf)
+                            val future = dates.first().isAfter(today)
+                            val time = if (minutes < 60) "$minutes min" else "${minutes / 60} h ${minutes % 60} min"
+                            Column(
+                                Modifier.weight(1f).clip(RoundedCornerShape(10.dp))
+                                    .background(LocalYedu.current.surface.copy(alpha = if (future) .35f else .8f))
+                                    .clickable(enabled = !future, role = Role.Button) {
+                                        selectedDay = minOf(dates.first(), today).toEpochDay()
+                                        period = ActivityPeriod.Month
+                                    }
+                                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                            ) {
+                                Text(
+                                    name.getDisplayName(TextStyle.SHORT, locale),
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = if (future) LocalYedu.current.muted else LocalYedu.current.text,
+                                )
+                                Text(time, color = LocalYedu.current.muted, style = MaterialTheme.typography.bodySmall)
+                            }
+                        }
                     }
                 }
             }

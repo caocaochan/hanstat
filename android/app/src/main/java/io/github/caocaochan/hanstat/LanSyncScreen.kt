@@ -139,7 +139,7 @@ private fun ScanScreen(onCode: (String) -> Unit, onPreview: () -> Unit) {
             OutlinedTextField(code, { code = it.take(1024) }, Modifier.fillMaxWidth(), label = { Text("Pairing code") })
             Button(onClick = { onCode(code) }, enabled = code.isNotBlank()) { Text("Connect") }
         }
-        TextButton(onClick = onPreview) { Text("Try sample sync") }
+        if (BuildConfig.SAMPLE_BOOKS) TextButton(onClick = onPreview) { Text("Try sample sync") }
     }
 }
 

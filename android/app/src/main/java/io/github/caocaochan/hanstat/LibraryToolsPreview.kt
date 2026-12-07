@@ -103,7 +103,7 @@ internal fun ShelfToolsPreview(
         ActionRow("Collection", "Compare Chinese and Korean shelves", Glyph.Books) { onOpen(LibraryTool.Collection) }
         ActionRow("Catalogues", "DuChinese, Slow Chinese and 두루책방", Glyph.Search) { onOpen(LibraryTool.Catalogues) }
         ActionRow("Book audio", "Import or export .hbook packages and offline audio", Glyph.Play) { onOpen(LibraryTool.Audio) }
-        if (hasImportedBooks) {
+        if (BuildConfig.SAMPLE_BOOKS && hasImportedBooks) {
             AnalysisCheckRow(
                 "Show sample books",
                 "Include the 3 built-in preview books in Library and Home",
@@ -111,12 +111,14 @@ internal fun ShelfToolsPreview(
                 onShowSampleBooks,
             )
         }
-        AnalysisCheckRow(
-            "Include large sample shelf",
-            if (loadingSamples) "Preparing sample books…" else "$LargeShelfSize books including a large volume",
-            largeShelf,
-            onLargeShelf,
-        )
+        if (BuildConfig.SAMPLE_BOOKS) {
+            AnalysisCheckRow(
+                "Include large sample shelf",
+                if (loadingSamples) "Preparing sample books…" else "$LargeShelfSize books including a large volume",
+                largeShelf,
+                onLargeShelf,
+            )
+        }
         HorizontalDivider()
         YeduDropdown(
             label = "Sort books",

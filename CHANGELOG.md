@@ -1,5 +1,13 @@
 # Changelog
 
+## [2026.12.07.04] - 2026-12-07
+
+### Changed
+
+- **Android Korean grammar list reads like a textbook.** Endings show with hyphens (-었-, -다) and lone final consonants as ㄴ, ㄹ, ㅁ instead of Kiwi's raw jamo; search finds either form.
+- **Android Activity layout.** Language and Week / Month / Year sit on separate rows, and the Year view lists months as a compact grid under the heatmap.
+- **No sample books in Android releases.** The three built-in example books (and the sample LAN sync) are now only in test builds. An empty library starts with an **Add a book** button.
+
 ## [2026.12.07.03] - 2026-12-07
 
 ### Added

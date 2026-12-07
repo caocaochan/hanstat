@@ -193,6 +193,7 @@ internal fun LibraryScreen(
     analysisProgress: String?,
     onSort: (ShelfSort) -> Unit,
     onBook: (LibraryBook) -> Unit,
+    onImport: (() -> Unit)? = null,
 ) {
     val p = LocalYedu.current
     var query by rememberSaveable { mutableStateOf("") }
@@ -208,6 +209,20 @@ internal fun LibraryScreen(
         contentPadding = PaddingValues(22.dp, 12.dp, 22.dp, 20.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
+        if (onImport != null && library.books.none { it.imported != null }) {
+            // Only the built-in samples so far: lead with importing a real book.
+            item {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    SectionHeading("Your library is empty")
+                    Text(
+                        if (library.books.isEmpty()) "Add an EPUB or TXT to start reading."
+                        else "The books below are samples. Add an EPUB or TXT to start reading your own.",
+                        color = p.muted,
+                    )
+                    Button(onImport) { Text("Add a book") }
+                }
+            }
+        }
         item {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 OutlinedTextField(
@@ -259,6 +274,8 @@ internal fun LibraryScreen(
                     }
                     if (book.subtitle.isNotBlank()) Text(book.subtitle, color = p.muted, style = MaterialTheme.typography.bodySmall)
                     val details = buildList {
+                        // Built-in examples shown until you import books: say so.
+                        if (book.imported == null) add("Sample book")
                         columns.forEach { column ->
                             when (column) {
                                 ShelfColumn.Language -> add(book.language.label)

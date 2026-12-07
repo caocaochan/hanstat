@@ -340,7 +340,9 @@ private fun RealBookAnalysisScreen(
             }
 
             AnalysisTab.Grammar -> {
-                val matches = current.grammar.filter { query.isBlank() || it.form.contains(query.trim()) }
+                val matches = current.grammar.filter {
+                    query.isBlank() || it.form.contains(query.trim()) || grammarForm(it.form, it.tag).contains(query.trim())
+                }
                 item { SectionHeading("Particles and endings") }
                 item {
                     Text(
@@ -568,13 +570,30 @@ private fun GrammarCountRow(row: AnalyzedGrammarRow) {
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(Modifier.weight(1f)) {
-            Text(row.form, style = MaterialTheme.typography.titleMedium)
+            Text(grammarForm(row.form, row.tag), style = MaterialTheme.typography.titleMedium)
             val level = row.level?.let { " · Curriculum ${it.toInt()}" } ?: ""
             Text(grammarTagLabel(row.tag) + level, color = p.muted, style = MaterialTheme.typography.bodySmall)
         }
         Text(formatCount(row.count.toInt()), color = p.muted)
     }
     HorizontalDivider(color = p.border)
+}
+
+/** Final consonants U+11A8…U+11C2 as the compatibility jamo people type and read. */
+private const val FINAL_JAMO = "ㄱㄲㄳㄴㄵㄶㄷㄹㄺㄻㄼㄽㄾㄿㅀㅁㅂㅄㅅㅆㅇㅈㅊㅋㅌㅍㅎ"
+
+/**
+ * A Kiwi grammar form as a learner reads it: lone final consonants (ᆫ) as
+ * ㄴ, and endings marked with hyphens as in textbooks (-었-, -다, -ㄴ).
+ */
+internal fun grammarForm(form: String, tag: String): String {
+    val shown = form.map { c -> if (c in '\u11A8'..'\u11C2') FINAL_JAMO[c - '\u11A8'] else c }.joinToString("")
+    val base = tag.removeSuffix("-I")
+    return when {
+        base == "EP" -> "-$shown-"
+        base.startsWith("E") -> "-$shown"
+        else -> shown
+    }
 }
 
 /** Plain-English names for the Kiwi (Sejong) tags that count as grammar. */

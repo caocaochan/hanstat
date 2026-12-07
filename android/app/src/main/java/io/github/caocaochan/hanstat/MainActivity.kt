@@ -259,7 +259,7 @@ private fun YeduApp(
     val fixtureLibrary = remember(library, fixtureBooks) {
         library.books + fixtureBooks
     }
-    val includeSamples = showSampleBooks || importedBooks.isEmpty() || largeShelf
+    val includeSamples = BuildConfig.SAMPLE_BOOKS && (showSampleBooks || importedBooks.isEmpty() || largeShelf)
     val visibleLibrary = remember(library, fixtureLibrary, importedBooks, includeSamples, recentBooks, offlineLibrary.places) {
         val allBooks = if (includeSamples) importedBooks + fixtureLibrary else importedBooks
         val byId = allBooks.associateBy { it.id }
@@ -516,7 +516,7 @@ private fun YeduApp(
                                 DetailScreen.Sync -> LanSyncScreen(
                                     offlineLibrary.lan, offlineLibrary.books, offlineLibrary.places, fixtureLibrary,
                                 )
-                                DetailScreen.Dropbox -> screenState.SaveableStateProvider("dropbox") { DropboxPreview(fixtureLibrary) }
+                                DetailScreen.Dropbox -> screenState.SaveableStateProvider("dropbox") { DropboxPreview(if (BuildConfig.SAMPLE_BOOKS) fixtureLibrary else visibleLibrary.books) }
                                 DetailScreen.ShelfTools -> screenState.SaveableStateProvider("shelf/${shelfTool.name}") {
                                     when (shelfTool) {
                                         LibraryTool.Tools -> ShelfToolsPreview(
@@ -626,6 +626,7 @@ private fun YeduApp(
                                             analysisProgress = offlineLibrary.analysisProgress,
                                             onSort = offlineLibrary::updateShelfSort,
                                             onBook = openBook,
+                                            onImport = pickBook,
                                         )
                                     }
                                     Destination.Vocabulary -> screenState.SaveableStateProvider("vocabulary") {

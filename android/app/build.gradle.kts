@@ -74,6 +74,8 @@ android {
         versionCode = releaseTag?.replace(".", "")?.toInt() ?: 1
         versionName = releaseTag ?: "0.1.0-stage0"
         buildConfigField("boolean", "PERFORMANCE_BENCHMARK", "false")
+        // Built-in sample books exist only in test builds (preview, benchmark), never in releases.
+        buildConfigField("boolean", "SAMPLE_BOOKS", "false")
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         ndk.abiFilters += readerAbis.get().split(',')
     }
@@ -82,6 +84,7 @@ android {
         debug {
             applicationIdSuffix = ".preview"
             versionNameSuffix = "-preview"
+            buildConfigField("boolean", "SAMPLE_BOOKS", "true")
         }
         release {
             isMinifyEnabled = true
@@ -95,6 +98,7 @@ android {
             signingConfig = signingConfigs.getByName("debug")
             matchingFallbacks += listOf("release")
             buildConfigField("boolean", "PERFORMANCE_BENCHMARK", "true")
+            buildConfigField("boolean", "SAMPLE_BOOKS", "true")
         }
     }
 
