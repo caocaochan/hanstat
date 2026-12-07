@@ -130,8 +130,10 @@ internal fun ReaderViewport(
         val syncBitmap = remember(chapter, fullPageDrawable) {
             chapter.source?.illustration ?: fullPageDrawable?.let { FixtureBitmapCache.get(it) }
         }
+        // A new font choice lays the pages out again.
+        val fontKey = ReaderTypefaces.key(layout.font, language)
         val syncLaidOut = remember(
-            chapterReady, language, chapter, syncBitmap, widthPx, heightPx, density.fontScale, layout,
+            chapterReady, language, chapter, syncBitmap, widthPx, heightPx, density.fontScale, layout, fontKey,
         ) {
             if (!chapterReady || widthPx <= 0 || heightPx <= 0) null
             else if (fullPageDrawable != null && syncBitmap == null) null
@@ -143,7 +145,7 @@ internal fun ReaderViewport(
             initialValue = syncLaidOut,
             key1 = Triple(chapterReady, chapter, language),
             key2 = Triple(widthPx, heightPx, density.fontScale),
-            key3 = layout,
+            key3 = layout to fontKey,
         ) {
             if (!chapterReady || widthPx <= 0 || heightPx <= 0) {
                 value = null
@@ -170,7 +172,7 @@ internal fun ReaderViewport(
             }
         }
         val laidOut = syncLaidOut ?: asyncLaidOut
-        LaunchedEffect(nextChapter, laidOut, language, widthPx, heightPx, density.fontScale, layout) {
+        LaunchedEffect(nextChapter, laidOut, language, widthPx, heightPx, density.fontScale, layout, fontKey) {
             val next = nextChapter ?: return@LaunchedEffect
             if (laidOut == null || widthPx <= 0 || heightPx <= 0) return@LaunchedEffect
             if (NativeReaderLayoutEngine.cachedLayout(
@@ -810,14 +812,14 @@ internal class NativePageView(context: Context) : View(context) {
             // 3. Text & Ruby.
             for (line in page.lines) {
                 textPaint.textSize = line.fontSize
-                textPaint.typeface = NativeReaderLayoutEngine.typefaceFor(font, line.bold)
+                textPaint.typeface = NativeReaderLayoutEngine.typefaceFor(font, line.bold, language)
                 textPaint.color = if (line.muted) mutedArgb else textArgb
                 if (!line.vertical) {
                     textPaint.textAlign = Paint.Align.LEFT
                     canvas.drawText(line.text, line.x, line.baseline, textPaint)
                     if (line.ruby.isNotEmpty()) {
                         rubyPaint.textSize = line.fontSize * 0.50f
-                        rubyPaint.typeface = NativeReaderLayoutEngine.typefaceFor(font, bold = false)
+                        rubyPaint.typeface = NativeReaderLayoutEngine.typefaceFor(font, bold = false, language)
                         rubyPaint.color = mutedArgb
                         val rubyBaseline = line.baseline - line.fontSize * 0.96f
                         for (run in line.ruby) {
@@ -931,8 +933,8 @@ internal class NativePageView(context: Context) : View(context) {
 
         // 3. Visible text & ruby (cache Paint state across consecutive body lines to skip redundant JNI calls).
         if (firstLine >= 0 && lastLine >= firstLine) {
-            val regularTf = NativeReaderLayoutEngine.typefaceFor(font, bold = false)
-            val boldTf = NativeReaderLayoutEngine.typefaceFor(font, bold = true)
+            val regularTf = NativeReaderLayoutEngine.typefaceFor(font, bold = false, language)
+            val boldTf = NativeReaderLayoutEngine.typefaceFor(font, bold = true, language)
             textPaint.textAlign = Paint.Align.LEFT
             rubyPaint.typeface = regularTf
             rubyPaint.color = mutedArgb
@@ -1092,7 +1094,7 @@ internal class NativePageView(context: Context) : View(context) {
         }
         if (line.ruby.isNotEmpty()) {
             rubyPaint.textSize = line.fontSize * 0.44f
-            rubyPaint.typeface = NativeReaderLayoutEngine.typefaceFor(font, bold = false)
+            rubyPaint.typeface = NativeReaderLayoutEngine.typefaceFor(font, bold = false, language)
             rubyPaint.color = mutedArgb
             val rfm = rubyPaint.fontMetrics
             val rCenter = -(rfm.ascent + rfm.descent) * 0.5f

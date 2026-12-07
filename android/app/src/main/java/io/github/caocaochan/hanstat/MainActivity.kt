@@ -69,6 +69,7 @@ internal class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        ReaderTypefaces.init(this)
         val activityCallback = window.callback
         // Let reader commands reach both the Compose controls and the focused WebView.
         window.callback = object : Window.Callback by activityCallback {

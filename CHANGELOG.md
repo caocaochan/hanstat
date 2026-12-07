@@ -1,5 +1,13 @@
 # Changelog
 
+## [2026.12.07.16] - 2026-12-07
+
+### Added
+
+- **Choose the reader font on Android.** **Aa → Font** (also in **Settings → Reader**) lists every font on your device that can show Chinese or Korean, each with its name and a sample line set in that font. Pick one for serif and one for sans-serif text, separately for Chinese and Korean books.
+- **Download reading fonts.** LXGW WenKai Screen, LXGW WenKai TC, LXGW Neo ZhiSong, LXGW Neo XiHei and jf open huninn for Chinese; Nanum Myeongjo, RIDIBatang, Gowun Batang, Hahmlet, Noto Serif KR and Pretendard for Korean. Each shows a preview before you download it, and downloads are checked before use.
+- **Use your own font files.** **Add a font file…** takes a TTF, OTF or TTC font with Chinese or Korean characters. Your fonts are listed first and can be removed again.
+
 ## [2026.12.07.15] - 2026-12-07
 
 ### Added

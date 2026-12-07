@@ -169,6 +169,7 @@ private fun ReaderDefaultSettings(
     val store = remember(context) { ReaderDefaultsStore(context) }
     var display by remember(store) { mutableStateOf(store.get()) }
     var colours by rememberSaveable { mutableStateOf(false) }
+    var fonts by rememberSaveable { mutableStateOf(false) }
     ReadingAppearancePanel(
         layout = display.layout.copy(vertical = defaultVertical),
         onLayout = {
@@ -181,7 +182,29 @@ private fun ReaderDefaultSettings(
         tapToToggle = tapToToggle,
         onTapToToggle = onTapToToggle,
         title = "Default reading appearance",
+        onFonts = { fonts = true },
     )
+    if (fonts) {
+        ModalBottomSheet(
+            onDismissRequest = { fonts = false },
+            sheetState = rememberBottomSheetState(SheetValue.Hidden, setOf(SheetValue.Hidden, SheetValue.Expanded)),
+        ) {
+            Column(
+                Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(22.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                ReaderFontPanel(
+                    display.layout.copy(vertical = defaultVertical),
+                    onLayout = {
+                        display = display.copy(layout = it)
+                        store.saveLayout(it)
+                    },
+                    language = null,
+                    onBack = { fonts = false },
+                )
+            }
+        }
+    }
     if (colours) {
         ModalBottomSheet(
             onDismissRequest = { colours = false },

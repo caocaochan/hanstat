@@ -1,0 +1,586 @@
+package io.github.caocaochan.hanstat
+
+import android.content.Context
+import android.graphics.BitmapFactory
+import android.graphics.Typeface
+import android.graphics.fonts.Font
+import android.graphics.fonts.FontFamily as PlatformFontFamily
+import android.graphics.fonts.FontStyle
+import android.graphics.fonts.SystemFonts
+import android.net.Uri
+import android.provider.OpenableColumns
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.RadioButton
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.core.content.edit
+import io.github.caocaochan.hanstat.readerbridge.FontDownload
+import io.github.caocaochan.hanstat.readerbridge.FontFaceInfo
+import io.github.caocaochan.hanstat.readerbridge.FontFamilyInfo
+import io.github.caocaochan.hanstat.readerbridge.fontDownloads
+import io.github.caocaochan.hanstat.readerbridge.scanFontFiles
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+import java.io.IOException
+import java.util.concurrent.ConcurrentHashMap
+
+/** Where an installed family's files are. */
+internal enum class FontSource { System, Downloaded, Own }
+
+internal class InstalledFont(val info: FontFamilyInfo, val source: FontSource) {
+    val name: String get() = info.name
+    val label: String get() = info.local?.let { "${info.name} · $it" } ?: info.name
+}
+
+/** A family chosen for a slot, with its faces, so the reader needs no scan to draw it. */
+internal data class ChosenFont(val family: String, val faces: List<FontFaceInfo>) {
+    fun toJson(): JSONObject = JSONObject().put("family", family).put(
+        "faces",
+        JSONArray().apply {
+            for (f in faces) {
+                put(
+                    JSONObject().put("path", f.path).put("index", f.index.toInt()).put("weight", f.weight.toInt())
+                        .put("italic", f.italic).put("axisMin", f.axisMin.toInt()).put("axisMax", f.axisMax.toInt()),
+                )
+            }
+        },
+    )
+
+    companion object {
+        fun fromJson(o: JSONObject): ChosenFont? = runCatching {
+            val faces = o.getJSONArray("faces")
+            ChosenFont(
+                o.getString("family"),
+                (0 until faces.length()).map {
+                    val f = faces.getJSONObject(it)
+                    FontFaceInfo(
+                        f.getString("path"), f.getInt("index").toUInt(), f.getInt("weight").toUShort(),
+                        f.getBoolean("italic"), f.optInt("axisMin").toUShort(), f.optInt("axisMax").toUShort(),
+                    )
+                },
+            )
+        }.getOrNull()
+    }
+}
+
+/**
+ * The reader's chosen font families, app-wide as on the desktop (`serif`, `sans`, `ko_serif`,
+ * `ko_sans`): one per typeface for Chinese books and one for Korean books. No choice draws with
+ * the system's serif or sans serif, as before. Typefaces fall back to the system's for characters
+ * the chosen font lacks.
+ */
+internal object ReaderTypefaces {
+    private const val PREFS = "reader_fonts"
+    private val choices = ConcurrentHashMap<String, ChosenFont>()
+    private val cache = ConcurrentHashMap<String, Typeface>()
+    @Volatile private var loaded = false
+
+    /** Bumped on every change, so composables that read it lay pages out again. */
+    var version by mutableIntStateOf(0)
+        private set
+
+    private val serifBold: Typeface by lazy { Typeface.create(Typeface.SERIF, Typeface.BOLD) }
+    private val sansBold: Typeface by lazy { Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD) }
+
+    fun init(context: Context) {
+        if (loaded) return
+        synchronized(this) {
+            if (loaded) return
+            val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            for ((key, value) in prefs.all) {
+                val chosen = (value as? String)?.let { runCatching { ChosenFont.fromJson(JSONObject(it)) }.getOrNull() }
+                if (chosen != null) choices[key] = chosen
+            }
+            loaded = true
+        }
+    }
+
+    fun slot(font: ReaderFont, korean: Boolean): String =
+        (if (korean) "ko_" else "zh_") + (if (font == ReaderFont.Serif) "serif" else "sans")
+
+    fun chosen(font: ReaderFont, korean: Boolean): ChosenFont? = choices[slot(font, korean)]
+
+    /** What the layout depends on: the slot's family, or "" for the system's. Reads [version]. */
+    fun key(font: ReaderFont, language: BookLanguage): String {
+        version
+        return chosen(font, language == BookLanguage.Korean)?.family.orEmpty()
+    }
+
+    fun choose(context: Context, font: ReaderFont, korean: Boolean, family: ChosenFont?) {
+        val slot = slot(font, korean)
+        if (family == null) choices.remove(slot) else choices[slot] = family
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit {
+            if (family == null) remove(slot) else putString(slot, family.toJson().toString())
+        }
+        version++
+    }
+
+    /** Forget choices of a family whose files are gone. */
+    fun forget(context: Context, family: String) {
+        for (font in ReaderFont.entries) for (korean in listOf(false, true)) {
+            if (chosen(font, korean)?.family.equals(family, ignoreCase = true)) choose(context, font, korean, null)
+        }
+        cache.keys.removeIf { it.startsWith("$family|") }
+    }
+
+    fun typeface(font: ReaderFont, bold: Boolean, language: BookLanguage): Typeface {
+        val chosen = chosen(font, language == BookLanguage.Korean)
+        val serif = font == ReaderFont.Serif
+        if (chosen != null) build(chosen, serif, bold)?.let { return it }
+        return when {
+            serif && bold -> serifBold
+            serif -> Typeface.SERIF
+            bold -> sansBold
+            else -> Typeface.SANS_SERIF
+        }
+    }
+
+    /** The family's own typeface (regular), for previews; null if its files can't be read. */
+    fun preview(info: FontFamilyInfo): Typeface? = build(ChosenFont(info.name, info.faces), serif = true, bold = false)
+
+    private fun build(chosen: ChosenFont, serif: Boolean, bold: Boolean): Typeface? {
+        val key = "${chosen.family}|$serif|$bold"
+        cache[key]?.let { return it }
+        val built = runCatching { buildUncached(chosen.faces, serif, bold) }
+            .onFailure { android.util.Log.w("ReaderFonts", "Can't load ${chosen.family}", it) }
+            .getOrNull() ?: return null
+        cache[key] = built
+        return built
+    }
+
+    private fun buildUncached(faces: List<FontFaceInfo>, serif: Boolean, bold: Boolean): Typeface? {
+        val upright = faces.filterNot { it.italic }.ifEmpty { faces }
+        fun weightOf(face: FontFaceInfo, wanted: Int): Int =
+            if (face.axisMax > 0u) wanted.coerceIn(face.axisMin.toInt(), face.axisMax.toInt()) else face.weight.toInt()
+        fun closest(wanted: Int) = upright.minByOrNull { kotlin.math.abs(weightOf(it, wanted) - wanted) }
+        val regularFace = closest(400) ?: return null
+        fun font(face: FontFaceInfo, wanted: Int): Font {
+            val weight = weightOf(face, wanted).coerceIn(1, 1000)
+            return Font.Builder(File(face.path)).setTtcIndex(face.index.toInt()).apply {
+                if (face.axisMax > 0u) setFontVariationSettings("'wght' $weight")
+                setWeight(weight)
+                setSlant(FontStyle.FONT_SLANT_UPRIGHT)
+            }.build()
+        }
+        val regular = font(regularFace, 400)
+        val family = PlatformFontFamily.Builder(regular)
+        val boldFace = closest(700)
+        if (boldFace != null && weightOf(boldFace, 700) >= 600 && weightOf(boldFace, 700) != regular.style.weight) {
+            runCatching { family.addFont(font(boldFace, 700)) }
+        }
+        // Without a bold face the platform makes one (fake bold) for weight 700.
+        return Typeface.CustomFallbackBuilder(family.build())
+            .setSystemFallback(if (serif) "serif" else "sans-serif")
+            .setStyle(FontStyle(if (bold) 700 else regular.style.weight, FontStyle.FONT_SLANT_UPRIGHT))
+            .build()
+    }
+}
+
+/** Font files the reader can use: the system's, downloaded ones and the user's own. */
+internal class ReaderFontStore(context: Context) {
+    private val app = context.applicationContext
+    private val root = File(app.filesDir, "fonts")
+    val downloads = File(root, "downloads")
+    val own = File(root, "own")
+
+    /** Families that draw Chinese or Hangul (blocking). */
+    fun scan(): List<InstalledFont> {
+        val system = runCatching { SystemFonts.getAvailableFonts().mapNotNull { it.file?.path } }.getOrDefault(emptyList())
+        val mine = listOf(downloads, own).flatMap { dir -> dir.walkTopDown().filter { it.isFile && it.isFontFile() }.map { it.path } }
+        return scanFontFiles((system + mine).distinct()).map { InstalledFont(it, sourceOf(it)) }
+    }
+
+    private fun sourceOf(info: FontFamilyInfo): FontSource {
+        val path = info.faces.firstOrNull()?.path.orEmpty()
+        return when {
+            path.startsWith(own.path) -> FontSource.Own
+            path.startsWith(downloads.path) -> FontSource.Downloaded
+            else -> FontSource.System
+        }
+    }
+
+    /** Download [font]'s files, each checked by size and SHA-256 (blocking, cancellable). */
+    suspend fun download(font: FontDownload, onProgress: (Float) -> Unit) {
+        val dir = File(downloads, font.id)
+        val part = File(downloads, "${font.id}.part").apply { deleteRecursively(); mkdirs() }
+        val total = font.files.sumOf { it.size.toLong() }.coerceAtLeast(1)
+        var done = 0L
+        try {
+            for (f in font.files) {
+                val partFile = File(part, "${f.name}.part")
+                downloadVerified(f.url, f.size.toLong(), f.sha256, partFile) { onProgress((done + it * f.size.toLong()) / total) }
+                if (!partFile.renameTo(File(part, f.name))) throw IOException("Could not save ${f.name}.")
+                done += f.size.toLong()
+            }
+            dir.deleteRecursively()
+            if (!part.renameTo(dir)) throw IOException("Could not save the font.")
+        } catch (err: Throwable) {
+            part.deleteRecursively()
+            throw err
+        }
+    }
+
+    /**
+     * Copy a font file the user picked into the app; it must draw Chinese or Hangul.
+     * Returns the families it has.
+     */
+    fun import(uri: Uri): List<FontFamilyInfo> {
+        own.mkdirs()
+        val name = displayName(uri)?.replace(Regex("[^\\p{L}\\p{N}._ -]"), "_")?.takeIf { it.isNotBlank() } ?: "font.ttf"
+        val tmp = File(own, ".import.part")
+        app.contentResolver.openInputStream(uri)?.use { input ->
+            tmp.outputStream().use { out -> input.copyTo(out); out.fd.sync() }
+        } ?: throw IOException("Could not read the file.")
+        val found = scanFontFiles(listOf(tmp.path))
+        if (found.isEmpty()) {
+            tmp.delete()
+            throw IOException("That file isn't a font with Chinese or Korean characters.")
+        }
+        val ext = if (name.substringAfterLast('.', "").lowercase() in FONT_EXTENSIONS) "" else ".ttf"
+        var target = File(own, name + ext)
+        var n = 2
+        while (target.exists()) target = File(own, "${name.substringBeforeLast('.')} ($n).${(name + ext).substringAfterLast('.')}").also { n++ }
+        if (!tmp.renameTo(target)) {
+            tmp.delete()
+            throw IOException("Could not save the font.")
+        }
+        return scanFontFiles(listOf(target.path))
+    }
+
+    /** Delete a downloaded or own family's files. */
+    fun remove(font: InstalledFont) {
+        if (font.source == FontSource.System) return
+        for (face in font.info.faces) {
+            val file = File(face.path)
+            if (font.source == FontSource.Downloaded) file.parentFile?.takeIf { it.parentFile == downloads }?.deleteRecursively()
+            else file.delete()
+        }
+        ReaderTypefaces.forget(app, font.name)
+    }
+
+    private fun displayName(uri: Uri): String? = runCatching {
+        app.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+            if (c.moveToFirst()) c.getString(0) else null
+        }
+    }.getOrNull()
+
+    private fun File.isFontFile() = extension.lowercase() in FONT_EXTENSIONS
+
+    companion object {
+        val FONT_EXTENSIONS = setOf("ttf", "otf", "ttc", "otc")
+        val MIME_TYPES = arrayOf(
+            "font/*", "application/x-font-ttf", "application/x-font-otf", "application/font-sfnt",
+            "application/vnd.ms-opentype", "application/x-font-truetype", "application/octet-stream",
+        )
+    }
+}
+
+/** Font downloads in progress, app-wide, so closing the sheet doesn't stop one. */
+internal object FontDownloads {
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    val progress = mutableStateMapOf<String, Float>()
+    val errors = mutableStateMapOf<String, String>()
+    /** Bumped when one finishes, to scan again. */
+    var finished by mutableIntStateOf(0)
+        private set
+    val catalogue: List<FontDownload> by lazy { fontDownloads() }
+
+    fun start(context: Context, font: FontDownload, onDone: (FontFamilyInfo?) -> Unit) {
+        if (font.id in progress) return
+        val store = ReaderFontStore(context)
+        errors.remove(font.id)
+        progress[font.id] = 0f
+        scope.launch {
+            val result = runCatching {
+                store.download(font) { f -> scope.launch(Dispatchers.Main) { if (font.id in progress) progress[font.id] = f } }
+                scanFontFiles(File(store.downloads, font.id).listFiles().orEmpty().map { it.path })
+                    .firstOrNull { it.name.equals(font.family, ignoreCase = true) }
+            }
+            withContext(Dispatchers.Main) {
+                progress.remove(font.id)
+                result.exceptionOrNull()?.let { errors[font.id] = it.message ?: "Download failed." }
+                finished++
+                onDone(result.getOrNull())
+            }
+        }
+    }
+}
+
+private val REGION_SUFFIX = Regex("\\b(JP|KR|SC|TC|HK|J|K|HC)$")
+
+/**
+ * A family to offer for Korean or Chinese books. Pan-CJK families come as regional cuts named
+ * with a suffix (Noto … CJK JP/KR/SC/TC/HK, Source Han … J/K/SC/TC/HC): offer only the cuts for
+ * the script, since each also draws the others' characters in its own region's forms.
+ */
+internal fun fitsScript(info: FontFamilyInfo, korean: Boolean): Boolean {
+    if (if (korean) !info.hangul else !info.chinese) return false
+    val region = REGION_SUFFIX.find(info.name)?.value ?: return true
+    return if (korean) region == "KR" || region == "K" else region in setOf("SC", "TC", "HK", "HC")
+}
+
+private const val SAMPLE_ZH = "夜深了，还想再读一页。"
+private const val SAMPLE_ZH_TC = "夜深了，還想再讀一頁。"
+private const val SAMPLE_KO = "밤이 깊었지만 한 페이지만 더."
+
+/**
+ * Aa → Fonts: the typeface the book uses, and the family for it among the installed fonts that
+ * draw the book's script, downloads (previewed from PNGs rendered beforehand by
+ * `fonts::preview` in crates/android-reader) and the user's own font files.
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun ReaderFontPanel(
+    layout: ReaderLayout,
+    onLayout: (ReaderLayout) -> Unit,
+    language: BookLanguage?,
+    onBack: () -> Unit,
+) {
+    val context = LocalContext.current
+    val p = LocalYedu.current
+    val scope = rememberCoroutineScope()
+    val store = remember(context) { ReaderFontStore(context) }
+    var korean by rememberSaveable { mutableStateOf(language == BookLanguage.Korean) }
+    var families by remember { mutableStateOf<List<InstalledFont>?>(null) }
+    var rescan by remember { mutableIntStateOf(0) }
+    var message by remember { mutableStateOf<Pair<String, Boolean>?>(null) }
+    ReaderTypefaces.version
+    LaunchedEffect(rescan, FontDownloads.finished) {
+        families = withContext(Dispatchers.IO) { store.scan() }
+    }
+    val font = layout.font
+    val chosen = ReaderTypefaces.chosen(font, korean)
+    fun choose(info: FontFamilyInfo?) {
+        ReaderTypefaces.choose(context, font, korean, info?.let { ChosenFont(it.name, it.faces) })
+    }
+    val pick = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            val result = withContext(Dispatchers.IO) { runCatching { store.import(uri) } }
+            result.onSuccess { found ->
+                val fit = found.firstOrNull { if (korean) it.hangul else it.chinese } ?: found.first()
+                if (if (korean) fit.hangul else fit.chinese) choose(fit)
+                message = "Added ${fit.name}." to false
+                rescan++
+            }.onFailure { message = (it.message ?: "Could not add the font.") to true }
+        }
+    }
+    val sample = when {
+        korean -> SAMPLE_KO
+        language == BookLanguage.Traditional -> SAMPLE_ZH_TC
+        else -> SAMPLE_ZH
+    }
+
+    SectionHeading("Fonts", "Back", onBack)
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        FilterChip(!korean, { korean = false }, { Text("Chinese books") })
+        FilterChip(korean, { korean = true }, { Text("Korean books") })
+    }
+    Text("Body text", style = MaterialTheme.typography.labelLarge)
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        for (f in ReaderFont.entries) FilterChip(font == f, { onLayout(layout.copy(font = f)) }, { Text(f.title) })
+    }
+    Text(
+        "Pick the ${font.title.lowercase()} font for ${if (korean) "Korean" else "Chinese"} books. " +
+            "Characters it lacks come from the system font.",
+        color = p.muted, style = MaterialTheme.typography.bodySmall,
+    )
+    message?.let { (text, failed) -> OperationStatus(text, failed) }
+
+    // Order (user, 2026-12-07): your own fonts, then downloads, then the device's.
+    val list = families
+    val fitting = list.orEmpty().filter { fitsScript(it.info, korean) }
+    val installedRow: @Composable (InstalledFont) -> Unit = { f ->
+        FontOption(
+            selected = chosen?.family.equals(f.name, ignoreCase = true),
+            label = f.label,
+            detail = null,
+            sample = sample,
+            typeface = remember(f.name, f.info.faces) { ReaderTypefaces.preview(f.info) },
+            onClick = { choose(f.info) },
+            onRemove = if (f.source == FontSource.System) null else {
+                {
+                    scope.launch {
+                        withContext(Dispatchers.IO) { store.remove(f) }
+                        message = "Removed ${f.name}." to false
+                        rescan++
+                    }
+                }
+            },
+        )
+    }
+
+    SectionHeading("Your fonts")
+    for (f in fitting.filter { it.source == FontSource.Own }) installedRow(f)
+    OutlinedButton({ pick.launch(ReaderFontStore.MIME_TYPES) }, Modifier.fillMaxWidth()) {
+        Text("Add a font file…")
+    }
+
+    val installedNames = list.orEmpty().map { it.name.lowercase() }.toSet()
+    val offers = FontDownloads.catalogue.filter { it.korean == korean && it.family.lowercase() !in installedNames }
+    val downloaded = fitting.filter { it.source == FontSource.Downloaded }
+    if (list != null && (offers.isNotEmpty() || downloaded.isNotEmpty())) {
+        SectionHeading("Downloads")
+        for (f in downloaded) installedRow(f)
+        for (d in offers) {
+            FontDownloadRow(d, onDownload = {
+                FontDownloads.start(context, d) { info ->
+                    if (info != null) ReaderTypefaces.choose(
+                        context, font, d.korean, ChosenFont(info.name, info.faces),
+                    )
+                }
+            })
+        }
+    }
+
+    SectionHeading("On this device")
+    FontOption(
+        selected = chosen == null,
+        label = "System default",
+        detail = "This device's own ${font.title.lowercase()} font",
+        sample = sample,
+        typeface = if (font == ReaderFont.Serif) Typeface.SERIF else Typeface.SANS_SERIF,
+        onClick = { choose(null) },
+    )
+    if (list == null) {
+        Text("Looking for fonts…", color = p.muted)
+    } else {
+        for (f in fitting.filter { it.source == FontSource.System }) installedRow(f)
+    }
+}
+
+@Composable
+private fun FontOption(
+    selected: Boolean,
+    label: String,
+    detail: String?,
+    sample: String,
+    typeface: Typeface?,
+    onClick: () -> Unit,
+    onRemove: (() -> Unit)? = null,
+) {
+    val p = LocalYedu.current
+    val family = remember(typeface) { typeface?.let { FontFamily(it) } }
+    Row(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
+            .border(1.dp, if (selected) p.accent else p.border, RoundedCornerShape(12.dp))
+            .clickable(role = Role.RadioButton, onClick = onClick)
+            .padding(start = 4.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        RadioButton(selected, onClick)
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(label, fontFamily = family, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(sample, fontFamily = family, fontSize = 21.sp, lineHeight = 28.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            if (detail != null) Text(detail, color = p.muted, style = MaterialTheme.typography.bodySmall)
+        }
+        if (onRemove != null) GlyphButton(Glyph.Close, "Remove $label", onClick = onRemove)
+    }
+}
+
+@Composable
+private fun FontDownloadRow(font: FontDownload, onDownload: () -> Unit) {
+    val p = LocalYedu.current
+    val context = LocalContext.current
+    val preview = remember(font.id) { fontPreview(context, font.id) }
+    val progress = FontDownloads.progress[font.id]
+    val error = FontDownloads.errors[font.id]
+    val megabytes = font.files.sumOf { it.size.toLong() } / 1_000_000.0
+    Column(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).border(1.dp, p.border, RoundedCornerShape(12.dp))
+            .padding(horizontal = 14.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        if (preview != null) {
+            // Rendered at 4 px per dp in the font itself; tinted with the sheet's text colour.
+            Image(
+                preview, contentDescription = font.label,
+                colorFilter = ColorFilter.tint(p.text),
+                contentScale = ContentScale.Fit,
+                alignment = Alignment.CenterStart,
+                modifier = Modifier.widthIn(max = (preview.width / 4f).dp)
+                    .size((preview.width / 4f).dp, (preview.height / 4f).dp),
+            )
+        } else {
+            Text(font.label, style = MaterialTheme.typography.titleSmall)
+        }
+        Text(
+            "${font.note} · ${"%.1f".format(megabytes)} MB · ${font.licence}",
+            color = p.muted, style = MaterialTheme.typography.bodySmall,
+        )
+        when {
+            progress != null -> {
+                LinearProgressIndicator({ progress }, Modifier.fillMaxWidth().padding(vertical = 6.dp))
+                Text("Downloading… ${(progress * 100).toInt()}%", color = p.muted, style = MaterialTheme.typography.bodySmall)
+            }
+            else -> {
+                if (error != null) OperationStatus(error, failed = true)
+                TextButton(onDownload, Modifier.semantics { contentDescription = "Download ${font.family}" }) {
+                    Text(if (error != null) "Try again" else "Download")
+                }
+            }
+        }
+    }
+}
+
+private val previewCache = ConcurrentHashMap<String, ImageBitmap>()
+
+private fun fontPreview(context: Context, id: String): ImageBitmap? = previewCache[id] ?: runCatching {
+    context.assets.open("font-previews/$id.png").use { BitmapFactory.decodeStream(it) }?.asImageBitmap()
+}.getOrNull()?.also { previewCache[id] = it }
+
+/** The label shown in Aa for the slot the book uses. */
+internal fun readerFontLabel(font: ReaderFont, language: BookLanguage?): String {
+    ReaderTypefaces.version
+    val chosen = ReaderTypefaces.chosen(font, language == BookLanguage.Korean)
+    return "${font.title} · ${chosen?.family ?: "System default"}"
+}

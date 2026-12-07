@@ -2128,7 +2128,7 @@ dependencies = [
 
 [[package]]
 name = "hanstat"
-version = "2026.1207.15"
+version = "2026.1207.16"
 dependencies = [
  "aho-corasick",
  "chardetng",
@@ -2204,6 +2204,7 @@ dependencies = [
 name = "hanstat-android-reader"
 version = "0.1.0"
 dependencies = [
+ "ab_glyph",
  "ego-tree",
  "flate2",
  "hanstat-analysis",
@@ -2211,6 +2212,7 @@ dependencies = [
  "jieba-rs",
  "memchr",
  "memmap2",
+ "png",
  "rayon",
  "roxmltree",
  "rustc-hash 2.1.3",

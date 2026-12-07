@@ -4,7 +4,6 @@ import android.content.ActivityNotFoundException
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Paint
-import android.graphics.Typeface
 import android.text.StaticLayout
 import android.text.TextPaint
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -230,7 +229,7 @@ private fun renderQuote(card: QuoteCard): Bitmap? {
     val locale = Locale.forLanguageTag(card.language.tag)
     val paint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
         color = style.colors.ink
-        typeface = style.font.typeface()
+        typeface = ReaderTypefaces.typeface(style.font, bold = false, card.language)
         textLocale = locale
     }
 
@@ -269,7 +268,7 @@ private fun renderQuote(card: QuoteCard): Bitmap? {
     canvas.withTranslation(margin.toFloat(), bodyTop.toFloat()) { body(this) }
 
     paint.color = style.colors.ink
-    paint.typeface = style.titleFont.typeface()
+    paint.typeface = ReaderTypefaces.typeface(style.titleFont, bold = false, card.language)
     paint.textSize = 34f
     drawImageLabel(canvas, card.book, paint, margin, footerLine + 16, bodyWidth)
     if (showChapter) {
@@ -289,4 +288,3 @@ private fun horizontalQuote(text: String, paint: TextPaint, width: Int, height: 
     return { canvas -> canvas.withTranslation(0f, (height - layout.height) / 2f) { layout.draw(this) } }
 }
 
-private fun ReaderFont.typeface(): Typeface = if (this == ReaderFont.Serif) Typeface.SERIF else Typeface.SANS_SERIF

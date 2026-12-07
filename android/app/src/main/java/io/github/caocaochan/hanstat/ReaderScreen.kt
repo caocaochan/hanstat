@@ -103,7 +103,7 @@ private class LiveScrollState(
 
 private enum class ReaderPanel {
     Contents, Find, Appearance, Actions, Selection, Lookup, SavedItems, SavedItem, Note, RemoveSavedItem, Quote,
-    Novel, Backlog, Playback, Translation, Session, Theme, VocabularyHighlights, Anki,
+    Novel, Backlog, Playback, Translation, Session, Theme, Fonts, VocabularyHighlights, Anki,
 }
 private val PositionSaver = listSaver<ReaderPosition?, Int>(
     save = { it?.let { listOf(it.chapter, it.offset) } ?: emptyList() },
@@ -1185,6 +1185,7 @@ internal fun ReaderScreen(
                 ReaderPanel.Appearance -> {
                     ReadingAppearancePanel(
                         layout, { layout = it; saveDisplay() }, theme, { panel = ReaderPanel.Theme }, tapToToggle, onTapToToggle,
+                        language = book.language, onFonts = { panel = ReaderPanel.Fonts },
                     )
                     ActionRow("Vocabulary highlighting", vocabMode.label) { panel = ReaderPanel.VocabularyHighlights }
                 }
@@ -1199,6 +1200,9 @@ internal fun ReaderScreen(
                         vocabDecoration = it
                         saveVocabHighlightPrefs(readerPrefs, vocabMode, it)
                     },
+                ) { panel = ReaderPanel.Appearance }
+                ReaderPanel.Fonts -> ReaderFontPanel(
+                    layout, { layout = it; saveDisplay() }, book.language,
                 ) { panel = ReaderPanel.Appearance }
                 ReaderPanel.Theme -> ReaderThemePanel(
                     theme, pageColor, textColor, entry.paragraphs.firstOrNull()?.take(65) ?: entry.title, { theme = it; saveDisplay() },

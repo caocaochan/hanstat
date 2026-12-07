@@ -252,19 +252,17 @@ internal object NativeReaderLayoutEngine {
         val continuousScroll: Boolean,
         val showRuby: Boolean,
         val font: ReaderFont,
+        /** The chosen family for [font] in this script ("": the system's). */
+        val fontFamily: String,
         val spacing: ReaderSpacing,
         val margins: ReaderMargins,
         val fontScale: Float,
     )
 
     private val cache = LinkedHashMap<CacheKey, LaidOutChapter>(8, 0.75f, true)
-    private val serifBold: Typeface by lazy { Typeface.create(Typeface.SERIF, Typeface.BOLD) }
-    private val sansBold: Typeface by lazy { Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD) }
-
-    fun typefaceFor(font: ReaderFont, bold: Boolean): Typeface = when (font) {
-        ReaderFont.Serif -> if (bold) serifBold else Typeface.SERIF
-        ReaderFont.Sans -> if (bold) sansBold else Typeface.SANS_SERIF
-    }
+    /** The reader's typeface: the family chosen for the book's script, else the system's. */
+    fun typefaceFor(font: ReaderFont, bold: Boolean, language: BookLanguage): Typeface =
+        ReaderTypefaces.typeface(font, bold, language)
 
     private fun cacheKey(
         language: BookLanguage,
@@ -288,6 +286,7 @@ internal object NativeReaderLayoutEngine {
         continuousScroll = layout.continuousScroll,
         showRuby = layout.showRuby,
         font = layout.font,
+        fontFamily = ReaderTypefaces.chosen(layout.font, language == BookLanguage.Korean)?.family.orEmpty(),
         spacing = layout.spacing,
         margins = layout.margins,
         fontScale = fontScale,
@@ -406,19 +405,19 @@ internal object NativeReaderLayoutEngine {
         val locale = Locale.forLanguageTag(language.tag)
         val bodyPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             textSize = bodyPx
-            typeface = typefaceFor(layout.font, bold = false)
+            typeface = typefaceFor(layout.font, bold = false, language)
             textLocale = locale
         }
         val headingPx = bodyPx * 1.24f
         val headingPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             textSize = headingPx
-            typeface = typefaceFor(layout.font, bold = true)
+            typeface = typefaceFor(layout.font, bold = true, language)
             textLocale = locale
         }
         val titlePx = bodyPx * 0.78f
         val titlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             textSize = titlePx
-            typeface = typefaceFor(layout.font, bold = false)
+            typeface = typefaceFor(layout.font, bold = false, language)
             textLocale = locale
         }
 

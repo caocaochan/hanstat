@@ -439,6 +439,9 @@ internal fun ReadingAppearancePanel(
     tapToToggle: Boolean,
     onTapToToggle: (Boolean) -> Unit,
     title: String = "Reading appearance",
+    /** The open book's language; null in Settings (fonts for Chinese books first). */
+    language: BookLanguage? = null,
+    onFonts: () -> Unit = {},
 ) {
     SectionHeading(title)
     val size = remember { SliderState(layout.fontSize, steps = 18, trackRange = 16f..35f) }
@@ -454,14 +457,8 @@ internal fun ReadingAppearancePanel(
         FilterChip(layout.continuousScroll, { onLayout(layout.copy(continuousScroll = true, vertical = false)) }, { Text("Scroll") })
         FilterChip(layout.vertical, { onLayout(layout.copy(vertical = true, continuousScroll = false)) }, { Text("Vertical") })
     }
+    ActionRow("Font", readerFontLabel(layout.font, language), Glyph.Layout, onClick = onFonts)
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-        YeduDropdown(
-            label = "Typeface",
-            options = ReaderFont.entries.map { it.title },
-            selected = layout.font.title,
-            onSelect = { label -> onLayout(layout.copy(font = ReaderFont.entries.first { it.title == label })) },
-            modifier = Modifier.weight(1f),
-        )
         YeduDropdown(
             label = "Spacing",
             options = ReaderSpacing.entries.map { it.title },
@@ -469,13 +466,14 @@ internal fun ReadingAppearancePanel(
             onSelect = { label -> onLayout(layout.copy(spacing = ReaderSpacing.entries.first { it.title == label })) },
             modifier = Modifier.weight(1f),
         )
+        YeduDropdown(
+            label = "Margins",
+            options = ReaderMargins.entries.map { it.title },
+            selected = layout.margins.title,
+            onSelect = { label -> onLayout(layout.copy(margins = ReaderMargins.entries.first { it.title == label })) },
+            modifier = Modifier.weight(1f),
+        )
     }
-    YeduDropdown(
-        label = "Margins",
-        options = ReaderMargins.entries.map { it.title },
-        selected = layout.margins.title,
-        onSelect = { label -> onLayout(layout.copy(margins = ReaderMargins.entries.first { it.title == label })) },
-    )
     ReaderSwitch(
         "Two pages on wide screens",
         layout.spread,

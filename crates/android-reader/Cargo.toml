@@ -37,3 +37,8 @@ unicode-normalization = "0.1.26"
 uniffi = "=0.32.2"
 zip = { version = "9.5.1", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 zstd = "0.14.4"
+
+[dev-dependencies]
+# Font preview PNGs for the app (ignored test `fonts::preview`).
+ab_glyph = "0.2.32"
+png = "0.18"

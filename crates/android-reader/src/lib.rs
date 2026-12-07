@@ -3,6 +3,7 @@ mod audio;
 mod catalogues;
 mod cut;
 mod dict;
+mod fonts;
 mod gloss;
 mod korean;
 mod library;
@@ -20,6 +21,9 @@ pub use catalogues::{
     parse_slow_chinese_archive, parse_slow_chinese_transcript,
 };
 pub use dict::{DictError, DictFreqBadge, DictInfo, DictLookupGroup, DictSense, DictionaryEngine};
+pub use fonts::{
+    FontDownload, FontDownloadFile, FontFaceInfo, FontFamilyInfo, font_downloads, scan_font_files,
+};
 pub use library::{
     CollectionReport, MarkReadPreview, ReadingPathBookInput, ReadingPathResult, ReadingPathStep,
     ShelfBookSummary, build_and_save_book_profile, compute_across_books_learned,
