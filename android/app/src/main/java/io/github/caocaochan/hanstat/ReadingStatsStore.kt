@@ -221,6 +221,20 @@ internal class ReadingStatsStore(context: Context, name: String = "reading_stats
         }
     }
 
+    fun allBookSeconds(): Map<String, Int> {
+        val out = LinkedHashMap<String, Int>()
+        readableDatabase.rawQuery(
+            "SELECT book_id, COALESCE(SUM(seconds), 0) FROM sessions GROUP BY book_id",
+            null,
+        ).use { cursor ->
+            while (cursor.moveToNext()) {
+                val secs = cursor.getInt(1)
+                if (secs > 0) out[cursor.getString(0)] = secs
+            }
+        }
+        return out
+    }
+
     fun allSessions(): List<ReadingSessionRecord> {
         val out = mutableListOf<ReadingSessionRecord>()
         readableDatabase.rawQuery(

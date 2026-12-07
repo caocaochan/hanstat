@@ -8,9 +8,11 @@ import android.util.AtomicFile
 import androidx.compose.ui.graphics.Color
 import androidx.core.content.edit
 import io.github.caocaochan.hanstat.readerbridge.ReaderBook
+import io.github.caocaochan.hanstat.readerbridge.ShelfBookSummary
 import io.github.caocaochan.hanstat.readerbridge.SourcePosition
 import io.github.caocaochan.hanstat.readerbridge.TextEncoding
 import io.github.caocaochan.hanstat.readerbridge.TextLanguage
+import kotlin.math.roundToInt
 import java.io.File
 import java.io.IOException
 import java.io.InputStream
@@ -87,7 +89,7 @@ internal data class ImportedBook(
 
     fun chapterTitle(index: Int) = chapterTitles[index] ?: "Chapter ${index + 1}"
 
-    fun libraryEntry(progress: Int): LibraryBook = LibraryBook(
+    fun libraryEntry(progress: Int, summary: ShelfBookSummary? = null): LibraryBook = LibraryBook(
         id = id,
         title = title,
         subtitle = author,
@@ -96,8 +98,8 @@ internal data class ImportedBook(
         coverName = "",
         coverTint = Color(0xFF415067),
         duration = "",
-        progress = progress,
-        coverage = "—",
+        progress = if (read) 100 else progress,
+        coverage = summary?.let { "${it.coveragePercent.roundToInt()}%" } ?: "—",
         chapters = object : AbstractList<ReaderChapter>() {
             override val size = chapterCount
             override fun get(index: Int): ReaderChapter {

@@ -229,9 +229,9 @@ private fun YeduApp(
     var sampleCards by rememberSaveable(stateSaver = SampleCardsSaver) { mutableStateOf(emptyList<PreviewAnkiCard>()) }
     var ankiAccess by rememberSaveable { mutableStateOf(AnkiPreviewAccess.Disconnected) }
     var shelfTool by rememberSaveable { mutableStateOf(LibraryTool.Tools) }
-    var shelfSort by rememberSaveable { mutableStateOf(ShelfSort.Recent) }
+    val shelfSort = offlineLibrary.shelfPrefs.sort
+    val shelfColumns = offlineLibrary.shelfPrefs.columns
     var largeShelf by rememberSaveable { mutableStateOf(false) }
-    var shelfColumns by rememberSaveable { mutableStateOf<List<ShelfColumn>>(arrayListOf(ShelfColumn.Language, ShelfColumn.Progress)) }
     var series by rememberSaveable { mutableStateOf<Map<String, String>>(hashMapOf()) }
     var catalogueImports by rememberSaveable { mutableStateOf<List<String>>(arrayListOf()) }
     var activityFromCollection by rememberSaveable { mutableStateOf(false) }
@@ -241,8 +241,13 @@ private fun YeduApp(
         value = if (largeShelf) withContext(Dispatchers.Default) { buildLargePreviewShelf() } else emptyList()
     }
     val fixtureBooks = if (largeShelf) extraBooks else emptyList()
-    val importedBooks = remember(offlineLibrary.books, offlineLibrary.places) {
-        offlineLibrary.books.map { book -> book.libraryEntry(offlineLibrary.places[book.id]?.progress ?: 0) }
+    val importedBooks = remember(offlineLibrary.books, offlineLibrary.places, offlineLibrary.shelfSummaries) {
+        offlineLibrary.books.map { book ->
+            book.libraryEntry(
+                progress = offlineLibrary.places[book.id]?.progress ?: 0,
+                summary = offlineLibrary.shelfSummaries[book.id],
+            )
+        }
     }
     val allSeries = remember(series, offlineLibrary.books) {
         buildMap {
@@ -457,11 +462,16 @@ private fun YeduApp(
                         Box(Modifier.weight(1f).widthIn(max = 1060.dp).fillMaxWidth()) {
                             when (activeDetail) {
                                 DetailScreen.Book -> if (selectedBook != null) {
+                                    val imported = selectedBook.imported
                                     BookScreen(
-                                        selectedBook,
-                                        allSeries[selectedBook.id].orEmpty(),
+                                        book = selectedBook,
+                                        series = allSeries[selectedBook.id].orEmpty(),
+                                        summary = offlineLibrary.shelfSummaries[selectedBook.id],
+                                        readSeconds = offlineLibrary.bookSeconds[selectedBook.id] ?: 0,
+                                        customColumns = offlineLibrary.customColumns,
+                                        defaultReadMinCount = offlineLibrary.shelfPrefs.readMinCount,
+                                        defaultReadPercent = offlineLibrary.shelfPrefs.readPercent,
                                         onSeries = { value ->
-                                            val imported = selectedBook.imported
                                             if (imported != null) {
                                                 offlineLibrary.updateSeries(imported, value)
                                             } else {
@@ -473,9 +483,21 @@ private fun YeduApp(
                                         onAnalysis = { detail = DetailScreen.Analysis },
                                         onRead = { openReader(selectedBook) },
                                         onOptions = { editingBook = selectedBook.id },
-                                        onDelete = selectedBook.imported?.let { imported ->
+                                        onPreviewMarkRead = imported?.let { book ->
+                                            { pct, minCount -> offlineLibrary.previewMarkBookRead(book, pct, minCount) }
+                                        },
+                                        onMarkRead = imported?.let { book ->
+                                            { pct, minCount -> offlineLibrary.markBookRead(book, pct, minCount) }
+                                        },
+                                        onUnmarkRead = imported?.let { book ->
+                                            { offlineLibrary.unmarkBookRead(book) }
+                                        },
+                                        onSetCustomValue = { colId, value ->
+                                            offlineLibrary.setBookCustomValue(selectedBook.id, colId, value)
+                                        },
+                                        onDelete = imported?.let { book ->
                                             {
-                                                offlineLibrary.deleteBook(imported)
+                                                offlineLibrary.deleteBook(book)
                                                 bookId = null
                                                 detail = bookParent
                                             }
@@ -494,10 +516,14 @@ private fun YeduApp(
                                 DetailScreen.ShelfTools -> screenState.SaveableStateProvider("shelf/${shelfTool.name}") {
                                     when (shelfTool) {
                                         LibraryTool.Tools -> ShelfToolsPreview(
-                                            shelfSort, shelfColumns.toSet(), { shelfSort = it },
-                                            { column, enabled ->
-                                                shelfColumns = ArrayList(if (enabled) shelfColumns + column else shelfColumns - column)
-                                            },
+                                            sort = shelfSort,
+                                            columns = shelfColumns,
+                                            customColumns = offlineLibrary.customColumns,
+                                            onSort = offlineLibrary::updateShelfSort,
+                                            onColumns = offlineLibrary::toggleShelfColumn,
+                                            onAddCustomColumn = offlineLibrary::addCustomColumn,
+                                            onToggleCustomColumn = offlineLibrary::setCustomColumnVisible,
+                                            onDeleteCustomColumn = offlineLibrary::deleteCustomColumn,
                                             showSampleBooks = showSampleBooks,
                                             hasImportedBooks = importedBooks.isNotEmpty(),
                                             onShowSampleBooks = onShowSampleBooks,
@@ -506,12 +532,22 @@ private fun YeduApp(
                                             onLargeShelf = { largeShelf = it },
                                             onOpen = { shelfTool = it },
                                         )
-                                        LibraryTool.Collection -> CollectionPreview(visibleLibrary.books, openBook) {
-                                            activityFromCollection = true
-                                            detail = DetailScreen.Activity
-                                        }
+                                        LibraryTool.Collection -> CollectionPreview(
+                                            books = visibleLibrary.books,
+                                            offlineLibrary = offlineLibrary,
+                                            onOpenBook = openBook,
+                                            onActivity = {
+                                                activityFromCollection = true
+                                                detail = DetailScreen.Activity
+                                            },
+                                        )
                                         LibraryTool.Path -> ReadingPathPreview(
-                                            fixtureLibrary, visibleLibrary.continuingBook?.takeIf { it.imported == null }, wordIds, series, openBook,
+                                            books = visibleLibrary.books,
+                                            offlineLibrary = offlineLibrary,
+                                            current = visibleLibrary.continuingBook,
+                                            known = wordIds,
+                                            series = allSeries,
+                                            onOpenBook = openBook,
                                         )
                                         LibraryTool.Catalogues -> CataloguePreview(
                                             catalogueImports.toSet(),
@@ -559,8 +595,15 @@ private fun YeduApp(
                                     )
                                     Destination.Library -> screenState.SaveableStateProvider("library") {
                                         LibraryScreen(
-                                            visibleLibrary, shelfSort, shelfColumns.toSet(), allSeries,
-                                            onSort = { shelfSort = it },
+                                            library = visibleLibrary,
+                                            sort = shelfSort,
+                                            columns = shelfColumns,
+                                            series = allSeries,
+                                            summaries = offlineLibrary.shelfSummaries,
+                                            bookSeconds = offlineLibrary.bookSeconds,
+                                            customColumns = offlineLibrary.customColumns,
+                                            analysisProgress = offlineLibrary.analysisProgress,
+                                            onSort = offlineLibrary::updateShelfSort,
                                             onBook = openBook,
                                         )
                                     }

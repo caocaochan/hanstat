@@ -1,0 +1,1112 @@
+use crate::vocab::{AnalyzedWordRow, VocabMatcher, WordKnowledgeStatus, analyze_section};
+use crate::{ReaderBook, ReaderError};
+use hanstat_reading_core::script::fold_t2s;
+use hanstat_reading_core::vocab;
+use rayon::prelude::*;
+use rustc_hash::{FxHashMap, FxHashSet};
+use serde::{Deserialize, Serialize};
+use std::fs;
+use std::path::Path;
+use std::sync::Arc;
+
+const PROFILE_VERSION: u32 = 1;
+const STUDY_LOOKAHEAD: f64 = 2.0;
+
+#[derive(Serialize, Deserialize)]
+struct PersistedProfile {
+    version: u32,
+    korean: bool,
+    total_characters: u32,
+    total_words: u32,
+    chars: Vec<(char, u32)>,
+    words: Vec<(String, u32)>,
+}
+
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct ShelfBookSummary {
+    pub korean: bool,
+    pub total_characters: u32,
+    pub unique_characters: u32,
+    pub total_words: u32,
+    pub unique_words: u32,
+    pub known_word_occurrences: u32,
+    pub known_unique_words: u32,
+    pub unknown_unique_words: u32,
+    pub coverage_percent: f32,
+    pub words_for_98: u32,
+}
+
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct MarkReadPreview {
+    pub total_eligible: u32,
+    pub newly_learned_count: u32,
+    pub selected_words: Vec<String>,
+}
+
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct CollectionReport {
+    pub analyzed_books: u32,
+    pub total_characters: u64,
+    pub unique_characters: u32,
+    pub total_words: u64,
+    pub unique_words: u32,
+    pub known_word_occurrences: u64,
+    pub known_unique_words: u32,
+    pub unknown_unique_words: u32,
+    pub coverage_percent: f32,
+    pub top_unknown_words: Vec<AnalyzedWordRow>,
+}
+
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct ReadingPathBookInput {
+    pub book_id: String,
+    pub profile_path: String,
+    pub series: String,
+    pub series_index_tenths: Option<i32>,
+    pub progress_percent: u8,
+    pub opened_at: i64,
+}
+
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct ReadingPathStep {
+    pub book_id: String,
+    pub started_progress: u8,
+    pub before_coverage_percent: f32,
+    pub after_coverage_percent: f32,
+    pub words_taught: u32,
+    pub words_to_study: u32,
+    pub lookups: u32,
+    pub study_words: Vec<AnalyzedWordRow>,
+}
+
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct ReadingPathResult {
+    pub steps: Vec<ReadingPathStep>,
+    pub total_words_to_study: u32,
+    pub total_words_taught: u32,
+    pub min_step_coverage: f32,
+}
+
+fn save_profile(path: &Path, profile: &PersistedProfile) -> Result<(), ReaderError> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(|e| ReaderError::Open {
+            detail: format!("Failed to create analysis cache dir: {e}"),
+        })?;
+    }
+    let json = serde_json::to_vec(profile).map_err(|e| ReaderError::Open {
+        detail: format!("Failed to encode analysis profile: {e}"),
+    })?;
+    let compressed = zstd::bulk::compress(&json, 3).map_err(|e| ReaderError::Open {
+        detail: format!("Failed to compress analysis profile: {e}"),
+    })?;
+    let tmp = path.with_extension("bin.tmp");
+    fs::write(&tmp, &compressed).map_err(|e| ReaderError::Open {
+        detail: format!("Failed to write analysis profile: {e}"),
+    })?;
+    if fs::rename(&tmp, path).is_err() {
+        fs::write(path, &compressed).map_err(|e| ReaderError::Open {
+            detail: format!("Failed to persist analysis profile: {e}"),
+        })?;
+        let _ = fs::remove_file(&tmp);
+    }
+    Ok(())
+}
+
+fn load_profile(path: &Path) -> Option<PersistedProfile> {
+    let raw = fs::read(path).ok()?;
+    let decoded = zstd::stream::decode_all(raw.as_slice()).ok()?;
+    let profile: PersistedProfile = serde_json::from_slice(&decoded).ok()?;
+    (profile.version == PROFILE_VERSION).then_some(profile)
+}
+
+fn summarize_profile(profile: &PersistedProfile, matcher: &VocabMatcher) -> ShelfBookSummary {
+    let korean = profile.korean;
+    let mut non_name_total = 0u32;
+    let mut known_occ = 0u32;
+    let mut known_unique = 0u32;
+    let mut unknown_unique = 0u32;
+    let mut unknown_counts: Vec<u32> = Vec::new();
+
+    for (w, count) in &profile.words {
+        let count = *count;
+        if matcher.is_name(w, korean) {
+            continue;
+        }
+        non_name_total = non_name_total.saturating_add(count);
+        if matcher.status_of(w, korean).is_known() {
+            known_occ = known_occ.saturating_add(count);
+            known_unique += 1;
+        } else {
+            unknown_unique += 1;
+            unknown_counts.push(count);
+        }
+    }
+
+    let denom = if non_name_total > 0 {
+        non_name_total
+    } else {
+        profile.total_words
+    };
+    let coverage_percent = if denom > 0 {
+        (known_occ as f64 / denom as f64 * 100.0) as f32
+    } else {
+        100.0
+    };
+
+    // Unknown counts are already descending because profile.words is sorted descending.
+    let target_98 = ((denom as f64) * 0.98).ceil() as u64;
+    let mut running = known_occ as u64;
+    let mut words_for_98 = 0u32;
+    for count in unknown_counts {
+        if running >= target_98 {
+            break;
+        }
+        running += count as u64;
+        words_for_98 += 1;
+    }
+
+    ShelfBookSummary {
+        korean,
+        total_characters: profile.total_characters,
+        unique_characters: profile.chars.len() as u32,
+        total_words: profile.total_words,
+        unique_words: profile.words.len() as u32,
+        known_word_occurrences: known_occ,
+        known_unique_words: known_unique,
+        unknown_unique_words: unknown_unique,
+        coverage_percent,
+        words_for_98,
+    }
+}
+
+/// Exact match with desktop's `known::read_selection`:
+/// words occurring >= `min_count`, sorted descending by count, taking `ceil(len * percent / 100)`.
+fn select_read_words(words: &[(String, u32)], percent: u8, min_count: u32) -> Vec<&(String, u32)> {
+    let mut often: Vec<&(String, u32)> = words.iter().filter(|(_, n)| *n >= min_count).collect();
+    often.sort_by_key(|(_, n)| std::cmp::Reverse(*n));
+    let take = (often.len() * percent.min(100) as usize).div_ceil(100);
+    often.truncate(take);
+    often
+}
+
+#[uniffi::export]
+pub fn build_and_save_book_profile(
+    book: Arc<ReaderBook>,
+    matcher: Arc<VocabMatcher>,
+    cache_path: String,
+    korean_override: Option<bool>,
+) -> Result<ShelfBookSummary, ReaderError> {
+    let info = book.info();
+    let korean = korean_override.unwrap_or(info.korean);
+    let raw_chapters = book.extract_all_chapters_for_analysis();
+    let sections: Vec<_> = raw_chapters
+        .into_par_iter()
+        .map(|(spine, title, text)| analyze_section(spine, title, &text, korean, &matcher))
+        .collect();
+
+    let mut chars: FxHashMap<char, u32> = FxHashMap::default();
+    let mut words: FxHashMap<String, u32> = FxHashMap::default();
+    let mut total_characters = 0u32;
+    let mut total_words = 0u32;
+
+    for sec in sections {
+        total_characters = total_characters.saturating_add(sec.total_chars);
+        total_words = total_words.saturating_add(sec.total_words);
+        for (ch, n) in sec.chars {
+            *chars.entry(ch).or_default() += n;
+        }
+        for (w, n) in sec.words {
+            *words.entry(w).or_default() += n;
+        }
+    }
+
+    let mut char_vec: Vec<(char, u32)> = chars.into_iter().collect();
+    char_vec.sort_unstable_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+
+    let mut word_vec: Vec<(String, u32)> = words.into_iter().collect();
+    word_vec.sort_unstable_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+
+    let profile = PersistedProfile {
+        version: PROFILE_VERSION,
+        korean,
+        total_characters,
+        total_words,
+        chars: char_vec,
+        words: word_vec,
+    };
+
+    save_profile(Path::new(&cache_path), &profile)?;
+    Ok(summarize_profile(&profile, &matcher))
+}
+
+#[uniffi::export]
+pub fn summarize_cached_profiles(
+    profile_paths: Vec<String>,
+    matcher: Arc<VocabMatcher>,
+) -> Vec<Option<ShelfBookSummary>> {
+    profile_paths
+        .into_par_iter()
+        .map(|path| load_profile(Path::new(&path)).map(|p| summarize_profile(&p, &matcher)))
+        .collect()
+}
+
+#[uniffi::export]
+pub fn preview_mark_read(
+    profile_path: String,
+    matcher: Arc<VocabMatcher>,
+    percent: u8,
+    min_count: u32,
+) -> Result<MarkReadPreview, ReaderError> {
+    let profile = load_profile(Path::new(&profile_path)).ok_or_else(|| ReaderError::Open {
+        detail: "Book analysis profile is not cached yet.".to_owned(),
+    })?;
+    let eligible = profile
+        .words
+        .iter()
+        .filter(|(_, n)| *n >= min_count)
+        .count() as u32;
+    let selected = select_read_words(&profile.words, percent, min_count);
+    let mut newly_learned = 0u32;
+    let mut selected_words = Vec::with_capacity(selected.len());
+    for (w, _) in selected {
+        if !matcher.is_name(w, profile.korean) && !matcher.status_of(w, profile.korean).is_known() {
+            newly_learned += 1;
+        }
+        selected_words.push(w.clone());
+    }
+    Ok(MarkReadPreview {
+        total_eligible: eligible,
+        newly_learned_count: newly_learned,
+        selected_words,
+    })
+}
+
+/// Exact match with desktop's `known::across_books`:
+/// words appearing in >= 2 read books whose meetings sum to >= `min_count`
+/// and that were not already taken individually by any read book.
+#[uniffi::export]
+pub fn compute_across_books_learned(
+    profile_paths: Vec<String>,
+    taken_words_per_book: Vec<Vec<String>>,
+    min_count: u32,
+    fold_chinese: bool,
+) -> Vec<String> {
+    let fold = |w: &str| -> String {
+        if fold_chinese {
+            fold_t2s(w)
+        } else {
+            w.to_owned()
+        }
+    };
+    let taken: FxHashSet<String> = taken_words_per_book
+        .iter()
+        .flat_map(|list| list.iter())
+        .map(|w| fold(w))
+        .collect();
+
+    let mut met: FxHashMap<String, (u64, u32, String)> = FxHashMap::default();
+    for path in &profile_paths {
+        let Some(profile) = load_profile(Path::new(path)) else {
+            continue;
+        };
+        let mut seen_here: FxHashSet<String> = FxHashSet::default();
+        for (w, n) in &profile.words {
+            let k = fold(w);
+            if taken.contains(&k) {
+                continue;
+            }
+            let entry = met.entry(k.clone()).or_insert_with(|| (0, 0, k.clone()));
+            entry.0 += *n as u64;
+            if seen_here.insert(k) {
+                entry.1 += 1;
+            }
+        }
+    }
+
+    let mut out: Vec<(u64, String)> = met
+        .into_values()
+        .filter(|(n, books, _)| *books >= 2 && *n >= min_count as u64)
+        .map(|(n, _, w)| (n, w))
+        .collect();
+    out.sort_unstable_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+    out.into_iter().map(|(_, w)| w).collect()
+}
+
+#[uniffi::export]
+pub fn compute_collection_report(
+    profile_paths: Vec<String>,
+    matcher: Arc<VocabMatcher>,
+    max_unknown_words: u32,
+) -> CollectionReport {
+    let profiles: Vec<PersistedProfile> = profile_paths
+        .into_par_iter()
+        .filter_map(|p| load_profile(Path::new(&p)))
+        .collect();
+
+    let analyzed_books = profiles.len() as u32;
+    if analyzed_books == 0 {
+        return CollectionReport {
+            analyzed_books: 0,
+            total_characters: 0,
+            unique_characters: 0,
+            total_words: 0,
+            unique_words: 0,
+            known_word_occurrences: 0,
+            known_unique_words: 0,
+            unknown_unique_words: 0,
+            coverage_percent: 0.0,
+            top_unknown_words: Vec::new(),
+        };
+    }
+
+    let korean = profiles[0].korean;
+    let mut chars: FxHashSet<char> = FxHashSet::default();
+    let mut words: FxHashMap<String, (u64, String)> = FxHashMap::default();
+    let mut total_characters = 0u64;
+    let mut total_words = 0u64;
+
+    for profile in profiles {
+        total_characters += profile.total_characters as u64;
+        total_words += profile.total_words as u64;
+        for (ch, _) in profile.chars {
+            chars.insert(ch);
+        }
+        for (w, n) in profile.words {
+            let key = matcher.norm_key(&w, korean).into_owned();
+            words
+                .entry(key)
+                .and_modify(|e| e.0 += n as u64)
+                .or_insert_with(|| (n as u64, w));
+        }
+    }
+
+    let unique_characters = chars.len() as u32;
+    let unique_words = words.len() as u32;
+
+    let mut non_name_total = 0u64;
+    let mut known_occ = 0u64;
+    let mut known_unique = 0u32;
+    let mut unknown_unique = 0u32;
+    let mut unknown_list: Vec<(String, u64, WordKnowledgeStatus)> = Vec::new();
+
+    for (_, (count, display)) in words {
+        if matcher.is_name(&display, korean) {
+            continue;
+        }
+        non_name_total += count;
+        let status = matcher.status_of(&display, korean);
+        if status.is_known() {
+            known_occ += count;
+            known_unique += 1;
+        } else {
+            unknown_unique += 1;
+            unknown_list.push((display, count, status));
+        }
+    }
+
+    unknown_list.sort_unstable_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    let cap = (max_unknown_words as usize).clamp(10, 500);
+    let top_unknown_words = unknown_list
+        .into_iter()
+        .take(cap)
+        .map(|(word, count, status)| {
+            let badges = vocab::word_level_badges(&word, korean);
+            AnalyzedWordRow {
+                word,
+                count: count.min(u32::MAX as u64) as u32,
+                status,
+                badges,
+            }
+        })
+        .collect();
+
+    let denom = if non_name_total > 0 {
+        non_name_total
+    } else {
+        total_words
+    };
+    let coverage_percent = if denom > 0 {
+        (known_occ as f64 / denom as f64 * 100.0) as f32
+    } else {
+        100.0
+    };
+
+    CollectionReport {
+        analyzed_books,
+        total_characters,
+        unique_characters,
+        total_words,
+        unique_words,
+        known_word_occurrences: known_occ,
+        known_unique_words: known_unique,
+        unknown_unique_words: unknown_unique,
+        coverage_percent,
+        top_unknown_words,
+    }
+}
+
+struct PathBook {
+    input: ReadingPathBookInput,
+    korean: bool,
+    /// `(norm_key, display_word, count)` excluding names, sorted descending by count.
+    words: Vec<(String, String, u32)>,
+    non_name_total: u64,
+    read_selection_keys: FxHashSet<String>,
+}
+
+fn load_path_books(
+    inputs: Vec<ReadingPathBookInput>,
+    matcher: &VocabMatcher,
+    min_count: u32,
+    percent: u8,
+) -> Vec<PathBook> {
+    inputs
+        .into_par_iter()
+        .filter_map(|input| {
+            let profile = load_profile(Path::new(&input.profile_path))?;
+            let korean = profile.korean;
+            let selected_set: FxHashSet<String> =
+                select_read_words(&profile.words, percent, min_count)
+                    .into_iter()
+                    .map(|(w, _)| matcher.norm_key(w, korean).into_owned())
+                    .collect();
+
+            let mut merged: FxHashMap<String, (String, u32)> = FxHashMap::default();
+            let mut non_name_total = 0u64;
+            for (w, n) in &profile.words {
+                if matcher.is_name(w, korean) {
+                    continue;
+                }
+                non_name_total += *n as u64;
+                let key = matcher.norm_key(w, korean).into_owned();
+                merged
+                    .entry(key)
+                    .and_modify(|e| e.1 = e.1.saturating_add(*n))
+                    .or_insert_with(|| (w.clone(), *n));
+            }
+            let mut words: Vec<(String, String, u32)> = merged
+                .into_iter()
+                .map(|(k, (disp, n))| (k, disp, n))
+                .collect();
+            words.sort_unstable_by(|a, b| b.2.cmp(&a.2).then_with(|| a.0.cmp(&b.0)));
+
+            Some(PathBook {
+                input,
+                korean,
+                words,
+                non_name_total,
+                read_selection_keys: selected_set,
+            })
+        })
+        .collect()
+}
+
+fn is_series_unlocked(idx: usize, books: &[PathBook], remaining: &[usize]) -> bool {
+    let series = books[idx].input.series.trim();
+    if series.is_empty() {
+        return true;
+    }
+    let my_order = books[idx].input.series_index_tenths.unwrap_or(i32::MAX);
+    !remaining.iter().any(|&other| {
+        if other == idx {
+            return false;
+        }
+        let other_series = books[other].input.series.trim();
+        if !other_series.eq_ignore_ascii_case(series) {
+            return false;
+        }
+        let other_order = books[other].input.series_index_tenths.unwrap_or(i32::MAX);
+        other_order < my_order
+            || (other_order == my_order && books[other].input.book_id < books[idx].input.book_id)
+    })
+}
+
+struct LwrEval {
+    before_pct: f32,
+    after_pct: f32,
+    taught: u32,
+    lookups: u32,
+    newly_learned: Vec<String>,
+    new_meetings: Vec<(String, u32)>,
+}
+
+fn eval_learn_while_reading_book(
+    book: &PathBook,
+    matcher: &VocabMatcher,
+    learned: &FxHashSet<String>,
+    meetings: &FxHashMap<String, u32>,
+    min_count: u32,
+) -> LwrEval {
+    if book.non_name_total == 0 {
+        return LwrEval {
+            before_pct: 100.0,
+            after_pct: 100.0,
+            taught: 0,
+            lookups: 0,
+            newly_learned: Vec::new(),
+            new_meetings: Vec::new(),
+        };
+    }
+    let mut known_at_start = 0u64;
+    let mut lookups = 0u64;
+    let mut newly_learned = Vec::new();
+    let mut new_meetings = Vec::new();
+
+    for (key, display, count) in &book.words {
+        if learned.contains(key) || matcher.status_of(display, book.korean).is_known() {
+            known_at_start += *count as u64;
+            continue;
+        }
+        let prev = meetings.get(key).copied().unwrap_or(0);
+        let in_selection = book.read_selection_keys.contains(key);
+        let across_hit = prev > 0 && prev.saturating_add(*count) >= min_count;
+        if in_selection || across_hit {
+            let need = min_count.saturating_sub(prev).min(*count);
+            lookups += need as u64;
+            newly_learned.push(key.clone());
+        } else {
+            lookups += *count as u64;
+            new_meetings.push((key.clone(), *count));
+        }
+    }
+
+    let before_pct = (known_at_start as f64 / book.non_name_total as f64 * 100.0) as f32;
+    let after_pct =
+        ((1.0 - (lookups as f64 / book.non_name_total as f64)).clamp(0.0, 1.0) * 100.0) as f32;
+    LwrEval {
+        before_pct,
+        after_pct,
+        taught: newly_learned.len() as u32,
+        lookups: lookups.min(u32::MAX as u64) as u32,
+        newly_learned,
+        new_meetings,
+    }
+}
+
+fn eval_study_before_book(
+    book: &PathBook,
+    matcher: &VocabMatcher,
+    studied: &FxHashSet<String>,
+    future_shares: &FxHashMap<String, f64>,
+    target_percent: f32,
+) -> (f32, f32, Vec<(String, String, u32)>) {
+    if book.non_name_total == 0 {
+        return (100.0, 100.0, Vec::new());
+    }
+    let mut known_occ = 0u64;
+    let mut unknowns: Vec<(&str, &str, u32, f64)> = Vec::new();
+    let inv_total = 1.0 / book.non_name_total as f64;
+
+    for (key, display, count) in &book.words {
+        if studied.contains(key) || matcher.status_of(display, book.korean).is_known() {
+            known_occ += *count as u64;
+        } else {
+            let here_share = (*count as f64) * inv_total;
+            let future = future_shares.get(key).copied().unwrap_or(0.0);
+            let value = here_share + STUDY_LOOKAHEAD * future;
+            unknowns.push((key.as_str(), display.as_str(), *count, value));
+        }
+    }
+
+    let before_pct = (known_occ as f64 / book.non_name_total as f64 * 100.0) as f32;
+    let target_occ = ((book.non_name_total as f64)
+        * (target_percent.clamp(50.0, 100.0) as f64 / 100.0))
+        .ceil() as u64;
+    if known_occ >= target_occ {
+        return (before_pct, before_pct, Vec::new());
+    }
+
+    unknowns.sort_unstable_by(|a, b| {
+        b.3.total_cmp(&a.3)
+            .then_with(|| b.2.cmp(&a.2))
+            .then_with(|| a.0.cmp(b.0))
+    });
+
+    let mut running = known_occ;
+    let mut to_study = Vec::new();
+    for (key, display, count, _) in unknowns {
+        if running >= target_occ {
+            break;
+        }
+        running += count as u64;
+        to_study.push((key.to_owned(), display.to_owned(), count));
+    }
+    let after_pct = (running as f64 / book.non_name_total as f64 * 100.0).min(100.0) as f32;
+    (before_pct, after_pct, to_study)
+}
+
+#[uniffi::export]
+pub fn compute_reading_path(
+    inputs: Vec<ReadingPathBookInput>,
+    matcher: Arc<VocabMatcher>,
+    study_before_book: bool,
+    target_percent: f32,
+    min_count: u32,
+    read_percent: u8,
+) -> ReadingPathResult {
+    let effective_min = min_count.max(1);
+    let effective_pct = read_percent.clamp(10, 100);
+    let books = load_path_books(inputs, &matcher, effective_min, effective_pct);
+    if books.is_empty() {
+        return ReadingPathResult {
+            steps: Vec::new(),
+            total_words_to_study: 0,
+            total_words_taught: 0,
+            min_step_coverage: 100.0,
+        };
+    }
+
+    let mut remaining: Vec<usize> = (0..books.len()).collect();
+    let mut learned: FxHashSet<String> = FxHashSet::default();
+    let mut meetings: FxHashMap<String, u32> = FxHashMap::default();
+    let mut steps = Vec::with_capacity(books.len());
+    let mut total_study = 0u32;
+    let mut total_taught = 0u32;
+    let mut min_cov = 100.0f32;
+
+    if !study_before_book {
+        // Learn while reading: started books come first (most recently opened first),
+        // then greedily choose the unlocked book with the highest effective coverage.
+        let mut started: Vec<usize> = remaining
+            .iter()
+            .copied()
+            .filter(|&i| (1..100).contains(&books[i].input.progress_percent))
+            .collect();
+        started.sort_by(|&a, &b| books[b].input.opened_at.cmp(&books[a].input.opened_at));
+
+        #[allow(clippy::too_many_arguments)]
+        fn apply_lwr_step(
+            chosen: usize,
+            books: &[PathBook],
+            matcher: &VocabMatcher,
+            effective_min: u32,
+            remaining: &mut Vec<usize>,
+            learned: &mut FxHashSet<String>,
+            meetings: &mut FxHashMap<String, u32>,
+            steps: &mut Vec<ReadingPathStep>,
+            total_taught: &mut u32,
+            min_cov: &mut f32,
+        ) {
+            remaining.retain(|&i| i != chosen);
+            let book = &books[chosen];
+            let ev = eval_learn_while_reading_book(book, matcher, learned, meetings, effective_min);
+            for key in ev.newly_learned {
+                learned.insert(key);
+            }
+            for (key, count) in ev.new_meetings {
+                *meetings.entry(key).or_default() += count;
+            }
+            *total_taught = total_taught.saturating_add(ev.taught);
+            *min_cov = min_cov.min(ev.before_pct);
+            steps.push(ReadingPathStep {
+                book_id: book.input.book_id.clone(),
+                started_progress: book.input.progress_percent,
+                before_coverage_percent: ev.before_pct,
+                after_coverage_percent: ev.after_pct,
+                words_taught: ev.taught,
+                words_to_study: 0,
+                lookups: ev.lookups,
+                study_words: Vec::new(),
+            });
+        }
+
+        for idx in started {
+            apply_lwr_step(
+                idx,
+                &books,
+                &matcher,
+                effective_min,
+                &mut remaining,
+                &mut learned,
+                &mut meetings,
+                &mut steps,
+                &mut total_taught,
+                &mut min_cov,
+            );
+        }
+
+        while !remaining.is_empty() {
+            let candidates: Vec<usize> = remaining
+                .iter()
+                .copied()
+                .filter(|&i| is_series_unlocked(i, &books, &remaining))
+                .collect();
+            let pool = if candidates.is_empty() {
+                remaining.clone()
+            } else {
+                candidates
+            };
+            let best = pool
+                .into_iter()
+                .max_by(|&a, &b| {
+                    let ea = eval_learn_while_reading_book(
+                        &books[a],
+                        &matcher,
+                        &learned,
+                        &meetings,
+                        effective_min,
+                    );
+                    let eb = eval_learn_while_reading_book(
+                        &books[b],
+                        &matcher,
+                        &learned,
+                        &meetings,
+                        effective_min,
+                    );
+                    ea.before_pct
+                        .total_cmp(&eb.before_pct)
+                        .then_with(|| ea.after_pct.total_cmp(&eb.after_pct))
+                        .then_with(|| eb.lookups.cmp(&ea.lookups))
+                })
+                .unwrap();
+            apply_lwr_step(
+                best,
+                &books,
+                &matcher,
+                effective_min,
+                &mut remaining,
+                &mut learned,
+                &mut meetings,
+                &mut steps,
+                &mut total_taught,
+                &mut min_cov,
+            );
+        }
+    } else {
+        // Study before each book: greedily pick unlocked book needing the fewest
+        // words to reach `target_percent`, ranking study words with lookahead across
+        // remaining books.
+        while !remaining.is_empty() {
+            // Precompute share of each word across all remaining books for lookahead.
+            let mut total_future: FxHashMap<String, f64> = FxHashMap::default();
+            for &i in &remaining {
+                if books[i].non_name_total == 0 {
+                    continue;
+                }
+                let inv = 1.0 / books[i].non_name_total as f64;
+                for (key, _, count) in &books[i].words {
+                    *total_future.entry(key.clone()).or_default() += (*count as f64) * inv;
+                }
+            }
+
+            let candidates: Vec<usize> = remaining
+                .iter()
+                .copied()
+                .filter(|&i| is_series_unlocked(i, &books, &remaining))
+                .collect();
+            let pool = if candidates.is_empty() {
+                remaining.clone()
+            } else {
+                candidates
+            };
+
+            // Fast frequency-only count for ordering candidates, then exact lookahead on winner.
+            let best = pool
+                .into_iter()
+                .min_by(|&a, &b| {
+                    let (ba, _, sa) = eval_study_before_book(
+                        &books[a],
+                        &matcher,
+                        &learned,
+                        &FxHashMap::default(),
+                        target_percent,
+                    );
+                    let (bb, _, sb) = eval_study_before_book(
+                        &books[b],
+                        &matcher,
+                        &learned,
+                        &FxHashMap::default(),
+                        target_percent,
+                    );
+                    sa.len().cmp(&sb.len()).then_with(|| bb.total_cmp(&ba))
+                })
+                .unwrap();
+
+            remaining.retain(|&i| i != best);
+            let book = &books[best];
+            // Subtract this book's own share from `total_future` so lookahead reflects strictly later books.
+            let mut strictly_future = total_future;
+            if book.non_name_total > 0 {
+                let inv = 1.0 / book.non_name_total as f64;
+                for (key, _, count) in &book.words {
+                    if let Some(v) = strictly_future.get_mut(key) {
+                        *v = (*v - (*count as f64) * inv).max(0.0);
+                    }
+                }
+            }
+
+            let (before, after, to_study) =
+                eval_study_before_book(book, &matcher, &learned, &strictly_future, target_percent);
+            let words_to_study = to_study.len() as u32;
+            let mut preview_words = Vec::with_capacity(to_study.len().min(80));
+            for (idx_w, (key, display, count)) in to_study.into_iter().enumerate() {
+                learned.insert(key);
+                if idx_w < 80 {
+                    let status = matcher.status_of(&display, book.korean);
+                    let badges = vocab::word_level_badges(&display, book.korean);
+                    preview_words.push(AnalyzedWordRow {
+                        word: display,
+                        count,
+                        status,
+                        badges,
+                    });
+                }
+            }
+            total_study = total_study.saturating_add(words_to_study);
+            min_cov = min_cov.min(before);
+            steps.push(ReadingPathStep {
+                book_id: book.input.book_id.clone(),
+                started_progress: book.input.progress_percent,
+                before_coverage_percent: before,
+                after_coverage_percent: after,
+                words_taught: 0,
+                words_to_study,
+                lookups: 0,
+                study_words: preview_words,
+            });
+        }
+    }
+
+    ReadingPathResult {
+        steps,
+        total_words_to_study: total_study,
+        total_words_taught: total_taught,
+        min_step_coverage: min_cov,
+    }
+}
+
+#[uniffi::export]
+pub fn reading_path_step_study_tsv(
+    inputs: Vec<ReadingPathBookInput>,
+    matcher: Arc<VocabMatcher>,
+    target_book_id: String,
+    target_percent: f32,
+) -> String {
+    let books = load_path_books(inputs, &matcher, 10, 90);
+    let mut remaining: Vec<usize> = (0..books.len()).collect();
+    let mut learned: FxHashSet<String> = FxHashSet::default();
+
+    while !remaining.is_empty() {
+        let mut total_future: FxHashMap<String, f64> = FxHashMap::default();
+        for &i in &remaining {
+            if books[i].non_name_total == 0 {
+                continue;
+            }
+            let inv = 1.0 / books[i].non_name_total as f64;
+            for (key, _, count) in &books[i].words {
+                *total_future.entry(key.clone()).or_default() += (*count as f64) * inv;
+            }
+        }
+        let candidates: Vec<usize> = remaining
+            .iter()
+            .copied()
+            .filter(|&i| is_series_unlocked(i, &books, &remaining))
+            .collect();
+        let pool = if candidates.is_empty() {
+            remaining.clone()
+        } else {
+            candidates
+        };
+        let best = pool
+            .into_iter()
+            .min_by(|&a, &b| {
+                let (ba, _, sa) = eval_study_before_book(
+                    &books[a],
+                    &matcher,
+                    &learned,
+                    &FxHashMap::default(),
+                    target_percent,
+                );
+                let (bb, _, sb) = eval_study_before_book(
+                    &books[b],
+                    &matcher,
+                    &learned,
+                    &FxHashMap::default(),
+                    target_percent,
+                );
+                sa.len().cmp(&sb.len()).then_with(|| bb.total_cmp(&ba))
+            })
+            .unwrap();
+
+        remaining.retain(|&i| i != best);
+        let book = &books[best];
+        let mut strictly_future = total_future;
+        if book.non_name_total > 0 {
+            let inv = 1.0 / book.non_name_total as f64;
+            for (key, _, count) in &book.words {
+                if let Some(v) = strictly_future.get_mut(key) {
+                    *v = (*v - (*count as f64) * inv).max(0.0);
+                }
+            }
+        }
+        let (_, _, to_study) =
+            eval_study_before_book(book, &matcher, &learned, &strictly_future, target_percent);
+        if book.input.book_id == target_book_id {
+            let mut out = String::from("word\tcount\n");
+            for (_, display, count) in to_study {
+                out.push_str(&display);
+                out.push('\t');
+                out.push_str(&count.to_string());
+                out.push('\n');
+            }
+            return out;
+        }
+        for (key, _, _) in to_study {
+            learned.insert(key);
+        }
+    }
+    "word\tcount\n".to_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::vocab::VocabSnapshotInput;
+
+    fn test_matcher(known_zh: Vec<&str>) -> Arc<VocabMatcher> {
+        VocabMatcher::new(VocabSnapshotInput {
+            hsk2025_levels: vec![],
+            hsk2021_levels: vec![],
+            hsk2_levels: vec![],
+            tocfl_levels: vec![],
+            korean_levels: vec![],
+            marked_known_zh: known_zh.into_iter().map(str::to_owned).collect(),
+            marked_unknown_zh: vec![],
+            list_words_zh: vec![],
+            names_zh: vec![],
+            marked_known_ko: vec![],
+            marked_unknown_ko: vec![],
+            list_words_ko: vec![],
+            names_ko: vec![],
+            learned_reading_zh: vec![],
+            learned_reading_ko: vec![],
+            taken_back_zh: vec![],
+            taken_back_ko: vec![],
+            match_script_variants: true,
+            match_korean_forms: true,
+            anki_new: vec![],
+            anki_learning: vec![],
+            anki_young: vec![],
+            anki_mature: vec![],
+        })
+    }
+
+    fn write_test_profile(dir: &Path, name: &str, words: &[(&str, u32)]) -> String {
+        let mut chars: FxHashMap<char, u32> = FxHashMap::default();
+        let mut total_chars = 0u32;
+        let mut total_words = 0u32;
+        for &(w, n) in words {
+            total_words += n;
+            for c in w.chars() {
+                *chars.entry(c).or_default() += n;
+                total_chars += n;
+            }
+        }
+        let mut word_vec: Vec<(String, u32)> =
+            words.iter().map(|&(w, n)| (w.to_owned(), n)).collect();
+        word_vec.sort_unstable_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+        let profile = PersistedProfile {
+            version: PROFILE_VERSION,
+            korean: false,
+            total_characters: total_chars,
+            total_words,
+            chars: chars.into_iter().collect(),
+            words: word_vec,
+        };
+        let path = dir.join(format!("{name}.bin"));
+        save_profile(&path, &profile).unwrap();
+        path.to_string_lossy().into_owned()
+    }
+
+    #[test]
+    fn mark_read_selection_and_across_books_match_desktop() {
+        let dir = std::env::temp_dir().join(format!("yedu-lib-test-{}", std::process::id()));
+        let _ = fs::create_dir_all(&dir);
+        let p1 = write_test_profile(&dir, "b1", &[("渡口", 15), ("石阶", 12), ("竹篙", 6)]);
+        let p2 = write_test_profile(&dir, "b2", &[("竹篙", 5), ("灯笼", 10)]);
+        let matcher = test_matcher(vec![]);
+
+        let preview1 = preview_mark_read(p1.clone(), matcher.clone(), 90, 10).unwrap();
+        assert_eq!(preview1.total_eligible, 2);
+        assert_eq!(preview1.selected_words, vec!["渡口", "石阶"]);
+
+        let preview2 = preview_mark_read(p2.clone(), matcher.clone(), 90, 10).unwrap();
+        assert_eq!(preview2.selected_words, vec!["灯笼"]);
+
+        // 竹篙 appears 6 times in b1 + 5 times in b2 = 11 >= 10 across 2 books!
+        let across = compute_across_books_learned(
+            vec![p1.clone(), p2.clone()],
+            vec![preview1.selected_words, preview2.selected_words],
+            10,
+            true,
+        );
+        assert_eq!(across, vec!["竹篙"]);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn collection_and_reading_path_cumulative_learning_and_series_order() {
+        let dir = std::env::temp_dir().join(format!("yedu-path-test-{}", std::process::id()));
+        let _ = fs::create_dir_all(&dir);
+        let p_easy = write_test_profile(&dir, "easy", &[("渡口", 20), ("灯笼", 12), ("竹篙", 10)]);
+        let p_vol1 = write_test_profile(&dir, "vol1", &[("灯笼", 15), ("石阶", 15), ("河堤", 10)]);
+        let p_vol2 = write_test_profile(&dir, "vol2", &[("灯笼", 10), ("石阶", 10), ("竹篙", 10)]);
+        let matcher = test_matcher(vec!["渡口"]);
+
+        let col = compute_collection_report(
+            vec![p_easy.clone(), p_vol1.clone(), p_vol2.clone()],
+            matcher.clone(),
+            50,
+        );
+        assert_eq!(col.analyzed_books, 3);
+        assert_eq!(col.unique_words, 5); // union: 渡口, 灯笼, 竹篙, 石阶, 河堤
+        assert_eq!(col.known_unique_words, 1);
+        assert_eq!(col.unknown_unique_words, 4);
+
+        let inputs = vec![
+            ReadingPathBookInput {
+                book_id: "vol2".into(),
+                profile_path: p_vol2.clone(),
+                series: "雾渡".into(),
+                series_index_tenths: Some(20),
+                progress_percent: 0,
+                opened_at: 0,
+            },
+            ReadingPathBookInput {
+                book_id: "easy".into(),
+                profile_path: p_easy.clone(),
+                series: "".into(),
+                series_index_tenths: None,
+                progress_percent: 0,
+                opened_at: 0,
+            },
+            ReadingPathBookInput {
+                book_id: "vol1".into(),
+                profile_path: p_vol1.clone(),
+                series: "雾渡".into(),
+                series_index_tenths: Some(10),
+                progress_percent: 0,
+                opened_at: 0,
+            },
+        ];
+
+        // Learn while reading: easy first (has 渡口 known), then vol1 before vol2 (series order!).
+        let lwr = compute_reading_path(inputs.clone(), matcher.clone(), false, 95.0, 10, 90);
+        let ids: Vec<&str> = lwr.steps.iter().map(|s| s.book_id.as_str()).collect();
+        assert_eq!(ids, vec!["easy", "vol1", "vol2"]);
+        // By vol2, 灯笼 + 石阶 + 竹篙 were already taught by easy + vol1 -> 100% starting coverage!
+        assert!(lwr.steps[2].before_coverage_percent > 99.0);
+
+        // Study before book: vol1 before vol2, and TSV exports non-empty study words.
+        let study = compute_reading_path(inputs.clone(), matcher.clone(), true, 95.0, 10, 90);
+        let study_ids: Vec<&str> = study.steps.iter().map(|s| s.book_id.as_str()).collect();
+        let pos_v1 = study_ids.iter().position(|&id| id == "vol1").unwrap();
+        let pos_v2 = study_ids.iter().position(|&id| id == "vol2").unwrap();
+        assert!(pos_v1 < pos_v2);
+        let tsv = reading_path_step_study_tsv(inputs, matcher, "easy".into(), 95.0);
+        assert!(tsv.starts_with("word\tcount\n"));
+        assert!(tsv.contains("灯笼"));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+}

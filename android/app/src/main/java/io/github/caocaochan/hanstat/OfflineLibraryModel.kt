@@ -10,14 +10,27 @@ import androidx.compose.runtime.setValue
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import io.github.caocaochan.hanstat.readerbridge.BookAnalysisSession
+import io.github.caocaochan.hanstat.readerbridge.CollectionReport
 import io.github.caocaochan.hanstat.readerbridge.CurriculumKind
 import io.github.caocaochan.hanstat.readerbridge.HighlightSpan
 import io.github.caocaochan.hanstat.readerbridge.KnownWordEntry
+import io.github.caocaochan.hanstat.readerbridge.MarkReadPreview
 import io.github.caocaochan.hanstat.readerbridge.ReaderException
+import io.github.caocaochan.hanstat.readerbridge.ReadingPathBookInput
+import io.github.caocaochan.hanstat.readerbridge.ReadingPathResult
+import io.github.caocaochan.hanstat.readerbridge.ShelfBookSummary
 import io.github.caocaochan.hanstat.readerbridge.SourcePosition
 import io.github.caocaochan.hanstat.readerbridge.VocabMatcher
 import io.github.caocaochan.hanstat.readerbridge.WordKnowledgeStatus
+import io.github.caocaochan.hanstat.readerbridge.buildAndSaveBookProfile
+import io.github.caocaochan.hanstat.readerbridge.computeAcrossBooksLearned
+import io.github.caocaochan.hanstat.readerbridge.computeCollectionReport
+import io.github.caocaochan.hanstat.readerbridge.computeReadingPath
 import io.github.caocaochan.hanstat.readerbridge.parseImportedWordList
+import io.github.caocaochan.hanstat.readerbridge.previewMarkRead
+import io.github.caocaochan.hanstat.readerbridge.readingPathStepStudyTsv
+import io.github.caocaochan.hanstat.readerbridge.summarizeCachedProfiles
+import java.io.File
 import java.io.IOException
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -34,6 +47,8 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
     private val dictStore = YomitanDictionaryStore(application)
     private val vocabStore = VocabularyStore(application)
     private val ankiStore = AnkiDroidStore(application)
+    private val libraryMetaStore = LibraryMetadataStore(application)
+    private val analysisCacheDir = File(application.filesDir, "analysis_cache")
     private val resolver = application.contentResolver
     private val sessionLock = Any()
     private var cachedSessionKey: String? = null
@@ -64,6 +79,16 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
         private set
     var anki by mutableStateOf(AnkiDroidState())
         private set
+    var shelfPrefs by mutableStateOf(ShelfPreferences())
+        private set
+    var customColumns by mutableStateOf(CustomColumnsState())
+        private set
+    var shelfSummaries by mutableStateOf<Map<String, ShelfBookSummary>>(emptyMap())
+        private set
+    var bookSeconds by mutableStateOf<Map<String, Int>>(emptyMap())
+        private set
+    var analysisProgress by mutableStateOf<String?>(null)
+        private set
     var pendingImport by mutableStateOf<PendingImport?>(null)
         private set
     var working by mutableStateOf<String?>(null)
@@ -84,7 +109,11 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
                 val vocab = vocabStore.load()
                 val ankiState = loadAnkiStateInternal()
                 val matcher = VocabMatcher(vocab.toSnapshotInput(ankiState.snapshot))
-                InitPayload(books, places, today, dicts, vocab, ankiState, matcher)
+                val prefs = libraryMetaStore.loadPreferences()
+                val cols = libraryMetaStore.loadCustomColumns()
+                val secs = stats.allBookSeconds()
+                val summaries = loadCachedSummariesInternal(books, matcher)
+                InitPayload(books, places, today, dicts, vocab, ankiState, matcher, prefs, cols, secs, summaries)
             }
             this.books = loaded.books
             this.places = loaded.places
@@ -92,9 +121,17 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
             this.dictionaries = loaded.dicts
             this.vocabulary = loaded.vocab
             this.anki = loaded.anki
+            this.shelfPrefs = loaded.prefs
+            this.customColumns = loaded.cols
+            this.bookSeconds = loaded.secs
+            this.shelfSummaries = loaded.summaries
             synchronized(vocabLock) { matcherInstance = loaded.matcher }
             vocabVersion++
             ready = true
+            // Lazily analyze any uncached imported books in the background so shelf coverage is ready.
+            if (loaded.books.any { it.id !in loaded.summaries }) {
+                viewModelScope.launch { ensureProfilesAnalyzed(loaded.books) }
+            }
         }
     }
 
@@ -139,6 +176,311 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
             analysisCacheSession = null
         }
         return next
+    }
+
+    internal fun profileFileFor(book: ImportedBook): File {
+        val safeKey = "${book.id}_${book.options.encoding.name}_${book.options.language.name}"
+        return File(analysisCacheDir, "$safeKey.bin")
+    }
+
+    private fun loadCachedSummariesInternal(
+        bookList: List<ImportedBook>,
+        matcher: VocabMatcher,
+    ): Map<String, ShelfBookSummary> {
+        if (bookList.isEmpty()) return emptyMap()
+        val paths = bookList.map { profileFileFor(it).path }
+        val results = summarizeCachedProfiles(paths, matcher)
+        return buildMap(bookList.size) {
+            bookList.forEachIndexed { idx, book ->
+                results.getOrNull(idx)?.let { put(book.id, it) }
+            }
+        }
+    }
+
+    private fun refreshShelfSummariesAsync() {
+        val currentBooks = books
+        val matcher = matcherInstance ?: return
+        viewModelScope.launch {
+            val updated = withContext(Dispatchers.Default) {
+                loadCachedSummariesInternal(currentBooks, matcher)
+            }
+            shelfSummaries = updated
+        }
+    }
+
+    suspend fun ensureBookProfile(book: ImportedBook): ShelfBookSummary? {
+        val matcher = matcherInstance ?: return null
+        val file = profileFileFor(book)
+        if (file.isFile) {
+            val cached = withContext(Dispatchers.Default) {
+                summarizeCachedProfiles(listOf(file.path), matcher).firstOrNull()
+            }
+            if (cached != null) {
+                withContext(Dispatchers.Main) { shelfSummaries = shelfSummaries + (book.id to cached) }
+                return cached
+            }
+        }
+        return withContext(Dispatchers.Default) {
+            runCatching {
+                book.open().use { reader ->
+                    buildAndSaveBookProfile(reader, matcher, file.path, null)
+                }
+            }.getOrNull()
+        }?.also { summary ->
+            withContext(Dispatchers.Main) { shelfSummaries = shelfSummaries + (book.id to summary) }
+        }
+    }
+
+    suspend fun ensureProfilesAnalyzed(targetBooks: List<ImportedBook>) {
+        val matcher = matcherInstance ?: return
+        val uncached = targetBooks.filter { !profileFileFor(it).isFile }
+        if (uncached.isEmpty()) {
+            val refreshed = withContext(Dispatchers.Default) {
+                loadCachedSummariesInternal(books, matcher)
+            }
+            withContext(Dispatchers.Main) { shelfSummaries = refreshed }
+            return
+        }
+        try {
+            uncached.forEachIndexed { index, book ->
+                withContext(Dispatchers.Main) {
+                    analysisProgress = "Analyzing ${index + 1} of ${uncached.size}: ${book.title}"
+                }
+                val summary = withContext(Dispatchers.Default) {
+                    runCatching {
+                        book.open().use { reader ->
+                            buildAndSaveBookProfile(reader, matcher, profileFileFor(book).path, null)
+                        }
+                    }.getOrNull()
+                }
+                if (summary != null) {
+                    withContext(Dispatchers.Main) {
+                        shelfSummaries = shelfSummaries + (book.id to summary)
+                    }
+                }
+            }
+        } finally {
+            withContext(Dispatchers.Main) { analysisProgress = null }
+        }
+    }
+
+    fun updateShelfSort(sort: ShelfSort) {
+        if (shelfPrefs.sort == sort) return
+        shelfPrefs = shelfPrefs.copy(sort = sort)
+        viewModelScope.launch(Dispatchers.IO) { libraryMetaStore.saveSort(sort) }
+    }
+
+    fun toggleShelfColumn(column: ShelfColumn, enabled: Boolean) {
+        val next = if (enabled) shelfPrefs.columns + column else shelfPrefs.columns - column
+        shelfPrefs = shelfPrefs.copy(columns = next)
+        viewModelScope.launch(Dispatchers.IO) { libraryMetaStore.saveColumns(next) }
+    }
+
+    fun addCustomColumn(name: String, type: CustomColumnType) {
+        viewModelScope.launch {
+            customColumns = withContext(Dispatchers.IO) { libraryMetaStore.addColumn(name, type) }
+        }
+    }
+
+    fun setCustomColumnVisible(columnId: String, visible: Boolean) {
+        viewModelScope.launch {
+            customColumns = withContext(Dispatchers.IO) { libraryMetaStore.setColumnVisible(columnId, visible) }
+        }
+    }
+
+    fun deleteCustomColumn(columnId: String) {
+        viewModelScope.launch {
+            customColumns = withContext(Dispatchers.IO) { libraryMetaStore.deleteColumn(columnId) }
+        }
+    }
+
+    fun setBookCustomValue(bookId: String, columnId: String, value: String) {
+        viewModelScope.launch {
+            customColumns = withContext(Dispatchers.IO) { libraryMetaStore.setBookValue(bookId, columnId, value) }
+        }
+    }
+
+    suspend fun previewMarkBookRead(book: ImportedBook, percent: Int, minCount: Int): MarkReadPreview? {
+        val matcher = matcherInstance ?: return null
+        ensureBookProfile(book) ?: return null
+        val path = profileFileFor(book).path
+        return withContext(Dispatchers.Default) {
+            runCatching {
+                previewMarkRead(path, matcher, percent.coerceIn(10, 100).toUByte(), minCount.coerceIn(1, 50).toUInt())
+            }.getOrNull()
+        }
+    }
+
+    fun markBookRead(book: ImportedBook, percent: Int, minCount: Int) {
+        viewModelScope.launch {
+            val cleanPercent = percent.coerceIn(10, 100)
+            val cleanMin = minCount.coerceIn(1, 50)
+            shelfPrefs = shelfPrefs.copy(readMinCount = cleanMin, readPercent = cleanPercent)
+            val preview = previewMarkBookRead(book, cleanPercent, cleanMin) ?: return@launch
+            val isKorean = book.language == BookLanguage.Korean
+            val snap = anki.snapshot
+            val currentBooks = books
+            val updated = withContext(Dispatchers.IO) {
+                libraryMetaStore.saveReadRule(cleanMin, cleanPercent)
+                val updatedBook = storage.updateShelf(book, read = true)
+                val record = ReadBookRecord(
+                    bookId = book.id,
+                    title = book.title,
+                    korean = isKorean,
+                    minCount = cleanMin,
+                    percent = cleanPercent,
+                    words = preview.selectedWords,
+                    markedAt = System.currentTimeMillis(),
+                )
+                val existingVocab = vocabStore.load()
+                val allReadInLang = existingVocab.readBooks.filter { it.korean == isKorean && it.bookId != book.id } + record
+                val booksById = currentBooks.associateBy { it.id }
+                val profilePaths = allReadInLang.mapNotNull { rb ->
+                    booksById[rb.bookId]?.let { profileFileFor(it).takeIf(File::isFile)?.path }
+                }
+                val takenPerBook = allReadInLang.mapNotNull { rb ->
+                    if (booksById[rb.bookId]?.let { profileFileFor(it).isFile } == true) rb.words else null
+                }
+                val across = if (profilePaths.size >= 2) {
+                    computeAcrossBooksLearned(
+                        profilePaths = profilePaths,
+                        takenWordsPerBook = takenPerBook,
+                        minCount = cleanMin.toUInt(),
+                        foldChinese = !isKorean && existingVocab.matchScriptVariants,
+                    )
+                } else {
+                    emptyList()
+                }
+                val nextVocab = vocabStore.recordReadBook(record, across)
+                val nextMatcher = rebuildMatcher(nextVocab, snap)
+                val nextSummaries = loadCachedSummariesInternal(
+                    currentBooks.map { if (it.id == book.id) updatedBook else it },
+                    nextMatcher,
+                )
+                Triple(updatedBook, nextVocab, nextSummaries)
+            }
+            books = books.map { if (it.id == book.id) updated.first else it }
+            vocabulary = updated.second
+            shelfSummaries = updated.third
+            vocabVersion++
+        }
+    }
+
+    fun unmarkBookRead(book: ImportedBook) {
+        viewModelScope.launch {
+            val isKorean = book.language == BookLanguage.Korean
+            val snap = anki.snapshot
+            val currentBooks = books
+            val minCount = shelfPrefs.readMinCount
+            val updated = withContext(Dispatchers.IO) {
+                val updatedBook = storage.updateShelf(book, read = false)
+                val existingVocab = vocabStore.load()
+                val remainingRead = existingVocab.readBooks.filter { it.korean == isKorean && it.bookId != book.id }
+                val booksById = currentBooks.associateBy { it.id }
+                val profilePaths = remainingRead.mapNotNull { rb ->
+                    booksById[rb.bookId]?.let { profileFileFor(it).takeIf(File::isFile)?.path }
+                }
+                val takenPerBook = remainingRead.mapNotNull { rb ->
+                    if (booksById[rb.bookId]?.let { profileFileFor(it).isFile } == true) rb.words else null
+                }
+                val across = if (profilePaths.size >= 2) {
+                    computeAcrossBooksLearned(
+                        profilePaths = profilePaths,
+                        takenWordsPerBook = takenPerBook,
+                        minCount = minCount.toUInt(),
+                        foldChinese = !isKorean && existingVocab.matchScriptVariants,
+                    )
+                } else {
+                    emptyList()
+                }
+                val nextVocab = vocabStore.removeReadBook(book.id, isKorean, across)
+                val nextMatcher = rebuildMatcher(nextVocab, snap)
+                val nextSummaries = loadCachedSummariesInternal(
+                    currentBooks.map { if (it.id == book.id) updatedBook else it },
+                    nextMatcher,
+                )
+                Triple(updatedBook, nextVocab, nextSummaries)
+            }
+            books = books.map { if (it.id == book.id) updated.first else it }
+            vocabulary = updated.second
+            shelfSummaries = updated.third
+            vocabVersion++
+        }
+    }
+
+    fun setLearnedWordTakenBack(word: String, korean: Boolean, takenBack: Boolean) {
+        viewModelScope.launch {
+            val snap = anki.snapshot
+            val currentBooks = books
+            val updated = withContext(Dispatchers.IO) {
+                val state = vocabStore.setTakenBack(word, korean, takenBack)
+                val nextMatcher = rebuildMatcher(state, snap)
+                state to loadCachedSummariesInternal(currentBooks, nextMatcher)
+            }
+            vocabulary = updated.first
+            shelfSummaries = updated.second
+            vocabVersion++
+        }
+    }
+
+    suspend fun computeCollection(korean: Boolean): CollectionReport {
+        val matcher = matcherInstance ?: return CollectionReport(0u, 0uL, 0u, 0uL, 0u, 0uL, 0u, 0u, 0f, emptyList())
+        val targets = books.filter { (it.language == BookLanguage.Korean) == korean }
+        ensureProfilesAnalyzed(targets)
+        val paths = targets.map { profileFileFor(it).path }
+        return withContext(Dispatchers.Default) {
+            computeCollectionReport(paths, matcher, 120u)
+        }
+    }
+
+    private fun buildReadingPathInputs(korean: Boolean): List<ReadingPathBookInput> {
+        val unread = books.filter { (it.language == BookLanguage.Korean) == korean && !it.read }
+        return unread.map { book ->
+            val place = places[book.id]
+            ReadingPathBookInput(
+                bookId = book.id,
+                profilePath = profileFileFor(book).path,
+                series = book.series,
+                seriesIndexTenths = book.seriesIndexTenths,
+                progressPercent = (place?.progress ?: 0).coerceIn(0, 99).toUByte(),
+                openedAt = place?.openedAt ?: 0L,
+            )
+        }
+    }
+
+    suspend fun computeReadingPathFor(
+        korean: Boolean,
+        studyBeforeBook: Boolean,
+        targetPercent: Float,
+        minCount: Int,
+        readPercent: Int,
+    ): ReadingPathResult {
+        val matcher = matcherInstance ?: return ReadingPathResult(emptyList(), 0u, 0u, 100f)
+        val targets = books.filter { (it.language == BookLanguage.Korean) == korean && !it.read }
+        ensureProfilesAnalyzed(targets)
+        val inputs = buildReadingPathInputs(korean)
+        return withContext(Dispatchers.Default) {
+            computeReadingPath(
+                inputs = inputs,
+                matcher = matcher,
+                studyBeforeBook = studyBeforeBook,
+                targetPercent = targetPercent,
+                minCount = minCount.coerceIn(1, 50).toUInt(),
+                readPercent = readPercent.coerceIn(10, 100).toUByte(),
+            )
+        }
+    }
+
+    suspend fun exportReadingPathStudyTsv(
+        korean: Boolean,
+        targetBookId: String,
+        targetPercent: Float,
+    ): String {
+        val matcher = matcherInstance ?: return "word\tcount\n"
+        val inputs = buildReadingPathInputs(korean)
+        return withContext(Dispatchers.Default) {
+            readingPathStepStudyTsv(inputs, matcher, targetBookId, targetPercent)
+        }
     }
 
     fun currentVocabMatcher(): VocabMatcher? = matcherInstance
@@ -197,6 +539,7 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
             }
             vocabulary = updated
             vocabVersion++
+            refreshShelfSummariesAsync()
         }
     }
 
@@ -210,6 +553,7 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
             }
             vocabulary = updated
             vocabVersion++
+            refreshShelfSummariesAsync()
         }
     }
 
@@ -223,6 +567,7 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
             }
             vocabulary = updated
             vocabVersion++
+            refreshShelfSummariesAsync()
         }
     }
 
@@ -240,6 +585,7 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
         }
         vocabulary = updated
         vocabVersion++
+        refreshShelfSummariesAsync()
     }
 
     private fun queryDisplayName(uri: Uri): String? = runCatching {
@@ -258,6 +604,7 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
             }
             vocabulary = updated
             vocabVersion++
+            refreshShelfSummariesAsync()
         }
     }
 
@@ -271,6 +618,7 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
             }
             vocabulary = updated
             vocabVersion++
+            refreshShelfSummariesAsync()
         }
     }
 
@@ -284,6 +632,7 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
             }
             vocabulary = updated
             vocabVersion++
+            refreshShelfSummariesAsync()
         }
     }
 
@@ -297,6 +646,7 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
             }
             vocabulary = updated
             vocabVersion++
+            refreshShelfSummariesAsync()
         }
     }
 
@@ -310,6 +660,7 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
             }
             vocabulary = updated
             vocabVersion++
+            refreshShelfSummariesAsync()
         }
     }
 
@@ -361,6 +712,7 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
                 onSuccess = {
                     anki = it.copy(syncing = false)
                     vocabVersion++
+                    refreshShelfSummariesAsync()
                 },
                 onFailure = { err ->
                     anki = anki.copy(
@@ -383,6 +735,7 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
             }
             anki = cleared
             vocabVersion++
+            refreshShelfSummariesAsync()
         }
     }
 
@@ -407,6 +760,7 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
             }
             anki = anki.copy(snapshot = updatedSnap)
             vocabVersion++
+            refreshShelfSummariesAsync()
         }
         return result
     }
@@ -441,6 +795,7 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
         withContext(Dispatchers.Main) {
             vocabulary = updated
             vocabVersion++
+            refreshShelfSummariesAsync()
         }
     }
 
@@ -502,14 +857,16 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
         if (sync) {
             stats.upsertSession(session)
             todayStats = stats.todaySummary()
+            bookSeconds = stats.allBookSeconds()
             statsVersion++
         } else {
             viewModelScope.launch {
-                val updated = withContext(Dispatchers.IO) {
+                val (updated, secs) = withContext(Dispatchers.IO) {
                     stats.upsertSession(session)
-                    stats.todaySummary()
+                    stats.todaySummary() to stats.allBookSeconds()
                 }
                 todayStats = updated
+                bookSeconds = secs
                 statsVersion++
             }
         }
@@ -544,6 +901,7 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
             val book = withContext(Dispatchers.IO) { storage.add(pick, options) }
             if (books.none { it.id == book.id }) books = books + book
             addedBook = book.id
+            viewModelScope.launch { ensureBookProfile(book) }
         }
     }
 
@@ -565,9 +923,13 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
                     }
                 }
                 storage.delete(book)
+                analysisCacheDir.listFiles()?.filter { it.name.startsWith("${book.id}_") }?.forEach { it.delete() }
+                libraryMetaStore.removeBookValues(book.id)
             }
             books = books.filterNot { it.id == book.id }
             places = places - book.id
+            shelfSummaries = shelfSummaries - book.id
+            customColumns = withContext(Dispatchers.IO) { libraryMetaStore.loadCustomColumns() }
         }
     }
 
@@ -815,8 +1177,10 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
         val count = stats.mergeSessions(records)
         if (count > 0) {
             val today = stats.todaySummary()
+            val secs = stats.allBookSeconds()
             withContext(Dispatchers.Main) {
                 todayStats = today
+                bookSeconds = secs
                 statsVersion++
             }
         }
@@ -886,6 +1250,7 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
         withContext(Dispatchers.Main) {
             if (books.none { it.id == book.id }) books = books + book
         }
+        viewModelScope.launch { ensureBookProfile(book) }
         return book
     }
 
@@ -898,7 +1263,9 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
         withContext(Dispatchers.Main) {
             books = books.map { if (it.id == id) updated else it }
             places = if (place == null) places - id else places + (id to place)
+            shelfSummaries = shelfSummaries - id
         }
+        viewModelScope.launch { ensureBookProfile(updated) }
         return true
     }
 
@@ -978,6 +1345,10 @@ private data class InitPayload(
     val vocab: VocabularyState,
     val anki: AnkiDroidState,
     val matcher: VocabMatcher,
+    val prefs: ShelfPreferences,
+    val cols: CustomColumnsState,
+    val secs: Map<String, Int>,
+    val summaries: Map<String, ShelfBookSummary>,
 )
 
 private data class Quad<A, B, C, D>(val a: A, val b: B, val c: C, val d: D)

@@ -1,6 +1,13 @@
 mod dict;
+mod library;
 mod vocab;
 pub use dict::{DictError, DictFreqBadge, DictInfo, DictLookupGroup, DictSense, DictionaryEngine};
+pub use library::{
+    CollectionReport, MarkReadPreview, ReadingPathBookInput, ReadingPathResult, ReadingPathStep,
+    ShelfBookSummary, build_and_save_book_profile, compute_across_books_learned,
+    compute_collection_report, compute_reading_path, preview_mark_read,
+    reading_path_step_study_tsv, summarize_cached_profiles,
+};
 pub use vocab::{
     AnalyzedCharRow, AnalyzedNameRow, AnalyzedSectionRow, AnalyzedWordRow, BookAnalysisReport,
     BookAnalysisSession, CurriculumKind, CurriculumLevelMeta, HighlightSpan, KnownWordEntry,

@@ -17,6 +17,16 @@ internal data class ImportedWordList(
     val words: List<String>,
 )
 
+internal data class ReadBookRecord(
+    val bookId: String,
+    val title: String,
+    val korean: Boolean,
+    val minCount: Int,
+    val percent: Int,
+    val words: List<String>,
+    val markedAt: Long,
+)
+
 internal data class VocabularyState(
     val hsk2025Levels: Set<Int> = emptySet(),
     val hsk2021Levels: Set<Int> = emptySet(),
@@ -30,6 +40,11 @@ internal data class VocabularyState(
     val markedUnknownKo: List<String> = emptyList(),
     val namesKo: List<String> = emptyList(),
     val wordLists: List<ImportedWordList> = emptyList(),
+    val readBooks: List<ReadBookRecord> = emptyList(),
+    val acrossZh: List<String> = emptyList(),
+    val acrossKo: List<String> = emptyList(),
+    val takenBackZh: List<String> = emptyList(),
+    val takenBackKo: List<String> = emptyList(),
     val matchScriptVariants: Boolean = true,
     val matchKoreanForms: Boolean = true,
 ) {
@@ -39,6 +54,11 @@ internal data class VocabularyState(
         CurriculumKind.HSK2 -> hsk2Levels
         CurriculumKind.TOCFL -> tocflLevels
         CurriculumKind.KOREAN -> koreanLevels
+    }
+
+    fun learnedWords(korean: Boolean): List<String> = buildList {
+        readBooks.filter { it.korean == korean }.forEach { addAll(it.words) }
+        addAll(if (korean) acrossKo else acrossZh)
     }
 
     fun toSnapshotInput(anki: AnkiCardSnapshot): VocabSnapshotInput = VocabSnapshotInput(
@@ -55,6 +75,10 @@ internal data class VocabularyState(
         markedUnknownKo = markedUnknownKo,
         listWordsKo = wordLists.filter { it.korean && it.enabled }.flatMap { it.words },
         namesKo = namesKo,
+        learnedReadingZh = learnedWords(korean = false),
+        learnedReadingKo = learnedWords(korean = true),
+        takenBackZh = takenBackZh,
+        takenBackKo = takenBackKo,
         matchScriptVariants = matchScriptVariants,
         matchKoreanForms = matchKoreanForms,
         ankiNew = anki.newWords,
@@ -212,6 +236,56 @@ internal class VocabularyStore(context: Context) {
         updated
     }
 
+    fun recordReadBook(
+        record: ReadBookRecord,
+        acrossWords: List<String>,
+    ): VocabularyState = synchronized(lock) {
+        val cur = load()
+        val nextBooks = cur.readBooks.filterNot { it.bookId == record.bookId } + record
+        val updated = if (record.korean) {
+            cur.copy(readBooks = nextBooks, acrossKo = acrossWords.distinct())
+        } else {
+            cur.copy(readBooks = nextBooks, acrossZh = acrossWords.distinct())
+        }
+        save(updated)
+        updated
+    }
+
+    fun removeReadBook(
+        bookId: String,
+        korean: Boolean,
+        acrossWords: List<String>,
+    ): VocabularyState = synchronized(lock) {
+        val cur = load()
+        val nextBooks = cur.readBooks.filterNot { it.bookId == bookId }
+        val updated = if (korean) {
+            cur.copy(readBooks = nextBooks, acrossKo = acrossWords.distinct())
+        } else {
+            cur.copy(readBooks = nextBooks, acrossZh = acrossWords.distinct())
+        }
+        save(updated)
+        updated
+    }
+
+    fun setTakenBack(word: String, korean: Boolean, takenBack: Boolean): VocabularyState = synchronized(lock) {
+        val clean = word.trim()
+        if (clean.isEmpty()) return load()
+        val cur = load()
+        val key = if (!korean && cur.matchScriptVariants) foldChineseT2s(clean) else clean
+        val matches: (String) -> Boolean = { candidate ->
+            if (!korean && cur.matchScriptVariants) foldChineseT2s(candidate) == key else candidate == clean
+        }
+        val updated = if (korean) {
+            val next = if (takenBack) cur.takenBackKo.filterNot(matches) + clean else cur.takenBackKo.filterNot(matches)
+            cur.copy(takenBackKo = next)
+        } else {
+            val next = if (takenBack) cur.takenBackZh.filterNot(matches) + clean else cur.takenBackZh.filterNot(matches)
+            cur.copy(takenBackZh = next)
+        }
+        save(updated)
+        updated
+    }
+
     fun mergeVocabulary(
         hsk2025: Collection<Int>,
         hsk2021: Collection<Int>,
@@ -280,6 +354,23 @@ internal class VocabularyStore(context: Context) {
         put("namesKo", JSONArray(state.namesKo))
         put("matchScriptVariants", state.matchScriptVariants)
         put("matchKoreanForms", state.matchKoreanForms)
+        put("acrossZh", JSONArray(state.acrossZh))
+        put("acrossKo", JSONArray(state.acrossKo))
+        put("takenBackZh", JSONArray(state.takenBackZh))
+        put("takenBackKo", JSONArray(state.takenBackKo))
+        put("readBooks", JSONArray().apply {
+            state.readBooks.forEach { book ->
+                put(JSONObject().apply {
+                    put("bookId", book.bookId)
+                    put("title", book.title)
+                    put("korean", book.korean)
+                    put("minCount", book.minCount)
+                    put("percent", book.percent)
+                    put("words", JSONArray(book.words))
+                    put("markedAt", book.markedAt)
+                })
+            }
+        })
         put("wordLists", JSONArray().apply {
             state.wordLists.forEach { list ->
                 put(JSONObject().apply {
@@ -340,6 +431,39 @@ internal class VocabularyStore(context: Context) {
             emptyList()
         }
 
+        val readBooksArr = json.optJSONArray("readBooks")
+        val readBooks = if (readBooksArr != null) {
+            buildList(readBooksArr.length()) {
+                for (i in 0 until readBooksArr.length()) {
+                    val obj = readBooksArr.optJSONObject(i) ?: continue
+                    val bookId = obj.optString("bookId").trim()
+                    if (bookId.isEmpty()) continue
+                    val wordsArr = obj.optJSONArray("words")
+                    val words = buildList {
+                        if (wordsArr != null) {
+                            for (j in 0 until wordsArr.length()) {
+                                val w = wordsArr.optString(j).trim()
+                                if (w.isNotEmpty()) add(w)
+                            }
+                        }
+                    }
+                    add(
+                        ReadBookRecord(
+                            bookId = bookId,
+                            title = obj.optString("title").ifBlank { "Untitled" },
+                            korean = obj.optBoolean("korean", false),
+                            minCount = obj.optInt("minCount", 10).coerceIn(1, 50),
+                            percent = obj.optInt("percent", 90).coerceIn(10, 100),
+                            words = words,
+                            markedAt = obj.optLong("markedAt", 0L),
+                        ),
+                    )
+                }
+            }
+        } else {
+            emptyList()
+        }
+
         return VocabularyState(
             hsk2025Levels = intSet("hsk2025"),
             hsk2021Levels = intSet("hsk2021"),
@@ -353,6 +477,11 @@ internal class VocabularyStore(context: Context) {
             markedUnknownKo = stringList("markedUnknownKo"),
             namesKo = stringList("namesKo"),
             wordLists = wordLists,
+            readBooks = readBooks,
+            acrossZh = stringList("acrossZh"),
+            acrossKo = stringList("acrossKo"),
+            takenBackZh = stringList("takenBackZh"),
+            takenBackKo = stringList("takenBackKo"),
             matchScriptVariants = json.optBoolean("matchScriptVariants", true),
             matchKoreanForms = json.optBoolean("matchKoreanForms", true),
         )

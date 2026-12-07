@@ -124,6 +124,10 @@ pub struct VocabSnapshotInput {
     pub marked_unknown_ko: Vec<String>,
     pub list_words_ko: Vec<String>,
     pub names_ko: Vec<String>,
+    pub learned_reading_zh: Vec<String>,
+    pub learned_reading_ko: Vec<String>,
+    pub taken_back_zh: Vec<String>,
+    pub taken_back_ko: Vec<String>,
     pub match_script_variants: bool,
     pub match_korean_forms: bool,
     pub anki_new: Vec<String>,
@@ -138,7 +142,7 @@ pub struct AnalyzedCharRow {
     pub count: u32,
 }
 
-#[derive(uniffi::Record)]
+#[derive(Clone, Debug, uniffi::Record)]
 pub struct AnalyzedWordRow {
     pub word: String,
     pub count: u32,
@@ -268,6 +272,21 @@ impl VocabMatcher {
             }
         }
 
+        let mut taken_back_zh = FxHashSet::default();
+        for w in &input.taken_back_zh {
+            let key = norm_zh(w);
+            if !key.is_empty() {
+                taken_back_zh.insert(key);
+            }
+        }
+        let mut taken_back_ko = FxHashSet::default();
+        for w in &input.taken_back_ko {
+            let key = w.trim().to_owned();
+            if !key.is_empty() {
+                taken_back_ko.insert(key);
+            }
+        }
+
         let mut known_zh = FxHashSet::default();
         let mut entries_zh_map: FxHashMap<String, (String, String, bool)> = FxHashMap::default();
         let mut add_zh = |word: &str, source: &str, marked: bool| {
@@ -294,6 +313,12 @@ impl VocabMatcher {
 
         for w in &input.marked_known_zh {
             add_zh(w, "Marked known", true);
+        }
+        for w in &input.learned_reading_zh {
+            let key = norm_zh(w);
+            if !key.is_empty() && !taken_back_zh.contains(&key) {
+                add_zh(w, "Learned from reading", false);
+            }
         }
         for w in &input.list_words_zh {
             add_zh(w, "Imported list", false);
@@ -349,6 +374,12 @@ impl VocabMatcher {
 
         for w in &input.marked_known_ko {
             add_ko(w, "Marked known", true);
+        }
+        for w in &input.learned_reading_ko {
+            let key = w.trim();
+            if !key.is_empty() && !taken_back_ko.contains(key) {
+                add_ko(w, "Learned from reading", false);
+            }
         }
         for w in &input.list_words_ko {
             add_ko(w, "Imported list", false);
@@ -496,6 +527,22 @@ impl VocabMatcher {
 }
 
 impl VocabMatcher {
+    pub(crate) fn norm_key<'a>(&self, word: &'a str, korean: bool) -> std::borrow::Cow<'a, str> {
+        if korean {
+            std::borrow::Cow::Borrowed(word)
+        } else {
+            self.norm_zh(word)
+        }
+    }
+
+    pub(crate) fn is_name(&self, word: &str, korean: bool) -> bool {
+        if korean {
+            self.names_ko.contains(word)
+        } else {
+            self.names_zh.contains(self.norm_zh(word).as_ref())
+        }
+    }
+
     fn norm_zh<'a>(&self, word: &'a str) -> std::borrow::Cow<'a, str> {
         if self.match_script_variants {
             std::borrow::Cow::Owned(fold_t2s(word))
@@ -504,7 +551,7 @@ impl VocabMatcher {
         }
     }
 
-    fn status_of(&self, word: &str, korean: bool) -> WordKnowledgeStatus {
+    pub(crate) fn status_of(&self, word: &str, korean: bool) -> WordKnowledgeStatus {
         if word.is_empty() {
             return WordKnowledgeStatus::Unknown;
         }
@@ -767,13 +814,13 @@ fn korean_candidate_stems(word: &str) -> Vec<String> {
 // Per-book cached analysis session (parallel segment once, fast section merge)
 // ---------------------------------------------------------------------------
 
-struct SectionAnalysis {
-    spine: u32,
-    title: String,
-    chars: FxHashMap<char, u32>,
-    words: FxHashMap<String, u32>,
-    total_chars: u32,
-    total_words: u32,
+pub(crate) struct SectionAnalysis {
+    pub(crate) spine: u32,
+    pub(crate) title: String,
+    pub(crate) chars: FxHashMap<char, u32>,
+    pub(crate) words: FxHashMap<String, u32>,
+    pub(crate) total_chars: u32,
+    pub(crate) total_words: u32,
 }
 
 #[derive(uniffi::Object)]
@@ -937,7 +984,7 @@ impl BookAnalysisSession {
     }
 }
 
-fn analyze_section(
+pub(crate) fn analyze_section(
     spine: u32,
     title: String,
     text: &str,
@@ -1030,6 +1077,10 @@ mod tests {
             marked_unknown_ko: vec![],
             list_words_ko: vec![],
             names_ko: vec![],
+            learned_reading_zh: vec![],
+            learned_reading_ko: vec![],
+            taken_back_zh: vec![],
+            taken_back_ko: vec![],
             match_script_variants: true,
             match_korean_forms: true,
             anki_new: vec!["石阶".to_owned()],

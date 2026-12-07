@@ -7,14 +7,22 @@ import androidx.test.platform.app.InstrumentationRegistry
 import io.github.caocaochan.hanstat.readerbridge.BookAnalysisSession
 import io.github.caocaochan.hanstat.readerbridge.CurriculumKind
 import io.github.caocaochan.hanstat.readerbridge.ReaderBook
+import io.github.caocaochan.hanstat.readerbridge.ReadingPathBookInput
 import io.github.caocaochan.hanstat.readerbridge.SourcePosition
 import io.github.caocaochan.hanstat.readerbridge.TextEncoding
 import io.github.caocaochan.hanstat.readerbridge.TextLanguage
 import io.github.caocaochan.hanstat.readerbridge.VocabMatcher
 import io.github.caocaochan.hanstat.readerbridge.WordKnowledgeStatus
+import io.github.caocaochan.hanstat.readerbridge.buildAndSaveBookProfile
+import io.github.caocaochan.hanstat.readerbridge.computeAcrossBooksLearned
+import io.github.caocaochan.hanstat.readerbridge.computeCollectionReport
+import io.github.caocaochan.hanstat.readerbridge.computeReadingPath
 import io.github.caocaochan.hanstat.readerbridge.curriculumLevelMetas
 import io.github.caocaochan.hanstat.readerbridge.parseImportedWordList
 import io.github.caocaochan.hanstat.readerbridge.pinyinToneSpans
+import io.github.caocaochan.hanstat.readerbridge.previewMarkRead
+import io.github.caocaochan.hanstat.readerbridge.readingPathStepStudyTsv
+import io.github.caocaochan.hanstat.readerbridge.summarizeCachedProfiles
 import io.github.caocaochan.hanstat.readerbridge.wordLevelBadges
 import java.io.File
 import java.nio.file.Files
@@ -1233,6 +1241,124 @@ class ReaderNativeTest {
             assertTrue("河堤" in merged.markedKnownZh)
             assertTrue("阿棠" in merged.namesZh)
             assertTrue(merged.wordLists.any { it.name == "Synced" && "晨雾" in it.words })
+        } finally {
+            tempRoot.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun stage3dShelfCacheCustomColumnsMarkReadCollectionAndReadingPath() {
+        val baseContext = InstrumentationRegistry.getInstrumentation().targetContext
+        val tempRoot = File(baseContext.cacheDir, "stage3d_test_${System.nanoTime()}").apply { mkdirs() }
+        val isolated = object : ContextWrapper(baseContext) {
+            override fun getFilesDir(): File = tempRoot
+        }
+        try {
+            // 1. Custom columns persistence & formatting.
+            val meta = LibraryMetadataStore(isolated)
+            var cols = meta.addColumn("Genre", CustomColumnType.Text)
+            cols = meta.addColumn("Rating", CustomColumnType.Rating)
+            cols = meta.addColumn("Finished", CustomColumnType.YesNo)
+            assertEquals(3, cols.columns.size)
+            val genreId = cols.columns.first { it.name == "Genre" }.id
+            val ratingId = cols.columns.first { it.name == "Rating" }.id
+            val finishedId = cols.columns.first { it.name == "Finished" }.id
+            cols = meta.setBookValue("book-a", genreId, "Fantasy")
+            cols = meta.setBookValue("book-a", ratingId, "4")
+            cols = meta.setBookValue("book-a", finishedId, "yes")
+            val reloadedCols = meta.loadCustomColumns()
+            assertEquals("Fantasy", reloadedCols.valueFor("book-a", genreId))
+            assertTrue(reloadedCols.matchesTextQuery("book-a", "fant"))
+            val labels = reloadedCols.shelfLabelsFor("book-a")
+            assertTrue("expected star rating label, got $labels", labels.any { it == "Rating: ★★★★☆" })
+            assertTrue("expected yes/no label, got $labels", labels.any { it == "Finished: Yes" })
+
+            // 2. Build & persist compressed profiles for 3 Chinese TXT books.
+            val vocabStore = VocabularyStore(isolated)
+            var vocab = vocabStore.setWordKnown("渡口", korean = false, known = true)
+            val initialMatcher = VocabMatcher(vocab.toSnapshotInput(AnkiCardSnapshot()))
+
+            val b1 = File(tempRoot, "b1.txt").apply {
+                writeText("第一章 启程\n" + "渡口 灯笼 竹篙 ".repeat(12) + "河堤 ".repeat(6), Charsets.UTF_8)
+            }
+            val b2 = File(tempRoot, "b2.txt").apply {
+                writeText("第一章 雾起\n" + "灯笼 石阶 ".repeat(12) + "河堤 ".repeat(5) + "缆桩 ".repeat(4), Charsets.UTF_8)
+            }
+            val b3 = File(tempRoot, "b3.txt").apply {
+                writeText("第一章 归航\n" + "灯笼 石阶 竹篙 ".repeat(10), Charsets.UTF_8)
+            }
+            val p1 = File(tempRoot, "cache/b1.bin")
+            val p2 = File(tempRoot, "cache/b2.bin")
+            val p3 = File(tempRoot, "cache/b3.bin")
+
+            val s1 = ReaderBook.open(b1.absolutePath, TextEncoding.UTF8, TextLanguage.CHINESE).use {
+                buildAndSaveBookProfile(it, initialMatcher, p1.absolutePath, false)
+            }
+            val s2 = ReaderBook.open(b2.absolutePath, TextEncoding.UTF8, TextLanguage.CHINESE).use {
+                buildAndSaveBookProfile(it, initialMatcher, p2.absolutePath, false)
+            }
+            val s3 = ReaderBook.open(b3.absolutePath, TextEncoding.UTF8, TextLanguage.CHINESE).use {
+                buildAndSaveBookProfile(it, initialMatcher, p3.absolutePath, false)
+            }
+            assertTrue(p1.isFile && p2.isFile && p3.isFile)
+            assertTrue(s1.coveragePercent > s2.coveragePercent)
+
+            val reloadedSummaries = summarizeCachedProfiles(listOf(p1.absolutePath, p2.absolutePath, p3.absolutePath), initialMatcher)
+            assertEquals(3, reloadedSummaries.filterNotNull().size)
+
+            // 3. Collection report aggregates union unique words across all 3 books.
+            val collection = computeCollectionReport(listOf(p1.absolutePath, p2.absolutePath, p3.absolutePath), initialMatcher, 50u)
+            assertEquals(3u, collection.analyzedBooks)
+            assertTrue(collection.totalCharacters > 100uL)
+            assertTrue(collection.uniqueWords >= 5u)
+            assertTrue(collection.topUnknownWords.any { it.word == "灯笼" })
+
+            // 4. Reading path: Learn while reading (series order + cumulative learning) & Study before book + TSV export.
+            val pathInputs = listOf(
+                ReadingPathBookInput("b3", p3.absolutePath, "雾渡", 20, 0u, 0L),
+                ReadingPathBookInput("b1", p1.absolutePath, "", null, 0u, 0L),
+                ReadingPathBookInput("b2", p2.absolutePath, "雾渡", 10, 0u, 0L),
+            )
+            val lwr = computeReadingPath(pathInputs, initialMatcher, false, 95f, 10u, 90u)
+            assertEquals(listOf("b1", "b2", "b3"), lwr.steps.map { it.bookId })
+            assertTrue("later book b3 should start with high coverage after b1+b2 teach its words", lwr.steps[2].beforeCoveragePercent > 90f)
+
+            val study = computeReadingPath(pathInputs, initialMatcher, true, 95f, 10u, 90u)
+            assertEquals(3, study.steps.size)
+            val idxB2 = study.steps.indexOfFirst { it.bookId == "b2" }
+            val idxB3 = study.steps.indexOfFirst { it.bookId == "b3" }
+            assertTrue("series volume 1 must precede volume 2", idxB2 < idxB3)
+            val tsv = readingPathStepStudyTsv(pathInputs, initialMatcher, "b1", 95f)
+            assertTrue(tsv.startsWith("word\tcount\n"))
+            assertTrue(tsv.contains("灯笼\t"))
+
+            // 5. Mark books read -> words learned individually and across books, plus take back & restore.
+            val prev1 = previewMarkRead(p1.absolutePath, initialMatcher, 90u, 10u)
+            val prev2 = previewMarkRead(p2.absolutePath, initialMatcher, 90u, 10u)
+            assertTrue("灯笼" in prev1.selectedWords)
+            assertTrue("石阶" in prev2.selectedWords)
+            val across = computeAcrossBooksLearned(
+                listOf(p1.absolutePath, p2.absolutePath),
+                listOf(prev1.selectedWords, prev2.selectedWords),
+                10u,
+                true,
+            )
+            assertTrue("河堤 appears 6+5=11 times across 2 read books -> learned across books: $across", "河堤" in across)
+
+            vocab = vocabStore.recordReadBook(
+                ReadBookRecord("b1", "Book 1", false, 10, 90, prev1.selectedWords, 1L),
+                across,
+            )
+            val afterReadMatcher = VocabMatcher(vocab.toSnapshotInput(AnkiCardSnapshot()))
+            assertTrue(afterReadMatcher.isKnown("灯笼", false))
+            assertTrue(afterReadMatcher.isKnown("河堤", false))
+
+            vocab = vocabStore.setTakenBack("河堤", false, true)
+            val afterTakeBackMatcher = VocabMatcher(vocab.toSnapshotInput(AnkiCardSnapshot()))
+            assertFalse("taken-back word should no longer count as known", afterTakeBackMatcher.isKnown("河堤", false))
+            vocab = vocabStore.setTakenBack("河堤", false, false)
+            val restoredMatcher = VocabMatcher(vocab.toSnapshotInput(AnkiCardSnapshot()))
+            assertTrue("restored learned word should count as known again", restoredMatcher.isKnown("河堤", false))
         } finally {
             tempRoot.deleteRecursively()
         }

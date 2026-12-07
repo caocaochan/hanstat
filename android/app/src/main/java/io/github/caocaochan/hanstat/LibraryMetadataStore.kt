@@ -1,0 +1,266 @@
+package io.github.caocaochan.hanstat
+
+import android.content.Context
+import androidx.core.content.edit
+import java.io.File
+import java.util.UUID
+import org.json.JSONArray
+import org.json.JSONObject
+
+internal enum class CustomColumnType(val label: String, val wire: String) {
+    Text("Text", "text"),
+    Number("Number", "number"),
+    YesNo("Yes / No", "yesno"),
+    Rating("Rating ★", "rating"),
+    Date("Date", "date");
+
+    fun formatValue(raw: String): String {
+        val clean = raw.trim()
+        if (clean.isEmpty()) return ""
+        return when (this) {
+            Text, Number, Date -> clean
+            YesNo -> if (clean.equals("yes", true) || clean == "true" || clean == "1") "Yes" else "No"
+            Rating -> {
+                val n = clean.toIntOrNull()?.coerceIn(1, 5) ?: return clean
+                "★".repeat(n) + "☆".repeat(5 - n)
+            }
+        }
+    }
+
+    companion object {
+        fun fromWire(value: String): CustomColumnType =
+            entries.firstOrNull { it.wire == value } ?: Text
+    }
+}
+
+internal data class CustomColumnDef(
+    val id: String,
+    val name: String,
+    val type: CustomColumnType,
+    val showOnShelf: Boolean = true,
+)
+
+internal data class CustomColumnsState(
+    val columns: List<CustomColumnDef> = emptyList(),
+    /** bookId -> (columnId -> rawValue) */
+    val values: Map<String, Map<String, String>> = emptyMap(),
+) {
+    fun valueFor(bookId: String, columnId: String): String =
+        values[bookId]?.get(columnId).orEmpty()
+
+    fun shelfLabelsFor(bookId: String): List<String> {
+        val bookValues = values[bookId] ?: return emptyList()
+        return columns.mapNotNull { col ->
+            if (!col.showOnShelf) return@mapNotNull null
+            val raw = bookValues[col.id]?.trim().orEmpty()
+            if (raw.isEmpty()) return@mapNotNull null
+            "${col.name}: ${col.type.formatValue(raw)}"
+        }
+    }
+
+    fun matchesTextQuery(bookId: String, query: String): Boolean {
+        if (query.isBlank()) return false
+        val bookValues = values[bookId] ?: return false
+        return columns.any { col ->
+            col.type == CustomColumnType.Text && bookValues[col.id]?.contains(query, ignoreCase = true) == true
+        }
+    }
+}
+
+internal data class ShelfPreferences(
+    val sort: ShelfSort = ShelfSort.Recent,
+    val columns: Set<ShelfColumn> = setOf(ShelfColumn.Language, ShelfColumn.Progress, ShelfColumn.Coverage),
+    val readMinCount: Int = 10,
+    val readPercent: Int = 90,
+)
+
+internal class LibraryMetadataStore(context: Context) {
+    private val prefs = context.getSharedPreferences("library_prefs", Context.MODE_PRIVATE)
+    private val dir = File(context.filesDir, "library")
+    private val columnsFile = File(dir, "columns.json")
+    private val lock = Any()
+
+    fun loadPreferences(): ShelfPreferences {
+        val sortName = prefs.getString("shelf_sort", null)
+        val sort = ShelfSort.entries.firstOrNull { it.name == sortName } ?: ShelfSort.Recent
+        val colRaw = prefs.getString("shelf_columns", null)
+        val cols = if (colRaw == null) {
+            setOf(ShelfColumn.Language, ShelfColumn.Progress, ShelfColumn.Coverage)
+        } else {
+            colRaw.split(',')
+                .mapNotNull { token -> ShelfColumn.entries.firstOrNull { it.name == token } }
+                .toSet()
+        }
+        val minCount = prefs.getInt("read_min_count", 10).coerceIn(1, 50)
+        val percent = prefs.getInt("read_percent", 90).coerceIn(10, 100)
+        return ShelfPreferences(sort, cols, minCount, percent)
+    }
+
+    fun saveSort(sort: ShelfSort) {
+        prefs.edit { putString("shelf_sort", sort.name) }
+    }
+
+    fun saveColumns(columns: Set<ShelfColumn>) {
+        prefs.edit { putString("shelf_columns", columns.joinToString(",") { it.name }) }
+    }
+
+    fun saveReadRule(minCount: Int, percent: Int) {
+        prefs.edit {
+            putInt("read_min_count", minCount.coerceIn(1, 50))
+            putInt("read_percent", percent.coerceIn(10, 100))
+        }
+    }
+
+    fun loadCustomColumns(): CustomColumnsState = synchronized(lock) {
+        if (!columnsFile.isFile) return CustomColumnsState()
+        val raw = runCatching { columnsFile.readText(Charsets.UTF_8) }.getOrNull() ?: return CustomColumnsState()
+        return runCatching { parseCustomColumns(JSONObject(raw)) }.getOrDefault(CustomColumnsState())
+    }
+
+    private fun saveCustomColumns(state: CustomColumnsState) {
+        dir.mkdirs()
+        val payload = serializeCustomColumns(state).toString()
+        val tmp = File(dir, "columns.json.tmp")
+        tmp.writeText(payload, Charsets.UTF_8)
+        if (!tmp.renameTo(columnsFile)) {
+            columnsFile.writeText(payload, Charsets.UTF_8)
+            tmp.delete()
+        }
+    }
+
+    fun addColumn(name: String, type: CustomColumnType): CustomColumnsState = synchronized(lock) {
+        val clean = name.trim()
+        if (clean.isEmpty()) return loadCustomColumns()
+        val cur = loadCustomColumns()
+        if (cur.columns.any { it.name.equals(clean, ignoreCase = true) }) return cur
+        val next = cur.copy(
+            columns = cur.columns + CustomColumnDef(
+                id = UUID.randomUUID().toString(),
+                name = clean,
+                type = type,
+                showOnShelf = true,
+            ),
+        )
+        saveCustomColumns(next)
+        next
+    }
+
+    fun setColumnVisible(columnId: String, visible: Boolean): CustomColumnsState = synchronized(lock) {
+        val cur = loadCustomColumns()
+        val next = cur.copy(
+            columns = cur.columns.map { if (it.id == columnId) it.copy(showOnShelf = visible) else it },
+        )
+        saveCustomColumns(next)
+        next
+    }
+
+    fun deleteColumn(columnId: String): CustomColumnsState = synchronized(lock) {
+        val cur = loadCustomColumns()
+        val nextValues = cur.values.mapValues { (_, row) -> row - columnId }.filterValues { it.isNotEmpty() }
+        val next = cur.copy(
+            columns = cur.columns.filterNot { it.id == columnId },
+            values = nextValues,
+        )
+        saveCustomColumns(next)
+        next
+    }
+
+    fun setBookValue(bookId: String, columnId: String, value: String): CustomColumnsState = synchronized(lock) {
+        val cur = loadCustomColumns()
+        val clean = value.trim()
+        val existingRow = cur.values[bookId].orEmpty()
+        val nextRow = if (clean.isEmpty()) existingRow - columnId else existingRow + (columnId to clean)
+        val nextValues = if (nextRow.isEmpty()) cur.values - bookId else cur.values + (bookId to nextRow)
+        val next = cur.copy(values = nextValues)
+        saveCustomColumns(next)
+        next
+    }
+
+    fun removeBookValues(bookId: String): CustomColumnsState = synchronized(lock) {
+        val cur = loadCustomColumns()
+        if (bookId !in cur.values) return cur
+        val next = cur.copy(values = cur.values - bookId)
+        saveCustomColumns(next)
+        next
+    }
+
+    private fun serializeCustomColumns(state: CustomColumnsState): JSONObject = JSONObject().apply {
+        put("version", 1)
+        put("columns", JSONArray().apply {
+            state.columns.forEach { col ->
+                put(JSONObject().apply {
+                    put("id", col.id)
+                    put("name", col.name)
+                    put("type", col.type.wire)
+                    put("showOnShelf", col.showOnShelf)
+                })
+            }
+        })
+        put("values", JSONObject().apply {
+            state.values.forEach { (bookId, row) ->
+                put(bookId, JSONObject().apply {
+                    row.forEach { (colId, v) -> put(colId, v) }
+                })
+            }
+        })
+    }
+
+    private fun parseCustomColumns(json: JSONObject): CustomColumnsState {
+        val colsArr = json.optJSONArray("columns")
+        val columns = buildList {
+            if (colsArr != null) {
+                for (i in 0 until colsArr.length()) {
+                    val obj = colsArr.optJSONObject(i) ?: continue
+                    val id = obj.optString("id").trim()
+                    val name = obj.optString("name").trim()
+                    if (id.isNotEmpty() && name.isNotEmpty()) {
+                        add(
+                            CustomColumnDef(
+                                id = id,
+                                name = name,
+                                type = CustomColumnType.fromWire(obj.optString("type", "text")),
+                                showOnShelf = obj.optBoolean("showOnShelf", true),
+                            ),
+                        )
+                    }
+                }
+            }
+        }
+        val valuesObj = json.optJSONObject("values")
+        val values = buildMap<String, Map<String, String>> {
+            if (valuesObj != null) {
+                val keys = valuesObj.keys()
+                while (keys.hasNext()) {
+                    val bookId = keys.next()
+                    val rowObj = valuesObj.optJSONObject(bookId) ?: continue
+                    val row = buildMap<String, String> {
+                        val rowKeys = rowObj.keys()
+                        while (rowKeys.hasNext()) {
+                            val colId = rowKeys.next()
+                            val v = rowObj.optString(colId).trim()
+                            if (v.isNotEmpty()) put(colId, v)
+                        }
+                    }
+                    if (row.isNotEmpty()) put(bookId, row)
+                }
+            }
+        }
+        return CustomColumnsState(columns, values)
+    }
+}
+
+internal fun formatCompactCount(count: Long): String = when {
+    count >= 1_000_000L -> String.format(java.util.Locale.US, "%.1fM", count / 1_000_000.0)
+    count >= 10_000L -> String.format(java.util.Locale.US, "%.1fk", count / 1_000.0)
+    else -> java.text.NumberFormat.getIntegerInstance().format(count)
+}
+
+internal fun formatReadingDuration(seconds: Int): String = when {
+    seconds < 60 -> "${seconds}s"
+    seconds < 3600 -> "${seconds / 60}m"
+    else -> {
+        val hours = seconds / 3600
+        val mins = (seconds % 3600) / 60
+        if (mins == 0) "${hours}h" else "${hours}h ${mins}m"
+    }
+}

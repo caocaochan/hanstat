@@ -23,11 +23,17 @@ import androidx.core.graphics.createBitmap
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import io.github.caocaochan.hanstat.readerbridge.CollectionReport
 import java.io.IOException
 import java.util.Locale
+import kotlin.math.roundToInt
 
 @Composable
-internal fun CollectionImageExport(language: String, books: List<LibraryBook>) {
+internal fun CollectionImageExport(
+    language: String,
+    books: List<LibraryBook>,
+    report: CollectionReport? = null,
+) {
     val p = LocalYedu.current
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -40,7 +46,7 @@ internal fun CollectionImageExport(language: String, books: List<LibraryBook>) {
             saving = true
             scope.launch {
                 try {
-                    val bitmap = withContext(Dispatchers.Default) { renderCollectionImage(language, books, p) }
+                    val bitmap = withContext(Dispatchers.Default) { renderCollectionImage(language, books, report, p) }
                     writePng(context.contentResolver, uri, bitmap)
                     status = "Collection PNG saved"
                     failed = false
@@ -74,7 +80,12 @@ internal fun CollectionImageExport(language: String, books: List<LibraryBook>) {
     status?.let { OperationStatus(it, failed) }
 }
 
-private fun renderCollectionImage(language: String, books: List<LibraryBook>, colors: YeduPalette): Bitmap {
+private fun renderCollectionImage(
+    language: String,
+    books: List<LibraryBook>,
+    report: CollectionReport?,
+    colors: YeduPalette,
+): Bitmap {
     val width = 1024
     val margin = 52
     val bodyWidth = width - 2 * margin
@@ -97,22 +108,37 @@ private fun renderCollectionImage(language: String, books: List<LibraryBook>, co
     paint.typeface = Typeface.SANS_SERIF
     paint.textSize = 26f
     paint.color = colors.muted.toArgb()
-    drawImageLabel(canvas, "Yedu · Sample library", paint, margin, 102, bodyWidth)
+    val hasRealBooks = books.any { it.imported != null }
+    val subtitle = if (hasRealBooks) {
+        "夜读 · ${books.size} ${if (books.size == 1) "book" else "books"}"
+    } else {
+        "夜读 · Sample library"
+    }
+    drawImageLabel(canvas, subtitle, paint, margin, 102, bodyWidth)
 
-    val totals = listOf(
-        books.size to "Books",
-        books.sumOf { it.chapters.size } to "Chapters",
-        books.count { it.progress in 1..99 } to "In progress",
-        books.count { it.progress >= 100 } to "Finished",
-    )
+    val totals = if (report != null && report.analyzedBooks > 0u) {
+        listOf(
+            books.size.toString() to "Books",
+            formatCompactCount(report.totalCharacters.toLong()) to "Characters",
+            formatCompactCount(report.uniqueWords.toLong()) to "Unique words",
+            "${report.coveragePercent.roundToInt()}%" to "Known",
+        )
+    } else {
+        listOf(
+            books.size.toString() to "Books",
+            books.sumOf { it.chapters.size }.toString() to "Chapters",
+            books.count { it.progress in 1..99 }.toString() to "In progress",
+            books.count { it.progress >= 100 }.toString() to "Finished",
+        )
+    }
     val cellWidth = bodyWidth / totals.size
     decoration.color = colors.base.toArgb()
     canvas.drawRoundRect(margin.toFloat(), 157f, (width - margin).toFloat(), 239f, 16f, 16f, decoration)
-    totals.forEachIndexed { index, (count, label) ->
+    totals.forEachIndexed { index, (value, label) ->
         val left = margin + 18 + index * cellWidth
         paint.color = colors.text.toArgb()
         paint.textSize = 33f
-        drawImageLabel(canvas, count.toString(), paint, left, 162, cellWidth - 28)
+        drawImageLabel(canvas, value, paint, left, 162, cellWidth - 28)
         paint.color = colors.muted.toArgb()
         paint.textSize = 22f
         drawImageLabel(canvas, label, paint, left, 203, cellWidth - 28)

@@ -47,6 +47,7 @@ import io.github.caocaochan.hanstat.readerbridge.curriculumLevelMetas
 
 private enum class VocabularyTab(val label: String) {
     Known("Known words"),
+    Learned("Learned"),
     Levels("Levels"),
     Lists("Lists"),
     Names("Names & terms"),
@@ -128,6 +129,36 @@ internal fun VocabularyScreen(
             }
         }
 
+        val takenBackSet = remember(state, koreanTab) {
+            (if (koreanTab) state.takenBackKo else state.takenBackZh).toSet()
+        }
+        val readBooksInLang = remember(state, koreanTab) {
+            state.readBooks.filter { it.korean == koreanTab }.sortedByDescending { it.markedAt }
+        }
+        val learnedRows = remember(tab, state, koreanTab, query, takenBackSet, readBooksInLang) {
+            if (tab != VocabularyTab.Learned) emptyList()
+            else {
+                val byWord = LinkedHashMap<String, MutableList<String>>()
+                readBooksInLang.forEach { rb ->
+                    rb.words.forEach { w ->
+                        byWord.getOrPut(w) { mutableListOf() }.add(rb.title)
+                    }
+                }
+                val across = if (koreanTab) state.acrossKo else state.acrossZh
+                across.forEach { w ->
+                    byWord.getOrPut(w) { mutableListOf() }.add("Across books")
+                }
+                val q = query.trim()
+                byWord.entries
+                    .filter { (w, sources) ->
+                        q.isEmpty() || w.contains(q, ignoreCase = true) ||
+                            sources.any { it.contains(q, ignoreCase = true) }
+                    }
+                    .map { (w, sources) -> Triple(w, sources.distinct().joinToString(" · "), w in takenBackSet) }
+                    .take(300)
+            }
+        }
+
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(horizontal = 22.dp, vertical = 16.dp),
@@ -205,6 +236,69 @@ internal fun VocabularyScreen(
                                 }
                                 TextButton(onClick = { offlineLibrary.setWordKnown(entry.word, koreanTab, false) }) {
                                     Text("Mark unknown")
+                                }
+                            }
+                            HorizontalDivider(color = p.border)
+                        }
+                    }
+                }
+
+                VocabularyTab.Learned -> {
+                    item(key = "learned-header") {
+                        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                FilterChip(!koreanTab, { koreanTab = false }, { Text("Chinese", maxLines = 1) })
+                                FilterChip(koreanTab, { koreanTab = true }, { Text("Korean", maxLines = 1) })
+                            }
+                            val totalLearned = remember(state, koreanTab, takenBackSet) {
+                                state.learnedWords(koreanTab).distinct().count { it !in takenBackSet }
+                            }
+                            Row(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(p.mantle)
+                                    .border(1.dp, p.border.copy(alpha = 0.6f), RoundedCornerShape(14.dp))
+                                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            ) {
+                                Metric(formatCount(totalLearned), "Learned words", Modifier.weight(1f))
+                                Metric(readBooksInLang.size.toString(), "Read books", Modifier.weight(1f))
+                                Metric(takenBackSet.size.toString(), "Taken back", Modifier.weight(1f))
+                            }
+                            AnalysisSearch("Search learned words or books", query, { query = it })
+                        }
+                    }
+                    if (learnedRows.isEmpty()) {
+                        item(key = "learned-empty") {
+                            Text(
+                                if (readBooksInLang.isEmpty()) {
+                                    "No words learned from reading yet. Open a finished book and tap Mark as read to record the frequent words it taught you."
+                                } else {
+                                    "No matching learned words"
+                                },
+                                color = p.muted,
+                            )
+                        }
+                    } else {
+                        items(learnedRows, key = { "learned/${it.first}" }) { (word, source, takenBack) ->
+                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    Text(
+                                        word,
+                                        style = MaterialTheme.typography.titleMedium,
+                                        color = if (takenBack) p.muted else p.text,
+                                    )
+                                    Text(
+                                        if (takenBack) "Taken back · $source" else source,
+                                        color = p.muted,
+                                        style = MaterialTheme.typography.bodySmall,
+                                    )
+                                }
+                                TextButton(onClick = {
+                                    offlineLibrary.setLearnedWordTakenBack(word, koreanTab, !takenBack)
+                                }) {
+                                    Text(if (takenBack) "Restore" else "Take back")
                                 }
                             }
                             HorizontalDivider(color = p.border)

@@ -25,12 +25,15 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -44,6 +47,9 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import io.github.caocaochan.hanstat.readerbridge.MarkReadPreview
+import io.github.caocaochan.hanstat.readerbridge.ShelfBookSummary
+import kotlin.math.roundToInt
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -177,13 +183,19 @@ internal fun LibraryScreen(
     sort: ShelfSort,
     columns: Set<ShelfColumn>,
     series: Map<String, String>,
+    summaries: Map<String, ShelfBookSummary>,
+    bookSeconds: Map<String, Int>,
+    customColumns: CustomColumnsState,
+    analysisProgress: String?,
     onSort: (ShelfSort) -> Unit,
     onBook: (LibraryBook) -> Unit,
 ) {
     val p = LocalYedu.current
     var query by rememberSaveable { mutableStateOf("") }
     var language by rememberSaveable { mutableStateOf<BookLanguage?>(null) }
-    val filter = remember(library, sort, query, language, series) { ShelfFilter(library.books, sort, query, language, series) }
+    val filter = remember(library, sort, query, language, series, summaries, bookSeconds, customColumns) {
+        ShelfFilter(library.books, sort, query, language, series, summaries, bookSeconds, customColumns)
+    }
     val matches by produceState<Pair<ShelfFilter, List<LibraryBook>>?>(null, filter) {
         value = filter to withContext(Dispatchers.Default) { filter.apply() }
     }
@@ -215,6 +227,10 @@ internal fun LibraryScreen(
                     selected = sort.label,
                     onSelect = { label -> onSort(ShelfSort.entries.first { it.label == label }) },
                 )
+                if (analysisProgress != null) {
+                    Text(analysisProgress, color = p.muted, style = MaterialTheme.typography.bodySmall)
+                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                }
             }
         }
         val visible = matches?.takeIf { it.first == filter }?.second
@@ -222,6 +238,8 @@ internal fun LibraryScreen(
         else if (visible.isEmpty()) item { Text("No matching books", color = p.muted) }
         items(visible.orEmpty(), key = { it.id }) { book ->
             val shape = RoundedCornerShape(14.dp)
+            val summary = summaries[book.id]
+            val secs = bookSeconds[book.id] ?: 0
             Row(
                 Modifier.fillMaxWidth().clip(shape).background(p.mantle).clickable { onBook(book) }.padding(12.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -229,16 +247,31 @@ internal fun LibraryScreen(
             ) {
                 Cover(book, Modifier.width(53.dp))
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text(book.title, style = MaterialTheme.typography.titleMedium)
-                    if (book.subtitle.isNotBlank()) Text(book.subtitle, color = p.muted, style = MaterialTheme.typography.bodySmall)
-                    val details = columns.mapNotNull { column ->
-                        when (column) {
-                            ShelfColumn.Language -> book.language.label
-                            ShelfColumn.Format -> book.format
-                            ShelfColumn.Progress -> "${book.progress}% read"
-                            ShelfColumn.Coverage -> if (book.imported == null) "${book.coverage} coverage" else null
-                            ShelfColumn.Series -> series[book.id]
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(book.title, style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f, fill = false))
+                        if (book.imported?.read == true) {
+                            Text("✓ Read", color = p.tealText, style = MaterialTheme.typography.labelSmall)
                         }
+                    }
+                    if (book.subtitle.isNotBlank()) Text(book.subtitle, color = p.muted, style = MaterialTheme.typography.bodySmall)
+                    val details = buildList {
+                        columns.forEach { column ->
+                            when (column) {
+                                ShelfColumn.Language -> add(book.language.label)
+                                ShelfColumn.Format -> add(book.format)
+                                ShelfColumn.Progress -> add(if (book.imported?.read == true) "100% read" else "${book.progress}% read")
+                                ShelfColumn.Coverage -> {
+                                    if (summary != null) add("${summary.coveragePercent.roundToInt()}% known")
+                                    else if (book.imported == null) add("${book.coverage} coverage")
+                                }
+                                ShelfColumn.Characters -> summary?.let { add("${formatCompactCount(it.totalCharacters.toLong())} chars") }
+                                ShelfColumn.UniqueWords -> summary?.let { add("${formatCount(it.uniqueWords.toInt())} unique") }
+                                ShelfColumn.UnknownWords -> summary?.let { add("${formatCount(it.unknownUniqueWords.toInt())} unknown") }
+                                ShelfColumn.TimeRead -> if (secs > 0) add(formatReadingDuration(secs))
+                                ShelfColumn.Series -> series[book.id]?.let(::add)
+                            }
+                        }
+                        addAll(customColumns.shelfLabelsFor(book.id))
                     }.joinToString(" · ")
                     if (details.isNotEmpty()) Text(details, color = p.accentText, style = MaterialTheme.typography.labelMedium)
                 }
@@ -254,17 +287,27 @@ private data class ShelfFilter(
     val query: String,
     val language: BookLanguage?,
     val series: Map<String, String>,
+    val summaries: Map<String, ShelfBookSummary>,
+    val bookSeconds: Map<String, Int>,
+    val customColumns: CustomColumnsState,
 ) {
     fun apply(): List<LibraryBook> {
         val filtered = books.filter { book ->
             (language == null || book.language == language) &&
-                (book.title.contains(query, true) || book.subtitle.contains(query, true) || series[book.id]?.contains(query, true) == true)
+                (query.isBlank() ||
+                    book.title.contains(query, true) ||
+                    book.subtitle.contains(query, true) ||
+                    series[book.id]?.contains(query, true) == true ||
+                    customColumns.matchesTextQuery(book.id, query))
         }
         return when (sort) {
             ShelfSort.Recent -> filtered
             ShelfSort.Title -> filtered.sortedBy { it.title }
-            ShelfSort.Coverage -> filtered.sortedByDescending { it.coverageValue() }
+            ShelfSort.Coverage -> filtered.sortedByDescending { summaries[it.id]?.coveragePercent ?: it.coverageValue() }
             ShelfSort.Progress -> filtered.sortedByDescending { it.progress }
+            ShelfSort.Characters -> filtered.sortedByDescending { summaries[it.id]?.totalCharacters?.toLong() ?: -1L }
+            ShelfSort.UnknownWords -> filtered.sortedBy { summaries[it.id]?.unknownUniqueWords?.toLong() ?: Long.MAX_VALUE }
+            ShelfSort.TimeRead -> filtered.sortedByDescending { bookSeconds[it.id] ?: 0 }
         }
     }
 }
@@ -273,16 +316,32 @@ private data class ShelfFilter(
 internal fun BookScreen(
     book: LibraryBook,
     series: String,
+    summary: ShelfBookSummary?,
+    readSeconds: Int,
+    customColumns: CustomColumnsState,
+    defaultReadMinCount: Int,
+    defaultReadPercent: Int,
     onSeries: (String) -> Unit,
     onAnalysis: () -> Unit,
     onRead: () -> Unit,
     onOptions: () -> Unit,
+    onPreviewMarkRead: (suspend (Int, Int) -> MarkReadPreview?)? = null,
+    onMarkRead: ((Int, Int) -> Unit)? = null,
+    onUnmarkRead: (() -> Unit)? = null,
+    onSetCustomValue: (String, String) -> Unit = { _, _ -> },
     onDelete: (() -> Unit)? = null,
 ) {
     val p = LocalYedu.current
     var editingSeries by rememberSaveable(book.id) { mutableStateOf(false) }
     var seriesDraft by rememberSaveable(book.id) { mutableStateOf("") }
+    var editingColumnId by rememberSaveable(book.id) { mutableStateOf<String?>(null) }
+    var columnDraft by rememberSaveable(book.id) { mutableStateOf("") }
     var confirmingDelete by rememberSaveable(book.id) { mutableStateOf(false) }
+    var markReadOpen by rememberSaveable(book.id) { mutableStateOf(false) }
+    var readMinCount by rememberSaveable(book.id) { mutableIntStateOf(defaultReadMinCount) }
+    var readPercent by rememberSaveable(book.id) { mutableIntStateOf(defaultReadPercent) }
+    val isMarkedRead = book.imported?.read == true
+
     LazyColumn(contentPadding = PaddingValues(22.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
         item {
             Row(horizontalArrangement = Arrangement.spacedBy(18.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -290,21 +349,63 @@ internal fun BookScreen(
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text(book.title, style = MaterialTheme.typography.displaySmall, fontFamily = FontFamily.Serif)
                     if (book.subtitle.isNotBlank()) Text(book.subtitle, color = p.muted)
-                    Text("${book.language.label} · ${book.format}", color = p.accentText)
+                    val meta = buildList {
+                        add(book.language.label)
+                        add(book.format)
+                        if (isMarkedRead) add("✓ Read")
+                    }.joinToString(" · ")
+                    Text(meta, color = p.accentText)
                 }
             }
         }
-        item { Button(onRead, Modifier.fillMaxWidth(), shape = RoundedCornerShape(12.dp)) { Text("Continue reading") } }
+        item {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(onRead, Modifier.fillMaxWidth(), shape = RoundedCornerShape(12.dp)) { Text("Continue reading") }
+                if (book.imported != null && onMarkRead != null && onUnmarkRead != null) {
+                    if (isMarkedRead) {
+                        OutlinedButton(
+                            onClick = onUnmarkRead,
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(12.dp),
+                        ) { Text("Marked as read ✓ · Undo") }
+                    } else {
+                        OutlinedButton(
+                            onClick = { markReadOpen = true },
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(12.dp),
+                        ) { Text("Mark as read (learn words)") }
+                    }
+                }
+            }
+        }
         item {
             SectionHeading("Overview", "Analysis", onAnalysis)
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                if (book.imported == null) Metric(book.coverage, "Vocabulary coverage", Modifier.weight(1f), p.tealText)
+                if (summary != null) {
+                    Metric("${summary.coveragePercent.roundToInt()}%", "Vocabulary coverage", Modifier.weight(1f), p.tealText)
+                } else if (book.imported == null) {
+                    Metric(book.coverage, "Vocabulary coverage", Modifier.weight(1f), p.tealText)
+                }
                 Metric("${book.progress}%", "Book progress", Modifier.weight(1f))
+            }
+            if (summary != null) {
+                Spacer(Modifier.height(10.dp))
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Metric(formatCompactCount(summary.totalCharacters.toLong()), "Characters", Modifier.weight(1f))
+                    Metric(formatCount(summary.unknownUniqueWords.toInt()), "Unknown words", Modifier.weight(1f))
+                    if (readSeconds > 0) {
+                        Metric(formatReadingDuration(readSeconds), "Time read", Modifier.weight(1f))
+                    }
+                }
             }
         }
         item {
             Box(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(p.mantle).padding(14.dp)) {
-                val detail = listOf("${book.chapters.size} chapters", book.duration).filter(String::isNotBlank).joinToString(" · ")
+                val detail = listOfNotNull(
+                    "${book.chapters.size} chapters",
+                    summary?.let { "${formatCount(it.uniqueCharacters.toInt())} unique chars · ${formatCount(it.uniqueWords.toInt())} unique words" },
+                    book.duration.takeIf(String::isNotBlank),
+                ).joinToString(" · ")
                 Text(detail, color = p.muted)
             }
         }
@@ -324,6 +425,50 @@ internal fun BookScreen(
                 }
             }
         }
+        if (customColumns.columns.isNotEmpty()) {
+            item { SectionHeading("Custom fields") }
+            items(customColumns.columns, key = { "col/${it.id}" }) { col ->
+                val current = customColumns.valueFor(book.id, col.id)
+                when (col.type) {
+                    CustomColumnType.YesNo -> {
+                        val selected = if (current.equals("yes", true)) "Yes" else if (current.equals("no", true)) "No" else "Unset"
+                        AnalysisChoices(col.name, listOf("Unset", "Yes", "No"), selected) { choice ->
+                            onSetCustomValue(col.id, if (choice == "Unset") "" else choice.lowercase())
+                        }
+                    }
+                    CustomColumnType.Rating -> {
+                        val options = listOf("None", "1★", "2★", "3★", "4★", "5★")
+                        val selected = current.toIntOrNull()?.coerceIn(1, 5)?.let { "${it}★" } ?: "None"
+                        AnalysisChoices(col.name, options, selected) { choice ->
+                            onSetCustomValue(col.id, choice.removeSuffix("★").takeIf { it != "None" }.orEmpty())
+                        }
+                    }
+                    CustomColumnType.Text, CustomColumnType.Number, CustomColumnType.Date -> {
+                        if (editingColumnId == col.id) {
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                AnalysisSearch(
+                                    if (col.type == CustomColumnType.Date) "${col.name} (YYYY-MM-DD)" else col.name,
+                                    columnDraft,
+                                    { columnDraft = it },
+                                )
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Button(onClick = {
+                                        onSetCustomValue(col.id, columnDraft.trim())
+                                        editingColumnId = null
+                                    }) { Text("Save") }
+                                    TextButton(onClick = { editingColumnId = null }) { Text("Cancel") }
+                                }
+                            }
+                        } else {
+                            ActionRow(col.name, current.ifBlank { "Set ${col.type.label.lowercase()}" }) {
+                                columnDraft = current
+                                editingColumnId = col.id
+                            }
+                        }
+                    }
+                }
+            }
+        }
         book.imported?.let { imported ->
             item { ActionRow("Reading options", imported.filename, Glyph.Settings, onClick = onOptions) }
             if (onDelete != null) {
@@ -336,6 +481,50 @@ internal fun BookScreen(
             }
         }
     }
+
+    if (markReadOpen && onPreviewMarkRead != null && onMarkRead != null) {
+        val preview by produceState<MarkReadPreview?>(null, book.id, readMinCount, readPercent) {
+            value = onPreviewMarkRead(readPercent, readMinCount)
+        }
+        AlertDialog(
+            onDismissRequest = { markReadOpen = false },
+            title = { Text("Mark “${book.title}” as read") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text("Words met frequently in this book will be added to your learned-from-reading vocabulary.", color = p.muted)
+                    AnalysisChoices("Met at least", listOf("5×", "10×", "15×", "20×"), "${readMinCount}×") {
+                        readMinCount = it.removeSuffix("×").toIntOrNull() ?: 10
+                    }
+                    AnalysisChoices("Share retained", listOf("80%", "90%", "100%"), "$readPercent%") {
+                        readPercent = it.removeSuffix("%").toIntOrNull() ?: 90
+                    }
+                    val currentPreview = preview
+                    if (currentPreview == null) {
+                        Text("Calculating words learned…", color = p.muted)
+                    } else {
+                        Text(
+                            "${formatCount(currentPreview.newlyLearnedCount.toInt())} new words will be learned (${formatCount(currentPreview.selectedWords.size)} of ${formatCount(currentPreview.totalEligible.toInt())} frequent words selected).",
+                            color = p.tealText,
+                            style = MaterialTheme.typography.bodyMedium,
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    enabled = preview != null,
+                    onClick = {
+                        markReadOpen = false
+                        onMarkRead(readPercent, readMinCount)
+                    },
+                ) { Text("Mark read") }
+            },
+            dismissButton = {
+                TextButton(onClick = { markReadOpen = false }) { Text("Cancel") }
+            },
+        )
+    }
+
     if (confirmingDelete && onDelete != null) {
         AlertDialog(
             onDismissRequest = { confirmingDelete = false },

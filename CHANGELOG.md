@@ -1,5 +1,13 @@
 # Changelog
 
+## [2026.12.07.00] - 2026-12-07
+
+### Added
+
+- **Android shelf analysis cache, stat columns, and custom columns.** Imported books are now analyzed in the background into compressed per-book profiles so Library rows, sorting, and Book details show live vocabulary coverage, character counts, unique/unknown word counts, and per-book reading time. Add your own **Text**, **Number**, **Yes / No**, **Rating ★**, and **Date** custom columns in **Library tools**, edit them on any book's detail screen, and search across custom text columns.
+- **Android Mark as read & words learned from reading.** Mark any imported book as read from its details screen to record the frequent words it taught you (plus words met across two or more read books), inspect them by source book in **Vocabulary → Learned**, and take back or restore individual words.
+- **Android real Collection report and Reading Path.** **Library tools → Collection** now aggregates real Chinese and Korean shelf totals (characters, unique characters, total/unique words, coverage, and top unknown words) and exports real statistics in collection PNGs. **Library tools → Reading path** now plans real imported books in both **Learn while reading** and **Study before each book** modes with ranked study words and UTF-8 `.tsv` study-list export.
+
 ## [2026.12.06.07] - 2026-12-06
 
 ### Changed
