@@ -233,7 +233,6 @@ private fun YeduApp(
     val shelfColumns = offlineLibrary.shelfPrefs.columns
     var largeShelf by rememberSaveable { mutableStateOf(false) }
     var series by rememberSaveable { mutableStateOf<Map<String, String>>(hashMapOf()) }
-    var catalogueImports by rememberSaveable { mutableStateOf<List<String>>(arrayListOf()) }
     var activityFromCollection by rememberSaveable { mutableStateOf(false) }
     var shelfFromSettings by rememberSaveable { mutableStateOf(false) }
     var settingsGroup by rememberSaveable { mutableStateOf(SettingsGroup.Reader) }
@@ -257,10 +256,10 @@ private fun YeduApp(
             }
         }
     }
-    val fixtureLibrary = remember(library, catalogueImports, fixtureBooks) {
-        library.books + importedCatalogueBooks(catalogueImports) + fixtureBooks
+    val fixtureLibrary = remember(library, fixtureBooks) {
+        library.books + fixtureBooks
     }
-    val includeSamples = showSampleBooks || importedBooks.isEmpty() || largeShelf || catalogueImports.isNotEmpty()
+    val includeSamples = showSampleBooks || importedBooks.isEmpty() || largeShelf
     val visibleLibrary = remember(library, fixtureLibrary, importedBooks, includeSamples, recentBooks, offlineLibrary.places) {
         val allBooks = if (includeSamples) importedBooks + fixtureLibrary else importedBooks
         val byId = allBooks.associateBy { it.id }
@@ -393,6 +392,7 @@ private fun YeduApp(
                     cachedLookup = offlineLibrary::cachedLookup,
                     lookupWord = offlineLibrary::lookupWord,
                     loadChapterSpokenSentences = offlineLibrary::loadChapterSpokenSentences,
+                    loadNativeChapterAudio = offlineLibrary::loadNativeChapterAudio,
                     initialReadAloudSpeed = offlineLibrary.readAloudConfig.playbackSpeed,
                     )
                 }
@@ -551,10 +551,10 @@ private fun YeduApp(
                                             series = allSeries,
                                             onOpenBook = openBook,
                                         )
-                                        LibraryTool.Catalogues -> CataloguePreview(
-                                            catalogueImports.toSet(),
-                                            { catalogueImports = ArrayList(catalogueImports + it.id) },
-                                            openBook,
+                                        LibraryTool.Catalogues -> CataloguesScreen(
+                                            offlineLibrary = offlineLibrary,
+                                            visibleBooks = visibleLibrary.books,
+                                            onOpenBook = openBook,
                                         )
                                         LibraryTool.Audio -> BookAudioScreen(
                                             offlineLibrary = offlineLibrary,

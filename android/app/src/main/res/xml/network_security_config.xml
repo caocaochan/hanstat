@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<network-security-config>
+    <base-config cleartextTrafficPermitted="false" />
+    <!-- Verified SHA-256 publisher mirror for 두루책방 (see-art.org) EPUB editions. -->
+    <domain-config cleartextTrafficPermitted="true">
+        <domain includeSubdomains="false">xn--hu1b40go5ck8x.com</domain>
+    </domain-config>
+</network-security-config>

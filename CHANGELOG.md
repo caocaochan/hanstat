@@ -1,5 +1,12 @@
 # Changelog
 
+## [2026.12.07.02] - 2026-12-07
+
+### Added
+
+- **Android live catalogues (DuChinese, Slow Chinese, and 두루책방).** Browse and import readings directly on Android from **Settings → Catalogues** or **Library tools → Catalogues**: 1,966 DuChinese stories, courses, and articles (with optional device-local email/password or session-cookie sign-in, Traditional Chinese conversion, English sentence translations, and native narration downloads), 204 Slow Chinese podcast transcripts with synced audio overlays, and all 124 SHA-256-verified 두루책방 Korean picture books with embedded narration. Re-importing or updating an edition preserves your reading position.
+- **Android native EPUB 3 SMIL and DuChinese chapter narration.** Read aloud now prioritizes embedded EPUB 3 SMIL Media Overlays (두루책방, Slow Chinese, and standard narrated EPUB 3 books) and DuChinese timed chapter MP3s through gapless Media3 playback, with live sentence highlighting, instant intra-chapter seeking, and automatic page and chapter progression.
+
 ## [2026.12.07.01] - 2026-12-07
 
 ### Added

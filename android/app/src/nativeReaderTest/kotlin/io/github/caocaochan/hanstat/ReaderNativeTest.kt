@@ -1,11 +1,13 @@
 package io.github.caocaochan.hanstat
 
+import android.content.Context
 import android.content.ContextWrapper
 import android.net.Uri
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import io.github.caocaochan.hanstat.readerbridge.BookAnalysisSession
 import io.github.caocaochan.hanstat.readerbridge.CurriculumKind
+import io.github.caocaochan.hanstat.readerbridge.DuChineseChapterInput
 import io.github.caocaochan.hanstat.readerbridge.ReaderBook
 import io.github.caocaochan.hanstat.readerbridge.ReadingPathBookInput
 import io.github.caocaochan.hanstat.readerbridge.SourcePosition
@@ -15,15 +17,21 @@ import io.github.caocaochan.hanstat.readerbridge.VocabMatcher
 import io.github.caocaochan.hanstat.readerbridge.WordKnowledgeStatus
 import io.github.caocaochan.hanstat.readerbridge.azureClipFilename
 import io.github.caocaochan.hanstat.readerbridge.buildAndSaveBookProfile
+import io.github.caocaochan.hanstat.readerbridge.buildDuchineseEpub
+import io.github.caocaochan.hanstat.readerbridge.buildSlowChineseEpub
+import io.github.caocaochan.hanstat.readerbridge.chapterNativeNarration
 import io.github.caocaochan.hanstat.readerbridge.chapterSpokenSentences
 import io.github.caocaochan.hanstat.readerbridge.computeAcrossBooksLearned
 import io.github.caocaochan.hanstat.readerbridge.computeCollectionReport
 import io.github.caocaochan.hanstat.readerbridge.computeReadingPath
 import io.github.caocaochan.hanstat.readerbridge.curriculumLevelMetas
+import io.github.caocaochan.hanstat.readerbridge.duruCatalogueEntries
 import io.github.caocaochan.hanstat.readerbridge.exportHbook
 import io.github.caocaochan.hanstat.readerbridge.importHbook
 import io.github.caocaochan.hanstat.readerbridge.inspectHbook
 import io.github.caocaochan.hanstat.readerbridge.parseImportedWordList
+import io.github.caocaochan.hanstat.readerbridge.parseSlowChineseArchive
+import io.github.caocaochan.hanstat.readerbridge.parseSlowChineseTranscript
 import io.github.caocaochan.hanstat.readerbridge.pinyinToneSpans
 import io.github.caocaochan.hanstat.readerbridge.previewMarkRead
 import io.github.caocaochan.hanstat.readerbridge.readingPathStepStudyTsv
@@ -1453,6 +1461,168 @@ class ReaderNativeTest {
                 baseContext.deleteSharedPreferences(prefsName)
             }
         } finally {
+            tempRoot.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun stage4bCataloguesAndNativeNarration() {
+        val baseContext = InstrumentationRegistry.getInstrumentation().targetContext
+        val tempRoot = File(cacheDir, "stage4b-catalogues-${UUID.randomUUID()}").apply { mkdirs() }
+        val isolated = object : ContextWrapper(baseContext) {
+            override fun getApplicationContext(): Context = this
+            override fun getFilesDir(): File = File(tempRoot, "files").apply { mkdirs() }
+            override fun getCacheDir(): File = File(tempRoot, "cache").apply { mkdirs() }
+        }
+        val duPrefsName = "duchinese_test_${System.nanoTime()}"
+        val audioPrefsName = "read_aloud_4b_${System.nanoTime()}"
+        try {
+            // 1. 두루책방 verified catalogue loads all 124 editions with valid SHA-256 checksums.
+            val duru = duruCatalogueEntries()
+            assertEquals(124, duru.size)
+            assertTrue(duru.all { it.tier in 1u..6u && it.sha256.length == 64 && it.bytes > 0uL })
+
+            // 2. Slow Chinese archive + transcript parsing + EPUB 3 build.
+            val archiveHtml = """
+                <div class="post-container"><ul class="posts">
+                  <li><a href="https://kitchenknif.github.io/SlowChinese/history-and-tradition/001-duan-wu-jie.html">1 端午节</a></li>
+                </ul></div>
+            """.trimIndent()
+            val episodes = parseSlowChineseArchive(archiveHtml)
+            assertEquals(1, episodes.size)
+            assertEquals("history-and-tradition/001-duan-wu-jie.html", episodes[0].path)
+
+            val epHtml = """
+                <html><head><meta name="author" content="Andrew"/></head><body>
+                <article class="post-container">
+                  <h1>1 端午节</h1>
+                  <p>大家好，我是Andrew。</p>
+                  <p>今天我们来聊聊端午节。</p>
+                  <div class="post-date">April 1, 2009</div>
+                </article></body></html>
+            """.trimIndent()
+            val transcript = parseSlowChineseTranscript(epHtml)
+            assertTrue(transcript.paragraphs.any { it.contains("端午节") })
+            val slowEpub = File(tempRoot, "slow.epub")
+            buildSlowChineseEpub(
+                path = episodes[0].path,
+                title = episodes[0].title,
+                author = transcript.author,
+                modified = transcript.modified,
+                paragraphs = transcript.paragraphs,
+                audioUrl = transcript.audioUrl,
+                audioBytes = "FAKE_SC_MP3".toByteArray(),
+                destPath = slowEpub.absolutePath,
+            )
+            ReaderBook.open(slowEpub.absolutePath, TextEncoding.AUTO, TextLanguage.AUTO).use { reader ->
+                assertEquals(1u, reader.info().chapterCount)
+                val smilDir = File(tempRoot, "smil_out").apply { mkdirs() }
+                val native = chapterNativeNarration(reader, 0u, null, smilDir.absolutePath)
+                assertNotNull("Slow Chinese EPUB with audio must expose SMIL narration", native)
+                assertEquals("EPUB narration", native!!.label)
+                assertTrue(native.clips.isNotEmpty())
+                assertTrue(File(native.clips[0].audioPath).isFile)
+            }
+
+            // 3. DuChinese published catalogue, form token, article JSON, EPUB build & native timing alignment.
+            val publishedJson = """
+                {
+                  "format": 1,
+                  "fetched": 1765000000,
+                  "courses": [
+                    {
+                      "id": 42,
+                      "title": "雾渡",
+                      "description": "A ferry story",
+                      "group": "short_stories",
+                      "levels": ["intermediate"],
+                      "lesson_count": 3,
+                      "placeholder_count": 0,
+                      "lessons_url": "/lessons/courses/42/lessons.json"
+                    }
+                  ],
+                  "articles": [
+                    {
+                      "id": "T039",
+                      "title": "街角书店",
+                      "free": true,
+                      "has_course": false,
+                      "canonical_url": "https://duchinese.net/lessons/T039",
+                      "level": "elementary",
+                      "synopsis": "A corner bookshop"
+                    }
+                  ]
+                }
+            """.trimIndent()
+            val (fetched, courses) = CataloguesStore.parsePublishedDuCatalogue(publishedJson)
+            assertEquals(1765000000L, fetched)
+            assertEquals(2, courses.size)
+            assertEquals(DuChineseLevel.Intermediate, courses[0].level)
+            assertEquals("T039", courses[1].articleLessonId)
+
+            val tokenHtml = """<form action="/accounts/sign_in"><input name="authenticity_token" value="tok&amp;123&#x2F;abc"/></form>"""
+            assertEquals("tok&123/abc", CataloguesStore.extractFormToken(tokenHtml))
+
+            val articleHtml = """<script>window.lesson = {"id":"T039","title":"街角书店","free":true,"crd_url":"https://static.duchinese.net/a.crd","audio_url":"https://static.duchinese.net/a.mp3"};</script>"""
+            val parsedArticle = CataloguesStore.parseDuArticleLesson(articleHtml, "T039")
+            assertNotNull(parsedArticle)
+            assertTrue(parsedArticle!!.readable && parsedArticle.hasAudio)
+
+            val crdBytes = """
+                {
+                  "version": "2",
+                  "words": [
+                    {"hanzi": "渡口", "tc_hanzi": "渡口", "pinyin": "du4 kou3"},
+                    {"hanzi": "起雾", "tc_hanzi": "起霧", "pinyin": "qi3 wu4"},
+                    {"hanzi": "了。", "tc_hanzi": "了。", "pinyin": "le5"},
+                    {"hanzi": "小船", "tc_hanzi": "小船", "pinyin": "xiao3 chuan2"},
+                    {"hanzi": "回来", "tc_hanzi": "回來", "pinyin": "hui2 lai2"},
+                    {"hanzi": "了。", "tc_hanzi": "了。", "pinyin": "le5"}
+                  ],
+                  "syllable_times": [0.2, 0.6, 1.0, 1.4, 1.8, 2.5, 2.9, 3.3, 3.7, 4.1, 4.6],
+                  "sentence_indices": [3],
+                  "sentence_translations": ["Fog rose at the ferry.", "The boat returned."]
+                }
+            """.trimIndent().toByteArray(Charsets.UTF_8)
+
+            val duEpub = File(tempRoot, "duchinese.epub")
+            val built = buildDuchineseEpub(
+                courseId = 42uL,
+                title = "雾渡",
+                description = "A ferry story",
+                sourceUrl = "https://duchinese.net/lessons/courses/42",
+                traditional = false,
+                translations = false,
+                modified = "2026-12-07",
+                coverBytes = null,
+                chapters = listOf(DuChineseChapterInput("4201", "第一章", crdBytes)),
+                destPath = duEpub.absolutePath,
+            )
+            assertEquals(1u, built)
+
+            val audioStore = BookAudioStore(isolated, audioPrefsName)
+            val bookId = "a".repeat(64)
+            val tmpMp3 = File(tempRoot, "ch0.mp3").apply { writeBytes("FAKE_DU_MP3_BYTES".toByteArray()) }
+            audioStore.saveNativeChapterAudio(bookId, 0, tmpMp3, crdBytes)
+            ReaderBook.open(duEpub.absolutePath, TextEncoding.AUTO, TextLanguage.AUTO).use { reader ->
+                val duNative = audioStore.nativeChapterNarration(reader, 0, bookId)
+                assertNotNull("DuChinese native narration must resolve", duNative)
+                assertEquals("DuChinese audio", duNative!!.label)
+                val first = duNative.clips.first { it.text.contains("渡口起雾") }
+                val second = duNative.clips.first { it.text.contains("小船回来") }
+                assertEquals(200uL, first.beginMs)
+                assertEquals(2500uL, second.beginMs)
+            }
+
+            // 4. Edition tracking persists cleanly.
+            val catStore = CataloguesStore(isolated, duPrefsName)
+            catStore.recordEdition("duchinese:42:simp", CatalogueEditionRecord(bookId, 123456L, 1, true))
+            val loadedEditions = catStore.loadEditions()
+            assertEquals(bookId, loadedEditions["duchinese:42:simp"]?.bookId)
+            assertTrue(loadedEditions["duchinese:42:simp"]?.hasAudio == true)
+        } finally {
+            baseContext.deleteSharedPreferences(duPrefsName)
+            baseContext.deleteSharedPreferences(audioPrefsName)
             tempRoot.deleteRecursively()
         }
     }

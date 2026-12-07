@@ -75,6 +75,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import io.github.caocaochan.hanstat.readerbridge.HighlightSpan
+import io.github.caocaochan.hanstat.readerbridge.NativeChapterAudio
 import io.github.caocaochan.hanstat.readerbridge.SourcePosition
 import io.github.caocaochan.hanstat.readerbridge.SpokenSentence
 import io.github.caocaochan.hanstat.readerbridge.WordKnowledgeStatus
@@ -148,6 +149,7 @@ internal fun ReaderScreen(
     cachedLookup: (String) -> List<DictionaryLookupGroup>? = { null },
     lookupWord: suspend (String) -> List<DictionaryLookupGroup> = { emptyList() },
     loadChapterSpokenSentences: suspend (ImportedBook, Int) -> List<SpokenSentence> = { _, _ -> emptyList() },
+    loadNativeChapterAudio: suspend (ImportedBook, Int) -> NativeChapterAudio? = { _, _ -> null },
     initialReadAloudSpeed: Float = 1.0f,
 ) {
     val p = LocalYedu.current
@@ -307,11 +309,35 @@ internal fun ReaderScreen(
     fun startLiveReadAloud(targetChapter: Int, targetOffset: Int) {
         val imported = book.imported ?: return
         audioScope.launch {
+            val speed = if (liveAudioActive) liveAudio.speed else initialReadAloudSpeed
+            val onEnd: (Int) -> Unit = { finishedSpine ->
+                val nextSpine = finishedSpine + 1
+                if (nextSpine < book.chapters.size) {
+                    startLiveReadAloud(nextSpine, 0)
+                } else {
+                    ReadAloudEngine.stop()
+                }
+            }
+            val nativeAudio = loadNativeChapterAudio(imported, targetChapter)
+            if (nativeAudio != null && nativeAudio.clips.isNotEmpty()) {
+                val startClipIdx = nativeAudio.clips.indexOfFirst { targetOffset < it.utf16End.toInt() }.let { idx ->
+                    if (idx >= 0) idx else (nativeAudio.clips.lastIndex).coerceAtLeast(0)
+                }
+                ReadAloudEngine.startNativeChapter(
+                    context = context,
+                    book = imported,
+                    spine = targetChapter,
+                    nativeAudio = nativeAudio,
+                    startClipIndex = startClipIdx,
+                    speed = speed,
+                    onChapterEnd = onEnd,
+                )
+                return@launch
+            }
             val chapSentences = loadChapterSpokenSentences(imported, targetChapter)
             val startIdx = chapSentences.indexOfFirst { targetOffset < it.utf16End.toInt() }.let { idx ->
                 if (idx >= 0) idx else (chapSentences.lastIndex).coerceAtLeast(0)
             }
-            val speed = if (liveAudioActive) liveAudio.speed else initialReadAloudSpeed
             ReadAloudEngine.startChapter(
                 context = context,
                 book = imported,
@@ -319,14 +345,7 @@ internal fun ReaderScreen(
                 chapterSentences = chapSentences,
                 startIndex = startIdx,
                 speed = speed,
-                onChapterEnd = { finishedSpine ->
-                    val nextSpine = finishedSpine + 1
-                    if (nextSpine < book.chapters.size) {
-                        startLiveReadAloud(nextSpine, 0)
-                    } else {
-                        ReadAloudEngine.stop()
-                    }
-                },
+                onChapterEnd = onEnd,
             )
         }
     }
@@ -734,7 +753,7 @@ internal fun ReaderScreen(
                         move(ReaderPosition(targetSpine, targetOffset))
                     }
                 } else {
-                    if (targetOffset < liveScroll.topOffset || targetOffset > liveScroll.bottomOffset) {
+                    if (targetOffset < liveScroll.topOffset || liveAudio.utf16End > liveScroll.bottomOffset) {
                         move(ReaderPosition(targetSpine, targetOffset))
                     }
                 }

@@ -13,13 +13,16 @@ import io.github.caocaochan.hanstat.readerbridge.BookAnalysisSession
 import io.github.caocaochan.hanstat.readerbridge.BookAudioSummary
 import io.github.caocaochan.hanstat.readerbridge.CollectionReport
 import io.github.caocaochan.hanstat.readerbridge.CurriculumKind
+import io.github.caocaochan.hanstat.readerbridge.DuruEditionEntry
 import io.github.caocaochan.hanstat.readerbridge.HighlightSpan
 import io.github.caocaochan.hanstat.readerbridge.KnownWordEntry
 import io.github.caocaochan.hanstat.readerbridge.MarkReadPreview
+import io.github.caocaochan.hanstat.readerbridge.NativeChapterAudio
 import io.github.caocaochan.hanstat.readerbridge.ReaderException
 import io.github.caocaochan.hanstat.readerbridge.ReadingPathBookInput
 import io.github.caocaochan.hanstat.readerbridge.ReadingPathResult
 import io.github.caocaochan.hanstat.readerbridge.ShelfBookSummary
+import io.github.caocaochan.hanstat.readerbridge.SlowChineseEpisodeEntry
 import io.github.caocaochan.hanstat.readerbridge.SourcePosition
 import io.github.caocaochan.hanstat.readerbridge.SpokenSentence
 import io.github.caocaochan.hanstat.readerbridge.VocabMatcher
@@ -51,6 +54,7 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
     private val ankiStore = AnkiDroidStore(application)
     private val libraryMetaStore = LibraryMetadataStore(application)
     private val audioStore = BookAudioStore(application)
+    private val cataloguesStore = CataloguesStore(application)
     private val analysisCacheDir = File(application.filesDir, "analysis_cache")
     private val resolver = application.contentResolver
     private val sessionLock = Any()
@@ -98,6 +102,10 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
         private set
     var audioVersion by mutableIntStateOf(0)
         private set
+    var catalogueEditions by mutableStateOf<Map<String, CatalogueEditionRecord>>(emptyMap())
+        private set
+    var duChineseAccount by mutableStateOf(cataloguesStore.accountState())
+        private set
     var pendingImport by mutableStateOf<PendingImport?>(null)
         private set
     var working by mutableStateOf<String?>(null)
@@ -122,7 +130,8 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
                 val cols = libraryMetaStore.loadCustomColumns()
                 val secs = stats.allBookSeconds()
                 val summaries = loadCachedSummariesInternal(books, matcher)
-                InitPayload(books, places, today, dicts, vocab, ankiState, matcher, prefs, cols, secs, summaries)
+                val editions = cataloguesStore.loadEditions()
+                InitPayload(books, places, today, dicts, vocab, ankiState, matcher, prefs, cols, secs, summaries, editions)
             }
             this.books = loaded.books
             this.places = loaded.places
@@ -134,6 +143,7 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
             this.customColumns = loaded.cols
             this.bookSeconds = loaded.secs
             this.shelfSummaries = loaded.summaries
+            this.catalogueEditions = loaded.editions
             synchronized(vocabLock) { matcherInstance = loaded.matcher }
             vocabVersion++
             ready = true
@@ -531,6 +541,176 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
         runCatching {
             book.open().use { reader -> audioStore.chapterSentences(reader, spine, book.id, preferredProfileId) }
         }.getOrDefault(emptyList())
+    }
+
+    suspend fun loadNativeChapterAudio(book: ImportedBook, spine: Int): NativeChapterAudio? =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val reader = openSession(book).reader
+                audioStore.nativeChapterNarration(reader, spine, book.id)
+            }.getOrNull()
+        }
+
+    fun duruEntries(): List<DuruEditionEntry> = cataloguesStore.loadDuruEntries()
+
+    fun cachedSlowChinese(): List<SlowChineseEpisodeEntry> = cataloguesStore.loadCachedSlowChinese()
+
+    suspend fun fetchSlowChinese(): List<SlowChineseEpisodeEntry> = withContext(Dispatchers.IO) {
+        cataloguesStore.fetchSlowChineseArchive()
+    }
+
+    fun cachedDuChinese(): Pair<Long, List<DuChineseCourse>>? = cataloguesStore.loadCachedDuChinese()
+
+    suspend fun fetchDuChinese(): Pair<Long, List<DuChineseCourse>> = withContext(Dispatchers.IO) {
+        cataloguesStore.fetchDuChineseCatalogue()
+    }
+
+    suspend fun signInDuChinesePassword(email: String, password: String): DuChineseAccountState =
+        withContext(Dispatchers.IO) {
+            val state = cataloguesStore.signInDuChineseWithPassword(email, password)
+            withContext(Dispatchers.Main) { duChineseAccount = state }
+            state
+        }
+
+    suspend fun signInDuChineseCookie(cookie: String): DuChineseAccountState =
+        withContext(Dispatchers.IO) {
+            val state = cataloguesStore.signInDuChineseWithCookie(cookie)
+            withContext(Dispatchers.Main) { duChineseAccount = state }
+            state
+        }
+
+    suspend fun verifyDuChineseAccount(): Boolean = withContext(Dispatchers.IO) {
+        val ok = cataloguesStore.checkDuChineseSession()
+        val state = cataloguesStore.accountState()
+        withContext(Dispatchers.Main) { duChineseAccount = state }
+        ok
+    }
+
+    fun signOutDuChinese() {
+        cataloguesStore.signOutDuChinese()
+        duChineseAccount = cataloguesStore.accountState()
+    }
+
+    suspend fun importDuruEdition(
+        entry: DuruEditionEntry,
+        onProgress: (String) -> Unit,
+    ): ImportedBook = withContext(Dispatchers.IO) {
+        val staged = cataloguesStore.downloadDuruEdition(entry) { msg ->
+            viewModelScope.launch(Dispatchers.Main) { onProgress(msg) }
+        }
+        finalizeCatalogueImport(
+            catalogueKey = "duru:${entry.id}",
+            epubFile = staged,
+            filename = entry.filename,
+            expectedId = entry.sha256,
+            hasAudio = true,
+        )
+    }
+
+    suspend fun importSlowChineseEpisode(
+        episode: SlowChineseEpisodeEntry,
+        includeAudio: Boolean,
+        onProgress: (String) -> Unit,
+    ): Pair<ImportedBook, SlowChineseDownloadResult> = withContext(Dispatchers.IO) {
+        val result = cataloguesStore.downloadSlowChineseEpisode(episode, includeAudio) { msg ->
+            viewModelScope.launch(Dispatchers.Main) { onProgress(msg) }
+        }
+        val book = finalizeCatalogueImport(
+            catalogueKey = "slow_chinese:${episode.path}",
+            epubFile = result.epubFile,
+            filename = result.filename,
+            expectedId = null,
+            hasAudio = result.hasAudio,
+        )
+        book to result
+    }
+
+    suspend fun importDuChineseCourse(
+        course: DuChineseCourse,
+        traditional: Boolean,
+        includeTranslations: Boolean,
+        includeAudio: Boolean,
+        onProgress: (String) -> Unit,
+    ): Pair<ImportedBook, DuChineseDownloadResult> = withContext(Dispatchers.IO) {
+        val result = cataloguesStore.downloadDuChineseCourse(
+            course = course,
+            traditional = traditional,
+            includeTranslations = includeTranslations,
+            includeAudio = includeAudio,
+        ) { msg ->
+            viewModelScope.launch(Dispatchers.Main) { onProgress(msg) }
+        }
+        val book = finalizeCatalogueImport(
+            catalogueKey = course.catalogueKey(traditional),
+            epubFile = result.epubFile,
+            filename = result.filename,
+            expectedId = null,
+            hasAudio = result.nativeChapters.isNotEmpty(),
+            afterBookImported = { importedBook ->
+                result.nativeChapters.forEach { (spine, pair) ->
+                    audioStore.saveNativeChapterAudio(importedBook.id, spine, pair.first, pair.second)
+                }
+            },
+        )
+        book to result
+    }
+
+    private suspend fun finalizeCatalogueImport(
+        catalogueKey: String,
+        epubFile: File,
+        filename: String,
+        expectedId: String?,
+        hasAudio: Boolean,
+        afterBookImported: ((ImportedBook) -> Unit)? = null,
+    ): ImportedBook {
+        val book = try {
+            storage.addFile(epubFile, filename, expectedId)
+        } finally {
+            epubFile.delete()
+        }
+        afterBookImported?.invoke(book)
+
+        // Carry over reading position from any previous edition of the same catalogue entry.
+        val previousRecord = cataloguesStore.loadEditions()[catalogueKey]
+        val carriedPlace = if (previousRecord != null && previousRecord.bookId != book.id) {
+            val prevBook = withContext(Dispatchers.Main) { books.firstOrNull { it.id == previousRecord.bookId } }
+            val prevPlace = prevBook?.let { storage.place(it) }
+            if (prevPlace != null && storage.place(book) == null && book.chapterCount > 0) {
+                val clampedSpine = prevPlace.position.spine.toInt().coerceIn(0, book.chapterCount - 1).toUInt()
+                val clampedSource = if (clampedSpine == prevPlace.position.spine) prevPlace.position.source else 0u
+                val carried = ImportedPlace(
+                    position = SourcePosition(clampedSpine, clampedSource),
+                    progress = prevPlace.progress,
+                    openedAt = prevPlace.openedAt,
+                    revision = newPlaceRevision(),
+                    base = null,
+                )
+                storage.savePlace(book, carried, commit = true)
+                carried
+            } else {
+                null
+            }
+        } else {
+            null
+        }
+
+        val updatedEditions = cataloguesStore.recordEdition(
+            catalogueKey,
+            CatalogueEditionRecord(
+                bookId = book.id,
+                updatedAt = System.currentTimeMillis(),
+                chapterCount = book.chapterCount,
+                hasAudio = hasAudio,
+            ),
+        )
+        withContext(Dispatchers.Main) {
+            if (books.none { it.id == book.id }) books = books + book
+            if (carriedPlace != null) places = places + (book.id to carriedPlace)
+            catalogueEditions = updatedEditions
+            if (hasAudio) audioVersion++
+        }
+        viewModelScope.launch { ensureBookProfile(book) }
+        return book
     }
 
     suspend fun importHbookUri(uri: Uri): Result<String> = withContext(Dispatchers.IO) {
@@ -1498,6 +1678,7 @@ private data class InitPayload(
     val cols: CustomColumnsState,
     val secs: Map<String, Int>,
     val summaries: Map<String, ShelfBookSummary>,
+    val editions: Map<String, CatalogueEditionRecord>,
 )
 
 private data class Quad<A, B, C, D>(val a: A, val b: B, val c: C, val d: D)

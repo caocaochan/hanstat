@@ -1,0 +1,695 @@
+package io.github.caocaochan.hanstat
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.unit.dp
+import io.github.caocaochan.hanstat.readerbridge.DuruEditionEntry
+import io.github.caocaochan.hanstat.readerbridge.SlowChineseEpisodeEntry
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
+
+private enum class LiveCatalogueSource(val label: String) {
+    DuChinese("DuChinese"),
+    SlowChinese("Slow Chinese"),
+    Duru("두루책방"),
+}
+
+@Composable
+internal fun CataloguesScreen(
+    offlineLibrary: OfflineLibraryModel,
+    visibleBooks: List<LibraryBook>,
+    onOpenBook: (LibraryBook) -> Unit,
+) {
+    val p = LocalYedu.current
+    val scope = rememberCoroutineScope()
+    var source by rememberSaveable { mutableStateOf(LiveCatalogueSource.DuChinese) }
+    var query by rememberSaveable { mutableStateOf("") }
+
+    // DuChinese options & state
+    var duLevelFilter by rememberSaveable { mutableStateOf("All") }
+    var duTraditional by rememberSaveable { mutableStateOf(false) }
+    var duTranslations by rememberSaveable { mutableStateOf(false) }
+    var duIncludeAudio by rememberSaveable { mutableStateOf(true) }
+    var duCourses by remember { mutableStateOf(offlineLibrary.cachedDuChinese()?.second.orEmpty()) }
+    var duLoading by remember { mutableStateOf(false) }
+    var duError by remember { mutableStateOf<String?>(null) }
+    var showDuSignIn by rememberSaveable { mutableStateOf(false) }
+
+    // Slow Chinese options & state
+    var slowIncludeAudio by rememberSaveable { mutableStateOf(true) }
+    var slowEpisodes by remember { mutableStateOf(offlineLibrary.cachedSlowChinese()) }
+    var slowLoading by remember { mutableStateOf(false) }
+    var slowError by remember { mutableStateOf<String?>(null) }
+
+    // 두루책방 state (bundled verified catalogue of 124 Korean editions)
+    var duruTierFilter by rememberSaveable { mutableIntStateOf(0) }
+    val duruEntries = remember { offlineLibrary.duruEntries() }
+
+    // Shared active download state
+    var activeJob by remember { mutableStateOf<Job?>(null) }
+    var activeKey by remember { mutableStateOf<String?>(null) }
+    var progressLabel by remember { mutableStateOf<String?>(null) }
+    var statusMessage by remember { mutableStateOf<String?>(null) }
+    var statusFailed by remember { mutableStateOf(false) }
+
+    val editions = offlineLibrary.catalogueEditions
+    val booksById = remember(visibleBooks) { visibleBooks.associateBy { it.id } }
+    val importedIds = remember(offlineLibrary.books) { offlineLibrary.books.map { it.id }.toSet() }
+    val duAccount = offlineLibrary.duChineseAccount
+
+    fun refreshDuChinese() {
+        if (duLoading) return
+        duLoading = true
+        duError = null
+        scope.launch {
+            try {
+                val (_, list) = offlineLibrary.fetchDuChinese()
+                duCourses = list
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (err: Exception) {
+                duError = err.localizedMessage ?: "Could not load the DuChinese catalogue."
+            } finally {
+                duLoading = false
+            }
+        }
+    }
+
+    fun refreshSlowChinese() {
+        if (slowLoading) return
+        slowLoading = true
+        slowError = null
+        scope.launch {
+            try {
+                slowEpisodes = offlineLibrary.fetchSlowChinese()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (err: Exception) {
+                slowError = err.localizedMessage ?: "Could not load the Slow Chinese archive."
+            } finally {
+                slowLoading = false
+            }
+        }
+    }
+
+    LaunchedEffect(source) {
+        when (source) {
+            LiveCatalogueSource.DuChinese -> if (duCourses.isEmpty() && !duLoading) refreshDuChinese()
+            LiveCatalogueSource.SlowChinese -> if (slowEpisodes.isEmpty() && !slowLoading) refreshSlowChinese()
+            LiveCatalogueSource.Duru -> Unit
+        }
+    }
+
+    fun startImport(key: String, initialLabel: String, work: suspend ((String) -> Unit) -> String) {
+        if (activeJob != null) return
+        activeKey = key
+        progressLabel = initialLabel
+        statusMessage = null
+        statusFailed = false
+        activeJob = scope.launch {
+            try {
+                val doneMessage = work { msg -> progressLabel = msg }
+                statusMessage = doneMessage
+                statusFailed = false
+            } catch (_: CancellationException) {
+                statusMessage = "Import cancelled."
+                statusFailed = false
+            } catch (err: Exception) {
+                statusMessage = err.localizedMessage ?: "Catalogue import failed."
+                statusFailed = true
+            } finally {
+                activeJob = null
+                activeKey = null
+                progressLabel = null
+            }
+        }
+    }
+
+    fun openImportedById(bookId: String) {
+        val found = booksById[bookId]
+            ?: offlineLibrary.books.firstOrNull { it.id == bookId }?.libraryEntry(
+                progress = offlineLibrary.places[bookId]?.progress ?: 0,
+                summary = offlineLibrary.shelfSummaries[bookId],
+            )
+        if (found != null) onOpenBook(found)
+    }
+
+    val cleanQuery = query.trim()
+
+    val filteredDu = remember(duCourses, cleanQuery, duLevelFilter) {
+        duCourses.filter { c ->
+            val levelMatch = duLevelFilter == "All" || c.level.label.equals(duLevelFilter, ignoreCase = true)
+            val queryMatch = cleanQuery.isEmpty() ||
+                c.title.contains(cleanQuery, ignoreCase = true) ||
+                c.description.contains(cleanQuery, ignoreCase = true) ||
+                c.groupLabel.contains(cleanQuery, ignoreCase = true)
+            levelMatch && queryMatch
+        }
+    }
+
+    val filteredSlow = remember(slowEpisodes, cleanQuery) {
+        slowEpisodes.filter { ep ->
+            cleanQuery.isEmpty() ||
+                ep.title.contains(cleanQuery, ignoreCase = true) ||
+                ep.path.contains(cleanQuery, ignoreCase = true)
+        }
+    }
+
+    val filteredDuru = remember(duruEntries, cleanQuery, duruTierFilter) {
+        duruEntries.filter { entry ->
+            val tierMatch = duruTierFilter == 0 || entry.tier.toInt() == duruTierFilter
+            val queryMatch = cleanQuery.isEmpty() ||
+                entry.title.contains(cleanQuery, ignoreCase = true) ||
+                entry.credits.contains(cleanQuery, ignoreCase = true)
+            tierMatch && queryMatch
+        }
+    }
+
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(22.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        item(key = "header") {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                    LiveCatalogueSource.entries.forEach { option ->
+                        FilterChip(
+                            selected = source == option,
+                            onClick = {
+                                source = option
+                                query = ""
+                                statusMessage = null
+                            },
+                            label = { Text(option.label) },
+                            enabled = activeJob == null,
+                        )
+                    }
+                }
+
+                AnalysisSearch(
+                    label = when (source) {
+                        LiveCatalogueSource.DuChinese -> "Search DuChinese (${duCourses.size})"
+                        LiveCatalogueSource.SlowChinese -> "Search Slow Chinese (${slowEpisodes.size})"
+                        LiveCatalogueSource.Duru -> "Search 두루책방 (${duruEntries.size})"
+                    },
+                    text = query,
+                    onChange = { query = it },
+                )
+
+                if (progressLabel != null) {
+                    Column(
+                        Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(p.mantle)
+                            .border(1.dp, p.border, RoundedCornerShape(12.dp))
+                            .padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(progressLabel.orEmpty(), style = MaterialTheme.typography.bodyMedium)
+                        LinearProgressIndicator(Modifier.fillMaxWidth())
+                        TextButton(onClick = { activeJob?.cancel() }) { Text("Cancel import") }
+                    }
+                }
+
+                statusMessage?.let { OperationStatus(it, failed = statusFailed) }
+
+                when (source) {
+                    LiveCatalogueSource.DuChinese -> {
+                        Row(
+                            Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(p.mantle)
+                                .border(1.dp, p.border.copy(alpha = 0.6f), RoundedCornerShape(12.dp))
+                                .padding(horizontal = 14.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Column(Modifier.weight(1f)) {
+                                Text(
+                                    if (duAccount.signedIn) "DuChinese account" else "DuChinese free & subscriber readings",
+                                    style = MaterialTheme.typography.titleSmall,
+                                )
+                                Text(
+                                    if (duAccount.signedIn) "Signed in as ${duAccount.email.ifBlank { "member" }}"
+                                    else "Free chapters work signed out; sign in to import subscriber chapters.",
+                                    color = p.muted,
+                                    style = MaterialTheme.typography.bodySmall,
+                                )
+                            }
+                            if (duAccount.signedIn) {
+                                TextButton(
+                                    enabled = activeJob == null,
+                                    onClick = { offlineLibrary.signOutDuChinese() },
+                                ) { Text("Sign out") }
+                            } else {
+                                OutlinedButton(
+                                    enabled = activeJob == null,
+                                    onClick = { showDuSignIn = true },
+                                ) { Text("Sign in") }
+                            }
+                        }
+
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            listOf("All", "Newbie", "Elementary", "Intermediate", "Upper intermediate", "Advanced", "Master")
+                                .forEach { level ->
+                                    FilterChip(
+                                        selected = duLevelFilter == level,
+                                        onClick = { duLevelFilter = level },
+                                        label = { Text(level) },
+                                    )
+                                }
+                        }
+
+                        AnalysisCheckRow(
+                            "Include native narration audio",
+                            "Downloads DuChinese MP3s with sentence-level timing",
+                            duIncludeAudio,
+                        ) { duIncludeAudio = it }
+                        AnalysisCheckRow(
+                            "Traditional Chinese",
+                            "Build EPUB with Traditional characters (繁體)",
+                            duTraditional,
+                        ) { duTraditional = it }
+                        AnalysisCheckRow(
+                            "Include English translations",
+                            "Append sentence translations under each paragraph",
+                            duTranslations,
+                        ) { duTranslations = it }
+
+                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                            OutlinedButton(
+                                enabled = !duLoading && activeJob == null,
+                                onClick = { refreshDuChinese() },
+                            ) { Text(if (duLoading) "Refreshing…" else "Refresh catalogue") }
+                            Text("${filteredDu.size} shown", color = p.muted, style = MaterialTheme.typography.bodySmall)
+                        }
+                        if (duLoading && duCourses.isEmpty()) LinearProgressIndicator(Modifier.fillMaxWidth())
+                        duError?.let { OperationStatus(it, failed = true) }
+                    }
+
+                    LiveCatalogueSource.SlowChinese -> {
+                        Text(
+                            "Cultural podcasts in slow Mandarin with transcripts and bundled sentence-level timing overlays.",
+                            color = p.muted,
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                        AnalysisCheckRow(
+                            "Include podcast audio (SMIL synced)",
+                            "Embeds the episode MP3 from archive.org for read-aloud highlighting",
+                            slowIncludeAudio,
+                        ) { slowIncludeAudio = it }
+                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                            OutlinedButton(
+                                enabled = !slowLoading && activeJob == null,
+                                onClick = { refreshSlowChinese() },
+                            ) { Text(if (slowLoading) "Refreshing…" else "Refresh archive") }
+                            Text("${filteredSlow.size} episodes", color = p.muted, style = MaterialTheme.typography.bodySmall)
+                        }
+                        if (slowLoading && slowEpisodes.isEmpty()) LinearProgressIndicator(Modifier.fillMaxWidth())
+                        slowError?.let { OperationStatus(it, failed = true) }
+                    }
+
+                    LiveCatalogueSource.Duru -> {
+                        Text(
+                            "124 verified Korean graded picture books (Enuma / 두루책방) with embedded Korean narration (EPUB 3 SMIL). Every download is SHA-256 verified.",
+                            color = p.muted,
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            FilterChip(
+                                selected = duruTierFilter == 0,
+                                onClick = { duruTierFilter = 0 },
+                                label = { Text("All levels") },
+                            )
+                            (1..6).forEach { tier ->
+                                FilterChip(
+                                    selected = duruTierFilter == tier,
+                                    onClick = { duruTierFilter = tier },
+                                    label = { Text("${tier}단계") },
+                                )
+                            }
+                        }
+                        Text("${filteredDuru.size} books", color = p.muted, style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+            }
+        }
+
+        when (source) {
+            LiveCatalogueSource.DuChinese -> {
+                if (filteredDu.isEmpty() && !duLoading) {
+                    item(key = "du-empty") { Text("No matching DuChinese readings.", color = p.muted) }
+                }
+                items(filteredDu.take(250), key = { "du-${it.id}" }) { course ->
+                    val editionKey = course.catalogueKey(duTraditional)
+                    val record = editions[editionKey]?.takeIf { it.bookId in importedIds }
+                    val isBusy = activeKey == editionKey
+                    DuChineseCourseRow(
+                        course = course,
+                        importedRecord = record,
+                        busy = isBusy,
+                        anyBusy = activeJob != null,
+                        onOpen = { record?.let { openImportedById(it.bookId) } },
+                        onImport = {
+                            startImport(editionKey, "Fetching ${course.title}…") { onProgress ->
+                                val (book, res) = offlineLibrary.importDuChineseCourse(
+                                    course = course,
+                                    traditional = duTraditional,
+                                    includeTranslations = duTranslations,
+                                    includeAudio = duIncludeAudio,
+                                    onProgress = onProgress,
+                                )
+                                val audioNote = if (res.nativeChapters.isNotEmpty()) {
+                                    " with ${res.nativeChapters.size} narrated chapter(s)"
+                                } else ""
+                                "Imported ${book.title} (${res.importedChapters}/${res.totalChapters} chapters$audioNote)."
+                            }
+                        },
+                    )
+                }
+            }
+
+            LiveCatalogueSource.SlowChinese -> {
+                if (filteredSlow.isEmpty() && !slowLoading) {
+                    item(key = "slow-empty") { Text("No matching Slow Chinese episodes.", color = p.muted) }
+                }
+                items(filteredSlow, key = { "slow-${it.path}" }) { episode ->
+                    val editionKey = "slow_chinese:${episode.path}"
+                    val record = editions[editionKey]?.takeIf { it.bookId in importedIds }
+                    val isBusy = activeKey == editionKey
+                    SlowChineseEpisodeRow(
+                        episode = episode,
+                        importedRecord = record,
+                        busy = isBusy,
+                        anyBusy = activeJob != null,
+                        onOpen = { record?.let { openImportedById(it.bookId) } },
+                        onImport = {
+                            startImport(editionKey, "Fetching ${episode.title}…") { onProgress ->
+                                val (book, res) = offlineLibrary.importSlowChineseEpisode(
+                                    episode = episode,
+                                    includeAudio = slowIncludeAudio,
+                                    onProgress = onProgress,
+                                )
+                                val detail = when {
+                                    res.hasAudio && res.hasExactTimings -> "with synced narration"
+                                    res.hasAudio -> "with podcast audio"
+                                    else -> "as transcript"
+                                }
+                                "Imported ${book.title} $detail."
+                            }
+                        },
+                    )
+                }
+            }
+
+            LiveCatalogueSource.Duru -> {
+                if (filteredDuru.isEmpty()) {
+                    item(key = "duru-empty") { Text("No matching 두루책방 books.", color = p.muted) }
+                }
+                items(filteredDuru, key = { "duru-${it.id}" }) { entry ->
+                    val editionKey = "duru:${entry.id}"
+                    val importedBookId = entry.sha256.takeIf { it in importedIds }
+                        ?: editions[editionKey]?.bookId?.takeIf { it in importedIds }
+                    val isBusy = activeKey == editionKey
+                    DuruEditionRow(
+                        entry = entry,
+                        isImported = importedBookId != null,
+                        busy = isBusy,
+                        anyBusy = activeJob != null,
+                        onOpen = { importedBookId?.let(::openImportedById) },
+                        onImport = {
+                            startImport(editionKey, "Downloading ${entry.title}…") { onProgress ->
+                                val book = offlineLibrary.importDuruEdition(entry, onProgress)
+                                "Imported ${book.title} (verified SHA-256, embedded Korean narration)."
+                            }
+                        },
+                    )
+                }
+            }
+        }
+    }
+
+    if (showDuSignIn) {
+        DuChineseSignInDialog(
+            offlineLibrary = offlineLibrary,
+            onDismiss = { showDuSignIn = false },
+            onSignedIn = { msg ->
+                showDuSignIn = false
+                statusMessage = msg
+                statusFailed = false
+            },
+        )
+    }
+}
+
+@Composable
+private fun DuChineseCourseRow(
+    course: DuChineseCourse,
+    importedRecord: CatalogueEditionRecord?,
+    busy: Boolean,
+    anyBusy: Boolean,
+    onOpen: () -> Unit,
+    onImport: () -> Unit,
+) {
+    val p = LocalYedu.current
+    val meta = buildList {
+        add(course.level.label)
+        add(course.groupLabel)
+        val chCount = course.lessonCount.coerceAtLeast(1)
+        add(if (chCount == 1) "1 chapter" else "$chCount chapters")
+        if (course.articleFree) add("Free")
+    }.joinToString(" · ")
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(p.mantle)
+            .border(1.dp, p.border.copy(alpha = 0.5f), RoundedCornerShape(12.dp))
+            .padding(14.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Text(course.title, style = MaterialTheme.typography.titleMedium)
+        Text(meta, color = p.muted, style = MaterialTheme.typography.bodySmall)
+        if (course.description.isNotBlank()) {
+            Text(course.description, color = p.muted, style = MaterialTheme.typography.bodySmall, maxLines = 3)
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (importedRecord != null) {
+                Button(enabled = !anyBusy, onClick = onOpen) { Text("Open book") }
+                OutlinedButton(enabled = !anyBusy, onClick = onImport) {
+                    Text(if (busy) "Updating…" else "Update edition")
+                }
+            } else {
+                Button(enabled = !anyBusy, onClick = onImport) {
+                    Text(if (busy) "Importing…" else "Import")
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SlowChineseEpisodeRow(
+    episode: SlowChineseEpisodeEntry,
+    importedRecord: CatalogueEditionRecord?,
+    busy: Boolean,
+    anyBusy: Boolean,
+    onOpen: () -> Unit,
+    onImport: () -> Unit,
+) {
+    val p = LocalYedu.current
+    val category = episode.path.substringBefore('/', "").replace('-', ' ')
+        .replaceFirstChar { it.uppercase() }
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(p.mantle)
+            .border(1.dp, p.border.copy(alpha = 0.5f), RoundedCornerShape(12.dp))
+            .padding(14.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Text(episode.title, style = MaterialTheme.typography.titleMedium)
+        if (category.isNotBlank()) {
+            Text(category, color = p.muted, style = MaterialTheme.typography.bodySmall)
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (importedRecord != null) {
+                Button(enabled = !anyBusy, onClick = onOpen) { Text("Open book") }
+                OutlinedButton(enabled = !anyBusy, onClick = onImport) {
+                    Text(if (busy) "Updating…" else "Re-import")
+                }
+            } else {
+                Button(enabled = !anyBusy, onClick = onImport) {
+                    Text(if (busy) "Importing…" else "Import")
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun DuruEditionRow(
+    entry: DuruEditionEntry,
+    isImported: Boolean,
+    busy: Boolean,
+    anyBusy: Boolean,
+    onOpen: () -> Unit,
+    onImport: () -> Unit,
+) {
+    val p = LocalYedu.current
+    val sizeMb = "%.1f MB".format(entry.bytes.toDouble() / (1024.0 * 1024.0))
+    val meta = buildList {
+        add("${entry.tier}단계")
+        add(sizeMb)
+        add("Narrated EPUB")
+    }.joinToString(" · ")
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(p.mantle)
+            .border(1.dp, p.border.copy(alpha = 0.5f), RoundedCornerShape(12.dp))
+            .padding(14.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Text(entry.title, style = MaterialTheme.typography.titleMedium)
+        Text(meta, color = p.muted, style = MaterialTheme.typography.bodySmall)
+        if (entry.credits.isNotBlank()) {
+            Text(entry.credits, color = p.muted, style = MaterialTheme.typography.bodySmall, maxLines = 2)
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (isImported) {
+                Button(enabled = !anyBusy, onClick = onOpen) { Text("Open book") }
+            } else {
+                Button(enabled = !anyBusy, onClick = onImport) {
+                    Text(if (busy) "Downloading…" else "Download")
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun DuChineseSignInDialog(
+    offlineLibrary: OfflineLibraryModel,
+    onDismiss: () -> Unit,
+    onSignedIn: (String) -> Unit,
+) {
+    val scope = rememberCoroutineScope()
+    var useCookie by rememberSaveable { mutableStateOf(false) }
+    var email by rememberSaveable { mutableStateOf("") }
+    var password by rememberSaveable { mutableStateOf("") }
+    var cookieText by rememberSaveable { mutableStateOf("") }
+    var busy by remember { mutableStateOf(false) }
+    var errText by remember { mutableStateOf<String?>(null) }
+
+    AlertDialog(
+        onDismissRequest = { if (!busy) onDismiss() },
+        title = { Text("Sign in to DuChinese") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilterChip(selected = !useCookie, onClick = { useCookie = false }, label = { Text("Email & password") })
+                    FilterChip(selected = useCookie, onClick = { useCookie = true }, label = { Text("Session cookie") })
+                }
+                if (!useCookie) {
+                    OutlinedTextField(
+                        value = email,
+                        onValueChange = { email = it },
+                        label = { Text("Email") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    OutlinedTextField(
+                        value = password,
+                        onValueChange = { password = it },
+                        label = { Text("Password") },
+                        singleLine = true,
+                        visualTransformation = PasswordVisualTransformation(),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                } else {
+                    OutlinedTextField(
+                        value = cookieText,
+                        onValueChange = { cookieText = it },
+                        label = { Text("_reader-server_session or Cookie header") },
+                        maxLines = 4,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+                Text(
+                    "Your session cookie stays on this device and is only sent to duchinese.net.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = LocalYedu.current.muted,
+                )
+                if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
+                errText?.let { OperationStatus(it, failed = true) }
+            }
+        },
+        confirmButton = {
+            Button(
+                enabled = !busy && (if (useCookie) cookieText.isNotBlank() else email.isNotBlank() && password.isNotBlank()),
+                onClick = {
+                    busy = true
+                    errText = null
+                    scope.launch {
+                        try {
+                            val state = if (useCookie) {
+                                offlineLibrary.signInDuChineseCookie(cookieText)
+                            } else {
+                                offlineLibrary.signInDuChinesePassword(email, password)
+                            }
+                            onSignedIn("Signed in to DuChinese (${state.email.ifBlank { "active session" }}).")
+                        } catch (e: Exception) {
+                            errText = e.localizedMessage ?: "Sign-in failed."
+                        } finally {
+                            busy = false
+                        }
+                    }
+                },
+            ) { Text("Sign in") }
+        },
+        dismissButton = {
+            TextButton(enabled = !busy, onClick = onDismiss) { Text("Cancel") }
+        },
+    )
+}

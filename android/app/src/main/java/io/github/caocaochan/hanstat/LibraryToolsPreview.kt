@@ -48,7 +48,6 @@ import java.io.IOException
 import kotlin.math.roundToInt
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -102,7 +101,7 @@ internal fun ShelfToolsPreview(
     PreviewPanel {
         ActionRow("Reading path", "Plan books and vocabulary study", Glyph.Open) { onOpen(LibraryTool.Path) }
         ActionRow("Collection", "Compare Chinese and Korean shelves", Glyph.Books) { onOpen(LibraryTool.Collection) }
-        ActionRow("Catalogues", "Preview · Browse sample readings", Glyph.Search) { onOpen(LibraryTool.Catalogues) }
+        ActionRow("Catalogues", "DuChinese, Slow Chinese and 두루책방", Glyph.Search) { onOpen(LibraryTool.Catalogues) }
         ActionRow("Book audio", "Import or export .hbook packages and offline audio", Glyph.Play) { onOpen(LibraryTool.Audio) }
         if (hasImportedBooks) {
             AnalysisCheckRow(
@@ -542,149 +541,6 @@ internal fun ReadingPathPreview(
 }
 
 internal fun LibraryBook.coverageValue(): Float = coverage.removeSuffix("%").toFloatOrNull() ?: 0f
-
-private enum class CatalogueSource(val label: String) {
-    DuChinese("DuChinese"), SlowChinese("Slow Chinese"), Duru("두루책방"),
-}
-
-internal data class CatalogueFixture(
-    val id: String,
-    val book: LibraryBook,
-    val premium: Boolean = false,
-)
-
-private val catalogues = mapOf(
-    CatalogueSource.DuChinese to listOf(
-        CatalogueFixture("du-bridge", catalogueBook("du-bridge", "桥边的早晨", "A morning by the bridge", "mist")),
-        CatalogueFixture("du-autumn", catalogueBook("du-autumn", "秋天的书店", "The bookshop in autumn", "garden"), premium = true),
-    ),
-    CatalogueSource.SlowChinese to listOf(
-        CatalogueFixture("slow-walk", catalogueBook("slow-walk", "雨后散步", "A walk after the rain", "mist")),
-    ),
-    CatalogueSource.Duru to listOf(
-        CatalogueFixture("duru-lamp", catalogueBook("duru-lamp", "등대의 불빛", "The lighthouse light", "sea")),
-    ),
-)
-
-private fun catalogueBook(id: String, title: String, subtitle: String, basis: String): LibraryBook {
-    val sample = PreviewLibrary.books.first { it.id == basis }
-    return sample.copy(
-        id = id, title = title, subtitle = subtitle, format = "EPUB", progress = 0,
-        duration = "Sample reading", chapters = sample.chapters.take(1),
-    )
-}
-
-internal fun importedCatalogueBooks(ids: Collection<String>): List<LibraryBook> =
-    catalogues.values.flatten().filter { it.id in ids }.map { it.book }
-
-@Composable
-internal fun CataloguePreview(
-    imported: Set<String>,
-    onImport: (CatalogueFixture) -> Unit,
-    onOpenBook: (LibraryBook) -> Unit,
-) {
-    val p = LocalYedu.current
-    var source by rememberSaveable { mutableStateOf(CatalogueSource.DuChinese) }
-    var query by rememberSaveable { mutableStateOf("") }
-    var account by rememberSaveable { mutableStateOf(false) }
-    var sessionExpired by rememberSaveable { mutableStateOf(false) }
-    var withAudio by rememberSaveable { mutableStateOf(true) }
-    var pending by rememberSaveable { mutableStateOf<String?>(null) }
-    var failedImport by rememberSaveable { mutableStateOf<String?>(null) }
-    var interruptImport by rememberSaveable { mutableStateOf(false) }
-    var result by rememberSaveable { mutableStateOf<String?>(null) }
-    var unavailable by rememberSaveable { mutableStateOf(false) }
-    val entries = catalogues.getValue(source)
-    val importing = entries.firstOrNull { it.id == pending }
-    val filtered = entries.filter { it.book.title.contains(query) || it.book.subtitle.contains(query, true) }
-    LaunchedEffect(importing) {
-        if (importing != null) {
-            delay(550)
-            if (interruptImport) {
-                failedImport = importing.id
-                interruptImport = false
-            } else {
-                onImport(importing)
-                val contents = if (withAudio) "with sample audio" else "as transcript only"
-                result = "${importing.book.title} added to your preview library $contents"
-            }
-            pending = null
-        }
-    }
-    PreviewPanel {
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-            CatalogueSource.entries.forEach { option ->
-                FilterChip(source == option, {
-                    source = option
-                    query = ""
-                    result = null
-                    unavailable = false
-                    failedImport = null
-                }, { Text(option.label) }, enabled = importing == null)
-            }
-        }
-        if (unavailable) {
-            SectionHeading("Catalogue unavailable")
-            Text("Sample connection failure", color = p.muted)
-            Button(onClick = { unavailable = false }) { Text("Retry catalogue") }
-        } else {
-            AnalysisSearch("Search catalogue", query, { query = it })
-            if (source == CatalogueSource.DuChinese) {
-                if (sessionExpired) OperationStatus("Sample account authorization expired", failed = true)
-                TextButton(onClick = {
-                    account = !account
-                    sessionExpired = false
-                }, enabled = importing == null) {
-                    Text(when {
-                        account -> "Disconnect sample account"
-                        sessionExpired -> "Reconnect sample account"
-                        else -> "Use sample account"
-                    })
-                }
-                if (account) TextButton(onClick = {
-                    account = false
-                    sessionExpired = true
-                }, enabled = importing == null) {
-                    Text("Preview expired account")
-                }
-            }
-            if (importing == null) AnalysisCheckRow("Include sample audio", null, withAudio) { withAudio = it }
-            result?.let { OperationStatus(it, failed = false) }
-            if (filtered.isEmpty()) Text("No matching readings", color = p.muted)
-            filtered.forEach { entry ->
-                Column(Modifier.fillMaxWidth().padding(vertical = 5.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text(entry.book.title, style = MaterialTheme.typography.titleMedium)
-                    Text(entry.book.subtitle, color = p.muted)
-                    Text(if (entry.premium && !account) "Sample account required" else "${entry.book.coverage} sample coverage", color = p.muted)
-                    if (entry.id in imported) {
-                        TextButton(onClick = { onOpenBook(entry.book) }) { Text("Open imported book") }
-                    } else {
-                        val retry = entry.id == failedImport
-                        if (retry) OperationStatus("Sample import interrupted", failed = true)
-                        Button(
-                            onClick = {
-                                pending = entry.id
-                                result = null
-                                failedImport = null
-                            },
-                            enabled = importing == null && (!entry.premium || account),
-                        ) { Text(when {
-                            pending == entry.id -> "Importing…"
-                            retry -> "Retry import"
-                            else -> "Import sample"
-                        }) }
-                    }
-                }
-                HorizontalDivider()
-            }
-            if (importing != null) TextButton(onClick = { pending = null }) { Text("Cancel import") }
-            else {
-                AnalysisCheckRow("Interrupt the next sample import", null, interruptImport) { interruptImport = it }
-                TextButton(onClick = { unavailable = true }) { Text("Preview unavailable catalogue") }
-            }
-        }
-    }
-}
 
 @Composable
 internal fun BookAudioScreen(

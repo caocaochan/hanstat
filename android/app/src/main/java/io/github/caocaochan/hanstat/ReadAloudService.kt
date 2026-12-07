@@ -21,6 +21,8 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
+import io.github.caocaochan.hanstat.readerbridge.NativeAudioClip
+import io.github.caocaochan.hanstat.readerbridge.NativeChapterAudio
 import io.github.caocaochan.hanstat.readerbridge.SpokenSentence
 import java.io.File
 import java.util.Locale
@@ -32,6 +34,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -168,6 +171,10 @@ internal object ReadAloudEngine {
     private var activeBook: ImportedBook? = null
     private var activeSpine: Int = 0
     private var sentences: List<SpokenSentence> = emptyList()
+    private var nativeClips: List<NativeAudioClip> = emptyList()
+    private var nativeSourceLabel: String = ""
+    private var nativeCurrentAudioPath: String? = null
+    private var nativeTickerJob: Job? = null
     private var activeConfig: ReadAloudConfig = ReadAloudConfig()
     private var preferredProfileId: String? = null
     private var loadJob: Job? = null
@@ -241,6 +248,10 @@ internal object ReadAloudEngine {
         activeBook = book
         activeSpine = spine
         sentences = chapterSentences
+        nativeClips = emptyList()
+        nativeSourceLabel = ""
+        nativeCurrentAudioPath = null
+        nativeTickerJob?.cancel()
         preferredProfileId = preferredProfile
         onChapterFinished = onChapterEnd
         pausedByLookup = false
@@ -260,6 +271,190 @@ internal object ReadAloudEngine {
         }
         val clamped = startIndex.coerceIn(0, chapterSentences.lastIndex)
         playSentenceAt(clamped, autoPlay = true)
+    }
+
+    fun startNativeChapter(
+        context: Context,
+        book: ImportedBook,
+        spine: Int,
+        nativeAudio: NativeChapterAudio,
+        startClipIndex: Int,
+        speed: Float,
+        onChapterEnd: ((Int) -> Unit)? = null,
+    ) {
+        val app = context.applicationContext
+        ensureInitialized(app)
+        runCatching { app.startService(Intent(app, ReadAloudService::class.java)) }
+
+        activeConfig = audioStore!!.loadConfig().copy(playbackSpeed = speed.coerceIn(0.5f, 2.5f))
+        audioStore!!.saveConfig(activeConfig)
+        activeBook = book
+        activeSpine = spine
+        sentences = emptyList()
+        nativeClips = nativeAudio.clips
+        nativeSourceLabel = nativeAudio.label
+        nativeCurrentAudioPath = null
+        loadJob?.cancel()
+        prefetchJob?.cancel()
+        nativeTickerJob?.cancel()
+        onChapterFinished = onChapterEnd
+        pausedByLookup = false
+
+        if (nativeClips.isEmpty()) {
+            _state.value = ReadAloudState(
+                active = true,
+                playing = false,
+                bookId = book.id,
+                bookTitle = book.title,
+                chapterTitle = book.chapterTitle(spine),
+                spine = spine,
+                speed = activeConfig.playbackSpeed,
+                error = "No synchronized clips found in this chapter.",
+            )
+            return
+        }
+        val clamped = startClipIndex.coerceIn(0, nativeClips.lastIndex)
+        playNativeClipAt(clamped, autoPlay = true)
+    }
+
+    private fun playNativeClipAt(index: Int, autoPlay: Boolean) {
+        val book = activeBook ?: return
+        val clip = nativeClips.getOrNull(index) ?: return
+        val exo = player ?: return
+
+        loadJob?.cancel()
+        prefetchJob?.cancel()
+        nativeTickerJob?.cancel()
+
+        val spine = activeSpine
+        val file = File(clip.audioPath)
+        if (!file.isFile || file.length() == 0L) {
+            _state.value = ReadAloudState(
+                active = true,
+                playing = false,
+                bookId = book.id,
+                bookTitle = book.title,
+                chapterTitle = book.chapterTitle(spine),
+                spine = spine,
+                sentenceIndex = index,
+                totalSentences = nativeClips.size,
+                utf16Start = clip.utf16Start.toInt(),
+                utf16End = clip.utf16End.toInt(),
+                sentenceText = clip.text,
+                speed = activeConfig.playbackSpeed,
+                sourceLabel = nativeSourceLabel,
+                error = "Audio file is missing for this chapter.",
+            )
+            return
+        }
+
+        _state.value = ReadAloudState(
+            active = true,
+            playing = autoPlay,
+            loading = false,
+            bookId = book.id,
+            bookTitle = book.title,
+            chapterTitle = book.chapterTitle(spine),
+            spine = spine,
+            sentenceIndex = index,
+            totalSentences = nativeClips.size,
+            utf16Start = clip.utf16Start.toInt(),
+            utf16End = clip.utf16End.toInt(),
+            sentenceText = clip.text,
+            speed = activeConfig.playbackSpeed,
+            sourceLabel = nativeSourceLabel,
+            error = null,
+        )
+
+        val sameFile = nativeCurrentAudioPath == clip.audioPath &&
+            exo.playbackState != Player.STATE_IDLE &&
+            exo.mediaItemCount > 0
+        if (sameFile) {
+            exo.seekTo(clip.beginMs.toLong())
+            exo.playbackParameters = PlaybackParameters(activeConfig.playbackSpeed)
+            exo.playWhenReady = autoPlay
+        } else {
+            val metadata = MediaMetadata.Builder()
+                .setTitle(book.title)
+                .setSubtitle(book.chapterTitle(spine))
+                .setArtist(nativeSourceLabel)
+                .build()
+            val item = MediaItem.Builder()
+                .setUri(Uri.fromFile(file))
+                .setMediaMetadata(metadata)
+                .build()
+            exo.stop()
+            exo.setMediaItem(item, clip.beginMs.toLong())
+            exo.playbackParameters = PlaybackParameters(activeConfig.playbackSpeed)
+            exo.prepare()
+            exo.playWhenReady = autoPlay
+            nativeCurrentAudioPath = clip.audioPath
+        }
+        startNativeTicker()
+    }
+
+    private fun startNativeTicker() {
+        nativeTickerJob?.cancel()
+        nativeTickerJob = scope.launch {
+            while (nativeClips.isNotEmpty() && _state.value.active) {
+                val exo = player ?: break
+                val path = nativeCurrentAudioPath
+                if (path != null && exo.isPlaying) {
+                    val posMs = exo.currentPosition
+                    val curIdx = _state.value.sentenceIndex.coerceIn(0, nativeClips.lastIndex)
+                    val curClip = nativeClips[curIdx]
+                    val curEnd = curClip.endMs?.toLong()
+
+                    // If this clip has an explicit end and the next clip is in a different audio file, switch now.
+                    val nextClip = nativeClips.getOrNull(curIdx + 1)
+                    if (curEnd != null && posMs >= curEnd && nextClip != null && nextClip.audioPath != path) {
+                        playNativeClipAt(curIdx + 1, autoPlay = true)
+                        return@launch
+                    }
+
+                    // If we've passed the explicit end of the final clip in the chapter, finish cleanly
+                    // (avoids playing a long podcast outro after the last transcript line).
+                    if (curEnd != null && nextClip == null && posMs >= curEnd + 350L) {
+                        finishChapter()
+                        return@launch
+                    }
+
+                    // Find the active clip in this audio file for the current playback position.
+                    var matchedIdx = curIdx
+                    for (i in nativeClips.indices) {
+                        val c = nativeClips[i]
+                        if (c.audioPath != path) continue
+                        val start = c.beginMs.toLong()
+                        val end = c.endMs?.toLong()
+                        if (posMs + 50L >= start && (end == null || posMs < end)) {
+                            matchedIdx = i
+                        }
+                    }
+                    if (matchedIdx != curIdx) {
+                        val matched = nativeClips[matchedIdx]
+                        _state.value = _state.value.copy(
+                            sentenceIndex = matchedIdx,
+                            utf16Start = matched.utf16Start.toInt(),
+                            utf16End = matched.utf16End.toInt(),
+                            sentenceText = matched.text,
+                        )
+                    }
+                }
+                delay(60L)
+            }
+        }
+    }
+
+    private fun finishChapter() {
+        val current = _state.value
+        val finishedSpine = current.spine
+        val callback = onChapterFinished
+        if (callback != null) {
+            callback(finishedSpine)
+        } else {
+            player?.pause()
+            _state.value = current.copy(playing = false)
+        }
     }
 
     fun playSentenceAt(index: Int, autoPlay: Boolean = true) {
@@ -395,17 +590,21 @@ internal object ReadAloudEngine {
     private fun advanceAfterSentenceEnd() {
         val current = _state.value
         if (!current.active) return
+        if (nativeClips.isNotEmpty()) {
+            val nextOtherFile = ((current.sentenceIndex + 1) until nativeClips.size)
+                .firstOrNull { nativeClips[it].audioPath != nativeCurrentAudioPath }
+            if (nextOtherFile != null) {
+                playNativeClipAt(nextOtherFile, autoPlay = true)
+            } else {
+                finishChapter()
+            }
+            return
+        }
         val next = current.sentenceIndex + 1
         if (next < sentences.size) {
             playSentenceAt(next, autoPlay = true)
         } else {
-            val finishedSpine = current.spine
-            val callback = onChapterFinished
-            if (callback != null) {
-                callback(finishedSpine)
-            } else {
-                _state.value = current.copy(playing = false)
-            }
+            finishChapter()
         }
     }
 
@@ -415,14 +614,16 @@ internal object ReadAloudEngine {
         if (!cur.active) return
         pausedByLookup = false
         if (cur.error != null) {
-            playSentenceAt(cur.sentenceIndex, autoPlay = true)
+            if (nativeClips.isNotEmpty()) playNativeClipAt(cur.sentenceIndex, autoPlay = true)
+            else playSentenceAt(cur.sentenceIndex, autoPlay = true)
             return
         }
         if (exo.isPlaying) {
             exo.pause()
         } else {
             if (exo.playbackState == Player.STATE_IDLE || exo.playbackState == Player.STATE_ENDED) {
-                playSentenceAt(cur.sentenceIndex, autoPlay = true)
+                if (nativeClips.isNotEmpty()) playNativeClipAt(cur.sentenceIndex, autoPlay = true)
+                else playSentenceAt(cur.sentenceIndex, autoPlay = true)
             } else {
                 exo.play()
             }
@@ -449,6 +650,12 @@ internal object ReadAloudEngine {
         val cur = _state.value
         if (!cur.active) return
         val next = cur.sentenceIndex + 1
+        if (nativeClips.isNotEmpty()) {
+            if (next < nativeClips.size) {
+                playNativeClipAt(next, autoPlay = cur.playing || cur.loading)
+            }
+            return
+        }
         if (next < sentences.size) {
             playSentenceAt(next, autoPlay = cur.playing || cur.loading)
         }
@@ -458,6 +665,10 @@ internal object ReadAloudEngine {
         val cur = _state.value
         if (!cur.active) return
         val prev = (cur.sentenceIndex - 1).coerceAtLeast(0)
+        if (nativeClips.isNotEmpty()) {
+            playNativeClipAt(prev, autoPlay = cur.playing || cur.loading)
+            return
+        }
         playSentenceAt(prev, autoPlay = cur.playing || cur.loading)
     }
 
@@ -474,6 +685,10 @@ internal object ReadAloudEngine {
     fun stop() {
         loadJob?.cancel()
         prefetchJob?.cancel()
+        nativeTickerJob?.cancel()
+        nativeClips = emptyList()
+        nativeSourceLabel = ""
+        nativeCurrentAudioPath = null
         pausedByLookup = false
         onChapterFinished = null
         player?.stop()

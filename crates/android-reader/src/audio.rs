@@ -2,6 +2,7 @@
 //! `xxh64` clip keying, and chapter audio coverage scanning for Android Media3 playback.
 
 use crate::{ReaderBook, ReaderError};
+use hanstat_reading_core::epub as core_epub;
 use hanstat_reading_core::tree::{self, Chapter, SheetCache};
 use hanstat_reading_core::xxh64::xxh64;
 use serde::{Deserialize, Serialize};
@@ -213,6 +214,22 @@ pub struct HbookImportResult {
     pub clip_count: u32,
     pub profile_count: u32,
     pub extracted_book_path: Option<String>,
+}
+
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct NativeAudioClip {
+    pub audio_path: String,
+    pub begin_ms: u64,
+    pub end_ms: Option<u64>,
+    pub utf16_start: u32,
+    pub utf16_end: u32,
+    pub text: String,
+}
+
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct NativeChapterAudio {
+    pub label: String,
+    pub clips: Vec<NativeAudioClip>,
 }
 
 // ---------------------------------------------------------------------------
@@ -898,6 +915,301 @@ pub fn export_hbook(
     Ok(clip_count)
 }
 
+// ---------------------------------------------------------------------------
+// Native EPUB 3 SMIL Media Overlay & DuChinese chapter narration
+// ---------------------------------------------------------------------------
+
+fn parse_smil_time_ms(value: &str) -> Option<u64> {
+    let value = value.trim().strip_prefix("npt=").unwrap_or(value.trim());
+    let seconds = if let Some(n) = value.strip_suffix("ms") {
+        n.parse::<f64>().ok()? / 1000.0
+    } else {
+        value
+            .strip_suffix('s')
+            .unwrap_or(value)
+            .split(':')
+            .try_fold(0.0, |sum, n| Some(sum * 60.0 + n.parse::<f64>().ok()?))?
+    };
+    (seconds.is_finite() && seconds >= 0.0).then_some((seconds * 1000.0).round() as u64)
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct NativeCrdTiming {
+    words: Vec<NativeCrdWord>,
+    syllable_times: Vec<serde_json::Value>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct NativeCrdWord {
+    hanzi: serde_json::Value,
+    tc_hanzi: Option<String>,
+    pinyin: serde_json::Value,
+}
+
+fn value_as_str(v: &serde_json::Value) -> String {
+    match v {
+        serde_json::Value::String(s) => s.clone(),
+        serde_json::Value::Number(n) => n.to_string(),
+        _ => String::new(),
+    }
+}
+
+fn build_duchinese_native_audio(
+    cached: &crate::CachedChapter,
+    traditional: bool,
+    mp3_path: &Path,
+    crd_path: &Path,
+) -> Option<NativeChapterAudio> {
+    let raw = fs::read(crd_path).ok()?;
+    let crd: NativeCrdTiming = serde_json::from_slice(&raw).ok()?;
+    let times: Vec<f64> = crd
+        .syllable_times
+        .iter()
+        .filter_map(|v| {
+            v.as_f64()
+                .or_else(|| v.as_str().and_then(|s| s.parse::<f64>().ok()))
+        })
+        .collect();
+    if times.is_empty() {
+        return None;
+    }
+
+    // Build non-whitespace char -> start timestamp (ms) timeline from .crd words & syllable_times.
+    let mut char_times: Vec<(char, u64)> = Vec::new();
+    let mut syl_cursor = 0usize;
+    for w in &crd.words {
+        let py = value_as_str(&w.pinyin);
+        let syls = py.split_whitespace().count();
+        let text = if traditional {
+            w.tc_hanzi
+                .as_deref()
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)
+                .unwrap_or_else(|| value_as_str(&w.hanzi))
+        } else {
+            value_as_str(&w.hanzi)
+        };
+        let non_ws: Vec<char> = text.chars().filter(|c| !c.is_whitespace()).collect();
+        let t_ms = times
+            .get(syl_cursor)
+            .or_else(|| times.last())
+            .copied()
+            .unwrap_or(0.0)
+            .max(0.0)
+            * 1000.0;
+        let t_ms = t_ms.round() as u64;
+        for c in non_ws {
+            char_times.push((c, t_ms));
+        }
+        syl_cursor = syl_cursor.saturating_add(syls);
+    }
+    if char_times.is_empty() {
+        return None;
+    }
+
+    let ranges = sentences_from_chapter(&cached.tree);
+    if ranges.is_empty() {
+        return None;
+    }
+    let mp3_str = mp3_path.to_string_lossy().into_owned();
+    let mut starts_ms: Vec<u64> = Vec::with_capacity(ranges.len());
+    let mut cursor = 0usize;
+    let total_dur_ms = (times.last().copied().unwrap_or(0.0).max(0.0) * 1000.0).round() as u64;
+
+    for range in &ranges {
+        let sent_non_ws: Vec<char> = cached.tree.chars[range.start as usize..range.end as usize]
+            .iter()
+            .copied()
+            .filter(|c| !c.is_whitespace() && *c != '\0')
+            .collect();
+        let probe: Vec<char> = sent_non_ws.iter().copied().take(4).collect();
+        let found = if !probe.is_empty() && cursor < char_times.len() {
+            char_times[cursor..]
+                .windows(probe.len())
+                .position(|win| win.iter().map(|(c, _)| *c).eq(probe.iter().copied()))
+                .map(|rel| cursor + rel)
+        } else {
+            None
+        };
+        let t_ms = if let Some(idx) = found {
+            cursor = (idx + sent_non_ws.len()).min(char_times.len());
+            char_times[idx].1
+        } else {
+            starts_ms.last().copied().unwrap_or(0)
+        };
+        starts_ms.push(t_ms);
+    }
+
+    let mut clips = Vec::with_capacity(ranges.len());
+    for (idx, range) in ranges.iter().enumerate() {
+        let begin_ms = starts_ms[idx];
+        let end_ms = starts_ms
+            .get(idx + 1)
+            .copied()
+            .filter(|&next| next > begin_ms)
+            .or_else(|| (total_dur_ms > begin_ms).then_some(total_dur_ms));
+        let utf16_start = cached.offsets.to_utf16(range.start).unwrap_or(0);
+        let utf16_end = cached.offsets.to_utf16(range.end).unwrap_or(utf16_start);
+        clips.push(NativeAudioClip {
+            audio_path: mp3_str.clone(),
+            begin_ms,
+            end_ms,
+            utf16_start,
+            utf16_end,
+            text: sentence_text(&cached.tree.chars, range),
+        });
+    }
+    Some(NativeChapterAudio {
+        label: "DuChinese audio".to_owned(),
+        clips,
+    })
+}
+
+#[uniffi::export]
+pub fn chapter_native_narration(
+    book: Arc<ReaderBook>,
+    spine: u32,
+    audio_dir: Option<String>,
+    extract_dir: String,
+) -> Option<NativeChapterAudio> {
+    let epub = book.epub_ref();
+    let page = epub.spine.get(spine as usize)?.clone();
+
+    // 1. EPUB 3 SMIL Media Overlay (두루책방, Slow Chinese, and standard EPUB 3 read-alouds).
+    if let Some(smil_path) = epub.overlays.get(&page).cloned()
+        && let Some(smil_text) = epub.read_text(&smil_path)
+        && let Some(page_html) = epub.read_text(&page)
+        && let Ok(timing_doc) = roxmltree::Document::parse(&smil_text)
+        && let Ok(markup_doc) =
+            roxmltree::Document::parse_with_options(&page_html, core_epub::xml_opts())
+    {
+        let base = core_epub::dir_of(&smil_path);
+        let out_dir = Path::new(&extract_dir);
+        let _ = fs::create_dir_all(out_dir);
+
+        let result = book
+            .with_chapter(spine, |_, cached| -> Option<NativeChapterAudio> {
+                let chars: Vec<(usize, char)> = cached
+                    .tree
+                    .chars
+                    .iter()
+                    .copied()
+                    .enumerate()
+                    .filter(|&(_, c)| c != '\0' && !c.is_whitespace())
+                    .collect();
+                let mut at = 0usize;
+                let mut clips = Vec::new();
+                let mut extracted_files: std::collections::HashMap<String, String> =
+                    std::collections::HashMap::new();
+
+                for par in timing_doc
+                    .descendants()
+                    .filter(|n| n.has_tag_name(("http://www.w3.org/ns/SMIL", "par")))
+                {
+                    let text_el = par.children().find(|n| n.tag_name().name() == "text")?;
+                    let (html_ref, id) = text_el.attribute("src")?.split_once('#')?;
+                    if core_epub::resolve(base, html_ref) != page {
+                        continue;
+                    }
+                    let element = markup_doc
+                        .descendants()
+                        .find(|n| n.attribute("id") == Some(id))?;
+                    let spoken: Vec<char> = element
+                        .descendants()
+                        .filter(|n| n.is_text())
+                        .filter_map(|n| n.text())
+                        .flat_map(str::chars)
+                        .filter(|c| !c.is_whitespace())
+                        .collect();
+                    if spoken.is_empty() {
+                        continue;
+                    }
+                    let rel = chars[at..]
+                        .windows(spoken.len())
+                        .position(|win| win.iter().map(|(_, c)| *c).eq(spoken.iter().copied()))?;
+                    let start_idx = at + rel;
+                    at = start_idx + spoken.len();
+                    let src_start = chars[start_idx].0 as u32;
+                    let src_end = (chars[at - 1].0 + 1) as u32;
+                    let utf16_start = cached.offsets.to_utf16(src_start).unwrap_or(0);
+                    let utf16_end = cached.offsets.to_utf16(src_end).unwrap_or(utf16_start);
+
+                    let audio_el = par.children().find(|n| n.tag_name().name() == "audio")?;
+                    let audio_rel = core_epub::resolve(base, audio_el.attribute("src")?);
+                    let local_path = match extracted_files.get(&audio_rel) {
+                        Some(p) => p.clone(),
+                        None => {
+                            let bytes = epub.read(&audio_rel)?;
+                            let key = xxh64(audio_rel.as_bytes(), 0);
+                            let ext = Path::new(&audio_rel)
+                                .extension()
+                                .and_then(|e| e.to_str())
+                                .unwrap_or("mp3");
+                            let target = out_dir.join(format!("smil_{key:016x}.{ext}"));
+                            if !target.is_file()
+                                || target.metadata().map(|m| m.len()).unwrap_or(0)
+                                    != bytes.len() as u64
+                            {
+                                fs::write(&target, &bytes).ok()?;
+                            }
+                            let p = target.to_string_lossy().into_owned();
+                            extracted_files.insert(audio_rel, p.clone());
+                            p
+                        }
+                    };
+                    let begin_ms = audio_el
+                        .attribute("clipBegin")
+                        .map_or(Some(0), parse_smil_time_ms)?;
+                    let end_ms = match audio_el.attribute("clipEnd") {
+                        Some(end) => Some(parse_smil_time_ms(end)?),
+                        None => None,
+                    };
+                    if end_ms.is_some_and(|e| e <= begin_ms) {
+                        continue;
+                    }
+                    clips.push(NativeAudioClip {
+                        audio_path: local_path,
+                        begin_ms,
+                        end_ms,
+                        utf16_start,
+                        utf16_end,
+                        text: sentence_text(&cached.tree.chars, &(src_start..src_end)),
+                    });
+                }
+                (!clips.is_empty()).then_some(NativeChapterAudio {
+                    label: "EPUB narration".to_owned(),
+                    clips,
+                })
+            })
+            .ok()
+            .flatten();
+
+        if result.is_some() {
+            return result;
+        }
+    }
+
+    // 2. DuChinese native chapter audio (`audio_dir/native/{spine}.{mp3,json}`).
+    if let Some(dir_str) = audio_dir {
+        let native_dir = Path::new(&dir_str).join("native");
+        let mp3 = native_dir.join(format!("{spine}.mp3"));
+        let crd = native_dir.join(format!("{spine}.json"));
+        if mp3.is_file() && crd.is_file() {
+            let traditional = book.info().traditional;
+            return book
+                .with_chapter(spine, |_, cached| {
+                    build_duchinese_native_audio(cached, traditional, &mp3, &crd)
+                })
+                .ok()
+                .flatten();
+        }
+    }
+
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1025,6 +1337,166 @@ mod tests {
         )
         .unwrap();
         assert!(resolved.iter().all(|s| s.clip_path.is_some()));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn native_narration_smil_and_duchinese_round_trip() {
+        let dir =
+            std::env::temp_dir().join(format!("yedu-native-audio-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+
+        // 1. Explicit EPUB 3 with SMIL Media Overlay (matches 두루책방 & Slow Chinese structure).
+        let smil_epub = dir.join("smil_book.epub");
+        {
+            let file = File::create(&smil_epub).unwrap();
+            let mut zip = ZipWriter::new(file);
+            let stored = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
+            let deflated =
+                SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
+            zip.start_file("mimetype", stored).unwrap();
+            zip.write_all(b"application/epub+zip").unwrap();
+            zip.start_file("META-INF/container.xml", deflated).unwrap();
+            zip.write_all(
+                br#"<?xml version="1.0" encoding="UTF-8"?>
+<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
+  <rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles>
+</container>"#,
+            )
+            .unwrap();
+            zip.start_file("OEBPS/content.opf", deflated).unwrap();
+            zip.write_all(
+                r#"<?xml version="1.0" encoding="UTF-8"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="uid">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+    <dc:identifier id="uid">smil-test</dc:identifier>
+    <dc:title>SMIL 测试</dc:title>
+    <dc:language>zh</dc:language>
+  </metadata>
+  <manifest>
+    <item id="c1" href="chapter1.xhtml" media-type="application/xhtml+xml" media-overlay="c1_smil"/>
+    <item id="c1_smil" href="chapter1.smil" media-type="application/smil+xml"/>
+    <item id="a1" href="audio/ch1.mp3" media-type="audio/mpeg"/>
+  </manifest>
+  <spine><itemref idref="c1"/></spine>
+</package>"#
+                    .as_bytes(),
+            )
+            .unwrap();
+            zip.start_file("OEBPS/chapter1.xhtml", deflated).unwrap();
+            zip.write_all(
+                r#"<?xml version="1.0" encoding="UTF-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml"><head><title>一</title></head><body>
+<p><span id="s1">江面起雾了。</span><span id="s2">渡口亮着灯。</span></p>
+</body></html>"#
+                    .as_bytes(),
+            )
+            .unwrap();
+            zip.start_file("OEBPS/chapter1.smil", deflated).unwrap();
+            zip.write_all(
+                br#"<?xml version="1.0" encoding="UTF-8"?>
+<smil xmlns="http://www.w3.org/ns/SMIL" version="3.0"><body><seq>
+  <par><text src="chapter1.xhtml#s1"/><audio src="audio/ch1.mp3" clipBegin="0:00:01.250" clipEnd="0:00:04.500"/></par>
+  <par><text src="chapter1.xhtml#s2"/><audio src="audio/ch1.mp3" clipBegin="4.5s" clipEnd="8200ms"/></par>
+</seq></body></smil>"#,
+            )
+            .unwrap();
+            zip.start_file("OEBPS/audio/ch1.mp3", stored).unwrap();
+            zip.write_all(b"FAKE_SMIL_MP3_DATA").unwrap();
+            zip.finish().unwrap();
+        }
+        let smil_book = ReaderBook::open(
+            smil_epub.to_string_lossy().into_owned(),
+            TextEncoding::Auto,
+            TextLanguage::Auto,
+        )
+        .unwrap();
+        let smil_extract = dir.join("smil_extract");
+        let smil_native = chapter_native_narration(
+            smil_book,
+            0,
+            None,
+            smil_extract.to_string_lossy().into_owned(),
+        )
+        .expect("SMIL narration should resolve");
+        assert_eq!(smil_native.label, "EPUB narration");
+        assert_eq!(smil_native.clips.len(), 2);
+        assert_eq!(smil_native.clips[0].begin_ms, 1250);
+        assert_eq!(smil_native.clips[0].end_ms, Some(4500));
+        assert_eq!(smil_native.clips[0].text, "江面起雾了。");
+        assert_eq!(smil_native.clips[1].begin_ms, 4500);
+        assert_eq!(smil_native.clips[1].end_ms, Some(8200));
+        assert_eq!(smil_native.clips[1].text, "渡口亮着灯。");
+        assert!(Path::new(&smil_native.clips[0].audio_path).is_file());
+
+        // 2. DuChinese EPUB + native/{spine}.{mp3,json} timing alignment (Simplified).
+        let crd = r#"{
+            "version": "2",
+            "words": [
+                {"hanzi": "渡口", "tc_hanzi": "渡口", "pinyin": "du4 kou3"},
+                {"hanzi": "起雾", "tc_hanzi": "起霧", "pinyin": "qi3 wu4"},
+                {"hanzi": "了。", "tc_hanzi": "了。", "pinyin": "le5"},
+                {"hanzi": "小船", "tc_hanzi": "小船", "pinyin": "xiao3 chuan2"},
+                {"hanzi": "回来", "tc_hanzi": "回來", "pinyin": "hui2 lai2"},
+                {"hanzi": "了。", "tc_hanzi": "了。", "pinyin": "le5"}
+            ],
+            "syllable_times": [0.2, 0.6, 1.0, 1.4, 1.8, 2.5, 2.9, 3.3, 3.7, 4.1, 4.6],
+            "sentence_indices": [3],
+            "sentence_translations": ["Fog rose at the ferry.", "The boat came back."]
+        }"#
+        .as_bytes();
+        let du_epub = dir.join("du.epub");
+        crate::catalogues::build_duchinese_epub(
+            77,
+            "雾渡".into(),
+            "Ferry".into(),
+            "https://duchinese.net/lessons/courses/77".into(),
+            false,
+            false,
+            "2026-12-07".into(),
+            None,
+            vec![crate::catalogues::DuChineseChapterInput {
+                lesson_id: "7701".into(),
+                label: "第一章".into(),
+                crd_json: crd.to_vec(),
+            }],
+            du_epub.to_string_lossy().into_owned(),
+        )
+        .unwrap();
+        let du_audio_dir = dir.join("du_audio");
+        fs::create_dir_all(du_audio_dir.join("native")).unwrap();
+        fs::write(du_audio_dir.join("native").join("0.mp3"), b"FAKE_DU_MP3").unwrap();
+        fs::write(du_audio_dir.join("native").join("0.json"), crd).unwrap();
+
+        let du_book = ReaderBook::open(
+            du_epub.to_string_lossy().into_owned(),
+            TextEncoding::Auto,
+            TextLanguage::Auto,
+        )
+        .unwrap();
+        let du_native = chapter_native_narration(
+            du_book,
+            0,
+            Some(du_audio_dir.to_string_lossy().into_owned()),
+            smil_extract.to_string_lossy().into_owned(),
+        )
+        .expect("DuChinese native narration should resolve");
+        assert_eq!(du_native.label, "DuChinese audio");
+        assert!(du_native.clips.len() >= 2);
+        let first_spoken = du_native
+            .clips
+            .iter()
+            .find(|c| c.text.contains("渡口起雾"))
+            .unwrap();
+        let second_spoken = du_native
+            .clips
+            .iter()
+            .find(|c| c.text.contains("小船回来"))
+            .unwrap();
+        assert_eq!(first_spoken.begin_ms, 200);
+        assert_eq!(second_spoken.begin_ms, 2500);
 
         let _ = fs::remove_dir_all(&dir);
     }

@@ -1,11 +1,18 @@
 mod audio;
+mod catalogues;
 mod dict;
 mod library;
 mod vocab;
 pub use audio::{
-    AudioProfileSummary, BookAudioSummary, HbookImportResult, HbookInspectInfo, SpokenSentence,
-    azure_clip_filename, chapter_spoken_sentences, export_hbook, import_hbook, inspect_hbook,
-    record_azure_profile, scan_book_audio,
+    AudioProfileSummary, BookAudioSummary, HbookImportResult, HbookInspectInfo, NativeAudioClip,
+    NativeChapterAudio, SpokenSentence, azure_clip_filename, chapter_native_narration,
+    chapter_spoken_sentences, export_hbook, import_hbook, inspect_hbook, record_azure_profile,
+    scan_book_audio,
+};
+pub use catalogues::{
+    DuChineseChapterInput, DuruEditionEntry, SlowChineseEpisodeEntry, SlowChineseTranscript,
+    build_duchinese_epub, build_slow_chinese_epub, duru_catalogue_entries,
+    parse_slow_chinese_archive, parse_slow_chinese_transcript,
 };
 pub use dict::{DictError, DictFreqBadge, DictInfo, DictLookupGroup, DictSense, DictionaryEngine};
 pub use library::{

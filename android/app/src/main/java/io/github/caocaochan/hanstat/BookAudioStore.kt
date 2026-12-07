@@ -5,9 +5,11 @@ import androidx.core.content.edit
 import io.github.caocaochan.hanstat.readerbridge.BookAudioSummary
 import io.github.caocaochan.hanstat.readerbridge.HbookImportResult
 import io.github.caocaochan.hanstat.readerbridge.HbookInspectInfo
+import io.github.caocaochan.hanstat.readerbridge.NativeChapterAudio
 import io.github.caocaochan.hanstat.readerbridge.ReaderBook
 import io.github.caocaochan.hanstat.readerbridge.SpokenSentence
 import io.github.caocaochan.hanstat.readerbridge.azureClipFilename
+import io.github.caocaochan.hanstat.readerbridge.chapterNativeNarration
 import io.github.caocaochan.hanstat.readerbridge.chapterSpokenSentences
 import io.github.caocaochan.hanstat.readerbridge.exportHbook
 import io.github.caocaochan.hanstat.readerbridge.importHbook
@@ -135,6 +137,33 @@ internal class BookAudioStore(context: Context, prefsName: String = "read_aloud"
         val dir = bookAudioDir(bookId)
         val audioDirPath = if (dir.isDirectory) dir.absolutePath else null
         return chapterSpokenSentences(reader, spine.toUInt(), audioDirPath, preferredProfileId)
+    }
+
+    fun nativeChapterNarration(
+        reader: ReaderBook,
+        spine: Int,
+        bookId: String,
+    ): NativeChapterAudio? {
+        val dir = bookAudioDir(bookId)
+        val audioDirPath = if (dir.isDirectory) dir.absolutePath else null
+        val extractDir = File(appContext.cacheDir, "smil_audio/$bookId").apply { mkdirs() }
+        return chapterNativeNarration(reader, spine.toUInt(), audioDirPath, extractDir.absolutePath)
+    }
+
+    fun saveNativeChapterAudio(
+        bookId: String,
+        spine: Int,
+        mp3File: File,
+        crdJson: ByteArray,
+    ) {
+        val nativeDir = File(bookAudioDir(bookId), "native").apply { mkdirs() }
+        val dstMp3 = File(nativeDir, "$spine.mp3")
+        val dstJson = File(nativeDir, "$spine.json")
+        if (!mp3File.renameTo(dstMp3)) {
+            mp3File.copyTo(dstMp3, overwrite = true)
+            mp3File.delete()
+        }
+        dstJson.writeBytes(crdJson)
     }
 
     fun azureClipFile(bookId: String, voice: String, rate: Int, text: String): File {
