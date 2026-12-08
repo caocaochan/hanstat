@@ -78,7 +78,7 @@ internal enum class Glyph(val code: String) {
     Play("\ue3d0"), Pause("\ue39e"), Bookmark("\ue0e4"), Today("\ue10a"),
     Close("\ue4f6"), Copy("\ue1cc"), Check("\ue182"), Info("\ue2ce"),
     Import("\ue256"), More("\ue1fe"), Layout("\ue546"), Export("\ueaf0"),
-    Stats("\ue150"), CheckCircle("\ue184"), Person("\ue4c2"),
+    Stats("\ue150"), CheckCircle("\ue184"), Person("\ue4c2"), Restart("\ue038"),
 }
 
 private val Phosphor = FontFamily(Font(R.font.phosphor))

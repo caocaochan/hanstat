@@ -2960,13 +2960,17 @@ impl Reader {
                     self.vn_replay_slide();
                 }
             }
-            // Read aloud: prev/next sentence, pause/resume.
+            // Read aloud: prev/next sentence, restart it, pause/resume.
             if self.tts.active() {
                 let back = self.shortcuts.consume(&ctx, RA::PrevSentence);
                 let fwd = self.shortcuts.consume(&ctx, RA::NextSentence);
+                let again = self.shortcuts.consume(&ctx, RA::RestartSentence);
                 let pause = self.shortcuts.consume(&ctx, RA::ToggleTts);
                 if back {
                     self.tts.step(-1);
+                }
+                if again {
+                    self.tts.step(0);
                 }
                 if fwd {
                     self.tts.step(1);

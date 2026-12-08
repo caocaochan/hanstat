@@ -259,6 +259,9 @@ pub struct ParagraphStyle {
     /// the reader's text size.
     pub inset_start: f32,
     pub inset_end: f32,
+    /// Shown but never counted (an author's note, `Block::uncounted`):
+    /// reading stats leave its letters out.
+    pub uncounted: bool,
 }
 
 /// A horizontal rule (`<hr>`).
@@ -572,6 +575,7 @@ struct BlockContext {
     inset_start: f32,
     inset_end: f32,
     line_height: f32,
+    uncounted: bool,
 }
 
 impl Default for BlockContext {
@@ -586,6 +590,7 @@ impl Default for BlockContext {
             inset_start: 0.0,
             inset_end: 0.0,
             line_height: 0.0,
+            uncounted: false,
         }
     }
 }
@@ -738,6 +743,7 @@ impl ChapterDetails {
             reader_gap: ctx.reader_gap,
             inset_start: ctx.inset_start,
             inset_end: ctx.inset_end,
+            uncounted: ctx.uncounted,
         });
     }
 
@@ -887,6 +893,7 @@ impl ChapterDetails {
                 parent.inset_end + base_len(style.margin[1]).max(0.0) + pad(1)
             },
             line_height,
+            uncounted: parent.uncounted || block.uncounted,
         };
         match &block.kind {
             BlockKind::Image(img) => self.image(img, offsets, false),

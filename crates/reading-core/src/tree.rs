@@ -76,6 +76,19 @@ pub struct Block {
     /// An HTML heading element (`h1`–`h6`).
     pub heading: bool,
     pub paragraph: bool,
+    /// Text shown but left out of every count ([`uncounted`]): reading
+    /// stats, chapter lengths, time left.
+    pub uncounted: bool,
+}
+
+/// The attribute that marks an element's text as not the book's own (a web
+/// novel author's note): shown, but never counted in lengths, reading
+/// stats or analysis.
+pub const UNCOUNTED_ATTR: &str = "data-yedu-uncounted";
+
+/// `el` carries [`UNCOUNTED_ATTR`].
+pub fn uncounted(el: &scraper::node::Element) -> bool {
+    el.attr(UNCOUNTED_ATTR).is_some()
 }
 
 /// Where a link goes.
@@ -115,6 +128,9 @@ pub struct Chapter {
     /// Character ranges in [`Chapter::chars`] belonging to DuChinese sentence
     /// translations (excluded from read-aloud / TTS whether blurred or revealed).
     pub spoiler_ranges: Vec<std::ops::Range<u32>>,
+    /// Character ranges in [`Chapter::chars`] of [`Block::uncounted`] blocks,
+    /// in order: their letters are never counted ([`Chapter::counts_at`]).
+    pub uncounted_ranges: Vec<std::ops::Range<u32>>,
     /// Korean sentence ranges in the original chapter, prepared off the UI thread.
     pub korean_sentences: Option<Vec<std::ops::Range<u32>>>,
     /// A chapter of a Korean book: [`Chapter::counts`] Hangul syllables.
@@ -125,6 +141,12 @@ impl Chapter {
     /// `c` is a letter reading stats count in this chapter ([`counted`]).
     pub fn counts(&self, c: char) -> bool {
         counted(self.korean, c)
+    }
+
+    /// `c` at `src` in [`Chapter::chars`] counts: a counted letter outside
+    /// the [`Chapter::uncounted_ranges`].
+    pub fn counts_at(&self, src: u32, c: char) -> bool {
+        self.counts(c) && !in_ranges(&self.uncounted_ranges, src)
     }
 
     /// Convert a legacy desktop text offset to a source position. Its page
@@ -164,6 +186,12 @@ impl Chapter {
             .collect();
         Some(excerpt.trim().to_owned())
     }
+}
+
+/// `at` lies in one of `ranges` (sorted, not overlapping).
+pub fn in_ranges(ranges: &[std::ops::Range<u32>], at: u32) -> bool {
+    let i = ranges.partition_point(|r| r.end <= at);
+    ranges.get(i).is_some_and(|r| r.start <= at)
 }
 
 /// A letter reading stats count: a Hangul syllable in a Korean book, a
@@ -326,6 +354,7 @@ pub fn build_doc(doc: &scraper::Html, ua: &RuleSet, author: &RuleSet, source: So
         anchors: Vec::new(),
         cands: Vec::new(),
         root_font: 1.0,
+        uncounted: 0,
     };
     let html = doc.root_element();
     let top = match &b.source {
@@ -346,6 +375,7 @@ pub fn build_doc(doc: &scraper::Html, ua: &RuleSet, author: &RuleSet, source: So
         spoiler: None,
         heading: false,
         paragraph: false,
+        uncounted: false,
     };
     if let Some(body) = html
         .children()
@@ -363,16 +393,22 @@ pub fn build_doc(doc: &scraper::Html, ua: &RuleSet, author: &RuleSet, source: So
     }
     let mut chars = Vec::new();
     let mut spoiler_ranges = Vec::new();
+    let mut uncounted_ranges = Vec::new();
     let mut source_anchors = HashMap::new();
     index_text(
         &mut root,
         &mut chars,
-        false,
+        Inside::default(),
         &mut spoiler_ranges,
+        &mut uncounted_ranges,
         &mut source_anchors,
     );
     let korean = b.korean();
-    let han_len = chars.iter().filter(|&&c| counted(korean, c)).count() as u32;
+    let han_len = chars
+        .iter()
+        .enumerate()
+        .filter(|&(i, &c)| counted(korean, c) && !in_ranges(&uncounted_ranges, i as u32))
+        .count() as u32;
     Chapter {
         styles: b.styles,
         root,
@@ -383,9 +419,17 @@ pub fn build_doc(doc: &scraper::Html, ua: &RuleSet, author: &RuleSet, source: So
         source_anchors,
         chars,
         spoiler_ranges,
+        uncounted_ranges,
         korean_sentences: None,
         korean,
     }
+}
+
+/// Enclosing blocks that mark their text, for [`index_text`].
+#[derive(Clone, Copy, Default)]
+struct Inside {
+    spoiler: bool,
+    uncounted: bool,
 }
 
 /// Number the text runs in layout order and collect their characters, with
@@ -393,18 +437,29 @@ pub fn build_doc(doc: &scraper::Html, ua: &RuleSet, author: &RuleSet, source: So
 fn index_text(
     block: &mut Block,
     chars: &mut Vec<char>,
-    in_spoiler: bool,
+    inside: Inside,
     spoiler_ranges: &mut Vec<std::ops::Range<u32>>,
+    uncounted_ranges: &mut Vec<std::ops::Range<u32>>,
     source_anchors: &mut HashMap<String, u32>,
 ) {
-    let is_spoiler = in_spoiler || block.spoiler.is_some();
+    let here = Inside {
+        spoiler: inside.spoiler || block.spoiler.is_some(),
+        uncounted: inside.uncounted || block.uncounted,
+    };
     let start = chars.len() as u32;
     if let Some(id) = &block.id {
         source_anchors.entry(id.clone()).or_insert(start);
     }
     for c in &mut block.children {
         match c {
-            Child::Block(b) => index_text(b, chars, is_spoiler, spoiler_ranges, source_anchors),
+            Child::Block(b) => index_text(
+                b,
+                chars,
+                here,
+                spoiler_ranges,
+                uncounted_ranges,
+                source_anchors,
+            ),
             Child::Inline(items) => {
                 for it in items.iter_mut() {
                     match it {
@@ -427,11 +482,12 @@ fn index_text(
             chars.push('\0');
         }
     }
-    if !in_spoiler && block.spoiler.is_some() {
-        let end = chars.len() as u32;
-        if end > start {
-            spoiler_ranges.push(start..end);
-        }
+    let end = chars.len() as u32;
+    if !inside.spoiler && block.spoiler.is_some() && end > start {
+        spoiler_ranges.push(start..end);
+    }
+    if !inside.uncounted && block.uncounted && end > start {
+        uncounted_ranges.push(start..end);
     }
 }
 
@@ -456,6 +512,8 @@ struct Builder<'a> {
     anchors: Vec<(String, usize, u32)>,
     cands: Vec<u32>,
     root_font: f32,
+    /// [`uncounted`] elements open around the text being built.
+    uncounted: u32,
 }
 
 /// Inline content being collected, with CSS white-space processing across
@@ -599,6 +657,9 @@ impl Builder<'_> {
     /// Adds text node `t`, `n` characters of text once laid out, to the counts.
     fn count(&mut self, t: &str, n: usize) {
         self.text_len += n;
+        if self.uncounted > 0 {
+            return;
+        }
         let korean = self.korean();
         self.han_seen += t.chars().filter(|&c| counted(korean, c)).count() as u32;
     }
@@ -720,6 +781,7 @@ impl Builder<'_> {
             None
         };
         let heading = matches!(el.value().name(), "h1" | "h2" | "h3" | "h4" | "h5" | "h6");
+        let not_counted = uncounted(el.value());
         let mut block = Block {
             style: sid,
             kind: BlockKind::Flow,
@@ -728,7 +790,9 @@ impl Builder<'_> {
             spoiler,
             heading,
             paragraph: el.value().name() == "p",
+            uncounted: not_counted,
         };
+        self.uncounted += not_counted as u32;
         let mut run = Run::default();
         run.items.append(&mut self.lead);
         let mut link = None;
@@ -766,6 +830,7 @@ impl Builder<'_> {
         }
         self.children(el, &style, sid, &mut block, &mut run, link);
         self.flush(&mut block, &mut run);
+        self.uncounted -= not_counted as u32;
         block
     }
 
@@ -841,6 +906,7 @@ impl Builder<'_> {
                             spoiler: None,
                             heading: false,
                             paragraph: false,
+                            uncounted: false,
                         }));
                     } else {
                         run.atomic(Inline::Image {
@@ -870,6 +936,7 @@ impl Builder<'_> {
                         spoiler: None,
                         heading: false,
                         paragraph: false,
+                        uncounted: false,
                     }));
                 }
                 return;
@@ -885,6 +952,7 @@ impl Builder<'_> {
                     spoiler: None,
                     heading: false,
                     paragraph: false,
+                    uncounted: false,
                 }));
                 return;
             }
@@ -960,6 +1028,7 @@ impl Builder<'_> {
                 spoiler: None,
                 heading: false,
                 paragraph: false,
+                uncounted: false,
             };
             self.children(el, &style, sid, &mut scratch, &mut inner, link);
             // Content only; any blocks inside are flattened into the line.
@@ -1029,6 +1098,7 @@ impl Builder<'_> {
             spoiler: None,
             heading: false,
             paragraph: false,
+            uncounted: false,
         };
         let mut inner = Run::default();
         let mut has_summary = false;

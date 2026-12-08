@@ -1267,7 +1267,8 @@ impl Tts {
         }
     }
 
-    /// Back (negative) or forward by `by` sentences while reading.
+    /// Back (negative) or forward by `by` sentences while reading; 0 hears
+    /// the current one again from its start.
     pub fn step(&mut self, by: i32) {
         if !self.active() {
             return;
@@ -1500,7 +1501,8 @@ impl Tts {
         b
     }
 
-    /// ⏮ ⏸/▶ ⏹ ⏭: previous sentence, pause or resume, stop, next sentence.
+    /// ⏮ ↺ ⏸/▶ ⏹ ⏭: previous sentence, the current one from its start,
+    /// pause or resume, stop, next sentence.
     fn transport(
         &mut self,
         ui: &mut egui::Ui,
@@ -1520,6 +1522,17 @@ impl Tts {
         .clicked()
         {
             self.step(-1);
+        }
+        if icon_button(
+            ui,
+            Icon::Restart,
+            size,
+            &keys.hint(ui.ctx(), RA::RestartSentence, "Restart this sentence"),
+            "Restart sentence",
+        )
+        .clicked()
+        {
+            self.step(0);
         }
         let (icon, name) = if paused {
             (Icon::Play, "Resume")
@@ -2204,6 +2217,7 @@ pub fn playback_speed(v: f32) -> f32 {
 #[derive(Clone, Copy, PartialEq)]
 enum Icon {
     Prev,
+    Restart,
     Play,
     Pause,
     Stop,
@@ -2245,6 +2259,7 @@ impl Icon {
         use crate::reader::icons;
         match self {
             Icon::Prev => icons::SKIP_BACK,
+            Icon::Restart => icons::ARROW_COUNTER_CLOCKWISE,
             Icon::Play => icons::PLAY,
             Icon::Pause => icons::PAUSE,
             Icon::Stop => icons::STOP,

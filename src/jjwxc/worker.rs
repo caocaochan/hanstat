@@ -59,8 +59,10 @@ pub enum Task {
         novel: Box<Novel>,
         chosen: Vec<u32>,
         /// The book's state when it is in the Library (its chapters stay).
-        previous: Option<BookState>,
+        previous: Option<Box<BookState>>,
         folder: PathBuf,
+        /// Put the author's notes in the book.
+        notes: bool,
     },
     SignOut,
 }
@@ -194,7 +196,8 @@ const VIP_PROBE: &str = r#"(() => {
   if (!t || t.includes('vip内容加载中') || t.length < 40) return { status: 'waiting' };
   if (t.includes('vip内容加载失败') || t.includes('vip内容解码错误')) return { status: 'error', detail: t.slice(0, 80) };
   const m = (document.documentElement.innerHTML || '').match(/jjwxcfont_[a-zA-Z0-9_]+/);
-  return { status: 'ok', html: li.innerHTML, font: m ? m[0] : '' };
+  const note = document.getElementById('note_str');
+  return { status: 'ok', html: li.innerHTML, note: note ? note.innerHTML || '' : '', font: m ? m[0] : '' };
 })()"#;
 
 const PROBE_WAIT: Duration = Duration::from_secs(3);
@@ -365,9 +368,10 @@ impl Run {
                 chosen,
                 previous,
                 folder,
+                notes,
             } => {
                 self.stop.store(false, Ordering::Relaxed);
-                let e = self.download(&novel, &chosen, previous.as_ref(), &folder);
+                let e = self.download(&novel, &chosen, previous.as_deref(), &folder, notes);
                 self.send(e);
             }
             Task::SignOut => {
@@ -713,7 +717,11 @@ impl Run {
             match v["status"].as_str() {
                 Some("ok") => {
                     let font = v["font"].as_str().filter(|f| !f.is_empty());
-                    return self.client().decode(v["html"].as_str().unwrap_or(""), font);
+                    return self.client().decode(
+                        v["html"].as_str().unwrap_or(""),
+                        v["note"].as_str().unwrap_or(""),
+                        font,
+                    );
                 }
                 Some("locked") => {
                     return Fetch::Locked {
@@ -744,6 +752,7 @@ impl Run {
         chosen: &[u32],
         previous: Option<&BookState>,
         folder: &std::path::Path,
+        notes: bool,
     ) -> Event {
         self.refresh_jar();
         let in_book: HashSet<u32> = previous
@@ -752,16 +761,16 @@ impl Run {
         let by_number: BTreeMap<u32, &ChapterInfo> =
             novel.chapters.iter().map(|c| (c.number, c)).collect();
         // Chapters in the book whose saved text is gone are fetched again so
-        // the rebuild keeps them.
+        // the rebuild keeps them; with notes, so are those saved before notes
+        // were kept.
+        let store = self.store.clone();
+        let missing = |n: u32| {
+            store.chapter(&novel.id, n).is_none() || (notes && store.note(&novel.id, n).is_none())
+        };
         let mut targets: Vec<u32> = chosen
             .iter()
             .copied()
-            .chain(
-                in_book
-                    .iter()
-                    .copied()
-                    .filter(|n| self.store.chapter(&novel.id, *n).is_none()),
-            )
+            .chain(in_book.iter().copied().filter(|n| missing(*n)))
             .filter(|n| by_number.contains_key(n))
             .collect();
         targets.sort_unstable();
@@ -776,7 +785,7 @@ impl Run {
             }
             let chapter = by_number[&number];
             self.progress(index, total, Heading::of(chapter).toc_label());
-            if self.store.chapter(&novel.id, number).is_some() {
+            if !missing(number) {
                 added.push(number);
                 continue;
             }
@@ -796,8 +805,12 @@ impl Run {
                 };
                 last_network = Some(Instant::now());
                 match result {
-                    Fetch::Ok(paragraphs) => {
-                        if let Err(e) = self.store.save_chapter(&novel.id, number, &paragraphs) {
+                    Fetch::Ok(text) => {
+                        let saved = self
+                            .store
+                            .save_chapter(&novel.id, number, &text.lines)
+                            .and_then(|_| self.store.save_note(&novel.id, number, &text.note));
+                        if let Err(e) = saved {
                             eprintln!("JJWXC: {e}");
                             failed.push(number);
                         } else {
@@ -857,8 +870,9 @@ impl Run {
             .collect();
         let mut built = None;
         let mut build_error = None;
-        if !new_ones.is_empty() {
-            match self.build(novel, &final_numbers, previous, folder) {
+        let notes_changed = previous.is_some_and(|p| p.notes != notes);
+        if !new_ones.is_empty() || notes_changed {
+            match self.build(novel, &final_numbers, previous, folder, notes) {
                 Ok(b) => built = Some(b),
                 Err(e) => build_error = Some(e),
             }
@@ -877,6 +891,11 @@ impl Run {
         let mut lines = Vec::new();
         match (&build_error, new_ones.len(), in_book.is_empty()) {
             (Some(e), _, _) => lines.push(format!("Couldn’t write the book: {e}")),
+            (None, 0, _) if notes_changed => lines.push(if notes {
+                "Added the author’s notes to the book.".to_owned()
+            } else {
+                "Took the author’s notes out of the book.".to_owned()
+            }),
             (None, 0, _) => lines.push("No new chapters were added.".to_owned()),
             (None, n, true) => lines.push(format!(
                 "Added 《{}》 to your library with {n} chapter{}.",
@@ -928,19 +947,26 @@ impl Run {
         numbers: &[u32],
         previous: Option<&BookState>,
         folder: &std::path::Path,
+        notes: bool,
     ) -> Result<Built, String> {
-        let texts: Vec<(&ChapterInfo, Vec<String>)> = numbers
+        let texts: Vec<(&ChapterInfo, Vec<String>, Vec<String>)> = numbers
             .iter()
             .filter_map(|n| {
                 let info = novel.chapters.iter().find(|c| c.number == *n)?;
-                Some((info, self.store.chapter(&novel.id, *n)?))
+                let note = if notes {
+                    self.store.note(&novel.id, *n).unwrap_or_default()
+                } else {
+                    Vec::new()
+                };
+                Some((info, self.store.chapter(&novel.id, *n)?, note))
             })
             .collect();
         let mut chapters: Vec<epub::Chapter> = texts
             .iter()
-            .map(|(info, p)| epub::Chapter {
+            .map(|(info, p, note)| epub::Chapter {
                 info,
                 paragraphs: p,
+                note,
             })
             .collect();
         let cover = self.cover(novel);
@@ -975,6 +1001,7 @@ impl Run {
             book_id: id.clone(),
             chapters: chapters.iter().map(|c| c.info.number).collect(),
             spine: built.spine,
+            notes,
         })?;
         Ok(Built { path, id, before })
     }

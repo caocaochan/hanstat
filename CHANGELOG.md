@@ -1,5 +1,19 @@
 # Changelog
 
+## [2026.12.08.06] - 2026-12-08
+
+### Added
+
+- **JJWXC author's notes, if you want them.** The JJWXC download window on Android and the desktop has a new **Include the author’s notes** option. Each chapter's 作者有话说 then follows the chapter, set off by a line down its side in smaller, lighter Kai type. Notes never count towards anything: book length, words, characters read, reading time and speed all leave them out. Turning the option on or off for a book you already have rebuilds it with or without the notes, even when there are no new chapters, and your place and stats stay.
+- **Restart the current sentence in Read aloud.** A ↺ button next to the back and forward buttons starts the sentence being read again from its beginning, instead of going back to the one before. On the desktop its shortcut is Ctrl+↑ (change it in Settings › Shortcuts); on Android it is also in the Read aloud sheet.
+
+### Changed
+
+- **Split words in JJWXC books are joined again.** Authors put a / (or ｜, \\) between the characters of words JJWXC would block, such as 做/爱; downloads now remove it. Real choices such as 他/她 or 男/女 are left alone. Book titles, summaries and chapter titles are cleaned too.
+- **Chapter numbers for every JJWXC chapter.** Chapters whose titles have no number now get one (第一章, 第二章 …) in the contents and on the chapter page. A 楔子, 序章 or 番外 keeps its own name and doesn't take a number, so the chapters after it are numbered from where the story starts.
+
+Books you already downloaded change the next time you add chapters to them or switch the notes option.
+
 ## [2026.12.08.05] - 2026-12-08
 
 ### Added

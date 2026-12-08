@@ -486,6 +486,7 @@ pub enum ReaderAction {
     ToggleTts,
     NextSentence,
     PrevSentence,
+    RestartSentence,
     MarkKnown,
     ForceName,
     PopupScrollDown,
@@ -502,7 +503,7 @@ pub enum ReaderAction {
 const RN: usize = ReaderAction::ALL.len();
 
 impl ReaderAction {
-    pub const ALL: [ReaderAction; 20] = [
+    pub const ALL: [ReaderAction; 21] = [
         ReaderAction::NextPage,
         ReaderAction::PrevPage,
         ReaderAction::ChapterStart,
@@ -512,6 +513,7 @@ impl ReaderAction {
         ReaderAction::ToggleTts,
         ReaderAction::NextSentence,
         ReaderAction::PrevSentence,
+        ReaderAction::RestartSentence,
         ReaderAction::MarkKnown,
         ReaderAction::ForceName,
         ReaderAction::PopupScrollDown,
@@ -536,6 +538,7 @@ impl ReaderAction {
             ReaderAction::ToggleTts => "tts-pause",
             ReaderAction::NextSentence => "tts-next",
             ReaderAction::PrevSentence => "tts-prev",
+            ReaderAction::RestartSentence => "tts-restart",
             ReaderAction::MarkKnown => "popup-mark-known",
             ReaderAction::ForceName => "popup-force-name",
             ReaderAction::PopupScrollDown => "popup-scroll-down",
@@ -561,6 +564,7 @@ impl ReaderAction {
             ReaderAction::ToggleTts => "Read aloud: pause / resume",
             ReaderAction::NextSentence => "Read aloud: next sentence",
             ReaderAction::PrevSentence => "Read aloud: previous sentence",
+            ReaderAction::RestartSentence => "Read aloud: restart sentence",
             ReaderAction::MarkKnown => "Popup: mark word known",
             ReaderAction::ForceName => "Popup: add word as a name",
             ReaderAction::PopupScrollDown => "Popup: scroll down",
@@ -588,9 +592,10 @@ impl ReaderAction {
             | ReaderAction::ForceName
             | ReaderAction::PopupScrollDown
             | ReaderAction::PopupScrollUp => "Active while the dictionary popup is open.",
-            ReaderAction::ToggleTts | ReaderAction::NextSentence | ReaderAction::PrevSentence => {
-                "Active while read aloud is playing or paused."
-            }
+            ReaderAction::ToggleTts
+            | ReaderAction::NextSentence
+            | ReaderAction::PrevSentence
+            | ReaderAction::RestartSentence => "Active while read aloud is playing or paused.",
             ReaderAction::CloseReader => {
                 "Esc always closes open popups, menus, selection, or search first."
             }
@@ -637,6 +642,7 @@ impl ReaderAction {
             ReaderAction::ToggleTts => vec![k(none, Key::K)],
             ReaderAction::NextSentence => vec![k(ctrl, Key::ArrowRight)],
             ReaderAction::PrevSentence => vec![k(ctrl, Key::ArrowLeft)],
+            ReaderAction::RestartSentence => vec![k(ctrl, Key::ArrowUp)],
             ReaderAction::MarkKnown => vec![k(none, Key::A)],
             ReaderAction::ForceName => vec![k(none, Key::N)],
             ReaderAction::PopupScrollDown => vec![k(none, Key::ArrowDown)],

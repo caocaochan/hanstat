@@ -15,6 +15,8 @@ use zip::{CompressionMethod, DateTime, ZipWriter};
 pub struct Chapter<'a> {
     pub info: &'a ChapterInfo,
     pub paragraphs: &'a [String],
+    /// The author's note (作者有话说) to print after the text; empty: none.
+    pub note: &'a [String],
 }
 
 pub struct Built {
@@ -90,7 +92,7 @@ pub fn write(
             href: format!("text/{id}.xhtml"),
             id,
             title: heading.toc_label(),
-            body: chapter_page(&heading, ch.paragraphs),
+            body: chapter_page(&heading, ch.paragraphs, ch.note),
         });
     }
 
@@ -345,7 +347,7 @@ fn intro_page(novel: &Novel) -> String {
     xhtml("文案", "intro", &b, "../styles/book.css")
 }
 
-fn chapter_page(h: &Heading, paragraphs: &[String]) -> String {
+fn chapter_page(h: &Heading, paragraphs: &[String], note: &[String]) -> String {
     let mut b = String::from(
         "<section epub:type=\"chapter\" class=\"chapter\">\n<header class=\"chapter-head\">\n",
     );
@@ -367,8 +369,35 @@ fn chapter_page(h: &Heading, paragraphs: &[String]) -> String {
             Some(t) => b.push_str(&format!("<p class=\"banner\">{}</p>\n", x(&t))),
         }
     }
+    b.push_str(&note_block(note));
     b.push_str("</section>\n");
     xhtml(&h.toc_label(), "chapter", &b, "../styles/book.css")
+}
+
+/// The author's note, set apart and marked so the readers show it but never
+/// count it (lengths, reading stats, analysis).
+fn note_block(note: &[String]) -> String {
+    let lines: Vec<String> = note
+        .iter()
+        .map(|l| super::client::tidy_line(l))
+        .filter(|l| !l.trim().is_empty())
+        .collect();
+    if lines.is_empty() {
+        return String::new();
+    }
+    let mut b = format!(
+        "<aside class=\"author-note\" {}=\"true\">\n<p class=\"author-note-label\">作者有话说</p>\n",
+        hanstat_reading_core::tree::UNCOUNTED_ATTR
+    );
+    for line in &lines {
+        if banner(line).is_some_and(|t| t.is_empty()) {
+            b.push_str("<p class=\"break\">※</p>\n");
+        } else {
+            b.push_str(&format!("<p>{}</p>\n", x(line)));
+        }
+    }
+    b.push_str("</aside>\n");
+    b
 }
 
 fn xhtml(title: &str, body_class: &str, body: &str, css: &str) -> String {
@@ -449,6 +478,12 @@ p.banner { margin: 1.2em 0; font-size: 0.9em; letter-spacing: 0.05em; opacity: 0
 section.chapter p.break { margin: 1em 0; text-indent: 0; text-align: center; font-size: 0.8em; opacity: 0.45; }
 hr.rule { width: 2.4em; margin: 1.5em auto 0; border: 0; border-top: 1px solid currentColor; opacity: 0.3; height: 0; }
 
+/* 作者有话说: the author's note after the text, never counted */
+aside.author-note { margin: 3em 0 0.5em; padding: 0.15em 0 0.15em 1.1em; border-left: 2px solid; font-family: "Kaiti SC", STKaiti, KaiTi, "楷体", serif; font-size: 0.92em; line-height: 1.75; opacity: 0.78; text-align: left; }
+aside.author-note p { margin: 0 0 0.55em; text-indent: 0; }
+aside.author-note p.author-note-label { margin: 0 0 0.9em; font-size: 0.78em; letter-spacing: 0.35em; opacity: 0.75; }
+aside.author-note p.break { margin: 0.6em 0; text-align: center; font-size: 0.8em; opacity: 0.6; }
+
 /* Contents */
 h1.toc-title { font-size: 1.3em; letter-spacing: 0.5em; text-align: center; margin: 2em 0 1.5em; }
 nav#toc ol { list-style-type: none; margin: 0; padding: 0; }
@@ -522,12 +557,6 @@ impl Heading {
             Regex::new(r"^第\s*([0-9０-９零〇一二两三四五六七八九十百千]+)\s*([章回节卷])\s*[:：.、]?\s*(.*)$")
                 .unwrap()
         });
-        static EXTRA: LazyLock<Regex> = LazyLock::new(|| {
-            Regex::new(
-                r"^(番外|楔子|序章|序言|序|引子|前言|尾声|后记|终章|完结感言|完结|特别篇|作者的话)",
-            )
-            .unwrap()
-        });
         let name = info.name.trim();
         let summary = Some(info.summary.trim()).filter(|s| !s.is_empty());
         let other = |s: Option<&str>, t: &str| s.filter(|s| *s != t).map(str::to_owned);
@@ -568,11 +597,11 @@ impl Heading {
                 label: None,
                 title: summary
                     .map(str::to_owned)
-                    .unwrap_or_else(|| format!("第{}章", chinese_numeral(info.number))),
+                    .unwrap_or_else(|| format!("第{}章", chinese_numeral(info.ordinal))),
                 subtitle: None,
             };
         }
-        if EXTRA.is_match(name) {
+        if is_extra(name) {
             return Heading {
                 label: None,
                 title: name.to_owned(),
@@ -580,11 +609,22 @@ impl Heading {
             };
         }
         Heading {
-            label: Some(format!("第{}章", chinese_numeral(info.number))),
+            label: Some(format!("第{}章", chinese_numeral(info.ordinal))),
             title: name.to_owned(),
             subtitle: other(summary, name),
         }
     }
+}
+
+/// A chapter outside the numbered run: 楔子, 番外, 后记, ….
+pub fn is_extra(name: &str) -> bool {
+    static EXTRA: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(
+            r"^(番外|楔子|序章|序言|序|引子|前言|尾声|后记|终章|完结感言|完结|特别篇|作者的话)",
+        )
+        .unwrap()
+    });
+    EXTRA.is_match(name.trim())
 }
 
 /// 1 → 一, 10 → 十, 15 → 十五, 20 → 二十, 105 → 一百零五, 1010 → 一千零一十.
@@ -631,6 +671,7 @@ mod tests {
             words: 0,
             vip: false,
             available: true,
+            ordinal: number,
         }
     }
 
@@ -680,6 +721,12 @@ mod tests {
         assert_eq!(h.subtitle.as_deref(), Some("后来"));
         let h = Heading::of(&info(12, "初雪", ""));
         assert_eq!(h.label.as_deref(), Some("第十二章"));
+        // After a 楔子, JJWXC's chapter 2 is the first chapter proper.
+        let h = Heading::of(&ChapterInfo {
+            ordinal: 1,
+            ..info(2, "初遇", "")
+        });
+        assert_eq!(h.toc_label(), "第一章　初遇");
     }
 
     #[test]
@@ -693,6 +740,47 @@ mod tests {
         assert_eq!(banner("——他死了——"), None);
         assert_eq!(banner("————回忆————").as_deref(), Some("——　回忆　——"));
         assert_eq!(banner("普通段落"), None);
+    }
+
+    /// A sample book with an author's note, for looking at it in the reader:
+    /// `JJWXC_SAMPLE=<file.epub>`, then `render_pages` with `READER_EPUB`.
+    #[test]
+    #[ignore = "writes a sample book where JJWXC_SAMPLE says"]
+    fn sample_book_with_a_note() {
+        let out = std::env::var("JJWXC_SAMPLE").expect("set JJWXC_SAMPLE");
+        let novel = Novel {
+            id: "5555568".into(),
+            title: "放学等我".into(),
+            author: "酱子贝".into(),
+            cover_url: None,
+            tagline: "一句话".into(),
+            intro: vec![],
+            tags: vec![],
+            status: String::new(),
+            chapters: vec![info(1, "第 1 章", "这么喜欢看")],
+        };
+        let text: Vec<String> = [
+            "狭窄逼仄的小巷。",
+            "两侧墙面斑驳，贴着被撕了一半的重金求子广告。巷内响动阵阵，伴随着拳肉的撞击声，时不时蹦出几道粗重的辱骂。",
+            "王潞安赶到时里面正好传来一声撕心裂肺的凄惨呜咽。他停下脚步，扶着墙喘了口气。",
+            "“这么喜欢看？”",
+        ]
+        .map(String::from)
+        .to_vec();
+        let note: Vec<String> = [
+            "来了。",
+            "太久没写文，复健中，手速似龟(摊牌)。",
+            "我认真写，大家随便看。",
+        ]
+        .map(String::from)
+        .to_vec();
+        let mut chapters = vec![Chapter {
+            info: &novel.chapters[0],
+            paragraphs: &text,
+            note: &note,
+        }];
+        let built = write(&novel, None, &mut chapters, 0).unwrap();
+        std::fs::write(out, built.bytes).unwrap();
     }
 
     #[test]
@@ -710,14 +798,17 @@ mod tests {
         };
         let p1 = vec!["他说, 走吧".to_owned(), "————".to_owned()];
         let p2 = vec!["第二章的文字。".to_owned()];
+        let note = vec!["感谢大家的营养液和雷。".to_owned()];
         let mut chapters = vec![
             Chapter {
                 info: &novel.chapters[0],
                 paragraphs: &p2,
+                note: &note,
             },
             Chapter {
                 info: &novel.chapters[1],
                 paragraphs: &p1,
+                note: &[],
             },
         ];
         let built = write(
@@ -756,5 +847,19 @@ mod tests {
             .flat_map(|s| s.paragraphs.clone())
             .collect();
         assert!(text.iter().any(|t| t == "他说，走吧"), "{text:?}");
+        assert!(
+            !text
+                .iter()
+                .any(|t| t.contains("营养液") || t.contains("作者有话说")),
+            "notes are never counted: {text:?}"
+        );
+        // The reader shows the note but leaves it out of the chapter's count.
+        let mut sheets = hanstat_reading_core::tree::SheetCache::default();
+        let ch = hanstat_reading_core::tree::build(&epub, &epub.spine[4], &mut sheets);
+        let shown: String = ch.chars.iter().filter(|c| **c != '\0').collect();
+        assert!(shown.contains("感谢大家的营养液和雷。"), "{shown}");
+        let body: u32 = "第二章再遇第二章的文字".chars().count() as u32;
+        assert_eq!(ch.han_len, body, "{shown}");
+        assert_eq!(ch.uncounted_ranges.len(), 1);
     }
 }

@@ -27,6 +27,9 @@ pub struct ChapterInfo {
     pub vip: bool,
     /// False for chapters JJWXC has locked (锁) or withdrawn.
     pub available: bool,
+    /// Its place among the novel's chapters proper, extras (楔子, 番外, …)
+    /// left out: the 第N章 of a chapter JJWXC names without a number.
+    pub ordinal: u32,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -42,9 +45,16 @@ pub struct Novel {
     pub chapters: Vec<ChapterInfo>,
 }
 
+/// A chapter as fetched: its text and the author's note (作者有话说).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Text {
+    pub lines: Vec<String>,
+    pub note: Vec<String>,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum Fetch {
-    Ok(Vec<String>),
+    Ok(Text),
     /// Not bought, or JJWXC wants a sign-in first.
     Locked {
         sign_in: bool,
@@ -178,17 +188,20 @@ impl Client {
             }
             return Fetch::Failed("no chapter text".into());
         };
-        self.decode(&story, font_name(&html).as_deref())
+        self.decode(&story, &note_html(&html), font_name(&html).as_deref())
     }
 
-    /// The chapter text of a page JJWXC's scripts rendered (VIP chapters).
-    pub fn decode(&self, story_html: &str, font: Option<&str>) -> Fetch {
+    /// The chapter text of a page JJWXC's scripts rendered (VIP chapters),
+    /// and the author's note's HTML.
+    pub fn decode(&self, story_html: &str, note_html: &str, font: Option<&str>) -> Fetch {
         let raw = html_lines(story_html);
         if raw.is_empty() {
             return Fetch::Failed("empty chapter".into());
         }
+        let raw_note = html_lines(note_html);
         let pua: HashSet<char> = raw
             .iter()
+            .chain(&raw_note)
             .flat_map(|l| l.chars())
             .filter(|c| is_pua(*c))
             .collect();
@@ -200,21 +213,25 @@ impl Client {
             },
             _ => Default::default(),
         };
-        let lines: Vec<String> = raw
+        let clean = |raw: &[String]| -> Vec<String> {
+            raw.iter()
+                .map(|l| Decoder::decode_text(l, &map))
+                .map(|l| tidy_line(l.trim_matches([' ', '\t', '\u{a0}', '\u{3000}'])))
+                .filter(|l| !l.is_empty() && !is_watermark(l))
+                .collect()
+        };
+        let text = split_note(clean(&raw), clean(&raw_note));
+        let left = text
+            .lines
             .iter()
-            .map(|l| Decoder::decode_text(l, &map))
-            .map(|l| tidy_line(l.trim_matches([' ', '\t', '\u{a0}', '\u{3000}'])))
-            .filter(|l| !l.is_empty() && !is_watermark(l))
-            .collect();
-        let left = lines
-            .iter()
+            .chain(&text.note)
             .flat_map(|l| l.chars())
             .filter(|c| is_pua(*c))
             .count();
         if left > 0 {
             eprintln!("JJWXC: chapter kept {left} undecoded glyphs ({font:?})");
         }
-        Fetch::Ok(lines)
+        Fetch::Ok(text)
     }
 
     /// Signed in when the account page answers instead of redirecting to the
@@ -331,6 +348,48 @@ pub fn font_name(html: &str) -> Option<String> {
     FONT.find(html).map(|m| m.as_str().to_owned())
 }
 
+/// The author's note of a chapter page: JJWXC keeps it as HTML after the
+/// text, in a hidden `<div id="note_str">` or a `<script id="note_str"
+/// type="text/html">` (pages differ).
+pub fn note_html(page: &str) -> String {
+    static NOTE: LazyLock<Regex> = LazyLock::new(|| {
+        re(
+            r#"(?s)<script[^>]*id="note_str"[^>]*>(.*?)</script>|<div[^>]*id="note_str"[^>]*>(.*?)</div>"#,
+        )
+    });
+    NOTE.captures(page).map_or(String::new(), |c| {
+        c.get(1).or(c.get(2)).map_or("", |m| m.as_str()).to_owned()
+    })
+}
+
+/// Older chapters carry the note in the text itself, after a
+/// "作者有话要说：" line: that part joins the note.
+pub fn split_note(mut lines: Vec<String>, note: Vec<String>) -> Text {
+    const HEADS: [&str; 2] = ["作者有话要说", "作者有话说"];
+    let at = lines
+        .iter()
+        .position(|l| HEADS.iter().any(|h| l.starts_with(h)));
+    let mut inline = Vec::new();
+    if let Some(i) = at.filter(|i| *i > 0) {
+        let tail = lines.split_off(i);
+        let head = &tail[0];
+        let rest = HEADS
+            .iter()
+            .find_map(|h| head.strip_prefix(h))
+            .unwrap_or("")
+            .trim_start_matches([':', '：', ' ', '\u{3000}']);
+        if !rest.is_empty() {
+            inline.push(rest.to_owned());
+        }
+        inline.extend(tail.into_iter().skip(1));
+    }
+    inline.extend(note);
+    Text {
+        lines,
+        note: inline,
+    }
+}
+
 fn is_watermark(line: &str) -> bool {
     line.contains("尽在晋江文学城") || line == "晋江文学城" || line.starts_with("@无限好文")
 }
@@ -376,7 +435,9 @@ pub fn parse_novel(id: &str, html: &str) -> Result<Novel, String> {
                 u.replacen("http://", "https://", 1)
             }
         });
-    let intro = first(&INTRO).map(|t| html_lines(&t)).unwrap_or_default();
+    let intro: Vec<String> = first(&INTRO)
+        .map(|t| html_lines(&t).iter().map(|l| uncensor(l)).collect())
+        .unwrap_or_default();
     let tags = first(&TAGS)
         .map(|block| {
             TAG.captures_iter(&block)
@@ -385,7 +446,9 @@ pub fn parse_novel(id: &str, html: &str) -> Result<Novel, String> {
                 .collect()
         })
         .unwrap_or_default();
-    let tagline = first(&TAGLINE).map(|t| plain_text(&t)).unwrap_or_default();
+    let tagline = first(&TAGLINE)
+        .map(|t| uncensor(&plain_text(&t)))
+        .unwrap_or_default();
     let status = first(&STATUS).map(|t| plain_text(&t)).unwrap_or_default();
 
     let mut chapters: Vec<ChapterInfo> = Vec::new();
@@ -413,10 +476,10 @@ pub fn parse_novel(id: &str, html: &str) -> Result<Novel, String> {
         }
         chapters.push(ChapterInfo {
             number,
-            name: SPACES.replace_all(&name, " ").trim().to_owned(),
+            name: uncensor(SPACES.replace_all(&name, " ").trim()),
             summary: cells
                 .get(2)
-                .map(|c| plain_text(c).trim().to_owned())
+                .map(|c| uncensor(plain_text(c).trim()))
                 .unwrap_or_default(),
             words: WORDS
                 .captures(row)
@@ -424,9 +487,17 @@ pub fn parse_novel(id: &str, html: &str) -> Result<Novel, String> {
                 .unwrap_or(0),
             vip,
             available: !locked,
+            ordinal: 0,
         });
     }
     chapters.sort_by_key(|c| c.number);
+    let mut n = 0;
+    for c in &mut chapters {
+        if !super::epub::is_extra(&c.name) {
+            n += 1;
+        }
+        c.ordinal = n.max(1);
+    }
     if chapters.is_empty() {
         return Err(format!("《{title}》 has no chapters yet."));
     }
@@ -443,11 +514,63 @@ pub fn parse_novel(id: &str, html: &str) -> Result<Novel, String> {
     })
 }
 
+/// Pairs written with a slash on purpose ("他/她", "男/女"): alternatives,
+/// not a word split to slip past JJWXC's filter.
+const ALTERNATIVES: &[&str] = &[
+    "男女", "女男", "是否", "对错", "真假", "有无", "公母", "雌雄", "阴阳", "正反", "上下", "左右",
+    "前后", "好坏", "生死", "胜负", "输赢", "攻受", "受攻", "单双", "和或", "及或", "与或", "早晚",
+];
+const PRONOUNS: &str = "他她它祂牠你妳您我咱";
+
+/// Authors split words JJWXC filters with a separator ("做/爱", "血/腥",
+/// "共/产/党"): between two Chinese characters a slash or bar, with spaces
+/// around it or not, goes. Alternatives ("他/她", "男/女") stay.
+pub fn uncensor(line: &str) -> String {
+    const SEPARATORS: &[char] = &['/', '／', '|', '｜', '\\'];
+    let han = |c: char| hanstat::chars::is_han(c);
+    let chars: Vec<char> = line.chars().collect();
+    let mut out = String::with_capacity(line.len());
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
+        if SEPARATORS.contains(&c) && i > 0 {
+            // Spaces either side of the separator.
+            let mut a = i;
+            while a > 0 && chars[a - 1] == ' ' {
+                a -= 1;
+            }
+            let mut z = i + 1;
+            while z < chars.len() && chars[z] == ' ' {
+                z += 1;
+            }
+            if a > 0 && z < chars.len() && han(chars[a - 1]) && han(chars[z]) {
+                let (l, r) = (chars[a - 1], chars[z]);
+                let pair: String = [l, r].iter().collect();
+                let alternative = (PRONOUNS.contains(l) && PRONOUNS.contains(r))
+                    || ALTERNATIVES.contains(&pair.as_str());
+                if !alternative {
+                    // Drop the spaces already copied before the separator.
+                    for _ in a..i {
+                        out.pop();
+                    }
+                    i = z;
+                    continue;
+                }
+            }
+        }
+        out.push(c);
+        i += 1;
+    }
+    out
+}
+
 /// JJWXC's VIP text swaps some full-width commas for ", " (about 14 a
 /// chapter, never in free chapters). Between Chinese characters that is
 /// always a ，: a comma with at most one space either side, with non-ASCII
-/// characters around.
+/// characters around. Words split past JJWXC's filter are joined again
+/// ([`uncensor`]).
 pub fn tidy_line(line: &str) -> String {
+    let line = &uncensor(line);
     let chars: Vec<char> = line.chars().collect();
     let mut out = String::with_capacity(line.len());
     let mut i = 0;
@@ -567,6 +690,38 @@ mod tests {
     }
 
     #[test]
+    fn split_words_are_joined() {
+        assert_eq!(uncensor("他们做/爱了"), "他们做爱了");
+        assert_eq!(uncensor("满地血 / 腥"), "满地血腥");
+        assert_eq!(uncensor("共/产/党"), "共产党");
+        assert_eq!(uncensor("敏｜感词"), "敏感词");
+        assert_eq!(uncensor("他/她来了"), "他/她来了");
+        assert_eq!(uncensor("男/女都行"), "男/女都行");
+        assert_eq!(uncensor("A/B 测试"), "A/B 测试");
+        assert_eq!(uncensor("2024/12/08"), "2024/12/08");
+        assert_eq!(uncensor("他说：/ 走"), "他说：/ 走");
+        assert_eq!(tidy_line("他说, 做/爱"), "他说，做爱");
+    }
+
+    #[test]
+    fn author_notes() {
+        let page = r#"<ul class="content_ul"><li>正文</li></ul>
+<script id="note_str" type="text/html">来了。<br>感谢大家<br></script>"#;
+        assert_eq!(html_lines(&note_html(page)), ["来了。", "感谢大家"]);
+        let page = r#"<div id="note_danmu_wrapper"><div id="note_str" style="display: none">一<br>二<br></div><div class="x">"#;
+        assert_eq!(html_lines(&note_html(page)), ["一", "二"]);
+        let t = split_note(
+            vec!["正文".into(), "作者有话要说：谢谢".into(), "再见".into()],
+            vec!["新的".into()],
+        );
+        assert_eq!(t.lines, ["正文"]);
+        assert_eq!(t.note, ["谢谢", "再见", "新的"]);
+        let t = split_note(vec!["作者有话说开头".into(), "正文".into()], vec![]);
+        assert_eq!(t.lines.len(), 2, "a first line is text");
+        assert!(t.note.is_empty());
+    }
+
+    #[test]
     fn lines_and_entities() {
         let lines = html_lines(
             "第一行<br/>　　第二行&amp;&lt;x&gt;<br>&#x4E2D;&#25991;<script>x</script><p>三</p>",
@@ -623,6 +778,10 @@ mod tests {
         assert!(n.chapters[1].vip);
         assert_eq!(n.chapters[1].summary, "提要");
         assert!(!n.chapters[2].available);
+        assert_eq!(
+            n.chapters.iter().map(|c| c.ordinal).collect::<Vec<_>>(),
+            [1, 2, 3]
+        );
         assert!(parse_novel("8", "<html></html>").is_err());
     }
 
@@ -637,7 +796,17 @@ mod tests {
         assert!(n.cover_url.is_some());
         assert!(c.fetch_cover(n.cover_url.as_deref().unwrap()).is_some());
         match c.fetch_free_chapter("5555568", 1) {
-            Fetch::Ok(p) => assert!(p.len() > 20 && p.iter().all(|l| !l.contains("晋江文学城"))),
+            Fetch::Ok(p) => {
+                assert!(p.lines.len() > 20 && p.lines.iter().all(|l| !l.contains("晋江文学城")));
+                assert_eq!(
+                    p.note,
+                    [
+                        "来了。",
+                        "太久没写文，复健中，手速似龟(摊牌)。",
+                        "我认真写，大家随便看。"
+                    ]
+                );
+            }
             other => panic!("{other:?}"),
         }
         assert_eq!(c.check_signed_in(), Ok(false));

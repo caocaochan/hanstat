@@ -559,6 +559,51 @@ class ReaderNativeTest {
         }
     }
 
+    /** Author's notes are set apart (quote bar, smaller, softer) and never counted; split words are joined. */
+    @Test
+    fun jjwxcAuthorNoteIsShownButNeverCounted() {
+        val j = io.github.caocaochan.hanstat.jjwxc.JjwxcChapterInfo(1, "楔子", "", 100, false, true)
+        val info = io.github.caocaochan.hanstat.jjwxc.JjwxcChapterInfo(2, "初遇", "", 3000, false, true)
+        val numbered = io.github.caocaochan.hanstat.jjwxc.numberChapters(listOf(j, info))
+        assertEquals(listOf(1, 1), numbered.map { it.ordinal })
+        assertEquals("第一章　初遇", io.github.caocaochan.hanstat.jjwxc.ChapterHeading.of(numbered[1]).tocLabel)
+        assertEquals("他们做爱了，共产党，他/她，男/女", io.github.caocaochan.hanstat.jjwxc.uncensorJjwxc("他们做/爱了，共 / 产｜党，他/她，男/女"))
+        val split = io.github.caocaochan.hanstat.jjwxc.splitJjwxcNote(listOf("正文", "作者有话要说：谢谢", "再见"), listOf("新的"))
+        assertEquals(listOf("正文"), split.paragraphs)
+        assertEquals(listOf("谢谢", "再见", "新的"), split.note)
+        val page = """<ul class="content_ul"><li>x</li></ul><div id="note_str" style="display: none">一<br>二<br></div><div>"""
+        assertEquals(listOf("一", "二"), io.github.caocaochan.hanstat.jjwxc.htmlLines(io.github.caocaochan.hanstat.jjwxc.jjwxcNoteHtml(page)))
+
+        val novel = io.github.caocaochan.hanstat.jjwxc.JjwxcNovel("1", "书", "作者", null, "", emptyList(), emptyList(), "", listOf(numbered[1]))
+        val dir = Files.createTempDirectory(cacheDir.toPath(), "jjwxc-note").toFile()
+        try {
+            val epub = io.github.caocaochan.hanstat.jjwxc.JjwxcEpub.write(
+                File(dir, "book.epub"), novel, null,
+                listOf(io.github.caocaochan.hanstat.jjwxc.JjwxcEpubChapter(numbered[1], listOf("正文第一段。", "正文第二段。"), listOf("感谢大家的营养液和雷。"))),
+                0L,
+            )
+            ReaderBook.open(epub.file.path, TextEncoding.AUTO, TextLanguage.AUTO).use { reader ->
+                val chapter = NativeBookSession(reader).chapter("第一章", epub.spine.indexOf("ch0002"))
+                val styles = chapter.source!!.paragraphStyles
+                val noteIdx = chapter.paragraphs.indexOfFirst { "营养液" in it }
+                val labelIdx = chapter.paragraphs.indexOf("作者有话说")
+                assertTrue(noteIdx >= 0 && labelIdx >= 0)
+                for (i in listOf(noteIdx, labelIdx)) {
+                    val st = styles[i]!!
+                    assertTrue("uncounted $i", st.uncounted)
+                    assertTrue("quote bar $i", st.quote)
+                    assertTrue("softer $i", st.look.opacity < 0.9f)
+                }
+                assertFalse(styles[chapter.paragraphs.indexOf("正文第一段。")]!!.uncounted)
+                val all = countChapterCharsInRange(chapter, 0, chapter.source!!.raw.length, korean = false)
+                // 初遇 + 正文第一段 + 正文第二段 + 第一章 label; nothing of the note.
+                assertEquals("初遇正文第一段正文第二段第一章".length, all)
+            }
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
     @Test
     fun bookCssSetsSizesSpacingRunsAndRules() {
         val file = File.createTempFile("reader-css-", ".epub", cacheDir)

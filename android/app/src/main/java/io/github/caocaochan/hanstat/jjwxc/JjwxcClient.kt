@@ -38,6 +38,8 @@ internal data class JjwxcChapterInfo(
     val vip: Boolean,
     /** False for chapters JJWXC has locked (锁) or withdrawn. */
     val available: Boolean,
+    /** Its place among the chapters proper, extras (楔子, 番外, …) left out: the 第N章 of a chapter named without a number. */
+    val ordinal: Int = number,
 )
 
 internal data class JjwxcNovel(
@@ -53,7 +55,8 @@ internal data class JjwxcNovel(
 )
 
 internal sealed interface JjwxcFetch {
-    data class Ok(val paragraphs: List<String>) : JjwxcFetch
+    /** The chapter text and its author's note (作者有话说). */
+    data class Ok(val paragraphs: List<String>, val note: List<String> = emptyList()) : JjwxcFetch
     /** Not bought, or JJWXC wants a sign-in first. */
     data class Locked(val signInNeeded: Boolean) : JjwxcFetch
     data object RateLimited : JjwxcFetch
@@ -88,13 +91,13 @@ internal class JjwxcClient(private val context: Context, val session: JjwxcSessi
             Regex("_src=\"([^\"]+)\"").find(coverTag)?.groupValues?.get(1),
         ).firstOrNull { !it.isNullOrBlank() && "default" !in it.lowercase() }?.let(::absoluteUrl)
         val intro = Regex("<div id=\"novelintro\"[^>]*>(.*?)</div>", RegexOption.DOT_MATCHES_ALL)
-            .find(html)?.groupValues?.get(1)?.let(::htmlLines).orEmpty()
+            .find(html)?.groupValues?.get(1)?.let(::htmlLines).orEmpty().map(::uncensorJjwxc)
         val tags = Regex("内容标签：</span>(.*?)<div", RegexOption.DOT_MATCHES_ALL)
             .find(html)?.groupValues?.get(1)
             ?.let { block -> Regex(">([^<>]+)</a>").findAll(block).map { plainText(it.groupValues[1]) }.filter { it.isNotBlank() }.toList() }
             .orEmpty()
         val tagline = Regex("一句话简介：(.*?)</span>", RegexOption.DOT_MATCHES_ALL)
-            .find(html)?.groupValues?.get(1)?.let(::plainText).orEmpty()
+            .find(html)?.groupValues?.get(1)?.let(::plainText)?.let(::uncensorJjwxc).orEmpty()
         val status = Regex("itemprop=\"updataStatus\"[^>]*>(.*?)</span>", RegexOption.DOT_MATCHES_ALL)
             .find(html)?.groupValues?.get(1)?.let(::plainText).orEmpty()
         val chapters = html.split("<tr itemprop=\"chapter\"").drop(1).mapNotNull { chunk ->
@@ -109,13 +112,13 @@ internal class JjwxcClient(private val context: Context, val session: JjwxcSessi
             val locked = "itemprop=\"url\"" !in nameCell
             JjwxcChapterInfo(
                 number = number,
-                name = name.replace(Regex("\\s+"), " ").trim(),
-                summary = cells.getOrNull(2)?.let(::plainText)?.trim().orEmpty(),
+                name = uncensorJjwxc(name.replace(Regex("\\s+"), " ").trim()),
+                summary = uncensorJjwxc(cells.getOrNull(2)?.let(::plainText)?.trim().orEmpty()),
                 words = Regex("itemprop=\"wordCount\">(\\d+)").find(row)?.groupValues?.get(1)?.toIntOrNull() ?: 0,
                 vip = vip,
                 available = !locked,
             )
-        }.distinctBy { it.number }.sortedBy { it.number }
+        }.distinctBy { it.number }.sortedBy { it.number }.let(::numberChapters)
         if (chapters.isEmpty()) throw IllegalStateException("《$title》 has no chapters yet.")
         return JjwxcNovel(id, title, author, coverUrl, tagline, intro, tags, status, chapters)
     }
@@ -146,7 +149,7 @@ internal class JjwxcClient(private val context: Context, val session: JjwxcSessi
             if ("需要购买" in html || "请先登" in html || "/my/login" in html) return JjwxcFetch.Locked(signInNeeded = "请先登" in html)
             return JjwxcFetch.Failed("no chapter text")
         }
-        return decode(story, Regex("jjwxcfont_[a-zA-Z0-9_]+").find(html)?.value)
+        return decode(story, jjwxcNoteHtml(html), Regex("jjwxcfont_[a-zA-Z0-9_]+").find(html)?.value)
     }
 
     /** VIP text is decrypted by JJWXC's own scripts, so it is read from the rendered page. */
@@ -164,7 +167,7 @@ internal class JjwxcClient(private val context: Context, val session: JjwxcSessi
             val obj = runCatching { JSONObject(probe) }.getOrNull() ?: continue
             when (obj.optString("status")) {
                 "ok" -> return withContext(Dispatchers.IO) {
-                    decode(obj.optString("html"), obj.optString("font").takeIf { it.isNotBlank() })
+                    decode(obj.optString("html"), obj.optString("note"), obj.optString("font").takeIf { it.isNotBlank() })
                 }
                 "locked" -> return JjwxcFetch.Locked(signInNeeded = obj.optBoolean("signIn"))
                 "rate" -> return JjwxcFetch.RateLimited
@@ -174,17 +177,19 @@ internal class JjwxcClient(private val context: Context, val session: JjwxcSessi
         return JjwxcFetch.Failed("timed out")
     }
 
-    private fun decode(storyHtml: String, fontName: String?): JjwxcFetch {
+    private fun decode(storyHtml: String, noteHtml: String, fontName: String?): JjwxcFetch {
         val raw = htmlLines(storyHtml)
         if (raw.isEmpty()) return JjwxcFetch.Failed("empty chapter")
-        val pua = raw.flatMapTo(HashSet()) { line -> line.filter { it in '\uE000'..'\uF8FF' }.toList() }
+        val rawNote = htmlLines(noteHtml)
+        val pua = (raw + rawNote).flatMapTo(HashSet()) { line -> line.filter { it in '\uE000'..'\uF8FF' }.toList() }
         val map = if (fontName != null && pua.isNotEmpty()) decoder.decodeFont(fontName, pua, userAgent).map else emptyMap()
-        val lines = raw.map { decoder.decodeText(it, map) }
+        fun clean(lines: List<String>) = lines.map { decoder.decodeText(it, map) }
             .map { tidyJjwxcLine(it.trim(' ', '\t', '\u00A0', '\u3000')) }
             .filter { it.isNotEmpty() && !isWatermark(it) }
-        val left = lines.sumOf { line -> line.count { it in '\uE000'..'\uF8FF' } }
+        val fetched = splitJjwxcNote(clean(raw), clean(rawNote))
+        val left = (fetched.paragraphs + fetched.note).sumOf { line -> line.count { it in '\uE000'..'\uF8FF' } }
         if (left > 0) Log.w(Tag, "chapter kept $left undecoded glyphs ($fontName)")
-        return JjwxcFetch.Ok(lines)
+        return fetched
     }
 
     private fun isWatermark(line: String) =
@@ -285,7 +290,8 @@ private val VipProbeScript = """
   if (!t || t.includes('vip内容加载中') || t.length < 40) return { status: 'waiting' };
   if (t.includes('vip内容加载失败') || t.includes('vip内容解码错误')) return { status: 'error', detail: t.slice(0, 80) };
   const m = (document.documentElement.innerHTML || '').match(/jjwxcfont_[a-zA-Z0-9_]+/);
-  return { status: 'ok', html: li.innerHTML, font: m ? m[0] : '' };
+  const note = document.getElementById('note_str');
+  return { status: 'ok', html: li.innerHTML, note: note ? note.innerHTML || '' : '', font: m ? m[0] : '' };
 })()
 """.trimIndent()
 
@@ -295,7 +301,58 @@ private val AsciiCommaInChinese = Regex("(?<=[^\\x00-\\x7F]) ?, ?(?=[^\\x00-\\x7
  * JJWXC's VIP text swaps some full-width commas for ", " (about 14 a chapter, never in free
  * chapters). Between Chinese characters that is always a ，.
  */
-internal fun tidyJjwxcLine(line: String): String = line.replace(AsciiCommaInChinese, "，")
+internal fun tidyJjwxcLine(line: String): String = uncensorJjwxc(line).replace(AsciiCommaInChinese, "，")
+
+/** Pairs written with a slash on purpose ("他/她", "男/女"): alternatives, not a split word. */
+private val SlashAlternatives = setOf(
+    "男女", "女男", "是否", "对错", "真假", "有无", "公母", "雌雄", "阴阳", "正反", "上下", "左右",
+    "前后", "好坏", "生死", "胜负", "输赢", "攻受", "受攻", "单双", "和或", "及或", "与或", "早晚",
+)
+private const val SlashPronouns = "他她它祂牠你妳您我咱"
+private val SplitWord = Regex("(?<=\\p{IsHan}) *[/／|｜\\\\] *(?=\\p{IsHan})")
+
+/**
+ * Authors split words JJWXC filters with a separator ("做/爱", "血/腥", "共/产/党"): between two
+ * Chinese characters a slash or bar, with spaces around it or not, goes. Alternatives
+ * ("他/她", "男/女") stay. Same rules as the desktop's `uncensor`.
+ */
+internal fun uncensorJjwxc(line: String): String = SplitWord.replace(line) { m ->
+    val l = line[m.range.first - 1]
+    val r = line[m.range.last + 1]
+    val alternative = (l in SlashPronouns && r in SlashPronouns) || "$l$r" in SlashAlternatives
+    if (alternative) m.value else ""
+}
+
+/**
+ * The author's note of a chapter page: JJWXC keeps it as HTML after the text, in a hidden
+ * `<div id="note_str">` or a `<script id="note_str" type="text/html">` (pages differ).
+ */
+internal fun jjwxcNoteHtml(page: String): String {
+    val m = Regex("<script[^>]*id=\"note_str\"[^>]*>(.*?)</script>|<div[^>]*id=\"note_str\"[^>]*>(.*?)</div>", RegexOption.DOT_MATCHES_ALL)
+        .find(page) ?: return ""
+    return m.groupValues[1].ifEmpty { m.groupValues[2] }
+}
+
+/** Older chapters carry the note in the text, after a "作者有话要说：" line: that part joins the note. */
+internal fun splitJjwxcNote(lines: List<String>, note: List<String>): JjwxcFetch.Ok {
+    val heads = listOf("作者有话要说", "作者有话说")
+    val at = lines.indexOfFirst { l -> heads.any { l.startsWith(it) } }
+    if (at <= 0) return JjwxcFetch.Ok(lines, note)
+    val head = lines[at]
+    val rest = heads.firstOrNull { head.startsWith(it) }?.let { head.removePrefix(it) }.orEmpty()
+        .trimStart(':', '：', ' ', '\u3000')
+    val inline = listOfNotNull(rest.takeIf { it.isNotEmpty() }) + lines.drop(at + 1)
+    return JjwxcFetch.Ok(lines.take(at), inline + note)
+}
+
+/** Each chapter's [JjwxcChapterInfo.ordinal]: its place among the chapters that aren't extras. */
+internal fun numberChapters(chapters: List<JjwxcChapterInfo>): List<JjwxcChapterInfo> {
+    var n = 0
+    return chapters.map { c ->
+        if (!ChapterHeading.isExtra(c.name)) n++
+        c.copy(ordinal = maxOf(n, 1))
+    }
+}
 
 /** Lines of an HTML fragment split at <br>/<p>/<div>, tags dropped, entities decoded. */
 internal fun htmlLines(html: String): List<String> {
@@ -343,6 +400,16 @@ internal class JjwxcNovelStore(context: Context) {
         writeAtomically(File(dir(id), "ch_$number.json"), JSONArray(paragraphs).toString())
     }
 
+    /** A chapter's author's note: null when never fetched (saved before notes were kept), empty when it has none. */
+    fun note(id: String, number: Int): List<String>? = runCatching {
+        val arr = JSONArray(File(dir(id), "note_$number.json").readText())
+        List(arr.length()) { arr.getString(it) }
+    }.getOrNull()
+
+    fun saveNote(id: String, number: Int, note: List<String>) {
+        writeAtomically(File(dir(id), "note_$number.json"), JSONArray(note).toString())
+    }
+
     fun cover(id: String): ByteArray? = File(dir(id), "cover.bin").takeIf { it.isFile }?.readBytes()
 
     fun saveCover(id: String, bytes: ByteArray) = File(dir(id), "cover.bin").also { it.parentFile?.mkdirs() }.writeBytes(bytes)
@@ -358,6 +425,7 @@ internal class JjwxcNovelStore(context: Context) {
             bookId = json.getString("bookId"),
             chapters = List(chapters.length()) { chapters.getInt(it) },
             spine = List(spine.length()) { spine.getString(it) },
+            notes = json.optBoolean("notes", false),
         )
     }.getOrNull()
 
@@ -370,6 +438,7 @@ internal class JjwxcNovelStore(context: Context) {
                 .put("bookId", state.bookId)
                 .put("chapters", JSONArray(state.chapters))
                 .put("spine", JSONArray(state.spine))
+                .put("notes", state.notes)
                 .toString(),
         )
     }
@@ -397,4 +466,6 @@ internal data class JjwxcBookState(
     val chapters: List<Int>,
     /** Spine item ids of that EPUB, in order: lets a rebuilt edition map old positions to new ones. */
     val spine: List<String>,
+    /** The book carries the author's notes (作者有话说). */
+    val notes: Boolean = false,
 )

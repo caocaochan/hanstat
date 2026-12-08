@@ -3915,7 +3915,7 @@ impl Flow<'_, '_> {
             .count();
         let han = atoms
             .iter()
-            .filter(|a| a.kind == AKind::Char && a.src != NO_SRC && self.ch.counts(a.ch))
+            .filter(|a| a.kind == AKind::Char && a.src != NO_SRC && self.ch.counts_at(a.src, a.ch))
             .count() as u32;
         let n = self.state.items.len();
         self.state.y = bottom;
@@ -4297,7 +4297,7 @@ impl Flow<'_, '_> {
             .count();
         let han = atoms
             .iter()
-            .filter(|a| a.kind == AKind::Char && a.src != NO_SRC && self.ch.counts(a.ch))
+            .filter(|a| a.kind == AKind::Char && a.src != NO_SRC && self.ch.counts_at(a.src, a.ch))
             .count() as u32;
         let n = self.state.items.len();
         self.state.y = b_end;

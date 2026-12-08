@@ -4,6 +4,8 @@
 //! * Only `<body>` content; `<head>`, `<script>`, `<style>`, `<template>` skipped.
 //! * Ruby annotations (`<rt>`, `<rp>`, `<rtc>`) skipped — they are pinyin/zhuyin glosses, not text.
 //! * Elements with the `hidden` attribute or inline `display:none` are skipped.
+//! * Elements marked [`crate::tree::UNCOUNTED_ATTR`] (author's notes) are
+//!   skipped: shown by the readers, never counted or analysed.
 //! * Block-level elements and `<br>` end a paragraph, so words never join across them.
 //!   Inline elements (`<span>`, `<a>`, `<em>`, ...) never split text.
 //! * Whitespace follows CSS: runs collapse to one space, and a source line break
@@ -198,6 +200,7 @@ fn walk(
                 let name = e.name();
                 if SKIP.contains(&name)
                     || e.attr("hidden").is_some()
+                    || crate::tree::uncounted(e)
                     || is_display_none(e.attr("style"))
                 {
                     continue;
@@ -304,6 +307,13 @@ mod tests {
         );
         assert_eq!(e.first_heading.as_deref(), Some("第一章"));
         assert_eq!(e.title.as_deref(), Some("T"));
+    }
+
+    #[test]
+    fn uncounted_text_is_left_out() {
+        let html = r#"<html><body><p>正文</p><aside class="author-note" data-yedu-uncounted="">
+<p class="author-note-label">作者有话说</p><p>感谢</p></aside><p>后</p></body></html>"#;
+        assert_eq!(extract(html).paragraphs, ["正文", "后"]);
     }
 
     #[test]

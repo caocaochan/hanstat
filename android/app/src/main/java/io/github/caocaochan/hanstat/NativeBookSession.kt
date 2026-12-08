@@ -61,6 +61,8 @@ internal data class ParagraphLayout(
     /** Side margins of the enclosing blocks, multiples of the text size. */
     val insetStart: Float = 0f,
     val insetEnd: Float = 0f,
+    /** An author's note: shown, but its letters never count toward reading stats. */
+    val uncounted: Boolean = false,
 )
 
 /** A horizontal rule (Rust `ReaderRule`); sizes in multiples of the text size. */
@@ -241,6 +243,7 @@ internal class NativeBookSession(val reader: ReaderBook, private val cachePrefix
                             readerGap = style.readerGap,
                             insetStart = style.insetStart,
                             insetEnd = style.insetEnd,
+                            uncounted = style.uncounted,
                         ),
                     )
                 }

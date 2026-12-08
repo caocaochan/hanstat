@@ -10,7 +10,11 @@ import java.util.zip.CRC32
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 
-internal data class JjwxcEpubChapter(val info: JjwxcChapterInfo, val paragraphs: List<String>)
+/** [note]: the author's note (作者有话说) to print after the text; empty: none. */
+internal data class JjwxcEpubChapter(val info: JjwxcChapterInfo, val paragraphs: List<String>, val note: List<String> = emptyList())
+
+/** Marks text the readers show but never count (lengths, reading stats, analysis); the Rust `tree::UNCOUNTED_ATTR`. */
+internal const val UncountedAttr = "data-yedu-uncounted"
 
 internal data class JjwxcEpubResult(val file: File, val spine: List<String>)
 
@@ -40,7 +44,7 @@ internal object JjwxcEpub {
             if (novel.intro.isNotEmpty()) add(Doc("intro", "text/intro.xhtml", "文案", introPage(novel)))
             for (ch in sorted) {
                 val heading = ChapterHeading.of(ch.info)
-                add(Doc(chapterId(ch.info.number), "text/${chapterId(ch.info.number)}.xhtml", heading.tocLabel, chapterPage(heading, ch.paragraphs)))
+                add(Doc(chapterId(ch.info.number), "text/${chapterId(ch.info.number)}.xhtml", heading.tocLabel, chapterPage(heading, ch.paragraphs, ch.note)))
             }
         }
 
@@ -176,7 +180,7 @@ internal object JjwxcEpub {
         append("</section>\n")
     })
 
-    private fun chapterPage(heading: ChapterHeading, paragraphs: List<String>) = xhtml(heading.tocLabel, "chapter", buildString {
+    private fun chapterPage(heading: ChapterHeading, paragraphs: List<String>, note: List<String>) = xhtml(heading.tocLabel, "chapter", buildString {
         append("""<section epub:type="chapter" class="chapter">""").append('\n')
         append("""<header class="chapter-head">""").append('\n')
         heading.label?.let { append("""<p class="chapter-label">${x(it)}</p>""").append('\n') }
@@ -190,6 +194,17 @@ internal object JjwxcEpub {
                 "" -> append("""<p class="break">※</p>""").append('\n')
                 else -> append("""<p class="banner">${x(banner)}</p>""").append('\n')
             }
+        }
+        val noteLines = note.map(::tidyJjwxcLine).filter { it.isNotBlank() }
+        if (noteLines.isNotEmpty()) {
+            // Set apart, and marked so the readers show it but never count it.
+            append("""<aside class="author-note" $UncountedAttr="true">""").append('\n')
+            append("""<p class="author-note-label">作者有话说</p>""").append('\n')
+            noteLines.forEach { line ->
+                if (jjwxcBanner(line) == "") append("""<p class="break">※</p>""").append('\n')
+                else append("<p>${x(line)}</p>\n")
+            }
+            append("</aside>\n")
         }
         append("</section>\n")
     })
@@ -268,6 +283,12 @@ p.banner { margin: 1.2em 0; font-size: 0.9em; letter-spacing: 0.05em; opacity: 0
 section.chapter p.break { margin: 1em 0; text-indent: 0; text-align: center; font-size: 0.8em; opacity: 0.45; }
 hr.rule { width: 2.4em; margin: 1.5em auto 0; border: 0; border-top: 1px solid currentColor; opacity: 0.3; height: 0; }
 
+/* 作者有话说: the author's note after the text, never counted */
+aside.author-note { margin: 3em 0 0.5em; padding: 0.15em 0 0.15em 1.1em; border-left: 2px solid; font-family: "Kaiti SC", STKaiti, KaiTi, "楷体", serif; font-size: 0.92em; line-height: 1.75; opacity: 0.78; text-align: left; }
+aside.author-note p { margin: 0 0 0.55em; text-indent: 0; }
+aside.author-note p.author-note-label { margin: 0 0 0.9em; font-size: 0.78em; letter-spacing: 0.35em; opacity: 0.75; }
+aside.author-note p.break { margin: 0.6em 0; text-align: center; font-size: 0.8em; opacity: 0.6; }
+
 /* Contents */
 h1.toc-title { font-size: 1.3em; letter-spacing: 0.5em; text-align: center; margin: 2em 0 1.5em; }
 nav#toc ol { list-style-type: none; margin: 0; padding: 0; }
@@ -311,6 +332,9 @@ internal data class ChapterHeading(val label: String?, val title: String, val su
         private val Numbered = Regex("^第\\s*([0-9０-９零〇一二两三四五六七八九十百千]+)\\s*([章回节卷])\\s*[:：.、]?\\s*(.*)$")
         private val Extra = Regex("^(番外|楔子|序章|序言|序|引子|前言|尾声|后记|终章|完结感言|完结|特别篇|作者的话)")
 
+        /** A chapter outside the numbered run: 楔子, 番外, 后记, …. */
+        fun isExtra(name: String) = Extra.containsMatchIn(name.trim())
+
         fun of(info: JjwxcChapterInfo): ChapterHeading {
             val name = info.name.trim()
             val summary = info.summary.trim().takeIf { it.isNotEmpty() }
@@ -328,9 +352,9 @@ internal data class ChapterHeading(val label: String?, val title: String, val su
                         else -> ChapterHeading(null, label, null)
                     }
                 }
-                name.isEmpty() -> ChapterHeading(null, summary ?: "第${chineseNumeral(info.number)}章", null)
+                name.isEmpty() -> ChapterHeading(null, summary ?: "第${chineseNumeral(info.ordinal)}章", null)
                 Extra.containsMatchIn(name) -> ChapterHeading(null, name, summary?.takeIf { it != name })
-                else -> ChapterHeading("第${chineseNumeral(info.number)}章", name, summary?.takeIf { it != name })
+                else -> ChapterHeading("第${chineseNumeral(info.ordinal)}章", name, summary?.takeIf { it != name })
             }
         }
     }

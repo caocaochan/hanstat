@@ -19,6 +19,9 @@ pub struct BookState {
     /// Spine item ids of that EPUB, in order: a rebuilt edition maps the
     /// old positions to new ones by them.
     pub spine: Vec<String>,
+    /// The book carries the author's notes (作者有话说).
+    #[serde(default)]
+    pub notes: bool,
 }
 
 #[derive(Clone)]
@@ -53,6 +56,23 @@ impl Store {
         write_atomically(
             &self.dir(id).join(format!("ch_{number}.json")),
             serde_json::to_string(paragraphs)
+                .map_err(|e| e.to_string())?
+                .as_bytes(),
+        )
+    }
+
+    /// A chapter's author's note; `None` when it was never fetched (chapters
+    /// saved before notes were kept), empty when it has none.
+    pub fn note(&self, id: &str, number: u32) -> Option<Vec<String>> {
+        let text =
+            std::fs::read_to_string(self.dir(id).join(format!("note_{number}.json"))).ok()?;
+        serde_json::from_str(&text).ok()
+    }
+
+    pub fn save_note(&self, id: &str, number: u32, note: &[String]) -> Result<(), String> {
+        write_atomically(
+            &self.dir(id).join(format!("note_{number}.json")),
+            serde_json::to_string(note)
                 .map_err(|e| e.to_string())?
                 .as_bytes(),
         )
@@ -146,6 +166,9 @@ mod tests {
         assert!(s.chapter("5", 1).is_none());
         s.save_chapter("5", 1, &["一".into(), "二".into()]).unwrap();
         assert_eq!(s.chapter("5", 1).unwrap(), ["一", "二"]);
+        assert!(s.note("5", 1).is_none());
+        s.save_note("5", 1, &[]).unwrap();
+        assert_eq!(s.note("5", 1), Some(vec![]));
         let st = BookState {
             novel_id: "5".into(),
             title: "书".into(),
@@ -154,6 +177,7 @@ mod tests {
             book_id: "abc".into(),
             chapters: vec![1],
             spine: vec!["titlepage".into(), "ch0001".into()],
+            notes: true,
         };
         s.save_state(&st).unwrap();
         assert_eq!(s.state("5").unwrap(), st);

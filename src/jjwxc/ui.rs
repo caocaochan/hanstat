@@ -55,6 +55,9 @@ pub struct JjState {
     /// The novel's state, when its book is in the Library.
     in_library: Option<BookState>,
     selected: BTreeSet<u32>,
+    /// Put the author's notes (作者有话说) in the book: the book's own
+    /// choice when it is in the Library, else the last one made.
+    notes: bool,
     progress: Option<(usize, usize, String)>,
     done: Option<(String, bool, Option<PathBuf>)>,
     /// Books written, to analyse into the Library: path, and new (or else rebuilt).
@@ -270,6 +273,9 @@ impl App {
         let state = Store::new()
             .state(&n.id)
             .filter(|st| self.jj_entry(&st.path).is_some());
+        if let Some(st) = &state {
+            self.jj.notes = st.notes;
+        }
         self.jj.in_library = state;
     }
 
@@ -959,9 +965,20 @@ fn chapters(ui: &mut egui::Ui, ctx: &egui::Context, s: &mut JjState) {
             }
         });
     ui.separator();
+    ui.checkbox(&mut s.notes, "Include the author’s notes (作者有话说)")
+        .on_hover_text(
+            "Set apart after each chapter. They never count toward the book’s length or your reading stats.",
+        );
     let n = s.selected.len();
     let plural = if n == 1 { "" } else { "s" };
-    let label = if n == 0 && selectable.is_empty() {
+    let notes_changed = s.in_library.as_ref().is_some_and(|st| st.notes != s.notes);
+    let label = if n == 0 && notes_changed {
+        if s.notes {
+            "Add the author’s notes to the book".to_owned()
+        } else {
+            "Take the author’s notes out of the book".to_owned()
+        }
+    } else if n == 0 && selectable.is_empty() {
         "Every chapter is in the book".to_owned()
     } else if n == 0 {
         "Select chapters".to_owned()
@@ -972,7 +989,7 @@ fn chapters(ui: &mut egui::Ui, ctx: &egui::Context, s: &mut JjState) {
     };
     if ui
         .add_enabled(
-            n > 0,
+            n > 0 || notes_changed,
             egui::Button::new(label).min_size(egui::vec2(ui.available_width(), 0.0)),
         )
         .clicked()
@@ -989,8 +1006,9 @@ fn chapters(ui: &mut egui::Ui, ctx: &egui::Context, s: &mut JjState) {
             Task::Download {
                 novel: Box::new(novel),
                 chosen,
-                previous: s.in_library.clone(),
+                previous: s.in_library.clone().map(Box::new),
                 folder,
+                notes: s.notes,
             },
         );
     }

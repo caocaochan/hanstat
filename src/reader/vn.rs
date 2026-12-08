@@ -235,11 +235,11 @@ impl VnChapter {
         let mut h_acc = 0u32;
         text_prefix.push(0);
         han_prefix.push(0);
-        for &c in &ch.chars {
+        for (i, &c) in ch.chars.iter().enumerate() {
             if c != '\0' && c != ' ' {
                 t_acc += 1;
             }
-            if ch.counts(c) {
+            if ch.counts_at(i as u32, c) {
                 h_acc += 1;
             }
             text_prefix.push(t_acc);
@@ -754,6 +754,7 @@ pub(super) fn slice_chapter(ch: &Chapter, range: Range<u32>) -> Chapter {
         spoiler: None,
         heading: false,
         paragraph: false,
+        uncounted: false,
     });
     Chapter {
         styles,
@@ -765,6 +766,7 @@ pub(super) fn slice_chapter(ch: &Chapter, range: Range<u32>) -> Chapter {
         source_anchors: Default::default(),
         chars: Vec::new(),
         spoiler_ranges: Vec::new(),
+        uncounted_ranges: ch.uncounted_ranges.clone(),
         korean_sentences: None,
         korean: ch.korean,
     }
@@ -783,6 +785,7 @@ pub(super) fn slice_spoilers(ch: &Chapter, spoiler_ids: &[u32]) -> Chapter {
         spoiler: None,
         heading: false,
         paragraph: false,
+        uncounted: false,
     });
     Chapter {
         styles,
@@ -794,6 +797,7 @@ pub(super) fn slice_spoilers(ch: &Chapter, spoiler_ids: &[u32]) -> Chapter {
         source_anchors: Default::default(),
         chars: Vec::new(),
         spoiler_ranges: Vec::new(),
+        uncounted_ranges: ch.uncounted_ranges.clone(),
         korean_sentences: None,
         korean: ch.korean,
     }
@@ -861,6 +865,7 @@ fn prune_block_for_range(block: &Block, range: &Range<u32>) -> Option<Block> {
         spoiler: None,
         heading: block.heading,
         paragraph: block.paragraph,
+        uncounted: block.uncounted,
     })
 }
 
@@ -981,6 +986,7 @@ fn prune_block_for_spoilers(block: &Block, spoiler_ids: &[u32]) -> Option<Block>
         spoiler: None,
         heading: false,
         paragraph: false,
+        uncounted: false,
     })
 }
 

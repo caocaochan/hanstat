@@ -173,6 +173,7 @@ internal fun LiveReadAloudSheet(
     onSpeed: (Float) -> Unit,
     onPlayPause: () -> Unit,
     onPrevious: () -> Unit,
+    onRestart: () -> Unit,
     onNext: () -> Unit,
     onStop: () -> Unit,
 ) {
@@ -197,6 +198,7 @@ internal fun LiveReadAloudSheet(
     }
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
         TextButton(onClick = onPrevious, enabled = state.sentenceIndex > 0) { Text("Previous") }
+        TextButton(onClick = onRestart, enabled = state.totalSentences > 0) { Text("Restart") }
         Button(onClick = onPlayPause) {
             Text(when {
                 state.loading -> "Loading…"
@@ -214,6 +216,7 @@ internal fun LiveReadAloudSheet(
 internal fun LivePlaybackControls(
     state: ReadAloudState,
     onPrevious: () -> Unit,
+    onRestart: () -> Unit,
     onPlayPause: () -> Unit,
     onNext: () -> Unit,
     onSettings: () -> Unit,
@@ -231,6 +234,7 @@ internal fun LivePlaybackControls(
         }
         Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
             GlyphButton(Glyph.Previous, "Previous sentence", state.sentenceIndex > 0, onClick = onPrevious)
+            GlyphButton(Glyph.Restart, "Restart sentence", state.totalSentences > 0, onClick = onRestart)
             GlyphButton(
                 if (state.playing) Glyph.Pause else Glyph.Play,
                 if (state.playing) "Pause read aloud" else "Play read aloud",

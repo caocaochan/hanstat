@@ -661,6 +661,17 @@ internal object ReadAloudEngine {
         }
     }
 
+    /** The current sentence again from its start, playing or paused as it was. */
+    fun restartSentence() {
+        val cur = _state.value
+        if (!cur.active) return
+        if (nativeClips.isNotEmpty()) {
+            playNativeClipAt(cur.sentenceIndex.coerceIn(0, nativeClips.lastIndex), autoPlay = cur.playing || cur.loading)
+            return
+        }
+        if (sentences.isNotEmpty()) playSentenceAt(cur.sentenceIndex.coerceIn(0, sentences.lastIndex), autoPlay = cur.playing || cur.loading)
+    }
+
     fun previousSentence() {
         val cur = _state.value
         if (!cur.active) return

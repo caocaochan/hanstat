@@ -1005,6 +1005,7 @@ internal fun ReaderScreen(
                         LivePlaybackControls(
                             state = liveAudio,
                             onPrevious = ReadAloudEngine::previousSentence,
+                            onRestart = ReadAloudEngine::restartSentence,
                             onPlayPause = ReadAloudEngine::togglePlayPause,
                             onNext = ReadAloudEngine::nextSentence,
                             onSettings = { panel = ReaderPanel.Playback },
@@ -1436,6 +1437,7 @@ internal fun ReaderScreen(
                         onSpeed = ReadAloudEngine::setSpeed,
                         onPlayPause = ReadAloudEngine::togglePlayPause,
                         onPrevious = ReadAloudEngine::previousSentence,
+                        onRestart = ReadAloudEngine::restartSentence,
                         onNext = ReadAloudEngine::nextSentence,
                         onStop = {
                             ReadAloudEngine.stop()
@@ -1517,7 +1519,8 @@ internal fun countChapterCharsInRange(
             if (pStart >= endOffset) break
             val paragraph = entry.paragraphs[idx]
             val pEnd = pStart + paragraph.length
-            if (pEnd > startOffset) {
+            // Author's notes are shown but never counted.
+            if (pEnd > startOffset && entry.source?.paragraphStyles?.get(idx)?.uncounted != true) {
                 val from = (startOffset - pStart).coerceIn(0, paragraph.length)
                 val to = (endOffset - pStart).coerceIn(from, paragraph.length)
                 if (to > from) counted += countReadingChars(paragraph.substring(from, to), korean)
