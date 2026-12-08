@@ -57,7 +57,14 @@ internal data class ReaderScrollProgress(
     val isUserScroll: Boolean,
 )
 
-internal data class ViewportSelection(val text: String, val offset: Int, val endOffset: Int)
+internal data class ViewportSelection(
+    val text: String,
+    val offset: Int,
+    val endOffset: Int,
+    /** A tapped word's top and bottom on screen (window px), so the popup can stay off it. */
+    val wordTop: Float = Float.NaN,
+    val wordBottom: Float = Float.NaN,
+)
 
 internal class ReaderViewportController {
     internal var view: NativePageView? = null
@@ -1542,7 +1549,17 @@ internal class NativePageView(context: Context) : View(context) {
         val endCap = startOffset + 16
         val raw = chapter.textBetween(startOffset, endCap).substringBefore('\n').trim()
         if (raw.isEmpty()) return null
-        return ViewportSelection(raw, startOffset, startOffset + raw.length)
+        // Where the word is: its line, or (vertical) its first few characters down the column.
+        val (top, bottom) = if (!line.vertical) {
+            line.baseline - line.fontSize * 0.95f to line.baseline + line.fontSize * 0.28f
+        } else {
+            var end = idx
+            repeat(4) { if (end < line.text.length) end += Character.charCount(line.text.codePointAt(end)) }
+            line.y + line.charOffsets[idx] to line.y + line.charOffsets[end.coerceAtMost(line.charOffsets.lastIndex)]
+        }
+        val window = IntArray(2).also { getLocationInWindow(it) }
+        val shift = window[1] + chapter.marginTop - sy
+        return ViewportSelection(raw, startOffset, startOffset + raw.length, top + shift, bottom + shift)
     }
 
     private fun isBlankPoint(viewX: Float, viewY: Float): Boolean {

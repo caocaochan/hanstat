@@ -1089,6 +1089,23 @@ pub(crate) fn gloss_lines(raw_json: &[u8], sheet: Option<&Sheet>) -> Vec<GlossLi
     out
 }
 
+/// The lines shown while every fold is in its first state (closed unless
+/// the dictionary opens it), and whether that is all of them.
+pub(crate) fn shown_lines(lines: Vec<GlossLine>) -> (Vec<GlossLine>, bool) {
+    let open: std::collections::HashMap<u32, bool> = lines
+        .iter()
+        .filter(|l| l.summary != 0)
+        .map(|l| (l.summary, l.open))
+        .collect();
+    let total = lines.len();
+    let shown: Vec<GlossLine> = lines
+        .into_iter()
+        .filter(|l| l.folds.iter().all(|f| open.get(f).copied().unwrap_or(true)))
+        .collect();
+    let all = shown.len() == total;
+    (shown, all)
+}
+
 /// Plain text lines (old stores) as lines.
 pub(crate) fn plain_lines(lines: &[String]) -> Vec<GlossLine> {
     lines
@@ -1260,6 +1277,37 @@ div > [data-sc-x="own"] { display: none; }
             1,
             "only the plain rule"
         );
+    }
+
+    #[test]
+    fn shown_lines_leave_out_closed_folds() {
+        let line = |text: &str, folds: Vec<u32>, summary: u32, open: bool| GlossLine {
+            spans: vec![GlossSpan {
+                text: text.into(),
+                ..GlossSpan::default()
+            }],
+            folds,
+            summary,
+            open,
+            ..GlossLine::default()
+        };
+        let lines = vec![
+            line("sense", vec![], 0, false),
+            line("Examples", vec![], 1, false),
+            line("example", vec![1], 0, false),
+            line("Notes", vec![], 2, true),
+            line("note", vec![2], 0, false),
+            line("Inner", vec![2], 3, false),
+            line("inner", vec![2, 3], 0, false),
+        ];
+        let (shown, all) = shown_lines(lines.clone());
+        assert!(!all);
+        assert_eq!(
+            shown.iter().map(text).collect::<Vec<_>>(),
+            ["sense", "Examples", "Notes", "note", "Inner"]
+        );
+        let open: Vec<GlossLine> = lines.into_iter().filter(|l| l.folds.is_empty()).collect();
+        assert_eq!(shown_lines(open.clone()), (open, true));
     }
 
     #[test]

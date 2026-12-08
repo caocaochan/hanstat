@@ -206,6 +206,8 @@ internal fun ReaderScreen(
     var selectedText by rememberSaveable { mutableStateOf("") }
     var selectionPosition by rememberSaveable(stateSaver = PositionSaver) { mutableStateOf<ReaderPosition?>(null) }
     var selectionEnd by rememberSaveable { mutableStateOf(0) }
+    // The tapped word on screen (window px), for the popup to keep clear of.
+    var lookupWordSpan by remember { mutableStateOf<ClosedFloatingPointRange<Float>?>(null) }
     var preloadedLookup by remember { mutableStateOf<Pair<String, List<DictionaryLookupGroup>>?>(null) }
     var pendingLookupJob by remember { mutableStateOf<Job?>(null) }
     val lookupScope = rememberCoroutineScope()
@@ -915,6 +917,7 @@ internal fun ReaderScreen(
                                 selectedText = tapped.text
                                 selectionPosition = location
                                 selectionEnd = tapped.endOffset
+                                lookupWordSpan = tapped.wordTop..tapped.wordBottom
                                 preloadedLookup = tapped.text to results
                                 panel = ReaderPanel.Lookup
                             }
@@ -1121,6 +1124,7 @@ internal fun ReaderScreen(
                 onTools = tools,
                 performance = lookupPerformance,
                 performanceId = lookupPerformanceId.takeIf { lookupOpen },
+                wordSpan = lookupWordSpan,
                 onDismiss = {
                     lookupPerformance.cancel()
                     lookupPerformanceId = null
@@ -1269,6 +1273,7 @@ internal fun ReaderScreen(
                         lookupPerformance.cancel()
                         lookupPerformanceId = null
                         val cached = cachedLookup(selectedText)
+                        lookupWordSpan = null
                         if (cached != null) {
                             preloadedLookup = selectedText to cached
                             panel = ReaderPanel.Lookup

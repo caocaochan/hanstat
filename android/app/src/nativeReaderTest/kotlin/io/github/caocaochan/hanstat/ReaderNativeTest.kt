@@ -907,7 +907,9 @@ class ReaderNativeTest {
             )
             assertEquals("说梦话", store.lookup("说了梦话就醒了", matcher).first().term)
             assertTrue("Chinese popup lookup median ${p(zhMs, 50)} ms", p(zhMs, 50) < 8.0)
-            assertTrue("Korean popup lookup median ${p(koMs, 50)} ms", p(koMs, 50) < 8.0)
+            // Korean pays ~1 ms per styled sense (KRDICT's structured entries): the first 3 are
+            // styled in the lookup, the rest when the popup shows them (2026-12-08: 9.2 ms).
+            assertTrue("Korean popup lookup median ${p(koMs, 50)} ms", p(koMs, 50) < 12.0)
         } finally {
             store.close()
             File(target.filesDir, dirName).deleteRecursively()

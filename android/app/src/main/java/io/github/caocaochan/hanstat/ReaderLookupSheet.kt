@@ -1,40 +1,52 @@
 package io.github.caocaochan.hanstat
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.Orientation
+import androidx.compose.foundation.gestures.draggable
+import androidx.compose.foundation.gestures.rememberDraggableState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
-import androidx.compose.material3.BottomSheet
-import androidx.compose.material3.BottomSheetDefaults
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.SheetValue
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.rememberBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.key
-import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.layout
+import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.paneTitle
 import androidx.compose.ui.semantics.semantics
@@ -45,6 +57,7 @@ import androidx.compose.ui.unit.dp
 import io.github.caocaochan.hanstat.readerbridge.WordKnowledgeStatus
 import io.github.caocaochan.hanstat.readerbridge.pinyinToneSpans
 import io.github.caocaochan.hanstat.readerbridge.wordLevelBadges
+import kotlin.math.abs
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -69,17 +82,15 @@ internal fun ReaderLookupSheet(
     performance: ReaderPerformance,
     performanceId: Int?,
     onDismiss: () -> Unit,
+    /** The tapped word's top and bottom in the window (px): the popup goes to the top rather than over it. */
+    wordSpan: ClosedFloatingPointRange<Float>? = null,
 ) {
     val palette = LocalYedu.current
     val korean = language == BookLanguage.Korean
     val maxHeight = (LocalConfiguration.current.screenHeightDp.dp * 0.50f).coerceIn(260.dp, 460.dp)
-    var dismissalCount by remember { mutableIntStateOf(0) }
-    val sheetState = key(dismissalCount) {
-        rememberBottomSheetState(
-            initialValue = SheetValue.Expanded,
-            enabledValues = setOf(SheetValue.Hidden, SheetValue.Expanded),
-        )
-    }
+    val dismissDrag = with(LocalDensity.current) { 56.dp.toPx() }
+    var dragY by remember(selectedText) { mutableFloatStateOf(0f) }
+    BackHandler(enabled = visible, onBack = onDismiss)
     val listState = rememberSaveable(visible, selectedText, saver = LazyListState.Saver) { LazyListState() }
     val openFolds = remember(groups) { androidx.compose.runtime.mutableStateMapOf<String, Boolean>() }
     // Measure the shell while reading. An unplaced sheet cannot draw, take focus, or intercept taps.
@@ -95,17 +106,34 @@ internal fun ReaderLookupSheet(
                 .semantics { contentDescription = "Close sheet" }
                 .clickable(interactionSource = null, indication = null, onClick = onDismiss),
         )
-        BottomSheet(
-            modifier = Modifier.align(Alignment.TopCenter).semantics { if (visible) paneTitle = "Dictionary" },
-            state = sheetState,
-            onDismissRequest = {
-                // Reset the drag anchor while hidden so the next tap can appear immediately.
-                dismissalCount++
-                onDismiss()
-            },
-            backHandlerEnabled = visible,
-            contentWindowInsets = { BottomSheetDefaults.modalWindowInsets },
-        ) {
+        // A floating panel, at the bottom unless it would cover the tapped word: then at the top.
+        // Placed in the layout pass, from its measured height, so it never jumps a frame later.
+        Layout(
+            modifier = Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing).padding(8.dp),
+            content = {
+                Surface(
+                    Modifier.widthIn(max = 640.dp).fillMaxWidth()
+                        .graphicsLayer { translationY = dragY }
+                        .semantics { if (visible) paneTitle = "Dictionary" },
+                    shape = RoundedCornerShape(20.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    shadowElevation = 8.dp,
+                ) {
+                    Column {
+                        // The handle: a swipe up or down closes the panel.
+                        Box(
+                            Modifier.fillMaxWidth().height(22.dp).draggable(
+                                rememberDraggableState { dragY += it },
+                                Orientation.Vertical,
+                                onDragStopped = {
+                                    if (abs(dragY) > dismissDrag) onDismiss()
+                                    dragY = 0f
+                                },
+                            ),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Box(Modifier.size(32.dp, 4.dp).background(palette.muted.copy(alpha = 0.4f), RoundedCornerShape(2.dp)))
+                        }
             LazyColumn(
                 Modifier.fillMaxWidth().heightIn(max = maxHeight),
                 state = listState,
@@ -144,14 +172,37 @@ internal fun ReaderLookupSheet(
                                 val header = listOf(sense.dictionaryTitle, sense.tags).filter { it.isNotBlank() }.joinToString(" · ")
                                 Text(header, style = MaterialTheme.typography.labelSmall, color = palette.muted)
                             }
-                            if (sense.lines.isEmpty()) {
+                            val loadLines = sense.loadLines
+                            if (sense.lines.isEmpty() && loadLines != null) {
+                                // Styled when it comes into view: one item, so it is fetched once.
+                                val foldKey = "$index/$senseIndex"
+                                item(contentType = "deferred") {
+                                    val lines = remember(loadLines) { loadLines() }
+                                    Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                        if (lines.isEmpty()) {
+                                            sense.glosses.forEach { Text("• $it", style = MaterialTheme.typography.bodyMedium) }
+                                        }
+                                        visibleGlossLines(lines) { fold, open -> openFolds["$foldKey/$fold"] ?: open }.forEach { line ->
+                                            val id = "$foldKey/${line.summary}"
+                                            val open = openFolds[id] ?: line.open
+                                            GlossLineRow(line, open) { openFolds[id] = !open }
+                                        }
+                                    }
+                                }
+                            } else if (sense.lines.isEmpty()) {
                                 items(sense.glosses, contentType = { "gloss" }) { gloss ->
                                     Text("• $gloss", style = MaterialTheme.typography.bodyMedium)
                                 }
                             } else {
                                 // Folds (examples) start closed unless the dictionary opens them; a tap toggles.
                                 val foldKey = "$index/$senseIndex"
-                                val shown = visibleGlossLines(sense.lines) { fold, open -> openFolds["$foldKey/$fold"] ?: open }
+                                // Lines in closed folds come with the first fold toggled.
+                                val all = if (loadLines != null && openFolds.keys.any { it.startsWith("$foldKey/") }) {
+                                    loadLines().ifEmpty { sense.lines }
+                                } else {
+                                    sense.lines
+                                }
+                                val shown = visibleGlossLines(all) { fold, open -> openFolds["$foldKey/$fold"] ?: open }
                                 items(shown, contentType = { "gloss" }) { line ->
                                     val id = "$foldKey/${line.summary}"
                                     val open = openFolds[id] ?: line.open
@@ -190,12 +241,13 @@ internal fun ReaderLookupSheet(
                                     style = MaterialTheme.typography.titleMedium,
                                 )
                                 if (term.isNotEmpty()) {
-                                    TextButton(onClick = { onMarkKnown(term, korean, !status.listedOrStudied) }) {
-                                        Text(if (status.listedOrStudied) "✓ Known" else "Mark known")
-                                    }
                                     val named = remember(term, korean, vocabVersion) { isName(term, korean) }
-                                    TextButton(onClick = { onToggleName(term, korean) }) { Text(if (named) "✓ Name" else "Name?") }
-                                    TextButton(onClick = { onAnki(term, "") }) { Text("+ Anki") }
+                                    LookupActions(
+                                        status.listedOrStudied, named,
+                                        onMarkKnown = { onMarkKnown(term, korean, !status.listedOrStudied) },
+                                        onToggleName = { onToggleName(term, korean) },
+                                        onAnki = { onAnki(term, "") },
+                                    )
                                 }
                             }
                         }
@@ -208,6 +260,29 @@ internal fun ReaderLookupSheet(
                         }
                     }
                 }
+            }
+                    }
+                }
+            },
+        ) { measurables, constraints ->
+            val panel = measurables.first().measure(constraints.copy(minWidth = 0, minHeight = 0))
+            layout(constraints.maxWidth, constraints.maxHeight) {
+                val x = (constraints.maxWidth - panel.width) / 2
+                val atBottom = constraints.maxHeight - panel.height
+                val origin = coordinates?.positionInWindow()?.y ?: 0f
+                val gap = 6.dp.toPx()
+                val y = wordSpan?.takeIf { !it.start.isNaN() && !it.endInclusive.isNaN() }?.let { span ->
+                    val top = span.start - origin
+                    val bottom = span.endInclusive - origin
+                    when {
+                        bottom + gap <= atBottom -> atBottom
+                        top - gap >= panel.height -> 0
+                        // Covered either way (a tall panel): the side away from the word.
+                        top + bottom > constraints.maxHeight -> 0
+                        else -> atBottom
+                    }
+                } ?: atBottom
+                panel.place(x, y)
             }
         }
     }
@@ -310,13 +385,30 @@ private fun LookupTerm(
                 Text(badges.joinToString(" · "), style = MaterialTheme.typography.labelSmall, color = palette.tealText)
             }
             if (info != null) {
-                Text(info, style = MaterialTheme.typography.labelSmall, color = palette.muted)
+                // What follows HiddenInfo holds the place of "Looked up 1×", so its arrival moves nothing.
+                val shown = info.substringBefore(HiddenInfo)
+                val text = buildAnnotatedString {
+                    append(shown)
+                    if (shown.length < info.length) {
+                        pushStyle(SpanStyle(color = Color.Transparent))
+                        append(info.substringAfter(HiddenInfo))
+                        pop()
+                    }
+                }
+                Text(text, style = MaterialTheme.typography.labelSmall, color = palette.muted)
             }
         }
-        val padding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
-        TextButton(onClick = onMarkKnown, contentPadding = padding) { Text(if (status.listedOrStudied) "✓ Known" else "Known?") }
-        TextButton(onClick = onToggleName, contentPadding = padding) { Text(if (named) "✓ Name" else "Name?") }
-        TextButton(onClick = onAnki, contentPadding = padding) { Text("+ Anki") }
+        LookupActions(status.listedOrStudied, named, onMarkKnown, onToggleName, onAnki)
+    }
+}
+
+/** Known, name and Anki as icons, as on the desktop: check circle, person, plus. */
+@Composable
+private fun LookupActions(known: Boolean, named: Boolean, onMarkKnown: () -> Unit, onToggleName: () -> Unit, onAnki: () -> Unit) {
+    Row {
+        GlyphToggle(Glyph.CheckCircle, known, if (known) "Known (tap to unmark)" else "Mark known", onMarkKnown)
+        GlyphToggle(Glyph.Person, named, if (named) "Name (tap to unmark)" else "Mark as a name", onToggleName)
+        GlyphButton(Glyph.Add, "Add to Anki", onClick = onAnki)
     }
 }
 

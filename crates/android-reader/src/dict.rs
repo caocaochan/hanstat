@@ -84,10 +84,30 @@ pub struct DictSense {
     pub tags: String,
     /// Plain lines, for Anki and text uses.
     pub glosses: Vec<String>,
-    /// The same glossary with its look, for the popup.
+    /// The same glossary with its look, for the popup. With `deferred` set
+    /// these are only the lines outside closed folds (empty past the first
+    /// senses, which are styled up front).
     pub lines: Vec<crate::gloss::GlossLine>,
     pub score: i32,
+    /// Where the glossary sits, for `DictionaryEngine::gloss_lines` once the
+    /// sense scrolls into view.
+    pub deferred: Option<GlossRef>,
 }
+
+/// A sense's glossary in its dictionary's store.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, uniffi::Record)]
+pub struct GlossRef {
+    pub dictionary_id: String,
+    pub block: u32,
+    pub offset: u32,
+    pub len: u32,
+}
+
+/// Senses styled in the lookup call itself (about the first screen of the
+/// popup). Styling and sending every sense's spans tripled the time of a
+/// Chinese lookup over 11 dictionaries (Pixel 8 Pro: 18 ms, now 7.1; Korean
+/// costs ~1 ms per styled sense: 6.4 ms with none, 9.2 with 3).
+const EAGER_STYLED_SENSES: usize = 3;
 
 #[derive(Clone, Debug, uniffi::Record)]
 pub struct DictFreqBadge {
@@ -795,6 +815,25 @@ impl DictionaryEngine {
         out
     }
 
+    /// The styled lines of a sense the lookup left `deferred`.
+    pub fn gloss_lines(&self, gloss: GlossRef) -> Vec<crate::gloss::GlossLine> {
+        let guard = self.dicts.read().unwrap();
+        let Some(dict) = guard.iter().find(|d| d.meta.id == gloss.dictionary_id) else {
+            return Vec::new();
+        };
+        let block = self.gloss_block(dict, gloss.block);
+        let start = gloss.offset as usize;
+        let Some(slice) = block.get(start..start.saturating_add(gloss.len as usize)) else {
+            return Vec::new();
+        };
+        let lines = crate::gloss::gloss_lines(slice, Some(&dict.sheet));
+        if lines.is_empty() {
+            crate::gloss::plain_lines(&extract_gloss_lines(slice))
+        } else {
+            lines
+        }
+    }
+
     pub fn lookup(&self, text: String) -> Vec<DictLookupGroup> {
         let cleaned = clean_query(&text);
         if cleaned.is_empty() {
@@ -919,6 +958,19 @@ impl DictionaryEngine {
 }
 
 impl DictionaryEngine {
+    /// A glossary block, from the shared cache or decoded now.
+    fn gloss_block(&self, dict: &LoadedDict, block: u32) -> Arc<Vec<u8>> {
+        if let Some(cached) = self.block_cache.lock().unwrap().get(&dict.meta.id, block) {
+            return cached;
+        }
+        let decoded = Arc::new(dict.read_gloss_block(block).unwrap_or_default());
+        self.block_cache
+            .lock()
+            .unwrap()
+            .insert(dict.meta.id.clone(), block, Arc::clone(&decoded));
+        decoded
+    }
+
     /// Korean lookup as on the desktop: the text's prefixes, longest first,
     /// each with the dictionary forms it may be inflected from
     /// ([`ko::deinflect_jamo`]). A deinflected form matches a term only if
@@ -1037,6 +1089,7 @@ impl DictionaryEngine {
         // Decompress needed glossary blocks using a persistent LRU + per-call cache.
         let mut local_blocks: HashMap<(usize, u32), Arc<Vec<u8>>> = HashMap::new();
         let mut out = Vec::with_capacity(groups.len());
+        let mut styled = 0usize;
 
         for (mut group, trace) in groups {
             group.sort_by(|a, b| {
@@ -1083,36 +1136,37 @@ impl DictionaryEngine {
                 let version = guard[item.dict_pos].meta.version;
                 let raw_block = local_blocks
                     .entry((item.dict_pos, item.gloss_block))
-                    .or_insert_with(|| {
-                        if let Some(cached) = self
-                            .block_cache
-                            .lock()
-                            .unwrap()
-                            .get(item.dict_id, item.gloss_block)
-                        {
-                            return cached;
-                        }
-                        let decoded = Arc::new(
-                            guard[item.dict_pos]
-                                .read_gloss_block(item.gloss_block)
-                                .unwrap_or_default(),
-                        );
-                        self.block_cache.lock().unwrap().insert(
-                            item.dict_id.to_string(),
-                            item.gloss_block,
-                            Arc::clone(&decoded),
-                        );
-                        decoded
-                    });
+                    .or_insert_with(|| self.gloss_block(&guard[item.dict_pos], item.gloss_block));
                 let start = item.gloss_off as usize;
                 let end = start.saturating_add(item.gloss_len as usize);
                 let mut lines = Vec::new();
+                let mut deferred = None;
                 let glosses = raw_block
                     .get(start..end)
                     .map(|slice| {
                         if version >= STORE_VERSION_V2 {
-                            lines =
-                                crate::gloss::gloss_lines(slice, Some(&guard[item.dict_pos].sheet));
+                            let gloss_ref = || GlossRef {
+                                dictionary_id: item.dict_id.to_string(),
+                                block: item.gloss_block,
+                                offset: item.gloss_off,
+                                len: item.gloss_len,
+                            };
+                            if !styled_lines() {
+                            } else if styled < EAGER_STYLED_SENSES {
+                                // Lines in closed folds (examples) stay here
+                                // until the popup opens one.
+                                let (shown, all) =
+                                    crate::gloss::shown_lines(crate::gloss::gloss_lines(
+                                        slice,
+                                        Some(&guard[item.dict_pos].sheet),
+                                    ));
+                                lines = shown;
+                                if !all {
+                                    deferred = Some(gloss_ref());
+                                }
+                            } else {
+                                deferred = Some(gloss_ref());
+                            }
                             extract_gloss_lines(slice)
                         } else {
                             std::str::from_utf8(slice)
@@ -1130,7 +1184,8 @@ impl DictionaryEngine {
                 if glosses.is_empty() {
                     continue;
                 }
-                if lines.is_empty() {
+                styled += 1;
+                if lines.is_empty() && deferred.is_none() {
                     lines = crate::gloss::plain_lines(&glosses);
                 }
                 senses.push(DictSense {
@@ -1141,6 +1196,7 @@ impl DictionaryEngine {
                     glosses,
                     lines,
                     score: item.score,
+                    deferred,
                 });
             }
 
@@ -3001,6 +3057,21 @@ fn visit_gloss_map<'de, A: MapAccess<'de>>(
     Ok(())
 }
 
+#[cfg(test)]
+static PLAIN_ONLY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+#[inline]
+fn styled_lines() -> bool {
+    #[cfg(test)]
+    {
+        !PLAIN_ONLY.load(std::sync::atomic::Ordering::Relaxed)
+    }
+    #[cfg(not(test))]
+    {
+        true
+    }
+}
+
 fn extract_gloss_lines(raw_json: &[u8]) -> Vec<String> {
     let mut buf = String::with_capacity(256);
     let mut de = serde_json::Deserializer::from_slice(raw_json);
@@ -3173,6 +3244,60 @@ mod tests {
 
     /// Each pronunciation is its own group, as on the desktop (CC-CEDICT's 过
     /// is Guō, guò and guo); readings differing only in spacing are one.
+    #[test]
+    fn senses_past_the_first_screen_are_styled_on_demand() {
+        use zip::write::SimpleFileOptions;
+        let root = std::env::temp_dir().join(format!("hanstat-zh-deferred-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        let zip_path = root.join("zh.zip");
+        {
+            let mut zip = zip::ZipWriter::new(File::create(&zip_path).unwrap());
+            let opts = SimpleFileOptions::default();
+            zip.start_file("index.json", opts).unwrap();
+            zip.write_all(
+                br#"{"title":"Zh test","revision":"1","format":3,"sourceLanguage":"zh"}"#,
+            )
+            .unwrap();
+            zip.start_file("term_bank_1.json", opts).unwrap();
+            let bank: Vec<String> = (0..7)
+                .map(|i| {
+                    format!(
+                        r#"["过","guò","","",0,[{{"type":"structured-content","content":{{"tag":"span","style":{{"fontWeight":"bold"}},"content":"sense {i}"}}}}],{i},""]"#
+                    )
+                })
+                .collect();
+            zip.write_all(format!("[{}]", bank.join(",")).as_bytes())
+                .unwrap();
+            zip.finish().unwrap();
+        }
+        let engine =
+            DictionaryEngine::open(root.join("dicts").to_string_lossy().into_owned()).unwrap();
+        engine
+            .import_zip(zip_path.to_string_lossy().into_owned())
+            .unwrap();
+        let res = engine.lookup("过".to_string());
+        let senses: Vec<&DictSense> = res.iter().flat_map(|g| &g.senses).collect();
+        assert_eq!(senses.len(), 7);
+        for (i, sense) in senses.iter().enumerate() {
+            let lines = if i < EAGER_STYLED_SENSES {
+                assert!(sense.deferred.is_none(), "sense {i} styled up front");
+                sense.lines.clone()
+            } else {
+                assert!(sense.lines.is_empty(), "sense {i} waits");
+                engine.gloss_lines(sense.deferred.clone().unwrap())
+            };
+            assert_eq!(lines.len(), 1, "sense {i}");
+            assert!(lines[0].spans[0].bold, "sense {i} keeps its look");
+            assert_eq!(lines[0].spans[0].text, sense.glosses[0]);
+        }
+        let mut gone = senses[EAGER_STYLED_SENSES].deferred.clone().unwrap();
+        gone.dictionary_id = "missing".into();
+        assert!(engine.gloss_lines(gone).is_empty());
+        drop(engine);
+        let _ = fs::remove_dir_all(&root);
+    }
+
     #[test]
     fn chinese_lookup_groups_by_reading() {
         use zip::write::SimpleFileOptions;
@@ -3508,6 +3633,34 @@ mod tests {
             warm_ms.push(t0.elapsed().as_secs_f64() * 1000.0);
         }
         warm_ms.sort_by(|a, b| a.total_cmp(b));
+        for (label, plain, suffix) in [
+            ("styled", false, "丙"),
+            ("plain", true, "丁"),
+            ("styled", false, "戊"),
+            ("plain", true, "己"),
+        ] {
+            PLAIN_ONLY.store(plain, std::sync::atomic::Ordering::Relaxed);
+            let _ = probes.map(|p| engine.lookup(format!("{p}{suffix}")));
+            let mut ms = Vec::new();
+            let (mut senses, mut lines, mut spans) = (0, 0, 0);
+            for p in probes {
+                let t0 = std::time::Instant::now();
+                let res = engine.lookup(format!("{p}{suffix}"));
+                ms.push(t0.elapsed().as_secs_f64() * 1000.0);
+                for s in res.iter().flat_map(|g| &g.senses) {
+                    senses += 1;
+                    lines += s.lines.len();
+                    spans += s.lines.iter().map(|l| l.spans.len()).sum::<usize>();
+                }
+            }
+            ms.sort_by(|a, b| a.total_cmp(b));
+            eprintln!(
+                "GLOSS {label}: med={:.3}ms p95={:.3}ms senses={senses} lines={lines} spans={spans}",
+                ms[ms.len() / 2],
+                ms[(ms.len() * 95) / 100]
+            );
+        }
+        PLAIN_ONLY.store(false, std::sync::atomic::Ordering::Relaxed);
         eprintln!(
             "LOOKUP_SUMMARY cold_med={:.3}ms cold_p95={:.3}ms warm_med={:.3}ms warm_p95={:.3}ms",
             cold_ms[cold_ms.len() / 2],

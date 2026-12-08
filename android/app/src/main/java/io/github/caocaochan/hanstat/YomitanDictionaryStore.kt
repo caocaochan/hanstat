@@ -6,6 +6,7 @@ import io.github.caocaochan.hanstat.readerbridge.DictInfo
 import io.github.caocaochan.hanstat.readerbridge.DictLookupGroup
 import io.github.caocaochan.hanstat.readerbridge.DictionaryEngine
 import io.github.caocaochan.hanstat.readerbridge.GlossLine
+import io.github.caocaochan.hanstat.readerbridge.GlossRef
 import io.github.caocaochan.hanstat.readerbridge.VocabMatcher
 import java.io.File
 import java.io.InputStream
@@ -43,6 +44,8 @@ internal data class DictionarySense(
     val score: Int,
     /** The glossary with its look, for the popup. */
     val lines: List<GlossLine> = emptyList(),
+    /** All of [lines], when the lookup sent only some: past the popup's first senses, or closed folds. */
+    val loadLines: (() -> List<GlossLine>)? = null,
 )
 
 internal data class DictionaryFreqBadge(
@@ -72,6 +75,7 @@ internal class YomitanDictionaryStore(
     private val lock = Any()
     private var engine: DictionaryEngine? = null
     private val lookupCache = LruCache<String, List<DictionaryLookupGroup>>(128)
+    private val linesCache = LruCache<GlossRef, List<GlossLine>>(256)
 
     private fun openEngine(): DictionaryEngine {
         synchronized(lock) {
@@ -82,6 +86,7 @@ internal class YomitanDictionaryStore(
 
     private fun clearCache() {
         synchronized(lookupCache) { lookupCache.evictAll() }
+        synchronized(linesCache) { linesCache.evictAll() }
     }
 
     fun list(): List<InstalledDictionary> = openEngine().list().map { it.toModel() }
@@ -152,6 +157,14 @@ internal class YomitanDictionaryStore(
         return results
     }
 
+    /** The styled lines of a sense the lookup left for later (about 0.1–0.5 ms). */
+    fun glossLines(ref: GlossRef): List<GlossLine> {
+        synchronized(linesCache) { linesCache.get(ref)?.let { return it } }
+        val lines = runCatching { openEngine().glossLines(ref) }.getOrDefault(emptyList())
+        synchronized(linesCache) { linesCache.put(ref, lines) }
+        return lines
+    }
+
     override fun close() {
         clearCache()
         synchronized(lock) {
@@ -181,7 +194,10 @@ internal class YomitanDictionaryStore(
         readings = readings,
         freqs = freqs.map { DictionaryFreqBadge(it.dictionaryTitle, it.display, it.value) },
         senses = senses.map {
-            DictionarySense(it.dictionaryId, it.dictionaryTitle, it.reading, it.tags, it.glosses, it.score, it.lines)
+            DictionarySense(
+                it.dictionaryId, it.dictionaryTitle, it.reading, it.tags, it.glosses, it.score, it.lines,
+                it.deferred?.let { ref -> { glossLines(ref) } },
+            )
         },
     )
 }

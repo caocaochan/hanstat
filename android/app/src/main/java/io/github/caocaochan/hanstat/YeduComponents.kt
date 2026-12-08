@@ -57,6 +57,7 @@ import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.progressBarRangeInfo
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
@@ -77,7 +78,7 @@ internal enum class Glyph(val code: String) {
     Play("\ue3d0"), Pause("\ue39e"), Bookmark("\ue0e4"), Today("\ue10a"),
     Close("\ue4f6"), Copy("\ue1cc"), Check("\ue182"), Info("\ue2ce"),
     Import("\ue256"), More("\ue1fe"), Layout("\ue546"), Export("\ueaf0"),
-    Stats("\ue150"),
+    Stats("\ue150"), CheckCircle("\ue184"), Person("\ue4c2"),
 }
 
 private val Phosphor = FontFamily(Font(R.font.phosphor))
@@ -102,6 +103,21 @@ internal fun GlyphButton(glyph: Glyph, description: String, enabled: Boolean = t
     val p = LocalYedu.current
     IconButton(onClick, enabled = enabled, modifier = Modifier.semantics { contentDescription = description }) {
         Symbol(glyph, if (enabled) p.text else p.muted.copy(alpha = 0.45f))
+    }
+}
+
+/** An icon button that is on or off: filled in the accent colour when on. */
+@Composable
+internal fun GlyphToggle(glyph: Glyph, on: Boolean, description: String, onClick: () -> Unit) {
+    val p = LocalYedu.current
+    IconButton(
+        onClick,
+        modifier = Modifier.semantics {
+            contentDescription = description
+            stateDescription = if (on) "On" else "Off"
+        },
+    ) {
+        Symbol(glyph, if (on) p.accentText else p.text, filled = on)
     }
 }
 

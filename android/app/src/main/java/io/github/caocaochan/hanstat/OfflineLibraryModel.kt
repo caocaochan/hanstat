@@ -48,6 +48,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
+/** In [OfflineLibraryModel.wordInfoLine]: what follows is drawn invisibly, holding its place. */
+internal const val HiddenInfo = "\u2063"
+
 internal class OfflineLibraryModel(application: Application) : AndroidViewModel(application) {
     private val appContext = application.applicationContext
     private val storage = PrivateLibrary(application)
@@ -1197,8 +1200,10 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
 
     /**
      * "12× in this book · 340× in 25 books · Looked up 3×" for the popup
-     * header, from the shelf profiles. Counts still loading are left out and
-     * arrive with [wordCountsVersion].
+     * header, from the shelf profiles. Counts still loading arrive with
+     * [wordCountsVersion]. Before the first lookup is counted, "Looked up 1×"
+     * follows [HiddenInfo]: the popup draws it invisibly, so the line already
+     * has its final width when the count arrives.
      */
     fun wordInfoLine(word: String, korean: Boolean, bookId: String?): String? {
         val w = word.trim()
@@ -1211,8 +1216,12 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
             null
         }
         val looked = if (popupShowLookups) lookupCount(w, korean) else 0
-        val lookedText = if (looked > 0) "Looked up ${looked}×" else null
-        return listOfNotNull(counts, lookedText).joinToString(" · ").ifEmpty { null }
+        val shown = listOfNotNull(counts, if (looked > 0) "Looked up ${looked}×" else null).joinToString(" · ")
+        return when {
+            popupShowLookups && looked == 0 -> shown + HiddenInfo + (if (shown.isEmpty()) "" else " · ") + "Looked up 1×"
+            shown.isNotEmpty() || popupShowCounts -> shown
+            else -> null
+        }
     }
 
     private fun libraryWordCountsFor(): WordCounts? {
