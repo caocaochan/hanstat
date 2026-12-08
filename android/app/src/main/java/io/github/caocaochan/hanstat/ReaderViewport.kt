@@ -1186,9 +1186,13 @@ internal class NativePageView(context: Context) : View(context) {
         val localStart = (rangeStart - line.utf16Start).coerceIn(0, line.text.length)
         val localEnd = (rangeEnd - line.utf16Start).coerceIn(localStart, line.text.length)
         if (localEnd <= localStart) return
+        // Words side by side keep a gap between their marks, so two read as two (the round cap
+        // reaches half a stroke past each end).
+        val gap = max(2f * density, line.fontSize * 0.08f) / 2f
+        val inset = if (underline) gap + paint.strokeWidth / 2f else 0.5f * density
         if (!line.vertical) {
-            val left = line.x + line.charOffsets[localStart]
-            val right = line.x + line.charOffsets[localEnd]
+            val left = line.x + line.charOffsets[localStart] + inset
+            val right = max(left, line.x + line.charOffsets[localEnd] - inset)
             if (underline) {
                 val uy = line.baseline + line.fontSize * 0.16f
                 canvas.drawLine(left, uy, right, uy, paint)
@@ -1197,8 +1201,8 @@ internal class NativePageView(context: Context) : View(context) {
                 canvas.drawRoundRect(tmpRect, highlightRadius, highlightRadius, paint)
             }
         } else {
-            val top = line.y + line.charOffsets[localStart]
-            val bot = line.y + line.charOffsets[localEnd]
+            val top = line.y + line.charOffsets[localStart] + inset
+            val bot = max(top, line.y + line.charOffsets[localEnd] - inset)
             if (underline) {
                 val ux = line.x - line.fontSize * 0.56f
                 canvas.drawLine(ux, top, ux, bot, paint)

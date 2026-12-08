@@ -933,6 +933,9 @@ internal fun ReaderScreen(
                                 val chars = word.word.codePointCount(0, word.word.length)
                                 if (chars < 2) return@launch
                                 val start = word.start.toInt().coerceIn(0, raw.length)
+                                // Tapped inside it on a dictionary word of its own (豪 in 英雄豪杰 → 豪杰):
+                                // that word, not the whole. Names still go to their start (黛 in 林黛玉).
+                                if (start != tapped.offset && results.any { !it.unlisted && it.matchedLength >= 2 }) return@launch
                                 val fromStart = if (start == tapped.offset) {
                                     tapped.text to results
                                 } else {

@@ -1097,7 +1097,7 @@ pub(crate) fn bracket_forms(text: &str) -> Option<Vec<String>> {
     }
     Some(
         inner
-            .split(['・', '·', '|', '｜'])
+            .split(['・', '·', '•', '･', '‧', '|', '｜'])
             .map(str::trim)
             .filter(|f| !f.is_empty())
             .map(str::to_string)
@@ -1349,6 +1349,7 @@ div > [data-sc-x="own"] { display: none; }
             line(vec![span("Japan", GlossPill::None)]),
         ];
         assert_eq!(take_forms(&mut cedict), ["11區", "11区"]);
+        assert_eq!(bracket_forms("【與•与】").unwrap(), ["與", "与"]);
         assert_eq!(cedict.len(), 1);
         let mut moe = vec![
             line(vec![

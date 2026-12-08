@@ -1187,14 +1187,7 @@ impl DictionaryEngine {
                                 }
                                 deferred = Some(gloss_ref());
                             }
-                            let mut glosses = extract_gloss_lines(slice);
-                            if let Some(found) =
-                                glosses.first().and_then(|g| crate::gloss::bracket_forms(g))
-                            {
-                                glosses.remove(0);
-                                forms.extend(found);
-                            }
-                            glosses
+                            extract_gloss_lines(slice)
                         } else {
                             std::str::from_utf8(slice)
                                 .map(|s| {
@@ -1208,6 +1201,12 @@ impl DictionaryEngine {
                         }
                     })
                     .unwrap_or_default();
+                // CC-CEDICT's 【繁・简】 line, in every store version.
+                let mut glosses = glosses;
+                if let Some(found) = glosses.first().and_then(|g| crate::gloss::bracket_forms(g)) {
+                    glosses.remove(0);
+                    forms.extend(found);
+                }
                 if glosses.is_empty() {
                     continue;
                 }

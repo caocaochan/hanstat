@@ -1,5 +1,20 @@
 # Changelog
 
+## [2026.12.08.01] - 2026-12-08
+
+### Changed
+
+- **Dictionary popup on Android.** Known, name and Anki are now icons next to the headword (a check that fills in once you know the word, a person for names, and +), so the counts and "Looked up" fit on one line. That line keeps its space before your first lookup, so nothing moves when "Looked up 1×" appears.
+- **The popup moves out of the way.** When the popup would cover the word you tapped, it opens at the top of the screen instead. Swipe its handle or press Back to close it.
+- **Traditional and Simplified forms under the headword.** When a word's other form differs (这般 / 這般), it shows right under the headword. The 【…】 lines and form tags at the top of each dictionary entry are gone.
+
+### Fixed
+
+- **Slow dictionary lookups on Android.** Looking up a word with many dictionaries installed took about three times longer than before the styled glossaries came in. Entries further down the popup are now styled when you scroll to them.
+- **Tapping inside a long word on Android.** When a phrase the book's segmenter underlines is missing from your dictionaries (英雄豪杰), tapping a word inside it (豪) now looks up that word (豪杰) instead of the whole phrase. Names still open from their first character.
+- **Separate underlines for neighbouring words on Android.** Two underlined words side by side now have a small gap between their lines, so they no longer look like one long word.
+- **Books analysed again at every start on Android.** Each time the app opened, it analysed your whole library twice before the word counts came back. It now reuses the saved results.
+
 ## [2026.12.08.00] - 2026-12-08
 
 ### Added
