@@ -256,6 +256,7 @@ internal fun JjwxcFlow(
                     session = session,
                     client = client,
                     onSignedIn = { step = Step.BookId() },
+                    onCode = { step = Step.Code(it) },
                     onClose = { step = Step.SignIn() },
                 )
                 is Step.BookId -> BookIdCard(
@@ -556,6 +557,10 @@ private suspend fun signIn(
         withContext(Dispatchers.Main) { web.loadUrl(JjwxcLoginUrl) }
         return SignInOutcome.Failed("Couldn’t reach the JJWXC sign-in page. Check the connection and try again.")
     }
+    // Since 2026-12-08 the form carries a Shumei captcha (#captcha_wrapper) whose answer JJWXC
+    // wants with the form ("6018:请校验验证码~" without it). Then the page is shown with the form
+    // filled in, and it submits itself once the captcha passes (its callback fills
+    // .shumei_captcha_rid); ChallengeBar watches for what comes next.
     val fill = """
         (() => {
           const f = document.getElementById('login');
@@ -564,13 +569,24 @@ private suspend fun signIn(
           const rule = document.getElementById('login_registerRule'); if (rule) rule.checked = true;
           const keep = f.querySelector('input[name=cookietime]'); if (keep) keep.checked = true;
           const err = document.getElementById('errormessage'); if (err) err.innerHTML = '';
+          const rid = f.querySelector('.shumei_captcha_rid');
+          if (document.getElementById('captcha_wrapper') && rid && !rid.value) {
+            const t = setInterval(() => {
+              if (!rid.value) return;
+              clearInterval(t);
+              window.__yedu = 1;
+              document.getElementById('login_button').click();
+            }, 300);
+            return 'captcha';
+          }
           window.__yedu = 1;
           document.getElementById('login_button').click();
           return 'ok';
         })()
     """.trimIndent()
     alerts.clear()
-    web.evaluate(fill)
+    // evaluateJavascript hands back the result as JSON.
+    if (web.evaluate(fill) == "\"captcha\"") return SignInOutcome.Challenge
     return awaitLoginResult(web, session, client, alerts, baselineErr = "")
 }
 
@@ -744,6 +760,7 @@ private fun ChallengeBar(
     session: JjwxcSession,
     client: JjwxcClient,
     onSignedIn: () -> Unit,
+    onCode: (CodePrompt) -> Unit,
     onClose: () -> Unit,
 ) {
     val p = LocalYedu.current
@@ -751,6 +768,11 @@ private fun ChallengeBar(
         while (true) {
             delay(1000)
             val state = web.evaluate(LoginProbe)?.let { runCatching { org.json.JSONObject(it) }.getOrNull() } ?: continue
+            // Past the captcha, a new device's code step: back to the app's own card for it.
+            if (state.optString("ready") == "complete" && state.optBoolean("code")) {
+                onCode(state.codePrompt())
+                return@LaunchedEffect
+            }
             if (state.optString("ready") == "complete" && !state.optBoolean("form") &&
                 withContext(Dispatchers.IO) { runCatching { session.checkSignedIn(client.userAgent) }.getOrDefault(false) }
             ) {
@@ -765,7 +787,7 @@ private fun ChallengeBar(
             GlyphButton(Glyph.Close, "Cancel sign-in", onClick = onClose)
             Column(Modifier.weight(1f)) {
                 Text("Finish signing in", style = MaterialTheme.typography.titleMedium)
-                Text("JJWXC needs one more step on its page.", style = MaterialTheme.typography.bodySmall, color = p.muted)
+                Text("JJWXC needs one more step on its page: usually a captcha, where you tap the characters it names in order.", style = MaterialTheme.typography.bodySmall, color = p.muted)
             }
         }
         HorizontalDivider(color = p.border)

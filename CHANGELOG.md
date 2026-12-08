@@ -1,5 +1,11 @@
 # Changelog
 
+## [2026.12.08.09] - 2026-12-08
+
+### Fixed
+
+- **Signing in to JJWXC works again on Android.** JJWXC now asks for a captcha on its sign-in page, so signing in failed with "6018:请校验验证码~". After you enter your email and password, JJWXC's page opens with them filled in. Tap the characters it names, in order, and sign-in carries on by itself. If JJWXC then wants a code from your email or phone, you enter it in the app as before.
+
 ## [2026.12.08.08] - 2026-12-08
 
 ### Added
