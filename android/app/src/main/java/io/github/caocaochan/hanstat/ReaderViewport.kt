@@ -778,8 +778,7 @@ internal class NativePageView(context: Context) : View(context) {
             // 1. Decorations (scene break rules & blockquote bars).
             for (d in page.decorations) {
                 if (d.isRule) {
-                    rulePaint.color = borderArgb
-                    canvas.drawLine(d.left, d.top, d.right, d.bottom, rulePaint)
+                    drawRule(canvas, d)
                 } else {
                     fillPaint.color = borderArgb
                     canvas.drawRect(d.left, d.top, d.right, d.bottom, fillPaint)
@@ -821,12 +820,10 @@ internal class NativePageView(context: Context) : View(context) {
 
             // 3. Text & Ruby.
             for (line in page.lines) {
-                textPaint.textSize = line.fontSize
-                textPaint.typeface = NativeReaderLayoutEngine.typefaceFor(font, line.bold, language)
-                textPaint.color = if (line.muted) mutedArgb else textArgb
+                applyLineLook(line)
                 if (!line.vertical) {
                     textPaint.textAlign = Paint.Align.LEFT
-                    line.drawHorizontal(canvas, textPaint)
+                    if (line.runs != null) drawStyledRuns(canvas, line) else line.drawHorizontal(canvas, textPaint)
                     if (line.ruby.isNotEmpty()) {
                         rubyPaint.textSize = line.fontSize * 0.50f
                         rubyPaint.typeface = NativeReaderLayoutEngine.typefaceFor(font, bold = false, language)
@@ -841,6 +838,7 @@ internal class NativePageView(context: Context) : View(context) {
                     drawVerticalLine(canvas, line)
                 }
             }
+            textPaint.letterSpacing = 0f
 
             // 4. Illustrations (direct Bitmap blits).
             for (img in page.images) {
@@ -898,8 +896,7 @@ internal class NativePageView(context: Context) : View(context) {
                 val d = page.decorations[i]
                 if (d.bottom < minY || d.top > maxVisibleY) continue
                 if (d.isRule) {
-                    rulePaint.color = borderArgb
-                    canvas.drawLine(d.left, d.top, d.right, d.bottom, rulePaint)
+                    drawRule(canvas, d)
                 } else {
                     fillPaint.color = borderArgb
                     canvas.drawRect(d.left, d.top, d.right, d.bottom, fillPaint)
@@ -954,21 +951,31 @@ internal class NativePageView(context: Context) : View(context) {
             var lastRubySize = -1f
             for (i in firstLine..lastLine) {
                 val line = page.lines[i]
-                if (line.fontSize != lastSize) {
-                    textPaint.textSize = line.fontSize
-                    lastSize = line.fontSize
+                if (line.runs != null || line.italic || line.alpha < 1f || line.letterSpacing != 0f) {
+                    // The book's own look: set everything, and make the next plain line set it back.
+                    applyLineLook(line)
+                    if (line.runs != null) drawStyledRuns(canvas, line) else line.drawHorizontal(canvas, textPaint)
+                    textPaint.letterSpacing = 0f
+                    lastSize = -1f
+                    lastBold = -1
+                    lastMuted = -1
+                } else {
+                    if (line.fontSize != lastSize) {
+                        textPaint.textSize = line.fontSize
+                        lastSize = line.fontSize
+                    }
+                    val boldFlag = if (line.bold) 1 else 0
+                    if (boldFlag != lastBold) {
+                        textPaint.typeface = if (line.bold) boldTf else regularTf
+                        lastBold = boldFlag
+                    }
+                    val mutedFlag = if (line.muted) 1 else 0
+                    if (mutedFlag != lastMuted) {
+                        textPaint.color = if (line.muted) mutedArgb else textArgb
+                        lastMuted = mutedFlag
+                    }
+                    line.drawHorizontal(canvas, textPaint)
                 }
-                val boldFlag = if (line.bold) 1 else 0
-                if (boldFlag != lastBold) {
-                    textPaint.typeface = if (line.bold) boldTf else regularTf
-                    lastBold = boldFlag
-                }
-                val mutedFlag = if (line.muted) 1 else 0
-                if (mutedFlag != lastMuted) {
-                    textPaint.color = if (line.muted) mutedArgb else textArgb
-                    lastMuted = mutedFlag
-                }
-                line.drawHorizontal(canvas, textPaint)
                 if (line.ruby.isNotEmpty()) {
                     val rSize = line.fontSize * 0.50f
                     if (rSize != lastRubySize) {
@@ -1066,6 +1073,36 @@ internal class NativePageView(context: Context) : View(context) {
                 canvas.drawCircle(hx, hy, handleRadius, fillPaint)
             }
         }
+    }
+
+    /** Sets [textPaint] to [line]'s look: size, weight, slant, the book's opacity and letter spacing. */
+    private fun applyLineLook(line: NativeTextLine) {
+        textPaint.textSize = line.fontSize
+        textPaint.typeface = NativeReaderLayoutEngine.typefaceFor(font, line.bold, line.italic, language)
+        textPaint.color = faded(if (line.muted) mutedArgb else textArgb, line.alpha)
+        textPaint.letterSpacing = if (line.vertical) 0f else line.letterSpacing
+    }
+
+    /** A line with inline runs in other looks (the book's `<b>`, `<span style>`), each drawn in its own. */
+    private fun drawStyledRuns(canvas: Canvas, line: NativeTextLine) {
+        val base = if (line.muted) mutedArgb else textArgb
+        for (run in line.runs.orEmpty()) {
+            if (run.end <= run.start) continue
+            textPaint.textSize = run.fontSize
+            textPaint.typeface = NativeReaderLayoutEngine.typefaceFor(font, run.bold, run.italic, language)
+            textPaint.color = faded(base, run.alpha)
+            textPaint.letterSpacing = run.letterSpacing
+            canvas.drawText(line.text, run.start, run.end, line.x + line.charOffsets[run.start], line.baseline, textPaint)
+        }
+        // Ruby and the next line expect the line's own look.
+        applyLineLook(line)
+    }
+
+    private fun drawRule(canvas: Canvas, d: NativeDecoration) {
+        rulePaint.color = if (d.inkAlpha.isNaN()) borderArgb else faded(textArgb, d.inkAlpha)
+        rulePaint.strokeWidth = maxOf(d.thickness, 0.75f * density)
+        canvas.drawLine(d.left, d.top, d.right, d.bottom, rulePaint)
+        rulePaint.strokeWidth = 1f * density
     }
 
     private fun drawVerticalLine(canvas: Canvas, line: NativeTextLine) {
@@ -1823,6 +1860,13 @@ internal class NativePageView(context: Context) : View(context) {
     }
 
     companion object {
+        /** [argb] with its alpha multiplied by [fraction] (CSS opacity). */
+        private fun faded(argb: Int, fraction: Float): Int {
+            if (fraction >= 1f) return argb
+            val a = ((argb ushr 24) * fraction.coerceIn(0f, 1f)).toInt()
+            return (a shl 24) or (argb and 0x00FFFFFF)
+        }
+
         private fun withAlpha(argb: Int, alphaFraction: Float): Int {
             val a = (alphaFraction.coerceIn(0f, 1f) * 255f).toInt()
             return (a shl 24) or (argb and 0x00FFFFFF)

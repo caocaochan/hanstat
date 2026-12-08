@@ -256,6 +256,17 @@ internal class VocabularyStore(context: Context) {
         updated
     }
 
+    /** A rebuilt edition keeps the read mark and its word snapshot (new chapters add no known words). */
+    fun rekeyReadBook(oldId: String, newId: String): VocabularyState = synchronized(lock) {
+        val cur = load()
+        if (cur.readBooks.none { it.bookId == oldId }) return cur
+        val updated = cur.copy(
+            readBooks = cur.readBooks.filterNot { it.bookId == newId }.map { if (it.bookId == oldId) it.copy(bookId = newId) else it },
+        )
+        save(updated)
+        updated
+    }
+
     fun removeReadBook(
         bookId: String,
         korean: Boolean,

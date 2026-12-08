@@ -11,6 +11,13 @@ import kotlin.math.max
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
+private fun io.github.caocaochan.hanstat.readerbridge.TextLook.toLayout(): TextStyleLook =
+    if (scale == 1f && !bold && !italic && opacity == 1f && letterSpacing == 0f) {
+        TextStyleLook.Plain
+    } else {
+        TextStyleLook(scale, bold, italic, opacity, letterSpacing)
+    }
+
 internal data class ChapterIllustration(
     val offset: Int,
     val bitmap: Bitmap,
@@ -18,12 +25,55 @@ internal data class ChapterIllustration(
     val fitPage: Boolean,
 )
 
+/** How the book's CSS sets a run of text (Rust `TextLook`). */
+internal data class TextStyleLook(
+    /** Font size, a multiple of the reader's text size. */
+    val scale: Float = 1f,
+    val bold: Boolean = false,
+    val italic: Boolean = false,
+    val opacity: Float = 1f,
+    /** A multiple of this text's own font size. */
+    val letterSpacing: Float = 0f,
+) {
+    companion object {
+        val Plain = TextStyleLook()
+    }
+}
+
+/** Inline text set differently from its paragraph; offsets are paragraph-relative. */
+internal data class StyledSpan(val start: Int, val end: Int, val look: TextStyleLook)
+
 internal data class ParagraphLayout(
     val heading: Boolean = false,
     val align: TextAlign = TextAlign.START,
     val indent: Boolean = true,
     val quote: Boolean = false,
     val breakBefore: Boolean = false,
+    val look: TextStyleLook = TextStyleLook.Plain,
+    val runs: List<StyledSpan> = emptyList(),
+    /** CSS line-height as a factor of the font size; 0: the reader's. */
+    val lineHeight: Float = 0f,
+    /** The book's space before (multiples of the text size, and of the page width). */
+    val spaceBefore: Float = 0f,
+    val spaceBeforePct: Float = 0f,
+    /** A text paragraph: the reader's paragraph spacing follows it. */
+    val readerGap: Boolean = true,
+    /** Side margins of the enclosing blocks, multiples of the text size. */
+    val insetStart: Float = 0f,
+    val insetEnd: Float = 0f,
+)
+
+/** A horizontal rule (Rust `ReaderRule`); sizes in multiples of the text size. */
+internal data class RuleLayout(
+    val offset: Int,
+    val width: Float = 0f,
+    val widthPct: Float = 0f,
+    val thickness: Float = 0f,
+    val opacity: Float = 1f,
+    val spaceBefore: Float = 0f,
+    val spaceBeforePct: Float = 0f,
+    val insetStart: Float = 0f,
+    val insetEnd: Float = 0f,
 )
 
 internal data class ContentsPoint(val entryIndex: Int, val utf16Offset: Int)
@@ -34,7 +84,7 @@ internal class ImportedChapter(
     val raw: String,
     val illustration: Bitmap?,
     val illustrations: List<ChapterIllustration> = emptyList(),
-    val rules: List<Int> = emptyList(),
+    val rules: List<RuleLayout> = emptyList(),
     val paragraphStyles: Map<Int, ParagraphLayout> = emptyMap(),
 ) {
     private val sourceLength = raw.length
@@ -172,11 +222,43 @@ internal class NativeBookSession(val reader: ReaderBook, private val cachePrefix
             for (style in chapter.paragraphs) {
                 val idx = starts.binarySearch(style.start.toInt())
                 if (idx >= 0) {
-                    put(idx, ParagraphLayout(style.heading, style.align, style.indent, style.quote, style.breakBefore))
+                    val paragraphStart = starts[idx]
+                    put(
+                        idx,
+                        ParagraphLayout(
+                            heading = style.heading,
+                            align = style.align,
+                            indent = style.indent,
+                            quote = style.quote,
+                            breakBefore = style.breakBefore,
+                            look = style.look.toLayout(),
+                            runs = style.runs.map {
+                                StyledSpan(it.start.toInt() - paragraphStart, it.end.toInt() - paragraphStart, it.look.toLayout())
+                            },
+                            lineHeight = style.lineHeight,
+                            spaceBefore = style.spaceBefore,
+                            spaceBeforePct = style.spaceBeforePct,
+                            readerGap = style.readerGap,
+                            insetStart = style.insetStart,
+                            insetEnd = style.insetEnd,
+                        ),
+                    )
                 }
             }
         }
-        val rules = chapter.rules.map { it.toInt() }
+        val rules = chapter.rules.map {
+            RuleLayout(
+                offset = it.offset.toInt(),
+                width = it.width,
+                widthPct = it.widthPct,
+                thickness = it.thickness,
+                opacity = it.opacity,
+                spaceBefore = it.spaceBefore,
+                spaceBeforePct = it.spaceBeforePct,
+                insetStart = it.insetStart,
+                insetEnd = it.insetEnd,
+            )
+        }
         return ReaderChapter(
             title, paragraphs, readings,
             source = ImportedChapter(starts, chapter.text, image, mixedImages, rules, paragraphStyles),

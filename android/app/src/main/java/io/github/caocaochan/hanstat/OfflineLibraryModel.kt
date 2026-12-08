@@ -775,6 +775,105 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
         return book
     }
 
+    /**
+     * Add a rebuilt edition of a book (JJWXC: more chapters). The EPUB's content hash is the
+     * book ID, so the new edition gets a new ID: everything kept per book moves over to it
+     * (place, reading time, saved passages, read mark, series, custom columns) and the old
+     * edition is removed. [remapSpine] maps an old spine index to the new one (null: gone).
+     */
+    suspend fun importRebuiltEdition(
+        epubFile: File,
+        filename: String,
+        previousId: String?,
+        remapSpine: (Int) -> Int?,
+    ): ImportedBook = withContext(Dispatchers.IO) {
+        val book = try {
+            storage.addFile(epubFile, filename)
+        } finally {
+            epubFile.delete()
+        }
+        val previous = previousId?.let { id -> withContext(Dispatchers.Main) { books.firstOrNull { it.id == id } } }
+        var shelved = book
+        var carriedPlace: ImportedPlace? = null
+        if (previous != null && previous.id != book.id) {
+            storage.place(previous)?.let { place ->
+                val oldSpine = place.position.spine.toInt()
+                val mapped = remapSpine(oldSpine)
+                val spine = (mapped ?: oldSpine).coerceIn(0, (book.chapterCount - 1).coerceAtLeast(0))
+                val moved = place.copy(
+                    position = SourcePosition(spine.toUInt(), if (mapped != null) place.position.source else 0u),
+                    revision = newPlaceRevision(),
+                    base = null,
+                )
+                storage.savePlace(book, moved, commit = true)
+                carriedPlace = moved
+            }
+            shelved = storage.updateShelf(
+                book,
+                series = previous.series,
+                seriesIndexTenths = previous.seriesIndexTenths,
+                read = previous.read,
+            )
+            stats.rekeyBook(previous.id, book.id)
+            vocabStore.rekeyReadBook(previous.id, book.id)
+            libraryMetaStore.rekeyBook(previous.id, book.id)
+            moveSavedItems(previous.id, book.id, remapSpine)
+            synchronized(sessionLock) {
+                if (cachedSessionKey == previous.positionKey) {
+                    runCatching { cachedSession?.reader?.close() }
+                    cachedSession = null
+                    cachedSessionKey = null
+                }
+            }
+            storage.delete(previous)
+            audioStore.clearBookAudio(previous.id)
+            analysisCacheDir.listFiles()?.filter { it.name.startsWith("${previous.id}_") }?.forEach { it.delete() }
+        }
+        val secs = stats.allBookSeconds()
+        val vocab = vocabStore.load()
+        val columns = libraryMetaStore.loadCustomColumns()
+        withContext(Dispatchers.Main) {
+            val oldId = previous?.id?.takeIf { it != book.id }
+            books = books.filterNot { it.id == oldId || it.id == book.id } + shelved
+            places = (if (oldId != null) places - oldId else places) + (carriedPlace?.let { mapOf(book.id to it) } ?: emptyMap())
+            if (oldId != null) shelfSummaries = shelfSummaries - oldId
+            bookSeconds = secs
+            vocabulary = vocab
+            customColumns = columns
+            vocabVersion++
+        }
+        viewModelScope.launch { ensureBookProfile(shelved) }
+        shelved
+    }
+
+    /** Saved passages and bookmarks: reader-saved/<id>.json, chapters remapped. */
+    private fun moveSavedItems(oldId: String, newId: String, remapSpine: (Int) -> Int?) {
+        val dir = File(appContext.filesDir, "reader-saved")
+        val old = android.util.AtomicFile(File(dir, "$oldId.json"))
+        if (!old.baseFile.exists()) return
+        runCatching {
+            val doc = org.json.JSONObject(old.readFully().toString(Charsets.UTF_8))
+            val items = doc.getJSONArray("items")
+            val kept = org.json.JSONArray()
+            for (i in 0 until items.length()) {
+                val item = items.getJSONObject(i)
+                val chapter = remapSpine(item.getInt("chapter")) ?: continue
+                kept.put(item.put("chapter", chapter))
+            }
+            doc.put("items", kept)
+            val target = android.util.AtomicFile(File(dir, "$newId.json"))
+            val out = target.startWrite()
+            try {
+                out.write(doc.toString().toByteArray(Charsets.UTF_8))
+                target.finishWrite(out)
+            } catch (e: Exception) {
+                target.failWrite(out)
+                throw e
+            }
+            old.delete()
+        }
+    }
+
     suspend fun importHbookUri(uri: Uri): Result<String> = withContext(Dispatchers.IO) {
         val tempFile = File(appContext.cacheDir, "import_${System.nanoTime()}.hbook")
         try {

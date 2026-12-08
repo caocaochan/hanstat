@@ -352,6 +352,11 @@ internal class ReadingStatsStore(context: Context, name: String = "reading_stats
         }
     }
 
+    /** Move every session of [oldId] to [newId] (a rebuilt edition of the same book). */
+    fun rekeyBook(oldId: String, newId: String) {
+        writableDatabase.execSQL("UPDATE sessions SET book_id = ? WHERE book_id = ?", arrayOf(newId, oldId))
+    }
+
     fun allBookSeconds(): Map<String, Int> {
         val out = LinkedHashMap<String, Int>()
         readableDatabase.rawQuery(

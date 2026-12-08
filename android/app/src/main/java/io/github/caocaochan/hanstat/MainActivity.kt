@@ -61,6 +61,8 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import io.github.caocaochan.hanstat.jjwxc.JjwxcButton
+import io.github.caocaochan.hanstat.jjwxc.JjwxcFlow
 import io.github.caocaochan.hanstat.readerbridge.SourcePosition
 
 internal class MainActivity : ComponentActivity() {
@@ -332,6 +334,7 @@ private fun YeduApp(
             else -> null
         }
     }
+    var jjwxcOpen by rememberSaveable { mutableStateOf(false) }
     val pickBook: () -> Unit = {
         if (offlineLibrary.ready && offlineLibrary.working == null) {
             filePickerError = null
@@ -469,6 +472,9 @@ private fun YeduApp(
                             }
                             if (activeDetail == null && (tab == Destination.Library || tab == Destination.Home)) {
                                 GlyphButton(Glyph.Sync, "Sync with desktop") { detail = DetailScreen.Sync }
+                            }
+                            if (activeDetail == null && tab == Destination.Library && offlineLibrary.ready) {
+                                JjwxcButton { jjwxcOpen = true }
                             }
                             if (activeDetail == null && tab == Destination.Library) GlyphButton(Glyph.Add, "Add a book", onClick = pickBook)
                             if (activeDetail == null && tab == Destination.Library) {
@@ -686,6 +692,18 @@ private fun YeduApp(
             title = { Text("Couldn’t open a file") },
             text = { Text(error) },
             confirmButton = { TextButton(onClick = dismiss) { Text("OK") } },
+        )
+    }
+    if (jjwxcOpen) {
+        JjwxcFlow(
+            offlineLibrary = offlineLibrary,
+            onDismiss = { jjwxcOpen = false },
+            onOpenBook = { id ->
+                tab = Destination.Library
+                bookParent = null
+                bookId = id
+                detail = DetailScreen.Book
+            },
         )
     }
     offlineLibrary.working?.let { working ->

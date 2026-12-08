@@ -176,6 +176,14 @@ internal class LibraryMetadataStore(context: Context) {
         next
     }
 
+    fun rekeyBook(oldId: String, newId: String): CustomColumnsState = synchronized(lock) {
+        val cur = loadCustomColumns()
+        val row = cur.values[oldId] ?: return cur
+        val next = cur.copy(values = cur.values - oldId + (newId to row))
+        saveCustomColumns(next)
+        next
+    }
+
     fun removeBookValues(bookId: String): CustomColumnsState = synchronized(lock) {
         val cur = loadCustomColumns()
         if (bookId !in cur.values) return cur

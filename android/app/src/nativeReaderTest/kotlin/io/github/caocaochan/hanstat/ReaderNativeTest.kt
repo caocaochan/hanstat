@@ -249,7 +249,7 @@ class ReaderNativeTest {
 
                 val quoteStart = source.starts[2]
                 assertEquals(quoteStart, source.illustrations[0].offset)
-                assertEquals(quoteStart, source.rules[0])
+                assertEquals(quoteStart, source.rules[0].offset)
                 assertTrue(source.illustrations[1].offset >= source.starts[3])
 
                 assertTrue(source.paragraphStyles[0]?.heading == true)
@@ -503,6 +503,102 @@ class ReaderNativeTest {
                         canvasBitmap.recycle()
                     }
                 }
+            }
+        } finally {
+            file.delete()
+        }
+    }
+
+    /** The book's CSS reaches the page: sizes, weight, opacity, letter spacing, margins, inline runs, rules. */
+    @Test
+    fun bookCssSetsSizesSpacingRunsAndRules() {
+        val file = File.createTempFile("reader-css-", ".epub", cacheDir)
+        val css = """p { margin: 0; text-indent: 2em; }
+            section.title { margin-top: 28%; text-align: center; }
+            span.by { font-size: 0.85em; opacity: 0.6; }
+            header { margin: 2.6em 0 2.4em; text-align: center; }
+            p.label { margin: 0 0 0.9em; font-size: 0.8em; letter-spacing: 0.4em; opacity: 0.55; text-indent: 0; }
+            h2 { margin: 0 1em; font-size: 1.4em; font-weight: bold; line-height: 1.45; }
+            hr.rule { width: 2.4em; margin: 1.5em auto 0; border: 0; border-top: 1px solid currentColor; opacity: 0.3; height: 0; }"""
+        val entries = mapOf(
+            "META-INF/container.xml" to """<container xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
+              <rootfiles><rootfile full-path="package.opf" media-type="application/oebps-package+xml"/></rootfiles></container>""",
+            "package.opf" to """<package xmlns="http://www.idpf.org/2007/opf" version="3.0">
+              <metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>样式</dc:title><dc:language>zh-Hans</dc:language></metadata>
+              <manifest><item id="a" href="chapter.xhtml" media-type="application/xhtml+xml"/><item id="s" href="s.css" media-type="text/css"/></manifest>
+              <spine><itemref idref="a"/></spine></package>""",
+            "chapter.xhtml" to """<html xmlns="http://www.w3.org/1999/xhtml"><head><link rel="stylesheet" href="s.css"/></head>
+              <body><section class="title"><p>酱子贝<span class="by">　著</span></p></section><header><p class="label">第一章</p><h2>标题</h2><hr class="rule"/></header><p>正文一。</p><p>　　</p><p>正文二。</p></body></html>""",
+            "s.css" to css,
+        )
+        try {
+            ZipOutputStream(file.outputStream()).use { zip ->
+                entries.forEach { (name, content) ->
+                    zip.putNextEntry(ZipEntry(name))
+                    zip.write(content.toByteArray(Charsets.UTF_8))
+                    zip.closeEntry()
+                }
+            }
+            ReaderBook.open(file.path, TextEncoding.AUTO, TextLanguage.AUTO).use { reader ->
+                val chapter = NativeBookSession(reader).chapter("样式", 0)
+                val body = 20f
+                val spacing = ReaderLayout().spacing
+                val laid = NativeReaderLayoutEngine.layout(
+                    language = BookLanguage.Simplified,
+                    chapter = chapter,
+                    fullPageBitmap = null,
+                    widthPx = 1080,
+                    heightPx = 2400,
+                    density = 1f,
+                    fontScale = 1f,
+                    layout = ReaderLayout(fontSize = body),
+                )
+                val page = laid.pages.first()
+                fun line(text: String) = page.lines.first { text in it.text }
+                val tolerance = 0.5f
+
+                // Title page: 28% of the page width down; 著 a smaller, fainter run.
+                val author = line("酱子贝")
+                assertEquals(laid.pageWidth * 0.28f, author.y, tolerance)
+                val runs = requireNotNull(author.runs)
+                val by = runs.single { author.text.substring(it.start, it.end) == "　著" }
+                assertEquals(body * 0.85f, by.fontSize, tolerance)
+                assertEquals(0.6f, by.alpha, 0.01f)
+                assertEquals(body, author.fontSize, tolerance)
+
+                // Label: the header's 2.6em after the author's paragraph spacing; small, spaced, faint, centred.
+                val label = line("第一章")
+                assertEquals(body * 0.8f, label.fontSize, tolerance)
+                assertEquals(0.55f, label.alpha, 0.01f)
+                assertEquals(0.4f, label.letterSpacing, 0.01f)
+                assertEquals(author.y + author.height + maxOf(body * spacing.paragraphs, body * 2.6f), label.y, tolerance)
+                val labelInk = label.width - 0.4f * label.fontSize
+                assertEquals(laid.pageWidth / 2f, label.x + labelInk / 2f, 1f)
+
+                // Title: bold, 1.4×, its own line height; the label's reader spacing before it.
+                val title = line("标题")
+                assertTrue(title.bold)
+                assertEquals(body * 1.4f, title.fontSize, tolerance)
+                assertEquals(body * 1.4f * 1.45f, title.height, tolerance)
+                assertEquals(label.y + label.height + body * spacing.paragraphs, title.y, tolerance)
+
+                // The rule: 2.4em wide, centred, faded, 1.5em below the title.
+                val rule = page.decorations.single { it.isRule }
+                assertEquals(body * 2.4f, rule.right - rule.left, tolerance)
+                assertEquals(laid.pageWidth / 2f, (rule.left + rule.right) / 2f, tolerance)
+                assertEquals(0.3f, rule.inkAlpha, 0.01f)
+                assertTrue(rule.top >= title.y + title.height + body * 1.5f - tolerance)
+
+                // Body: the header's 2.4em bottom margin, then the reader's own spacing; the blank
+                // line between the two paragraphs takes no room.
+                val first = line("正文一")
+                val second = line("正文二")
+                assertTrue(first.y >= rule.bottom + body * 2.4f - tolerance)
+                assertEquals(first.y + first.height + body * spacing.paragraphs, second.y, tolerance)
+                assertEquals(body, first.fontSize, tolerance)
+                assertEquals(1f, first.alpha, 0f)
+                assertEquals(null, first.runs)
+                assertTrue(page.lines.none { it.text.isNotEmpty() && it.text.all { c -> c == '\u3000' } })
             }
         } finally {
             file.delete()

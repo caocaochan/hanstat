@@ -1,5 +1,19 @@
 # Changelog
 
+## [2026.12.08.03] - 2026-12-08
+
+### Added
+
+- **Download novels from JJWXC on Android.** The 晋 button in the Library's top bar signs you in to JJWXC (email and password, plus the email code JJWXC asks for on a new device). Then enter a book's ID or link, tick the chapters you want (or All), and they are downloaded into a formatted EPUB in your library: cover, title page with tags and 文案, chapter labels in Chinese numerals with each chapter's 内容提要 under the title. VIP chapters you have bought are included. Ticking more chapters later adds them to the same book, and your reading place, reading time and stats move with it. Your sign-in stays on the device.
+
+### Changed
+
+- **Book styling on Android.** The Android reader now follows a book's own CSS as the desktop does: text sizes, bold and italic (including inside a paragraph), faded text (opacity), letter spacing, the space books put around headings and title pages, side margins, and the width and fade of rules. Headings take the size the book gives them, and a plain rule spans the page. Body text keeps your paragraph and line spacing.
+
+### Fixed
+
+- **Blank lines in Android books.** Empty lines that books put between paragraphs (some open every chapter with several) no longer leave gaps; your paragraph spacing stands in for them, as on the desktop.
+
 ## [2026.12.08.02] - 2026-12-08
 
 ### Changed

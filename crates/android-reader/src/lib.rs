@@ -43,7 +43,7 @@ use hanstat_reading_core::extract::{EncodingChoice, LanguageChoice};
 use hanstat_reading_core::position::{BookPosition, ChapterOffsets};
 use hanstat_reading_core::script::{fold_s2t, fold_t2s};
 use hanstat_reading_core::search;
-use hanstat_reading_core::style::{Align, Len};
+use hanstat_reading_core::style::{Align, Len, Style};
 use hanstat_reading_core::tree::{self, Block, BlockKind, Chapter, Child, Img, Inline, SheetCache};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
@@ -165,6 +165,74 @@ pub struct ReaderImage {
     pub inline: bool,
 }
 
+/// How the book's CSS sets a run of text (the desktop reader draws the same).
+#[derive(Clone, Debug, PartialEq, uniffi::Record)]
+pub struct TextLook {
+    /// Font size, a multiple of the reader's text size.
+    pub scale: f32,
+    pub bold: bool,
+    pub italic: bool,
+    /// CSS `opacity` (0–1), multiplied down from the ancestors.
+    pub opacity: f32,
+    /// CSS `letter-spacing`, a multiple of this text's own font size.
+    pub letter_spacing: f32,
+}
+
+impl Default for TextLook {
+    fn default() -> Self {
+        Self {
+            scale: 1.0,
+            bold: false,
+            italic: false,
+            opacity: 1.0,
+            letter_spacing: 0.0,
+        }
+    }
+}
+
+impl TextLook {
+    fn of(style: &Style) -> Self {
+        let scale = if style.font.is_finite() && style.font > 0.0 {
+            style.font.clamp(0.4, 4.0)
+        } else {
+            1.0
+        };
+        let spacing = if style.font > 0.0 {
+            style.letter_spacing / style.font
+        } else {
+            0.0
+        };
+        Self {
+            scale,
+            bold: style.weight >= 600,
+            italic: style.italic,
+            opacity: style.opacity.clamp(0.0, 1.0),
+            letter_spacing: if spacing.is_finite() {
+                spacing.clamp(-0.2, 2.0)
+            } else {
+                0.0
+            },
+        }
+    }
+
+    fn same(&self, other: &Self) -> bool {
+        (self.scale - other.scale).abs() < 0.005
+            && self.bold == other.bold
+            && self.italic == other.italic
+            && (self.opacity - other.opacity).abs() < 0.005
+            && (self.letter_spacing - other.letter_spacing).abs() < 0.005
+    }
+}
+
+/// Inline text set differently from its paragraph (`<b>`, `<span style=…>`).
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct StyledRun {
+    /// UTF-16 offsets in `ChapterSource::text`.
+    pub start: u32,
+    pub end: u32,
+    pub look: TextLook,
+}
+
 #[derive(uniffi::Record)]
 pub struct ParagraphStyle {
     /// UTF-16 start offset of the paragraph segment in `ChapterSource::text`.
@@ -174,6 +242,42 @@ pub struct ParagraphStyle {
     pub indent: bool,
     pub quote: bool,
     pub break_before: bool,
+    /// The paragraph's own text look; `runs` differ from it.
+    pub look: TextLook,
+    pub runs: Vec<StyledRun>,
+    /// CSS `line-height` as a factor of the font size; 0: the reader's.
+    pub line_height: f32,
+    /// The book's space before the paragraph (CSS margins, collapsed, and
+    /// padding), in multiples of the reader's text size …
+    pub space_before: f32,
+    /// … and as a fraction of the page width (percentage margins).
+    pub space_before_pct: f32,
+    /// A text paragraph: the reader's paragraph spacing follows it, as on
+    /// the desktop; else the book's margins do (headings, title pages).
+    pub reader_gap: bool,
+    /// Side margins and padding of the enclosing blocks, in multiples of
+    /// the reader's text size.
+    pub inset_start: f32,
+    pub inset_end: f32,
+}
+
+/// A horizontal rule (`<hr>`).
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct ReaderRule {
+    /// UTF-16 offset into `ChapterSource::text`.
+    pub offset: u32,
+    /// CSS width in multiples of the reader's text size; 0: not given.
+    pub width: f32,
+    /// CSS width as a fraction of the page width; 0: not given.
+    pub width_pct: f32,
+    /// Line thickness in multiples of the reader's text size.
+    pub thickness: f32,
+    pub opacity: f32,
+    /// Space before, as for [`ParagraphStyle`].
+    pub space_before: f32,
+    pub space_before_pct: f32,
+    pub inset_start: f32,
+    pub inset_end: f32,
 }
 
 #[derive(uniffi::Record)]
@@ -184,8 +288,8 @@ pub struct ChapterSource {
     /// Annotation offsets use UTF-16 for the Android text renderer.
     pub ruby: Vec<RubyAnnotation>,
     pub images: Vec<ReaderImage>,
-    /// UTF-16 offsets where horizontal rules (`<hr>`) appear.
-    pub rules: Vec<u32>,
+    /// Horizontal rules (`<hr>`) and where they appear.
+    pub rules: Vec<ReaderRule>,
     /// Per-paragraph layout conventions mapped by UTF-16 start offset.
     pub paragraphs: Vec<ParagraphStyle>,
 }
@@ -463,6 +567,11 @@ struct BlockContext {
     indent: bool,
     quote: bool,
     break_before: bool,
+    /// A text paragraph's block (desktop `paragraph_kind`): reader spacing.
+    reader_gap: bool,
+    inset_start: f32,
+    inset_end: f32,
+    line_height: f32,
 }
 
 impl Default for BlockContext {
@@ -473,7 +582,91 @@ impl Default for BlockContext {
             indent: true,
             quote: false,
             break_before: false,
+            reader_gap: true,
+            inset_start: 0.0,
+            inset_end: 0.0,
+            line_height: 0.0,
         }
+    }
+}
+
+/// Vertical space waiting for the next paragraph or rule: CSS margins
+/// collapse (the largest positive plus the most negative), padding doesn't.
+#[derive(Default)]
+struct PendingSpace {
+    fixed: f32,
+    pos: f32,
+    neg: f32,
+    pct: f32,
+}
+
+impl PendingSpace {
+    fn margin(&mut self, len: Len) {
+        match len {
+            Len::Base(v) if v.is_finite() && v >= 0.0 => self.pos = self.pos.max(v),
+            Len::Base(v) if v.is_finite() => self.neg = self.neg.min(v),
+            Len::Pct(p) if p.is_finite() && p > 0.0 => self.pct = self.pct.max(p / 100.0),
+            _ => {}
+        }
+    }
+
+    fn padding(&mut self, pad: f32) {
+        if pad > 0.0 {
+            self.fixed += self.pos + self.neg + pad;
+            self.pos = 0.0;
+            self.neg = 0.0;
+        }
+    }
+
+    fn take(&mut self) -> (f32, f32) {
+        let base = (self.fixed + self.pos + self.neg).clamp(0.0, 40.0);
+        let pct = self.pct.clamp(0.0, 0.6);
+        *self = Self::default();
+        (base, pct)
+    }
+}
+
+/// A block whose text the reader spaces with its paragraph spacing, as the
+/// desktop's `paragraph_kind`: a flow block with text, not a heading, no
+/// background or border.
+fn text_paragraph(block: &Block, style: &Style) -> bool {
+    if !matches!(block.kind, BlockKind::Flow)
+        || block.heading
+        || style.background.is_some()
+        || style.border.iter().any(|b| b.visible())
+    {
+        return false;
+    }
+    let (mut any_inline, mut text, mut link_text, mut other) = (false, false, false, false);
+    for child in &block.children {
+        let Child::Inline(items) = child else {
+            continue;
+        };
+        any_inline = true;
+        for item in items {
+            match item {
+                Inline::Text { text: t, link, .. } if !t.trim().is_empty() => {
+                    if link.is_some() {
+                        link_text = true;
+                    } else {
+                        text = true;
+                    }
+                }
+                Inline::Image { .. } | Inline::Box { .. } | Inline::RubyStart { .. } => other = true,
+                _ => {}
+            }
+        }
+    }
+    // Text, or a blank line (`<p>　　</p>`, `<p><br/></p>`), which the
+    // reader folds into its spacing; a contents entry (only a link) keeps
+    // the book's spacing.
+    any_inline && (text || (!link_text && !other))
+}
+
+fn base_len(len: Len) -> f32 {
+    match len {
+        Len::Base(v) if v.is_finite() => v,
+        _ => 0.0,
     }
 }
 
@@ -481,10 +674,11 @@ impl Default for BlockContext {
 struct ChapterDetails {
     ruby: Vec<RubyAnnotation>,
     images: Vec<ReaderImage>,
-    rules: Vec<u32>,
+    rules: Vec<ReaderRule>,
     paragraphs: Vec<ParagraphStyle>,
     cursor_src: u32,
     pending_break: bool,
+    space: PendingSpace,
 }
 
 impl ChapterDetails {
@@ -493,6 +687,10 @@ impl ChapterDetails {
     }
 
     fn image(&mut self, img: &Img, offsets: &ChapterOffsets, inline: bool) {
+        if !inline {
+            // Images keep the reader's own space around them.
+            self.space = PendingSpace::default();
+        }
         self.images.push(ReaderImage {
             path: img.path.clone(),
             fit_page: img.fit_page,
@@ -507,7 +705,13 @@ impl ChapterDetails {
         }
     }
 
-    fn record_paragraph(&mut self, src: u32, ctx: BlockContext, offsets: &ChapterOffsets) {
+    fn record_paragraph(
+        &mut self,
+        src: u32,
+        ctx: BlockContext,
+        look: &TextLook,
+        offsets: &ChapterOffsets,
+    ) {
         let Some(start) = offsets.to_utf16(src) else {
             return;
         };
@@ -516,6 +720,7 @@ impl ChapterDetails {
         }
         let break_before = self.pending_break || ctx.break_before;
         self.pending_break = false;
+        let (space_before, space_before_pct) = self.space.take();
         self.paragraphs.push(ParagraphStyle {
             start,
             heading: ctx.heading,
@@ -523,7 +728,87 @@ impl ChapterDetails {
             indent: ctx.indent,
             quote: ctx.quote,
             break_before,
+            look: look.clone(),
+            runs: Vec::new(),
+            line_height: ctx.line_height,
+            space_before,
+            space_before_pct,
+            reader_gap: ctx.reader_gap,
+            inset_start: ctx.inset_start,
+            inset_end: ctx.inset_end,
         });
+    }
+
+    fn rule(&mut self, style: &Style, ctx: BlockContext, offsets: &ChapterOffsets) {
+        let (space_before, space_before_pct) = self.space.take();
+        let border = style
+            .border
+            .iter()
+            .find(|b| b.visible())
+            .copied()
+            .unwrap_or_default();
+        let (width, width_pct) = match style.width {
+            Len::Base(v) if v.is_finite() && v > 0.0 => (v, 0.0),
+            Len::Pct(p) if p.is_finite() && p > 0.0 => (0.0, (p / 100.0).min(1.0)),
+            _ => (0.0, 0.0),
+        };
+        self.rules.push(ReaderRule {
+            offset: self.utf16_cursor(offsets),
+            width,
+            width_pct,
+            thickness: if border.visible() {
+                border.width.clamp(0.0, 1.0)
+            } else {
+                0.0
+            },
+            opacity: style.opacity.clamp(0.0, 1.0),
+            space_before,
+            space_before_pct,
+            inset_start: ctx.inset_start,
+            inset_end: ctx.inset_end,
+        });
+    }
+
+    /// Notes a run of `text` set as `look` in the current paragraph, when
+    /// that differs from the paragraph's own look.
+    fn run(&mut self, src: u32, len: u32, look: TextLook, offsets: &ChapterOffsets) {
+        let Some(paragraph) = self.paragraphs.last_mut() else {
+            return;
+        };
+        if look.same(&paragraph.look) {
+            return;
+        }
+        let (Some(start), Some(end)) = (offsets.to_utf16(src), offsets.to_utf16(src + len)) else {
+            return;
+        };
+        if end <= start || start < paragraph.start {
+            return;
+        }
+        if let Some(last) = paragraph.runs.last_mut()
+            && last.end == start
+            && last.look.same(&look)
+        {
+            last.end = end;
+            return;
+        }
+        paragraph.runs.push(StyledRun { start, end, look });
+    }
+
+    /// A paragraph set entirely in one run takes that run's look.
+    fn settle_runs(&mut self, end_src: u32, offsets: &ChapterOffsets) {
+        let Some(paragraph) = self.paragraphs.last_mut() else {
+            return;
+        };
+        let Some(end) = offsets.to_utf16(end_src) else {
+            return;
+        };
+        if let [only] = paragraph.runs.as_slice()
+            && only.start == paragraph.start
+            && only.end >= end
+        {
+            paragraph.look = only.look.clone();
+            paragraph.runs.clear();
+        }
     }
 
     fn block(
@@ -540,11 +825,12 @@ impl ChapterDetails {
             Align::Start | Align::Justify => TextAlign::Start,
         };
         let heading = parent.heading || block.heading;
-        let quote = parent.quote
-            || style.border[3].visible()
-            || (!block.paragraph
-                && !heading
-                && matches!(style.margin[3], Len::Base(v) if v >= 1.2));
+        let own_quote = !parent.quote
+            && (style.border[3].visible()
+                || (!block.paragraph
+                    && !heading
+                    && matches!(style.margin[3], Len::Base(v) if v >= 1.2)));
+        let quote = parent.quote || own_quote;
         let indent = if heading || align == TextAlign::Center || quote {
             false
         } else {
@@ -556,25 +842,66 @@ impl ChapterDetails {
         };
         if style.break_before {
             self.pending_break = true;
+            // A forced break drops the margins collapsed before it.
+            self.space = PendingSpace::default();
         }
+        let rule = matches!(block.kind, BlockKind::Rule);
+        let reader_gap = text_paragraph(block, style);
+        // A text paragraph: none of its own margins (the reader's spacing
+        // after it stands in); other blocks keep the book's.
+        if !reader_gap {
+            self.space.margin(style.margin[0]);
+        }
+        let pad = |i: usize| base_len(style.padding[i]).max(0.0);
+        self.space.padding(pad(0));
+        // A quote's left margin is the reader's quote indent.
+        let start_side = if own_quote {
+            0.0
+        } else {
+            base_len(style.margin[3]).max(0.0)
+        };
+        let line_height = match (style.line_height, style.line_height_abs) {
+            (Some(f), _) if f.is_finite() && f > 0.0 => f,
+            (None, Some(abs)) if abs.is_finite() && abs > 0.0 && style.font > 0.0 => {
+                abs / style.font
+            }
+            _ => parent.line_height,
+        };
         let ctx = BlockContext {
             heading,
             align,
             indent,
             quote,
             break_before: false,
+            reader_gap,
+            inset_start: if rule {
+                parent.inset_start
+            } else {
+                parent.inset_start + start_side + pad(3)
+            },
+            inset_end: if rule {
+                parent.inset_end
+            } else {
+                parent.inset_end + base_len(style.margin[1]).max(0.0) + pad(1)
+            },
+            line_height,
         };
         match &block.kind {
             BlockKind::Image(img) => self.image(img, offsets, false),
-            BlockKind::Rule => self.rules.push(self.utf16_cursor(offsets)),
+            BlockKind::Rule => self.rule(style, parent, offsets),
             BlockKind::Flow => {}
         }
+        let look = TextLook::of(style);
         for child in &block.children {
             match child {
                 Child::Block(child_block) => self.block(child_block, chapter, offsets, ctx),
-                Child::Inline(items) => self.inlines(items, chapter, offsets, ctx),
+                Child::Inline(items) => self.inlines(items, chapter, offsets, ctx, &look),
             }
             self.advance_separator(&chapter.chars);
+        }
+        self.space.padding(pad(2));
+        if !reader_gap {
+            self.space.margin(style.margin[2]);
         }
     }
 
@@ -584,26 +911,35 @@ impl ChapterDetails {
         chapter: &Chapter,
         offsets: &ChapterOffsets,
         ctx: BlockContext,
+        look: &TextLook,
     ) {
         let mut open_ruby = None;
         let mut at_segment_start = true;
         for item in items {
             match item {
                 Inline::RubyStart { annotation, .. } => open_ruby = Some((annotation, None, None)),
-                Inline::Text { text, src, .. } => {
+                Inline::Text {
+                    text, src, style, ..
+                } => {
+                    let len = text.chars().count() as u32;
                     if !text.is_empty() {
                         if at_segment_start {
-                            self.record_paragraph(*src, ctx, offsets);
+                            self.record_paragraph(*src, ctx, look, offsets);
                             at_segment_start = false;
                         }
-                        self.cursor_src = *src + text.chars().count() as u32;
+                        let run_look = TextLook::of(&chapter.styles[*style as usize]);
+                        self.run(*src, len, run_look, offsets);
+                        self.cursor_src = *src + len;
                     }
                     if let Some((_, start, end)) = &mut open_ruby {
                         start.get_or_insert(*src);
-                        *end = Some(*src + text.chars().count() as u32);
+                        *end = Some(*src + len);
                     }
                 }
                 Inline::Break => {
+                    if !at_segment_start {
+                        self.settle_runs(self.cursor_src, offsets);
+                    }
                     self.advance_separator(&chapter.chars);
                     at_segment_start = true;
                 }
@@ -620,9 +956,12 @@ impl ChapterDetails {
                     }
                 }
                 Inline::Image { img, .. } => self.image(img, offsets, true),
-                Inline::Box { items, .. } => self.inlines(items, chapter, offsets, ctx),
+                Inline::Box { items, .. } => self.inlines(items, chapter, offsets, ctx, look),
                 Inline::Anchor(_) => {}
             }
+        }
+        if !at_segment_start {
+            self.settle_runs(self.cursor_src, offsets);
         }
     }
 }
@@ -749,7 +1088,7 @@ mod tests {
         let quote_start = ch.text.find("引文一句").unwrap();
         let quote_utf16 = ch.text[..quote_start].encode_utf16().count() as u32;
         assert_eq!(ch.images[0].offset, quote_utf16);
-        assert_eq!(ch.rules[0], quote_utf16);
+        assert_eq!(ch.rules[0].offset, quote_utf16);
         assert!(ch.images[1].offset >= ch.text.encode_utf16().count() as u32 - 1);
 
         // Paragraph styles match heading, body, quote, and centered tail.
@@ -771,6 +1110,104 @@ mod tests {
         assert_eq!(ruby.reading, "wù");
         let pos = book.source_position(0, quote_utf16).unwrap().unwrap();
         assert_eq!(book.utf16_offset(pos).unwrap(), Some(quote_utf16));
+    }
+
+    /// The book's CSS reaches the Android renderer: sizes, weight, opacity,
+    /// letter spacing, margins (collapsed, reader spacing for text
+    /// paragraphs), side insets, inline runs and rule geometry.
+    #[test]
+    fn chapter_carries_the_books_css() {
+        let path = std::env::temp_dir().join(format!(
+            "yedu-css-{}-{}.epub",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let css = "p { margin: 0; text-indent: 2em; }
+            header { margin: 2.6em 0 2.4em; text-align: center; }
+            p.label { margin: 0 0 0.9em; font-size: 0.8em; letter-spacing: 0.4em; opacity: 0.55; text-indent: 0; }
+            h2 { margin: 0 1em; font-size: 1.4em; font-weight: bold; line-height: 1.45; }
+            hr.rule { width: 2.4em; margin: 1.5em auto 0; border: 0; border-top: 1px solid currentColor; opacity: 0.3; height: 0; }
+            section.title { margin-top: 28%; }
+            span.by { font-size: 0.85em; opacity: 0.6; }";
+        let html = "<?xml version=\"1.0\" encoding=\"utf-8\"?><html xmlns=\"http://www.w3.org/1999/xhtml\"><head><link rel=\"stylesheet\" href=\"s.css\"/></head><body><section class=\"title\"><p>酱子贝<span class=\"by\">　著</span></p></section><header><p class=\"label\">第一章</p><h2>标题</h2><hr class=\"rule\"/></header><p>正文一。</p><p>　　</p><p>正文二。</p></body></html>";
+        write_stored_zip(
+            &path,
+            &[
+                (
+                    "META-INF/container.xml",
+                    br#"<container xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="package.opf" media-type="application/oebps-package+xml"/></rootfiles></container>"#,
+                ),
+                (
+                    "package.opf",
+                    r#"<package xmlns="http://www.idpf.org/2007/opf" version="3.0"><metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>样式</dc:title><dc:language>zh-Hans</dc:language></metadata><manifest><item id="c1" href="ch1.xhtml" media-type="application/xhtml+xml"/><item id="s" href="s.css" media-type="text/css"/></manifest><spine><itemref idref="c1"/></spine></package>"#.as_bytes(),
+                ),
+                ("ch1.xhtml", html.as_bytes()),
+                ("s.css", css.as_bytes()),
+            ],
+        );
+        let book = ReaderBook::open(
+            path.to_string_lossy().into_owned(),
+            TextEncoding::Auto,
+            TextLanguage::Auto,
+        )
+        .unwrap();
+        let ch = book.chapter(0).unwrap();
+        let _ = std::fs::remove_file(&path);
+        let at = |needle: &str| {
+            let i = ch.text.find(needle).unwrap();
+            ch.text[..i].encode_utf16().count() as u32
+        };
+        let para = |needle: &str| {
+            let start = at(needle);
+            ch.paragraphs.iter().find(|p| p.start == start).unwrap()
+        };
+        let close = |a: f32, b: f32| (a - b).abs() < 0.01;
+
+        // Title page: 28% before, the author's 著 in a smaller, fainter run.
+        let author = para("酱子贝");
+        assert!(close(author.space_before_pct, 0.28), "{}", author.space_before_pct);
+        assert_eq!(author.runs.len(), 1);
+        let by = &author.runs[0];
+        assert_eq!((by.start, by.end), (at("　著"), at("　著") + 2));
+        assert!(close(by.look.scale, 0.85) && close(by.look.opacity, 0.6));
+        assert!(author.look.same(&TextLook::default()));
+
+        // The label: header's 2.6em before; its own margin gives way to the
+        // reader's spacing; small, spaced, faint.
+        let label = para("第一章");
+        assert!(close(label.space_before, 2.6), "{}", label.space_before);
+        assert!(label.reader_gap);
+        assert!(close(label.look.scale, 0.8));
+        assert!(close(label.look.letter_spacing, 0.4));
+        assert!(close(label.look.opacity, 0.55));
+        assert_eq!(label.align, TextAlign::Center);
+
+        // The title: a heading keeps its margins (none here), bold, 1.4×,
+        // its own line height, 1em in from each side.
+        let title = para("标题");
+        assert!(!title.reader_gap && title.heading);
+        assert!(title.look.bold && close(title.look.scale, 1.4));
+        assert!(close(title.line_height, 1.45));
+        assert!(close(title.inset_start, 1.4) && close(title.inset_end, 1.4));
+
+        // The rule: 2.4em wide, a 1px line at 30%, 1.5em below the title.
+        assert_eq!(ch.rules.len(), 1);
+        let rule = &ch.rules[0];
+        assert!(close(rule.width, 2.4) && close(rule.opacity, 0.3));
+        assert!(rule.thickness > 0.0 && rule.thickness < 0.2);
+        assert!(close(rule.space_before, 1.5), "{}", rule.space_before);
+
+        // Body text after the header: its 2.4em bottom margin; the next
+        // paragraph has none of its own (the reader's spacing).
+        let first = para("正文一");
+        assert!(close(first.space_before, 2.4), "{}", first.space_before);
+        assert!(first.reader_gap && first.indent);
+        assert!(close(para("正文二").space_before, 0.0));
+        // A blank line between them is a text paragraph too: the reader folds it.
+        assert!(para("　　").reader_gap);
     }
 
     #[test]
