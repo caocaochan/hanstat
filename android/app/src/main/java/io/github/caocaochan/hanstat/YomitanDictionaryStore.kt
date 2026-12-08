@@ -64,6 +64,8 @@ internal data class DictionaryLookupGroup(
     val senses: List<DictionarySense>,
     /** The book's word, which no dictionary has whole (desktop `Group::unlisted`). */
     val unlisted: Boolean = false,
+    /** Its other written forms (Traditional / Simplified) the dictionaries name. */
+    val forms: List<String> = emptyList(),
 )
 
 internal class YomitanDictionaryStore(
@@ -199,5 +201,6 @@ internal class YomitanDictionaryStore(
                 it.deferred?.let { ref -> { glossLines(ref) } },
             )
         },
+        forms = forms,
     )
 }

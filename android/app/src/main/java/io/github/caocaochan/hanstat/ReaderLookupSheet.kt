@@ -381,6 +381,10 @@ private fun LookupTerm(
             }
             LookupActions(status.listedOrStudied, named, onMarkKnown, onToggleName, onAnki)
         }
+        if (group.forms.isNotEmpty()) {
+            // The Traditional / Simplified forms, in place of the dictionaries' 【…】 lines and pills.
+            Text(group.forms.joinToString(" · "), style = MaterialTheme.typography.titleSmall, color = palette.muted)
+        }
         if (group.trace.isNotEmpty()) {
             Text(group.trace.joinToString(" · "), style = MaterialTheme.typography.labelSmall, color = palette.muted)
         }

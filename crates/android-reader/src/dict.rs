@@ -126,6 +126,9 @@ pub struct DictLookupGroup {
     pub readings: Vec<String>,
     pub freqs: Vec<DictFreqBadge>,
     pub senses: Vec<DictSense>,
+    /// The headword's other written forms (Traditional / Simplified) its
+    /// dictionaries name, shown under it; their lines leave the glossaries.
+    pub forms: Vec<String>,
 }
 
 /// Split-block Bloom filter (Apache Parquet layout): 1 cache line per query, ~10 bits/key (~1% FP).
@@ -826,12 +829,13 @@ impl DictionaryEngine {
         let Some(slice) = block.get(start..start.saturating_add(gloss.len as usize)) else {
             return Vec::new();
         };
-        let lines = crate::gloss::gloss_lines(slice, Some(&dict.sheet));
+        let mut lines = crate::gloss::gloss_lines(slice, Some(&dict.sheet));
         if lines.is_empty() {
-            crate::gloss::plain_lines(&extract_gloss_lines(slice))
-        } else {
-            lines
+            lines = crate::gloss::plain_lines(&extract_gloss_lines(slice));
         }
+        // As in the lookup: the forms are shown under the headword.
+        crate::gloss::take_forms(&mut lines);
+        lines
     }
 
     pub fn lookup(&self, text: String) -> Vec<DictLookupGroup> {
@@ -1132,6 +1136,9 @@ impl DictionaryEngine {
             freqs.retain(|f| seen_freq.insert((f.dictionary_title.clone(), f.display.clone())));
 
             let mut senses = Vec::with_capacity(group.len());
+            let mut forms: Vec<String> = Vec::new();
+            // One glossary walk per group at most for forms the lookup does not style.
+            let mut form_scan = true;
             for item in group {
                 let version = guard[item.dict_pos].meta.version;
                 let raw_block = local_blocks
@@ -1155,19 +1162,39 @@ impl DictionaryEngine {
                             } else if styled < EAGER_STYLED_SENSES {
                                 // Lines in closed folds (examples) stay here
                                 // until the popup opens one.
-                                let (shown, all) =
-                                    crate::gloss::shown_lines(crate::gloss::gloss_lines(
-                                        slice,
-                                        Some(&guard[item.dict_pos].sheet),
-                                    ));
+                                let mut all = crate::gloss::gloss_lines(
+                                    slice,
+                                    Some(&guard[item.dict_pos].sheet),
+                                );
+                                forms.extend(crate::gloss::take_forms(&mut all));
+                                let (shown, whole) = crate::gloss::shown_lines(all);
                                 lines = shown;
-                                if !all {
+                                if !whole {
                                     deferred = Some(gloss_ref());
                                 }
                             } else {
+                                if forms.is_empty()
+                                    && form_scan
+                                    && crate::gloss::may_have_form_pills(slice)
+                                {
+                                    form_scan = false;
+                                    forms.extend(crate::gloss::take_forms(
+                                        &mut crate::gloss::gloss_lines(
+                                            slice,
+                                            Some(&guard[item.dict_pos].sheet),
+                                        ),
+                                    ));
+                                }
                                 deferred = Some(gloss_ref());
                             }
-                            extract_gloss_lines(slice)
+                            let mut glosses = extract_gloss_lines(slice);
+                            if let Some(found) =
+                                glosses.first().and_then(|g| crate::gloss::bracket_forms(g))
+                            {
+                                glosses.remove(0);
+                                forms.extend(found);
+                            }
+                            glosses
                         } else {
                             std::str::from_utf8(slice)
                                 .map(|s| {
@@ -1208,6 +1235,13 @@ impl DictionaryEngine {
                     readings,
                     freqs,
                     senses,
+                    forms: {
+                        let mut seen = HashSet::new();
+                        forms
+                            .into_iter()
+                            .filter(|f| f != expr && seen.insert(f.clone()))
+                            .collect()
+                    },
                 });
             }
         }
@@ -3661,6 +3695,21 @@ mod tests {
             );
         }
         PLAIN_ONLY.store(false, std::sync::atomic::Ordering::Relaxed);
+        for q in ["这般美", "一见钟情", "发展", "的", "撥開"] {
+            for g in engine.lookup(q.to_string()).iter().take(2) {
+                let first: Vec<String> = g
+                    .senses
+                    .iter()
+                    .take(3)
+                    .map(|s| {
+                        s.lines.first().map_or(String::new(), |l| {
+                            l.spans.iter().map(|x| x.text.as_str()).collect()
+                        })
+                    })
+                    .collect();
+                eprintln!("FORMS {} {:?} first lines {:?}", g.term, g.forms, first);
+            }
+        }
         eprintln!(
             "LOOKUP_SUMMARY cold_med={:.3}ms cold_p95={:.3}ms warm_med={:.3}ms warm_p95={:.3}ms",
             cold_ms[cold_ms.len() / 2],

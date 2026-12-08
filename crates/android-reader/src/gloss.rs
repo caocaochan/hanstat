@@ -1089,6 +1089,60 @@ pub(crate) fn gloss_lines(raw_json: &[u8], sheet: Option<&Sheet>) -> Vec<GlossLi
     out
 }
 
+/// The forms in a `【繁・简】` headword line (CC-CEDICT), if `text` is one.
+pub(crate) fn bracket_forms(text: &str) -> Option<Vec<String>> {
+    let inner = text.trim().strip_prefix('【')?.strip_suffix('】')?;
+    if inner.is_empty() || inner.contains(['【', '】']) {
+        return None;
+    }
+    Some(
+        inner
+            .split(['・', '·', '|', '｜'])
+            .map(str::trim)
+            .filter(|f| !f.is_empty())
+            .map(str::to_string)
+            .collect(),
+    )
+}
+
+/// Whether a raw glossary may name its headword's forms in pills (cheap,
+/// before walking it): the attribute values `role` turns into form pills.
+pub(crate) fn may_have_form_pills(raw_json: &[u8]) -> bool {
+    const MARKS: [&[u8]; 4] = [b"simplified", b"traditional", b"\"simp\"", b"\"trad\""];
+    MARKS
+        .iter()
+        .any(|m| raw_json.windows(m.len()).any(|w| w == *m))
+}
+
+/// Takes the headword's forms out of the first line, which the popup shows
+/// under the headword instead: CC-CEDICT's `【繁・简】` line, and the
+/// Simplified / Traditional pills other dictionaries open with (other
+/// pills on that line stay). A line left empty goes.
+pub(crate) fn take_forms(lines: &mut Vec<GlossLine>) -> Vec<String> {
+    let mut forms = Vec::new();
+    let Some(first) = lines.first_mut() else {
+        return forms;
+    };
+    let text: String = first.spans.iter().map(|s| s.text.as_str()).collect();
+    if let Some(found) = bracket_forms(&text) {
+        lines.remove(0);
+        return found;
+    }
+    first.spans.retain(|s| {
+        if matches!(s.pill, GlossPill::Simplified | GlossPill::Traditional) {
+            forms.push(s.text.trim().to_string());
+            false
+        } else {
+            true
+        }
+    });
+    if !forms.is_empty() && first.spans.iter().all(|s| s.text.trim().is_empty()) {
+        lines.remove(0);
+    }
+    forms.retain(|f| !f.is_empty());
+    forms
+}
+
 /// The lines shown while every fold is in its first state (closed unless
 /// the dictionary opens it), and whether that is all of them.
 pub(crate) fn shown_lines(lines: Vec<GlossLine>) -> (Vec<GlossLine>, bool) {
@@ -1277,6 +1331,47 @@ div > [data-sc-x="own"] { display: none; }
             1,
             "only the plain rule"
         );
+    }
+
+    #[test]
+    fn headword_forms_leave_the_glossary() {
+        let span = |text: &str, pill: GlossPill| GlossSpan {
+            text: text.into(),
+            pill,
+            ..GlossSpan::default()
+        };
+        let line = |spans: Vec<GlossSpan>| GlossLine {
+            spans,
+            ..GlossLine::default()
+        };
+        let mut cedict = vec![
+            line(vec![span("【11區・11区】", GlossPill::None)]),
+            line(vec![span("Japan", GlossPill::None)]),
+        ];
+        assert_eq!(take_forms(&mut cedict), ["11區", "11区"]);
+        assert_eq!(cedict.len(), 1);
+        let mut moe = vec![
+            line(vec![
+                span("一見鍾情", GlossPill::Traditional),
+                span("一见钟情", GlossPill::Simplified),
+                span("大陸音讀", GlossPill::Meta),
+            ]),
+            line(vec![span("definition", GlossPill::None)]),
+        ];
+        assert_eq!(take_forms(&mut moe), ["一見鍾情", "一见钟情"]);
+        assert_eq!(moe.len(), 2, "the Meta pill keeps its line");
+        assert_eq!(moe[0].spans.len(), 1);
+        let mut guifan = vec![
+            line(vec![span("AB制", GlossPill::Simplified)]),
+            line(vec![span("definition", GlossPill::None)]),
+        ];
+        assert_eq!(take_forms(&mut guifan), ["AB制"]);
+        assert_eq!(guifan.len(), 1);
+        let mut plain = vec![line(vec![span("【see】 below", GlossPill::None)])];
+        assert!(take_forms(&mut plain).is_empty());
+        assert_eq!(plain.len(), 1);
+        assert!(may_have_form_pills(br#"{"data":{"guifan":"simp"}}"#));
+        assert!(!may_have_form_pills(br#"["plain"]"#));
     }
 
     #[test]
