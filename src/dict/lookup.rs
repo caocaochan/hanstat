@@ -41,6 +41,9 @@ pub struct Gloss {
     pub json: Result<String, String>,
     /// The headword's forms taken from its start ([`super::forms`]).
     pub forms: Vec<String>,
+    /// Which of the forms is Simplified and which Traditional, where the
+    /// dictionary says.
+    pub scripts: super::forms::Scripts,
     pub def_tags: String,
     pub term_tags: String,
 }
@@ -651,14 +654,17 @@ impl Engine {
             );
             let mut json = self.stores[si].glossary(slot);
             let mut forms = Vec::new();
+            let mut scripts = super::forms::Scripts::default();
             if let Ok(j) = &json
-                && let Some((rest, found)) = super::forms::take_forms(j, &expr)
+                && let Some((rest, found, s)) = super::forms::take_forms_scripts(j, &expr)
             {
                 json = Ok(rest);
                 forms = found;
+                scripts = s;
             }
             let gloss = Gloss {
                 forms,
+                scripts,
                 json,
                 def_tags,
                 term_tags,

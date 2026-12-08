@@ -218,8 +218,46 @@ impl Helper {
     }
 }
 
+/// Run under a UTF-8 locale. When the user's locale isn't in the Flatpak
+/// runtime, glibc falls back to "C" (ASCII), and WebKit's sandboxed launch
+/// through flatpak-spawn then fails on any non-ASCII argument ("Invalid byte
+/// sequence in conversion input"): the web process never starts and no page
+/// loads. C.UTF-8 is built into glibc, so it is always there.
+fn ensure_utf8_locale() {
+    // SAFETY: the helper's first step, before any other thread exists; the
+    // pointers are glibc's own, read before the next setlocale call.
+    unsafe {
+        let supported = !libc::setlocale(libc::LC_ALL, c"".as_ptr()).is_null()
+            && std::ffi::CStr::from_ptr(libc::nl_langinfo(libc::CODESET)).to_bytes() == b"UTF-8";
+        if !supported {
+            std::env::set_var("LC_ALL", "C.UTF-8");
+            libc::setlocale(libc::LC_ALL, c"C.UTF-8".as_ptr());
+        }
+    }
+}
+
+/// On NVIDIA's own driver, WebKit's DMA-BUF renderer can't make its buffers
+/// ("Failed to create GBM buffer … Permission denied" in a Flatpak) and the
+/// window stays blank. Debian and Gentoo patch WebKit to leave that renderer
+/// on NVIDIA; the GNOME runtime's WebKit didn't, so ask for it here. Only the
+/// captcha window is drawn, so the older renderer costs nothing that matters.
+/// A user's own WEBKIT_* choice wins.
+fn avoid_nvidia_dmabuf() {
+    let nvidia = Path::new("/proc/driver/nvidia/version").exists()
+        || Path::new("/sys/module/nvidia").exists();
+    if nvidia
+        && std::env::var_os("WEBKIT_DISABLE_DMABUF_RENDERER").is_none()
+        && std::env::var_os("WEBKIT_FORCE_DMABUF_RENDERER").is_none()
+    {
+        // SAFETY: as in ensure_utf8_locale, before any other thread.
+        unsafe { std::env::set_var("WEBKIT_DISABLE_DMABUF_RENDERER", "1") };
+    }
+}
+
 /// The helper process's `main`.
 pub fn run_helper(data_dir: PathBuf) -> std::process::ExitCode {
+    ensure_utf8_locale();
+    avoid_nvidia_dmabuf();
     let _ = std::fs::create_dir_all(&data_dir);
     gtk::glib::set_prgname(Some(APP_ID));
     if let Err(e) = gtk::init() {

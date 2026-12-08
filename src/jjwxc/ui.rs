@@ -331,7 +331,7 @@ impl App {
                     Step::Code => code(ui, ctx, s),
                     Step::Page => {
                         ui.label(RichText::new("Finish signing in").strong());
-                        ui.label("JJWXC needs one more step on its own page, in the window that just opened. This one moves on once you're signed in.");
+                        ui.label("JJWXC needs one more step on its own page, in the window that just opened: usually a captcha, where you click the characters it names in order. This one moves on once you're signed in.");
                         if ui.button("Cancel").clicked() {
                             s.step = Step::SignIn;
                             s.push(ctx, Task::BackToSignIn);

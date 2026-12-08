@@ -101,6 +101,14 @@ impl CardSettings {
 /// The markers a field's template can hold, with what they become.
 pub const MARKERS: &[(&str, &str)] = &[
     ("{expression}", "The word, as the dictionary writes it"),
+    (
+        "{expression-simplified}",
+        "The word in Simplified characters: as a dictionary names that form, else converted (OpenCC)",
+    ),
+    (
+        "{expression-traditional}",
+        "The word in Traditional characters: as a dictionary names that form, else converted (OpenCC)",
+    ),
     ("{reading}", "Pinyin for Chinese, IPA for Korean"),
     ("{main-definition}", "The first dictionary's definitions"),
     ("{glossary}", "Every dictionary's definitions"),
@@ -117,6 +125,10 @@ pub const MARKERS: &[(&str, &str)] = &[
     (
         "{frequency-harmonic-rank}",
         "Combined frequency rank for sorting (harmonic mean rounded down). Words without a rank get 9999999 so they sort last in ascending order.",
+    ),
+    (
+        "{single-frequency-NAME}",
+        "One frequency list's rank (empty if it has none), NAME as listed below for each installed list",
     ),
     (
         "{audio}",
@@ -163,8 +175,11 @@ pub fn default_template(field: &str, first: bool) -> String {
         .flat_map(char::to_lowercase)
         .collect();
     let t = match f.as_str() {
-        "word" | "term" | "vocab" | "vocabulary" | "hanzi" | "simplified" | "traditional"
-        | "front" | "key" | "targetword" => "{expression}",
+        "simplified" => "{expression-simplified}",
+        "traditional" => "{expression-traditional}",
+        "word" | "term" | "vocab" | "vocabulary" | "hanzi" | "front" | "key" | "targetword" => {
+            "{expression}"
+        }
         "reading" | "pinyin" | "wordreading" => "{reading}",
         "definition" | "meaning" | "meanings" | "english" | "back" | "gloss" => "{main-definition}",
         "definitions" | "glossaries" => "{glossary}",
@@ -420,7 +435,67 @@ fn for_anki(html: &str) -> String {
     IMG.replace_all(&s, "").into_owned()
 }
 
+/// A frequency list's name in `{single-frequency-NAME}`: its title in lower
+/// case, each run of other characters than letters and digits one `-`
+/// (Danmei: `danmei`).
+pub fn freq_marker_name(title: &str) -> String {
+    let mut out = String::with_capacity(title.len());
+    for c in title.chars().flat_map(char::to_lowercase) {
+        if c.is_alphanumeric() {
+            out.push(c);
+        } else if !out.is_empty() && !out.ends_with('-') {
+            out.push('-');
+        }
+    }
+    while out.ends_with('-') {
+        out.pop();
+    }
+    out
+}
+
+const SINGLE_FREQ: &str = "single-frequency-";
+
 impl Fill<'_> {
+    /// The word in Simplified and in Traditional characters: as the first
+    /// dictionary naming that form writes it, else converted with OpenCC's
+    /// tables (Korean: the headword).
+    fn scripts(&self) -> (String, String) {
+        let h = &self.g.headword;
+        if self.g.is_korean() {
+            return (h.clone(), h.clone());
+        }
+        let named = |pick: fn(&hanstat::dict::forms::Scripts) -> &Option<String>| {
+            self.g
+                .parts
+                .iter()
+                .flat_map(|p| &p.glossaries)
+                .find_map(|gl| pick(&gl.scripts).clone())
+        };
+        let simp = named(|s| &s.simplified).unwrap_or_else(|| hanstat::script::fold_t2s(h));
+        let trad = named(|s| &s.traditional).unwrap_or_else(|| hanstat::script::fold_s2t(h));
+        (simp, trad)
+    }
+
+    /// `{single-frequency-NAME}`: that list's ranks for the word (empty
+    /// without one); `None` when no list loaded has that name.
+    fn single_frequency(&self, name: &str) -> Option<String> {
+        let name = name.to_lowercase();
+        let dict = self
+            .titles
+            .iter()
+            .position(|t| freq_marker_name(t) == name)?;
+        Some(
+            self.g
+                .freqs
+                .iter()
+                .find(|b| b.dict == dict)
+                .map_or_else(String::new, |b| {
+                    let v: Vec<&str> = b.values.iter().map(|v| v.display.as_str()).collect();
+                    esc(&v.join(", "))
+                }),
+        )
+    }
+
     /// The glossaries as Yomitan writes `{glossary}`: each with its
     /// dictionary's name (and tags) in front, several as a numbered list.
     fn glossary(&self, first_only: bool) -> String {
@@ -494,6 +569,8 @@ impl Fill<'_> {
     fn marker(&self, m: &str) -> Option<String> {
         Some(match m {
             "expression" => esc(&self.g.headword),
+            "expression-simplified" => esc(&self.scripts().0),
+            "expression-traditional" => esc(&self.scripts().1),
             "reading" if self.g.is_unlisted() => {
                 self.typed.map_or(String::new(), |t| typed_html(&t.reading))
             }
@@ -558,7 +635,11 @@ impl Fill<'_> {
                     (h.floor() as i64).to_string()
                 }
             }
-            _ => return None,
+            _ => {
+                return m
+                    .strip_prefix(SINGLE_FREQ)
+                    .and_then(|n| self.single_frequency(n));
+            }
         })
     }
 
@@ -933,6 +1014,8 @@ pub struct Cards {
     generation: u64,
     statuses: HashMap<Key, Status>,
     titles: Arc<Vec<String>>,
+    /// The frequency lists loaded: (`{single-frequency-NAME}`, title).
+    freq_markers: Vec<(String, String)>,
     pub book: Arc<str>,
     /// The setup window.
     pub setup_open: bool,
@@ -967,6 +1050,7 @@ impl Cards {
             generation: 0,
             statuses: HashMap::new(),
             titles: Arc::new(Vec::new()),
+            freq_markers: Vec::new(),
             book: Arc::from(""),
             setup_open: false,
             lists: None,
@@ -1004,6 +1088,32 @@ impl Cards {
 
     pub fn set_dicts(&mut self, dicts: &[DictInfo]) {
         self.titles = Arc::new(dicts.iter().map(|d| d.title.clone()).collect());
+        self.freq_markers = dicts
+            .iter()
+            .filter(|d| d.has_freq)
+            .map(|d| {
+                let m = format!("{{{SINGLE_FREQ}{}}}", freq_marker_name(&d.title));
+                (m, d.title.clone())
+            })
+            .collect();
+    }
+
+    /// The markers the setup window offers: [`MARKERS`], with one
+    /// `{single-frequency-NAME}` per frequency list loaded.
+    fn markers(&self) -> Vec<(String, String)> {
+        let mut out = Vec::with_capacity(MARKERS.len() + self.freq_markers.len());
+        for (m, what) in MARKERS {
+            out.push(((*m).to_owned(), (*what).to_owned()));
+            if *m == "{single-frequency-NAME}" {
+                out.extend(self.freq_markers.iter().map(|(m, t)| {
+                    (
+                        m.clone(),
+                        format!("{t}'s rank for the word (empty if it has none)"),
+                    )
+                }));
+            }
+        }
+        out
     }
 
     pub fn status(&self, g: &Group) -> Option<&Status> {
@@ -1144,6 +1254,7 @@ impl Cards {
             return false;
         }
         let before = s.clone();
+        let markers = self.markers();
         // Fields arrived for the chosen note type: its list, templates kept
         // for fields of the same name, guessed for the others.
         if let Some((m, Ok(names))) = &self.fields_of
@@ -1261,8 +1372,9 @@ impl Cards {
                         }
                         ui.add_sized([340.0, ui.spacing().interact_size.y], egui::TextEdit::singleline(t));
                         ui.menu_button("+", |ui| {
-                            for (m, what) in MARKERS {
-                                if ui.button(*m).on_hover_text(*what).clicked() {
+                            // The general {single-frequency-NAME} is no marker itself.
+                            for (m, what) in markers.iter().filter(|(m, _)| !m.ends_with("-NAME}")) {
+                                if ui.button(m).on_hover_text(what).clicked() {
                                     t.push_str(m);
                                     ui.close();
                                 }
@@ -1277,10 +1389,10 @@ impl Cards {
                     ui.label(RichText::new("The first field needs a template: Anki won't add a note with it empty.").color(red));
                 }
                 egui::CollapsingHeader::new("Markers").show(ui, |ui| {
-                    for (m, what) in MARKERS {
+                    for (m, what) in &markers {
                         ui.horizontal_wrapped(|ui| {
-                            ui.label(RichText::new(*m).monospace());
-                            ui.label(RichText::new(*what).color(faint));
+                            ui.label(RichText::new(m).monospace());
+                            ui.label(RichText::new(what).color(faint));
                         });
                     }
                 });
@@ -1443,10 +1555,52 @@ mod tests {
                     def_tags: String::new(),
                     term_tags: String::new(),
                     forms: Vec::new(),
+                    scripts: Default::default(),
                 }],
             }],
             forms: Vec::new(),
         }
+    }
+
+    /// Simplified / Traditional: the forms a dictionary names win over
+    /// OpenCC (乾 qián stays 乾, where OpenCC's first choice is 干), the
+    /// first dictionary naming one counts, and a Korean word is itself.
+    #[test]
+    fn expression_scripts() {
+        let mut g = group();
+        g.headword = "乾".into();
+        let named = |simplified: Option<&str>, traditional: Option<&str>| Gloss {
+            json: Ok(r#"["x"]"#.into()),
+            def_tags: String::new(),
+            term_tags: String::new(),
+            forms: Vec::new(),
+            scripts: hanstat::dict::forms::Scripts {
+                simplified: simplified.map(str::to_owned),
+                traditional: traditional.map(str::to_owned),
+            },
+        };
+        let both = "{expression-simplified}|{expression-traditional}";
+        let fill = |g: &Group| {
+            let f = Fill {
+                g,
+                typed: None,
+                sentence: None,
+                titles: &[],
+                book: "",
+                audio: &Audio::default(),
+            };
+            f.apply(both)
+        };
+        g.parts[0].glossaries = vec![named(None, None)];
+        assert_eq!(fill(&g), "干|乾");
+        g.parts[0].glossaries = vec![named(None, Some("乾")), named(Some("乾"), Some("x"))];
+        assert_eq!(fill(&g), "乾|乾");
+        g.headword = "后".into();
+        g.parts[0].glossaries = vec![named(None, None)];
+        assert_eq!(fill(&g), "后|後");
+        let mut k = Group::unlisted("먹다");
+        k.parts = g.parts.clone();
+        assert_eq!(fill(&k), "먹다|먹다");
     }
 
     /// A word no dictionary has: what the user typed fills the reading and
@@ -1528,6 +1682,28 @@ mod tests {
         assert!(
             gl.contains("to conserve energy") && !gl.contains("<a "),
             "links become text: {gl}"
+        );
+        // One list's rank, by its title as a marker name; a list without
+        // the word gives nothing, an unknown one stays.
+        assert_eq!(freq_marker_name("SUBTLEX<"), "subtlex");
+        assert_eq!(freq_marker_name("Danmei"), "danmei");
+        assert_eq!(
+            freq_marker_name("中文地名 · Chinese Place Names"),
+            "中文地名-chinese-place-names"
+        );
+        assert_eq!(
+            f.apply("{single-frequency-blcu}|{single-frequency-subtlex}"),
+            "40000|20000"
+        );
+        assert_eq!(f.apply("[{single-frequency-cc-cedict}]"), "[]");
+        assert_eq!(
+            f.apply("{single-frequency-danmei}"),
+            "{single-frequency-danmei}"
+        );
+        // No dictionary names its forms: OpenCC's tables.
+        assert_eq!(
+            f.apply("{expression-simplified}|{expression-traditional}"),
+            "养精蓄锐|養精蓄銳"
         );
         // Unknown markers and stray braces stay as written.
         assert_eq!(f.apply("{nope} {x {expression}}"), "{nope} {x 养精蓄锐}");

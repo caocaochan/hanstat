@@ -23,9 +23,29 @@ pub fn bracket_forms(text: &str) -> Option<Vec<String>> {
     (!forms.is_empty()).then_some(forms)
 }
 
+/// The headword's Simplified and Traditional forms, as a dictionary names
+/// them (for Anki's `{expression-simplified}` / `{expression-traditional}`).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Scripts {
+    pub simplified: Option<String>,
+    pub traditional: Option<String>,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Script {
+    Simplified,
+    Traditional,
+}
+
 /// Takes the forms out of a glossary (the dictionary's JSON array) for
 /// `term`. None: it names none, and stays as it is.
 pub fn take_forms(json: &str, term: &str) -> Option<(String, Vec<String>)> {
+    take_forms_scripts(json, term).map(|(j, f, _)| (j, f))
+}
+
+/// [`take_forms`], also saying which form is Simplified and which
+/// Traditional.
+pub fn take_forms_scripts(json: &str, term: &str) -> Option<(String, Vec<String>, Scripts)> {
     if !may_have_forms(json) {
         return None;
     }
@@ -34,6 +54,7 @@ pub fn take_forms(json: &str, term: &str) -> Option<(String, Vec<String>)> {
     let mut t = Taker {
         term_chars: term.chars().count(),
         forms: Vec::new(),
+        scripts: Scripts::default(),
     };
     let (_, empty) = t.walk(first);
     if t.forms.is_empty() {
@@ -45,7 +66,7 @@ pub fn take_forms(json: &str, term: &str) -> Option<(String, Vec<String>)> {
     let mut forms = t.forms;
     let mut seen = std::collections::HashSet::new();
     forms.retain(|f| seen.insert(f.clone()));
-    Some((serde_json::to_string(&items).ok()?, forms))
+    Some((serde_json::to_string(&items).ok()?, forms, t.scripts))
 }
 
 /// Cheap test before parsing: a bracket or one of the form span markers.
@@ -57,17 +78,18 @@ fn may_have_forms(json: &str) -> bool {
 }
 
 /// A span the dictionary marks as the headword's Simplified or Traditional
-/// form (the values `src/reader/render.rs` styles as form pills).
-fn form_span(o: &Map<String, Value>) -> bool {
+/// form (the values `src/reader/render.rs` styles as form pills): which.
+fn form_span(o: &Map<String, Value>) -> Option<Script> {
     let Some(Value::Object(data)) = o.get("data") else {
-        return false;
+        return None;
     };
-    data.iter().any(|(k, v)| match v.as_str() {
-        Some("simplified-term" | "place-simplified" | "traditional-term" | "place-traditional") => {
-            true
-        }
-        Some("simp" | "trad") => matches!(k.as_str(), "guifan" | "hanyu7"),
-        _ => false,
+    let family = |k: &str| matches!(k, "guifan" | "hanyu7");
+    data.iter().find_map(|(k, v)| match v.as_str() {
+        Some("simplified-term" | "place-simplified") => Some(Script::Simplified),
+        Some("traditional-term" | "place-traditional") => Some(Script::Traditional),
+        Some("simp") if family(k) => Some(Script::Simplified),
+        Some("trad") if family(k) => Some(Script::Traditional),
+        _ => None,
     })
 }
 
@@ -97,9 +119,46 @@ fn text_of(v: &Value, out: &mut String) {
 struct Taker {
     term_chars: usize,
     forms: Vec<String>,
+    scripts: Scripts,
 }
 
 impl Taker {
+    /// The first form named for a script is the one kept.
+    fn label(&mut self, script: Script, form: &str) {
+        let slot = match script {
+            Script::Simplified => &mut self.scripts.simplified,
+            Script::Traditional => &mut self.scripts.traditional,
+        };
+        if slot.is_none() {
+            *slot = Some(form.to_owned());
+        }
+    }
+
+    /// A bracket line's forms: `【繁・简】` (CC-CEDICT's order), or one form
+    /// for both. Turned round when the characters say it is `【简・繁】`.
+    fn take_bracket(&mut self, forms: Vec<String>) {
+        match forms.as_slice() {
+            [one] => {
+                self.label(Script::Simplified, one);
+                self.label(Script::Traditional, one);
+            }
+            [a, b] => {
+                let t = &*crate::script::TABLES;
+                let trad = |s: &str| s.chars().any(|c| t.trad_only.contains(&c));
+                let simp = |s: &str| s.chars().any(|c| t.simp_only.contains(&c));
+                let (tr, si) = if (simp(a) || trad(b)) && !(trad(a) || simp(b)) {
+                    (b, a)
+                } else {
+                    (a, b)
+                };
+                self.label(Script::Traditional, tr);
+                self.label(Script::Simplified, si);
+            }
+            _ => {}
+        }
+        self.forms.extend(forms);
+    }
+
     /// A bracket line's forms, if they can be the term's: as many
     /// characters each (a `【书】` register label is not a form of 书面).
     fn bracket(&self, text: &str) -> Option<Vec<String>> {
@@ -118,7 +177,7 @@ impl Taker {
             Value::String(s) => {
                 let line = s.split('\n').next().unwrap_or("");
                 if let Some(forms) = self.bracket(line) {
-                    self.forms.extend(forms);
+                    self.take_bracket(forms);
                     let rest = s.split_once('\n').map_or("", |(_, r)| r).to_owned();
                     let empty = rest.trim().is_empty();
                     *s = rest;
@@ -149,15 +208,16 @@ impl Taker {
                     let mut text = String::new();
                     text_of(v, &mut text);
                     let Value::Object(o) = v else { unreachable!() };
-                    if form_span(o) {
+                    if let Some(script) = form_span(o) {
                         let f = text.trim();
                         if !f.is_empty() {
+                            self.label(script, f);
                             self.forms.push(f.to_owned());
                         }
                         return (false, true);
                     }
                     if let Some(forms) = self.bracket(&text) {
-                        self.forms.extend(forms);
+                        self.take_bracket(forms);
                         return (false, true);
                     }
                 }
@@ -224,6 +284,35 @@ mod tests {
         assert_eq!(v, serde_json::json!(["to give", "and"]));
         let (v, _) = take(r#"["【與・与】","and"]"#, "与").unwrap();
         assert_eq!(v, serde_json::json!(["and"]));
+    }
+
+    /// Which form is Simplified and which Traditional: CC-CEDICT's
+    /// `【繁・简】` order (turned round when the characters say so), the
+    /// form spans' own labels, one form for both.
+    #[test]
+    fn scripts_are_labelled() {
+        let scripts = |json: &str, term: &str| {
+            let s = take_forms_scripts(json, term).unwrap().2;
+            (
+                s.simplified.unwrap_or_default(),
+                s.traditional.unwrap_or_default(),
+            )
+        };
+        let pair = |s: &str, t: &str| (s.to_owned(), t.to_owned());
+        let cedict = r#"[{"type":"structured-content","content":[{"tag":"div","content":[{"tag":"div","data":{"cccedict":"headword"},"content":["【",[{"tag":"span","content":"以牙還牙"},"・",{"tag":"span","content":"以牙还牙"}],"】"]},{"tag":"ul","content":"x"}]}]}]"#;
+        assert_eq!(scripts(cedict, "以牙还牙"), pair("以牙还牙", "以牙還牙"));
+        assert_eq!(scripts(r#"["【與•与】\nto give"]"#, "与"), pair("与", "與"));
+        assert_eq!(scripts(r#"["【与•與】\nto give"]"#, "与"), pair("与", "與"));
+        assert_eq!(scripts(r#"["【乾・乾】\nheaven"]"#, "乾"), pair("乾", "乾"));
+        assert_eq!(scripts(r#"["【的】\nof"]"#, "的"), pair("的", "的"));
+        let moedict = r#"[{"type":"structured-content","content":{"tag":"span","content":[{"tag":"span","content":[{"tag":"span","content":"富強康樂","data":{"moedict":"traditional-term"}},{"tag":"span","content":"富强康乐","data":{"moedict":"simplified-term"}}],"data":{"moedict":"terms-parent"}},{"tag":"div","content":"x"}]}}]"#;
+        assert_eq!(scripts(moedict, "富强康乐"), pair("富强康乐", "富強康樂"));
+        let guifan = r#"[{"type":"structured-content","content":{"tag":"span","content":[{"tag":"span","content":["创建"],"data":{"guifan":"simp"}},{"tag":"span","content":["首次建立"],"data":{"guifan":"dt"}}]}}]"#;
+        let s = take_forms_scripts(guifan, "创建").unwrap().2;
+        assert_eq!(
+            (s.simplified.as_deref(), s.traditional),
+            (Some("创建"), None)
+        );
     }
 
     #[test]

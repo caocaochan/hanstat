@@ -481,6 +481,11 @@ impl Run {
                 "Couldn’t reach the JJWXC sign-in page. Check the connection and try again.".into(),
             );
         }
+        // Since 2026-12-08 the form carries a Shumei captcha (#captcha_wrapper)
+        // whose answer JJWXC wants with the form ("6018:请校验验证码~"
+        // without it). Then the page is shown with the form filled in, and it
+        // submits itself once the captcha passes (its callback fills
+        // .shumei_captcha_rid); Mode::Page watches for what comes next.
         let fill = format!(
             r#"(() => {{
   const f = document.getElementById('login');
@@ -489,6 +494,16 @@ impl Run {
   const rule = document.getElementById('login_registerRule'); if (rule) rule.checked = true;
   const keep = f.querySelector('input[name=cookietime]'); if (keep) keep.checked = true;
   const err = document.getElementById('errormessage'); if (err) err.innerHTML = '';
+  const rid = f.querySelector('.shumei_captcha_rid');
+  if (document.getElementById('captcha_wrapper') && rid && !rid.value) {{
+    const t = setInterval(() => {{
+      if (!rid.value) return;
+      clearInterval(t);
+      window.__yedu = 1;
+      document.getElementById('login_button').click();
+    }}, 300);
+    return 'captcha';
+  }}
   window.__yedu = 1;
   document.getElementById('login_button').click();
   return 'ok';
@@ -500,7 +515,9 @@ impl Run {
             return Outcome::Failed("The JJWXC page helper stopped".into());
         };
         w.clear_alerts();
-        w.eval(&fill, PROBE_WAIT);
+        if w.eval(&fill, PROBE_WAIT).as_ref().and_then(Value::as_str) == Some("captcha") {
+            return Outcome::Page;
+        }
         self.await_login("")
     }
 
@@ -671,11 +688,22 @@ impl Run {
                     self.back_to_sign_in(None);
                     return;
                 }
-                if let Some(s) = self.login_state()
-                    && s["ready"] == "complete"
-                    && s["form"] != true
-                    && self.signed_in()
-                {
+                let Some(s) = self.login_state() else {
+                    return;
+                };
+                if s["ready"] != "complete" {
+                    return;
+                }
+                // Past the captcha, a new device's code step: back to the
+                // app's own form for it.
+                if s["code"] == true {
+                    if let Ok(w) = self.web() {
+                        let _ = w.hide();
+                    }
+                    self.outcome(Outcome::Code(code_prompt(&s)));
+                    return;
+                }
+                if s["form"] != true && self.signed_in() {
                     self.keep_session();
                     self.mode = Mode::Idle;
                     if let Ok(w) = self.web() {

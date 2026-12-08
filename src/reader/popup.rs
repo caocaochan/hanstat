@@ -3579,6 +3579,7 @@ mod tests {
             def_tags: String::new(),
             term_tags: String::new(),
             forms: Vec::new(),
+            scripts: Default::default(),
             json: Ok(
                 r#"[{"type":"structured-content","content":{"tag":"span","data":{"custom":"chip"},"content":"名"}}]"#
                     .into(),
@@ -3742,12 +3743,14 @@ mod tests {
                 def_tags: String::new(),
                 term_tags: String::new(),
                 forms: Vec::new(),
+                scripts: Default::default(),
                 json: Ok(r#"["founder (of a craft, religious sect etc)"]"#.into()),
             },
             hanstat::dict::lookup::Gloss {
                 def_tags: String::new(),
                 term_tags: String::new(),
                 forms: Vec::new(),
+                scripts: Default::default(),
                 json: Ok(r#"["ancestor","forefather","surname Zu"]"#.into()),
             },
         ];

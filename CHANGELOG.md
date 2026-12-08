@@ -1,5 +1,17 @@
 # Changelog
 
+## [2026.12.08.08] - 2026-12-08
+
+### Added
+
+- **Simplified and Traditional forms on Anki cards.** Two new field markers, `{expression-simplified}` and `{expression-traditional}`, put the word in Simplified or Traditional characters. Where one of your dictionaries names the word's forms, its spelling is used, so 乾 stays 乾 rather than becoming 干. Otherwise the form is converted. Korean words stay as they are. Fields named Simplified or Traditional now get these markers by default.
+- **One frequency list's rank on Anki cards.** `{single-frequency-NAME}` puts a single frequency list's rank for the word in a field, for example `{single-frequency-subtlex}`. The **+** menu and the **Markers** list name the marker for each frequency list you have installed. The field stays empty when that list doesn't rank the word.
+
+### Fixed
+
+- **Signing in to JJWXC works again.** JJWXC now asks for a captcha on its sign-in page, so signing in failed with "6018:请校验验证码~". After you enter your email and password, a window shows JJWXC's page with them filled in. Click the characters it names, in order, and sign-in carries on by itself. If JJWXC then wants a code from your email or phone, you enter it in the app as before.
+- **JJWXC sign-in on Linux.** On some systems the sign-in page never loaded and sign-in ended with "Couldn’t reach the JJWXC sign-in page". This happened when your language setting isn't installed in the Flatpak runtime. With NVIDIA's own driver, JJWXC's window also stayed blank. Both now work.
+
 ## [2026.12.08.07] - 2026-12-08
 
 ### Added
