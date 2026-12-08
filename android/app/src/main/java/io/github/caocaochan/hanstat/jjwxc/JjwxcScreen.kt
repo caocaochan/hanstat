@@ -62,6 +62,10 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -94,12 +98,30 @@ private const val Tag = "Jjwxc"
 internal fun JjwxcButton(onClick: () -> Unit) {
     val p = LocalYedu.current
     IconButton(onClick, modifier = Modifier.semantics { contentDescription = "Download from JJWXC" }) {
-        Box(
-            Modifier.size(21.dp).border(1.6.dp, p.text, RoundedCornerShape(5.dp)),
-            contentAlignment = Alignment.Center,
-        ) {
-            Text("晋", color = p.text, fontSize = 12.sp, lineHeight = 12.sp, fontWeight = FontWeight.Bold)
+        val ink = p.text.toArgb()
+        val glyphPx = with(LocalDensity.current) { 12.sp.toPx() }
+        val glyph = remember(ink, glyphPx) {
+            android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+                color = ink
+                textSize = glyphPx
+                typeface = android.graphics.Typeface.DEFAULT_BOLD
+            }
         }
+        val bounds = remember(glyph) { android.graphics.Rect().also { glyph.getTextBounds("晋", 0, 1, it) } }
+        // Centred by its ink, not the font's line box (CJK ascent and descent are uneven).
+        Box(
+            Modifier
+                .size(21.dp)
+                .border(1.6.dp, p.text, RoundedCornerShape(5.dp))
+                .drawBehind {
+                    drawContext.canvas.nativeCanvas.drawText(
+                        "晋",
+                        size.width / 2f - bounds.exactCenterX(),
+                        size.height / 2f - bounds.exactCenterY(),
+                        glyph,
+                    )
+                },
+        )
     }
 }
 
