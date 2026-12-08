@@ -13,6 +13,9 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.ui.draw.clip
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
@@ -242,9 +245,16 @@ private fun RealBookAnalysisScreen(
                 if (bestGuesses > 0) {
                     item {
                         val msg = if (bestGuesses == 1) "1 likely name is" else "${formatCount(bestGuesses)} likely names are"
-                        TextButton(onClick = { tab = AnalysisTab.Names; query = "" }, contentPadding = PaddingValues(0.dp)) {
-                            Text("$msg cut wrongly in this book. Review them in Names.", color = p.peach)
-                        }
+                        // Not a TextButton: its pill shape clips the ends of a two-line label.
+                        Text(
+                            "$msg cut wrongly in this book. Review them in Names.",
+                            color = p.peach,
+                            style = MaterialTheme.typography.labelLarge,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable(role = Role.Button) { tab = AnalysisTab.Names; query = "" }
+                                .padding(vertical = 6.dp),
+                        )
                     }
                 }
                 item {
