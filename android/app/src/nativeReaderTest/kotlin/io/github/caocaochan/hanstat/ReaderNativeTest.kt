@@ -511,6 +511,55 @@ class ReaderNativeTest {
 
     /** The book's CSS reaches the page: sizes, weight, opacity, letter spacing, margins, inline runs, rules. */
     @Test
+    fun jjwxcVolumeBannerIsCentredAndDashRunsStayWhole() {
+        val banner = "————【第一卷·血雨探花·启】————"
+        val dashes = "一二三——".repeat(40)
+        val info = io.github.caocaochan.hanstat.jjwxc.JjwxcChapterInfo(2, "破烂仙人三登仙京", "【第一卷·启】", 3000, false, true)
+        val novel = io.github.caocaochan.hanstat.jjwxc.JjwxcNovel(
+            "1", "天官赐福", "墨香铜臭", null, "", emptyList(), emptyList(), "", listOf(info),
+        )
+        val dir = Files.createTempDirectory(cacheDir.toPath(), "jjwxc-banner").toFile()
+        try {
+            val epub = io.github.caocaochan.hanstat.jjwxc.JjwxcEpub.write(
+                File(dir, "book.epub"), novel, null,
+                listOf(io.github.caocaochan.hanstat.jjwxc.JjwxcEpubChapter(info, listOf(banner, "“太子殿下，恭喜你了。”", dashes, "——————"))),
+                0L,
+            )
+            ReaderBook.open(epub.file.path, TextEncoding.AUTO, TextLanguage.AUTO).use { reader ->
+                val chapter = NativeBookSession(reader).chapter("第二章", epub.spine.indexOf("ch0002"))
+                val body = 20f
+                for (width in 1000..1080 step 3) {
+                    val laid = NativeReaderLayoutEngine.layout(
+                        language = BookLanguage.Simplified,
+                        chapter = chapter,
+                        fullPageBitmap = null,
+                        widthPx = width,
+                        heightPx = 2400,
+                        density = 1f,
+                        fontScale = 1f,
+                        layout = ReaderLayout(fontSize = body),
+                    )
+                    val lines = laid.pages.flatMap { it.lines }
+                    // The frame becomes short 破折号 around the title, on one centred, unindented line.
+                    val frame = lines.single { "【第一卷·血雨探花·启】" in it.text }
+                    assertEquals("——　【第一卷·血雨探花·启】　——", frame.text.trim())
+                    assertEquals(body * 0.9f, frame.fontSize, 0.5f)
+                    assertEquals(laid.pageWidth / 2f, frame.x + (frame.width - frame.letterSpacing * frame.fontSize) / 2f, 1.5f)
+                    // A dashes-only line is a scene break.
+                    assertTrue(lines.any { it.text.trim() == "※" })
+                    assertFalse(lines.any { it.text.trim() == "——————" })
+                    // No 破折号 is split across two lines.
+                    lines.zipWithNext().forEach { (a, b) ->
+                        assertFalse("split —— at width $width: ${a.text} / ${b.text}", a.text.endsWith("—") && b.text.startsWith("—"))
+                    }
+                }
+            }
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
     fun bookCssSetsSizesSpacingRunsAndRules() {
         val file = File.createTempFile("reader-css-", ".epub", cacheDir)
         val css = """p { margin: 0; text-indent: 2em; }

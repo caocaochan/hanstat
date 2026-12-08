@@ -1,5 +1,13 @@
 # Changelog
 
+## [2026.12.08.04] - 2026-12-08
+
+### Fixed
+
+- **"JJWXC signed you out" at the first VIP chapter.** Right after signing in, a download could stop at the first VIP chapter with this message even though you were still signed in, and a restart then went through. The app now waits for the VIP page to load before reading it. Before reporting a sign-out it also asks JJWXC's account page, and retries the chapter if you are still signed in.
+- **Volume titles in JJWXC books.** Lines authors put at the top of a chapter, such as ————【第一卷·启】————, now show as one centred line with short dashes, instead of a paragraph that wrapped in the middle of the dashes. A line of only dashes becomes a ※ scene break. Books already downloaded change the next time you add chapters to them.
+- **Dashes split across lines on Android.** A 破折号 (——) or 省略号 (……) no longer breaks across two lines in the reader.
+
 ## [2026.12.08.03] - 2026-12-08
 
 ### Added

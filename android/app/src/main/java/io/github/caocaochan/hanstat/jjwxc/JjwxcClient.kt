@@ -152,7 +152,11 @@ internal class JjwxcClient(private val context: Context, val session: JjwxcSessi
     /** VIP text is decrypted by JJWXC's own scripts, so it is read from the rendered page. */
     suspend fun fetchVipChapter(web: WebView, novelId: String, number: Int): JjwxcFetch {
         val path = "/vip/$novelId/$number"
-        withContext(Dispatchers.Main) { web.loadUrl("https://m.jjwxc.net$path") }
+        withContext(Dispatchers.Main) {
+            // Mark the page being left (often the sign-in page) so the probe never judges it.
+            web.evaluateJavascript("window.__yeduStale = 1", null)
+            web.loadUrl("https://m.jjwxc.net$path")
+        }
         val deadline = System.nanoTime() + 25_000_000_000L
         while (System.nanoTime() < deadline) {
             delay(300)
@@ -263,6 +267,7 @@ internal suspend fun WebView.evaluate(script: String): String? = withTimeoutOrNu
 
 private val VipProbeScript = """
 (() => {
+  if (window.__yeduStale) return { status: 'navigating' };
   if (location.pathname.indexOf(__PATH__) !== 0) {
     if (location.pathname.indexOf('/login') >= 0) return { status: 'locked', signIn: true };
     return { status: 'navigating' };
@@ -270,7 +275,7 @@ private val VipProbeScript = """
   const text = document.body ? document.body.innerText || '' : '';
   const li = document.querySelector('ul.content_ul > li');
   if (!li) {
-    if (text.includes('请先登') ) return { status: 'locked', signIn: true };
+    if (text.includes('请先登') || text.includes('请登入') || text.includes('请登录')) return { status: 'locked', signIn: true };
     if (text.includes('需要购买') || text.includes('购买本章') || text.includes('订阅本章')) return { status: 'locked', signIn: false };
     if (text.includes('访问过于频繁') || text.includes('操作过于频繁')) return { status: 'rate' };
     if (text.includes('Unable to Complete Request')) return { status: 'error', detail: 'unable to complete request' };

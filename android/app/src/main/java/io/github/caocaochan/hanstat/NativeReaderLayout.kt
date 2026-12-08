@@ -1232,7 +1232,11 @@ internal object NativeReaderLayoutEngine {
         if (end == text.length) return end
         var candidate = end
         while (candidate > start) {
-            if (text[candidate] !in NoLineStartChars && text[candidate - 1] !in NoLineEndChars) {
+            val before = text[candidate - 1]
+            val after = text[candidate]
+            // A 破折号 (——) or 省略号 (……) is one mark and never splits across lines.
+            val inRun = before == after && after in UnsplitRunChars
+            if (after !in NoLineStartChars && before !in NoLineEndChars && !inRun) {
                 return candidate
             }
             candidate -= Character.charCount(text.codePointBefore(candidate))
@@ -1258,4 +1262,5 @@ internal object NativeReaderLayoutEngine {
 
     private const val NoLineStartChars = "，。、；：！？）》」』】〉”’,.!?;:)]}"
     private const val NoLineEndChars = "（《「『【〈“‘([{"
+    private const val UnsplitRunChars = "—…⋯─"
 }

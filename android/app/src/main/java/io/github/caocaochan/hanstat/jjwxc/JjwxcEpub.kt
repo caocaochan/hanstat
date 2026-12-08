@@ -184,7 +184,13 @@ internal object JjwxcEpub {
         heading.subtitle?.let { append("""<p class="chapter-summary">${x(it)}</p>""").append('\n') }
         append("""<hr class="rule"/>""").append('\n')
         append("</header>\n")
-        paragraphs.forEach { append("<p>${x(tidyJjwxcLine(it))}</p>\n") }
+        paragraphs.forEach { line ->
+            when (val banner = jjwxcBanner(line)) {
+                null -> append("<p>${x(tidyJjwxcLine(line))}</p>\n")
+                "" -> append("""<p class="break">※</p>""").append('\n')
+                else -> append("""<p class="banner">${x(banner)}</p>""").append('\n')
+            }
+        }
         append("</section>\n")
     })
 
@@ -258,6 +264,8 @@ header.chapter-head { margin: 2.6em 0 2.4em; text-align: center; page-break-insi
 p.chapter-label { margin: 0 0 0.9em; font-size: 0.8em; letter-spacing: 0.4em; text-indent: 0.4em; opacity: 0.55; text-align: center; }
 h2.chapter-title { margin: 0 1em; font-size: 1.4em; font-weight: bold; line-height: 1.45; letter-spacing: 0.04em; text-indent: 0; text-align: center; }
 p.chapter-summary { margin: 0.9em 2em 0; font-size: 0.85em; line-height: 1.6; opacity: 0.6; text-indent: 0; text-align: center; }
+p.banner { margin: 1.2em 0; font-size: 0.9em; letter-spacing: 0.05em; opacity: 0.7; text-indent: 0; text-align: center; }
+section.chapter p.break { margin: 1em 0; text-indent: 0; text-align: center; font-size: 0.8em; opacity: 0.45; }
 hr.rule { width: 2.4em; margin: 1.5em auto 0; border: 0; border-top: 1px solid currentColor; opacity: 0.3; height: 0; }
 
 /* Contents */
@@ -266,6 +274,29 @@ nav#toc ol { list-style-type: none; margin: 0; padding: 0; }
 nav#toc li { margin: 0.45em 0; }
 nav#toc a { text-decoration: none; color: inherit; }
 """.trimStart()
+}
+
+private const val BannerDecor = "—─━－=＝~～*＊·•-"
+private val BannerLine = Regex("^([$BannerDecor]{2,})\\s*(.*?)\\s*([$BannerDecor]{2,})?$")
+private val BannerBracketed = Regex("^[【〖［\\[「『《].*[】〗］\\]」』》]$")
+
+/**
+ * Authors frame volume and section titles with dash runs, as in "————【第一卷·启】————", or
+ * draw a scene break as a line of dashes. Printed as body text the frame wraps mid-run.
+ * Returns the title to centre with short dashes either side, "" for a bare scene break, or
+ * null for an ordinary paragraph.
+ */
+internal fun jjwxcBanner(line: String): String? {
+    val t = line.trim(' ', '\t', '\u00A0', '\u3000')
+    if (t.count { it in BannerDecor } >= 3 && t.all { it in BannerDecor || it == ' ' || it == '\u3000' }) return ""
+    val m = BannerLine.matchEntire(t) ?: return null
+    val inner = m.groupValues[2]
+    if (inner.isEmpty() || inner.length > 24) return null
+    // A 破折号 is two dashes, so "——走吧" or "——他死了——" is speech: a frame needs a bracketed
+    // title or a longer run on both sides.
+    val framed = m.groupValues[3].isNotEmpty() && maxOf(m.groupValues[1].length, m.groupValues[3].length) >= 3
+    if (!framed && !BannerBracketed.matches(inner)) return null
+    return if (inner.length <= 12) "——　$inner　——" else inner
 }
 
 /**

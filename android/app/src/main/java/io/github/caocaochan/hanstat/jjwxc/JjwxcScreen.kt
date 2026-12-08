@@ -1053,7 +1053,21 @@ private suspend fun download(
                     withContext(Dispatchers.IO) { store.saveChapter(novel.id, chapter.number, result.paragraphs) }
                     added += chapter.number
                 }
-                is JjwxcFetch.Locked -> if (result.signInNeeded) signInNeeded = true else notBought += chapter.number
+                is JjwxcFetch.Locked -> if (!result.signInNeeded) {
+                    notBought += chapter.number
+                } else {
+                    // The page check can misread a page in passing, so ask the account page before giving up.
+                    val stillIn = withContext(Dispatchers.IO) { runCatching { client.session.checkSignedIn(client.userAgent) }.getOrNull() }
+                    Log.i(Tag, "chapter ${chapter.number} looked signed out; account page says signedIn=$stillIn")
+                    when {
+                        stillIn == false -> signInNeeded = true
+                        attempt++ == 0 -> {
+                            delay(2000)
+                            continue
+                        }
+                        else -> failed += chapter.number
+                    }
+                }
                 JjwxcFetch.RateLimited -> if (attempt++ == 0) {
                     onProgress(Progress(index, targets.size, "JJWXC asked to slow down — waiting 30 s…"))
                     delay(30_000)
