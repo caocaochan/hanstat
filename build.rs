@@ -89,6 +89,8 @@ const NOT_ANALYSIS: &[&str] = &[
     "src/navigation.rs",
     "src/navigation",
     "src/popup_info.rs",
+    // LAN sync with the Android app: moves settings, books and marks, counts nothing.
+    "src/android_lan",
 ];
 
 /// Shared-crate sources that are part of the analysis: all of

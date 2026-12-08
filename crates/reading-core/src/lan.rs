@@ -13,6 +13,10 @@ pub const MAX_SYNC_SESSIONS: usize = 5_000;
 pub const MAX_DICTIONARIES: usize = 200;
 pub const MAX_VOCAB_WORDS: usize = 25_000;
 pub const MAX_VOCAB_LISTS: usize = 50;
+pub const MAX_READ_BOOKS: usize = 5_000;
+/// All read books' words together.
+pub const MAX_READ_WORDS: usize = 500_000;
+pub const MAX_LOOKUPS: usize = 100_000;
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -163,6 +167,122 @@ pub struct VocabularyConfig {
     pub names_ko: Vec<String>,
     #[serde(default)]
     pub lists: Vec<VocabularyListSync>,
+    /// Books marked read and the words each made known (desktop `known::ReadBook`).
+    /// Merged by book id; the later mark wins. Unmarking stays local.
+    #[serde(default)]
+    pub read_books: Vec<ReadBookSync>,
+    /// Words taken back from the books read. Merged as a union.
+    #[serde(default)]
+    pub taken_back_zh: Vec<String>,
+    #[serde(default)]
+    pub taken_back_ko: Vec<String>,
+    /// Popup lookup counts. Merged per word: the larger count, the earliest first
+    /// and the latest last lookup, so a repeated sync changes nothing.
+    #[serde(default)]
+    pub lookups: Vec<LookupSync>,
+}
+
+/// One book marked read.
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+pub struct ReadBookSync {
+    /// The book's SHA-256 id.
+    pub id: String,
+    #[serde(default)]
+    pub korean: bool,
+    #[serde(default)]
+    pub title: String,
+    /// When it was marked read, Unix seconds.
+    #[serde(default)]
+    pub read: u64,
+    #[serde(default)]
+    pub percent: u8,
+    #[serde(default)]
+    pub min_count: u32,
+    /// The words it made known, as its profile keys them, most frequent first.
+    #[serde(default)]
+    pub words: Vec<String>,
+    /// Read, but none of its words count as known.
+    #[serde(default)]
+    pub no_words: bool,
+    /// Reading dates given by hand, days since 1970-01-01.
+    #[serde(default)]
+    pub started: Option<i32>,
+    #[serde(default)]
+    pub finished: Option<i32>,
+    /// Its Chinese characters when it was marked (0: not kept).
+    #[serde(default)]
+    pub han: u64,
+}
+
+/// How often a word was looked up in the popup.
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+pub struct LookupSync {
+    /// As the book wrote it, the last time.
+    pub word: String,
+    #[serde(default)]
+    pub korean: bool,
+    pub count: u32,
+    /// Unix seconds.
+    pub first: u64,
+    pub last: u64,
+    /// The book id, the last time.
+    #[serde(default)]
+    pub book: String,
+}
+
+impl ReadBookSync {
+    /// Merges `incoming` into `local` by book id: a book not here is added; for one marked
+    /// on both, the later mark wins, keeping the other's reading dates if it has none.
+    pub fn merge(local: &mut Vec<ReadBookSync>, incoming: &[ReadBookSync]) -> bool {
+        let mut changed = false;
+        for b in incoming.iter().filter(|b| !b.id.is_empty()) {
+            match local.iter_mut().find(|l| l.id == b.id) {
+                None => {
+                    local.push(b.clone());
+                    changed = true;
+                }
+                Some(l) => {
+                    let mut next = if b.read > l.read {
+                        b.clone()
+                    } else {
+                        l.clone()
+                    };
+                    let other = if b.read > l.read { &*l } else { b };
+                    if next.started.is_none() && next.finished.is_none() {
+                        next.started = other.started;
+                        next.finished = other.finished;
+                    }
+                    if next.han == 0 {
+                        next.han = other.han;
+                    }
+                    if *l != next {
+                        *l = next;
+                        changed = true;
+                    }
+                }
+            }
+        }
+        changed
+    }
+}
+
+impl LookupSync {
+    /// The merged record of two counts of the same word: idempotent and order-free.
+    pub fn merged(&self, other: &LookupSync) -> LookupSync {
+        let newer = if other.last > self.last { other } else { self };
+        LookupSync {
+            word: newer.word.clone(),
+            korean: self.korean,
+            count: self.count.max(other.count),
+            first: match (self.first, other.first) {
+                (0, b) => b,
+                (a, 0) => a,
+                (a, b) => a.min(b),
+            },
+            last: self.last.max(other.last),
+            book: newer.book.clone(),
+        }
+    }
 }
 
 impl VocabularyConfig {
@@ -179,6 +299,10 @@ impl VocabularyConfig {
             || !self.unknown_ko.is_empty()
             || !self.names_ko.is_empty()
             || !self.lists.is_empty()
+            || !self.read_books.is_empty()
+            || !self.taken_back_zh.is_empty()
+            || !self.taken_back_ko.is_empty()
+            || !self.lookups.is_empty()
     }
 }
 
@@ -377,6 +501,36 @@ pub fn validate_settings(settings: &PortableSettings) -> Result<(), &'static str
             l.name.trim().is_empty() || l.name.len() > 256 || l.name.chars().any(char::is_control)
         });
         if bad_word || bad_list {
+            return Err("The peer sent invalid vocabulary data.");
+        }
+        let read_words: usize = vocab.read_books.iter().map(|b| b.words.len()).sum();
+        if vocab.read_books.len() > MAX_READ_BOOKS
+            || read_words > MAX_READ_WORDS
+            || vocab.taken_back_zh.len() + vocab.taken_back_ko.len() > MAX_VOCAB_WORDS
+            || vocab.lookups.len() > MAX_LOOKUPS
+        {
+            return Err("Too many vocabulary entries in this transfer.");
+        }
+        let bad = |w: &str| w.trim().is_empty() || w.len() > 128 || w.chars().any(char::is_control);
+        let bad_book = vocab.read_books.iter().any(|b| {
+            !is_book_id(&b.id)
+                || b.percent > 100
+                || b.title.len() > 1024
+                || b.title.chars().any(char::is_control)
+                || b.words.iter().any(|w| bad(w))
+        });
+        let bad_taken = vocab
+            .taken_back_zh
+            .iter()
+            .chain(&vocab.taken_back_ko)
+            .any(|w| bad(w));
+        let bad_lookup = vocab.lookups.iter().any(|l| {
+            bad(&l.word)
+                || l.count == 0
+                || l.book.len() > 128
+                || l.book.chars().any(char::is_control)
+        });
+        if bad_book || bad_taken || bad_lookup {
             return Err("The peer sent invalid vocabulary data.");
         }
     }
@@ -844,6 +998,26 @@ mod tests {
             )
             .is_ok()
         );
+        let book = ReadBookSync {
+            id: "ab".repeat(32),
+            title: "美人剑".into(),
+            read: 100,
+            percent: 90,
+            min_count: 10,
+            words: vec!["江湖".into()],
+            ..Default::default()
+        };
+        settings.vocabulary.as_mut().unwrap().read_books = vec![book.clone()];
+        settings.vocabulary.as_mut().unwrap().lookups = vec![LookupSync {
+            word: "渡口".into(),
+            count: 2,
+            first: 5,
+            last: 9,
+            ..Default::default()
+        }];
+        assert!(validate_settings(&settings).is_ok());
+        settings.vocabulary.as_mut().unwrap().read_books[0].id = "not-a-hash".into();
+        assert!(validate_settings(&settings).is_err());
         settings.vocabulary = None;
         assert!(
             select_settings(
@@ -855,5 +1029,66 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn read_books_and_lookups_merge_idempotently() {
+        let id = "cd".repeat(32);
+        let old = ReadBookSync {
+            id: id.clone(),
+            read: 100,
+            words: vec!["一".into()],
+            started: Some(20_000),
+            finished: Some(20_005),
+            ..Default::default()
+        };
+        let newer = ReadBookSync {
+            id: id.clone(),
+            read: 200,
+            words: vec!["二".into()],
+            ..Default::default()
+        };
+        let mut local = vec![old.clone()];
+        assert!(ReadBookSync::merge(
+            &mut local,
+            std::slice::from_ref(&newer)
+        ));
+        assert_eq!(local[0].words, ["二"]);
+        // The later mark had no dates: the earlier one's are kept.
+        assert_eq!(local[0].started, Some(20_000));
+        assert!(!ReadBookSync::merge(
+            &mut local,
+            std::slice::from_ref(&newer)
+        ));
+        // An older mark arriving later changes nothing.
+        assert!(!ReadBookSync::merge(&mut local, &[old]));
+        let other = ReadBookSync {
+            id: "ef".repeat(32),
+            read: 1,
+            ..Default::default()
+        };
+        assert!(ReadBookSync::merge(&mut local, &[other]));
+        assert_eq!(local.len(), 2);
+
+        let a = LookupSync {
+            word: "渡口".into(),
+            count: 3,
+            first: 10,
+            last: 50,
+            book: "x".into(),
+            ..Default::default()
+        };
+        let b = LookupSync {
+            word: "渡口".into(),
+            count: 2,
+            first: 5,
+            last: 60,
+            book: "y".into(),
+            ..Default::default()
+        };
+        let m = a.merged(&b);
+        assert_eq!((m.count, m.first, m.last, m.book.as_str()), (3, 5, 60, "y"));
+        assert_eq!(m.merged(&b), m);
+        assert_eq!(b.merged(&a), m);
     }
 }

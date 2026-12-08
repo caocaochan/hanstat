@@ -291,6 +291,51 @@ internal class VocabularyStore(context: Context) {
         updated
     }
 
+    /**
+     * Read books and taken-back words from another device (desktop `lan::ReadBookSync::merge`): a book
+     * not here is added; for one marked on both the later mark wins, keeping the other's reading dates
+     * if it has none. Taken-back words are a union. [across] recomputes the across-books words for the
+     * merged books of a language. Returns null when nothing changed.
+     */
+    fun mergeReadBooks(
+        incoming: List<ReadBookRecord>,
+        takenBackZh: Collection<String>,
+        takenBackKo: Collection<String>,
+        across: (List<ReadBookRecord>, Boolean, VocabularyState) -> List<String>,
+    ): VocabularyState? = synchronized(lock) {
+        val cur = load()
+        val books = cur.readBooks.toMutableList()
+        var changed = false
+        for (b in incoming) {
+            val i = books.indexOfFirst { it.bookId == b.bookId }
+            if (i < 0) {
+                books += b; changed = true; continue
+            }
+            val l = books[i]
+            val takeIncoming = b.markedAt > l.markedAt
+            var next = if (takeIncoming) b else l
+            val other = if (takeIncoming) l else b
+            if (next.started == null && next.finished == null) next = next.copy(started = other.started, finished = other.finished)
+            if (next.han == 0L) next = next.copy(han = other.han)
+            if (next != l) {
+                books[i] = next; changed = true
+            }
+        }
+        fun union(a: List<String>, b: Collection<String>) = (a + b).map(String::trim).filter(String::isNotEmpty).distinct()
+        val tbZh = union(cur.takenBackZh, takenBackZh)
+        val tbKo = union(cur.takenBackKo, takenBackKo)
+        if (!changed && tbZh == cur.takenBackZh && tbKo == cur.takenBackKo) return null
+        var updated = cur.copy(readBooks = books, takenBackZh = tbZh, takenBackKo = tbKo)
+        if (changed) {
+            updated = updated.copy(
+                acrossZh = across(books.filter { !it.korean }, false, updated).distinct(),
+                acrossKo = across(books.filter { it.korean }, true, updated).distinct(),
+            )
+        }
+        save(updated)
+        updated
+    }
+
     fun mergeVocabulary(
         hsk2025: Collection<Int>,
         hsk2021: Collection<Int>,

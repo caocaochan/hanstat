@@ -14,6 +14,9 @@ internal const val MaxLanSessions = 5_000
 internal const val MaxLanDictionaries = 200
 internal const val MaxLanVocabWords = 25_000
 internal const val MaxLanVocabLists = 50
+internal const val MaxLanReadBooks = 5_000
+internal const val MaxLanReadWords = 500_000
+internal const val MaxLanLookups = 100_000
 private val Digest = Regex("[0-9a-f]{64}")
 private val HexColor = Regex("#[0-9a-fA-F]{6}")
 
@@ -156,12 +159,20 @@ internal data class LanVocabularyConfig(
     val unknownKo: List<String> = emptyList(),
     val namesKo: List<String> = emptyList(),
     val lists: List<LanVocabularyListSync> = emptyList(),
+    /** Books marked read (desktop `known::ReadBook`); merged by id, the later mark wins. */
+    val readBooks: List<LanReadBook> = emptyList(),
+    val takenBackZh: List<String> = emptyList(),
+    val takenBackKo: List<String> = emptyList(),
+    /** Popup lookup counts; merged per word (larger count, earliest first, latest last). */
+    val lookups: List<LanLookup> = emptyList(),
 ) {
     val any: Boolean
         get() = hsk2025.isNotEmpty() || hsk2021.isNotEmpty() || hsk2.isNotEmpty() ||
             tocfl.isNotEmpty() || koreanLevels.isNotEmpty() || markedZh.isNotEmpty() ||
             unknownZh.isNotEmpty() || namesZh.isNotEmpty() || markedKo.isNotEmpty() ||
-            unknownKo.isNotEmpty() || namesKo.isNotEmpty() || lists.isNotEmpty()
+            unknownKo.isNotEmpty() || namesKo.isNotEmpty() || lists.isNotEmpty() ||
+            readBooks.isNotEmpty() || takenBackZh.isNotEmpty() || takenBackKo.isNotEmpty() ||
+            lookups.isNotEmpty()
 
     fun json(): JSONObject = JSONObject()
         .put("hsk2025", JSONArray(hsk2025))
@@ -176,6 +187,55 @@ internal data class LanVocabularyConfig(
         .put("unknown_ko", JSONArray(unknownKo))
         .put("names_ko", JSONArray(namesKo))
         .put("lists", JSONArray(lists.map(LanVocabularyListSync::json)))
+        .put("read_books", JSONArray(readBooks.map(LanReadBook::json)))
+        .put("taken_back_zh", JSONArray(takenBackZh))
+        .put("taken_back_ko", JSONArray(takenBackKo))
+        .put("lookups", JSONArray(lookups.map(LanLookup::json)))
+}
+
+/** Wire form of [ReadBookRecord] (desktop `lan::ReadBookSync`): `read` in Unix seconds, dates as epoch days. */
+internal data class LanReadBook(
+    val id: String,
+    val korean: Boolean,
+    val title: String,
+    val read: Long,
+    val percent: Int,
+    val minCount: Int,
+    val words: List<String>,
+    val noWords: Boolean = false,
+    val started: Long? = null,
+    val finished: Long? = null,
+    val han: Long = 0,
+) {
+    fun json(): JSONObject = JSONObject()
+        .put("id", id)
+        .put("korean", korean)
+        .put("title", title)
+        .put("read", read)
+        .put("percent", percent)
+        .put("min_count", minCount)
+        .put("words", JSONArray(words))
+        .put("no_words", noWords)
+        .put("started", started ?: JSONObject.NULL)
+        .put("finished", finished ?: JSONObject.NULL)
+        .put("han", han)
+}
+
+internal data class LanLookup(
+    val word: String,
+    val korean: Boolean,
+    val count: Int,
+    val first: Long,
+    val last: Long,
+    val book: String = "",
+) {
+    fun json(): JSONObject = JSONObject()
+        .put("word", word)
+        .put("korean", korean)
+        .put("count", count)
+        .put("first", first)
+        .put("last", last)
+        .put("book", book)
 }
 
 internal data class LanSavedItem(
@@ -578,10 +638,51 @@ private fun JSONObject.readPortableSettings(): LanPortableSettings {
             unknownKo = words("unknown_ko"),
             namesKo = words("names_ko"),
             lists = lists,
+            readBooks = v.optJSONArray("read_books")?.let { arr ->
+                if (arr.length() > MaxLanReadBooks) throw IOException("Too many read books in sync payload.")
+                List(arr.length()) { i ->
+                    val o = arr.getJSONObject(i)
+                    val id = o.getString("id")
+                    if (!id.matches(Regex("[0-9a-f]{64}"))) throw IOException("The desktop sent an invalid read book.")
+                    val wArr = o.optJSONArray("words")
+                    LanReadBook(
+                        id = id,
+                        korean = o.optBoolean("korean", false),
+                        title = o.optString("title"),
+                        read = o.optLong("read", 0L),
+                        percent = o.optInt("percent", 0).coerceIn(0, 100),
+                        minCount = o.optInt("min_count", 0),
+                        words = if (wArr != null) List(wArr.length()) { j -> wArr.getString(j) } else emptyList(),
+                        noWords = o.optBoolean("no_words", false),
+                        started = if (o.isNull("started")) null else o.optLong("started"),
+                        finished = if (o.isNull("finished")) null else o.optLong("finished"),
+                        han = o.optLong("han", 0L),
+                    )
+                }
+            }.orEmpty(),
+            takenBackZh = words("taken_back_zh"),
+            takenBackKo = words("taken_back_ko"),
+            lookups = v.optJSONArray("lookups")?.let { arr ->
+                if (arr.length() > MaxLanLookups) throw IOException("Too many lookups in sync payload.")
+                List(arr.length()) { i ->
+                    val o = arr.getJSONObject(i)
+                    LanLookup(
+                        word = o.getString("word"),
+                        korean = o.optBoolean("korean", false),
+                        count = o.optInt("count", 0),
+                        first = o.optLong("first", 0L),
+                        last = o.optLong("last", 0L),
+                        book = o.optString("book"),
+                    )
+                }.filter { it.word.isNotBlank() && it.count > 0 }
+            }.orEmpty(),
         )
+        if (cfg.readBooks.sumOf { it.words.size } > MaxLanReadWords) {
+            throw IOException("Too many read-book words in sync payload.")
+        }
         val total = cfg.markedZh.size + cfg.unknownZh.size + cfg.namesZh.size +
             cfg.markedKo.size + cfg.unknownKo.size + cfg.namesKo.size +
-            cfg.lists.sumOf { it.words.size }
+            cfg.lists.sumOf { it.words.size } + cfg.takenBackZh.size + cfg.takenBackKo.size
         if (total > MaxLanVocabWords) throw IOException("Too many vocabulary entries in sync payload.")
         cfg
     }

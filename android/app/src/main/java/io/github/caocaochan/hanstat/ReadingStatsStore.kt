@@ -178,6 +178,55 @@ internal class ReadingStatsStore(context: Context, name: String = "reading_stats
             arrayOf(if (korean) "1" else "0"),
         ).use { c -> buildList { while (c.moveToNext()) add(c.toLookedUp()) } }
 
+    /** Every looked-up word, both languages (LAN sync). */
+    fun allLookups(): List<LookedUpWord> =
+        readableDatabase.rawQuery(
+            "SELECT key, word, book, korean, count, first_s, last_s FROM lookups ORDER BY count DESC, last_s DESC", null,
+        ).use { c -> buildList { while (c.moveToNext()) add(c.toLookedUp()) } }
+
+    /**
+     * Lookups from another device, merged per word as the desktop does (`reading_stats::merge_lookups`):
+     * the larger count, the earliest first and the latest last lookup, so a repeated sync changes nothing.
+     */
+    fun mergeLookups(incoming: List<LanLookup>): Int {
+        val db = writableDatabase
+        var changed = 0
+        db.beginTransaction()
+        try {
+            for (l in incoming) {
+                val key = lookupKey(l.word, l.korean)
+                if (key.isEmpty() || l.count <= 0) continue
+                val cur = lookupOf(key)
+                val newer = cur == null || l.last > cur.lastS
+                val first = when {
+                    cur == null || cur.firstS == 0L -> l.first
+                    l.first == 0L -> cur.firstS
+                    else -> minOf(cur.firstS, l.first)
+                }
+                val next = LookedUpWord(
+                    key = key,
+                    word = if (newer) l.word else cur!!.word,
+                    book = if (newer) l.book else cur!!.book,
+                    korean = l.korean,
+                    count = maxOf(cur?.count ?: 0, l.count),
+                    firstS = first,
+                    lastS = maxOf(cur?.lastS ?: 0L, l.last),
+                )
+                if (next == cur) continue
+                db.insertWithOnConflict("lookups", null, ContentValues().apply {
+                    put("key", key); put("word", next.word); put("book", next.book)
+                    put("korean", if (next.korean) 1 else 0); put("count", next.count)
+                    put("first_s", next.firstS); put("last_s", next.lastS)
+                }, SQLiteDatabase.CONFLICT_REPLACE)
+                changed++
+            }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+        return changed
+    }
+
     fun forgetLookup(key: String) {
         writableDatabase.delete("lookups", "key = ?", arrayOf(key))
     }

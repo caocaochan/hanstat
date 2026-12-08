@@ -50,6 +50,7 @@ import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -1432,6 +1433,11 @@ class ReaderNativeTest {
                 markedZh = listOf("河堤"),
                 namesZh = listOf("阿棠"),
                 lists = listOf(LanVocabularyListSync("Synced", false, listOf("晨雾"))),
+                readBooks = listOf(
+                    LanReadBook("ab".repeat(32), false, "雾渡", 1_700_000_000, 90, 10, listOf("渡船", "河堤"), started = 20_000, finished = 20_004, han = 5_000),
+                ),
+                takenBackZh = listOf("河堤"),
+                lookups = listOf(LanLookup("渡船", false, 3, 1_700_000_000, 1_700_000_500, "ab".repeat(32))),
             )
             val settingsJson = LanPortableSettings(vocabulary = lanVocab).json()
             val roundTripped = JSONObject()
@@ -1457,6 +1463,49 @@ class ReaderNativeTest {
             assertTrue("河堤" in merged.markedKnownZh)
             assertTrue("阿棠" in merged.namesZh)
             assertTrue(merged.wordLists.any { it.name == "Synced" && "晨雾" in it.words })
+
+            // 7. Desktop-shaped JSON (serde field names, null dates) parses.
+            val desktopVocab = JSONObject(
+                """{"hsk2025":[],"read_books":[{"id":"${"cd".repeat(32)}","korean":true,"title":"t","read":5,"percent":80,""" +
+                    """"min_count":3,"words":["사람"],"no_words":false,"started":null,"finished":null,"han":0}],""" +
+                    """"taken_back_ko":["사람"],"lookups":[{"word":"사람","korean":true,"count":2,"first":1,"last":2,"book":""}]}""",
+            )
+            val desktopParsed = JSONObject().put("offers", JSONArray())
+                .put("settings", JSONObject().put("vocabulary", desktopVocab)).manifest().settings.vocabulary!!
+            assertEquals(null, desktopParsed.readBooks.single().started)
+            assertEquals(listOf("사람"), desktopParsed.takenBackKo)
+            assertEquals(2, desktopParsed.lookups.single().count)
+
+            // 8. Read books merge by id (later mark wins, dates kept), taken back is a union, repeat = no change.
+            val incomingBook = lanVocab.readBooks.single().let {
+                ReadBookRecord(it.id, it.title, it.korean, it.minCount, it.percent, it.words, it.read * 1000, it.started, it.finished, it.han)
+            }
+            val noAcross: (List<ReadBookRecord>, Boolean, VocabularyState) -> List<String> = { _, _, _ -> emptyList() }
+            val withRead = store.mergeReadBooks(listOf(incomingBook), lanVocab.takenBackZh, emptyList(), noAcross)!!
+            assertEquals(listOf("渡船", "河堤"), withRead.readBooks.single { it.bookId == incomingBook.bookId }.words)
+            assertTrue("河堤" in withRead.takenBackZh)
+            assertNull(store.mergeReadBooks(listOf(incomingBook), lanVocab.takenBackZh, emptyList(), noAcross))
+            val remarked = incomingBook.copy(markedAt = incomingBook.markedAt + 1000, words = listOf("渡船"), started = null, finished = null)
+            val afterRemark = store.mergeReadBooks(listOf(remarked), emptyList(), emptyList(), noAcross)!!
+            val kept = afterRemark.readBooks.single { it.bookId == incomingBook.bookId }
+            assertEquals(listOf("渡船"), kept.words)
+            assertEquals(20_000L, kept.started)
+
+            // 9. Lookups merge per word: max count, earliest first, latest last; a repeat changes nothing.
+            val lookupDb = "lan-lookups-test.db"
+            val lookupStats = ReadingStatsStore(baseContext, lookupDb)
+            try {
+                lookupStats.recordLookup(lookupKey("渡船", false), "渡船", "x", false, nowS = 1_700_000_100)
+                assertEquals(1, lookupStats.mergeLookups(lanVocab.lookups))
+                val row = lookupStats.lookupOf(lookupKey("渡船", false))!!
+                assertEquals(3, row.count)
+                assertEquals(1_700_000_000L, row.firstS)
+                assertEquals(1_700_000_500L, row.lastS)
+                assertEquals(0, lookupStats.mergeLookups(lanVocab.lookups))
+            } finally {
+                lookupStats.close()
+                baseContext.deleteDatabase(lookupDb)
+            }
         } finally {
             tempRoot.deleteRecursively()
         }

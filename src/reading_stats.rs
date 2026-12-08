@@ -1037,6 +1037,53 @@ pub fn lookups(korean: bool) -> Vec<LookedUp> {
         .collect()
 }
 
+/// Every word looked up, with whether it is Korean (LAN sync).
+pub fn all_lookups() -> Vec<(bool, LookedUp)> {
+    store()
+        .stats
+        .lookups
+        .iter()
+        .map(|(key, value)| (key.starts_with(KOREAN_LOOKUP_PREFIX), value.clone()))
+        .collect()
+}
+
+/// Lookups from another device (LAN sync), merged per word: the larger count,
+/// the earliest first and the latest last lookup (word and book from the
+/// latest), so syncing the same records again changes nothing. How many changed.
+pub fn merge_lookups(incoming: &[(bool, LookedUp)]) -> usize {
+    let mut s = store();
+    let mut changed = 0;
+    for (korean, l) in incoming {
+        if l.word.is_empty() || l.count == 0 {
+            continue;
+        }
+        let key = lookup_key(&l.word, *korean);
+        let cur = s.stats.lookups.get(&key).cloned().unwrap_or_default();
+        let newer = if l.last > cur.last { l } else { &cur };
+        let next = LookedUp {
+            word: newer.word.clone(),
+            count: cur.count.max(l.count),
+            first: match (cur.first, l.first) {
+                (0, b) => b,
+                (a, 0) => a,
+                (a, b) => a.min(b),
+            },
+            last: cur.last.max(l.last),
+            book: newer.book.clone(),
+        };
+        if next != cur {
+            s.stats.lookups.insert(key.clone(), next);
+            s.lookups_removed.remove(&key);
+            s.lookups_dirty.insert(key);
+            changed += 1;
+        }
+    }
+    if changed > 0 {
+        s.revision += 1;
+    }
+    changed
+}
+
 /// Forget a word's lookups.
 pub fn forget_lookup(word: &str, korean: bool) {
     let key = lookup_key(word, korean);

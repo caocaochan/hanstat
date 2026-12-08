@@ -23,7 +23,17 @@ internal enum class AnkiConnectionState {
 internal data class AnkiDeckInfo(val id: Long, val name: String)
 internal data class AnkiModelInfo(val id: Long, val name: String, val fields: List<String>)
 
+/** A note type whose notes count as vocabulary, and the fields holding the word (desktop `anki::NoteTypeSel`; names, since Anki has no stable field ids). */
+internal data class AnkiScanNoteType(val id: Long, val name: String, val fields: List<String>)
+
+/**
+ * [scanDecks] / [scanNoteTypes]: where vocabulary counts and card statuses come from (empty = all
+ * decks / every note type's sort field; a deck includes its subdecks). [deckId] / [modelId] and the
+ * field indices: where new cards from the reader go, independent of the scan.
+ */
 internal data class AnkiDroidConfig(
+    val scanDecks: List<AnkiDeckInfo> = emptyList(),
+    val scanNoteTypes: List<AnkiScanNoteType> = emptyList(),
     val deckId: Long = -1L,
     val deckName: String = "",
     val modelId: Long = -1L,
@@ -80,7 +90,39 @@ internal class AnkiDroidStore(private val context: Context) {
         return if (granted) AnkiConnectionState.Ready else AnkiConnectionState.PermissionNeeded
     }
 
-    fun loadConfig(): AnkiDroidConfig = AnkiDroidConfig(
+    fun loadConfig(): AnkiDroidConfig {
+        val base = loadCardConfig()
+        if (!prefs.contains("scan_sources")) {
+            // Before 2026-12-08 one deck and note type served both the scan and new cards. The note
+            // type isn't carried over: an unset one silently became the first in the list, which
+            // scanned no cards when that wasn't the reader's (seen on the Pixel: "Basic").
+            return base.copy(
+                scanDecks = if (base.deckId > 0L && base.deckName.isNotBlank()) listOf(AnkiDeckInfo(base.deckId, base.deckName)) else emptyList(),
+                scanNoteTypes = emptyList(),
+            )
+        }
+        return runCatching {
+            val json = JSONObject(prefs.getString("scan_sources", "{}").orEmpty())
+            val decks = json.optJSONArray("decks") ?: JSONArray()
+            val types = json.optJSONArray("note_types") ?: JSONArray()
+            base.copy(
+                scanDecks = (0 until decks.length()).mapNotNull { i ->
+                    decks.optJSONObject(i)?.let { AnkiDeckInfo(it.optLong("id", -1L), it.optString("name")) }
+                }.filter { it.name.isNotBlank() },
+                scanNoteTypes = (0 until types.length()).mapNotNull { i ->
+                    types.optJSONObject(i)?.let { o ->
+                        val f = o.optJSONArray("fields") ?: JSONArray()
+                        AnkiScanNoteType(o.optLong("id", -1L), o.optString("name"), (0 until f.length()).map { f.optString(it) }.filter(String::isNotEmpty))
+                    }
+                },
+            )
+        }.getOrDefault(base)
+    }
+
+    /** False until the scan sources were saved once (configs from before 2026-12-08). */
+    fun hasScanSources(): Boolean = prefs.contains("scan_sources")
+
+    private fun loadCardConfig(): AnkiDroidConfig = AnkiDroidConfig(
         deckId = prefs.getLong("deck_id", -1L),
         deckName = prefs.getString("deck_name", "").orEmpty(),
         modelId = prefs.getLong("model_id", -1L),
@@ -92,7 +134,12 @@ internal class AnkiDroidStore(private val context: Context) {
     )
 
     fun saveConfig(config: AnkiDroidConfig) {
+        val sources = JSONObject().apply {
+            put("decks", JSONArray(config.scanDecks.map { JSONObject().put("id", it.id).put("name", it.name) }))
+            put("note_types", JSONArray(config.scanNoteTypes.map { JSONObject().put("id", it.id).put("name", it.name).put("fields", JSONArray(it.fields)) }))
+        }
         prefs.edit {
+            putString("scan_sources", sources.toString())
             putLong("deck_id", config.deckId)
             putString("deck_name", config.deckName)
             putLong("model_id", config.modelId)
@@ -203,15 +250,14 @@ internal class AnkiDroidStore(private val context: Context) {
      * `is:review prop:ivl<21`, `is:review prop:ivl>=21`), keeping parity with
      * desktop's 21-day maturity rule.
      */
-    fun syncCardStatuses(config: AnkiDroidConfig): AnkiCardSnapshot {
-        val deckPrefix = if (config.deckName.isNotBlank()) {
-            val escaped = config.deckName.replace("\"", "\\\"")
-            "deck:\"$escaped\" "
-        } else {
-            ""
+    fun syncCardStatuses(config: AnkiDroidConfig, models: List<AnkiModelInfo>): AnkiCardSnapshot {
+        val deckPrefix = scanDeckQuery(config.scanDecks)
+        // Note type id → the indices of its word fields, by name (Anki has no stable field ids).
+        val fieldsByModel: Map<Long, List<Int>>? = config.scanNoteTypes.takeIf { it.isNotEmpty() }?.associate { sel ->
+            val model = models.firstOrNull { it.id == sel.id } ?: models.firstOrNull { it.name == sel.name }
+            val idx = model?.let { m -> sel.fields.map { m.fields.indexOf(it) }.filter { it >= 0 } }.orEmpty()
+            (model?.id ?: sel.id) to idx.ifEmpty { listOf(0) }
         }
-        val modelFilter = config.modelId.takeIf { it > 0L }
-        val fieldIdx = config.wordFieldIndex.coerceAtLeast(0)
 
         fun queryWords(searchQuery: String): List<String> {
             val words = LinkedHashSet<String>()
@@ -226,19 +272,19 @@ internal class AnkiDroidStore(private val context: Context) {
                 val fldsIdx = cursor.getColumnIndex("flds")
                 val sfldIdx = cursor.getColumnIndex("sfld")
                 while (cursor.moveToNext()) {
-                    if (modelFilter != null && midIdx >= 0 && cursor.getLong(midIdx) != modelFilter) {
+                    if (fieldsByModel == null) {
+                        val raw = if (sfldIdx >= 0) cursor.getString(sfldIdx).orEmpty()
+                        else if (fldsIdx >= 0) cursor.getString(fldsIdx).orEmpty().substringBefore(FIELD_SEPARATOR)
+                        else ""
+                        stripAnkiMarkup(raw).takeIf { it.isNotEmpty() }?.let(words::add)
                         continue
                     }
-                    val raw = if (fldsIdx >= 0) {
-                        val fields = cursor.getString(fldsIdx).orEmpty().split(FIELD_SEPARATOR)
-                        fields.getOrNull(fieldIdx) ?: fields.firstOrNull().orEmpty()
-                    } else if (sfldIdx >= 0) {
-                        cursor.getString(sfldIdx).orEmpty()
-                    } else {
-                        ""
+                    if (midIdx < 0 || fldsIdx < 0) continue
+                    val wanted = fieldsByModel[cursor.getLong(midIdx)] ?: continue
+                    val fields = cursor.getString(fldsIdx).orEmpty().split(FIELD_SEPARATOR)
+                    for (i in wanted) {
+                        stripAnkiMarkup(fields.getOrNull(i).orEmpty()).takeIf { it.isNotEmpty() }?.let(words::add)
                     }
-                    val clean = stripAnkiMarkup(raw)
-                    if (clean.isNotEmpty()) words.add(clean)
                 }
             }
             return words.toList()
@@ -352,6 +398,15 @@ internal class AnkiDroidStore(private val context: Context) {
 
 private val HTML_TAG_RE = Regex("<[^>]+>")
 private val BRACKET_READING_RE = Regex("\\[[^\\]]*\\]")
+
+private fun ankiQuote(text: String) = "\"" + text.replace("\\", "\\\\").replace("\"", "\\\"") + "\""
+
+/** `(deck:"A" OR deck:"B") ` for the scan's decks (Anki's deck search includes subdecks); empty = all decks. */
+internal fun scanDeckQuery(decks: List<AnkiDeckInfo>): String = when (decks.size) {
+    0 -> ""
+    1 -> "deck:${ankiQuote(decks[0].name)} "
+    else -> decks.joinToString(" OR ", "(", ") ") { "deck:${ankiQuote(it.name)}" }
+}
 
 internal fun stripAnkiMarkup(raw: String): String =
     raw.replace(HTML_TAG_RE, "")

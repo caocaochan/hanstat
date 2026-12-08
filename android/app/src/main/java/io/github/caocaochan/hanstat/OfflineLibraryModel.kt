@@ -195,7 +195,7 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
                 else (1.coerceAtMost(it.fields.lastIndex))
             } ?: savedConfig.meaningFieldIndex,
         )
-        if (cfg != savedConfig) ankiStore.saveConfig(cfg)
+        if (cfg != savedConfig || !ankiStore.hasScanSources()) ankiStore.saveConfig(cfg)
         return AnkiDroidState(
             connection = conn,
             decks = decks,
@@ -1311,6 +1311,8 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
                         return@runCatching fresh.copy(error = "AnkiDroid permission is required.")
                     }
                     val activeConfig = fresh.config.copy(
+                        scanDecks = cfg.scanDecks,
+                        scanNoteTypes = cfg.scanNoteTypes,
                         deckId = cfg.deckId.takeIf { it > 0 } ?: fresh.config.deckId,
                         deckName = cfg.deckName.ifBlank { fresh.config.deckName },
                         modelId = cfg.modelId.takeIf { it > 0 } ?: fresh.config.modelId,
@@ -1320,7 +1322,7 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
                         sentenceFieldIndex = cfg.sentenceFieldIndex,
                     )
                     ankiStore.saveConfig(activeConfig)
-                    val snapshot = ankiStore.syncCardStatuses(activeConfig)
+                    val snapshot = ankiStore.syncCardStatuses(activeConfig, fresh.models)
                     rebuildMatcher(currentVocab, snapshot)
                     fresh.copy(
                         config = ankiStore.loadConfig(),
@@ -1417,6 +1419,56 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
             vocabulary = updated
             vocabVersion++
             refreshShelfSummariesAsync()
+        }
+    }
+
+    /**
+     * The read books, taken-back words and lookups of a LAN vocabulary transfer. Books read here
+     * get the shelf's read mark; the across-books words are worked out again from the profiles.
+     */
+    private suspend fun mergeLanReadBooksAndLookups(v: LanVocabularyConfig) {
+        val snap = anki.snapshot
+        val currentBooks = withContext(Dispatchers.Main) { books }
+        val minCount = shelfPrefs.readMinCount
+        val result = withContext(Dispatchers.IO) {
+            stats.mergeLookups(v.lookups)
+            val incoming = v.readBooks.map {
+                ReadBookRecord(
+                    bookId = it.id,
+                    title = it.title,
+                    korean = it.korean,
+                    minCount = it.minCount,
+                    percent = it.percent,
+                    words = if (it.noWords) emptyList() else it.words,
+                    markedAt = it.read * 1000,
+                    started = it.started,
+                    finished = it.finished,
+                    han = it.han,
+                )
+            }
+            val booksById = currentBooks.associateBy { it.id }
+            val merged = vocabStore.mergeReadBooks(incoming, v.takenBackZh, v.takenBackKo) { read, korean, state ->
+                val withProfiles = read.filter { rb -> booksById[rb.bookId]?.let { profileFileFor(it).isFile } == true }
+                if (withProfiles.size < 2) emptyList() else computeAcrossBooksLearned(
+                    profilePaths = withProfiles.map { profileFileFor(booksById.getValue(it.bookId)).path },
+                    takenWordsPerBook = withProfiles.map { it.words },
+                    minCount = minCount.toUInt(),
+                    foldChinese = !korean && state.matchScriptVariants,
+                )
+            } ?: return@withContext null
+            val readIds = merged.readBooks.map { it.bookId }.toSet()
+            val updatedBooks = currentBooks.map { b ->
+                if (b.id in readIds && !b.read) storage.updateShelf(b, read = true) else b
+            }
+            val matcher = rebuildMatcher(merged, snap)
+            Triple(merged, updatedBooks, loadCachedSummariesInternal(updatedBooks, matcher))
+        } ?: return
+        withContext(Dispatchers.Main) {
+            vocabulary = result.first
+            books = result.second
+            shelfSummaries = result.third
+            vocabVersion++
+            lookupsVersion++
         }
     }
 
@@ -1667,6 +1719,26 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
                 lists = v.wordLists.take(MaxLanVocabLists).map {
                     LanVocabularyListSync(it.name, it.korean, it.words)
                 },
+                readBooks = v.readBooks.take(MaxLanReadBooks).map {
+                    LanReadBook(
+                        id = it.bookId,
+                        korean = it.korean,
+                        title = it.title,
+                        read = it.markedAt / 1000,
+                        percent = it.percent,
+                        minCount = it.minCount,
+                        words = it.words,
+                        noWords = it.words.isEmpty(),
+                        started = it.started,
+                        finished = it.finished,
+                        han = it.han,
+                    )
+                },
+                takenBackZh = v.takenBackZh,
+                takenBackKo = v.takenBackKo,
+                lookups = stats.allLookups().take(MaxLanLookups).map {
+                    LanLookup(it.word, it.korean, it.count, it.firstS, it.lastS, it.book)
+                },
             ).takeIf { it.any }
         } else null
         return LanPortableSettings(direction, typography, theme, dictionaries, vocabCfg)
@@ -1750,6 +1822,7 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
                     )
                 },
             )
+            mergeLanReadBooksAndLookups(v)
             appliedVocab = true
         }
         val applied = LanSettingsChoice(

@@ -513,6 +513,27 @@ impl Dialog {
                     {
                         merge_vocabulary_config(&mut app.known.settings, vocab_cfg);
                         app.known_changed(ctx);
+                        let lookups: Vec<_> = vocab_cfg
+                            .lookups
+                            .iter()
+                            .map(|l| {
+                                (
+                                    l.korean,
+                                    reading_stats::LookedUp {
+                                        word: l.word.clone(),
+                                        count: l.count,
+                                        first: l.first,
+                                        last: l.last,
+                                        book: l.book.clone(),
+                                    },
+                                )
+                            })
+                            .collect();
+                        if reading_stats::merge_lookups(&lookups) > 0
+                            && let Err(error) = reading_stats::save()
+                        {
+                            desktop.errors.push(error);
+                        }
                         desktop.settings.vocabulary = true;
                     }
                     if plan.upload_sessions && !sessions.is_empty() {
@@ -1039,6 +1060,37 @@ fn export_vocabulary_config(known: &hanstat::known::Settings) -> Option<lan::Voc
         unknown_ko: known.korean.unknown.clone(),
         names_ko: known.korean.names.clone(),
         lists,
+        read_books: known
+            .read
+            .iter()
+            .map(|b| lan::ReadBookSync {
+                id: b.id.clone(),
+                korean: b.korean,
+                title: b.title.clone(),
+                read: b.read,
+                percent: b.percent,
+                min_count: b.min_count,
+                words: b.words.clone(),
+                no_words: b.no_words,
+                started: b.started,
+                finished: b.finished,
+                han: b.han,
+            })
+            .collect(),
+        taken_back_zh: known.taken_back.clone(),
+        taken_back_ko: known.korean.taken_back.clone(),
+        lookups: reading_stats::all_lookups()
+            .into_iter()
+            .take(lan::MAX_LOOKUPS)
+            .map(|(korean, l)| lan::LookupSync {
+                word: l.word,
+                korean,
+                count: l.count,
+                first: l.first,
+                last: l.last,
+                book: l.book,
+            })
+            .collect(),
     };
     cfg.any().then_some(cfg)
 }
@@ -1076,6 +1128,50 @@ fn merge_vocabulary_config(known: &mut hanstat::known::Settings, incoming: &lan:
         .marked
         .retain(|w| !known.korean.unknown.contains(w));
     union_str(&mut known.korean.names, &incoming.names_ko);
+    union_str(&mut known.taken_back, &incoming.taken_back_zh);
+    union_str(&mut known.korean.taken_back, &incoming.taken_back_ko);
+    let mut read: Vec<lan::ReadBookSync> = known
+        .read
+        .iter()
+        .map(|b| lan::ReadBookSync {
+            id: b.id.clone(),
+            korean: b.korean,
+            title: b.title.clone(),
+            read: b.read,
+            percent: b.percent,
+            min_count: b.min_count,
+            words: b.words.clone(),
+            no_words: b.no_words,
+            started: b.started,
+            finished: b.finished,
+            han: b.han,
+        })
+        .collect();
+    if lan::ReadBookSync::merge(&mut read, &incoming.read_books) {
+        // Order kept: books already here stay in place, new ones follow.
+        let added: std::collections::HashMap<&str, usize> = known
+            .read
+            .iter()
+            .map(|b| (b.id.as_str(), b.added))
+            .collect();
+        known.read = read
+            .into_iter()
+            .map(|b| hanstat::known::ReadBook {
+                added: added.get(b.id.as_str()).copied().unwrap_or(0),
+                id: b.id,
+                korean: b.korean,
+                title: b.title,
+                read: b.read,
+                percent: b.percent,
+                min_count: b.min_count,
+                words: b.words,
+                no_words: b.no_words,
+                started: b.started,
+                finished: b.finished,
+                han: b.han,
+            })
+            .collect();
+    }
     for list in &incoming.lists {
         let target = if list.korean {
             &mut known.korean.lists
@@ -1111,5 +1207,64 @@ fn draw_qr(ui: &mut egui::Ui, qr: &qrcodegen::QrCode) {
                 );
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn vocabulary_merge_takes_read_books_and_taken_back() {
+        let mut known = hanstat::known::Settings::default();
+        known.read.push(hanstat::known::ReadBook {
+            id: "ab".repeat(32),
+            title: "雾渡".into(),
+            read: 100,
+            percent: 90,
+            min_count: 10,
+            words: vec!["渡船".into()],
+            added: 7,
+            started: Some(20_000),
+            ..Default::default()
+        });
+        let incoming = lan::VocabularyConfig {
+            read_books: vec![
+                lan::ReadBookSync {
+                    id: "ab".repeat(32),
+                    title: "雾渡".into(),
+                    read: 200,
+                    percent: 80,
+                    min_count: 10,
+                    words: vec!["渡船".into(), "河堤".into()],
+                    ..Default::default()
+                },
+                lan::ReadBookSync {
+                    id: "cd".repeat(32),
+                    korean: true,
+                    title: "t".into(),
+                    read: 50,
+                    words: vec!["사람".into()],
+                    ..Default::default()
+                },
+            ],
+            taken_back_zh: vec!["河堤".into()],
+            ..Default::default()
+        };
+        merge_vocabulary_config(&mut known, &incoming);
+        assert_eq!(known.read.len(), 2);
+        let first = &known.read[0];
+        assert_eq!((first.read, first.percent, first.words.len()), (200, 80, 2));
+        // The later mark had no dates: ours stay; so does our "added" count.
+        assert_eq!((first.started, first.added), (Some(20_000), 7));
+        assert!(known.read[1].korean);
+        assert_eq!(known.taken_back, ["河堤"]);
+        let again = known.clone();
+        merge_vocabulary_config(&mut known, &incoming);
+        assert_eq!(known, again);
+        // What we export carries them back.
+        let out = export_vocabulary_config(&known).unwrap();
+        assert_eq!(out.read_books.len(), 2);
+        assert_eq!(out.taken_back_zh, ["河堤"]);
     }
 }

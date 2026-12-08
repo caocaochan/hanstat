@@ -61,6 +61,7 @@ import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -148,16 +149,21 @@ internal fun Cover(book: LibraryBook, modifier: Modifier = Modifier) {
                 Brush.verticalGradient(listOf(Color(0x9E11111B), Color.Transparent, Color(0x4411111B)), endY = 260f),
             ),
         )
-        if (art == null) Text(
-            book.title,
-            Modifier.align(Alignment.TopCenter).padding(horizontal = 8.dp, vertical = 13.dp),
-            color = Color(0xFFF9E2AF),
-            fontFamily = FontFamily.Serif,
-            fontSize = 17.sp,
-            lineHeight = 19.sp,
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis,
-        )
+        if (art == null) {
+            // Latin titles wrap only between words ("Yedu-K/orean" on a small cover): allow one
+            // line per word, at most three, and shrink until it fits. CJK titles break anywhere.
+            val cjk = book.title.any { it.code >= 0x2E80 }
+            val words = book.title.split(' ', '-', '_').count { it.isNotEmpty() }
+            Text(
+                book.title,
+                Modifier.align(Alignment.TopCenter).padding(horizontal = 8.dp, vertical = 13.dp),
+                color = Color(0xFFF9E2AF),
+                style = TextStyle(fontFamily = FontFamily.Serif, fontSize = 17.sp, lineHeight = 1.12.em),
+                maxLines = if (cjk) 2 else words.coerceIn(1, 3),
+                overflow = TextOverflow.Ellipsis,
+                autoSize = if (cjk) null else TextAutoSize.StepBased(minFontSize = 9.sp, maxFontSize = 17.sp, stepSize = 0.5.sp),
+            )
+        }
         Box(Modifier.matchParentSize().border(1.dp, Color.White.copy(alpha = 0.13f), RoundedCornerShape(8.dp)))
     }
 }
