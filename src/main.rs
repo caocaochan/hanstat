@@ -83,7 +83,7 @@ fn main() -> std::process::ExitCode {
     // (`history`, its name before, still works).
     let mut history_tab = None;
     // The JJWXC WebView helper (`jjwxc::web`): this exe, started by itself.
-    #[cfg(any(windows, target_os = "macos"))]
+    #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
     if std::env::args().nth(1).as_deref() == Some(jjwxc::ARG) {
         let profile = std::env::args_os()
             .nth(2)

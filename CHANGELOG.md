@@ -1,5 +1,20 @@
 # Changelog
 
+## [2026.12.08.07] - 2026-12-08
+
+### Added
+
+- **JJWXC downloads on Linux.** **Add books › JJWXC…** now works in the Linux Flatpak as on Windows and macOS: sign in with your JJWXC email and password, tick a book's chapters, and they download into a formatted EPUB in your Library, VIP chapters you have bought included. If JJWXC asks for an email code or a captcha, a window shows JJWXC's own page. Your sign-in is kept in your keyring. JJWXC keeps one sign-in active at a time, so signing in here can sign out the app on your other devices.
+
+### Changed
+
+- **The Flatpak now uses the GNOME 51 runtime** instead of the plain freedesktop one, because JJWXC's sign-in needs a web view (WebKitGTK), which only GNOME's runtime has. `flatpak update` (or your software centre) installs it once: about 435 MB to download if you don't have it already. If no other app needs the old runtime, `flatpak uninstall --unused` removes it.
+- Every book is analysed again once, in the background, after this update. No counts change.
+
+### Fixed
+
+- **Your saved JJWXC sign-in is put back on Windows.** The app keeps its own encrypted copy of your JJWXC sign-in in case the sign-in window loses it. On Windows, restoring that copy never reached JJWXC's pages, so you could be asked to sign in again. It now does.
+
 ## [2026.12.08.06] - 2026-12-08
 
 ### Added
@@ -18,7 +33,7 @@ Books you already downloaded change the next time you add chapters to them or sw
 
 ### Added
 
-- **Download novels from JJWXC on Windows and macOS.** **Add books › JJWXC…** signs you in to JJWXC with your email and password. If JJWXC asks for an email code or a captcha, the window shows it. Then enter a book's ID or link, tick the chapters you want, and they download into a formatted EPUB in your Library, as on Android. VIP chapters you have bought are included. Books you downloaded before are shown as covers; click one to add chapters, and your reading place, reading time and stats move to the new version. Your sign-in stays on this computer, encrypted for your account. Not available in the Linux Flatpak.
+- **Download novels from JJWXC on the desktop.** **Add books › JJWXC…** signs you in to JJWXC with your email and password. If JJWXC asks for an email code or a captcha, the window shows it. Then enter a book's ID or link, tick the chapters you want, and they download into a formatted EPUB in your Library, as on Android. VIP chapters you have bought are included. Books you downloaded before are shown as covers; click one to add chapters, and your reading place, reading time and stats move to the new version. Your sign-in stays on this computer, encrypted for your account.
 - **Export the EPUB from a book's Overview.** **Export › EPUB file…** saves a copy of the book's EPUB wherever you choose, without its saved audio, so you don't have to look for it in the app's data folder.
 
 ### Changed

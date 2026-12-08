@@ -1,0 +1,285 @@
+//! The page helper on Linux: a hidden GTK 4 window holding a WebKitGTK 6.0
+//! WebView, speaking the same protocol as the wry helper in [`super::web`].
+//! wry isn't used here: on Linux it needs WebKitGTK 4.1 (GTK 3), which GNOME
+//! dropped from its Flatpak runtime after GNOME 51.
+//!
+//! What differs from the wry helper:
+//! - Alerts and confirms come through WebKit's `script-dialog` signal, so the
+//!   page's own `alert`/`confirm` stay untouched.
+//! - Only top-level pages are kept to JJWXC, as WebView2 and WKWebView do:
+//!   WebKitGTK's navigation decisions don't say which frame they're for, so
+//!   the check is on the main frame's response. Frames (captchas) load freely.
+//! - The cookie jar is an SQLite file in the profile folder.
+
+use super::web::{Cmd, HOSTS, emit, jjwxc_host};
+use serde_json::{Value, json};
+use std::collections::BTreeMap;
+use std::io::BufRead;
+use std::path::{Path, PathBuf};
+use webkit6::prelude::*;
+use webkit6::{gtk, soup};
+
+/// The app id, so the window gets the app's name and icon on Wayland.
+const APP_ID: &str = "io.github.caocaochan.hanstat";
+
+struct Helper {
+    window: gtk::Window,
+    view: webkit6::WebView,
+    cookies: webkit6::CookieManager,
+}
+
+/// What to do with a top-level page at `uri`.
+enum Verdict {
+    Allow,
+    /// An http:// JJWXC page: load it again over https.
+    Upgrade(String),
+    Block,
+}
+
+fn verdict(uri: &str) -> Verdict {
+    if uri == "about:blank" {
+        return Verdict::Allow;
+    }
+    match jjwxc_host(uri) {
+        Some((true, _)) => Verdict::Allow,
+        Some((false, _)) => Verdict::Upgrade(uri.replacen("http://", "https://", 1)),
+        None => Verdict::Block,
+    }
+}
+
+impl Helper {
+    fn new(data_dir: &Path) -> Result<Helper, String> {
+        let data = data_dir.to_string_lossy();
+        let cache = data_dir.join("cache");
+        let session =
+            webkit6::NetworkSession::new(Some(data.as_ref()), Some(&cache.to_string_lossy()));
+        let cookies = session
+            .cookie_manager()
+            .ok_or("WebKit gave no cookie manager")?;
+        cookies.set_persistent_storage(
+            &data_dir.join("cookies.sqlite").to_string_lossy(),
+            webkit6::CookiePersistentStorage::Sqlite,
+        );
+        let view = webkit6::WebView::builder()
+            .network_session(&session)
+            .build();
+        view.connect_decide_policy(|view, decision, kind| match kind {
+            webkit6::PolicyDecisionType::NewWindowAction => {
+                decision.ignore();
+                true
+            }
+            // A top-level http:// JJWXC link is upgraded before it's
+            // requested. Other hosts can't be told apart from frames here,
+            // so they're stopped at their response instead.
+            webkit6::PolicyDecisionType::NavigationAction => {
+                let uri = decision
+                    .downcast_ref::<webkit6::NavigationPolicyDecision>()
+                    .and_then(|d| d.navigation_action())
+                    .and_then(|a| a.request())
+                    .and_then(|r| r.uri());
+                match uri.as_deref().map(verdict) {
+                    Some(Verdict::Upgrade(https)) => {
+                        decision.ignore();
+                        let view = view.clone();
+                        gtk::glib::idle_add_local_once(move || view.load_uri(&https));
+                        true
+                    }
+                    _ => false,
+                }
+            }
+            webkit6::PolicyDecisionType::Response => {
+                let Some(d) = decision.downcast_ref::<webkit6::ResponsePolicyDecision>() else {
+                    return false;
+                };
+                if !d.is_main_frame_main_resource() {
+                    return false;
+                }
+                let uri = d
+                    .response()
+                    .and_then(|r| r.uri())
+                    .or_else(|| d.request().and_then(|r| r.uri()));
+                match uri.as_deref().map(verdict) {
+                    Some(Verdict::Allow) => false,
+                    Some(Verdict::Upgrade(https)) => {
+                        decision.ignore();
+                        let view = view.clone();
+                        gtk::glib::idle_add_local_once(move || view.load_uri(&https));
+                        true
+                    }
+                    Some(Verdict::Block) | None => {
+                        decision.ignore();
+                        true
+                    }
+                }
+            }
+            _ => false,
+        });
+        view.connect_create(|_, _| None);
+        view.connect_script_dialog(|_, dialog| match dialog.dialog_type() {
+            webkit6::ScriptDialogType::Alert | webkit6::ScriptDialogType::Confirm => {
+                let message = dialog.message().unwrap_or_default();
+                emit(&json!({ "ev": "alert", "message": message.as_str() }));
+                if dialog.dialog_type() == webkit6::ScriptDialogType::Confirm {
+                    dialog.confirm_set_confirmed(true);
+                }
+                true
+            }
+            _ => false,
+        });
+        let window = gtk::Window::builder()
+            .title("JJWXC · 夜读")
+            .default_width(440)
+            .default_height(820)
+            .child(&view)
+            .build();
+        window.connect_close_request(|w| {
+            w.set_visible(false);
+            emit(&json!({ "ev": "closed" }));
+            gtk::glib::Propagation::Stop
+        });
+        view.load_uri("about:blank");
+        Ok(Helper {
+            window,
+            view,
+            cookies,
+        })
+    }
+
+    fn user_agent(&self) -> String {
+        WebViewExt::settings(&self.view)
+            .and_then(|s| s.user_agent())
+            .map(|ua| ua.to_string())
+            .unwrap_or_default()
+    }
+
+    async fn cookies(&self) -> BTreeMap<String, String> {
+        let mut out = BTreeMap::new();
+        // The mobile host wins on clashes.
+        for host in HOSTS.iter().rev() {
+            for mut c in self.cookies.cookies_future(host).await.unwrap_or_default() {
+                if let (Some(name), Some(value)) = (c.name(), c.value()) {
+                    out.insert(name.to_string(), value.to_string());
+                }
+            }
+        }
+        out
+    }
+
+    /// Run one command; `false` to stop.
+    async fn run(&self, cmd: Cmd) -> bool {
+        match cmd {
+            Cmd::Load { url } => self.view.load_uri(&url),
+            Cmd::Eval { id, js } => {
+                // Not awaited: a slow script mustn't hold up the next command.
+                let view = self.view.clone();
+                gtk::glib::spawn_future_local(async move {
+                    let value = match view.evaluate_javascript_future(&js, None, None).await {
+                        // The result serialised as JSON, as wry gives it.
+                        Ok(v) => Value::String(
+                            v.to_json(0)
+                                .map(|s| s.to_string())
+                                .unwrap_or_else(|| "null".into()),
+                        ),
+                        Err(_) => Value::Null,
+                    };
+                    emit(&json!({ "ev": "eval", "id": id, "value": value }));
+                });
+            }
+            Cmd::Show { title } => {
+                self.window.set_title(Some(&title));
+                self.window.present();
+                self.view.grab_focus();
+            }
+            Cmd::Hide => self.window.set_visible(false),
+            Cmd::Cookies => {
+                let cookies = self.cookies().await;
+                emit(&json!({ "ev": "cookies", "cookies": cookies }));
+            }
+            Cmd::SetCookies { cookies } => {
+                for (name, value) in cookies {
+                    // Max-Age only bounds the local copy; JJWXC decides
+                    // whether the session holds.
+                    let c = soup::Cookie::new(&name, &value, ".jjwxc.net", "/", 180 * 86_400);
+                    let _ = self.cookies.add_cookie_future(&c).await;
+                }
+                emit(&json!({ "ev": "done" }));
+            }
+            Cmd::ClearCookies => {
+                for host in HOSTS {
+                    for c in self.cookies.cookies_future(host).await.unwrap_or_default() {
+                        let _ = self.cookies.delete_cookie_future(&c).await;
+                    }
+                }
+                emit(&json!({ "ev": "done" }));
+            }
+            Cmd::Quit => return false,
+        }
+        true
+    }
+}
+
+/// The helper process's `main`.
+pub fn run_helper(data_dir: PathBuf) -> std::process::ExitCode {
+    let _ = std::fs::create_dir_all(&data_dir);
+    gtk::glib::set_prgname(Some(APP_ID));
+    if let Err(e) = gtk::init() {
+        emit(&json!({ "ev": "failed", "error": e.to_string() }));
+        return std::process::ExitCode::FAILURE;
+    }
+    let helper = match Helper::new(&data_dir) {
+        Ok(h) => h,
+        Err(e) => {
+            emit(&json!({ "ev": "failed", "error": e }));
+            return std::process::ExitCode::FAILURE;
+        }
+    };
+    let (tx, rx) = async_channel::unbounded::<Cmd>();
+    std::thread::spawn(move || {
+        for line in std::io::stdin().lock().lines() {
+            let Ok(line) = line else { break };
+            match serde_json::from_str::<Cmd>(&line) {
+                Ok(Cmd::Quit) => break,
+                Ok(c) => {
+                    if tx.send_blocking(c).is_err() {
+                        return;
+                    }
+                }
+                Err(_) => {}
+            }
+        }
+        // Dropping `tx` closes the channel, which ends the loop below.
+    });
+    let main_loop = gtk::glib::MainLoop::new(None, false);
+    let stop = main_loop.clone();
+    gtk::glib::spawn_future_local(async move {
+        emit(&json!({ "ev": "ready", "ua": helper.user_agent() }));
+        while let Ok(cmd) = rx.recv().await {
+            if !helper.run(cmd).await {
+                break;
+            }
+        }
+        stop.quit();
+    });
+    main_loop.run();
+    std::process::ExitCode::SUCCESS
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn verdicts() {
+        assert!(matches!(verdict("about:blank"), Verdict::Allow));
+        assert!(matches!(
+            verdict("https://m.jjwxc.net/book2/1"),
+            Verdict::Allow
+        ));
+        match verdict("http://my.jjwxc.net/login") {
+            Verdict::Upgrade(u) => assert_eq!(u, "https://my.jjwxc.net/login"),
+            _ => panic!("not upgraded"),
+        }
+        assert!(matches!(verdict("https://example.com/"), Verdict::Block));
+        assert!(matches!(verdict("file:///etc/passwd"), Verdict::Block));
+    }
+}

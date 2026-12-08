@@ -1,6 +1,6 @@
 [package]
 name = "hanstat"
-version = "2026.1208.6"
+version = "2026.1208.7"
 edition = "2024"
 description = "Reading and vocabulary analysis for Chinese and Korean EPUB and TXT files"
 license = "MIT OR Apache-2.0"
@@ -88,19 +88,28 @@ libc = "0.2.191"
 # already here through eframe's accessibility; this adds its client API).
 futures-util = "0.3.34"
 zbus = { version = "6.5.0", default-features = false, features = ["default-rt", "proxy"] }
+# src/jjwxc/web_gtk.rs: the JJWXC page helper (WebKitGTK 6.0, GTK 4); its
+# stdin thread hands commands to the GTK loop over async-channel. gtk4 is
+# only here for v4_10: webkit6 names gtk::Accessible without asking for it.
+async-channel = "2.5"
+gtk4 = { version = "0.11.5", features = ["v4_10"] }
+webkit6 = "0.6.1"
 
 # src/reader/tts: the Azure key in the Keychain.
 [target.'cfg(target_os = "macos")'.dependencies]
 security-framework = "3.7.0"
 
 # src/jjwxc: JJWXC downloads. Sign-in and VIP chapters need JJWXC's own
-# scripts, so they run in a WebView (WebView2, WKWebView) in a helper
-# process (`--jjwxc-web`, its own winit loop). Not on Linux: the Flatpak's
-# freedesktop runtime has no WebKitGTK. ab_glyph: the font decoder's
+# scripts, so they run in a WebView in a helper process (`--jjwxc-web`):
+# wry (WebView2, WKWebView) in its own winit loop on Windows and macOS,
+# WebKitGTK 6.0 in a GTK 4 loop on Linux (wry's Linux side is WebKitGTK 4.1,
+# which GNOME's runtime drops after GNOME 51). ab_glyph: the font decoder's
 # fallback glyph matcher. md-5: the book's UUID, as Android makes it.
-[target.'cfg(any(windows, target_os = "macos"))'.dependencies]
+[target.'cfg(any(windows, target_os = "macos", target_os = "linux"))'.dependencies]
 ab_glyph = "0.2.32"
 md-5 = "0.11"
+
+[target.'cfg(any(windows, target_os = "macos"))'.dependencies]
 winit = "0.30.13"
 wry = { version = "0.58.2", default-features = false }
 

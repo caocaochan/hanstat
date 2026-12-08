@@ -2,10 +2,11 @@
 //! requests, captchas) and VIP chapters (decrypted by the page's scripts)
 //! need JJWXC's own JavaScript. eframe owns this process's event loop, so
 //! the WebView lives in a helper process, this same exe started with
-//! `--jjwxc-web <profile folder>`: a hidden winit window holding a wry
-//! WebView (WebView2 on Windows, WKWebView on macOS), shown only when JJWXC
-//! asks for something the app can't do natively. Its cookie jar persists in
-//! the profile folder.
+//! `--jjwxc-web <profile folder>`: a hidden window holding a WebView, shown
+//! only when JJWXC asks for something the app can't do natively. On Windows
+//! and macOS that's a winit window with a wry WebView (WebView2, WKWebView);
+//! on Linux a GTK window with WebKitGTK 6.0 ([`super::web_gtk`]). Its cookie
+//! jar persists in the profile folder.
 //!
 //! Protocol: one JSON object per line. The app sends commands on stdin
 //! (`{"op":"load","url":…}`, `eval`, `show`, `hide`, `cookies`,
@@ -17,30 +18,44 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Write};
-use std::path::{Path, PathBuf};
+use std::path::Path;
+#[cfg(not(target_os = "linux"))]
+use std::path::PathBuf;
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
 use std::time::{Duration, Instant};
 
 pub const ARG: &str = "--jjwxc-web";
-const HOSTS: [&str; 3] = [
+pub(super) const HOSTS: [&str; 3] = [
     "https://m.jjwxc.net/",
     "https://my.jjwxc.net/",
     "https://www.jjwxc.net/",
 ];
 
 /// Alerts and confirms reach the app instead of blocking a hidden window.
+#[cfg(not(target_os = "linux"))]
 const HOOKS: &str = r#"(() => {
   const send = (m) => { try { window.ipc.postMessage(JSON.stringify({ alert: String(m) })); } catch (e) {} };
   window.alert = (m) => send(m);
   window.confirm = (m) => { send(m); return true; };
 })();"#;
 
+/// The Domain to give wry for a cookie on `domain` and its subdomains.
+/// wry passes `Cookie::domain()` on to WebView2's `CreateCookie` (and to
+/// `NSHTTPCookie`), and the `cookie` crate's getter drops one leading dot:
+/// `.jjwxc.net` reached WebView2 as `jjwxc.net`, a host-only cookie that
+/// m./my./www.jjwxc.net never see (WebView2 keeps `.jjwxc.net` and
+/// `jjwxc.net` apart). With two dots, one survives.
+#[cfg(not(target_os = "linux"))]
+fn wry_domain(domain: &str) -> String {
+    format!("..{}", domain.trim_start_matches('.'))
+}
+
 // ---------------------------------------------------------------- helper side
 
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
-enum Cmd {
+pub(super) enum Cmd {
     Load { url: String },
     Eval { id: u64, js: String },
     Show { title: String },
@@ -51,6 +66,7 @@ enum Cmd {
     Quit,
 }
 
+#[cfg(not(target_os = "linux"))]
 enum UserEvent {
     Cmd(Cmd),
     /// An http:// JJWXC page, loaded again over https.
@@ -58,13 +74,13 @@ enum UserEvent {
     Quit,
 }
 
-fn emit(v: &Value) {
+pub(super) fn emit(v: &Value) {
     let mut out = std::io::stdout().lock();
     let _ = writeln!(out, "{v}");
     let _ = out.flush();
 }
 
-fn jjwxc_host(url: &str) -> Option<(bool, &str)> {
+pub(super) fn jjwxc_host(url: &str) -> Option<(bool, &str)> {
     let (https, rest) = if let Some(r) = url.strip_prefix("https://") {
         (true, r)
     } else {
@@ -79,6 +95,7 @@ fn jjwxc_host(url: &str) -> Option<(bool, &str)> {
     ok.then_some((https, host))
 }
 
+#[cfg(not(target_os = "linux"))]
 struct Helper {
     data_dir: PathBuf,
     proxy: winit::event_loop::EventLoopProxy<UserEvent>,
@@ -87,6 +104,7 @@ struct Helper {
     context: Option<wry::WebContext>,
 }
 
+#[cfg(not(target_os = "linux"))]
 impl Helper {
     fn start(&mut self, event_loop: &winit::event_loop::ActiveEventLoop) -> Result<(), String> {
         let attrs = winit::window::Window::default_attributes()
@@ -175,21 +193,39 @@ impl Helper {
             Cmd::Hide => window.set_visible(false),
             Cmd::Cookies => emit(&json!({ "ev": "cookies", "cookies": self.cookies() })),
             Cmd::SetCookies { cookies } => {
+                let mut failed = Vec::new();
                 for (name, value) in cookies {
                     // Max-Age only bounds the local copy; JJWXC decides
                     // whether the session holds.
                     let c = wry::cookie::Cookie::build((name, value))
-                        .domain(".jjwxc.net")
+                        .domain(wry_domain("jjwxc.net"))
                         .path("/")
                         .max_age(wry::cookie::time::Duration::days(180))
                         .build();
-                    let _ = wv.set_cookie(&c);
+                    if let Err(e) = wv.set_cookie(&c) {
+                        failed.push(format!("{}: {e}", c.name()));
+                    }
                 }
-                emit(&json!({ "ev": "done" }));
+                if failed.is_empty() {
+                    emit(&json!({ "ev": "done" }));
+                } else {
+                    emit(&json!({ "ev": "done", "error": failed.join("; ") }));
+                }
             }
             Cmd::ClearCookies => {
                 for host in HOSTS {
                     for c in wv.cookies_for_url(host).unwrap_or_default() {
+                        // The jar's domain is lost on the way back (see
+                        // `wry_domain`), so delete both the domain cookie
+                        // and the host-only one.
+                        let Some(domain) = c.domain().map(str::to_owned) else {
+                            let _ = wv.delete_cookie(&c);
+                            continue;
+                        };
+                        let mut c = c;
+                        c.set_domain(wry_domain(&domain));
+                        let _ = wv.delete_cookie(&c);
+                        c.set_domain(domain);
                         let _ = wv.delete_cookie(&c);
                     }
                 }
@@ -200,6 +236,7 @@ impl Helper {
     }
 }
 
+#[cfg(not(target_os = "linux"))]
 impl winit::application::ApplicationHandler<UserEvent> for Helper {
     fn resumed(&mut self, event_loop: &winit::event_loop::ActiveEventLoop) {
         if self.webview.is_none()
@@ -238,6 +275,7 @@ impl winit::application::ApplicationHandler<UserEvent> for Helper {
 }
 
 /// The helper process's `main`.
+#[cfg(not(target_os = "linux"))]
 pub fn run_helper(data_dir: PathBuf) -> std::process::ExitCode {
     let _ = std::fs::create_dir_all(&data_dir);
     let event_loop = match winit::event_loop::EventLoop::<UserEvent>::with_user_event().build() {
@@ -277,7 +315,18 @@ pub fn run_helper(data_dir: PathBuf) -> std::process::ExitCode {
     }
 }
 
+#[cfg(target_os = "linux")]
+pub use super::web_gtk::run_helper;
+
 // ------------------------------------------------------------------- app side
+
+/// What the helper needs, for the error when it doesn't start.
+#[cfg(windows)]
+const NEEDS: &str = "is WebView2 installed?";
+#[cfg(target_os = "macos")]
+const NEEDS: &str = "is WebKit available?";
+#[cfg(target_os = "linux")]
+const NEEDS: &str = "is WebKitGTK 6.0 installed?";
 
 /// The app's handle on the helper. Owned by the JJWXC worker thread; every
 /// call waits for its answer.
@@ -343,7 +392,7 @@ impl Web {
                 "The JJWXC page helper failed: {}",
                 v["error"].as_str().unwrap_or("unknown error")
             )),
-            None => Err("The JJWXC page helper didn't start (is WebView2 installed?)".into()),
+            None => Err(format!("The JJWXC page helper didn't start ({NEEDS})")),
         }
     }
 
@@ -429,10 +478,15 @@ impl Web {
 
     pub fn set_cookies(&mut self, cookies: &BTreeMap<String, String>) -> Result<(), String> {
         self.send(json!({ "op": "set_cookies", "cookies": cookies }))?;
-        self.wait(Duration::from_secs(10), |v| {
-            (v["ev"] == "done").then_some(())
-        })
-        .ok_or_else(|| "The JJWXC page helper didn't answer".to_owned())
+        let v = self
+            .wait(Duration::from_secs(10), |v| {
+                (v["ev"] == "done").then(|| v.clone())
+            })
+            .ok_or("The JJWXC page helper didn't answer")?;
+        match v["error"].as_str() {
+            Some(e) => Err(format!("Can't put the JJWXC sign-in back: {e}")),
+            None => Ok(()),
+        }
     }
 
     pub fn clear_cookies(&mut self) -> Result<(), String> {

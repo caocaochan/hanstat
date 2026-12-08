@@ -190,9 +190,11 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      # cpal (the reader's read-aloud) links ALSA.
-      - name: ALSA headers
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libasound2-dev
+      # cpal (the reader's read-aloud) links ALSA; the JJWXC page helper
+      # (src/jjwxc/web_gtk.rs) links WebKitGTK 6.0 and GTK 4, and its test
+      # runs under Xvfb.
+      - name: ALSA and WebKitGTK headers
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libasound2-dev libwebkitgtk-6.0-dev libgtk-4-dev xvfb
 
       - uses: dtolnay/rust-toolchain@stable
         with:
@@ -214,6 +216,15 @@ jobs:
 
       - name: Korean morphology with Kiwi
         run: cargo test --release --locked --lib matching_spans_lemmas_sentences_and_curriculum -- --ignored
+
+      # The JJWXC page helper (WebKitGTK 6.0) over its protocol, on a virtual
+      # display. Ubuntu's AppArmor stops the unprivileged user namespaces
+      # WebKit's bubblewrap sandbox needs; allow them rather than turn the
+      # sandbox off, so the sandboxed path is the one tested.
+      - name: JJWXC page helper
+        run: |
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+          xvfb-run -a cargo test --release --locked --test jjwxc_helper -- --ignored
 
   android:
     name: Android
@@ -320,15 +331,15 @@ jobs:
           retention-days: 14
 
   # The Linux release: flatpak/io.github.caocaochan.hanstat.yml built in the
-  # freedesktop SDK into an unsigned OSTree repo. On releases, publish-flatpak
-  # signs and pushes it to caocaochan/yedu-flatpak (GitHub Pages) and produces
+  # GNOME 51 SDK (freedesktop-sdk 26.08 underneath) into an unsigned OSTree
+  # repo. On releases, publish-flatpak signs and pushes it to caocaochan/yedu-flatpak (GitHub Pages) and produces
   # hanstat.flatpakref for the GitHub release.
   flatpak:
     name: Flatpak
     needs: version
     runs-on: ubuntu-latest
     container:
-      image: ghcr.io/flathub-infra/flatpak-github-actions:freedesktop-26.08
+      image: ghcr.io/flathub-infra/flatpak-github-actions:gnome-51
       options: --privileged
     steps:
       - uses: actions/checkout@v7

@@ -399,8 +399,9 @@ impl Run {
                 .collect();
             if !missing.is_empty()
                 && let Ok(w) = self.web()
+                && let Err(e) = w.set_cookies(&missing)
             {
-                let _ = w.set_cookies(&missing);
+                eprintln!("JJWXC: {e}");
             }
         }
         let current = self.refresh_jar();

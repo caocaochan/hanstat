@@ -8,9 +8,12 @@
 # below) instead of vendoring them, which Flathub's offline builders refuse.
 
 app-id: io.github.caocaochan.hanstat
-runtime: org.freedesktop.Platform
-runtime-version: '26.08'
-sdk: org.freedesktop.Sdk
+# GNOME rather than the plain freedesktop runtime for WebKitGTK 6.0, which
+# the JJWXC page helper (src/jjwxc/web_gtk.rs) runs in. GNOME 51 is built on
+# freedesktop-sdk 26.08, so the Rust extension below is the same.
+runtime: org.gnome.Platform
+runtime-version: '51'
+sdk: org.gnome.Sdk
 sdk-extensions:
   - org.freedesktop.Sdk.Extension.rust-stable
 command: hanstat
@@ -24,11 +27,11 @@ finish-args:
   - --socket=fallback-x11
   - --share=ipc
   - --device=dri
-  # Downloading the segmentation models on first use, and
-  # the reader's read-aloud (Azure).
+  # Downloading the segmentation models on first use, the reader's
+  # read-aloud (Azure) and JJWXC.
   - --share=network
-  # Read-aloud: sound (PulseAudio, or PipeWire's PulseAudio server), and the
-  # Azure key kept in the keyring (Secret Service).
+  # Read-aloud: sound (PulseAudio, or PipeWire's PulseAudio server). The
+  # Azure key and the JJWXC sign-in are kept in the keyring (Secret Service).
   - --socket=pulseaudio
   - --talk-name=org.freedesktop.secrets
   # Books are opened through the file chooser portal, but the Library
