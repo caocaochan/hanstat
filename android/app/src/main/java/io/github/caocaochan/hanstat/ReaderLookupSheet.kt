@@ -359,13 +359,14 @@ private fun LookupTerm(
         statusBadge?.let { add(it) }
         group.freqs.forEach { add("${it.dictionaryTitle} ${it.display}") }
     }
-    Row(
-        Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
-    ) {
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+        // Headword and readings level with the icons; the info lines below use the full width.
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Row(
+                Modifier.weight(1f),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
                 Text(group.term, termModifier, style = MaterialTheme.typography.titleMedium)
                 if (group.readings.isNotEmpty()) {
                     if (korean) {
@@ -378,37 +379,39 @@ private fun LookupTerm(
                     }
                 }
             }
-            if (group.trace.isNotEmpty()) {
-                Text(group.trace.joinToString(" · "), style = MaterialTheme.typography.labelSmall, color = palette.muted)
-            }
-            if (badges.isNotEmpty()) {
-                Text(badges.joinToString(" · "), style = MaterialTheme.typography.labelSmall, color = palette.tealText)
-            }
-            if (info != null) {
-                // What follows HiddenInfo holds the place of "Looked up 1×", so its arrival moves nothing.
-                val shown = info.substringBefore(HiddenInfo)
-                val text = buildAnnotatedString {
-                    append(shown)
-                    if (shown.length < info.length) {
-                        pushStyle(SpanStyle(color = Color.Transparent))
-                        append(info.substringAfter(HiddenInfo))
-                        pop()
-                    }
-                }
-                Text(text, style = MaterialTheme.typography.labelSmall, color = palette.muted)
-            }
+            LookupActions(status.listedOrStudied, named, onMarkKnown, onToggleName, onAnki)
         }
-        LookupActions(status.listedOrStudied, named, onMarkKnown, onToggleName, onAnki)
+        if (group.trace.isNotEmpty()) {
+            Text(group.trace.joinToString(" · "), style = MaterialTheme.typography.labelSmall, color = palette.muted)
+        }
+        if (badges.isNotEmpty()) {
+            Text(badges.joinToString(" · "), style = MaterialTheme.typography.labelSmall, color = palette.tealText)
+        }
+        if (info != null) {
+            // What follows HiddenInfo holds the place of "Looked up 1×", so its arrival moves nothing.
+            val shown = info.substringBefore(HiddenInfo)
+            val text = buildAnnotatedString {
+                append(shown)
+                if (shown.length < info.length) {
+                    pushStyle(SpanStyle(color = Color.Transparent))
+                    append(info.substringAfter(HiddenInfo))
+                    pop()
+                }
+            }
+            Text(text, style = MaterialTheme.typography.labelSmall, color = palette.muted)
+        }
     }
 }
 
 /** Known, name and Anki as icons, as on the desktop: check circle, person, plus. */
 @Composable
 private fun LookupActions(known: Boolean, named: Boolean, onMarkKnown: () -> Unit, onToggleName: () -> Unit, onAnki: () -> Unit) {
+    // 40 dp: level with the headword without pushing the lines below it down.
+    val size = Modifier.size(40.dp)
     Row {
-        GlyphToggle(Glyph.CheckCircle, known, if (known) "Known (tap to unmark)" else "Mark known", onMarkKnown)
-        GlyphToggle(Glyph.Person, named, if (named) "Name (tap to unmark)" else "Mark as a name", onToggleName)
-        GlyphButton(Glyph.Add, "Add to Anki", onClick = onAnki)
+        GlyphToggle(Glyph.CheckCircle, known, if (known) "Known (tap to unmark)" else "Mark known", size, onMarkKnown)
+        GlyphToggle(Glyph.Person, named, if (named) "Name (tap to unmark)" else "Mark as a name", size, onToggleName)
+        GlyphButton(Glyph.Add, "Add to Anki", modifier = size, onClick = onAnki)
     }
 }
 

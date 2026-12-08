@@ -99,20 +99,20 @@ internal fun Symbol(glyph: Glyph, color: Color, size: Int = 22, filled: Boolean 
 }
 
 @Composable
-internal fun GlyphButton(glyph: Glyph, description: String, enabled: Boolean = true, onClick: () -> Unit) {
+internal fun GlyphButton(glyph: Glyph, description: String, enabled: Boolean = true, modifier: Modifier = Modifier, onClick: () -> Unit) {
     val p = LocalYedu.current
-    IconButton(onClick, enabled = enabled, modifier = Modifier.semantics { contentDescription = description }) {
+    IconButton(onClick, enabled = enabled, modifier = modifier.semantics { contentDescription = description }) {
         Symbol(glyph, if (enabled) p.text else p.muted.copy(alpha = 0.45f))
     }
 }
 
 /** An icon button that is on or off: filled in the accent colour when on. */
 @Composable
-internal fun GlyphToggle(glyph: Glyph, on: Boolean, description: String, onClick: () -> Unit) {
+internal fun GlyphToggle(glyph: Glyph, on: Boolean, description: String, modifier: Modifier = Modifier, onClick: () -> Unit) {
     val p = LocalYedu.current
     IconButton(
         onClick,
-        modifier = Modifier.semantics {
+        modifier = modifier.semantics {
             contentDescription = description
             stateDescription = if (on) "On" else "Off"
         },

@@ -219,8 +219,16 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
     }
 
     /** Which segmenters the counts come from now (part of the cache keys). */
+    // A model still loading counts as loaded: at start the cached profiles are found under its
+    // tag, and nothing is analysed until it is ready ([segmentersLoading]). Before, every start
+    // analysed the shelf with jieba, pruned the LTP profiles, then analysed it again.
     private fun segmenterTag(): String =
-        (if (ltpStore.isLoaded()) "ltp" else "jieba") + (if (kiwiStore.isLoaded()) "-kiwi" else "")
+        (if (ltpStore.isLoaded() || ltpState == LtpModelState.Loading) "ltp" else "jieba") +
+            (if (kiwiStore.isLoaded() || kiwiState == LtpModelState.Loading) "-kiwi" else "")
+
+    /** LTP or Kiwi on its way: analysis waits for it (its load analyses the shelf). */
+    private fun segmentersLoading(): Boolean =
+        ltpState == LtpModelState.Loading || kiwiState == LtpModelState.Loading
 
     internal fun profileFileFor(book: ImportedBook, matcher: VocabMatcher? = matcherInstance): File {
         // Names and word lists change Chinese segmentation, as on the desktop.
@@ -277,6 +285,7 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
                 return cached
             }
         }
+        if (segmentersLoading()) return null
         return withContext(Dispatchers.Default) {
             runCatching {
                 book.open().use { reader ->
@@ -293,7 +302,7 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
         // Missing or unreadable (written by an older profile version or another segmenter).
         val readable = withContext(Dispatchers.Default) { loadCachedSummariesInternal(targetBooks, matcher) }
         val uncached = targetBooks.filter { it.id !in readable }
-        if (uncached.isEmpty()) {
+        if (uncached.isEmpty() || segmentersLoading()) {
             val refreshed = withContext(Dispatchers.Default) {
                 loadCachedSummariesInternal(books, matcher)
             }
@@ -942,6 +951,9 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
                 analysisCacheSession = null
             }
             if (books.isNotEmpty()) ensureProfilesAnalyzed(books)
+        } else if (books.isNotEmpty()) {
+            // Analysis waited for this model: go on without it.
+            ensureProfilesAnalyzed(books)
         }
     }
 
@@ -963,6 +975,9 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
                 analysisCacheSession = null
             }
             if (books.isNotEmpty()) ensureProfilesAnalyzed(books)
+        } else if (books.isNotEmpty()) {
+            // Analysis waited for this model: go on without it.
+            ensureProfilesAnalyzed(books)
         }
     }
 
