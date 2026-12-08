@@ -41,6 +41,7 @@ mod duchinese;
 mod duru;
 mod home;
 mod icons;
+mod jjwxc;
 mod library_books;
 mod library_columns;
 mod library_reading;
@@ -81,6 +82,15 @@ fn main() -> std::process::ExitCode {
     // path or its statistics
     // (`history`, its name before, still works).
     let mut history_tab = None;
+    // The JJWXC WebView helper (`jjwxc::web`): this exe, started by itself.
+    #[cfg(any(windows, target_os = "macos"))]
+    if std::env::args().nth(1).as_deref() == Some(jjwxc::ARG) {
+        let profile = std::env::args_os()
+            .nth(2)
+            .map(PathBuf::from)
+            .unwrap_or_default();
+        return jjwxc::run_helper(profile);
+    }
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         if a == "--tab" {
@@ -1042,6 +1052,8 @@ struct App {
     transfer: book_transfer::Transfer,
     /// DuChinese stories: the window, imports and their updates.
     du: duchinese::DuState,
+    /// JJWXC downloads: the window and its worker.
+    jj: jjwxc::JjState,
     duru: duru::State,
     slow_chinese: slow_chinese::State,
 }
@@ -1056,6 +1068,7 @@ enum Win {
     WhatsNew,
     DuChinese,
     DuSignIn,
+    Jjwxc,
     Replace,
     ResetStats,
     Columns,
@@ -1063,7 +1076,7 @@ enum Win {
 }
 
 impl Win {
-    const ALL: [Win; 11] = [
+    const ALL: [Win; 12] = [
         Win::Package,
         Win::Known,
         Win::Settings,
@@ -1071,6 +1084,7 @@ impl Win {
         Win::WhatsNew,
         Win::DuChinese,
         Win::DuSignIn,
+        Win::Jjwxc,
         Win::Replace,
         Win::ResetStats,
         Win::Columns,
@@ -1087,6 +1101,7 @@ impl Win {
             Win::WhatsNew => whats_new::WINDOW_ID,
             Win::DuChinese => "duchinese-window",
             Win::DuSignIn => "duchinese-sign-in",
+            Win::Jjwxc => jjwxc::WINDOW_ID,
             Win::Replace => "replace-book-dialog",
             Win::ResetStats => "reset-reading-stats",
             Win::Columns => "library-columns",
@@ -1952,6 +1967,7 @@ impl Default for App {
             audiobook: None,
             transfer: Default::default(),
             du: duchinese::DuState::default(),
+            jj: jjwxc::JjState::default(),
             duru: duru::State::default(),
             slow_chinese: slow_chinese::State::default(),
         }
@@ -3705,6 +3721,7 @@ impl eframe::App for App {
         }
         self.style_tick(&ctx);
         self.du_tick(&ctx);
+        self.jj_tick(&ctx);
         self.poll_duru(&ctx);
         self.poll_slow_chinese(&ctx);
 
@@ -4090,6 +4107,7 @@ impl eframe::App for App {
         self.replace_window(&ctx);
         self.read_window(&ctx);
         self.du_windows(&ctx);
+        self.jj_window(&ctx);
         self.duru_window(&ctx);
         self.slow_chinese_window(&ctx);
         if let Some(w) = &mut self.whats_new
@@ -4224,6 +4242,14 @@ impl App {
                         {
                             ui.close();
                             self.du_open(&ctx);
+                        }
+                        if jjwxc::AVAILABLE
+                            && ui.button("JJWXC…")
+                                .on_hover_text("Download novels from 晋江文学城, VIP chapters you bought too")
+                                .clicked()
+                        {
+                            ui.close();
+                            self.jj_open(&ctx);
                         }
                         if ui.button("Slow Chinese…").clicked() {
                             ui.close();
@@ -4607,6 +4633,7 @@ impl App {
             Win::WhatsNew => self.whats_new.is_some(),
             Win::DuChinese => self.du.open,
             Win::DuSignIn => self.du.signing_in(),
+            Win::Jjwxc => self.jj.open,
             Win::Replace => self.replace_window_open(),
             Win::ResetStats => self.reset_stats,
             Win::Columns => {
@@ -4640,6 +4667,7 @@ impl App {
             Some(Win::WhatsNew) => self.whats_new = None,
             Some(Win::DuChinese) => self.du.open = false,
             Some(Win::DuSignIn) => self.du.close_sign_in(),
+            Some(Win::Jjwxc) => self.jj_close(ctx),
             Some(Win::Replace) => self.pending_open = None,
             Some(Win::ResetStats) => self.reset_stats = false,
             Some(Win::Columns) => {
@@ -5460,6 +5488,44 @@ fn save(name: &str, ext: &str, content: String) -> Option<String> {
         .save_file()?;
     Some(match std::fs::write(&p, content) {
         Ok(()) => format!("Saved {}", file_name(&p)),
+        Err(e) => format!("Save failed: {e}"),
+    })
+}
+
+/// Save a copy of the file at `src` where the user picks, offered as
+/// `title.ext` (made safe for a file name).
+fn save_copy(src: &Path, title: &str, ext: &str) -> Option<String> {
+    let mut name: String = title
+        .trim()
+        .chars()
+        .map(|c| match c {
+            '\\' | '/' | ':' | '*' | '?' | '"' | '<' | '>' | '|' => '_',
+            c if c.is_control() => '_',
+            c => c,
+        })
+        .collect();
+    name = name.trim_end_matches(['.', ' ']).to_owned();
+    if name.is_empty() {
+        name = file_stem(src);
+    }
+    let mut dest = rfd::FileDialog::new()
+        .set_file_name(format!("{name}.{ext}"))
+        .add_filter(ext.to_uppercase(), &[ext])
+        .save_file()?;
+    let named = dest
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case(ext))
+        || portal::single_file(&dest);
+    if !named {
+        dest.as_mut_os_string().push(format!(".{ext}"));
+    }
+    if let (Ok(a), Ok(b)) = (std::fs::canonicalize(&dest), std::fs::canonicalize(src))
+        && a == b
+    {
+        return Some("That is the book's own file: choose another place".into());
+    }
+    Some(match std::fs::copy(src, &dest) {
+        Ok(_) => format!("Saved {}", portal::shown(&dest)),
         Err(e) => format!("Save failed: {e}"),
     })
 }

@@ -1,0 +1,496 @@
+//! The WebView JJWXC's pages run in: sign-in (Shumei device checks, signed
+//! requests, captchas) and VIP chapters (decrypted by the page's scripts)
+//! need JJWXC's own JavaScript. eframe owns this process's event loop, so
+//! the WebView lives in a helper process, this same exe started with
+//! `--jjwxc-web <profile folder>`: a hidden winit window holding a wry
+//! WebView (WebView2 on Windows, WKWebView on macOS), shown only when JJWXC
+//! asks for something the app can't do natively. Its cookie jar persists in
+//! the profile folder.
+//!
+//! Protocol: one JSON object per line. The app sends commands on stdin
+//! (`{"op":"load","url":…}`, `eval`, `show`, `hide`, `cookies`,
+//! `set_cookies`, `clear_cookies`, `quit`); the helper answers on stdout
+//! (`{"ev":"ready","ua":…}`, `eval`, `cookies`, `alert`, `closed`). Stdin
+//! closing (the app gone) ends it.
+
+use serde::Deserialize;
+use serde_json::{Value, json};
+use std::collections::BTreeMap;
+use std::io::{BufRead, BufReader, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
+use std::time::{Duration, Instant};
+
+pub const ARG: &str = "--jjwxc-web";
+const HOSTS: [&str; 3] = [
+    "https://m.jjwxc.net/",
+    "https://my.jjwxc.net/",
+    "https://www.jjwxc.net/",
+];
+
+/// Alerts and confirms reach the app instead of blocking a hidden window.
+const HOOKS: &str = r#"(() => {
+  const send = (m) => { try { window.ipc.postMessage(JSON.stringify({ alert: String(m) })); } catch (e) {} };
+  window.alert = (m) => send(m);
+  window.confirm = (m) => { send(m); return true; };
+})();"#;
+
+// ---------------------------------------------------------------- helper side
+
+#[derive(Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case")]
+enum Cmd {
+    Load { url: String },
+    Eval { id: u64, js: String },
+    Show { title: String },
+    Hide,
+    Cookies,
+    SetCookies { cookies: BTreeMap<String, String> },
+    ClearCookies,
+    Quit,
+}
+
+enum UserEvent {
+    Cmd(Cmd),
+    /// An http:// JJWXC page, loaded again over https.
+    Upgrade(String),
+    Quit,
+}
+
+fn emit(v: &Value) {
+    let mut out = std::io::stdout().lock();
+    let _ = writeln!(out, "{v}");
+    let _ = out.flush();
+}
+
+fn jjwxc_host(url: &str) -> Option<(bool, &str)> {
+    let (https, rest) = if let Some(r) = url.strip_prefix("https://") {
+        (true, r)
+    } else {
+        (false, url.strip_prefix("http://")?)
+    };
+    let host = rest.split(['/', '?', '#']).next()?;
+    let host = host.split(':').next()?;
+    let ok = host == "jjwxc.net"
+        || host.ends_with(".jjwxc.net")
+        || host == "jjwxc.org"
+        || host.ends_with(".jjwxc.org");
+    ok.then_some((https, host))
+}
+
+struct Helper {
+    data_dir: PathBuf,
+    proxy: winit::event_loop::EventLoopProxy<UserEvent>,
+    window: Option<winit::window::Window>,
+    webview: Option<wry::WebView>,
+    context: Option<wry::WebContext>,
+}
+
+impl Helper {
+    fn start(&mut self, event_loop: &winit::event_loop::ActiveEventLoop) -> Result<(), String> {
+        let attrs = winit::window::Window::default_attributes()
+            .with_title("JJWXC · 夜读")
+            .with_inner_size(winit::dpi::LogicalSize::new(440.0, 820.0))
+            .with_visible(false);
+        let window = event_loop.create_window(attrs).map_err(|e| e.to_string())?;
+        let context = self
+            .context
+            .insert(wry::WebContext::new(Some(self.data_dir.clone())));
+        let upgrade = self.proxy.clone();
+        let webview = wry::WebViewBuilder::new_with_web_context(context)
+            .with_url("about:blank")
+            .with_initialization_script(HOOKS)
+            .with_background_throttling(wry::BackgroundThrottlingPolicy::Disabled)
+            .with_ipc_handler(|req| {
+                if let Ok(v) = serde_json::from_str::<Value>(req.body())
+                    && let Some(m) = v.get("alert").and_then(Value::as_str)
+                {
+                    emit(&json!({ "ev": "alert", "message": m }));
+                }
+            })
+            .with_navigation_handler(move |url| {
+                if url == "about:blank" {
+                    return true;
+                }
+                match jjwxc_host(&url) {
+                    Some((true, _)) => true,
+                    Some((false, _)) => {
+                        let https = url.replacen("http://", "https://", 1);
+                        let _ = upgrade.send_event(UserEvent::Upgrade(https));
+                        false
+                    }
+                    None => false,
+                }
+            })
+            .with_new_window_req_handler(|_, _| wry::NewWindowResponse::Deny)
+            .build(&window)
+            .map_err(|e| e.to_string())?;
+        self.window = Some(window);
+        self.webview = Some(webview);
+        let wv = self.webview.as_ref().unwrap();
+        let _ = wv.evaluate_script_with_callback("navigator.userAgent", |ua| {
+            let ua: String = serde_json::from_str(&ua).unwrap_or_default();
+            emit(&json!({ "ev": "ready", "ua": ua }));
+        });
+        Ok(())
+    }
+
+    fn cookies(&self) -> BTreeMap<String, String> {
+        let mut out = BTreeMap::new();
+        let Some(wv) = &self.webview else {
+            return out;
+        };
+        // The mobile host wins on clashes.
+        for host in HOSTS.iter().rev() {
+            for c in wv.cookies_for_url(host).unwrap_or_default() {
+                out.insert(c.name().to_owned(), c.value().to_owned());
+            }
+        }
+        out
+    }
+
+    fn run(&mut self, event_loop: &winit::event_loop::ActiveEventLoop, cmd: Cmd) {
+        let (Some(wv), Some(window)) = (&self.webview, &self.window) else {
+            return;
+        };
+        match cmd {
+            Cmd::Load { url } => {
+                let _ = wv.load_url(&url);
+            }
+            Cmd::Eval { id, js } => {
+                let sent = wv.evaluate_script_with_callback(&js, move |v| {
+                    emit(&json!({ "ev": "eval", "id": id, "value": v }));
+                });
+                if sent.is_err() {
+                    emit(&json!({ "ev": "eval", "id": id, "value": Value::Null }));
+                }
+            }
+            Cmd::Show { title } => {
+                window.set_title(&title);
+                window.set_visible(true);
+                window.focus_window();
+                let _ = wv.focus();
+            }
+            Cmd::Hide => window.set_visible(false),
+            Cmd::Cookies => emit(&json!({ "ev": "cookies", "cookies": self.cookies() })),
+            Cmd::SetCookies { cookies } => {
+                for (name, value) in cookies {
+                    // Max-Age only bounds the local copy; JJWXC decides
+                    // whether the session holds.
+                    let c = wry::cookie::Cookie::build((name, value))
+                        .domain(".jjwxc.net")
+                        .path("/")
+                        .max_age(wry::cookie::time::Duration::days(180))
+                        .build();
+                    let _ = wv.set_cookie(&c);
+                }
+                emit(&json!({ "ev": "done" }));
+            }
+            Cmd::ClearCookies => {
+                for host in HOSTS {
+                    for c in wv.cookies_for_url(host).unwrap_or_default() {
+                        let _ = wv.delete_cookie(&c);
+                    }
+                }
+                emit(&json!({ "ev": "done" }));
+            }
+            Cmd::Quit => event_loop.exit(),
+        }
+    }
+}
+
+impl winit::application::ApplicationHandler<UserEvent> for Helper {
+    fn resumed(&mut self, event_loop: &winit::event_loop::ActiveEventLoop) {
+        if self.webview.is_none()
+            && let Err(e) = self.start(event_loop)
+        {
+            emit(&json!({ "ev": "failed", "error": e }));
+            event_loop.exit();
+        }
+    }
+
+    fn window_event(
+        &mut self,
+        _: &winit::event_loop::ActiveEventLoop,
+        _: winit::window::WindowId,
+        event: winit::event::WindowEvent,
+    ) {
+        if let winit::event::WindowEvent::CloseRequested = event
+            && let Some(w) = &self.window
+        {
+            w.set_visible(false);
+            emit(&json!({ "ev": "closed" }));
+        }
+    }
+
+    fn user_event(&mut self, event_loop: &winit::event_loop::ActiveEventLoop, e: UserEvent) {
+        match e {
+            UserEvent::Cmd(c) => self.run(event_loop, c),
+            UserEvent::Upgrade(url) => {
+                if let Some(wv) = &self.webview {
+                    let _ = wv.load_url(&url);
+                }
+            }
+            UserEvent::Quit => event_loop.exit(),
+        }
+    }
+}
+
+/// The helper process's `main`.
+pub fn run_helper(data_dir: PathBuf) -> std::process::ExitCode {
+    let _ = std::fs::create_dir_all(&data_dir);
+    let event_loop = match winit::event_loop::EventLoop::<UserEvent>::with_user_event().build() {
+        Ok(l) => l,
+        Err(e) => {
+            emit(&json!({ "ev": "failed", "error": e.to_string() }));
+            return std::process::ExitCode::FAILURE;
+        }
+    };
+    let proxy = event_loop.create_proxy();
+    let input = proxy.clone();
+    std::thread::spawn(move || {
+        for line in std::io::stdin().lock().lines() {
+            let Ok(line) = line else { break };
+            match serde_json::from_str::<Cmd>(&line) {
+                Ok(Cmd::Quit) => break,
+                Ok(c) => {
+                    if input.send_event(UserEvent::Cmd(c)).is_err() {
+                        return;
+                    }
+                }
+                Err(_) => {}
+            }
+        }
+        let _ = input.send_event(UserEvent::Quit);
+    });
+    let mut helper = Helper {
+        data_dir,
+        proxy,
+        window: None,
+        webview: None,
+        context: None,
+    };
+    match event_loop.run_app(&mut helper) {
+        Ok(()) => std::process::ExitCode::SUCCESS,
+        Err(_) => std::process::ExitCode::FAILURE,
+    }
+}
+
+// ------------------------------------------------------------------- app side
+
+/// The app's handle on the helper. Owned by the JJWXC worker thread; every
+/// call waits for its answer.
+pub struct Web {
+    child: Child,
+    stdin: ChildStdin,
+    rx: Receiver<Value>,
+    next_id: u64,
+    /// The WebView's own user agent.
+    pub user_agent: String,
+    alerts: Vec<String>,
+    closed: bool,
+}
+
+impl Web {
+    pub fn start(profile: &Path) -> Result<Web, String> {
+        let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+        let mut cmd = Command::new(exe);
+        cmd.arg(ARG)
+            .arg(profile)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null());
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            cmd.creation_flags(CREATE_NO_WINDOW);
+        }
+        let mut child = hanstat::child_guard::spawn(&mut cmd, |w| eprintln!("{w}"))
+            .map_err(|e| format!("Can't start the JJWXC page helper: {e}"))?;
+        let stdin = child.stdin.take().ok_or("no helper stdin")?;
+        let stdout = child.stdout.take().ok_or("no helper stdout")?;
+        let (tx, rx) = channel();
+        std::thread::spawn(move || {
+            for line in BufReader::new(stdout).lines() {
+                let Ok(line) = line else { break };
+                if let Ok(v) = serde_json::from_str::<Value>(&line)
+                    && tx.send(v).is_err()
+                {
+                    break;
+                }
+            }
+        });
+        let mut web = Web {
+            child,
+            stdin,
+            rx,
+            next_id: 0,
+            user_agent: String::new(),
+            alerts: Vec::new(),
+            closed: false,
+        };
+        let ready = web.wait(Duration::from_secs(30), |v| {
+            matches!(v["ev"].as_str(), Some("ready" | "failed")).then(|| v.clone())
+        });
+        match ready {
+            Some(v) if v["ev"] == "ready" => {
+                web.user_agent = v["ua"].as_str().unwrap_or_default().to_owned();
+                Ok(web)
+            }
+            Some(v) => Err(format!(
+                "The JJWXC page helper failed: {}",
+                v["error"].as_str().unwrap_or("unknown error")
+            )),
+            None => Err("The JJWXC page helper didn't start (is WebView2 installed?)".into()),
+        }
+    }
+
+    pub fn alive(&mut self) -> bool {
+        matches!(self.child.try_wait(), Ok(None))
+    }
+
+    fn send(&mut self, v: Value) -> Result<(), String> {
+        writeln!(self.stdin, "{v}")
+            .and_then(|_| self.stdin.flush())
+            .map_err(|_| "The JJWXC page helper stopped".to_owned())
+    }
+
+    /// Wait for the first message `pick` takes, keeping alerts and window
+    /// closes on the way. `None` on time-out or if the helper stopped.
+    fn wait<T>(
+        &mut self,
+        timeout: Duration,
+        mut pick: impl FnMut(&Value) -> Option<T>,
+    ) -> Option<T> {
+        let until = Instant::now() + timeout;
+        loop {
+            let left = until.saturating_duration_since(Instant::now());
+            let v = match self.rx.recv_timeout(left) {
+                Ok(v) => v,
+                Err(RecvTimeoutError::Timeout | RecvTimeoutError::Disconnected) => return None,
+            };
+            match v["ev"].as_str() {
+                Some("alert") => {
+                    if let Some(m) = v["message"].as_str().filter(|m| !m.trim().is_empty()) {
+                        self.alerts.push(m.to_owned());
+                    }
+                }
+                Some("closed") => self.closed = true,
+                _ => {}
+            }
+            if let Some(t) = pick(&v) {
+                return Some(t);
+            }
+        }
+    }
+
+    /// Take in alerts and closes already sent.
+    pub fn poll(&mut self) {
+        let _ = self.wait(Duration::ZERO, |_| None::<()>);
+    }
+
+    /// Run `js` in the page; its result as JSON (`None`: no answer in time).
+    pub fn eval(&mut self, js: &str, timeout: Duration) -> Option<Value> {
+        self.next_id += 1;
+        let id = self.next_id;
+        self.send(json!({ "op": "eval", "id": id, "js": js }))
+            .ok()?;
+        let raw = self.wait(timeout, |v| {
+            (v["ev"] == "eval" && v["id"] == id).then(|| v["value"].clone())
+        })?;
+        // The value is the result serialised as JSON.
+        serde_json::from_str(raw.as_str()?).ok()
+    }
+
+    pub fn load(&mut self, url: &str) -> Result<(), String> {
+        self.send(json!({ "op": "load", "url": url }))
+    }
+
+    pub fn show(&mut self, title: &str) -> Result<(), String> {
+        self.closed = false;
+        self.send(json!({ "op": "show", "title": title }))
+    }
+
+    pub fn hide(&mut self) -> Result<(), String> {
+        self.send(json!({ "op": "hide" }))
+    }
+
+    pub fn cookies(&mut self) -> Result<BTreeMap<String, String>, String> {
+        self.send(json!({ "op": "cookies" }))?;
+        let v = self
+            .wait(Duration::from_secs(10), |v| {
+                (v["ev"] == "cookies").then(|| v["cookies"].clone())
+            })
+            .ok_or("The JJWXC page helper didn't answer")?;
+        serde_json::from_value(v).map_err(|e| e.to_string())
+    }
+
+    pub fn set_cookies(&mut self, cookies: &BTreeMap<String, String>) -> Result<(), String> {
+        self.send(json!({ "op": "set_cookies", "cookies": cookies }))?;
+        self.wait(Duration::from_secs(10), |v| {
+            (v["ev"] == "done").then_some(())
+        })
+        .ok_or_else(|| "The JJWXC page helper didn't answer".to_owned())
+    }
+
+    pub fn clear_cookies(&mut self) -> Result<(), String> {
+        self.send(json!({ "op": "clear_cookies" }))?;
+        self.wait(Duration::from_secs(10), |v| {
+            (v["ev"] == "done").then_some(())
+        })
+        .ok_or_else(|| "The JJWXC page helper didn't answer".to_owned())
+    }
+
+    pub fn take_alerts(&mut self) -> Vec<String> {
+        self.poll();
+        std::mem::take(&mut self.alerts)
+    }
+
+    pub fn clear_alerts(&mut self) {
+        self.poll();
+        self.alerts.clear();
+    }
+
+    /// The user closed the shown window since [`Web::show`].
+    pub fn take_closed(&mut self) -> bool {
+        self.poll();
+        std::mem::take(&mut self.closed)
+    }
+}
+
+impl Drop for Web {
+    fn drop(&mut self) {
+        let _ = self.send(json!({ "op": "quit" }));
+        let until = Instant::now() + Duration::from_secs(3);
+        while Instant::now() < until {
+            if !matches!(self.child.try_wait(), Ok(None)) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hosts() {
+        assert_eq!(
+            jjwxc_host("https://m.jjwxc.net/vip/1/2"),
+            Some((true, "m.jjwxc.net"))
+        );
+        assert_eq!(
+            jjwxc_host("http://my.jjwxc.net:80/x"),
+            Some((false, "my.jjwxc.net"))
+        );
+        assert_eq!(jjwxc_host("https://evil.com/?jjwxc.net"), None);
+        assert_eq!(jjwxc_host("https://jjwxc.net.evil.com/"), None);
+        assert_eq!(jjwxc_host("javascript:alert(1)"), None);
+    }
+}

@@ -803,7 +803,7 @@ impl App {
     /// Book `old` is now `new` (rebuilt): its Library row, reading stats,
     /// place, read mark, reading path entries and writing-style rating
     /// follow it. `spine`: where each old chapter now is.
-    fn du_rekey(&mut self, old: &str, new: &str, spine: &[u32], ctx: &egui::Context) {
+    pub(crate) fn du_rekey(&mut self, old: &str, new: &str, spine: &[u32], ctx: &egui::Context) {
         self.finish_profile_for(old);
         if let Err(e) = self.history.rekey(old, new) {
             self.history_error = Some(e);

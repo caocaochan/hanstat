@@ -1,5 +1,20 @@
 # Changelog
 
+## [2026.12.08.05] - 2026-12-08
+
+### Added
+
+- **Download novels from JJWXC on Windows and macOS.** **Add books › JJWXC…** signs you in to JJWXC with your email and password. If JJWXC asks for an email code or a captcha, the window shows it. Then enter a book's ID or link, tick the chapters you want, and they download into a formatted EPUB in your Library, as on Android. VIP chapters you have bought are included. Books you downloaded before are shown as covers; click one to add chapters, and your reading place, reading time and stats move to the new version. Your sign-in stays on this computer, encrypted for your account. Not available in the Linux Flatpak.
+- **Export the EPUB from a book's Overview.** **Export › EPUB file…** saves a copy of the book's EPUB wherever you choose, without its saved audio, so you don't have to look for it in the app's data folder.
+
+### Changed
+
+- Every book is analysed again once, in the background, after this update. No counts change.
+
+### Fixed
+
+- **"Saved" message after exporting.** After a CSV, JSON or EPUB export, the message in the status bar could disappear before it was ever shown if the save dialog stayed open for more than a few seconds.
+
 ## [2026.12.08.04] - 2026-12-08
 
 ### Fixed

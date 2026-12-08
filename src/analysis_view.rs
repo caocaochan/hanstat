@@ -4,8 +4,8 @@ use crate::shortcuts::{self, Action};
 use crate::{
     AnkiFilter, App, Tab, Win, anki_filter_combo, chapter_lengths, difficulty_color, duru,
     file_stem, fmt_int, home, info_button, library_reading, library_stats, palette, plural,
-    png_report, reader, reading_progress_badge, reading_stats, save, sort_header, speed_input,
-    status_text,
+    png_report, reader, reading_progress_badge, reading_stats, save, save_copy, sort_header,
+    speed_input, status_text,
 };
 use eframe::egui::{self, RichText};
 use egui_extras::{Column, TableBuilder};
@@ -195,8 +195,22 @@ impl App {
                                 .clicked();
                         }
                         ui.menu_button(icons::rich(ui, format!("{EXPORT} Export {CARET_DOWN}")), |ui| {
+                            // A save dialog blocks this frame: a toast's time starts when it closes.
+                            let frame = std::time::Instant::now();
+                            let shown_until = |ui: &egui::Ui, secs: f64| ui.input(|i| i.time) + frame.elapsed().as_secs_f64() + secs;
                             if ui.add_enabled(!image_busy, egui::Button::new("Overview image (PNG)…")).clicked() {
                                 save_image = true;
+                                ui.close();
+                            }
+                            if r.format == "EPUB"
+                                && let Some(path) = self.path.clone()
+                                && ui.button("EPUB file…")
+                                    .on_hover_text("Save a copy of the book’s EPUB, without its saved audio")
+                                    .clicked()
+                            {
+                                if let Some(m) = save_copy(&path, title, "epub") {
+                                    self.toast = Some((m, shown_until(ui, 4.0)));
+                                }
                                 ui.close();
                             }
                             if reader::opens(r.format) && self.path.is_some() {
@@ -249,7 +263,7 @@ impl App {
                             msg = Some(format!("Copied {}", plural(r.word_freq.len() as u64, "word")));
                         }
                         if let Some(m) = msg {
-                            self.toast = Some((m, ui.input(|i| i.time) + 3.0));
+                            self.toast = Some((m, shown_until(ui, 3.0)));
                             ui.close();
                         }
                     });

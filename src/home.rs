@@ -376,7 +376,14 @@ fn cover_uv(size: Vec2, aspect: f32) -> Rect {
 
 /// A cover in `rect`, with a soft shadow that grows with `lift` (0..=1);
 /// a tile with the title when there is no cover.
-fn paint_cover(ui: &Ui, rect: Rect, tex: Option<&TextureHandle>, title: &str, id: &str, lift: f32) {
+pub(crate) fn paint_cover(
+    ui: &Ui,
+    rect: Rect,
+    tex: Option<&TextureHandle>,
+    title: &str,
+    id: &str,
+    lift: f32,
+) {
     let p = ui.painter();
     let dark = palette::dark();
     let radius = CornerRadius::same(8);

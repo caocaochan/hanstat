@@ -82,6 +82,7 @@ const NOT_ANALYSIS: &[&str] = &[
     "src/reading_stats.rs",
     "src/dict",
     "src/duchinese",
+    "src/jjwxc",
     "src/duru.rs",
     "src/secret.rs",
     "src/startup.rs",
