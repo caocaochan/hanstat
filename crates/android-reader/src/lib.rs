@@ -652,7 +652,9 @@ fn text_paragraph(block: &Block, style: &Style) -> bool {
                         text = true;
                     }
                 }
-                Inline::Image { .. } | Inline::Box { .. } | Inline::RubyStart { .. } => other = true,
+                Inline::Image { .. } | Inline::Box { .. } | Inline::RubyStart { .. } => {
+                    other = true
+                }
                 _ => {}
             }
         }
@@ -1168,7 +1170,11 @@ mod tests {
 
         // Title page: 28% before, the author's 著 in a smaller, fainter run.
         let author = para("酱子贝");
-        assert!(close(author.space_before_pct, 0.28), "{}", author.space_before_pct);
+        assert!(
+            close(author.space_before_pct, 0.28),
+            "{}",
+            author.space_before_pct
+        );
         assert_eq!(author.runs.len(), 1);
         let by = &author.runs[0];
         assert_eq!((by.start, by.end), (at("　著"), at("　著") + 2));
