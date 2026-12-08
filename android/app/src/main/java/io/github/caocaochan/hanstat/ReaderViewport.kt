@@ -819,7 +819,7 @@ internal class NativePageView(context: Context) : View(context) {
                 textPaint.color = if (line.muted) mutedArgb else textArgb
                 if (!line.vertical) {
                     textPaint.textAlign = Paint.Align.LEFT
-                    canvas.drawText(line.text, line.x, line.baseline, textPaint)
+                    line.drawHorizontal(canvas, textPaint)
                     if (line.ruby.isNotEmpty()) {
                         rubyPaint.textSize = line.fontSize * 0.50f
                         rubyPaint.typeface = NativeReaderLayoutEngine.typefaceFor(font, bold = false, language)
@@ -961,7 +961,7 @@ internal class NativePageView(context: Context) : View(context) {
                     textPaint.color = if (line.muted) mutedArgb else textArgb
                     lastMuted = mutedFlag
                 }
-                canvas.drawText(line.text, line.x, line.baseline, textPaint)
+                line.drawHorizontal(canvas, textPaint)
                 if (line.ruby.isNotEmpty()) {
                     val rSize = line.fontSize * 0.50f
                     if (rSize != lastRubySize) {

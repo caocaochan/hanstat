@@ -31,7 +31,112 @@ internal data class NativeTextLine(
     val ruby: List<NativeRubyRun>,
     /** Cumulative advances from line start (size = text.length + 1) along reading axis. */
     val charOffsets: FloatArray,
-)
+    /**
+     * Squeezed punctuation (CLREQ 6.3.2.2): the line is drawn in pieces starting at these indices,
+     * piece k at `x + charOffsets[start] - squeezeShift[k]`. Null: drawn whole.
+     */
+    val squeezeStarts: IntArray? = null,
+    val squeezeShift: FloatArray? = null,
+) {
+    /** Draws [text] (horizontal lines) at [x], [baseline], in pieces when punctuation was squeezed. */
+    fun drawHorizontal(canvas: android.graphics.Canvas, paint: Paint) {
+        val starts = squeezeStarts
+        val shifts = squeezeShift
+        if (starts == null || shifts == null) {
+            canvas.drawText(text, x, baseline, paint)
+            return
+        }
+        for (k in starts.indices) {
+            val s = starts[k]
+            val e = if (k + 1 < starts.size) starts[k + 1] else text.length
+            if (e > s) canvas.drawText(text, s, e, x + charOffsets[s] - shifts[k], baseline, paint)
+        }
+    }
+}
+
+private const val SQUEEZE_OPEN = "（｛［〔《「『〈【‘“〖〘"
+private const val SQUEEZE_CLOSE = "」』）》】〕〉’”］｝〗〙。，、；：．！？"
+
+/**
+ * Punctuation squeeze as the desktop reader does it (`src/reader/layout.rs` `punct_class` and the
+ * CLREQ 6.3.2.2 pass): a mark is squeezable when the font draws its ink in one half of the cell
+ * (closing marks to the left, opening to the right; Traditional fonts centre 。，, so they don't
+ * squeeze), and of two adjacent squeezable marks the first's trailing (closing) or the second's
+ * leading (opening) blank goes. Chinese only; Korean keeps its proportional marks. Pairs the
+ * platform already compressed while shaping (Android 15+) are left alone, so this only acts where
+ * the system doesn't.
+ */
+internal object PunctuationSqueeze {
+    private data class Key(val typeface: Typeface?, val bold: Boolean, val locale: Locale?, val ch: Char)
+
+    /** Blank that can go, as a fraction of the font size; NaN = none. Keyed by locale too: a font's
+     *  Traditional forms centre 。， where its Simplified ones sit them in a corner. */
+    private val rooms = HashMap<Key, Float>()
+    private val bounds = android.graphics.Rect()
+
+    private fun room(paint: Paint, ch: Char, open: Boolean): Float {
+        val key = Key(paint.typeface, paint.isFakeBoldText, paint.textLocale, ch)
+        val fraction = synchronized(rooms) { rooms[key] } ?: run {
+            val probe = Paint(paint).apply { textSize = 200f }
+            val cell = probe.measureText(ch.toString())
+            probe.getTextBounds(ch.toString(), 0, 1, bounds)
+            val f = when {
+                bounds.isEmpty || cell < 200f * 0.8f -> Float.NaN
+                open && bounds.left >= cell * 0.42f -> min(bounds.left.toFloat(), cell * 0.5f) / 200f
+                !open && bounds.right <= cell * 0.58f -> min(cell - bounds.right, cell * 0.5f) / 200f
+                else -> Float.NaN
+            }.let { if (it.isNaN() || it <= 0.2f) Float.NaN else it }
+            synchronized(rooms) { rooms[key] = f }
+            f
+        }
+        return if (fraction.isNaN()) 0f else fraction * paint.textSize
+    }
+
+    /**
+     * Shortens [widths] (per UTF-16 unit, from `getTextWidths`) where adjacent marks squeeze and returns
+     * the draw pieces (starts, shifts) for [NativeTextLine], or null when nothing squeezed.
+     */
+    fun apply(text: String, widths: FloatArray, paint: Paint): Pair<IntArray, FloatArray>? {
+        if (text.length < 2) return null
+        var left: FloatArray? = null
+        var right: FloatArray? = null
+        for (i in 1 until text.length) {
+            val a = text[i - 1]
+            val b = text[i]
+            val aClose = a in SQUEEZE_CLOSE
+            val aOpen = !aClose && a in SQUEEZE_OPEN
+            val bClose = b in SQUEEZE_CLOSE
+            val bOpen = !bClose && b in SQUEEZE_OPEN
+            if (!(aClose || aOpen) || !(bClose || bOpen)) continue
+            val roomA = room(paint, a, aOpen)
+            val roomB = room(paint, b, bOpen)
+            if (roomA <= 0f || roomB <= 0f) continue
+            // Android 15+ already compresses such pairs when shaping (seen on the Pixel, Android 17:
+            // 。」 measure half a cell each): leave those as the system draws them.
+            if (widths[i - 1] < paint.measureText(a.toString()) * 0.95f || widths[i] < paint.measureText(b.toString()) * 0.95f) continue
+            val l = left ?: FloatArray(text.length).also { left = it }
+            val r = right ?: FloatArray(text.length).also { right = it }
+            if (aClose && r[i - 1] == 0f) {
+                r[i - 1] = roomA
+            } else if (bOpen && l[i] == 0f) {
+                l[i] = roomB
+            }
+        }
+        val l = left ?: return null
+        val r = right!!
+        val starts = ArrayList<Int>()
+        val shifts = ArrayList<Float>()
+        starts += 0; shifts += 0f
+        for (i in text.indices) {
+            widths[i] = (widths[i] - l[i] - r[i]).coerceAtLeast(0f)
+            if (i > 0 && (l[i] > 0f || r[i - 1] > 0f)) {
+                if (starts.last() == i) shifts[shifts.lastIndex] = l[i] else { starts += i; shifts += l[i] }
+            }
+        }
+        if (l[0] > 0f) shifts[0] = l[0]
+        return starts.toIntArray() to shifts.toFloatArray()
+    }
+}
 
 internal data class NativeDecoration(
     val left: Float,
@@ -558,6 +663,7 @@ internal object NativeReaderLayoutEngine {
                 val ruby: List<NativeRubyRun>,
                 val lineH: Float,
                 val baselineOffset: Float,
+                val squeeze: Pair<IntArray, FloatArray>?,
             )
 
             val pending = mutableListOf<PendingLine>()
@@ -573,6 +679,9 @@ internal object NativeReaderLayoutEngine {
                 val lineText = paragraph.substring(cursor, lineEnd)
                 val widths = FloatArray(lineText.length)
                 paint.getTextWidths(lineText, widths)
+                val squeeze = if (language != BookLanguage.Korean) {
+                    PunctuationSqueeze.apply(lineText, widths, paint)
+                } else null
                 val offsets = cumulativeOffsets(widths)
                 val lineW = offsets.last()
                 val lineRuby = if (readings.isEmpty()) emptyList() else readings.mapNotNull { (rs, re, rt) ->
@@ -592,7 +701,7 @@ internal object NativeReaderLayoutEngine {
                     TextAlign.START -> indentNow
                 }
                 val baselineOffset = topPad + ((lineHeight - (fm.descent - fm.ascent)) / 2f).coerceAtLeast(0f) - fm.ascent
-                pending.add(PendingLine(lineText, cursor, lineEnd, x, lineW, offsets, lineRuby, totalH, baselineOffset))
+                pending.add(PendingLine(lineText, cursor, lineEnd, x, lineW, offsets, lineRuby, totalH, baselineOffset, squeeze))
                 cursor = lineEnd
                 firstLine = false
             }
@@ -636,6 +745,8 @@ internal object NativeReaderLayoutEngine {
                         vertical = false,
                         ruby = pl.ruby,
                         charOffsets = pl.offsets,
+                        squeezeStarts = pl.squeeze?.first,
+                        squeezeShift = pl.squeeze?.second,
                     ),
                 )
                 if (isQuote) {

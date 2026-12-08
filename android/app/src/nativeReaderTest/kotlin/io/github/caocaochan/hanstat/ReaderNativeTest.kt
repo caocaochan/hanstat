@@ -1338,6 +1338,34 @@ class ReaderNativeTest {
     }
 
     @Test
+    fun punctuationSqueezeSharesBlankHalves() {
+        val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+            textSize = 60f
+            typeface = android.graphics.Typeface.SERIF
+            textLocale = java.util.Locale.forLanguageTag("zh-CN")
+        }
+        // Curly quotes are proportional in the system font (no squeeze); corner brackets and
+        // full-width parentheses are not.
+        val text = "说「好。」（走）。"
+        val natural = FloatArray(text.length).also { paint.getTextWidths(text, it) }
+        val widths = natural.copyOf()
+        val pieces = PunctuationSqueeze.apply(text, widths, paint)
+        android.util.Log.i("YeduSqueeze", "natural=${natural.toList()} squeezed=${widths.toList()} pieces=${pieces?.first?.toList()}")
+        val cell = paint.measureText("。")
+        // Each closing mark followed by another mark ends up half a cell wide, whether the
+        // platform compressed it while shaping (Android 15+) or the squeeze pass did; never less.
+        for (i in listOf(3, 4, 7)) assertEquals("index $i", cell / 2f, widths[i], cell * 0.1f)
+        for (i in listOf(0, 1, 2, 5, 6, 8)) assertEquals("index $i", natural[i], widths[i], 0.01f)
+        // Natural full-width advances (as older Android measures them) are squeezed by the pass.
+        val full = FloatArray(text.length) { cell }
+        assertNotNull(PunctuationSqueeze.apply(text, full, paint))
+        for (i in listOf(3, 4, 7)) assertTrue("full $i", full[i] < cell * 0.75f)
+        // Nothing adjacent: drawn whole.
+        val plain = "他说好。走了"
+        assertNull(PunctuationSqueeze.apply(plain, FloatArray(plain.length).also { paint.getTextWidths(plain, it) }, paint))
+    }
+
+    @Test
     fun stage3VocabularyHighlightsAnalysisAnkiAndLanMerge() {
         val baseContext = InstrumentationRegistry.getInstrumentation().targetContext
         val tempRoot = File(cacheDir, "stage3-vocab-${UUID.randomUUID()}")

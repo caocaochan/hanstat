@@ -1,5 +1,19 @@
 # Changelog
 
+## [2026.12.08.00] - 2026-12-08
+
+### Added
+
+- **Choose which Anki notes count on Android.** **Vocabulary → Anki → Words to count** takes several decks (each with its subdecks) and several note types, and for each note type the fields that hold the word. Leave them empty to count every deck and every note type by its sort field.
+- **Choose where new Anki cards go on Android.** **New cards** sets the deck, note type and fields for cards made with + in the dictionary popup, separately from the notes that are counted, so you can count a vocabulary deck and save new cards to a subdeck.
+- **More vocabulary in LAN sync.** Books marked read (with the words they taught and their reading dates), words taken back, and how often you looked words up now sync between the desktop and Android in both directions. Syncing again never counts anything twice.
+
+### Fixed
+
+- **Anki card statuses on Android.** When no note type had been chosen, Android counted only the first note type in AnkiDroid, so card statuses could come back empty.
+- **Book titles on generated covers.** Latin titles no longer break in the middle of a word; they shrink to fit instead.
+- **Punctuation spacing on older Android versions.** Two punctuation marks in a row in Chinese text (such as 。」 or ）。) now share their blank space, as on the desktop. Android 15 and later already did this.
+
 ## [2026.12.07.18] - 2026-12-07
 
 ### Fixed
