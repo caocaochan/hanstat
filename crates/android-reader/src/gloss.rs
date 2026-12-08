@@ -1130,7 +1130,10 @@ pub(crate) fn take_forms(lines: &mut Vec<GlossLine>) -> Vec<String> {
     }
     first.spans.retain(|s| {
         if matches!(s.pill, GlossPill::Simplified | GlossPill::Traditional) {
-            forms.push(s.text.trim().to_string());
+            // A homograph number in the pill (乎²) is not a form.
+            if !s.small {
+                forms.push(s.text.trim().to_string());
+            }
             false
         } else {
             true
@@ -1368,6 +1371,17 @@ div > [data-sc-x="own"] { display: none; }
         ];
         assert_eq!(take_forms(&mut guifan), ["AB制"]);
         assert_eq!(guifan.len(), 1);
+        // A homograph number in the pill (乌²) goes with it, not as a form.
+        let mut numbered = vec![line(vec![
+            span("乌", GlossPill::Simplified),
+            GlossSpan {
+                small: true,
+                ..span("2", GlossPill::Simplified)
+            },
+            span("烏", GlossPill::Traditional),
+        ])];
+        assert_eq!(take_forms(&mut numbered), ["乌", "烏"]);
+        assert!(numbered.is_empty());
         let mut plain = vec![line(vec![span("【see】 below", GlossPill::None)])];
         assert!(take_forms(&mut plain).is_empty());
         assert_eq!(plain.len(), 1);
@@ -1553,6 +1567,72 @@ mod sample {
                 .to_string_lossy()
                 .to_string();
             std::fs::write(out.join(format!("{stem}.txt")), text).unwrap();
+        }
+    }
+
+    /// The forms taken from sampled entries of each dictionary: the first
+    /// line before and after, and the raw glossaries (`forms-raw-*.jsonl`,
+    /// for the desktop's `dict::forms` sampler).
+    #[test]
+    #[ignore]
+    fn forms_across_dictionaries() {
+        let dicts = std::env::var("HANSTAT_GLOSS_DICTS").unwrap();
+        let out = std::path::PathBuf::from(std::env::var("HANSTAT_GLOSS_OUT").unwrap());
+        std::fs::create_dir_all(&out).unwrap();
+        for path in dicts.split('|').filter(|p| !p.is_empty()) {
+            let file = std::fs::File::open(path).unwrap();
+            let mut zip = zip::ZipArchive::new(std::io::BufReader::new(file)).unwrap();
+            let Some(name) = zip
+                .file_names()
+                .filter_map(Result::ok)
+                .find(|n| n.ends_with("term_bank_1.json"))
+                .map(|n| n.to_string())
+            else {
+                continue;
+            };
+            let css = zip
+                .by_name("styles.css")
+                .ok()
+                .map(|mut f| {
+                    let mut s = String::new();
+                    std::io::Read::read_to_string(&mut f, &mut s).unwrap();
+                    s
+                })
+                .unwrap_or_default();
+            let sheet = Sheet::parse(&css);
+            let mut picked = Vec::new();
+            {
+                let entry = std::io::BufReader::new(zip.by_name(&name).unwrap());
+                let mut de = serde_json::Deserializer::from_reader(entry);
+                Every(&mut picked).deserialize(&mut de).unwrap();
+            }
+            let (mut text, mut raw_out, mut with) = (String::new(), String::new(), 0);
+            for e in &picked {
+                let term = e.get(0).and_then(Value::as_str).unwrap_or("");
+                let raw = serde_json::to_vec(e.get(5).unwrap_or(&Value::Null)).unwrap();
+                let mut lines = gloss_lines(&raw, Some(&sheet));
+                let before = lines.first().map(mark).unwrap_or_default();
+                let forms = take_forms(&mut lines);
+                with += !forms.is_empty() as usize;
+                let after = lines.first().map(mark).unwrap_or_default();
+                let _ = writeln!(
+                    text,
+                    "## {term} {forms:?}\n  before: {before}\n  after:  {after}"
+                );
+                let _ = writeln!(
+                    raw_out,
+                    "{}",
+                    serde_json::json!([term, String::from_utf8_lossy(&raw)])
+                );
+            }
+            let stem = std::path::Path::new(path)
+                .file_stem()
+                .unwrap()
+                .to_string_lossy()
+                .to_string();
+            eprintln!("FORMS {stem}: {with}/{} entries", picked.len());
+            std::fs::write(out.join(format!("forms-{stem}.txt")), text).unwrap();
+            std::fs::write(out.join(format!("forms-raw-{stem}.jsonl")), raw_out).unwrap();
         }
     }
 }

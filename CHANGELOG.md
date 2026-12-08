@@ -1,5 +1,15 @@
 # Changelog
 
+## [2026.12.08.02] - 2026-12-08
+
+### Changed
+
+- **Traditional and Simplified forms under the headword on the desktop.** As on Android, a word's other form (这般 / 這般) now shows under the headword in the dictionary popup, and the 【…】 lines and form tags at the top of each entry are gone. Anki cards made with + leave them out of the definition too.
+
+### Fixed
+
+- **Homograph numbers shown as a form.** Entries numbered in 现代汉语规范词典 and 现代汉语词典 (乌², 京²) no longer show the number as one of the word's forms.
+
 ## [2026.12.08.01] - 2026-12-08
 
 ### Changed

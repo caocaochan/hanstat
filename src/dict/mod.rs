@@ -12,6 +12,7 @@
 
 mod bloom;
 pub mod format;
+pub mod forms;
 pub mod hangul;
 pub mod import;
 pub mod jobs;

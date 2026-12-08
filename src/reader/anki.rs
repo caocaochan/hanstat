@@ -1442,8 +1442,10 @@ mod tests {
                     json: Ok(r#"["to conserve energy", {"type":"structured-content","content":{"tag":"a","href":"?query=x","content":"x"}}]"#.into()),
                     def_tags: String::new(),
                     term_tags: String::new(),
+                    forms: Vec::new(),
                 }],
             }],
+            forms: Vec::new(),
         }
     }
 

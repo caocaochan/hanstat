@@ -2513,6 +2513,20 @@ fn header(
         Some(card) => (card_button(ui, card_rect, gi, card, look), Some(card_rect)),
         None => (None, None),
     };
+    // The headword's other forms its dictionaries named (與 under 与).
+    if !g.forms.is_empty() {
+        ui.add_space(2.0);
+        let plain = theme::readable(look.subtle, look.base, 4.2);
+        ui.add(
+            egui::Label::new(
+                RichText::new(g.forms.join(" · "))
+                    .size(size * 1.25)
+                    .color(plain),
+            )
+            .wrap(),
+        )
+        .on_hover_text("The headword's other forms, as its dictionaries give them");
+    }
     if !info.levels.is_empty()
         || info.counts.is_some()
         || info.looked_up.is_some()
@@ -3564,6 +3578,7 @@ mod tests {
         let gloss = hanstat::dict::lookup::Gloss {
             def_tags: String::new(),
             term_tags: String::new(),
+            forms: Vec::new(),
             json: Ok(
                 r#"[{"type":"structured-content","content":{"tag":"span","data":{"custom":"chip"},"content":"名"}}]"#
                     .into(),
@@ -3726,11 +3741,13 @@ mod tests {
             hanstat::dict::lookup::Gloss {
                 def_tags: String::new(),
                 term_tags: String::new(),
+                forms: Vec::new(),
                 json: Ok(r#"["founder (of a craft, religious sect etc)"]"#.into()),
             },
             hanstat::dict::lookup::Gloss {
                 def_tags: String::new(),
                 term_tags: String::new(),
+                forms: Vec::new(),
                 json: Ok(r#"["ancestor","forefather","surname Zu"]"#.into()),
             },
         ];

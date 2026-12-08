@@ -39,6 +39,8 @@ pub struct Part {
 pub struct Gloss {
     /// The definitions, as the dictionary's JSON array (or an error message).
     pub json: Result<String, String>,
+    /// The headword's forms taken from its start ([`super::forms`]).
+    pub forms: Vec<String>,
     pub def_tags: String,
     pub term_tags: String,
 }
@@ -74,6 +76,25 @@ pub struct Group {
     pub pron: Vec<String>,
     pub freqs: Vec<FreqBadge>,
     pub parts: Vec<Part>,
+    /// The headword's other written forms its glossaries opened with
+    /// (Traditional / Simplified, [`super::forms`]), taken out of them.
+    pub forms: Vec<String>,
+}
+
+/// A group's forms: those its glossaries named, each once, the headword
+/// left out.
+fn forms_of(parts: &[Part], headword: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for f in parts
+        .iter()
+        .flat_map(|p| &p.glossaries)
+        .flat_map(|g| &g.forms)
+    {
+        if f != headword && !out.contains(f) {
+            out.push(f.clone());
+        }
+    }
+    out
 }
 
 #[derive(Clone, Debug, Default)]
@@ -104,6 +125,7 @@ impl Group {
             pron: Vec::new(),
             freqs: Vec::new(),
             parts: Vec::new(),
+            forms: Vec::new(),
         }
     }
 
@@ -517,6 +539,7 @@ impl Engine {
                     pron: Vec::new(),
                     freqs: Vec::new(),
                     parts: Vec::new(),
+                    forms: Vec::new(),
                 });
                 members.push(Vec::new());
                 groups.len() - 1
@@ -605,6 +628,7 @@ impl Engine {
                 g.freqs.push(b);
             }
             g.parts = self.parts(std::mem::take(&mut members[i]));
+            g.forms = forms_of(&g.parts, &g.headword);
             out.push(g);
         }
         Lookup { text, groups: out }
@@ -619,10 +643,22 @@ impl Engine {
             let Some(r) = self.stores[si].record(t) else {
                 continue;
             };
-            let (def_tags, term_tags, slot) =
-                (r.def_tags.to_owned(), r.term_tags.to_owned(), r.slot);
-            let json = self.stores[si].glossary(slot);
+            let (def_tags, term_tags, slot, expr) = (
+                r.def_tags.to_owned(),
+                r.term_tags.to_owned(),
+                r.slot,
+                r.expr.to_owned(),
+            );
+            let mut json = self.stores[si].glossary(slot);
+            let mut forms = Vec::new();
+            if let Ok(j) = &json
+                && let Some((rest, found)) = super::forms::take_forms(j, &expr)
+            {
+                json = Ok(rest);
+                forms = found;
+            }
             let gloss = Gloss {
+                forms,
                 json,
                 def_tags,
                 term_tags,
@@ -716,6 +752,7 @@ impl Engine {
                     pron: Vec::new(),
                     freqs: Vec::new(),
                     parts: Vec::new(),
+                    forms: Vec::new(),
                 });
                 members.push(Vec::new());
                 groups.len() - 1
@@ -750,6 +787,7 @@ impl Engine {
             g.freqs = self.freqs(&g.headword, &g.reading);
             g.pron = self.pron(&g.headword);
             g.parts = self.parts(std::mem::take(&mut members[i]));
+            g.forms = forms_of(&g.parts, &g.headword);
             out.push(g);
         }
         Lookup { text, groups: out }
