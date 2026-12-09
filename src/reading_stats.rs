@@ -623,7 +623,7 @@ impl Store {
 static STORE: LazyLock<Mutex<Store>> = LazyLock::new(|| Mutex::new(Store::new()));
 
 fn path() -> std::path::PathBuf {
-    hanstat::models::app_dir().join(DB_FILE)
+    crate::models::app_dir().join(DB_FILE)
 }
 
 fn store() -> MutexGuard<'static, Store> {
@@ -646,7 +646,7 @@ fn store() -> MutexGuard<'static, Store> {
                     ))
                 }
             }
-        } else if let Ok(b) = std::fs::read(hanstat::models::app_dir().join(OLD_JSON))
+        } else if let Ok(b) = std::fs::read(crate::models::app_dir().join(OLD_JSON))
             && let Ok(old) = serde_json::from_slice::<ReadingStats>(&b)
         {
             // Saved by a build before the database: written to it at the
@@ -786,7 +786,7 @@ pub fn export_sync_sessions() -> Vec<hanstat_reading_core::lan::SyncSession> {
 }
 
 /// Idempotently merge incoming sessions into `stats`, returning the set of book IDs modified.
-pub(crate) fn merge_sessions_into(
+pub fn merge_sessions_into(
     stats: &mut ReadingStats,
     incoming: &[hanstat_reading_core::lan::SyncSession],
 ) -> BTreeSet<String> {
@@ -1081,7 +1081,7 @@ pub fn measured_now_of(korean: bool) -> Option<f64> {
 }
 
 /// `word` (as the book wrote it) was looked up in book `book` at `now`
-/// (Unix time), its popup shown for a second ([`crate::reader`] decides):
+/// (Unix time), its popup shown for a second (`reader` decides):
 /// counted. False for an empty word.
 pub fn looked_up(word: &str, book: &str, now: u64, korean: bool) -> bool {
     if word.is_empty() {
@@ -1109,7 +1109,7 @@ fn lookup_key(word: &str, korean: bool) -> String {
     if korean {
         format!("{KOREAN_LOOKUP_PREFIX}{word}")
     } else {
-        hanstat::script::fold_t2s(word)
+        crate::script::fold_t2s(word)
     }
 }
 
@@ -1130,7 +1130,7 @@ pub fn lookups(korean: bool) -> Vec<LookedUp> {
         .iter()
         .filter(|(key, value)| {
             key.starts_with(KOREAN_LOOKUP_PREFIX) == korean
-                && (korean || !value.word.chars().any(hanstat::korean::is_syllable))
+                && (korean || !value.word.chars().any(crate::korean::is_syllable))
         })
         .map(|(_, value)| value.clone())
         .collect()

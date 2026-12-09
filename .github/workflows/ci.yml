@@ -193,8 +193,8 @@ jobs:
       # cpal (the reader's read-aloud) links ALSA; the JJWXC page helper
       # (src/jjwxc/web_gtk.rs) links WebKitGTK 6.0 and GTK 4, and its test
       # runs under Xvfb.
-      - name: ALSA and WebKitGTK headers
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libasound2-dev libwebkitgtk-6.0-dev libgtk-4-dev xvfb
+      - name: ALSA, WebKitGTK, and GPUI Vulkan/Wayland/X11 headers
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libasound2-dev libwebkitgtk-6.0-dev libgtk-4-dev xvfb libvulkan-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libxcb1-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libfontconfig1-dev libfreetype6-dev libxcursor-dev libxi-dev clang
 
       - uses: dtolnay/rust-toolchain@stable
         with:

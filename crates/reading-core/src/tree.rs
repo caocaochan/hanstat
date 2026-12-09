@@ -333,7 +333,7 @@ pub enum Source {
         media: String,
         /// The popup's text colour: the document's own, so `currentColor`
         /// (and `color-mix` with it) means it.
-        ink: ecolor::Color32,
+        ink: super::style::Color32,
     },
 }
 
@@ -1185,7 +1185,7 @@ mod tests {
             Source::Popup {
                 open: open.iter().copied().collect(),
                 media: "d/".into(),
-                ink: ecolor::Color32::WHITE,
+                ink: super::style::Color32::WHITE,
             },
         );
         (ch.chars.iter().filter(|c| **c != '\0').collect(), ch.links)
@@ -1242,7 +1242,7 @@ mod tests {
             Source::Popup {
                 open: Default::default(),
                 media: String::new(),
-                ink: ecolor::Color32::WHITE,
+                ink: super::style::Color32::WHITE,
             },
         );
         assert_eq!(boxes(&popup), 1);

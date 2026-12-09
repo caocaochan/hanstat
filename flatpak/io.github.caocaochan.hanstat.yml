@@ -19,10 +19,7 @@ sdk-extensions:
 command: hanstat
 
 finish-args:
-  # Window: Wayland, or X11 where there is no Wayland. Files dropped on the
-  # window only arrive under X11 (winit 0.30 has no Wayland drag-and-drop):
-  # `flatpak override --user --nosocket=wayland --socket=x11
-  # io.github.caocaochan.hanstat` trades Wayland for drag-and-drop.
+  # Window: GPUI on Wayland (with native drag-and-drop) or X11 fallback via Vulkan.
   - --socket=wayland
   - --socket=fallback-x11
   - --share=ipc
@@ -43,8 +40,7 @@ finish-args:
   - --filesystem=~/.var/app/net.ankiweb.Anki/data/Anki2:ro
 
 modules:
-  # Fonts with TrueType or CFF outlines that egui draws correctly, read by
-  # system_fonts() in src/main.rs from /app/share/hanstat/fonts.
+  # Bundled CJK fonts with TrueType or CFF outlines (BMP + Ext B–H) for Linux GPUI.
   - name: fonts
     buildsystem: simple
     build-commands:

@@ -14,8 +14,8 @@
 //! ([`cuts`]), so the reader still highlights and starts per sentence.
 
 use super::azure::Fail;
-use super::engine::Repaint;
 use super::opus;
+use crate::Repaint;
 use hanstat::models::{
     Model, QWEN_TTS, QWEN_TTS_CODEC, QWEN_TTS_DESIGN, QWEN_TTS_MODEL, QWEN_TTS_SERVER,
 };
@@ -29,6 +29,7 @@ use std::sync::{Arc, Condvar, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
 pub use hanstat::gpu;
+#[path = "local/voices.rs"]
 mod voices;
 pub use voices::{SavedVoice, VoiceStore};
 
@@ -1397,7 +1398,7 @@ fn request_body(
 }
 
 /// Standard padded base64, also used for artwork in Ogg Opus.
-pub(super) fn base64(bytes: &[u8]) -> String {
+pub fn base64(bytes: &[u8]) -> String {
     const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let digit = |n| char::from(ALPHABET[n as usize]);
     let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
@@ -1801,7 +1802,7 @@ mod tests {
     fn paragraphs_follow_blocks_and_lines() {
         let s = "一。二。\0三。\n四。";
         let c: Vec<char> = s.chars().collect();
-        let sents = super::super::sentences(&c, false);
+        let sents = [0..2, 2..4, 5..7, 8..10];
         assert_eq!(paragraphs(&c, &sents), [0, 0, 1, 2]);
     }
 
@@ -2105,7 +2106,7 @@ mod tests {
         assert_eq!(total, 9.0);
     }
 
-    pub(super) fn test_wav() -> Vec<u8> {
+    pub(crate) fn test_wav() -> Vec<u8> {
         let mut w = Vec::new();
         w.extend_from_slice(b"RIFF\x28\0\0\0WAVEfmt ");
         w.extend_from_slice(&16u32.to_le_bytes());

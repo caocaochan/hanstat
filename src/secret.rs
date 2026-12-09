@@ -63,7 +63,7 @@ mod imp {
     };
 
     fn path(s: &Slot) -> PathBuf {
-        hanstat::models::app_dir().join(s.file)
+        crate::models::app_dir().join(s.file)
     }
 
     fn blob(b: &[u8]) -> CRYPT_INTEGER_BLOB {

@@ -1,5 +1,13 @@
 # Changelog
 
+## [2026.12.09.06] - 2026-12-09
+
+### Changed
+
+- **New native GPUI desktop interface (replaces `eframe`/`egui`).** The Windows, macOS and Linux desktop app is now built from scratch on GPUI with GPU-accelerated rendering, Catppuccin Mocha and Latte themes, custom icons, smooth motion (respecting Reduced Motion), and full drop-in compatibility with all existing 夜读 data files, settings, vocabulary, sync protocols, and reading history.
+- **Redesigned Home, Library, Book Analysis, Settings and Vocabulary views.** Includes an animated Home dashboard with daily goal progress ring, streak badge and cover shelf; virtualized Library tables with custom columns, interactive charts and Reading Path planner; Book Analysis with full exports and outside-reader dictionary lookup; and unified split-pane Settings (12 pages) and Vocabulary (9 pages, Chinese & Korean) modals.
+- **Rebuilt Reader with CLREQ/JLREQ/KLREQ typography & sub-8 ms popup dictionary.** Features all 17 built-in + custom reader themes, 1-Page, 2-Page Spread, Continuous Scroll, Vertical (`vertical-rl`), and Visual Novel layouts; print-grade kinsoku line breaking, orphan prevention, optical punctuation squeezing, and CJK–Latin spacing; a resizable CSS-styled Yomitan popup dictionary with cascading child popups, book/library occurrence counts, HSK/TOCFL/NIKL badges, custom unlisted-word definitions, and full AnkiConnect template mapping; right-click Hy-MT3 streaming sentence translation; Azure & local Qwen3-TTS Read Aloud with voice designer; floating animated Mascot with voice lines; pure-Rust Quote Card & Report PNG exports; and built-in Catalogues (DuChinese, Slow Chinese, JJWXC, Duru), Android LAN Sync, and Dropbox Cloud Sync.
+
 ## [2026.12.09.05] - 2026-12-09
 
 ### Added

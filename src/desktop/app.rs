@@ -1,0 +1,5271 @@
+//! Root `YeduApp` GPUI view: integrated frameless window toolbar (exact current
+//! placement), dropdown menus, bottom status bar, toast notifications, and
+//! route/modal dispatch.
+
+use crate::catalogues_backend::{
+    DuEntry, DuruEdition, JjwxcNovelPreview, SlowEpisode, download_duru_edition,
+    download_jjwxc_free_chapters, download_slow_chinese_episode_opts, duchinese_sign_in,
+    duchinese_sign_in_cookie, duchinese_sign_out, fetch_duchinese_catalogue, fetch_jjwxc_novel,
+    fetch_slow_chinese_catalogue, import_duchinese_course, parse_jjwxc_novel_id,
+};
+use crate::components::{
+    compact_button, divider_h, divider_v, icon_button, menu_row, popover_surface, tip,
+};
+use crate::dict_popup::{
+    ActiveLookup, DictPopupEngine, PopupGroup, add_to_anki_blocking,
+    check_anki_duplicates_blocking, fetch_anki_connect_schema, fetch_anki_model_fields,
+    gui_browse_word_blocking, import_yomitan_zip_blocking, test_anki_connect_blocking,
+};
+use crate::icons::{FONT_UI, Icon, icon};
+use crate::mascot::{
+    CustomMascotLine, MascotState, add_custom_line_blocking, delete_custom_line, load_custom_lines,
+    play_goal_met_chime, render_mascot_overlay,
+};
+use crate::motion;
+use crate::quote_export::{QuoteAspect, QuoteOptions, save_book_report_png, save_quote_card_png};
+use crate::reader_state::{
+    BookmarksStore, BottomBarConfig, ContentsTab, PageSlice, ReaderSessionTimer, SearchHit,
+    WordHighlightMode, paginate_chapter, search_book,
+};
+use crate::stats_engine::{
+    ComputedPlan, FullBookAnalysis, LibraryVocabStats, analyze_book_full,
+    compute_library_stats_and_plan, rebuild_book_report,
+};
+use crate::store::YeduStore;
+use crate::sync_backend::{
+    LanSyncServer, SyncConflict, disconnect_dropbox, resolve_conflict_keep_desktop,
+    resolve_conflict_use_remote, start_dropbox_pkce_oauth, sync_dropbox_now_blocking,
+};
+use crate::text_input::TextInput;
+use crate::theme::{YeduTheme, hex, with_alpha};
+use crate::tts_engine::TtsController;
+use crate::views::{book, gallery, home, library, modals, reader};
+use gpui::{
+    AnimationExt, AnyElement, Context, CursorStyle, Div, Entity, ExternalPaths, FocusHandle,
+    Focusable, FontWeight, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
+    RenderImage, SharedString, Stateful, Window, div, prelude::*, px,
+};
+use hanstat::anki::{Difficulty, Status};
+use hanstat::library_columns::FieldType;
+use hanstat::plan as plan_core;
+use hanstat::reading_stats as rs;
+use hanstat::settings::Theme as SavedTheme;
+use std::collections::HashSet;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Route {
+    Home,
+    Library,
+    Book,
+    Reader,
+    Gallery,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LibraryTab {
+    Books,
+    Path,
+    Stats,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LibraryStatsSub {
+    Collection,
+    Reading,
+    Vocabulary,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReadingUnit {
+    All,
+    Year,
+    Month,
+    Week,
+    Day,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReadingMeasure {
+    Time,
+    Chars,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BookTab {
+    Overview,
+    Words,
+    Characters,
+    Sections,
+    Suggestions,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WordFilter {
+    All,
+    Unknown,
+    Learning,
+    Young,
+    Mature,
+    Listed,
+    Known,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReaderLayoutMode {
+    SinglePage,
+    TwoPageSpread,
+    ContinuousScroll,
+    Vertical,
+    VisualNovel,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OpenMenu {
+    AddBooks,
+    Vocabulary,
+    Help,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ActiveModal {
+    Settings,
+    Vocabulary,
+    GoalEditor,
+    QuoteCard,
+    Sync,
+    Catalogues,
+    WhatsNew,
+    CustomThemeEditor,
+    VoiceDesigner,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SyncTab {
+    AndroidLan,
+    Dropbox,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CatalogueTab {
+    DuChinese,
+    Jjwxc,
+    SlowChinese,
+    Duru,
+    AudioPackage,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SettingsPage {
+    Appearance,
+    Reading,
+    Reader,
+    Dictionary,
+    Audio,
+    Analysis,
+    Path,
+    Shortcuts,
+    Storage,
+    System,
+    About,
+    Method,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VocabPage {
+    Overview,
+    Anki,
+    Levels,
+    Lists,
+    Manual,
+    Learned,
+    LookedUp,
+    Names,
+    Matching,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct PopupResizeDrag {
+    pub start_mouse: gpui::Point<gpui::Pixels>,
+    pub start_size: [f32; 2],
+    pub resize_w: bool,
+    pub resize_h: bool,
+    pub invert_h: bool,
+}
+
+#[derive(Clone, Debug)]
+pub struct ReaderSelection {
+    pub chapter_idx: usize,
+    pub para_idx: usize,
+    pub anchor_byte: usize,
+    pub focus_byte: usize,
+    pub text: String,
+}
+
+impl ReaderSelection {
+    pub fn byte_range(&self) -> std::ops::Range<usize> {
+        let a = self.anchor_byte.min(self.focus_byte);
+        let b = self.anchor_byte.max(self.focus_byte);
+        a..b
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct ReaderContextMenu {
+    pub position: gpui::Point<gpui::Pixels>,
+    pub para_idx: usize,
+    pub text: String,
+    pub context: Option<String>,
+}
+
+#[derive(Clone, Debug)]
+pub struct ReaderTranslation {
+    pub id: u64,
+    pub source: String,
+    pub translated: String,
+    pub status: String,
+    pub loading: bool,
+    pub is_error: bool,
+    pub needs_download: Option<u64>,
+    pub korean: bool,
+    pub context: Option<String>,
+    pub anchor: Option<gpui::Point<gpui::Pixels>>,
+    pub cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+#[derive(Clone, Debug)]
+pub struct MascotDragState {
+    pub start_mouse: (f32, f32),
+    pub start_pos: [f32; 2],
+    pub moved: bool,
+}
+
+pub struct ShortcutSpec {
+    pub id: &'static str,
+    pub group: &'static str,
+    pub label: &'static str,
+    pub default_combo: &'static str,
+}
+
+pub const SHORTCUT_SPECS: &[ShortcutSpec] = &[
+    ShortcutSpec {
+        id: "home",
+        group: "NAVIGATION & WORKSPACE",
+        label: "Home dashboard",
+        default_combo: "Ctrl+1",
+    },
+    ShortcutSpec {
+        id: "library",
+        group: "NAVIGATION & WORKSPACE",
+        label: "Library",
+        default_combo: "Ctrl+2",
+    },
+    ShortcutSpec {
+        id: "book",
+        group: "NAVIGATION & WORKSPACE",
+        label: "Current book analysis",
+        default_combo: "Ctrl+3",
+    },
+    ShortcutSpec {
+        id: "reader",
+        group: "NAVIGATION & WORKSPACE",
+        label: "Resume Reader",
+        default_combo: "Ctrl+4",
+    },
+    ShortcutSpec {
+        id: "open",
+        group: "NAVIGATION & WORKSPACE",
+        label: "Open EPUB / TXT file",
+        default_combo: "Ctrl+O",
+    },
+    ShortcutSpec {
+        id: "settings",
+        group: "NAVIGATION & WORKSPACE",
+        label: "Settings",
+        default_combo: "Ctrl+,",
+    },
+    ShortcutSpec {
+        id: "close-window",
+        group: "NAVIGATION & WORKSPACE",
+        label: "Close modal / popup / Reader",
+        default_combo: "Escape",
+    },
+    ShortcutSpec {
+        id: "prev-page",
+        group: "READER & TYPOGRAPHY",
+        label: "Previous page",
+        default_combo: "Left",
+    },
+    ShortcutSpec {
+        id: "next-page",
+        group: "READER & TYPOGRAPHY",
+        label: "Next page",
+        default_combo: "Right",
+    },
+    ShortcutSpec {
+        id: "filter",
+        group: "READER & TYPOGRAPHY",
+        label: "Search inside book",
+        default_combo: "Ctrl+F",
+    },
+    ShortcutSpec {
+        id: "contents",
+        group: "READER & TYPOGRAPHY",
+        label: "Toggle Contents / Bookmarks drawer",
+        default_combo: "C",
+    },
+    ShortcutSpec {
+        id: "bookmark",
+        group: "READER & TYPOGRAPHY",
+        label: "Bookmark current page",
+        default_combo: "B",
+    },
+    ShortcutSpec {
+        id: "tts",
+        group: "DICTIONARY, TRANSLATION & READ ALOUD",
+        label: "Play / Pause Read aloud",
+        default_combo: "K",
+    },
+    ShortcutSpec {
+        id: "translate",
+        group: "DICTIONARY, TRANSLATION & READ ALOUD",
+        label: "Translate current passage (Hy-MT3)",
+        default_combo: "T",
+    },
+    ShortcutSpec {
+        id: "quote",
+        group: "DICTIONARY, TRANSLATION & READ ALOUD",
+        label: "Export Quote Card PNG",
+        default_combo: "Q",
+    },
+    ShortcutSpec {
+        id: "mark-known",
+        group: "DICTIONARY, TRANSLATION & READ ALOUD",
+        label: "Mark looked-up word Known / Unknown",
+        default_combo: "A",
+    },
+];
+
+pub fn format_keystroke(ev: &KeyDownEvent) -> Option<String> {
+    let raw = ev.keystroke.key.as_str();
+    if matches!(
+        raw,
+        "control" | "shift" | "alt" | "platform" | "super" | "meta"
+    ) {
+        return None;
+    }
+    let key_label = match raw {
+        "left" => "Left".to_owned(),
+        "right" => "Right".to_owned(),
+        "up" => "Up".to_owned(),
+        "down" => "Down".to_owned(),
+        "space" => "Space".to_owned(),
+        "escape" => "Escape".to_owned(),
+        "enter" => "Enter".to_owned(),
+        "backspace" => "Backspace".to_owned(),
+        "tab" => "Tab".to_owned(),
+        "pageup" => "PageUp".to_owned(),
+        "pagedown" => "PageDown".to_owned(),
+        s if s.len() == 1 => s.to_uppercase(),
+        other => {
+            let mut cs = other.chars();
+            let first = cs.next()?;
+            format!("{}{}", first.to_uppercase(), cs.as_str())
+        }
+    };
+    let mut parts = Vec::new();
+    let m = &ev.keystroke.modifiers;
+    if m.control || m.platform {
+        parts.push("Ctrl");
+    }
+    if m.alt {
+        parts.push("Alt");
+    }
+    if m.shift {
+        parts.push("Shift");
+    }
+    parts.push(&key_label);
+    Some(parts.join("+"))
+}
+
+pub struct YeduApp {
+    pub focus_handle: FocusHandle,
+    pub store: YeduStore,
+    pub dark_mode: bool,
+    pub reduce_motion: bool,
+    pub route: Route,
+    pub route_epoch: usize,
+    pub open_menu: Option<OpenMenu>,
+    pub active_modal: Option<ActiveModal>,
+    pub modal_epoch: usize,
+
+    // Library state
+    pub library_tab: LibraryTab,
+    pub library_stats_sub: LibraryStatsSub,
+    pub library_korean: bool,
+    pub library_diff_filter: Option<Difficulty>,
+    pub library_sort: usize,
+    pub library_sort_asc: bool,
+    pub lib_books_limit: usize,
+    pub lib_columns_open: bool,
+    pub lib_new_col_input: Entity<TextInput>,
+    pub lib_new_col_type: FieldType,
+    pub lib_editing_cell: Option<(String, u32)>,
+    pub lib_cell_input: Entity<TextInput>,
+    pub lib_selected_ids: HashSet<String>,
+    pub lib_search: Entity<TextInput>,
+    pub plan_settings: plan_core::Settings,
+    pub plan_options_open: bool,
+    pub reading_unit: ReadingUnit,
+    pub reading_measure: ReadingMeasure,
+    pub reading_anchor_day: Option<i32>,
+    pub lib_vocab_stats: Option<LibraryVocabStats>,
+    pub computed_plan: Option<ComputedPlan>,
+    pub lib_stats_loading: bool,
+    pub lib_stats_gen: u64,
+
+    // Book Analysis state
+    pub book_tab: BookTab,
+    pub book_word_search: Entity<TextInput>,
+    pub book_word_filter: WordFilter,
+    pub book_words_limit: usize,
+    pub book_chars_limit: usize,
+    pub book_export_open: bool,
+    pub book_lookup: Option<(String, Vec<PopupGroup>)>,
+    pub full_analysis: Option<FullBookAnalysis>,
+    pub reader_knowledge_zh: Option<std::sync::Arc<hanstat::anki::Knowledge>>,
+    pub reader_knowledge_ko: Option<std::sync::Arc<hanstat::anki::Knowledge>>,
+    pub lib_word_counts_zh: Option<std::sync::Arc<crate::dict_popup::WordCounts>>,
+    pub lib_word_counts_ko: Option<std::sync::Arc<crate::dict_popup::WordCounts>>,
+    pub book_word_counts: Option<std::sync::Arc<crate::dict_popup::WordCounts>>,
+    pub user_names: HashSet<String>,
+    pub book_analyzing: bool,
+    pub book_analysis_gen: u64,
+
+    // Reader state
+    pub reader_theme_id: String,
+    pub reader_layout: ReaderLayoutMode,
+    pub reader_font_size: f32,
+    pub reader_line_height: f32,
+    pub reader_contents_open: bool,
+    pub reader_contents_tab: ContentsTab,
+    pub reader_aa_open: bool,
+    pub reader_search_open: bool,
+    pub reader_search_input: Entity<TextInput>,
+    pub reader_search_hits: Vec<SearchHit>,
+    pub reader_stats_open: bool,
+    pub reader_tts_open: bool,
+    pub reader_word_highlights: WordHighlightMode,
+    pub reader_peek_return: Option<usize>,
+    pub reader_tts_playing: bool,
+    pub tts_pause_for_popup: bool,
+    pub tts: TtsController,
+    pub bookmarks: BookmarksStore,
+    pub bottom_bar: BottomBarConfig,
+    pub reader_timer: ReaderSessionTimer,
+    pub reader_pages_cache_key: String,
+    pub reader_pages_cache: Vec<PageSlice>,
+    pub reader_last_wheel_turn: Instant,
+    pub reader_translation: Option<ReaderTranslation>,
+    pub reader_translation_seq: u64,
+    pub reader_revealed_spoilers: HashSet<(usize, usize)>,
+    pub dict_engine: DictPopupEngine,
+    pub active_lookup: Option<ActiveLookup>,
+    pub popup_children: Vec<ActiveLookup>,
+    pub popup_collapsed_overrides: std::collections::HashMap<String, bool>,
+    pub popup_open_folds: std::collections::HashMap<String, bool>,
+    pub popup_show_all_groups: bool,
+    pub popup_dismissed_at: Instant,
+    pub popup_dwell_seq: u64,
+    pub popup_unlisted_typed: std::collections::HashMap<String, (String, String)>,
+    pub popup_unlisted_word: String,
+    pub popup_unlisted_reading_input: Entity<TextInput>,
+    pub popup_unlisted_def_input: Entity<TextInput>,
+    pub popup_anki_dups: HashSet<String>,
+    pub popup_anki_checked: HashSet<String>,
+    pub popup_anki_dup_seq: u64,
+    pub anki_card_korean: bool,
+    pub anki_decks_cache: Vec<String>,
+    pub anki_models_cache: Vec<String>,
+    pub anki_fields_open: bool,
+    pub anki_markers_open: bool,
+    pub anki_conn_open: bool,
+    pub anki_marker_picker_idx: Option<usize>,
+    pub anki_tags_input: Entity<TextInput>,
+    pub anki_url_input: Entity<TextInput>,
+    pub anki_key_input: Entity<TextInput>,
+    pub anki_field_inputs: Vec<(String, Entity<TextInput>)>,
+    pub chart_hovered_bar: Option<(&'static str, usize)>,
+    pub chart_hovered_dot: Option<usize>,
+    pub popup_resize_drag: Option<PopupResizeDrag>,
+    pub reader_fonts: Vec<String>,
+    pub custom_themes: Vec<crate::theme::CustomThemeSpec>,
+    pub custom_theme_draft: crate::theme::CustomThemeSpec,
+    pub custom_theme_editing_id: Option<String>,
+    pub custom_theme_name_input: Entity<TextInput>,
+    pub custom_theme_hex_input: Entity<TextInput>,
+    pub custom_theme_active_slot: usize,
+    pub reader_selection: Option<ReaderSelection>,
+    pub reader_selecting: bool,
+    pub reader_context_menu: Option<ReaderContextMenu>,
+    pub reader_turn_epoch: usize,
+
+    // Settings / Vocab / Extra modals state
+    pub settings_page: SettingsPage,
+    pub vocab_page: VocabPage,
+    pub vocab_korean: bool,
+    pub anki_connect_status: Option<String>,
+    pub anki_info: Option<hanstat::anki::CollectionInfo>,
+    pub fold_trad_simp: bool,
+    pub goal_draft_mins: u32,
+    pub goal_draft_chars: u64,
+    pub reset_stats_armed: bool,
+    pub azure_key_input: Entity<TextInput>,
+    pub azure_live_voices: Vec<(String, String)>,
+    pub local_instruct_input: Entity<TextInput>,
+    pub vd_name_input: Entity<TextInput>,
+    pub vd_desc_input: Entity<TextInput>,
+    pub vd_text_input: Entity<TextInput>,
+    pub vd_busy: bool,
+    pub vd_sample: Option<(Vec<u8>, Vec<i16>, u64)>,
+    pub add_word_input: Entity<TextInput>,
+    pub lookup_min_count: u32,
+    pub lookup_hide_known: bool,
+    pub model_downloading: Option<String>,
+    pub update_status: Option<String>,
+    pub pending_update: Option<hanstat::update::Release>,
+    pub update_installing: bool,
+    pub capturing_shortcut: Option<String>,
+    pub style_rater: Option<hanstat::style::Rater>,
+    pub style_rater_status: Option<String>,
+    pub reader_prefs: crate::reader_state::ReaderPrefs,
+    pub sync_tab: SyncTab,
+    pub lan_server: Option<LanSyncServer>,
+    pub lan_error: Option<String>,
+    pub dropbox_status: Option<String>,
+    pub dropbox_syncing: bool,
+    pub sync_conflicts: Vec<SyncConflict>,
+    pub catalogue_tab: CatalogueTab,
+    pub du_entries: Vec<DuEntry>,
+    pub du_loading: bool,
+    pub du_show_signin: bool,
+    pub du_email_input: Entity<TextInput>,
+    pub du_password_input: Entity<TextInput>,
+    pub du_cookie_input: Entity<TextInput>,
+    pub du_search_input: Entity<TextInput>,
+    pub du_level_filter: Option<String>,
+    pub du_limit: usize,
+    pub du_traditional: bool,
+    pub du_translations: bool,
+    pub du_with_audio: bool,
+    pub slow_episodes: Vec<SlowEpisode>,
+    pub slow_loading: bool,
+    pub slow_transcript_only: bool,
+    pub slow_limit: usize,
+    pub duru_tier_filter: Option<u8>,
+    pub duru_selected: HashSet<u16>,
+    pub jj_input: Entity<TextInput>,
+    pub jj_novel: Option<JjwxcNovelPreview>,
+    pub jj_selected_chapters: HashSet<u32>,
+    pub jj_include_notes: bool,
+    pub jj_loading: bool,
+    pub quote_text: String,
+    pub quote_book_title: String,
+    pub quote_chapter_label: String,
+    pub quote_title_input: Entity<TextInput>,
+    pub quote_author_input: Entity<TextInput>,
+    pub quote_date_input: Entity<TextInput>,
+    pub quote_vertical: bool,
+    pub quote_use_sans: bool,
+    pub quote_theme_id: String,
+    pub quote_aspect: QuoteAspect,
+    pub quote_preview: Option<(Arc<RenderImage>, f32, f32)>,
+    pub quote_preview_key: String,
+
+    // UI Gallery interactive demo state
+    pub gallery_seg: usize,
+    pub gallery_toggle: bool,
+
+    // Mascot & Goal Celebration state
+    pub mascot: MascotState,
+    pub mascot_custom_lines: Vec<CustomMascotLine>,
+    pub mascot_line_input: Entity<TextInput>,
+    pub mascot_line_synth: bool,
+    pub mascot_line_busy: bool,
+    pub mascot_drag: Option<MascotDragState>,
+    pub goal_was_met: bool,
+    pub goal_celebrate_until: Option<Instant>,
+    pub last_saved_bounds: Option<(i32, i32, i32, i32, bool)>,
+
+    // Toast feedback
+    pub toast: Option<(String, Instant)>,
+}
+
+impl YeduApp {
+    pub fn new(initial_route: Route, cx: &mut Context<Self>) -> Self {
+        let focus_handle = cx.focus_handle();
+        let store = YeduStore::load();
+        let (plan_settings, _) = plan_core::Settings::load();
+        let dark_mode = !matches!(store.settings.theme, SavedTheme::Light);
+        let library_korean = store.settings.library_korean;
+        let goal_draft_mins = store.summary.goal.map(|g| g.minutes).unwrap_or(30);
+        let goal_draft_chars = store.summary.goal.map(|g| g.chars).unwrap_or(0);
+        let reader_prefs = crate::reader_state::ReaderPrefs::load();
+        let anki_info = {
+            let (anki_s, _) = hanstat::anki::Settings::load();
+            anki_s
+                .collection
+                .as_deref()
+                .and_then(|p| hanstat::anki::Collection::open(p).ok())
+                .map(|c| (*c.info).clone())
+        };
+        let azure_key_input =
+            cx.new(|cx| TextInput::new("Paste Azure Speech subscription key…", None, cx));
+        let local_instruct_input =
+            cx.new(|cx| TextInput::new("Style prompt (e.g. 用温柔平稳的语气朗读)…", None, cx));
+        let vd_name_input =
+            cx.new(|cx| TextInput::new("Voice name (e.g. Warm Narrator)…", None, cx));
+        let vd_desc_input = cx.new(|cx| {
+            TextInput::new(
+                "Describe the voice (e.g. gentle young woman, clear Mandarin storyteller)…",
+                None,
+                cx,
+            )
+        });
+        let vd_text_input = cx.new(|cx| {
+            let mut t = TextInput::new("Sample sentence to speak…", None, cx);
+            t.value = "夏夜的风轻轻吹过窗台，远处的灯火如同散落的星辰。".to_owned();
+            t
+        });
+        let add_word_input = cx.new(|cx| TextInput::new("Add a word or name…", None, cx));
+        let lib_new_col_input =
+            cx.new(|cx| TextInput::new("Column name (e.g. Genre, Notes)…", None, cx));
+        let lib_cell_input = cx.new(|cx| TextInput::new("Value…", None, cx));
+        let mascot_line_input = cx.new(|cx| {
+            TextInput::new(
+                "Type a custom line for your mascot (up to 50 chars)…",
+                None,
+                cx,
+            )
+        });
+        let parent_for_qt = cx.entity().downgrade();
+        let quote_title_input = cx.new(|cx| {
+            TextInput::new("Book title…", None, cx).on_change(move |v, _, cx| {
+                let s = v.to_owned();
+                let _ = parent_for_qt.update(cx, |app, cx| {
+                    app.quote_book_title = s;
+                    cx.notify();
+                });
+            })
+        });
+        let parent_for_qa = cx.entity().downgrade();
+        let quote_author_input = cx.new(|cx| {
+            TextInput::new("Author (optional)…", None, cx).on_change(move |_, _, cx| {
+                let _ = parent_for_qa.update(cx, |_, cx| cx.notify());
+            })
+        });
+        let parent_for_qd = cx.entity().downgrade();
+        let quote_date_input = cx.new(|cx| {
+            TextInput::new("Date (optional, e.g. 2026-12-09)…", None, cx).on_change(
+                move |_, _, cx| {
+                    let _ = parent_for_qd.update(cx, |_, cx| cx.notify());
+                },
+            )
+        });
+        let dict_engine = DictPopupEngine::load();
+        let parent_for_atags = cx.entity().downgrade();
+        let init_tags = dict_engine.config.anki.chinese.tags.clone();
+        let anki_tags_input = cx.new(|cx| {
+            let mut t = TextInput::new("Space-separated tags (e.g. yedu mining)…", None, cx)
+                .on_change(move |v, _, cx| {
+                    let s = v.to_owned();
+                    let _ = parent_for_atags.update(cx, |app, cx| {
+                        let ko = app.anki_card_korean;
+                        app.dict_engine.config.anki.profile_mut(ko).tags = s;
+                        app.dict_engine.save_config();
+                        cx.notify();
+                    });
+                });
+            t.value = init_tags;
+            t
+        });
+        let parent_for_aurl = cx.entity().downgrade();
+        let init_url = dict_engine.config.anki.url.clone();
+        let anki_url_input = cx.new(|cx| {
+            let mut t =
+                TextInput::new("http://127.0.0.1:8765", None, cx).on_change(move |v, _, cx| {
+                    let s = v.to_owned();
+                    let _ = parent_for_aurl.update(cx, |app, cx| {
+                        app.dict_engine.config.anki.url = s;
+                        app.dict_engine.save_config();
+                        cx.notify();
+                    });
+                });
+            t.value = init_url;
+            t
+        });
+        let parent_for_akey = cx.entity().downgrade();
+        let init_akey = dict_engine.config.anki.key.clone();
+        let anki_key_input = cx.new(|cx| {
+            let mut t = TextInput::new("Optional AnkiConnect API key…", None, cx).on_change(
+                move |v, _, cx| {
+                    let s = v.to_owned();
+                    let _ = parent_for_akey.update(cx, |app, cx| {
+                        app.dict_engine.config.anki.key = s;
+                        app.dict_engine.save_config();
+                        cx.notify();
+                    });
+                },
+            );
+            t.value = init_akey;
+            t
+        });
+        let mascot_custom_lines = load_custom_lines();
+        let goal_was_met = store.summary.goal.is_some_and(|goal| {
+            let today = store
+                .summary
+                .days
+                .get(&store.summary.today)
+                .copied()
+                .unwrap_or_default();
+            let mins_ok = goal.minutes == 0 || today.read_secs >= f64::from(goal.minutes) * 60.0;
+            let chars_ok = goal.chars == 0 || today.read_chars >= goal.chars;
+            (goal.minutes > 0 || goal.chars > 0) && mins_ok && chars_ok
+        });
+        let reader_theme_id = if crate::theme::READER_THEMES
+            .iter()
+            .any(|t| t.id == reader_prefs.theme)
+        {
+            reader_prefs.theme.clone()
+        } else if dark_mode {
+            "catppuccin-mocha".to_owned()
+        } else {
+            "catppuccin-latte".to_owned()
+        };
+        let reader_layout = match reader_prefs.extra.get("view_mode").and_then(|v| v.as_str()) {
+            Some("Scroll" | "scroll") => ReaderLayoutMode::ContinuousScroll,
+            Some("VisualNovel" | "visual_novel") => ReaderLayoutMode::VisualNovel,
+            _ if reader_prefs.vertical => ReaderLayoutMode::Vertical,
+            _ if reader_prefs.spread => ReaderLayoutMode::TwoPageSpread,
+            _ => ReaderLayoutMode::SinglePage,
+        };
+        let reader_font_size = reader_prefs.size.clamp(12.0, 40.0);
+        let reader_line_height = reader_prefs.line_spacing.clamp(1.2, 2.6);
+        let reader_word_highlights = match reader_prefs
+            .extra
+            .get("marks")
+            .and_then(|m| m.get("mode"))
+            .and_then(|v| v.as_str())
+        {
+            Some("Unknown" | "unknown") => WordHighlightMode::UnknownOnly,
+            Some("Anki" | "anki") => WordHighlightMode::ByAnkiStatus,
+            _ => WordHighlightMode::Off,
+        };
+        let bottom_bar = reader_prefs.bottom_bar;
+        let user_names: HashSet<String> = hanstat::load_user_dict().0.into_iter().collect();
+
+        let parent_for_lib = cx.entity().downgrade();
+        let lib_search = cx.new(|cx| {
+            TextInput::new("Filter books by title…", Some(Icon::MagnifyingGlass), cx).on_change(
+                move |_, _, cx| {
+                    let _ = parent_for_lib.update(cx, |_, cx| cx.notify());
+                },
+            )
+        });
+        let parent_for_words = cx.entity().downgrade();
+        let book_word_search = cx.new(|cx| {
+            TextInput::new("Filter words…", Some(Icon::MagnifyingGlass), cx).on_change(
+                move |_, _, cx| {
+                    let _ = parent_for_words.update(cx, |_, cx| cx.notify());
+                },
+            )
+        });
+        let parent_for_reader_search = cx.entity().downgrade();
+        let reader_search_input = cx.new(|cx| {
+            TextInput::new("Search in book…", Some(Icon::MagnifyingGlass), cx).on_change(
+                move |q, _, cx| {
+                    let query = q.to_owned();
+                    let _ = parent_for_reader_search.update(cx, |app, cx| {
+                        app.reader_search_hits = app
+                            .store
+                            .open_book
+                            .as_ref()
+                            .map(|b| search_book(b, &query))
+                            .unwrap_or_default();
+                        cx.notify();
+                    });
+                },
+            )
+        });
+
+        let parent_for_jj = cx.entity().downgrade();
+        let jj_input = cx.new(|cx| {
+            TextInput::new(
+                "Paste JJWXC novel URL or ID…",
+                Some(Icon::MagnifyingGlass),
+                cx,
+            )
+            .on_change(move |_, _, cx| {
+                let _ = parent_for_jj.update(cx, |_, cx| cx.notify());
+            })
+        });
+        let du_email_input = cx.new(|cx| TextInput::new("DuChinese email…", None, cx));
+        let du_password_input = cx.new(|cx| TextInput::new("Password…", None, cx));
+        let du_cookie_input =
+            cx.new(|cx| TextInput::new("Or paste _reader-server_session cookie…", None, cx));
+        let parent_for_du_search = cx.entity().downgrade();
+        let du_search_input = cx.new(|cx| {
+            TextInput::new("Filter DuChinese titles…", Some(Icon::MagnifyingGlass), cx).on_change(
+                move |_, _, cx| {
+                    let _ = parent_for_du_search.update(cx, |_, cx| cx.notify());
+                },
+            )
+        });
+        let reader_fonts = crate::icons::scan_reader_fonts(cx);
+        let custom_themes = crate::theme::load_custom_themes();
+        let custom_theme_draft = crate::theme::CustomThemeSpec::default();
+        let parent_for_ct = cx.entity().downgrade();
+        let custom_theme_name_input = cx.new(|cx| {
+            TextInput::new("Theme name…", None, cx).on_change(move |v, _, cx| {
+                let s = v.to_owned();
+                let _ = parent_for_ct.update(cx, |app, cx| {
+                    app.custom_theme_draft.name = s;
+                    cx.notify();
+                });
+            })
+        });
+        let parent_for_cthex = cx.entity().downgrade();
+        let custom_theme_hex_input = cx.new(|cx| {
+            TextInput::new("#rrggbb", None, cx).on_change(move |v, _, cx| {
+                let s = v.trim().to_owned();
+                if crate::theme::parse_hex_u32(&s).is_some() {
+                    let formatted = if s.starts_with('#') {
+                        s.to_lowercase()
+                    } else {
+                        format!("#{}", s.to_lowercase())
+                    };
+                    let _ = parent_for_cthex.update(cx, |app, cx| {
+                        app.set_custom_theme_slot_hex(app.custom_theme_active_slot, formatted);
+                        cx.notify();
+                    });
+                }
+            })
+        });
+
+        // Background 8 FPS sprite ticker (no-op when mascot is hidden)
+        cx.spawn(async move |this, cx| {
+            let mut subtick: u8 = 0;
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(125))
+                    .await;
+                subtick = subtick.wrapping_add(1);
+                let is_second = subtick.is_multiple_of(8);
+                let keep_going = this
+                    .update(cx, |app, cx| {
+                        let mut changed = false;
+                        let cheering = app.mascot.cheer_until.is_some_and(|u| Instant::now() < u);
+                        let celebrating =
+                            app.goal_celebrate_until.is_some_and(|u| Instant::now() < u);
+                        let visible = app.store.settings.mascot
+                            && (app.route != Route::Reader
+                                || app.store.settings.mascot_in_reader
+                                || cheering);
+                        if visible || celebrating {
+                            app.mascot.tick();
+                            changed = true;
+                        }
+                        if app.route == Route::Reader {
+                            let active = app.tts.is_playing();
+                            if active != app.reader_tts_playing || app.tts.is_active() {
+                                app.reader_tts_playing = active;
+                                changed = true;
+                            }
+                        }
+                        if is_second {
+                            if app.route == Route::Reader {
+                                let menus = app.active_modal.is_some()
+                                    || app.reader_contents_open
+                                    || app.reader_aa_open
+                                    || app.reader_search_open
+                                    || app.reader_stats_open;
+                                app.reader_timer
+                                    .tick(menus, app.reader_peek_return.is_some());
+                                changed = true;
+                            }
+                            if app.poll_style_rater(cx) {
+                                changed = true;
+                            }
+                            if app.check_goal_celebration() {
+                                changed = true;
+                            }
+                        }
+                        if changed {
+                            cx.notify();
+                        }
+                    })
+                    .is_ok();
+                if !keep_going {
+                    break;
+                }
+            }
+        })
+        .detach();
+
+        let du_traditional = store.settings.duchinese.traditional;
+        let parent_for_unlisted_r = cx.entity().downgrade();
+        let popup_unlisted_reading_input = cx.new(|cx| {
+            TextInput::new("Custom reading (optional)…", None, cx).on_change(move |v, _, cx| {
+                let s = v.to_owned();
+                let _ = parent_for_unlisted_r.update(cx, |app, _| {
+                    if !app.popup_unlisted_word.is_empty() {
+                        let entry = app
+                            .popup_unlisted_typed
+                            .entry(app.popup_unlisted_word.clone())
+                            .or_default();
+                        entry.0 = s;
+                    }
+                });
+            })
+        });
+        let parent_for_unlisted_d = cx.entity().downgrade();
+        let popup_unlisted_def_input = cx.new(|cx| {
+            TextInput::new("Custom definition (optional)…", None, cx).on_change(move |v, _, cx| {
+                let s = v.to_owned();
+                let _ = parent_for_unlisted_d.update(cx, |app, _| {
+                    if !app.popup_unlisted_word.is_empty() {
+                        let entry = app
+                            .popup_unlisted_typed
+                            .entry(app.popup_unlisted_word.clone())
+                            .or_default();
+                        entry.1 = s;
+                    }
+                });
+            })
+        });
+
+        let mut app = Self {
+            focus_handle,
+            store,
+            dark_mode,
+            reduce_motion: false,
+            route: initial_route,
+            route_epoch: 1,
+            open_menu: None,
+            active_modal: None,
+            modal_epoch: 1,
+            library_tab: LibraryTab::Books,
+            library_stats_sub: LibraryStatsSub::Collection,
+            library_korean,
+            library_diff_filter: None,
+            library_sort: 0,
+            library_sort_asc: false,
+            lib_books_limit: 200,
+            lib_columns_open: false,
+            lib_new_col_input,
+            lib_new_col_type: FieldType::Text,
+            lib_editing_cell: None,
+            lib_cell_input,
+            lib_selected_ids: HashSet::new(),
+            lib_search,
+            plan_settings,
+            plan_options_open: false,
+            reading_unit: ReadingUnit::All,
+            reading_measure: ReadingMeasure::Time,
+            reading_anchor_day: None,
+            lib_vocab_stats: None,
+            computed_plan: None,
+            lib_stats_loading: false,
+            lib_stats_gen: 0,
+            book_tab: BookTab::Overview,
+            book_word_search,
+            book_word_filter: WordFilter::All,
+            book_words_limit: 250,
+            book_chars_limit: 250,
+            book_export_open: false,
+            book_lookup: None,
+            full_analysis: None,
+            reader_knowledge_zh: None,
+            reader_knowledge_ko: None,
+            lib_word_counts_zh: None,
+            lib_word_counts_ko: None,
+            book_word_counts: None,
+            user_names,
+            book_analyzing: false,
+            book_analysis_gen: 0,
+            reader_theme_id,
+            reader_layout,
+            reader_font_size,
+            reader_line_height,
+            reader_contents_open: false,
+            reader_contents_tab: ContentsTab::Chapters,
+            reader_aa_open: false,
+            reader_search_open: false,
+            reader_search_input,
+            reader_search_hits: Vec::new(),
+            reader_stats_open: false,
+            reader_tts_open: false,
+            reader_word_highlights,
+            reader_peek_return: None,
+            reader_tts_playing: false,
+            tts_pause_for_popup: true,
+            tts: TtsController::new(),
+            bookmarks: BookmarksStore::load(),
+            bottom_bar,
+            reader_timer: ReaderSessionTimer::new(),
+            reader_pages_cache_key: String::new(),
+            reader_pages_cache: Vec::new(),
+            reader_last_wheel_turn: Instant::now() - Duration::from_secs(1),
+            reader_translation: None,
+            reader_translation_seq: 0,
+            reader_revealed_spoilers: HashSet::new(),
+            dict_engine,
+            active_lookup: None,
+            popup_children: Vec::new(),
+            popup_collapsed_overrides: std::collections::HashMap::new(),
+            popup_open_folds: std::collections::HashMap::new(),
+            popup_show_all_groups: false,
+            popup_dismissed_at: Instant::now() - Duration::from_secs(10),
+            popup_dwell_seq: 0,
+            popup_unlisted_typed: std::collections::HashMap::new(),
+            popup_unlisted_word: String::new(),
+            popup_unlisted_reading_input,
+            popup_unlisted_def_input,
+            popup_anki_dups: HashSet::new(),
+            popup_anki_checked: HashSet::new(),
+            popup_anki_dup_seq: 0,
+            anki_card_korean: false,
+            anki_decks_cache: Vec::new(),
+            anki_models_cache: Vec::new(),
+            anki_fields_open: false,
+            anki_markers_open: false,
+            anki_conn_open: false,
+            anki_marker_picker_idx: None,
+            anki_tags_input,
+            anki_url_input,
+            anki_key_input,
+            anki_field_inputs: Vec::new(),
+            chart_hovered_bar: None,
+            chart_hovered_dot: None,
+            popup_resize_drag: None,
+            reader_fonts,
+            custom_themes,
+            custom_theme_draft,
+            custom_theme_editing_id: None,
+            custom_theme_name_input,
+            custom_theme_hex_input,
+            custom_theme_active_slot: 0,
+            reader_selection: None,
+            reader_selecting: false,
+            reader_context_menu: None,
+            reader_turn_epoch: 1,
+            settings_page: SettingsPage::Appearance,
+            vocab_page: VocabPage::Overview,
+            vocab_korean: library_korean,
+            anki_connect_status: None,
+            anki_info,
+            fold_trad_simp: true,
+            goal_draft_mins,
+            goal_draft_chars,
+            reset_stats_armed: false,
+            azure_key_input,
+            azure_live_voices: Vec::new(),
+            local_instruct_input,
+            vd_name_input,
+            vd_desc_input,
+            vd_text_input,
+            vd_busy: false,
+            vd_sample: None,
+            add_word_input,
+            lookup_min_count: 1,
+            lookup_hide_known: false,
+            model_downloading: None,
+            update_status: None,
+            pending_update: None,
+            update_installing: false,
+            capturing_shortcut: None,
+            style_rater: None,
+            style_rater_status: None,
+            reader_prefs,
+            sync_tab: SyncTab::AndroidLan,
+            lan_server: None,
+            lan_error: None,
+            dropbox_status: None,
+            dropbox_syncing: false,
+            sync_conflicts: Vec::new(),
+            catalogue_tab: CatalogueTab::DuChinese,
+            du_entries: Vec::new(),
+            du_loading: false,
+            du_show_signin: false,
+            du_email_input,
+            du_password_input,
+            du_cookie_input,
+            du_search_input,
+            du_level_filter: None,
+            du_limit: 60,
+            du_traditional,
+            du_translations: true,
+            du_with_audio: true,
+            slow_episodes: Vec::new(),
+            slow_loading: false,
+            slow_transcript_only: false,
+            slow_limit: 60,
+            duru_tier_filter: None,
+            duru_selected: HashSet::new(),
+            jj_input,
+            jj_novel: None,
+            jj_selected_chapters: HashSet::new(),
+            jj_include_notes: true,
+            jj_loading: false,
+            quote_text: String::new(),
+            quote_book_title: String::new(),
+            quote_chapter_label: String::new(),
+            quote_title_input,
+            quote_author_input,
+            quote_date_input,
+            quote_vertical: false,
+            quote_use_sans: false,
+            quote_theme_id: "catppuccin-mocha".to_owned(),
+            quote_aspect: QuoteAspect::Square,
+            quote_preview: None,
+            quote_preview_key: String::new(),
+            gallery_seg: 0,
+            gallery_toggle: true,
+            mascot: MascotState::new(),
+            mascot_custom_lines,
+            mascot_line_input,
+            mascot_line_synth: true,
+            mascot_line_busy: false,
+            mascot_drag: None,
+            goal_was_met,
+            goal_celebrate_until: None,
+            last_saved_bounds: None,
+            toast: None,
+        };
+        app.trigger_library_recompute(cx);
+        app
+    }
+
+    pub fn trigger_library_recompute(&mut self, cx: &mut Context<Self>) {
+        self.lib_stats_gen = self.lib_stats_gen.wrapping_add(1);
+        let run_gen = self.lib_stats_gen;
+        self.lib_stats_loading = true;
+
+        let korean = self.library_korean;
+        let entries = if korean {
+            self.store.history.korean.clone()
+        } else {
+            self.store.history.entries.clone()
+        };
+        let settings = self.store.settings.clone();
+        let known_settings = self.store.known.clone();
+        let left_out = self.store.left_out.clone();
+        let marked_read: HashSet<String> = self
+            .store
+            .books
+            .iter()
+            .filter(|b| b.marked_read)
+            .map(|b| b.id.clone())
+            .collect();
+        let plan_settings = self.plan_settings.clone();
+
+        let all_books_for_counts: Vec<(String, bool)> = self
+            .store
+            .books
+            .iter()
+            .map(|b| (b.id.clone(), b.korean))
+            .collect();
+
+        cx.spawn(async move |this, cx| {
+            let known_for_reader = known_settings.clone();
+            let (stats, plan, know_zh, know_ko, counts_zh, counts_ko, fresh_names) = cx
+                .background_executor()
+                .spawn(async move {
+                    let (stats, plan) = compute_library_stats_and_plan(
+                        entries,
+                        korean,
+                        settings,
+                        known_settings,
+                        left_out,
+                        marked_read,
+                        plan_settings,
+                    );
+                    let (k_zh, _) =
+                        crate::stats_engine::load_combined_knowledge(&known_for_reader, false);
+                    let (k_ko, _) =
+                        crate::stats_engine::load_combined_knowledge(&known_for_reader, true);
+                    let hist_path = hanstat::history::History::path();
+                    let zh_paths: Vec<std::path::PathBuf> = all_books_for_counts
+                        .iter()
+                        .filter(|(_, ko)| !*ko)
+                        .map(|(id, _)| hanstat::profile::path_in(&hist_path, id))
+                        .collect();
+                    let ko_paths: Vec<std::path::PathBuf> = all_books_for_counts
+                        .iter()
+                        .filter(|(_, ko)| *ko)
+                        .map(|(id, _)| hanstat::profile::path_in(&hist_path, id))
+                        .collect();
+                    let c_zh =
+                        std::sync::Arc::new(crate::dict_popup::WordCounts::of_profiles(&zh_paths));
+                    let c_ko =
+                        std::sync::Arc::new(crate::dict_popup::WordCounts::of_profiles(&ko_paths));
+                    let names: HashSet<String> = hanstat::load_user_dict().0.into_iter().collect();
+                    (stats, plan, k_zh, k_ko, c_zh, c_ko, names)
+                })
+                .await;
+
+            let _ = this.update(cx, |app, cx| {
+                if app.lib_stats_gen == run_gen {
+                    app.store.known_words_total = stats.knowledge_summary.total_words;
+                    app.lib_vocab_stats = Some(stats);
+                    app.computed_plan = Some(plan);
+                    app.reader_knowledge_zh = Some(know_zh);
+                    app.reader_knowledge_ko = Some(know_ko);
+                    app.lib_word_counts_zh = Some(counts_zh);
+                    app.lib_word_counts_ko = Some(counts_ko);
+                    app.user_names = fresh_names;
+                    crate::reader_state::invalidate_word_mark_cache();
+                    app.lib_stats_loading = false;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    pub fn trigger_book_analysis(&mut self, cx: &mut Context<Self>) {
+        let Some(open) = self.store.open_book.clone() else {
+            return;
+        };
+        self.book_analysis_gen = self.book_analysis_gen.wrapping_add(1);
+        let run_gen = self.book_analysis_gen;
+        self.book_analyzing = true;
+        self.full_analysis = None;
+
+        let id = open.id;
+        let path = open.path;
+        let settings = self.store.settings.clone();
+        let known_settings = self.store.known.clone();
+
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move { analyze_book_full(id, &path, &settings, &known_settings) })
+                .await;
+
+            let _ = this.update(cx, |app, cx| {
+                if app.book_analysis_gen == run_gen {
+                    app.book_analyzing = false;
+                    match result {
+                        Ok(full) => {
+                            if app.book_word_counts.is_none() {
+                                let mut wc = crate::dict_popup::WordCounts::default();
+                                let pairs: Vec<(String, u32)> = full
+                                    .report
+                                    .word_freq
+                                    .iter()
+                                    .map(|(w, n)| (w.clone(), *n))
+                                    .collect();
+                                wc.add(&pairs);
+                                app.book_word_counts = Some(std::sync::Arc::new(wc));
+                            }
+                            app.full_analysis = Some(full);
+                        }
+                        Err(e) => {
+                            app.push_toast(format!("Analysis failed: {e}"), cx);
+                        }
+                    }
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    pub fn step_reading_period(&mut self, dir: i32, cx: &mut Context<Self>) {
+        let anchor = self.reading_anchor_day.unwrap_or(self.store.summary.today);
+        let (y, m, _) = rs::civil(anchor as i64);
+        let next = match self.reading_unit {
+            ReadingUnit::All => anchor,
+            ReadingUnit::Day => anchor + dir,
+            ReadingUnit::Week => anchor + 7 * dir,
+            ReadingUnit::Month => {
+                let total_m = m as i64 - 1 + dir as i64;
+                let ny = y + total_m.div_euclid(12);
+                let nm = total_m.rem_euclid(12) + 1;
+                rs::days_from_civil(ny, nm, 1) as i32
+            }
+            ReadingUnit::Year => rs::days_from_civil(y + dir as i64, 1, 1) as i32,
+        };
+        self.reading_anchor_day = Some(next);
+        cx.notify();
+    }
+
+    pub fn mark_word_known(&mut self, word: &str, cx: &mut Context<Self>) {
+        let is_ko = if self.route == Route::Reader {
+            self.store.open_book.as_ref().is_some_and(|b| b.korean)
+        } else {
+            self.library_korean
+        };
+        if is_ko {
+            if !self.store.known.korean.marked.iter().any(|w| w == word) {
+                self.store.known.korean.marked.push(word.to_owned());
+            }
+            self.store.known.korean.unknown.retain(|w| w != word);
+        } else {
+            self.store
+                .known
+                .set_known_by_hand(word, true, self.fold_trad_simp);
+        }
+        let _ = self.store.known.save();
+        if let Some(k_arc) = if is_ko {
+            self.reader_knowledge_ko.as_mut()
+        } else {
+            self.reader_knowledge_zh.as_mut()
+        } {
+            std::sync::Arc::make_mut(k_arc).add_listed([word], "Known".to_owned());
+        }
+        if let Some(a) = &mut self.full_analysis {
+            std::sync::Arc::make_mut(&mut a.knowledge).add_listed([word], "Known".to_owned());
+        }
+        crate::reader_state::invalidate_word_mark_cache();
+        self.trigger_library_recompute(cx);
+        if self.full_analysis.is_some() {
+            self.trigger_book_analysis(cx);
+        }
+        self.push_toast(format!("Marked “{word}” known"), cx);
+    }
+
+    pub fn add_user_name(&mut self, word: &str, cx: &mut Context<Self>) {
+        let (mut words, _) = hanstat::load_user_dict();
+        if !words.iter().any(|w| w == word) {
+            words.push(word.to_owned());
+            let _ = hanstat::save_user_dict(&words);
+        }
+        self.user_names.insert(word.to_owned());
+        crate::reader_state::invalidate_word_mark_cache();
+        if let Some(a) = &mut self.full_analysis {
+            a.suggestions.retain(|c| c.word != word);
+        }
+        self.push_toast(format!("Added “{word}” to Names & terms"), cx);
+    }
+
+    pub fn toggle_book_section(&mut self, idx: usize, cx: &mut Context<Self>) {
+        if let Some(a) = &mut self.full_analysis
+            && let Some(slot) = a.included.get_mut(idx)
+        {
+            *slot = !*slot;
+            rebuild_book_report(a, self.store.settings.skip_hapax);
+            cx.notify();
+        }
+    }
+
+    pub fn export_book_report_png(&mut self, cx: &mut Context<Self>) {
+        let Some(a) = &self.full_analysis else {
+            return;
+        };
+        let title = a
+            .report
+            .title
+            .clone()
+            .or_else(|| self.store.open_book.as_ref().map(|b| b.title.clone()))
+            .unwrap_or_else(|| "Book Analysis".to_owned());
+        let default_name = format!("{title}-analysis.png");
+        let Some(path) = rfd::FileDialog::new()
+            .set_file_name(&default_name)
+            .add_filter("PNG Image", &["png"])
+            .save_file()
+        else {
+            return;
+        };
+
+        let cov = a.report.anki.as_ref();
+        let diff_label = cov.map(|k| k.difficulty.label()).unwrap_or("Unrated");
+        let known_pct = cov.map(|k| k.running_words.percent()).unwrap_or(0.0);
+        let mut counts = [0u64; 6];
+        if let Some(cov) = cov {
+            for ((_, c), st) in a.report.word_freq.iter().zip(cov.word_status.iter()) {
+                let idx = match st {
+                    Status::Mature => 0,
+                    Status::Young => 1,
+                    Status::Listed => 2,
+                    Status::Learning => 3,
+                    Status::New => 4,
+                    Status::NotInAnki => 5,
+                };
+                counts[idx] += *c as u64;
+            }
+        } else {
+            counts[5] = a.report.words_total;
+        }
+        let th = self.theme();
+        let seg_colors = if th.dark {
+            [0xa6e3a1, 0x94e2d5, 0x89b4fa, 0xf9e2af, 0xfab387, 0x585b70]
+        } else {
+            [0x40a02b, 0x179299, 0x1e66f5, 0xdf8e1d, 0xfe640b, 0xacb0be]
+        };
+        let segments: Vec<(f32, u32)> = counts
+            .iter()
+            .zip(seg_colors.iter())
+            .map(|(&c, &rgb)| (c as f32, rgb))
+            .collect();
+
+        let target_98 = (a.report.words_total as f64 * 0.98).ceil() as u64;
+        let mut acc_98 = 0u64;
+        let mut words_98 = 0u64;
+        for &(_, c) in &a.report.word_freq {
+            acc_98 += c as u64;
+            words_98 += 1;
+            if acc_98 >= target_98 {
+                break;
+            }
+        }
+
+        match save_book_report_png(
+            &path,
+            &title,
+            diff_label,
+            known_pct,
+            a.report.words_total,
+            a.report.words_unique as u64,
+            a.report.han_unique as u64,
+            words_98,
+            &segments,
+            &th,
+        ) {
+            Ok(()) => self.push_toast(format!("Saved PNG report to {}", path.display()), cx),
+            Err(e) => self.push_toast(e, cx),
+        }
+    }
+
+    pub fn open_quote_modal(
+        &mut self,
+        quote: String,
+        book_title: String,
+        chapter_label: String,
+        cx: &mut Context<Self>,
+    ) {
+        self.close_all_popups();
+        self.quote_text = quote;
+        self.quote_book_title = book_title.clone();
+        self.quote_chapter_label = chapter_label;
+        self.quote_title_input
+            .update(cx, |i, _| i.value = book_title);
+        self.quote_author_input.update(cx, |i, _| i.value.clear());
+        let today = jiff::Zoned::now().strftime("%Y-%m-%d").to_string();
+        self.quote_date_input.update(cx, |i, _| i.value = today);
+        self.quote_theme_id = self.reader_theme_id.clone();
+        self.quote_preview = None;
+        self.quote_preview_key.clear();
+        self.active_modal = Some(ActiveModal::QuoteCard);
+        self.modal_epoch += 1;
+        cx.notify();
+    }
+
+    pub fn quote_options(&self, cx: &Context<Self>) -> QuoteOptions {
+        QuoteOptions {
+            vertical: self.quote_vertical,
+            author: self.quote_author_input.read(cx).value.trim().to_owned(),
+            date: self.quote_date_input.read(cx).value.trim().to_owned(),
+            use_sans: self.quote_use_sans,
+        }
+    }
+
+    pub fn save_quote_card_dialog(&mut self, cx: &mut Context<Self>) {
+        let default_name = format!("{}-quote.png", self.quote_book_title);
+        if let Some(path) = rfd::FileDialog::new()
+            .set_file_name(&default_name)
+            .add_filter("PNG Image", &["png"])
+            .save_file()
+        {
+            let rth = crate::theme::resolve_reader_theme(&self.quote_theme_id, &self.custom_themes);
+            let opts = self.quote_options(cx);
+            match save_quote_card_png(
+                &path,
+                &self.quote_text,
+                &self.quote_book_title,
+                &self.quote_chapter_label,
+                self.quote_aspect,
+                &opts,
+                &rth,
+            ) {
+                Ok(()) => self.push_toast(format!("Saved quote card to {}", path.display()), cx),
+                Err(e) => self.push_toast(e, cx),
+            }
+        }
+    }
+
+    pub fn open_sync_modal(&mut self, tab: SyncTab, cx: &mut Context<Self>) {
+        self.open_menu = None;
+        self.sync_tab = tab;
+        if self.lan_server.is_none() && self.lan_error.is_none() {
+            match LanSyncServer::start() {
+                Ok(srv) => self.lan_server = Some(srv),
+                Err(e) => self.lan_error = Some(e),
+            }
+        }
+        self.active_modal = Some(ActiveModal::Sync);
+        self.modal_epoch += 1;
+        cx.notify();
+    }
+
+    pub fn connect_dropbox_pkce(&mut self, cx: &mut Context<Self>) {
+        match start_dropbox_pkce_oauth() {
+            Ok((url, rx)) => {
+                cx.open_url(&url);
+                self.dropbox_status = Some("Waiting for Dropbox browser authorization…".to_owned());
+                self.push_toast("Opened Dropbox PKCE authorization in your browser", cx);
+                cx.spawn(async move |this, cx| {
+                    let res = cx
+                        .background_executor()
+                        .spawn(async move {
+                            rx.recv()
+                                .unwrap_or_else(|_| Err("Dropbox OAuth listener closed".to_owned()))
+                        })
+                        .await;
+                    let _ = this.update(cx, |app, cx| {
+                        match res {
+                            Ok(msg) => {
+                                app.dropbox_status = Some(msg.clone());
+                                app.push_toast(msg, cx);
+                            }
+                            Err(e) => {
+                                app.dropbox_status = Some(e.clone());
+                                app.push_toast(e, cx);
+                            }
+                        }
+                        cx.notify();
+                    });
+                })
+                .detach();
+            }
+            Err(e) => {
+                self.dropbox_status = Some(e.clone());
+                self.push_toast(e, cx);
+            }
+        }
+    }
+
+    pub fn load_duchinese_catalogue(&mut self, cx: &mut Context<Self>) {
+        if self.du_loading {
+            return;
+        }
+        self.du_loading = true;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move { fetch_duchinese_catalogue() })
+                .await;
+            let _ = this.update(cx, |app, cx| {
+                app.du_loading = false;
+                match res {
+                    Ok(list) => {
+                        app.push_toast(format!("Loaded {} DuChinese titles", list.len()), cx);
+                        app.du_entries = list;
+                    }
+                    Err(e) => app.push_toast(e, cx),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn load_slow_chinese_catalogue(&mut self, cx: &mut Context<Self>) {
+        if self.slow_loading {
+            return;
+        }
+        self.slow_loading = true;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move { fetch_slow_chinese_catalogue() })
+                .await;
+            let _ = this.update(cx, |app, cx| {
+                app.slow_loading = false;
+                match res {
+                    Ok(list) => {
+                        app.push_toast(format!("Loaded {} Slow Chinese episodes", list.len()), cx);
+                        app.slow_episodes = list;
+                    }
+                    Err(e) => app.push_toast(e, cx),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn import_slow_chinese_ep(&mut self, ep: SlowEpisode, cx: &mut Context<Self>) {
+        let with_audio = !self.slow_transcript_only;
+        self.push_toast(
+            format!(
+                "Downloading “{}”{}…",
+                ep.title,
+                if with_audio {
+                    " (with audio)"
+                } else {
+                    " (transcript)"
+                }
+            ),
+            cx,
+        );
+        cx.spawn(async move |this, cx| {
+            let title = ep.title.clone();
+            let res = cx
+                .background_executor()
+                .spawn(async move { download_slow_chinese_episode_opts(&ep, with_audio) })
+                .await;
+            let _ = this.update(cx, |app, cx| match res {
+                Ok(path) => {
+                    app.active_modal = None;
+                    match app.store.open_book_from_path(&path, None, Some(&title)) {
+                        Ok(()) => {
+                            app.navigate(Route::Reader, cx);
+                            app.push_toast(format!("Imported “{title}”"), cx);
+                        }
+                        Err(e) => app.push_toast(e, cx),
+                    }
+                }
+                Err(e) => app.push_toast(e, cx),
+            });
+        })
+        .detach();
+    }
+
+    pub fn sign_in_duchinese_email(&mut self, cx: &mut Context<Self>) {
+        let email = self.du_email_input.read(cx).value.trim().to_owned();
+        let pass = self.du_password_input.read(cx).value.clone();
+        if email.is_empty() || pass.is_empty() {
+            self.push_toast("Enter both DuChinese email and password", cx);
+            return;
+        }
+        self.push_toast("Signing in to DuChinese…", cx);
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move { duchinese_sign_in(&email, &pass) })
+                .await;
+            let _ = this.update(cx, |app, cx| match res {
+                Ok(msg) => {
+                    app.du_show_signin = false;
+                    app.push_toast(msg, cx);
+                    app.load_duchinese_catalogue(cx);
+                }
+                Err(e) => app.push_toast(format!("DuChinese sign-in failed: {e}"), cx),
+            });
+        })
+        .detach();
+    }
+
+    pub fn sign_in_duchinese_cookie(&mut self, cx: &mut Context<Self>) {
+        let raw = self.du_cookie_input.read(cx).value.trim().to_owned();
+        if raw.is_empty() {
+            self.push_toast("Paste a DuChinese Cookie header first", cx);
+            return;
+        }
+        self.push_toast("Verifying DuChinese session cookie…", cx);
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move { duchinese_sign_in_cookie(&raw) })
+                .await;
+            let _ = this.update(cx, |app, cx| match res {
+                Ok(msg) => {
+                    app.du_show_signin = false;
+                    app.push_toast(msg, cx);
+                    app.load_duchinese_catalogue(cx);
+                }
+                Err(e) => app.push_toast(e, cx),
+            });
+        })
+        .detach();
+    }
+
+    pub fn sign_out_duchinese(&mut self, cx: &mut Context<Self>) {
+        match duchinese_sign_out() {
+            Ok(()) => {
+                self.push_toast("Signed out of DuChinese", cx);
+                cx.notify();
+            }
+            Err(e) => self.push_toast(format!("Sign-out failed: {e}"), cx),
+        }
+    }
+
+    pub fn import_duchinese_entry(&mut self, entry: DuEntry, cx: &mut Context<Self>) {
+        let trad = self.du_traditional;
+        let trans = self.du_translations;
+        let audio = self.du_with_audio;
+        let title = entry.title.clone();
+        self.push_toast(format!("Building DuChinese EPUB for “{title}”…"), cx);
+        cx.spawn(async move |this, cx| {
+            let course = entry.course;
+            let res = cx
+                .background_executor()
+                .spawn(async move { import_duchinese_course(&course, trad, trans, audio) })
+                .await;
+            let _ = this.update(cx, |app, cx| match res {
+                Ok(path) => {
+                    app.active_modal = None;
+                    match app.store.open_book_from_path(&path, None, Some(&title)) {
+                        Ok(()) => {
+                            app.navigate(Route::Reader, cx);
+                            app.push_toast(format!("Imported DuChinese “{title}”"), cx);
+                        }
+                        Err(e) => app.push_toast(e, cx),
+                    }
+                }
+                Err(e) => app.push_toast(e, cx),
+            });
+        })
+        .detach();
+    }
+
+    pub fn disconnect_dropbox_ui(&mut self, cx: &mut Context<Self>) {
+        match disconnect_dropbox() {
+            Ok(()) => {
+                self.dropbox_status = Some("Disconnected from Dropbox".to_owned());
+                self.push_toast("Dropbox disconnected", cx);
+                cx.notify();
+            }
+            Err(e) => self.push_toast(format!("Disconnect failed: {e}"), cx),
+        }
+    }
+
+    pub fn refresh_lan_qr(&mut self, cx: &mut Context<Self>) {
+        if let Some(srv) = &mut self.lan_server {
+            match srv.refresh_pairing() {
+                Ok(()) => {
+                    self.push_toast("Generated fresh LAN pairing QR code", cx);
+                    cx.notify();
+                }
+                Err(e) => self.push_toast(format!("Refresh failed: {e}"), cx),
+            }
+        }
+    }
+
+    pub fn forget_lan_peer(&mut self, peer_id: String, cx: &mut Context<Self>) {
+        if let Some(srv) = &mut self.lan_server {
+            match srv.forget_peer(&peer_id) {
+                Ok(()) => {
+                    self.push_toast("Removed paired Android device", cx);
+                    cx.notify();
+                }
+                Err(e) => self.push_toast(format!("Forget failed: {e}"), cx),
+            }
+        }
+    }
+
+    pub fn update_lan_peer_prefs(
+        &mut self,
+        peer_id: String,
+        prefs: hanstat_reading_core::lan::PeerSyncPrefs,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(srv) = &self.lan_server {
+            if let Err(e) = srv.set_peer_prefs(&peer_id, prefs) {
+                self.push_toast(format!("Could not save sync preference: {e}"), cx);
+            } else {
+                cx.notify();
+            }
+        }
+    }
+
+    pub fn import_duru_book(&mut self, ed: DuruEdition, cx: &mut Context<Self>) {
+        self.push_toast(format!("Downloading “{}”…", ed.title), cx);
+        cx.spawn(async move |this, cx| {
+            let title = ed.title.to_owned();
+            let res = cx
+                .background_executor()
+                .spawn(async move { download_duru_edition(&ed) })
+                .await;
+            let _ = this.update(cx, |app, cx| match res {
+                Ok(path) => {
+                    app.active_modal = None;
+                    match app.store.open_book_from_path(&path, None, Some(&title)) {
+                        Ok(()) => {
+                            app.navigate(Route::Reader, cx);
+                            app.push_toast(format!("Downloaded “{title}”"), cx);
+                        }
+                        Err(e) => app.push_toast(e, cx),
+                    }
+                }
+                Err(e) => app.push_toast(e, cx),
+            });
+        })
+        .detach();
+    }
+
+    pub fn lookup_jjwxc_input(&mut self, cx: &mut Context<Self>) {
+        let raw = self.jj_input.read(cx).value.clone();
+        let Some(id) = parse_jjwxc_novel_id(&raw) else {
+            self.push_toast(
+                "Enter a JJWXC novel ID or URL (e.g. onebook.php?novelid=…)",
+                cx,
+            );
+            return;
+        };
+        self.jj_loading = true;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move { fetch_jjwxc_novel(&id) })
+                .await;
+            let _ = this.update(cx, |app, cx| {
+                app.jj_loading = false;
+                match res {
+                    Ok(novel) => {
+                        app.push_toast(format!("Found “{}”", novel.title), cx);
+                        app.jj_novel = Some(novel);
+                    }
+                    Err(e) => app.push_toast(e, cx),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn download_jjwxc_free(&mut self, cx: &mut Context<Self>) {
+        let Some(novel) = self.jj_novel.clone() else {
+            return;
+        };
+        let selected: Vec<u32> = self.jj_selected_chapters.iter().copied().collect();
+        let notes = self.jj_include_notes;
+        self.push_toast(format!("Downloading chapters of “{}”…", novel.title), cx);
+        cx.spawn(async move |this, cx| {
+            let title = novel.title.clone();
+            let res = cx
+                .background_executor()
+                .spawn(async move { download_jjwxc_free_chapters(&novel, &selected, notes) })
+                .await;
+            let _ = this.update(cx, |app, cx| match res {
+                Ok(path) => {
+                    app.active_modal = None;
+                    match app.store.open_book_from_path(&path, None, Some(&title)) {
+                        Ok(()) => {
+                            app.navigate(Route::Reader, cx);
+                            app.push_toast(format!("Downloaded “{title}”"), cx);
+                        }
+                        Err(e) => app.push_toast(e, cx),
+                    }
+                }
+                Err(e) => app.push_toast(e, cx),
+            });
+        })
+        .detach();
+    }
+
+    pub fn launch_jjwxc_vip_signin(&mut self, cx: &mut Context<Self>) {
+        self.push_toast("Opening JJWXC sign-in window…", cx);
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move { crate::catalogues_backend::open_jjwxc_signin_webview() })
+                .await;
+            let _ = this.update(cx, |app, cx| match res {
+                Ok(msg) => app.push_toast(msg, cx),
+                Err(e) => app.push_toast(format!("JJWXC sign-in: {e}"), cx),
+            });
+        })
+        .detach();
+    }
+
+    pub fn import_duru_batch(&mut self, cx: &mut Context<Self>) {
+        let ids: HashSet<u16> = self.duru_selected.clone();
+        if ids.is_empty() {
+            return;
+        }
+        let editions: Vec<DuruEdition> = crate::catalogues_backend::duru_catalogue()
+            .into_iter()
+            .filter(|e| ids.contains(&e.id))
+            .collect();
+        let count = editions.len();
+        self.duru_selected.clear();
+        self.push_toast(format!("Downloading {count} 두루책방 books…"), cx);
+        cx.spawn(async move |this, cx| {
+            let results = cx
+                .background_executor()
+                .spawn(async move {
+                    let mut paths = Vec::new();
+                    for ed in editions {
+                        if let Ok(p) = download_duru_edition(&ed) {
+                            paths.push((ed.title.to_owned(), p));
+                        }
+                    }
+                    paths
+                })
+                .await;
+            let _ = this.update(cx, |app, cx| {
+                let mut added = 0usize;
+                for (title, path) in results {
+                    if app
+                        .store
+                        .open_book_from_path(&path, None, Some(&title))
+                        .is_ok()
+                    {
+                        added += 1;
+                    }
+                }
+                app.trigger_library_recompute(cx);
+                app.push_toast(format!("Downloaded & added {added} 두루책방 books"), cx);
+            });
+        })
+        .detach();
+    }
+
+    pub fn sync_dropbox_now(&mut self, cx: &mut Context<Self>) {
+        if self.dropbox_syncing {
+            return;
+        }
+        self.dropbox_syncing = true;
+        self.dropbox_status = Some("Syncing with Dropbox…".to_owned());
+        let books: Vec<(String, String, std::path::PathBuf)> = self
+            .store
+            .books
+            .iter()
+            .map(|b| (b.id.clone(), b.title.clone(), b.path.clone()))
+            .collect();
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move { sync_dropbox_now_blocking(&books) })
+                .await;
+            let _ = this.update(cx, |app, cx| {
+                app.dropbox_syncing = false;
+                match res {
+                    Ok((summary, conflicts)) => {
+                        app.dropbox_status = Some(summary.clone());
+                        app.sync_conflicts = conflicts;
+                        app.store.refresh_reading_summary();
+                        app.push_toast(summary, cx);
+                    }
+                    Err(e) => {
+                        app.dropbox_status = Some(e.clone());
+                        app.push_toast(e, cx);
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn resolve_sync_conflict(
+        &mut self,
+        book_id: String,
+        use_remote: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(pos) = self
+            .sync_conflicts
+            .iter()
+            .position(|c| c.book_id == book_id)
+        else {
+            return;
+        };
+        let conflict = self.sync_conflicts.remove(pos);
+        let res = if use_remote {
+            resolve_conflict_use_remote(&conflict.book_id, conflict.remote_place)
+        } else {
+            resolve_conflict_keep_desktop(&conflict.book_id, &conflict.remote_place.revision)
+        };
+        match res {
+            Ok(()) => {
+                self.store.refresh_reading_summary();
+                self.push_toast(
+                    if use_remote {
+                        format!("Applied phone/cloud position for “{}”", conflict.title)
+                    } else {
+                        format!("Kept desktop position for “{}”", conflict.title)
+                    },
+                    cx,
+                );
+            }
+            Err(e) => self.push_toast(format!("Resolve failed: {e}"), cx),
+        }
+    }
+
+    pub fn open_catalogue_modal(&mut self, tab: CatalogueTab, cx: &mut Context<Self>) {
+        self.open_menu = None;
+        self.catalogue_tab = tab;
+        self.active_modal = Some(ActiveModal::Catalogues);
+        self.modal_epoch += 1;
+        if tab == CatalogueTab::DuChinese && self.du_entries.is_empty() {
+            self.load_duchinese_catalogue(cx);
+        } else if tab == CatalogueTab::SlowChinese && self.slow_episodes.is_empty() {
+            self.load_slow_chinese_catalogue(cx);
+        }
+        cx.notify();
+    }
+
+    pub fn open_whats_new(&mut self, cx: &mut Context<Self>) {
+        self.open_menu = None;
+        self.active_modal = Some(ActiveModal::WhatsNew);
+        self.modal_epoch += 1;
+        cx.notify();
+    }
+
+    pub fn save_reader_prefs(&mut self) {
+        self.reader_prefs.theme = self.reader_theme_id.clone();
+        self.reader_prefs.size = self.reader_font_size;
+        self.reader_prefs.line_spacing = self.reader_line_height;
+        self.reader_prefs.spread = matches!(self.reader_layout, ReaderLayoutMode::TwoPageSpread);
+        self.reader_prefs.vertical = matches!(self.reader_layout, ReaderLayoutMode::Vertical);
+        let vm = match self.reader_layout {
+            ReaderLayoutMode::ContinuousScroll => "Scroll",
+            ReaderLayoutMode::VisualNovel => "VisualNovel",
+            _ => "Pages",
+        };
+        self.reader_prefs.extra.insert(
+            "view_mode".to_owned(),
+            serde_json::Value::String(vm.to_owned()),
+        );
+        let marks_mode = match self.reader_word_highlights {
+            WordHighlightMode::Off => "Off",
+            WordHighlightMode::UnknownOnly => "Unknown",
+            WordHighlightMode::ByAnkiStatus => "Anki",
+        };
+        let marks_obj = self
+            .reader_prefs
+            .extra
+            .entry("marks".to_owned())
+            .or_insert_with(|| serde_json::Value::Object(serde_json::Map::new()));
+        if let serde_json::Value::Object(map) = marks_obj {
+            map.insert(
+                "mode".to_owned(),
+                serde_json::Value::String(marks_mode.to_owned()),
+            );
+        }
+        self.reader_prefs.bottom_bar = self.bottom_bar;
+        self.reader_prefs.save();
+    }
+
+    pub fn import_hbook_dialog(&mut self, cx: &mut Context<Self>) {
+        let Some(path) = rfd::FileDialog::new()
+            .add_filter("夜读 Audio Package (.hbook)", &["hbook", "zip"])
+            .pick_file()
+        else {
+            return;
+        };
+        let Ok(file) = std::fs::File::open(&path) else {
+            self.push_toast("Cannot open selected .hbook file", cx);
+            return;
+        };
+        let Ok(mut archive) = zip::ZipArchive::new(file) else {
+            self.push_toast("Not a valid .hbook archive", cx);
+            return;
+        };
+
+        // Read canonical `.hbook` manifest.json if present (real packages store book bytes at `"book"`).
+        let manifest: Option<serde_json::Value> =
+            archive.by_name("manifest.json").ok().and_then(|mut entry| {
+                let mut raw = String::new();
+                std::io::Read::read_to_string(&mut entry, &mut raw).ok()?;
+                serde_json::from_str(&raw).ok()
+            });
+        let manifest_book_id = manifest
+            .as_ref()
+            .and_then(|m| m.get("book_id"))
+            .and_then(|v| v.as_str())
+            .map(str::to_owned);
+        let manifest_filename = manifest
+            .as_ref()
+            .and_then(|m| m.get("filename"))
+            .and_then(|v| v.as_str())
+            .map(str::to_owned);
+
+        let mut book_bytes = Vec::new();
+        if let Ok(mut entry) = archive.by_name("book") {
+            let _ = std::io::Read::read_to_end(&mut entry, &mut book_bytes);
+        }
+        if book_bytes.is_empty() {
+            for i in 0..archive.len() {
+                if let Ok(mut entry) = archive.by_index(i)
+                    && entry
+                        .name()
+                        .is_ok_and(|n| n.to_ascii_lowercase().ends_with(".epub"))
+                {
+                    let _ = std::io::Read::read_to_end(&mut entry, &mut book_bytes);
+                    break;
+                }
+            }
+        }
+        if book_bytes.is_empty() {
+            self.push_toast("No book file found inside .hbook package", cx);
+            return;
+        }
+
+        // Extract cached read-aloud audio clips (`*.opus`, `*.mp3`, `imported-voice.json`, `native/`)
+        // into the canonical TTS cache folder for `book_id` so imported narration works immediately.
+        let mut extracted_clips = 0usize;
+        if let Some(ref bid) = manifest_book_id
+            && !bid.is_empty()
+            && bid.chars().all(|c| c.is_ascii_hexdigit())
+        {
+            let tts_dir = hanstat::models::cache_dir().join("tts").join(bid);
+            let _ = std::fs::create_dir_all(&tts_dir);
+            for i in 0..archive.len() {
+                let Ok(mut entry) = archive.by_index(i) else {
+                    continue;
+                };
+                let Ok(name) = entry.name() else {
+                    continue;
+                };
+                let name = name.into_owned();
+                if name.contains("..") || name.starts_with('/') || name.starts_with('\\') {
+                    continue;
+                }
+                let is_audio = name.ends_with(".opus")
+                    || name.ends_with(".mp3")
+                    || name == "imported-voice.json"
+                    || name.starts_with("native/");
+                if is_audio {
+                    let target = tts_dir.join(&name);
+                    if let Some(parent) = target.parent() {
+                        let _ = std::fs::create_dir_all(parent);
+                    }
+                    let mut buf = Vec::new();
+                    if std::io::Read::read_to_end(&mut entry, &mut buf).is_ok()
+                        && std::fs::write(&target, &buf).is_ok()
+                    {
+                        extracted_clips += 1;
+                    }
+                }
+            }
+        }
+
+        let stem = path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("imported");
+        let file_name = manifest_filename
+            .filter(|n| !n.contains(['/', '\\']) && !n.is_empty())
+            .unwrap_or_else(|| format!("{stem}.epub"));
+        let dest_dir = hanstat::models::app_dir().join("books");
+        let _ = std::fs::create_dir_all(&dest_dir);
+        let dest = dest_dir.join(&file_name);
+        if let Err(e) = std::fs::write(&dest, &book_bytes) {
+            self.push_toast(format!("Failed extracting .hbook: {e}"), cx);
+            return;
+        }
+        self.active_modal = None;
+        match self.store.open_book_from_path(&dest, None, Some(stem)) {
+            Ok(()) => {
+                self.navigate(Route::Reader, cx);
+                let msg = if extracted_clips > 0 {
+                    format!("Imported .hbook “{stem}” with {extracted_clips} audio files")
+                } else {
+                    format!("Imported .hbook “{stem}”")
+                };
+                self.push_toast(msg, cx);
+            }
+            Err(e) => self.push_toast(e, cx),
+        }
+    }
+
+    pub fn export_book_words_csv(&mut self, cx: &mut Context<Self>) {
+        let Some(a) = &self.full_analysis else {
+            return;
+        };
+        let default_name = format!("{}-words.csv", a.report.title.as_deref().unwrap_or("book"));
+        if let Some(path) = rfd::FileDialog::new()
+            .set_file_name(&default_name)
+            .add_filter("CSV", &["csv"])
+            .save_file()
+        {
+            let csv = hanstat::analyze::freq_csv(&a.report.word_freq, "word");
+            match std::fs::write(&path, csv) {
+                Ok(()) => self.push_toast(format!("Saved {}", path.display()), cx),
+                Err(e) => self.push_toast(format!("Export failed: {e}"), cx),
+            }
+        }
+    }
+
+    pub fn export_book_chars_csv(&mut self, cx: &mut Context<Self>) {
+        let Some(a) = &self.full_analysis else {
+            return;
+        };
+        let default_name = format!("{}-chars.csv", a.report.title.as_deref().unwrap_or("book"));
+        if let Some(path) = rfd::FileDialog::new()
+            .set_file_name(&default_name)
+            .add_filter("CSV", &["csv"])
+            .save_file()
+        {
+            let pairs: Vec<(String, u32)> = a
+                .report
+                .char_freq
+                .iter()
+                .map(|(c, n)| (c.to_string(), *n))
+                .collect();
+            let csv = hanstat::analyze::freq_csv(&pairs, "char");
+            match std::fs::write(&path, csv) {
+                Ok(()) => self.push_toast(format!("Saved {}", path.display()), cx),
+                Err(e) => self.push_toast(format!("Export failed: {e}"), cx),
+            }
+        }
+    }
+
+    pub fn export_book_json(&mut self, cx: &mut Context<Self>) {
+        let Some(a) = &self.full_analysis else {
+            return;
+        };
+        let default_name = format!(
+            "{}-report.json",
+            a.report.title.as_deref().unwrap_or("book")
+        );
+        if let Some(path) = rfd::FileDialog::new()
+            .set_file_name(&default_name)
+            .add_filter("JSON", &["json"])
+            .save_file()
+        {
+            match serde_json::to_string_pretty(&a.report) {
+                Ok(json) => match std::fs::write(&path, json) {
+                    Ok(()) => self.push_toast(format!("Saved {}", path.display()), cx),
+                    Err(e) => self.push_toast(format!("Export failed: {e}"), cx),
+                },
+                Err(e) => self.push_toast(format!("Serialize failed: {e}"), cx),
+            }
+        }
+    }
+
+    pub fn export_book_unknown_txt(&mut self, cx: &mut Context<Self>) {
+        let Some(a) = &self.full_analysis else {
+            return;
+        };
+        let default_name = format!(
+            "{}-unknown-words.txt",
+            a.report.title.as_deref().unwrap_or("book")
+        );
+        let words: Vec<&str> = a
+            .report
+            .word_freq
+            .iter()
+            .filter(|(w, _)| !a.knowledge.word(w).is_known())
+            .map(|(w, _)| w.as_str())
+            .collect();
+        if let Some(path) = rfd::FileDialog::new()
+            .set_file_name(&default_name)
+            .add_filter("Text file", &["txt"])
+            .save_file()
+        {
+            match std::fs::write(&path, words.join("\n")) {
+                Ok(()) => self.push_toast(format!("Exported {} unknown words", words.len()), cx),
+                Err(e) => self.push_toast(format!("Export failed: {e}"), cx),
+            }
+        }
+    }
+
+    pub fn copy_book_unique_words(&mut self, cx: &mut Context<Self>) {
+        let Some(a) = &self.full_analysis else {
+            return;
+        };
+        let words: Vec<&str> = a.report.word_freq.iter().map(|(w, _)| w.as_str()).collect();
+        let n = words.len();
+        cx.write_to_clipboard(gpui::ClipboardItem::new_string(words.join("\n")));
+        self.push_toast(format!("Copied {n} unique words to clipboard"), cx);
+    }
+
+    pub fn mark_word_unknown(&mut self, word: &str, korean: bool, cx: &mut Context<Self>) {
+        if korean {
+            self.store.known.korean.marked.retain(|w| w != word);
+            if !self.store.known.korean.unknown.iter().any(|w| w == word) {
+                self.store.known.korean.unknown.push(word.to_owned());
+            }
+        } else {
+            self.store.known.marked.retain(|w| w != word);
+            if !self.store.known.unknown.iter().any(|w| w == word) {
+                self.store.known.unknown.push(word.to_owned());
+            }
+        }
+        let _ = self.store.known.save();
+        let folded = if korean {
+            word.to_owned()
+        } else {
+            hanstat::script::fold_t2s(word)
+        };
+        if let Some(k_arc) = if korean {
+            self.reader_knowledge_ko.as_mut()
+        } else {
+            self.reader_knowledge_zh.as_mut()
+        } {
+            let k = std::sync::Arc::make_mut(k_arc);
+            k.words.remove(word);
+            k.words.remove(&folded);
+        }
+        if let Some(a) = &mut self.full_analysis {
+            let k = std::sync::Arc::make_mut(&mut a.knowledge);
+            k.words.remove(word);
+            k.words.remove(&folded);
+        }
+        crate::reader_state::invalidate_word_mark_cache();
+        self.trigger_library_recompute(cx);
+        self.push_toast(format!("Marked “{word}” unknown"), cx);
+    }
+
+    pub fn force_word_name(&mut self, word: &str, korean: bool, cx: &mut Context<Self>) {
+        let w = word.trim();
+        if w.is_empty() {
+            return;
+        }
+        if korean {
+            if !self.store.known.korean.names.iter().any(|x| x == w) {
+                self.store.known.korean.names.push(w.to_owned());
+                let _ = self.store.known.save();
+            }
+        } else {
+            let (mut words, _) = hanstat::load_user_dict();
+            if !words.iter().any(|x| x == w) {
+                words.push(w.to_owned());
+                let _ = hanstat::save_user_dict(&words);
+            }
+        }
+        self.user_names.insert(w.to_owned());
+        crate::reader_state::invalidate_word_mark_cache();
+        self.trigger_library_recompute(cx);
+        self.push_toast(format!("Added “{w}” as a name/term"), cx);
+    }
+
+    pub fn hide_book_from_recent(&mut self, book_id: &str, cx: &mut Context<Self>) {
+        rs::update_meta(|st| {
+            st.hidden_recent.insert(book_id.to_owned());
+        });
+        let _ = rs::save();
+        self.store.refresh_reading_summary();
+        self.push_toast("Removed from Recently read", cx);
+    }
+
+    pub fn export_study_list_txt(
+        &mut self,
+        book_title: &str,
+        words: &[String],
+        cx: &mut Context<Self>,
+    ) {
+        let default_name = format!("{book_title}-study-list.txt");
+        if let Some(path) = rfd::FileDialog::new()
+            .set_file_name(&default_name)
+            .add_filter("Text file", &["txt"])
+            .save_file()
+        {
+            match std::fs::write(&path, words.join("\n")) {
+                Ok(()) => self.push_toast(format!("Saved {} study words", words.len()), cx),
+                Err(e) => self.push_toast(format!("Save failed: {e}"), cx),
+            }
+        }
+    }
+
+    pub fn theme(&self) -> YeduTheme {
+        YeduTheme::for_dark(self.dark_mode).with_scale(self.store.settings.text_scale())
+    }
+
+    pub fn flush_reading_session(&mut self) {
+        let secs = self.reader_timer.active_secs;
+        let chars = self.reader_timer.chars_read;
+        if secs < 5.0 && chars == 0 {
+            return;
+        }
+        let Some(open) = &self.store.open_book else {
+            return;
+        };
+        let book_id = open.id.clone();
+        let title = open.title.clone();
+        let korean = open.korean;
+        let total_chars: u64 = open.chapters.iter().map(|c| c.char_count as u64).sum();
+        let now = crate::store::now_unix();
+        let start = now.saturating_sub(secs.round() as u64);
+
+        rs::edit(|st| {
+            let day = rs::day_of(now, &st.settings);
+            let b = st.books.entry(book_id.clone()).or_default();
+            if b.title.is_empty() {
+                b.title = title;
+            }
+            if korean {
+                b.korean = true;
+            }
+            if b.han_total == 0 && total_chars > 0 {
+                b.han_total = total_chars;
+            }
+            if b.first_read.is_none() {
+                b.first_read = Some(start);
+            }
+            let d = b.days.entry(day).or_default();
+            d.read_secs += secs;
+            d.read_chars += chars;
+            b.sessions.push(rs::Session {
+                id: Some(format!("gpui-{now}")),
+                start,
+                end: now,
+                totals: rs::Day {
+                    read_secs: secs,
+                    read_chars: chars,
+                    ..Default::default()
+                },
+            });
+        });
+        rs::book_changed(&book_id);
+        let _ = rs::save();
+        self.reader_timer.reset();
+        self.store.refresh_reading_summary();
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn anki_connect_add_lookup(
+        &mut self,
+        word: String,
+        reading: String,
+        gloss: String,
+        sentence: String,
+        book_title: String,
+        korean: bool,
+        cx: &mut Context<Self>,
+    ) {
+        self.push_toast(format!("Sending “{word}” to Anki…"), cx);
+        cx.spawn(async move |this, cx| {
+            let w_dup = word.clone();
+            let res = cx
+                .background_executor()
+                .spawn(async move {
+                    add_to_anki_blocking(&word, &reading, &gloss, &sentence, &book_title, korean)
+                })
+                .await;
+            let _ = this.update(cx, |app, cx| match res {
+                Ok(msg) => {
+                    app.popup_anki_dups.insert(w_dup);
+                    app.push_toast(msg, cx);
+                }
+                Err(e) => app.push_toast(format!("AnkiConnect: {e}"), cx),
+            });
+        })
+        .detach();
+    }
+
+    pub fn check_lookup_duplicates(
+        &mut self,
+        words: Vec<String>,
+        korean: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.dict_engine.config.anki.enabled || words.is_empty() {
+            return;
+        }
+        let unchecked: Vec<String> = words
+            .into_iter()
+            .filter(|w| !self.popup_anki_checked.contains(w))
+            .collect();
+        if unchecked.is_empty() {
+            return;
+        }
+        self.popup_anki_dup_seq = self.popup_anki_dup_seq.wrapping_add(1);
+        let seq = self.popup_anki_dup_seq;
+        let anki_cfg = self.dict_engine.config.anki.clone();
+
+        cx.spawn(async move |this, cx| {
+            // Debounce 120ms so sweeping rapidly across words doesn't flood AnkiConnect with HTTP calls.
+            cx.background_executor()
+                .timer(Duration::from_millis(120))
+                .await;
+            let still_current = this
+                .read_with(cx, |app, _| app.popup_anki_dup_seq == seq)
+                .unwrap_or(false);
+            if !still_current {
+                return;
+            }
+            let words_for_check = unchecked.clone();
+            let dups = cx
+                .background_executor()
+                .spawn(async move {
+                    check_anki_duplicates_blocking(&anki_cfg, &words_for_check, korean)
+                })
+                .await;
+            let _ = this.update(cx, |app, cx| {
+                for w in unchecked {
+                    app.popup_anki_checked.insert(w);
+                }
+                if !dups.is_empty() {
+                    for d in dups {
+                        app.popup_anki_dups.insert(d);
+                    }
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub fn open_anki_gui_browse(&mut self, word: String, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move { gui_browse_word_blocking(&word) })
+                .await;
+            let _ = this.update(cx, |app, cx| match res {
+                Ok(()) => app.push_toast("Opened in Anki browser", cx),
+                Err(e) => app.push_toast(format!("AnkiConnect: {e}"), cx),
+            });
+        })
+        .detach();
+    }
+
+    pub fn fetch_anki_connect_lists(&mut self, cx: &mut Context<Self>) {
+        let url = self.dict_engine.config.anki.url.clone();
+        let key = self.dict_engine.config.anki.key.clone();
+        self.push_toast("Fetching decks & note types from AnkiConnect…", cx);
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move { fetch_anki_connect_schema(&url, &key) })
+                .await;
+            let _ = this.update(cx, |app, cx| match res {
+                Ok((decks, models)) => {
+                    let msg = format!("Loaded {} decks & {} note types", decks.len(), models.len());
+                    app.anki_decks_cache = decks;
+                    app.anki_models_cache = models;
+                    app.push_toast(msg, cx);
+                }
+                Err(e) => app.push_toast(format!("AnkiConnect: {e}"), cx),
+            });
+        })
+        .detach();
+    }
+
+    pub fn sync_anki_card_inputs(&mut self, cx: &mut Context<Self>) {
+        let ko = self.anki_card_korean;
+        let prof = self.dict_engine.config.anki.profile(ko).clone();
+        self.anki_tags_input
+            .update(cx, |i, _| i.value = prof.tags.clone());
+        let url = self.dict_engine.config.anki.url.clone();
+        let key = self.dict_engine.config.anki.key.clone();
+        self.anki_url_input.update(cx, |i, _| i.value = url);
+        self.anki_key_input.update(cx, |i, _| i.value = key);
+        self.anki_marker_picker_idx = None;
+
+        let mut inputs = Vec::with_capacity(prof.fields.len());
+        for (idx, (fname, tpl)) in prof.fields.into_iter().enumerate() {
+            let parent = cx.entity().downgrade();
+            let ent = cx.new(|cx| {
+                let mut t = TextInput::new("Type handlebars template or click +…", None, cx)
+                    .on_change(move |v, _, cx| {
+                        let s = v.to_owned();
+                        let _ = parent.update(cx, |app, cx| {
+                            let ko = app.anki_card_korean;
+                            if let Some((_, val)) = app
+                                .dict_engine
+                                .config
+                                .anki
+                                .profile_mut(ko)
+                                .fields
+                                .get_mut(idx)
+                            {
+                                *val = s;
+                                app.dict_engine.save_config();
+                                cx.notify();
+                            }
+                        });
+                    });
+                t.value = tpl;
+                t
+            });
+            inputs.push((fname, ent));
+        }
+        self.anki_field_inputs = inputs;
+    }
+
+    pub fn insert_anki_marker_into_field(
+        &mut self,
+        field_idx: usize,
+        marker: &str,
+        cx: &mut Context<Self>,
+    ) {
+        let ko = self.anki_card_korean;
+        if let Some((_, val)) = self
+            .dict_engine
+            .config
+            .anki
+            .profile_mut(ko)
+            .fields
+            .get_mut(field_idx)
+        {
+            val.push_str(marker);
+            let updated = val.clone();
+            if let Some((_, ent)) = self.anki_field_inputs.get(field_idx) {
+                ent.update(cx, |i, _| {
+                    i.value = updated;
+                });
+            }
+            self.dict_engine.save_config();
+        }
+        self.anki_marker_picker_idx = None;
+        cx.notify();
+    }
+
+    pub fn select_anki_card_model(&mut self, model: String, cx: &mut Context<Self>) {
+        let ko = self.anki_card_korean;
+        let url = self.dict_engine.config.anki.url.clone();
+        let key = self.dict_engine.config.anki.key.clone();
+        self.dict_engine.config.anki.profile_mut(ko).model = model.clone();
+        self.dict_engine.save_config();
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move { fetch_anki_model_fields(&url, &key, &model) })
+                .await;
+            let _ = this.update(cx, |app, cx| match res {
+                Ok(fields) => {
+                    let prof = app.dict_engine.config.anki.profile_mut(ko);
+                    let existing: std::collections::HashMap<String, String> =
+                        prof.fields.iter().cloned().collect();
+                    prof.fields = fields
+                        .into_iter()
+                        .enumerate()
+                        .map(|(i, f)| {
+                            let tpl = existing.get(&f).cloned().unwrap_or_else(|| {
+                                crate::dict_popup::default_anki_field_template(&f, i == 0)
+                                    .to_owned()
+                            });
+                            (f, tpl)
+                        })
+                        .collect();
+                    app.dict_engine.save_config();
+                    app.sync_anki_card_inputs(cx);
+                    app.anki_fields_open = true;
+                    app.push_toast("Loaded note type fields", cx);
+                }
+                Err(e) => app.push_toast(format!("AnkiConnect: {e}"), cx),
+            });
+        })
+        .detach();
+    }
+
+    pub fn close_all_popups(&mut self) -> bool {
+        let had = self.active_lookup.take().is_some() || !self.popup_children.is_empty();
+        self.popup_children.clear();
+        self.popup_open_folds.clear();
+        self.popup_show_all_groups = false;
+        self.popup_dwell_seq = self.popup_dwell_seq.wrapping_add(1);
+        if had {
+            self.tts.set_popup_pause(false);
+        }
+        had
+    }
+
+    pub fn sync_unlisted_inputs(&mut self, cx: &mut Context<Self>) {
+        let top_unlisted = self
+            .popup_children
+            .last()
+            .or(self.active_lookup.as_ref())
+            .and_then(|l| l.groups.iter().find(|g| g.unlisted))
+            .map(|g| g.book_word.clone());
+        let Some(word) = top_unlisted else {
+            return;
+        };
+        if self.popup_unlisted_word == word {
+            return;
+        }
+        self.popup_unlisted_word = word.clone();
+        let (r, d) = self
+            .popup_unlisted_typed
+            .get(&word)
+            .cloned()
+            .unwrap_or_default();
+        self.popup_unlisted_reading_input.update(cx, |inp, cx| {
+            inp.value = r;
+            cx.notify();
+        });
+        self.popup_unlisted_def_input.update(cx, |inp, cx| {
+            inp.value = d;
+            cx.notify();
+        });
+    }
+
+    pub fn set_root_lookup(&mut self, lookup: ActiveLookup, korean: bool, cx: &mut Context<Self>) {
+        let dup_words: Vec<String> = lookup.groups.iter().map(|g| g.book_word.clone()).collect();
+        let dwell_word = lookup.groups.first().map(|g| g.book_word.clone());
+        let dwell_book = self.store.open_book.as_ref().map(|b| b.id.clone());
+
+        self.tts.set_popup_pause(true);
+        self.popup_children.clear();
+        self.popup_open_folds.clear();
+        self.popup_show_all_groups = false;
+        self.active_lookup = Some(lookup);
+        self.sync_unlisted_inputs(cx);
+        self.check_lookup_duplicates(dup_words, korean, cx);
+
+        // Count a lookup after 1.0s dwell (matching legacy `popup.rs::DWELL`), so gliding
+        // quickly over words doesn't inflate lookup counters.
+        self.popup_dwell_seq = self.popup_dwell_seq.wrapping_add(1);
+        let seq = self.popup_dwell_seq;
+        if let (Some(w), Some(bid)) = (dwell_word, dwell_book) {
+            cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(Duration::from_secs(1)).await;
+                let _ = this.update(cx, |app, cx| {
+                    if app.popup_dwell_seq == seq && app.active_lookup.is_some() {
+                        rs::looked_up(&w, &bid, crate::store::now_unix(), korean);
+                        cx.notify();
+                    }
+                });
+            })
+            .detach();
+        }
+        cx.notify();
+    }
+
+    /// Open a real cascading child popup (level 1 or level 2, max 3 levels total) when
+    /// Shift-hovering or Shift-clicking text inside popup `parent_level`.
+    pub fn open_child_popup(
+        &mut self,
+        parent_level: usize,
+        source_text: &str,
+        byte_start: usize,
+        anchor_pos: gpui::Point<gpui::Pixels>,
+        cx: &mut Context<Self>,
+    ) {
+        // Max 3 levels total: level 0 (main) + level 1 + level 2.
+        if parent_level >= 2 || self.active_lookup.is_none() {
+            return;
+        }
+        let child_idx = parent_level; // level 0 -> popup_children[0], level 1 -> popup_children[1]
+        // Avoid redundant churn if the exact same child position is already open.
+        if let Some(existing) = self.popup_children.get(child_idx)
+            && existing.byte_start == byte_start
+            && existing.para_idx == source_text.len()
+        {
+            return;
+        }
+        let Some((ranges, groups)) =
+            self.dict_engine
+                .lookup_in_paragraph(source_text, byte_start, 0)
+        else {
+            return;
+        };
+        if groups.is_empty() {
+            return;
+        }
+        let is_ko = self.store.open_book.as_ref().is_some_and(|b| b.korean);
+        let dup_words: Vec<String> = groups.iter().map(|g| g.book_word.clone()).collect();
+        let child = ActiveLookup {
+            chapter_idx: parent_level + 1,
+            para_idx: source_text.len(),
+            byte_start,
+            highlight_byte_ranges: ranges,
+            word_bounds: gpui::Bounds::new(anchor_pos, gpui::size(gpui::px(24.0), gpui::px(20.0))),
+            groups,
+        };
+        self.popup_children.truncate(child_idx);
+        self.popup_children.push(child);
+        self.sync_unlisted_inputs(cx);
+        self.check_lookup_duplicates(dup_words, is_ko, cx);
+        cx.notify();
+    }
+
+    pub fn lookup_book_word(&mut self, word: String, cx: &mut Context<Self>) {
+        let groups = self.dict_engine.lookup_word_standalone(&word);
+        self.book_lookup = Some((word, groups));
+        cx.notify();
+    }
+
+    pub fn dismiss_reader_translation(&mut self) {
+        if let Some(tr) = self.reader_translation.take() {
+            tr.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
+
+    pub fn translate_reader_sentence(
+        &mut self,
+        text: String,
+        context: Option<String>,
+        korean: bool,
+        anchor: Option<gpui::Point<gpui::Pixels>>,
+        cx: &mut Context<Self>,
+    ) {
+        let trimmed = text.trim_matches('　').trim().to_owned();
+        if trimmed.is_empty() {
+            return;
+        }
+        self.dismiss_reader_translation();
+        self.reader_translation_seq = self.reader_translation_seq.wrapping_add(1);
+        let id = self.reader_translation_seq;
+
+        let dl_size = hanstat::llm::Task::Translation.download_size();
+        if dl_size > 0 {
+            self.reader_translation = Some(ReaderTranslation {
+                id,
+                source: trimmed,
+                translated: String::new(),
+                status: "Model required".to_owned(),
+                loading: false,
+                is_error: false,
+                needs_download: Some(dl_size),
+                korean,
+                context,
+                anchor,
+                cancel: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            });
+            cx.notify();
+            return;
+        }
+
+        self.launch_reader_translation(id, trimmed, context, korean, anchor, false, cx);
+    }
+
+    pub fn download_and_translate_reader(&mut self, cx: &mut Context<Self>) {
+        let Some(cur) = self.reader_translation.clone() else {
+            return;
+        };
+        self.dismiss_reader_translation();
+        self.reader_translation_seq = self.reader_translation_seq.wrapping_add(1);
+        let id = self.reader_translation_seq;
+        self.launch_reader_translation(
+            id,
+            cur.source,
+            cur.context,
+            cur.korean,
+            cur.anchor,
+            true,
+            cx,
+        );
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn launch_reader_translation(
+        &mut self,
+        id: u64,
+        source: String,
+        context: Option<String>,
+        korean: bool,
+        anchor: Option<gpui::Point<gpui::Pixels>>,
+        download_first: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        self.reader_translation = Some(ReaderTranslation {
+            id,
+            source: source.clone(),
+            translated: String::new(),
+            status: if download_first {
+                "Downloading Hy-MT3…".to_owned()
+            } else {
+                "Starting Hy-MT3…".to_owned()
+            },
+            loading: true,
+            is_error: false,
+            needs_download: None,
+            korean,
+            context: context.clone(),
+            anchor,
+            cancel: cancel.clone(),
+        });
+        cx.notify();
+
+        enum TrMsg {
+            Download(u64, u64),
+            Starting,
+            Ready(String),
+            Delta(String),
+            Done(String),
+            Error(String),
+        }
+
+        let (tx, rx) = std::sync::mpsc::channel::<TrMsg>();
+        let cancel_bg = cancel.clone();
+        let _ = std::thread::Builder::new()
+            .name("gpui-reader-translate".into())
+            .spawn(move || {
+                if download_first {
+                    if let Err(e) = hanstat::llm::Task::Translation.download(&|done, total| {
+                        let _ = tx.send(TrMsg::Download(done, total));
+                    }) {
+                        let _ = tx.send(TrMsg::Error(format!("Download failed: {e}")));
+                        return;
+                    }
+                    if cancel_bg.load(std::sync::atomic::Ordering::Relaxed) {
+                        return;
+                    }
+                }
+                let res = hanstat::llm::translate_stream_for(
+                    &source,
+                    context.as_deref(),
+                    korean,
+                    &cancel_bg,
+                    |ev| match ev {
+                        hanstat::llm::TranslateEvent::Starting => {
+                            let _ = tx.send(TrMsg::Starting);
+                        }
+                        hanstat::llm::TranslateEvent::Ready(info) => {
+                            let label = match info.placement {
+                                Some(p) if !p.trim().is_empty() => format!("Hy-MT3 · {p}"),
+                                _ => match info.mode {
+                                    hanstat::llm::Mode::Cpu => "Hy-MT3 · CPU".to_owned(),
+                                    _ => "Hy-MT3 · GPU".to_owned(),
+                                },
+                            };
+                            let _ = tx.send(TrMsg::Ready(label));
+                        }
+                        hanstat::llm::TranslateEvent::Delta(piece) => {
+                            let _ = tx.send(TrMsg::Delta(piece));
+                        }
+                    },
+                );
+                if cancel_bg.load(std::sync::atomic::Ordering::Relaxed) {
+                    return;
+                }
+                match res {
+                    Ok((full, _)) => {
+                        let _ = tx.send(TrMsg::Done(full.trim().to_owned()));
+                    }
+                    Err(e) if !e.is_empty() => {
+                        let _ = tx.send(TrMsg::Error(e));
+                    }
+                    Err(_) => {}
+                }
+            });
+
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(24))
+                    .await;
+                let mut batch = Vec::new();
+                let mut disconnected = false;
+                loop {
+                    match rx.try_recv() {
+                        Ok(m) => batch.push(m),
+                        Err(std::sync::mpsc::TryRecvError::Empty) => break,
+                        Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                            disconnected = true;
+                            break;
+                        }
+                    }
+                }
+                if !batch.is_empty() || disconnected {
+                    let keep_going = this
+                        .update(cx, |app, cx| {
+                            let Some(tr) = app.reader_translation.as_mut() else {
+                                return false;
+                            };
+                            if tr.id != id {
+                                return false;
+                            }
+                            let mut finished = false;
+                            for msg in batch {
+                                match msg {
+                                    TrMsg::Download(done, total) => {
+                                        let pct = if total > 0 {
+                                            ((done as f64 / total as f64) * 100.0).round() as u64
+                                        } else {
+                                            0
+                                        };
+                                        tr.status = format!("Downloading Hy-MT3… {pct}%");
+                                    }
+                                    TrMsg::Starting => {
+                                        tr.status = "Loading Hy-MT3 model…".to_owned();
+                                    }
+                                    TrMsg::Ready(label) => {
+                                        tr.status = label;
+                                    }
+                                    TrMsg::Delta(piece) => {
+                                        tr.translated.push_str(&piece);
+                                    }
+                                    TrMsg::Done(full) => {
+                                        if !full.is_empty() {
+                                            tr.translated = full;
+                                        }
+                                        tr.loading = false;
+                                        finished = true;
+                                    }
+                                    TrMsg::Error(e) => {
+                                        tr.translated = e;
+                                        tr.status = "Translation error".to_owned();
+                                        tr.loading = false;
+                                        tr.is_error = true;
+                                        finished = true;
+                                    }
+                                }
+                            }
+                            if disconnected && tr.loading {
+                                tr.loading = false;
+                                finished = true;
+                            }
+                            cx.notify();
+                            !finished && !disconnected
+                        })
+                        .unwrap_or(false);
+                    if !keep_going {
+                        break;
+                    }
+                }
+            }
+        })
+        .detach();
+    }
+
+    pub fn import_yomitan_zip_dialog(&mut self, cx: &mut Context<Self>) {
+        if let Some(zip_path) = rfd::FileDialog::new()
+            .add_filter("Yomitan Dictionary (.zip)", &["zip"])
+            .pick_file()
+        {
+            self.push_toast("Importing Yomitan dictionary…", cx);
+            cx.spawn(async move |this, cx| {
+                let res = cx
+                    .background_executor()
+                    .spawn(async move { import_yomitan_zip_blocking(&zip_path) })
+                    .await;
+                let _ = this.update(cx, |app, cx| match res {
+                    Ok(msg) => {
+                        app.dict_engine.reload();
+                        app.push_toast(msg, cx);
+                    }
+                    Err(e) => app.push_toast(format!("Import failed: {e}"), cx),
+                });
+            })
+            .detach();
+        }
+    }
+
+    pub fn test_anki_connect(&mut self, cx: &mut Context<Self>) {
+        self.anki_connect_status = Some("Connecting to http://127.0.0.1:8765…".to_owned());
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move { test_anki_connect_blocking() })
+                .await;
+            let _ = this.update(cx, |app, cx| {
+                match res {
+                    Ok((ver, decks)) => {
+                        app.anki_connect_status = Some(format!(
+                            "Connected (v{ver}) · {} decks available",
+                            decks.len()
+                        ));
+                    }
+                    Err(e) => {
+                        app.anki_connect_status = Some(e);
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn import_word_list_dialog(&mut self, cx: &mut Context<Self>) {
+        let Some(paths) = rfd::FileDialog::new()
+            .add_filter("Word lists (TXT, CSV)", &["txt", "csv"])
+            .pick_files()
+        else {
+            return;
+        };
+        let mut total_words = 0usize;
+        let mut imported_files = 0usize;
+        for path in paths {
+            let res = if self.vocab_korean {
+                hanstat::known::read_korean_list(&path)
+            } else {
+                hanstat::known::read_word_list(&path)
+            };
+            match res {
+                Ok(wl) => {
+                    total_words += wl.words.len();
+                    imported_files += 1;
+                    let target = if self.vocab_korean {
+                        &mut self.store.known.korean.lists
+                    } else {
+                        &mut self.store.known.lists
+                    };
+                    target.retain(|l| l.path != wl.path);
+                    target.push(wl);
+                }
+                Err(e) => {
+                    self.push_toast(e, cx);
+                    return;
+                }
+            }
+        }
+        if imported_files > 0 {
+            let _ = self.store.known.save();
+            self.trigger_library_recompute(cx);
+            self.push_toast(
+                format!("Imported {total_words} words from {imported_files} list(s)"),
+                cx,
+            );
+        }
+    }
+
+    pub fn open_folder_in_os(path: &std::path::Path) {
+        #[cfg(windows)]
+        let _ = std::process::Command::new("explorer").arg(path).spawn();
+        #[cfg(target_os = "macos")]
+        let _ = std::process::Command::new("open").arg(path).spawn();
+        #[cfg(target_os = "linux")]
+        let _ = std::process::Command::new("xdg-open").arg(path).spawn();
+    }
+
+    pub fn download_model_bg(
+        &mut self,
+        model: &'static hanstat::models::Model,
+        cx: &mut Context<Self>,
+    ) {
+        if self.model_downloading.is_some() {
+            return;
+        }
+        let title = model.title.to_owned();
+        self.model_downloading = Some(title.clone());
+        self.push_toast(format!("Downloading {title}…"), cx);
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move { model.ensure(&|_, _| {}) })
+                .await;
+            let _ = this.update(cx, |app, cx| {
+                app.model_downloading = None;
+                app.tts.config.local_models_ready = hanstat::models::QWEN_TTS.is_cached()
+                    && hanstat::models::QWEN_TTS_MODEL.is_cached()
+                    && hanstat::models::QWEN_TTS_CODEC.is_cached();
+                match res {
+                    Ok(_) => app.push_toast(format!("Downloaded {title}"), cx),
+                    Err(e) => app.push_toast(format!("Download failed: {e}"), cx),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn delete_model_now(
+        &mut self,
+        model: &'static hanstat::models::Model,
+        cx: &mut Context<Self>,
+    ) {
+        match model.delete() {
+            Ok(()) => {
+                self.tts.config.local_models_ready = hanstat::models::QWEN_TTS.is_cached()
+                    && hanstat::models::QWEN_TTS_MODEL.is_cached()
+                    && hanstat::models::QWEN_TTS_CODEC.is_cached();
+                self.push_toast(format!("Removed {}", model.title), cx);
+            }
+            Err(e) => self.push_toast(format!("Delete failed: {e}"), cx),
+        }
+    }
+
+    pub fn check_for_updates_bg(&mut self, cx: &mut Context<Self>) {
+        self.update_status = Some("Checking GitHub Releases…".to_owned());
+        self.pending_update = None;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move { hanstat::update::check() })
+                .await;
+            let _ = this.update(cx, |app, cx| {
+                match res {
+                    Ok(Some(rel)) => {
+                        app.update_status = Some(format!(
+                            "Update available: {} (current {}) — {:.1} MB",
+                            rel.tag,
+                            hanstat::update::version_string(),
+                            rel.size as f64 / (1024.0 * 1024.0)
+                        ));
+                        app.pending_update = Some(rel);
+                    }
+                    Ok(None) => {
+                        app.update_status = Some(format!(
+                            "Up to date ({})",
+                            hanstat::update::version_string()
+                        ));
+                    }
+                    Err(e) => {
+                        app.update_status = Some(format!("Update check failed: {e}"));
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn install_pending_update_bg(&mut self, cx: &mut Context<Self>) {
+        if self.update_installing {
+            return;
+        }
+        let Some(rel) = self.pending_update.clone() else {
+            return;
+        };
+        if let Some(reason) = hanstat::update::disabled_reason() {
+            self.update_status = Some(reason);
+            cx.notify();
+            return;
+        }
+        self.update_installing = true;
+        self.update_status = Some(format!("Downloading & verifying {}…", rel.tag));
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let tag = rel.tag.clone();
+            let res = cx
+                .background_executor()
+                .spawn(async move {
+                    let zip = hanstat::update::download(&rel, &|_, _| {})?;
+                    hanstat::update::install_here(&zip)
+                })
+                .await;
+            let _ = this.update(cx, |app, cx| {
+                app.update_installing = false;
+                match res {
+                    Ok(()) => {
+                        app.pending_update = None;
+                        app.update_status = Some(format!(
+                            "Installed {tag}! Restart 夜读 to launch the new version."
+                        ));
+                        app.push_toast(
+                            format!("Update {tag} installed — restart 夜读 to apply"),
+                            cx,
+                        );
+                    }
+                    Err(e) => {
+                        app.update_status = Some(format!("Install failed: {e}"));
+                        app.push_toast(format!("Update install failed: {e}"), cx);
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn start_style_rating_bg(&mut self, cx: &mut Context<Self>) {
+        let (style_store, _) = hanstat::style::Store::load();
+        let jobs: Vec<hanstat::style::Job> = self
+            .store
+            .books
+            .iter()
+            .filter(|b| !b.korean && style_store.get(&b.id).is_none())
+            .filter(|b| b.path.exists())
+            .map(|b| hanstat::style::Job {
+                id: b.id.clone(),
+                path: b.path.clone(),
+                title: b.title.clone(),
+                korean: false,
+            })
+            .collect();
+        if jobs.is_empty() {
+            self.push_toast("All Chinese books in your library are already rated", cx);
+            return;
+        }
+        let n = jobs.len();
+        let rater = hanstat::style::Rater::new(|| {});
+        for job in jobs {
+            rater.push(job, false);
+        }
+        self.style_rater = Some(rater);
+        self.style_rater_status = Some(format!("Queued {n} book(s) for Qwen3.5-4B style rating…"));
+        self.push_toast(
+            format!("Started AI writing-style rating for {n} book(s)"),
+            cx,
+        );
+    }
+
+    pub fn stop_style_rating(&mut self, cx: &mut Context<Self>) {
+        self.style_rater = None;
+        self.style_rater_status = Some("Style rating stopped".to_owned());
+        self.push_toast("Stopped writing-style rating", cx);
+    }
+
+    pub fn poll_style_rater(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(rater) = self.style_rater.as_ref() else {
+            return false;
+        };
+        let outcomes = rater.take();
+        let phase = rater.phase();
+        let pending = rater.pending();
+        let mut changed = false;
+
+        if !outcomes.is_empty() {
+            let (mut style_store, _) = hanstat::style::Store::load();
+            let mut rated_n = 0usize;
+            for out in outcomes {
+                if let hanstat::style::Outcome::Rated(id, rating) = out {
+                    style_store.insert(id, rating);
+                    rated_n += 1;
+                }
+            }
+            if rated_n > 0 {
+                let _ = style_store.save();
+                self.trigger_library_recompute(cx);
+            }
+            changed = true;
+        }
+
+        let next_status = match phase {
+            hanstat::style::Phase::Idle if pending == 0 => {
+                self.style_rater = None;
+                Some("Finished rating queued books".to_owned())
+            }
+            hanstat::style::Phase::Idle => Some(format!("{pending} book(s) queued…")),
+            hanstat::style::Phase::Downloading { done, total } => {
+                let pct = if total > 0 {
+                    (done as f64 / total as f64 * 100.0).min(100.0)
+                } else {
+                    0.0
+                };
+                Some(format!("Downloading Qwen3.5-4B ({pct:.0}%)…"))
+            }
+            hanstat::style::Phase::WaitingForMemory(w) => Some(format!("Waiting for memory: {w}")),
+            hanstat::style::Phase::Starting => Some("Starting local llama.cpp server…".to_owned()),
+            hanstat::style::Phase::Rating { title, left } => {
+                Some(format!("Rating “{title}” ({left} remaining)…"))
+            }
+            hanstat::style::Phase::Failed(e) => {
+                self.style_rater = None;
+                Some(format!("Failed: {e}"))
+            }
+            hanstat::style::Phase::Paused(w) => Some(w),
+        };
+        if self.style_rater_status != next_status {
+            self.style_rater_status = next_status;
+            changed = true;
+        }
+        changed
+    }
+
+    pub fn add_custom_mascot_line_bg(&mut self, cx: &mut Context<Self>) {
+        if self.mascot_line_busy {
+            return;
+        }
+        let text = self.mascot_line_input.read(cx).value.trim().to_owned();
+        if text.is_empty() {
+            self.push_toast("Enter a quote line first", cx);
+            return;
+        }
+        let synth = self.mascot_line_synth;
+        let tts_cfg = self.tts.config.clone();
+        self.mascot_line_busy = true;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move { add_custom_line_blocking(text, synth, &tts_cfg) })
+                .await;
+            let _ = this.update(cx, |app, cx| {
+                app.mascot_line_busy = false;
+                match res {
+                    Ok(line) => {
+                        app.mascot_line_input.update(cx, |i, _| i.value.clear());
+                        app.mascot_custom_lines = load_custom_lines();
+                        app.push_toast(format!("Added mascot line ({})", line.voice_label), cx);
+                    }
+                    Err(e) => app.push_toast(e, cx),
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub fn delete_custom_mascot_line(&mut self, id: &str, cx: &mut Context<Self>) {
+        let _ = delete_custom_line(id);
+        self.mascot_custom_lines = load_custom_lines();
+        self.push_toast("Removed custom mascot line", cx);
+    }
+
+    pub fn check_goal_celebration(&mut self) -> bool {
+        let now_met = if let Some(goal) = self.store.summary.goal {
+            let today = self
+                .store
+                .summary
+                .days
+                .get(&self.store.summary.today)
+                .copied()
+                .unwrap_or_default();
+            let mins_ok = goal.minutes == 0
+                || (today.read_secs + self.reader_timer.active_secs)
+                    >= f64::from(goal.minutes) * 60.0;
+            let chars_ok =
+                goal.chars == 0 || (today.read_chars + self.reader_timer.chars_read) >= goal.chars;
+            (goal.minutes > 0 || goal.chars > 0) && mins_ok && chars_ok
+        } else {
+            false
+        };
+
+        if now_met && !self.goal_was_met {
+            self.goal_was_met = true;
+            self.goal_celebrate_until = Some(Instant::now() + Duration::from_secs(5));
+            play_goal_met_chime();
+            self.mascot
+                .trigger_cheer("今日阅读目标达成！太棒啦！".to_owned());
+            return true;
+        } else if !now_met {
+            self.goal_was_met = false;
+        }
+        false
+    }
+
+    pub fn shortcut_combo(&self, id: &str) -> String {
+        if let Some(custom) = self.store.settings.shortcuts.get(id) {
+            return custom.clone();
+        }
+        SHORTCUT_SPECS
+            .iter()
+            .find(|s| s.id == id)
+            .map(|s| s.default_combo.to_owned())
+            .unwrap_or_default()
+    }
+
+    pub fn reload_anki_info(&mut self, cx: &mut Context<Self>) {
+        let (anki_s, _) = hanstat::anki::Settings::load();
+        self.anki_info = anki_s
+            .collection
+            .as_deref()
+            .and_then(|p| hanstat::anki::Collection::open(p).ok())
+            .map(|c| (*c.info).clone());
+        self.trigger_library_recompute(cx);
+    }
+
+    pub fn set_theme_mode(&mut self, mode: SavedTheme, cx: &mut Context<Self>) {
+        self.store.settings.theme = mode;
+        let _ = self.store.settings.save();
+        self.dark_mode = !matches!(mode, SavedTheme::Light);
+        if self.reader_theme_id == "catppuccin-mocha" && !self.dark_mode {
+            self.reader_theme_id = "catppuccin-latte".to_owned();
+            self.save_reader_prefs();
+        } else if self.reader_theme_id == "catppuccin-latte" && self.dark_mode {
+            self.reader_theme_id = "catppuccin-mocha".to_owned();
+            self.save_reader_prefs();
+        }
+        cx.notify();
+    }
+
+    pub fn browse_anki_collection(&mut self, cx: &mut Context<Self>) {
+        if let Some(path) = rfd::FileDialog::new()
+            .add_filter("Anki Collection (collection.anki2)", &["anki2"])
+            .pick_file()
+        {
+            let (mut anki_s, _) = hanstat::anki::Settings::load();
+            anki_s.collection = Some(path);
+            anki_s.enabled = true;
+            let _ = anki_s.save();
+            self.reload_anki_info(cx);
+            self.push_toast("Anki collection connected", cx);
+        }
+    }
+
+    pub fn export_user_dict_dialog(&mut self, cx: &mut Context<Self>) {
+        let words: Vec<String> = if self.vocab_korean {
+            self.store.known.korean.names.clone()
+        } else {
+            hanstat::load_user_dict().0
+        };
+        if let Some(path) = rfd::FileDialog::new()
+            .set_file_name(if self.vocab_korean {
+                "korean-names.txt"
+            } else {
+                "names-and-terms.txt"
+            })
+            .add_filter("Text file", &["txt"])
+            .save_file()
+        {
+            match std::fs::write(&path, words.join("\n")) {
+                Ok(()) => self.push_toast(format!("Exported {} names", words.len()), cx),
+                Err(e) => self.push_toast(format!("Export failed: {e}"), cx),
+            }
+        }
+    }
+
+    pub fn start_reader_tts_from_para(&mut self, start_para: usize, cx: &mut Context<Self>) {
+        let Some(open) = &self.store.open_book else {
+            return;
+        };
+        let ch_idx = open
+            .current_chapter
+            .min(open.chapters.len().saturating_sub(1));
+        let paras = open.chapters[ch_idx].paragraphs.clone();
+        let book_id = open.id.clone();
+        let korean = open.korean;
+        let traditional = self.tts.config.active_slot
+            == crate::tts_engine::VoiceLangSlot::Traditional
+            || self.store.settings.duchinese.traditional;
+        self.tts.config.pause_for_popup = self.tts_pause_for_popup;
+        self.tts
+            .start_chapter(book_id, ch_idx, paras, start_para, korean, traditional);
+        self.reader_tts_playing = self.tts.is_playing();
+        cx.notify();
+    }
+
+    pub fn open_custom_theme_editor(&mut self, edit_id: Option<String>, cx: &mut Context<Self>) {
+        let draft = if let Some(ref id) = edit_id
+            && let Some(found) = self.custom_themes.iter().find(|t| &t.id == id)
+        {
+            found.clone()
+        } else {
+            let cur =
+                crate::theme::resolve_reader_theme(&self.reader_theme_id, &self.custom_themes);
+            let name = format!("Custom Theme {}", self.custom_themes.len() + 1);
+            let id = crate::theme::make_custom_theme_id(&self.custom_themes, &name);
+            crate::theme::CustomThemeSpec::from_reader_theme(&cur, &id, &name)
+        };
+        let name_val = draft.name.clone();
+        let hex0 = draft.page.clone();
+        self.custom_theme_draft = draft;
+        self.custom_theme_editing_id = edit_id;
+        self.custom_theme_active_slot = 0;
+        self.custom_theme_name_input.update(cx, |inp, cx| {
+            inp.value = name_val;
+            cx.notify();
+        });
+        self.custom_theme_hex_input.update(cx, |inp, cx| {
+            inp.value = hex0;
+            cx.notify();
+        });
+        self.reader_aa_open = false;
+        self.active_modal = Some(ActiveModal::CustomThemeEditor);
+        self.modal_epoch += 1;
+        cx.notify();
+    }
+
+    pub fn custom_theme_slot_hex(&self, slot: usize) -> &str {
+        let d = &self.custom_theme_draft;
+        match slot {
+            0 => &d.page,
+            1 => &d.desk,
+            2 => &d.bar,
+            3 => &d.ink,
+            4 => &d.text,
+            5 => &d.subtle,
+            6 => &d.muted,
+            7 => &d.accent,
+            8 => &d.yellow,
+            9 => &d.cyan,
+            10 => &d.words[0],
+            11 => &d.words[1],
+            12 => &d.words[2],
+            13 => &d.words[3],
+            14 => &d.words[4],
+            _ => &d.page,
+        }
+    }
+
+    pub fn set_custom_theme_slot_hex(&mut self, slot: usize, hex: String) {
+        let d = &mut self.custom_theme_draft;
+        match slot {
+            0 => d.page = hex,
+            1 => d.desk = hex,
+            2 => d.bar = hex,
+            3 => d.ink = hex,
+            4 => d.text = hex,
+            5 => d.subtle = hex,
+            6 => d.muted = hex,
+            7 => d.accent = hex,
+            8 => d.yellow = hex,
+            9 => d.cyan = hex,
+            10 => {
+                d.red = hex.clone();
+                d.words[0] = hex;
+            }
+            11 => d.words[1] = hex,
+            12 => {
+                d.orange = hex.clone();
+                d.words[2] = hex;
+            }
+            13 => d.words[3] = hex,
+            14 => d.words[4] = hex,
+            _ => {}
+        }
+    }
+
+    pub fn save_custom_theme_draft(&mut self, cx: &mut Context<Self>) {
+        let mut draft = self.custom_theme_draft.clone();
+        if draft.name.trim().is_empty() {
+            draft.name = "Custom Theme".to_owned();
+        }
+        if let Some(ref edit_id) = self.custom_theme_editing_id
+            && let Some(pos) = self.custom_themes.iter().position(|t| &t.id == edit_id)
+        {
+            draft.id = edit_id.clone();
+            self.custom_themes[pos] = draft.clone();
+        } else {
+            draft.id = crate::theme::make_custom_theme_id(&self.custom_themes, &draft.name);
+            self.custom_themes.push(draft.clone());
+        }
+        match crate::theme::save_custom_themes(&self.custom_themes) {
+            Ok(()) => {
+                self.reader_theme_id = draft.id.clone();
+                self.save_reader_prefs();
+                self.active_modal = None;
+                self.push_toast(format!("Saved custom theme “{}”", draft.name), cx);
+            }
+            Err(e) => self.push_toast(e, cx),
+        }
+    }
+
+    pub fn delete_custom_theme(&mut self, id: &str, cx: &mut Context<Self>) {
+        self.custom_themes.retain(|t| t.id != id);
+        let _ = crate::theme::save_custom_themes(&self.custom_themes);
+        if self.reader_theme_id == id {
+            self.reader_theme_id = "catppuccin-mocha".to_owned();
+            self.save_reader_prefs();
+        }
+        self.active_modal = None;
+        self.push_toast("Deleted custom theme", cx);
+    }
+
+    pub fn finish_open_book(&mut self, cx: &mut Context<Self>) {
+        let Some(open) = self.store.open_book.clone() else {
+            return;
+        };
+        let now = crate::store::now_unix();
+        rs::edit(|st| {
+            let b = st.books.entry(open.id.clone()).or_default();
+            if b.title.is_empty() {
+                b.title = open.title.clone();
+            }
+            b.finished = Some(now);
+        });
+        rs::book_changed(&open.id);
+        let _ = rs::save();
+        if !self
+            .store
+            .books
+            .iter()
+            .any(|b| b.id == open.id && b.marked_read)
+        {
+            self.store.toggle_book_read(&open.id);
+        }
+        self.store.refresh_reading_summary();
+        self.trigger_library_recompute(cx);
+        self.push_toast(format!("Finished “{}” — marked read!", open.title), cx);
+    }
+
+    pub fn toggle_reader_tts(&mut self, cx: &mut Context<Self>) {
+        if self.tts.is_active() {
+            self.tts.stop();
+            self.reader_tts_playing = false;
+            cx.notify();
+            return;
+        }
+        let Some(open) = &self.store.open_book else {
+            return;
+        };
+        let ch_idx = open
+            .current_chapter
+            .min(open.chapters.len().saturating_sub(1));
+        let start_para = self
+            .reader_pages_cache
+            .get(open.current_page)
+            .and_then(|p| {
+                p.items.iter().find_map(|it| match it {
+                    crate::reader_state::PageItem::Paragraph { para_idx, .. } => Some(*para_idx),
+                    _ => None,
+                })
+            })
+            .unwrap_or(0);
+        let paras = open.chapters[ch_idx].paragraphs.clone();
+        let book_id = open.id.clone();
+        let korean = open.korean;
+        let traditional = self.tts.config.active_slot
+            == crate::tts_engine::VoiceLangSlot::Traditional
+            || self.store.settings.duchinese.traditional;
+        self.tts.config.pause_for_popup = self.tts_pause_for_popup;
+        self.tts
+            .start_chapter(book_id, ch_idx, paras, start_para, korean, traditional);
+        self.reader_tts_playing = self.tts.is_playing();
+        cx.notify();
+    }
+
+    pub fn export_book_hbook(&mut self, include_book: bool, cx: &mut Context<Self>) {
+        let Some(open) = self.store.open_book.clone() else {
+            return;
+        };
+        let Some(book_path) = self
+            .store
+            .books
+            .iter()
+            .find(|b| b.id == open.id)
+            .map(|b| b.path.clone())
+        else {
+            self.push_toast("Cannot locate book file for .hbook export", cx);
+            return;
+        };
+        let default_name = format!("{}.hbook", open.title);
+        if let Some(dest) = rfd::FileDialog::new()
+            .set_file_name(&default_name)
+            .add_filter("夜读 Audio Package (.hbook)", &["hbook"])
+            .save_file()
+        {
+            match crate::tts_engine::export_hbook_package(&book_path, &open.id, include_book, &dest)
+            {
+                Ok(n) => self.push_toast(
+                    format!("Exported .hbook with {n} audio clips to {}", dest.display()),
+                    cx,
+                ),
+                Err(e) => self.push_toast(e, cx),
+            }
+        }
+    }
+
+    pub fn navigate(&mut self, route: Route, cx: &mut Context<Self>) {
+        self.open_menu = None;
+        if self.route == Route::Reader && route != Route::Reader {
+            self.tts.stop();
+            self.reader_tts_playing = false;
+            self.flush_reading_session();
+        }
+        if self.route != route {
+            self.route = route;
+            self.route_epoch += 1;
+        }
+        cx.notify();
+    }
+
+    pub fn set_dark_mode(&mut self, dark: bool, cx: &mut Context<Self>) {
+        self.dark_mode = dark;
+        self.store.save_theme(dark);
+        if self.reader_theme_id == "catppuccin-mocha" && !dark {
+            self.reader_theme_id = "catppuccin-latte".to_owned();
+        } else if self.reader_theme_id == "catppuccin-latte" && dark {
+            self.reader_theme_id = "catppuccin-mocha".to_owned();
+        }
+        cx.notify();
+    }
+
+    pub fn open_library_stats(&mut self, cx: &mut Context<Self>) {
+        self.library_tab = LibraryTab::Stats;
+        self.library_stats_sub = LibraryStatsSub::Reading;
+        self.navigate(Route::Library, cx);
+    }
+
+    pub fn fetch_live_azure_voices(&mut self, cx: &mut Context<Self>) {
+        let region = self.tts.config.region.clone();
+        let ko = self.tts.config.active_slot == crate::tts_engine::VoiceLangSlot::Korean;
+        self.push_toast(format!("Fetching Azure voices for {region}…"), cx);
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move { crate::tts_engine::fetch_azure_voices_blocking(&region, ko) })
+                .await;
+            let _ = this.update(cx, |app, cx| match res {
+                Ok(list) => {
+                    let n = list.len();
+                    app.azure_live_voices = list;
+                    app.push_toast(format!("Loaded {n} Azure neural voices"), cx);
+                }
+                Err(e) => app.push_toast(format!("Azure voices: {e}"), cx),
+            });
+        })
+        .detach();
+    }
+
+    pub fn open_voice_designer(&mut self, cx: &mut Context<Self>) {
+        self.vd_sample = None;
+        self.vd_busy = false;
+        self.active_modal = Some(ActiveModal::VoiceDesigner);
+        self.modal_epoch += 1;
+        cx.notify();
+    }
+
+    pub fn generate_designed_voice_sample(&mut self, cx: &mut Context<Self>) {
+        if self.vd_busy {
+            return;
+        }
+        let desc = self.vd_desc_input.read(cx).value.trim().to_owned();
+        let text = self.vd_text_input.read(cx).value.trim().to_owned();
+        if desc.is_empty() || text.is_empty() {
+            self.push_toast("Enter both a voice description and sample text", cx);
+            return;
+        }
+        let seed = crate::store::now_unix();
+        self.vd_busy = true;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move {
+                    crate::tts_engine::design_voice_preview_blocking(&desc, &text, seed)
+                })
+                .await;
+            let _ = this.update(cx, |app, cx| {
+                app.vd_busy = false;
+                match res {
+                    Ok((wav, pcm)) => {
+                        let pcm_play = pcm.clone();
+                        app.vd_sample = Some((wav, pcm, seed));
+                        app.push_toast("Generated voice preview — playing…", cx);
+                        std::thread::spawn(move || {
+                            let _ = crate::tts_engine::play_pcm_preview_blocking(&pcm_play);
+                        });
+                    }
+                    Err(e) => app.push_toast(e, cx),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn audition_designed_voice_sample(&mut self, cx: &mut Context<Self>) {
+        let Some((_, ref pcm, _)) = self.vd_sample else {
+            return;
+        };
+        let pcm_c = pcm.clone();
+        std::thread::spawn(move || {
+            let _ = crate::tts_engine::play_pcm_preview_blocking(&pcm_c);
+        });
+        self.push_toast("Playing voice preview…", cx);
+    }
+
+    pub fn save_designed_voice(&mut self, cx: &mut Context<Self>) {
+        let Some((wav, _, seed)) = self.vd_sample.clone() else {
+            self.push_toast("Generate a preview first", cx);
+            return;
+        };
+        let name = self.vd_name_input.read(cx).value.trim().to_owned();
+        let desc = self.vd_desc_input.read(cx).value.trim().to_owned();
+        let text = self.vd_text_input.read(cx).value.trim().to_owned();
+        let final_name = if name.is_empty() {
+            "Custom Voice".to_owned()
+        } else {
+            name
+        };
+        match crate::tts_engine::save_designed_voice_blocking(&final_name, &desc, &text, seed, &wav)
+        {
+            Ok(id) => {
+                self.tts.config.saved_local_voices = crate::tts_engine::load_saved_local_voices();
+                self.tts.config.source = crate::tts_engine::TtsSource::Local;
+                self.tts.config.local_designed = Some(id);
+                self.tts.config.save();
+                self.active_modal = Some(ActiveModal::Settings);
+                self.push_toast(format!("Saved & selected voice “{final_name}”"), cx);
+            }
+            Err(e) => self.push_toast(e, cx),
+        }
+    }
+
+    pub fn delete_saved_local_voice(&mut self, id: String, cx: &mut Context<Self>) {
+        match crate::tts_engine::delete_designed_voice_blocking(&id) {
+            Ok(()) => {
+                if self.tts.config.local_designed.as_deref() == Some(id.as_str()) {
+                    self.tts.config.local_designed = None;
+                    self.tts.config.save();
+                }
+                self.tts.config.saved_local_voices = crate::tts_engine::load_saved_local_voices();
+                self.push_toast("Deleted custom voice", cx);
+            }
+            Err(e) => self.push_toast(e, cx),
+        }
+    }
+
+    pub fn pregenerate_tts_chapter(&mut self, cx: &mut Context<Self>) {
+        let Some(open) = self.store.open_book.clone() else {
+            return;
+        };
+        let ch_idx = open
+            .current_chapter
+            .min(open.chapters.len().saturating_sub(1));
+        let paras = open.chapters[ch_idx].paragraphs.clone();
+        let traditional = self.tts.config.active_slot
+            == crate::tts_engine::VoiceLangSlot::Traditional
+            || self.store.settings.duchinese.traditional;
+        self.tts.start_batch_pregenerate(
+            format!("Chapter {}", ch_idx + 1),
+            open.id,
+            paras,
+            open.korean,
+            traditional,
+        );
+        self.push_toast("Pre-generating chapter audio in background…", cx);
+    }
+
+    pub fn pregenerate_tts_book(&mut self, cx: &mut Context<Self>) {
+        let Some(open) = self.store.open_book.clone() else {
+            return;
+        };
+        let paras: Vec<String> = open
+            .chapters
+            .iter()
+            .flat_map(|c| c.paragraphs.iter().cloned())
+            .collect();
+        let traditional = self.tts.config.active_slot
+            == crate::tts_engine::VoiceLangSlot::Traditional
+            || self.store.settings.duchinese.traditional;
+        self.tts.start_batch_pregenerate(
+            open.title.clone(),
+            open.id,
+            paras,
+            open.korean,
+            traditional,
+        );
+        self.push_toast("Pre-generating full book audio in background…", cx);
+    }
+
+    pub fn close_reader_overlays(&mut self) {
+        self.reader_contents_open = false;
+        self.reader_aa_open = false;
+        self.reader_search_open = false;
+        self.reader_stats_open = false;
+        self.reader_tts_open = false;
+        self.reader_context_menu = None;
+        self.close_all_popups();
+    }
+
+    pub fn jump_reader_chapter(&mut self, chapter: usize, is_peek: bool, cx: &mut Context<Self>) {
+        if let Some(b) = &mut self.store.open_book {
+            let clamped = chapter.min(b.chapters.len().saturating_sub(1));
+            if clamped != b.current_chapter {
+                if is_peek && self.reader_peek_return.is_none() {
+                    self.reader_peek_return = Some(b.current_chapter);
+                } else if !is_peek {
+                    self.reader_peek_return = None;
+                }
+                b.current_chapter = clamped;
+                b.current_page = 0;
+                b.ensure_chapter_images(clamped);
+                self.reader_pages_cache_key.clear();
+                self.reader_turn_epoch += 1;
+                self.active_lookup = None;
+                self.popup_children.clear();
+                if let Some(tr) = self.reader_translation.take() {
+                    tr.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+                }
+                if !is_peek {
+                    let book_id = b.id.clone();
+                    rs::set_left_at(&book_id, clamped, 0, None);
+                    let _ = rs::save();
+                }
+                cx.notify();
+            }
+        }
+    }
+
+    pub fn open_book_in_reader(&mut self, id: &str, cx: &mut Context<Self>) {
+        self.flush_reading_session();
+        match self.store.open_book_by_id(id) {
+            Ok(()) => {
+                if let Some(b) = &mut self.store.open_book
+                    && let Some(place) = rs::left_at(&b.id)
+                {
+                    let clamped = (place.spine as usize).min(b.chapters.len().saturating_sub(1));
+                    b.current_chapter = clamped;
+                    b.current_page = place.offset as usize;
+                    b.ensure_chapter_images(clamped);
+                }
+                self.reader_pages_cache_key.clear();
+                self.close_reader_overlays();
+                self.reader_peek_return = None;
+                self.dismiss_reader_translation();
+                self.reader_revealed_spoilers.clear();
+                self.reader_search_hits.clear();
+                self.reader_timer.reset();
+                // Load this book's word counts immediately from its cached profile so
+                // "N× in this book · M× in B books" appears in the popup right away.
+                let hist_path = hanstat::history::History::path();
+                let prof_path = hanstat::profile::path_in(&hist_path, id);
+                self.book_word_counts =
+                    crate::dict_popup::WordCounts::of_single(&prof_path).map(std::sync::Arc::new);
+                if self.full_analysis.as_ref().is_none_or(|a| a.id != id) {
+                    self.trigger_book_analysis(cx);
+                }
+                self.navigate(Route::Reader, cx);
+            }
+            Err(e) => self.push_toast(e, cx),
+        }
+    }
+
+    pub fn open_book_in_analysis(&mut self, id: &str, cx: &mut Context<Self>) {
+        match self.store.open_book_by_id(id) {
+            Ok(()) => {
+                self.book_tab = BookTab::Overview;
+                self.navigate(Route::Book, cx);
+                self.trigger_book_analysis(cx);
+            }
+            Err(e) => self.push_toast(e, cx),
+        }
+    }
+
+    pub fn handle_dropped_paths(&mut self, paths: &ExternalPaths, cx: &mut Context<Self>) {
+        let Some(path) = paths.paths().first().cloned() else {
+            return;
+        };
+        let ext = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(str::to_ascii_lowercase)
+            .unwrap_or_default();
+        match ext.as_str() {
+            "epub" | "txt" => match self.store.open_book_from_path(&path, None, None) {
+                Ok(()) => {
+                    self.book_tab = BookTab::Overview;
+                    self.navigate(Route::Book, cx);
+                    self.trigger_book_analysis(cx);
+                    self.push_toast("Dropped book opened — analysing…", cx);
+                }
+                Err(e) => self.push_toast(e, cx),
+            },
+            "zip" => {
+                self.push_toast("Importing dropped Yomitan dictionary…", cx);
+                cx.spawn(async move |this, cx| {
+                    let res = cx
+                        .background_executor()
+                        .spawn(async move { import_yomitan_zip_blocking(&path) })
+                        .await;
+                    let _ = this.update(cx, |app, cx| match res {
+                        Ok(msg) => {
+                            app.dict_engine.reload();
+                            app.push_toast(msg, cx);
+                        }
+                        Err(e) => app.push_toast(format!("Import failed: {e}"), cx),
+                    });
+                })
+                .detach();
+            }
+            "hbook" => {
+                let Ok(file) = std::fs::File::open(&path) else {
+                    self.push_toast("Cannot open dropped .hbook file", cx);
+                    return;
+                };
+                let Ok(mut archive) = zip::ZipArchive::new(file) else {
+                    self.push_toast("Not a valid .hbook archive", cx);
+                    return;
+                };
+                let mut epub_bytes = Vec::new();
+                let mut found = false;
+                for i in 0..archive.len() {
+                    if let Ok(mut entry) = archive.by_index(i)
+                        && entry
+                            .name()
+                            .is_ok_and(|n| n.to_ascii_lowercase().ends_with(".epub"))
+                    {
+                        let _ = std::io::Read::read_to_end(&mut entry, &mut epub_bytes);
+                        found = true;
+                        break;
+                    }
+                }
+                if !found || epub_bytes.is_empty() {
+                    self.push_toast("No EPUB inside dropped .hbook", cx);
+                    return;
+                }
+                let stem = path
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("imported");
+                let dest_dir = hanstat::models::app_dir().join("books");
+                let _ = std::fs::create_dir_all(&dest_dir);
+                let dest = dest_dir.join(format!("{stem}.epub"));
+                if std::fs::write(&dest, &epub_bytes).is_ok()
+                    && self
+                        .store
+                        .open_book_from_path(&dest, None, Some(stem))
+                        .is_ok()
+                {
+                    self.navigate(Route::Reader, cx);
+                    self.push_toast(format!("Imported .hbook “{stem}”"), cx);
+                }
+            }
+            _ => self.push_toast("Drop an .epub, .txt, .hbook, or Yomitan .zip file", cx),
+        }
+    }
+
+    pub fn pick_and_open_book(&mut self, cx: &mut Context<Self>) {
+        self.open_menu = None;
+        if let Some(path) = rfd::FileDialog::new()
+            .add_filter("Books (EPUB, TXT)", &["epub", "txt"])
+            .pick_file()
+        {
+            match self.store.open_book_from_path(&path, None, None) {
+                Ok(()) => {
+                    self.book_tab = BookTab::Overview;
+                    self.navigate(Route::Book, cx);
+                    self.trigger_book_analysis(cx);
+                    self.push_toast("Book opened — analysing…", cx);
+                }
+                Err(e) => self.push_toast(e, cx),
+            }
+        }
+    }
+
+    /// Recompute paginated slices for the active chapter whenever viewport,
+    /// layout, font size, line height, or chapter changes.
+    pub fn ensure_reader_pages(&mut self, viewport: gpui::Size<gpui::Pixels>) {
+        let Some(open) = &self.store.open_book else {
+            self.reader_pages_cache.clear();
+            self.reader_pages_cache_key.clear();
+            return;
+        };
+        let ch_idx = open
+            .current_chapter
+            .min(open.chapters.len().saturating_sub(1));
+        let vw = f32::from(viewport.width).max(760.0);
+        let vh = f32::from(viewport.height).max(520.0);
+        // Available interior height of the tall paper sheet (top bar 44 + footer 34 + stage pad 16 + sheet pad 48)
+        let content_h = (vh - 142.0).max(260.0);
+        let mscale = self.reader_prefs.margins.clamp(0.5, 1.8);
+        let pad_single = (48.0 * mscale).round();
+        let pad_spread = (38.0 * mscale).round();
+        let content_w = match self.reader_layout {
+            ReaderLayoutMode::SinglePage | ReaderLayoutMode::ContinuousScroll => {
+                ((vw - 140.0).min(780.0) - pad_single * 2.0).max(260.0)
+            }
+            ReaderLayoutMode::TwoPageSpread => {
+                let spread_w = (vw - 128.0).min(1320.0);
+                (((spread_w - 28.0) / 2.0) - pad_spread * 2.0).max(220.0)
+            }
+            ReaderLayoutMode::Vertical | ReaderLayoutMode::VisualNovel => 640.0,
+        };
+        // Bucket dimensions by 8px so slight resize jitter doesn't thrash
+        let wb = (content_w / 8.0).round() as i32;
+        let hb = (content_h / 8.0).round() as i32;
+        let key = format!(
+            "{}|{ch_idx}|{:?}|{wb}|{hb}|{:.1}|{:.2}|{:.2}",
+            open.id, self.reader_layout, self.reader_font_size, self.reader_line_height, mscale
+        );
+        if self.reader_pages_cache_key == key && !self.reader_pages_cache.is_empty() {
+            return;
+        }
+        let chapter = &open.chapters[ch_idx];
+        self.reader_pages_cache = paginate_chapter(
+            chapter,
+            open.korean,
+            content_w,
+            content_h,
+            self.reader_font_size,
+            self.reader_line_height,
+        );
+        self.reader_pages_cache_key = key;
+    }
+
+    /// Turn pages cleanly inside the current chapter, seamlessly crossing chapter
+    /// boundaries and recording read characters for live reading speed.
+    pub fn step_reader_page(&mut self, dir: isize, cx: &mut Context<Self>) {
+        let Some(open) = &self.store.open_book else {
+            return;
+        };
+        let total_chapters = open.chapters.len();
+        if total_chapters == 0 {
+            return;
+        }
+        let ch_idx = open.current_chapter.min(total_chapters - 1);
+        let total_pages = match self.reader_layout {
+            ReaderLayoutMode::VisualNovel => open.chapters[ch_idx].paragraphs.len().max(1),
+            ReaderLayoutMode::Vertical => {
+                // Estimate vertical pages cleanly (18 columns per page)
+                let col_chars = 24usize;
+                let cols: usize = open.chapters[ch_idx]
+                    .paragraphs
+                    .iter()
+                    .map(|p| (p.chars().count() + 2).div_ceil(col_chars).max(1))
+                    .sum();
+                cols.div_ceil(18).max(1)
+            }
+            ReaderLayoutMode::SinglePage | ReaderLayoutMode::TwoPageSpread => {
+                self.reader_pages_cache.len().max(1)
+            }
+            ReaderLayoutMode::ContinuousScroll => 1,
+        };
+        let step: isize = if self.reader_layout == ReaderLayoutMode::TwoPageSpread {
+            dir * 2
+        } else {
+            dir
+        };
+        let cur_page = open.current_page.min(total_pages - 1);
+
+        // Count characters read when moving forward
+        if dir > 0 && self.reader_peek_return.is_none() {
+            let gained = match self.reader_layout {
+                ReaderLayoutMode::SinglePage => self
+                    .reader_pages_cache
+                    .get(cur_page)
+                    .map(|p| p.chars_on_page)
+                    .unwrap_or(0),
+                ReaderLayoutMode::TwoPageSpread => {
+                    let c0 = self
+                        .reader_pages_cache
+                        .get(cur_page)
+                        .map(|p| p.chars_on_page)
+                        .unwrap_or(0);
+                    let c1 = self
+                        .reader_pages_cache
+                        .get(cur_page + 1)
+                        .map(|p| p.chars_on_page)
+                        .unwrap_or(0);
+                    c0 + c1
+                }
+                ReaderLayoutMode::VisualNovel => open.chapters[ch_idx]
+                    .paragraphs
+                    .get(cur_page)
+                    .map(|p| crate::reader_state::count_counted_chars(p, open.korean))
+                    .unwrap_or(0),
+                ReaderLayoutMode::Vertical => {
+                    (open.chapters[ch_idx].char_count as u64) / (total_pages as u64).max(1)
+                }
+                ReaderLayoutMode::ContinuousScroll => open.chapters[ch_idx].char_count as u64,
+            };
+            self.reader_timer.chars_read += gained;
+        }
+
+        let target = cur_page as isize + step;
+        if target >= 0 && (target as usize) < total_pages {
+            if let Some(b) = &mut self.store.open_book {
+                b.current_page = target as usize;
+                let book_id = b.id.clone();
+                if self.reader_peek_return.is_none() {
+                    rs::set_left_at(&book_id, ch_idx, b.current_page, None);
+                    let _ = rs::save();
+                }
+            }
+            self.reader_turn_epoch += 1;
+            self.close_all_popups();
+            self.dismiss_reader_translation();
+            cx.notify();
+        } else if target >= total_pages as isize {
+            // Advance to next chapter, page 0
+            if ch_idx + 1 < total_chapters {
+                if let Some(b) = &mut self.store.open_book {
+                    b.current_chapter = ch_idx + 1;
+                    b.current_page = 0;
+                    b.ensure_chapter_images(ch_idx + 1);
+                    let book_id = b.id.clone();
+                    if self.reader_peek_return.is_none() {
+                        rs::set_left_at(&book_id, ch_idx + 1, 0, None);
+                        let _ = rs::save();
+                    }
+                }
+                self.reader_pages_cache_key.clear();
+                self.reader_turn_epoch += 1;
+                self.active_lookup = None;
+                self.dismiss_reader_translation();
+                cx.notify();
+            }
+        } else if ch_idx > 0 {
+            // Go back to previous chapter's last page (usize::MAX clamps cleanly on next render)
+            if let Some(b) = &mut self.store.open_book {
+                b.current_chapter = ch_idx - 1;
+                b.current_page = usize::MAX;
+                b.ensure_chapter_images(ch_idx - 1);
+                let book_id = b.id.clone();
+                if self.reader_peek_return.is_none() {
+                    rs::set_left_at(&book_id, ch_idx - 1, 0, None);
+                    let _ = rs::save();
+                }
+            }
+            self.reader_pages_cache_key.clear();
+            self.reader_turn_epoch += 1;
+            self.close_all_popups();
+            self.dismiss_reader_translation();
+            cx.notify();
+        }
+    }
+
+    #[allow(dead_code)]
+    pub fn step_reader_chapter(&mut self, delta: isize, cx: &mut Context<Self>) {
+        if let Some(b) = &mut self.store.open_book {
+            let max = b.chapters.len().saturating_sub(1);
+            let next = (b.current_chapter as isize + delta).clamp(0, max as isize) as usize;
+            if next != b.current_chapter {
+                if delta > 0 && self.reader_peek_return.is_none() {
+                    let ch_chars = b
+                        .chapters
+                        .get(b.current_chapter)
+                        .map(|c| c.char_count as u64)
+                        .unwrap_or(0);
+                    self.reader_timer.chars_read += ch_chars;
+                }
+                b.current_chapter = next;
+                b.ensure_chapter_images(next);
+                self.reader_turn_epoch += 1;
+                self.active_lookup = None;
+                self.popup_children.clear();
+                if let Some(tr) = self.reader_translation.take() {
+                    tr.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+                }
+                if self.reader_peek_return.is_none() {
+                    let book_id = b.id.clone();
+                    rs::set_left_at(&book_id, next, 0, None);
+                    let _ = rs::save();
+                }
+                cx.notify();
+            }
+        }
+    }
+
+    pub fn open_settings(&mut self, page: SettingsPage, cx: &mut Context<Self>) {
+        self.open_menu = None;
+        self.settings_page = page;
+        self.sync_anki_card_inputs(cx);
+        self.active_modal = Some(ActiveModal::Settings);
+        self.modal_epoch += 1;
+        cx.notify();
+    }
+
+    pub fn open_vocab(&mut self, page: VocabPage, cx: &mut Context<Self>) {
+        self.open_menu = None;
+        self.vocab_page = page;
+        self.active_modal = Some(ActiveModal::Vocabulary);
+        self.modal_epoch += 1;
+        cx.notify();
+    }
+
+    pub fn open_goal_modal(&mut self, cx: &mut Context<Self>) {
+        self.goal_draft_mins = self.store.summary.goal.map(|g| g.minutes).unwrap_or(30);
+        self.goal_draft_chars = self.store.summary.goal.map(|g| g.chars).unwrap_or(0);
+        self.active_modal = Some(ActiveModal::GoalEditor);
+        self.modal_epoch += 1;
+        cx.notify();
+    }
+
+    fn handle_key_down(&mut self, ev: &KeyDownEvent, _window: &mut Window, cx: &mut Context<Self>) {
+        let key = ev.keystroke.key.as_str();
+        let mods = &ev.keystroke.modifiers;
+        let cmd = mods.control || mods.platform;
+
+        if let Some(action_id) = self.capturing_shortcut.clone() {
+            if key == "escape" {
+                self.capturing_shortcut = None;
+                cx.notify();
+                return;
+            }
+            if let Some(combo) = format_keystroke(ev) {
+                let default = SHORTCUT_SPECS
+                    .iter()
+                    .find(|s| s.id == action_id)
+                    .map(|s| s.default_combo)
+                    .unwrap_or("");
+                if combo.eq_ignore_ascii_case(default) {
+                    self.store.settings.shortcuts.remove(&action_id);
+                } else {
+                    self.store
+                        .settings
+                        .shortcuts
+                        .insert(action_id.clone(), combo.clone());
+                }
+                let _ = self.store.settings.save();
+                self.capturing_shortcut = None;
+                self.push_toast(format!("Shortcut updated to {combo}"), cx);
+            }
+            return;
+        }
+
+        let pressed_combo = format_keystroke(ev).unwrap_or_default();
+        let matches_action = |this: &Self, id: &str| -> bool {
+            let c = this.shortcut_combo(id);
+            !c.is_empty() && c.eq_ignore_ascii_case(&pressed_combo)
+        };
+
+        if matches_action(self, "close-window") || key == "escape" {
+            if self.active_modal.is_some() {
+                self.active_modal = None;
+                cx.notify();
+            } else if self.open_menu.is_some() {
+                self.open_menu = None;
+                cx.notify();
+            } else if self.reader_context_menu.is_some() {
+                self.reader_context_menu = None;
+                cx.notify();
+            } else if self.reader_translation.is_some() {
+                self.dismiss_reader_translation();
+                cx.notify();
+            } else if self.reader_selection.is_some() {
+                self.reader_selection = None;
+                cx.notify();
+            } else if !self.popup_children.is_empty() {
+                self.popup_children.pop();
+                self.sync_unlisted_inputs(cx);
+                cx.notify();
+            } else if self.active_lookup.is_some() {
+                self.close_all_popups();
+                cx.notify();
+            } else if self.reader_aa_open
+                || self.reader_contents_open
+                || self.reader_search_open
+                || self.reader_stats_open
+                || self.reader_tts_open
+            {
+                self.close_reader_overlays();
+                cx.notify();
+            } else if self.route == Route::Reader {
+                self.navigate(Route::Home, cx);
+            }
+            return;
+        }
+
+        if cmd && key == "c" && self.route == Route::Reader && self.active_modal.is_none() {
+            if let Some(sel) = &self.reader_selection
+                && !sel.text.is_empty()
+            {
+                cx.write_to_clipboard(gpui::ClipboardItem::new_string(sel.text.clone()));
+                self.push_toast("Copied selection to clipboard", cx);
+            }
+            return;
+        }
+
+        if matches_action(self, "open") {
+            self.pick_and_open_book(cx);
+            return;
+        }
+        if matches_action(self, "settings") {
+            self.open_settings(SettingsPage::Appearance, cx);
+            return;
+        }
+        if matches_action(self, "home") {
+            self.navigate(Route::Home, cx);
+            return;
+        }
+        if matches_action(self, "library") {
+            self.navigate(Route::Library, cx);
+            return;
+        }
+        if matches_action(self, "book") && self.store.open_book.is_some() {
+            self.navigate(Route::Book, cx);
+            return;
+        }
+        if matches_action(self, "reader") {
+            if self.store.open_book.is_some() {
+                self.navigate(Route::Reader, cx);
+            } else if let Some(id) = self.store.hero_book().map(|b| b.id.clone()) {
+                self.open_book_in_reader(&id, cx);
+            }
+            return;
+        }
+        if matches_action(self, "filter")
+            && self.route == Route::Reader
+            && self.active_modal.is_none()
+        {
+            self.close_reader_overlays();
+            self.reader_search_open = true;
+            cx.notify();
+            return;
+        }
+
+        if self.route == Route::Reader && self.active_modal.is_none() && !self.reader_search_open {
+            let vertical = self.reader_layout == ReaderLayoutMode::Vertical;
+            if matches_action(self, "prev-page") {
+                self.step_reader_page(if vertical { 1 } else { -1 }, cx);
+            } else if matches_action(self, "next-page") {
+                self.step_reader_page(if vertical { -1 } else { 1 }, cx);
+            } else if matches_action(self, "tts") {
+                self.toggle_reader_tts(cx);
+            } else if matches_action(self, "contents") {
+                let next = !self.reader_contents_open;
+                self.close_reader_overlays();
+                self.reader_contents_open = next;
+                cx.notify();
+            } else if matches_action(self, "bookmark") {
+                if let Some(open) = &self.store.open_book {
+                    let bid = open.id.clone();
+                    let ch_idx = open.current_chapter;
+                    let label = open
+                        .chapters
+                        .get(ch_idx)
+                        .map(|c| c.label.clone())
+                        .unwrap_or_else(|| format!("Chapter {}", ch_idx + 1));
+                    let excerpt = open
+                        .chapters
+                        .get(ch_idx)
+                        .and_then(|c| c.paragraphs.first())
+                        .map(|p| p.chars().take(60).collect())
+                        .unwrap_or_default();
+                    let added = self.bookmarks.toggle_bookmark(&bid, ch_idx, label, excerpt);
+                    self.push_toast(
+                        if added {
+                            "Bookmarked chapter"
+                        } else {
+                            "Bookmark removed"
+                        },
+                        cx,
+                    );
+                }
+            } else if matches_action(self, "translate") {
+                let (txt, korean) = if let Some(sel) = &self.reader_selection {
+                    (
+                        sel.text.clone(),
+                        self.store.open_book.as_ref().is_some_and(|o| o.korean),
+                    )
+                } else if let Some(o) = &self.store.open_book {
+                    (
+                        o.chapters
+                            .get(o.current_chapter)
+                            .and_then(|c| c.paragraphs.first().cloned())
+                            .unwrap_or_default(),
+                        o.korean,
+                    )
+                } else {
+                    (String::new(), false)
+                };
+                if !txt.is_empty() {
+                    self.translate_reader_sentence(txt, None, korean, None, cx);
+                }
+            } else if matches_action(self, "quote") {
+                if let Some(open) = &self.store.open_book {
+                    let quote = self
+                        .reader_selection
+                        .as_ref()
+                        .map(|s| s.text.clone())
+                        .or_else(|| {
+                            open.chapters
+                                .get(open.current_chapter)
+                                .and_then(|c| c.paragraphs.first().cloned())
+                        })
+                        .unwrap_or_default();
+                    let title = open.title.clone();
+                    let ch = open
+                        .chapters
+                        .get(open.current_chapter)
+                        .map(|c| c.label.clone())
+                        .unwrap_or_default();
+                    if !quote.is_empty() {
+                        self.open_quote_modal(quote, title, ch, cx);
+                    }
+                }
+            } else if matches_action(self, "mark-known") {
+                if let Some(word) = self
+                    .active_lookup
+                    .as_ref()
+                    .and_then(|l| l.groups.first())
+                    .map(|g| g.headword.clone())
+                {
+                    self.mark_word_known(&word, cx);
+                }
+            } else if !cmd {
+                match key {
+                    "pageup" => self.step_reader_page(-1, cx),
+                    "pagedown" | "space" => self.step_reader_page(1, cx),
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    pub fn open_reading_day(&mut self, day_num: i32, cx: &mut Context<Self>) {
+        self.route = Route::Library;
+        self.route_epoch += 1;
+        self.library_tab = LibraryTab::Stats;
+        self.library_stats_sub = LibraryStatsSub::Reading;
+        self.reading_unit = ReadingUnit::Day;
+        self.reading_anchor_day = Some(day_num);
+        self.open_menu = None;
+        self.active_modal = None;
+        cx.notify();
+    }
+
+    pub fn push_toast(&mut self, msg: impl Into<String>, cx: &mut Context<Self>) {
+        self.toast = Some((msg.into(), Instant::now() + Duration::from_secs(4)));
+        cx.notify();
+    }
+
+    fn render_toolbar(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
+        let th = self.theme();
+        let has_book = self.store.open_book.is_some();
+        let last_book_id = self.store.hero_book().map(|b| b.id.clone());
+        let left_inset = if cfg!(target_os = "macos") {
+            76.0
+        } else {
+            12.0
+        };
+
+        let mut bar = div()
+            .w_full()
+            .h(th.sz(44.0))
+            .pl(px(left_inset))
+            .pr(if cfg!(windows) { px(0.0) } else { px(12.0) })
+            .bg(th.crust)
+            .border_b_1()
+            .border_color(th.hairline)
+            .flex()
+            .items_center()
+            .justify_between();
+
+        // Left navigation + action menus (exact current placement!)
+        let left = div()
+            .flex()
+            .items_center()
+            .gap(px(4.0))
+            .child(
+                compact_button(
+                    "nav-home",
+                    "Home",
+                    Some(Icon::House),
+                    None,
+                    self.route == Route::Home,
+                    false,
+                    &th,
+                )
+                .tooltip(tip("Home dashboard — continue reading, today's goal & activity (Ctrl+1)", th.dark))
+                .on_click(cx.listener(|this, _, _, cx| this.navigate(Route::Home, cx))),
+            )
+            .child(
+                compact_button(
+                    "nav-library",
+                    "Library",
+                    Some(Icon::Books),
+                    None,
+                    self.route == Route::Library,
+                    false,
+                    &th,
+                )
+                .tooltip(tip("Library — Books, Reading Path & full Statistics (Ctrl+2)", th.dark))
+                .on_click(cx.listener(|this, _, _, cx| this.navigate(Route::Library, cx))),
+            )
+            .child(
+                compact_button(
+                    "nav-book",
+                    "Book",
+                    Some(Icon::BookBookmark),
+                    None,
+                    self.route == Route::Book,
+                    !has_book,
+                    &th,
+                )
+                .tooltip(tip(
+                    if has_book {
+                        "Vocabulary analysis & word list for the open book (Ctrl+3)"
+                    } else {
+                        "Open a book from Library to inspect its vocabulary analysis"
+                    },
+                    th.dark,
+                ))
+                .when(has_book, |b| {
+                    b.on_click(cx.listener(|this, _, _, cx| this.navigate(Route::Book, cx)))
+                }),
+            )
+            .child(
+                compact_button(
+                    "nav-reader",
+                    "Reader",
+                    Some(Icon::BookOpen),
+                    None,
+                    self.route == Route::Reader,
+                    !has_book && last_book_id.is_none(),
+                    &th,
+                )
+                .tooltip(tip("Open the built-in EPUB/TXT Reader with Yomitan popup & Read Aloud (Ctrl+4)", th.dark))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    if this.store.open_book.is_some() {
+                        this.navigate(Route::Reader, cx);
+                    } else if let Some(id) = &last_book_id {
+                        this.open_book_in_reader(id, cx);
+                    }
+                })),
+            )
+            .child(divider_v(18.0, &th))
+            .child(
+                compact_button(
+                    "menu-add-books",
+                    "Add books",
+                    Some(Icon::FolderOpen),
+                    Some(Icon::CaretDown),
+                    self.open_menu == Some(OpenMenu::AddBooks),
+                    false,
+                    &th,
+                )
+                .tooltip(tip("Import local EPUB/TXT/HBOOK files or browse DuChinese, JJWXC, Slow Chinese & Duru (Ctrl+O)", th.dark))
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.open_menu = if this.open_menu == Some(OpenMenu::AddBooks) {
+                        None
+                    } else {
+                        Some(OpenMenu::AddBooks)
+                    };
+                    cx.notify();
+                })),
+            )
+            .child(
+                compact_button(
+                    "menu-vocab",
+                    "Vocabulary",
+                    Some(Icon::ListChecks),
+                    Some(Icon::CaretDown),
+                    self.open_menu == Some(OpenMenu::Vocabulary),
+                    false,
+                    &th,
+                )
+                .tooltip(tip("Manage known words, Anki decks, HSK/TOCFL/NIKL levels, lookups & forced names", th.dark))
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.open_menu = if this.open_menu == Some(OpenMenu::Vocabulary) {
+                        None
+                    } else {
+                        Some(OpenMenu::Vocabulary)
+                    };
+                    cx.notify();
+                })),
+            )
+            .child(
+                compact_button(
+                    "menu-help",
+                    "Help",
+                    None,
+                    Some(Icon::CaretDown),
+                    self.open_menu == Some(OpenMenu::Help),
+                    false,
+                    &th,
+                )
+                .tooltip(tip("How analysis works, keyboard shortcuts, What's new & updates", th.dark))
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.open_menu = if this.open_menu == Some(OpenMenu::Help) {
+                        None
+                    } else {
+                        Some(OpenMenu::Help)
+                    };
+                    cx.notify();
+                })),
+            );
+
+        // Draggable spacer in the middle of the custom titlebar
+        let drag_spacer = div().id("titlebar-drag").flex_1().h_full().on_mouse_down(
+            MouseButton::Left,
+            |ev, window, _| {
+                if ev.click_count == 2 {
+                    window.zoom_window();
+                } else {
+                    window.start_window_move();
+                }
+            },
+        );
+
+        // Right utility buttons (Theme toggle + Settings gear + Windows caption controls)
+        let mut right = div()
+            .flex()
+            .items_center()
+            .gap(px(4.0))
+            .child(
+                icon_button(
+                    "btn-sync-devices",
+                    Icon::ArrowClockwise,
+                    self.active_modal == Some(ActiveModal::Sync),
+                    None,
+                    &th,
+                )
+                .tooltip(tip(
+                    "Sync with Android over local Wi-Fi (QR) or Dropbox Cloud",
+                    th.dark,
+                ))
+                .on_click(cx.listener(|this, _, _, cx| {
+                    if this.active_modal == Some(ActiveModal::Sync) {
+                        this.active_modal = None;
+                        cx.notify();
+                    } else {
+                        this.open_sync_modal(SyncTab::AndroidLan, cx);
+                    }
+                })),
+            )
+            .child(
+                icon_button(
+                    "btn-theme-toggle",
+                    if self.dark_mode {
+                        Icon::Sun
+                    } else {
+                        Icon::Moon
+                    },
+                    false,
+                    None,
+                    &th,
+                )
+                .tooltip(tip(
+                    if self.dark_mode {
+                        "Switch to Catppuccin Latte (light theme)"
+                    } else {
+                        "Switch to Catppuccin Mocha (dark theme)"
+                    },
+                    th.dark,
+                ))
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.set_dark_mode(!this.dark_mode, cx);
+                })),
+            )
+            .child(
+                icon_button(
+                    "btn-settings",
+                    Icon::Gear,
+                    self.active_modal == Some(ActiveModal::Settings),
+                    Some(th.blue),
+                    &th,
+                )
+                .tooltip(tip(
+                    "Settings — Appearance, Reader, Dictionary, Read aloud & AI (Ctrl+,)",
+                    th.dark,
+                ))
+                .on_click(cx.listener(|this, _, _, cx| {
+                    if this.active_modal == Some(ActiveModal::Settings) {
+                        this.active_modal = None;
+                        cx.notify();
+                    } else {
+                        this.open_settings(SettingsPage::Appearance, cx);
+                    }
+                })),
+            );
+
+        if cfg!(windows) {
+            let is_max = window.is_maximized();
+            right = right
+                .child(divider_v(18.0, &th))
+                .child(
+                    div()
+                        .id("win-min")
+                        .w(px(44.0))
+                        .h(px(44.0))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .cursor(CursorStyle::PointingHand)
+                        .hover(move |s| s.bg(th.hover_fill))
+                        .on_click(|_, window, _| window.minimize_window())
+                        .child(icon(Icon::Minus, 14.0, false, th.subtext1)),
+                )
+                .child(
+                    div()
+                        .id("win-max")
+                        .w(px(44.0))
+                        .h(px(44.0))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .cursor(CursorStyle::PointingHand)
+                        .hover(move |s| s.bg(th.hover_fill))
+                        .on_click(|_, window, _| window.zoom_window())
+                        .child(icon(
+                            if is_max { Icon::Copy } else { Icon::Square },
+                            13.0,
+                            false,
+                            th.subtext1,
+                        )),
+                )
+                .child(
+                    div()
+                        .id("win-close")
+                        .w(px(46.0))
+                        .h(px(44.0))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .cursor(CursorStyle::PointingHand)
+                        .hover(|s| s.bg(hex(0xc42b1c)))
+                        .on_click(cx.listener(|this, _, window, _| {
+                            crate::store::persist_window_bounds(window);
+                            this.flush_reading_session();
+                            window.remove_window();
+                        }))
+                        .child(icon(Icon::X, 14.0, false, th.subtext1)),
+                );
+        }
+
+        bar = bar.child(left).child(drag_spacer).child(right);
+        bar
+    }
+
+    fn render_open_dropdown(&self, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
+        let menu = self.open_menu?;
+        let th = self.theme();
+        let reduce = self.reduce_motion;
+
+        let (left_px, pop) = match menu {
+            OpenMenu::AddBooks => (
+                316.0,
+                popover_surface(&th)
+                    .w(px(236.0))
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.0))
+                    .child(
+                        menu_row(
+                            "m-add-files",
+                            "From files…",
+                            Some(Icon::FolderOpen),
+                            Some("Ctrl+O"),
+                            &th,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| this.pick_and_open_book(cx))),
+                    )
+                    .child(divider_h(&th))
+                    .child(
+                        menu_row("m-add-du", "DuChinese…", Some(Icon::BookOpen), None, &th)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.open_catalogue_modal(CatalogueTab::DuChinese, cx);
+                            })),
+                    )
+                    .child(
+                        menu_row(
+                            "m-add-jj",
+                            "JJWXC (晋江文学城)…",
+                            Some(Icon::Download),
+                            None,
+                            &th,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.open_catalogue_modal(CatalogueTab::Jjwxc, cx);
+                        })),
+                    )
+                    .child(
+                        menu_row("m-add-sc", "Slow Chinese…", Some(Icon::Play), None, &th)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.open_catalogue_modal(CatalogueTab::SlowChinese, cx);
+                            })),
+                    )
+                    .child(
+                        menu_row(
+                            "m-add-kr",
+                            "두루책방 (Korean)…",
+                            Some(Icon::Books),
+                            None,
+                            &th,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.open_catalogue_modal(CatalogueTab::Duru, cx);
+                        })),
+                    )
+                    .child(divider_h(&th))
+                    .child(
+                        menu_row(
+                            "m-add-hbook",
+                            "Import audio package…",
+                            Some(Icon::ArrowSquareIn),
+                            None,
+                            &th,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.open_catalogue_modal(CatalogueTab::AudioPackage, cx);
+                        })),
+                    ),
+            ),
+            OpenMenu::Vocabulary => {
+                let items = [
+                    (VocabPage::Overview, "Known words"),
+                    (VocabPage::Anki, "Anki"),
+                    (VocabPage::Levels, "Vocabulary levels"),
+                    (VocabPage::Lists, "Imported lists"),
+                    (VocabPage::Manual, "Manually marked words"),
+                    (VocabPage::Learned, "Words learned from reading"),
+                    (VocabPage::LookedUp, "Looked up"),
+                    (VocabPage::Names, "Names & terms"),
+                    (VocabPage::Matching, "Matching rules"),
+                ];
+                let mut col = popover_surface(&th)
+                    .w(px(230.0))
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.0));
+                for (page, label) in items {
+                    col = col.child(
+                        menu_row(("m-voc", page as usize), label, None, None, &th)
+                            .on_click(cx.listener(move |this, _, _, cx| this.open_vocab(page, cx))),
+                    );
+                }
+                (426.0, col)
+            }
+            OpenMenu::Help => (
+                536.0,
+                popover_surface(&th)
+                    .w(px(220.0))
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.0))
+                    .child(
+                        menu_row("m-help-whatsnew", "What’s new", Some(Icon::Star), None, &th)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.open_whats_new(cx);
+                            })),
+                    )
+                    .child(
+                        menu_row(
+                            "m-help-sync",
+                            "Sync & Android LAN…",
+                            Some(Icon::ArrowClockwise),
+                            None,
+                            &th,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.open_sync_modal(SyncTab::AndroidLan, cx);
+                        })),
+                    )
+                    .child(
+                        menu_row(
+                            "m-help-gallery",
+                            "UI Design Gallery",
+                            Some(Icon::Sun),
+                            None,
+                            &th,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.navigate(Route::Gallery, cx);
+                        })),
+                    )
+                    .child(divider_h(&th))
+                    .child(
+                        menu_row(
+                            "m-help-method",
+                            "How analysis works",
+                            Some(Icon::Lightbulb),
+                            None,
+                            &th,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.open_settings(SettingsPage::Method, cx);
+                        })),
+                    )
+                    .child(
+                        menu_row(
+                            "m-help-keys",
+                            "Keyboard shortcuts",
+                            Some(Icon::List),
+                            None,
+                            &th,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.open_settings(SettingsPage::Shortcuts, cx);
+                        })),
+                    )
+                    .child(
+                        menu_row(
+                            "m-help-about",
+                            "About & updates",
+                            Some(Icon::Info),
+                            None,
+                            &th,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.open_settings(SettingsPage::About, cx);
+                        })),
+                    ),
+            ),
+        };
+
+        Some(
+            div()
+                .id("dropdown-backdrop")
+                .absolute()
+                .top(px(44.0))
+                .left_0()
+                .right_0()
+                .bottom_0()
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.open_menu = None;
+                    cx.notify();
+                }))
+                .child(
+                    div()
+                        .absolute()
+                        .top(px(6.0))
+                        .left(px(left_px))
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .child(
+                            pop.with_animation("drop-anim", motion::snappy(reduce), |el, t| {
+                                el.opacity(t)
+                            }),
+                        ),
+                ),
+        )
+    }
+
+    fn render_status_bar(&mut self, cx: &mut Context<Self>) -> Div {
+        let th = self.theme();
+        let left_text = if let Some(warn) = &self.store.load_warning {
+            warn.clone()
+        } else if self.route == Route::Book
+            && let Some(b) = &self.store.open_book
+        {
+            b.path
+                .file_name()
+                .and_then(|s| s.to_str())
+                .unwrap_or(&b.title)
+                .to_owned()
+        } else if self.store.books.is_empty() {
+            "Add books to start reading.".to_owned()
+        } else {
+            format!(
+                "{} books · Catppuccin {}",
+                self.store.books.len(),
+                if self.dark_mode { "Mocha" } else { "Latte" }
+            )
+        };
+
+        // Expire old toast
+        let active_toast = self
+            .toast
+            .as_ref()
+            .filter(|(_, until)| Instant::now() < *until)
+            .map(|(m, _)| m.clone());
+
+        div()
+            .w_full()
+            .h(px(28.0))
+            .px(px(14.0))
+            .bg(th.crust)
+            .border_t_1()
+            .border_color(th.hairline)
+            .flex()
+            .items_center()
+            .justify_between()
+            .text_size(px(11.5))
+            .text_color(th.muted)
+            .child(div().truncate().child(left_text))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(12.0))
+                    .when_some(active_toast, |d, msg| {
+                        d.child(
+                            div()
+                                .px(px(9.0))
+                                .py(px(2.0))
+                                .rounded_full()
+                                .bg(with_alpha(th.mauve, 0.16))
+                                .border_1()
+                                .border_color(with_alpha(th.mauve, 0.35))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(th.mauve_ink)
+                                .child(msg),
+                        )
+                    })
+                    .child(
+                        div()
+                            .id("status-gallery-chip")
+                            .px(px(7.0))
+                            .py(px(1.5))
+                            .rounded(px(5.0))
+                            .cursor(CursorStyle::PointingHand)
+                            .hover(move |s| s.bg(th.hover_fill).text_color(th.text))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.navigate(Route::Gallery, cx);
+                            }))
+                            .child("GPUI Preview"),
+                    ),
+            )
+    }
+}
+
+impl Focusable for YeduApp {
+    fn focus_handle(&self, _cx: &gpui::App) -> FocusHandle {
+        self.focus_handle.clone()
+    }
+}
+
+impl Render for YeduApp {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let b = window.bounds();
+        let max = window.is_maximized();
+        let snap = (
+            f32::from(b.origin.x).round() as i32,
+            f32::from(b.origin.y).round() as i32,
+            f32::from(b.size.width).round() as i32,
+            f32::from(b.size.height).round() as i32,
+            max,
+        );
+        if self.last_saved_bounds != Some(snap) && snap.2 >= 300 && snap.3 >= 240 {
+            self.last_saved_bounds = Some(snap);
+            crate::store::persist_window_bounds(window);
+        }
+
+        let th = self.theme();
+        window.set_rem_size(px(16.0 * th.ui_scale));
+        let in_reader = self.route == Route::Reader;
+
+        let body: AnyElement = match self.route {
+            Route::Home => home::render_home(self, cx).into_any_element(),
+            Route::Library => library::render_library(self, window, cx).into_any_element(),
+            Route::Book => book::render_book(self, window, cx),
+            Route::Reader => reader::render_reader(self, window, cx).into_any_element(),
+            Route::Gallery => gallery::render_gallery(self, cx).into_any_element(),
+        };
+
+        let mut shell = div()
+            .id("yedu-root")
+            .track_focus(&self.focus_handle)
+            .on_key_down(cx.listener(Self::handle_key_down))
+            .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, win, cx| {
+                if let Some(drag) = &mut this.mascot_drag {
+                    let mx: f32 = ev.position.x.into();
+                    let my: f32 = ev.position.y.into();
+                    let dx = mx - drag.start_mouse.0;
+                    let dy = my - drag.start_mouse.1;
+                    if dx.hypot(dy) > 6.0 {
+                        drag.moved = true;
+                    }
+                    if drag.moved {
+                        let vp = win.viewport_size();
+                        let vp_w: f32 = vp.width.into();
+                        let vp_h: f32 = vp.height.into();
+                        let sprite_w = 140.0 * 0.72;
+                        let sprite_h = 156.0 * 0.72;
+                        let room_x = (vp_w - sprite_w - 36.0).max(1.0);
+                        let room_y = (vp_h - sprite_h - 88.0).max(1.0);
+                        let nx = (drag.start_pos[0] + dx / room_x).clamp(0.0, 1.0);
+                        let ny = (drag.start_pos[1] + dy / room_y).clamp(0.0, 1.0);
+                        this.store.settings.mascot_pos = Some([nx, ny]);
+                        cx.notify();
+                    }
+                }
+            }))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _: &MouseUpEvent, _, cx| {
+                    if let Some(drag) = this.mascot_drag.take() {
+                        if drag.moved {
+                            let _ = this.store.settings.save();
+                        } else {
+                            this.mascot
+                                .on_click_for(&this.store.settings, &this.mascot_custom_lines);
+                        }
+                        cx.notify();
+                    }
+                }),
+            )
+            .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| {
+                this.handle_dropped_paths(paths, cx);
+            }))
+            .relative()
+            .size_full()
+            .flex()
+            .flex_col()
+            .font_family(SharedString::from(FONT_UI))
+            .map(|mut el| {
+                el.style().text.get_or_insert_default().font_fallbacks =
+                    Some(crate::icons::cjk_sans_fallbacks(false));
+                el
+            })
+            .text_size(th.sz(14.0))
+            .bg(th.mantle)
+            .text_color(th.text);
+
+        if !in_reader {
+            shell = shell.child(self.render_toolbar(window, cx));
+        }
+
+        shell = shell.child(body);
+
+        if !in_reader {
+            shell = shell.child(self.render_status_bar(cx));
+        }
+
+        if self.active_modal.is_none()
+            && let Some(mascot_el) = render_mascot_overlay(
+                &mut self.mascot,
+                &self.store.settings,
+                in_reader,
+                self.reduce_motion,
+                window,
+                &th,
+                |this, ev: &MouseDownEvent, _, _| {
+                    let start_pos = this.store.settings.mascot_pos.unwrap_or([1.0, 1.0]);
+                    this.mascot_drag = Some(MascotDragState {
+                        start_mouse: (ev.position.x.into(), ev.position.y.into()),
+                        start_pos,
+                        moved: false,
+                    });
+                },
+                cx,
+            )
+        {
+            shell = shell.child(mascot_el);
+        }
+
+        if let Some(dropdown) = self.render_open_dropdown(cx) {
+            shell = shell.child(dropdown);
+        }
+
+        if let Some(modal) = modals::render_modal_overlay(self, window, cx) {
+            shell = shell.child(modal);
+        }
+
+        shell
+    }
+}

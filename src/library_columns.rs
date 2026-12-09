@@ -19,7 +19,7 @@ const FILE: &str = "library-columns.json";
 /// A column of the Books table. Its name is saved (the sort, in `UiState`;
 /// the layout and filters, as [`HistCol::key`]): never rename a variant.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, PartialOrd, Ord, Serialize, Deserialize)]
-pub(crate) enum HistCol {
+pub enum HistCol {
     Title,
     Language,
     Unique,
@@ -52,7 +52,7 @@ pub(crate) enum HistCol {
 }
 
 /// The movable default columns, in their default order.
-pub(crate) const DEFAULTS: [HistCol; 9] = [
+pub const DEFAULTS: [HistCol; 9] = [
     HistCol::Language,
     HistCol::Chars,
     HistCol::Words,
@@ -65,7 +65,7 @@ pub(crate) const DEFAULTS: [HistCol; 9] = [
 ];
 
 /// The stat columns, in the Add menu's order.
-pub(crate) const STATS: [HistCol; 15] = [
+pub const STATS: [HistCol; 15] = [
     HistCol::Progress,
     HistCol::Series,
     HistCol::UniqueChars,
@@ -85,7 +85,7 @@ pub(crate) const STATS: [HistCol; 15] = [
 
 /// What kind of filter a column takes.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(crate) enum FilterKind {
+pub enum FilterKind {
     /// Min and max, in the column's unit.
     Range,
     /// A tick list of the values present.
@@ -99,7 +99,7 @@ pub(crate) enum FilterKind {
 impl HistCol {
     /// As saved in the columns file: the variant's name, `Field:3` for a
     /// user column.
-    pub(crate) fn key(self) -> String {
+    pub fn key(self) -> String {
         match self {
             HistCol::Field(id) => format!("Field:{id}"),
             c => format!("{c:?}"),
@@ -108,7 +108,7 @@ impl HistCol {
 
     /// The column a [`HistCol::key`] names; `None` for one this build
     /// doesn't know (a newer build's).
-    pub(crate) fn from_key(k: &str) -> Option<HistCol> {
+    pub fn from_key(k: &str) -> Option<HistCol> {
         if let Some(id) = k.strip_prefix("Field:") {
             return id.parse().ok().map(HistCol::Field);
         }
@@ -119,12 +119,12 @@ impl HistCol {
             .find(|c| format!("{c:?}") == k)
     }
 
-    pub(crate) fn is_stat(self) -> bool {
+    pub fn is_stat(self) -> bool {
         STATS.contains(&self)
     }
 
     /// Numbers and dates sort largest first on the first click, text A–Z.
-    pub(crate) fn first_desc(self, fields: &[Field]) -> bool {
+    pub fn first_desc(self, fields: &[Field]) -> bool {
         match self {
             HistCol::Title
             | HistCol::Language
@@ -136,7 +136,7 @@ impl HistCol {
         }
     }
 
-    pub(crate) fn filter_kind(self, fields: &[Field]) -> FilterKind {
+    pub fn filter_kind(self, fields: &[Field]) -> FilterKind {
         use HistCol::*;
         match self {
             Title | Series => FilterKind::Text,
@@ -159,7 +159,7 @@ fn field_type(fields: &[Field], id: u32) -> Option<FieldType> {
 
 /// The type of a user column's values.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
-pub(crate) enum FieldType {
+pub enum FieldType {
     Text,
     Number,
     YesNo,
@@ -168,7 +168,7 @@ pub(crate) enum FieldType {
 }
 
 impl FieldType {
-    pub(crate) const ALL: [FieldType; 5] = [
+    pub const ALL: [FieldType; 5] = [
         FieldType::Text,
         FieldType::Number,
         FieldType::YesNo,
@@ -176,7 +176,7 @@ impl FieldType {
         FieldType::Date,
     ];
 
-    pub(crate) fn label(self) -> &'static str {
+    pub fn label(self) -> &'static str {
         match self {
             FieldType::Text => "Text",
             FieldType::Number => "Number",
@@ -189,7 +189,7 @@ impl FieldType {
 
 /// A user column.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub(crate) struct Field {
+pub struct Field {
     /// Never reused, so values of a deleted column can't turn up in a new one.
     pub id: u32,
     pub name: String,
@@ -198,7 +198,7 @@ pub(crate) struct Field {
 
 /// A value in a user column.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub(crate) enum Value {
+pub enum Value {
     Text(String),
     Number(f64),
     Yes(bool),
@@ -211,7 +211,7 @@ pub(crate) enum Value {
 /// A row's value in a column, for sorting and filtering, in the column's
 /// unit (percent, hours, …).
 #[derive(Clone, Debug, PartialEq)]
-pub(crate) enum Val {
+pub enum Val {
     /// Shown as "–".
     None,
     Num(f64),
@@ -227,7 +227,7 @@ pub(crate) enum Val {
 /// What rows sort by: [`Val`] made comparable. No value sorts below every
 /// value, as the "–" rows did.
 #[derive(Clone, Debug, PartialEq)]
-pub(crate) enum Key {
+pub enum Key {
     None,
     Num(f64),
     Text(String),
@@ -235,7 +235,7 @@ pub(crate) enum Key {
 }
 
 impl Val {
-    pub(crate) fn key(&self) -> Key {
+    pub fn key(&self) -> Key {
         match self {
             Val::None => Key::None,
             Val::Num(x) | Val::Time(x) => Key::Num(*x),
@@ -285,7 +285,7 @@ impl Key {
 /// book passes it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
-pub(crate) struct Filter {
+pub struct Filter {
     /// Range: in the column's unit.
     pub min: Option<f64>,
     pub max: Option<f64>,
@@ -326,7 +326,7 @@ impl Default for Filter {
 }
 
 impl Filter {
-    pub(crate) fn has_bounds(&self) -> bool {
+    pub fn has_bounds(&self) -> bool {
         self.min.is_some()
             || self.max.is_some()
             || !self.picked.is_empty()
@@ -338,13 +338,13 @@ impl Filter {
     }
 
     /// Every book passes.
-    pub(crate) fn is_all(&self) -> bool {
+    pub fn is_all(&self) -> bool {
         !self.has_bounds() && self.values && self.blanks
     }
 
     /// After an edit: a bound set for the first time leaves out the books
     /// with no value, unless that was chosen by hand.
-    pub(crate) fn settle(&mut self, had_bounds: bool) {
+    pub fn settle(&mut self, had_bounds: bool) {
         if !had_bounds && self.has_bounds() && !self.blanks_set {
             self.blanks = false;
         }
@@ -356,7 +356,7 @@ impl Filter {
     /// Whether a row with value `v` passes. `today` and `day_of` (Unix time
     /// to day number) are for the date bounds.
     #[cfg(test)]
-    pub(crate) fn passes(&self, v: &Val, today: i32, day_of: &dyn Fn(f64) -> i32) -> bool {
+    pub fn passes(&self, v: &Val, today: i32, day_of: &dyn Fn(f64) -> i32) -> bool {
         let q = matches!(v, Val::Text(_))
             .then(|| (!self.text.trim().is_empty()).then(|| search::Query::new(&self.text)))
             .flatten();
@@ -364,7 +364,7 @@ impl Filter {
     }
 
     /// Same as [`passes`], reusing a pre-parsed `query` for [`Val::Text`] across rows.
-    pub(crate) fn passes_with(
+    pub fn passes_with(
         &self,
         v: &Val,
         today: i32,
@@ -402,7 +402,7 @@ impl Filter {
 /// What is saved.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
-pub(crate) struct ColumnsFile {
+pub struct ColumnsFile {
     /// The columns between the pinned ones, in order: ([`HistCol::key`], shown).
     pub order: Vec<(String, bool)>,
     pub fields: Vec<Field>,
@@ -418,7 +418,7 @@ pub(crate) struct ColumnsFile {
 
 /// The columns in use, read from [`ColumnsFile`].
 #[derive(Clone, Debug, PartialEq)]
-pub(crate) struct Columns {
+pub struct Columns {
     /// Between the pinned ones, in order, with whether each is shown.
     pub order: Vec<(HistCol, bool)>,
     pub fields: Vec<Field>,
@@ -437,7 +437,7 @@ impl Default for Columns {
 impl Columns {
     /// Unknown columns, duplicates and deleted fields dropped, missing
     /// defaults put back at their default place.
-    pub(crate) fn from_file(f: ColumnsFile) -> Columns {
+    pub fn from_file(f: ColumnsFile) -> Columns {
         let fields: Vec<Field> = {
             let mut seen = BTreeSet::new();
             f.fields.into_iter().filter(|x| seen.insert(x.id)).collect()
@@ -498,7 +498,7 @@ impl Columns {
         }
     }
 
-    pub(crate) fn to_file(&self) -> ColumnsFile {
+    pub fn to_file(&self) -> ColumnsFile {
         ColumnsFile {
             order: self.order.iter().map(|(c, s)| (c.key(), *s)).collect(),
             fields: self.fields.clone(),
@@ -513,32 +513,32 @@ impl Columns {
         }
     }
 
-    pub(crate) fn load() -> Columns {
+    pub fn load() -> Columns {
         hanstat::saver::load_json::<ColumnsFile>(&path())
             .map(Columns::from_file)
             .unwrap_or_default()
     }
 
-    pub(crate) fn save(&self) -> Result<(), String> {
+    pub fn save(&self) -> Result<(), String> {
         let bytes = serde_json::to_vec_pretty(&self.to_file()).map_err(|e| e.to_string())?;
         hanstat::saver::write(&path(), bytes)
     }
 
     /// Shown columns between the pinned ones, in order.
-    pub(crate) fn shown(&self) -> impl Iterator<Item = HistCol> + '_ {
+    pub fn shown(&self) -> impl Iterator<Item = HistCol> + '_ {
         self.order.iter().filter(|(_, s)| *s).map(|(c, _)| *c)
     }
 
-    pub(crate) fn is_shown(&self, c: HistCol) -> bool {
+    pub fn is_shown(&self, c: HistCol) -> bool {
         matches!(c, HistCol::Title | HistCol::Read) || self.order.iter().any(|(o, s)| *o == c && *s)
     }
 
-    pub(crate) fn field(&self, id: u32) -> Option<&Field> {
+    pub fn field(&self, id: u32) -> Option<&Field> {
         self.fields.iter().find(|f| f.id == id)
     }
 
     /// A column's name, as its header shows it.
-    pub(crate) fn name(&self, c: HistCol) -> String {
+    pub fn name(&self, c: HistCol) -> String {
         match c {
             HistCol::Field(id) => self
                 .field(id)
@@ -549,7 +549,7 @@ impl Columns {
 
     /// Defaults shown, in their order; stat columns removed; the user's
     /// own columns kept (with their values), hidden, at the end.
-    pub(crate) fn reset(&mut self) {
+    pub fn reset(&mut self) {
         let mut order: Vec<(HistCol, bool)> = DEFAULTS.iter().map(|c| (*c, true)).collect();
         order.extend(self.fields.iter().map(|f| (HistCol::Field(f.id), false)));
         self.order = order;
@@ -557,14 +557,14 @@ impl Columns {
     }
 
     /// Add a stat column, shown, at the end.
-    pub(crate) fn add_stat(&mut self, c: HistCol) {
+    pub fn add_stat(&mut self, c: HistCol) {
         if c.is_stat() && !self.order.iter().any(|(o, _)| *o == c) {
             self.order.push((c, true));
         }
     }
 
     /// Take a stat column away (it goes back into the Add menu).
-    pub(crate) fn remove_stat(&mut self, c: HistCol) {
+    pub fn remove_stat(&mut self, c: HistCol) {
         if c.is_stat() {
             self.order.retain(|(o, _)| *o != c);
             self.filters.retain(|(o, _)| *o != c);
@@ -572,7 +572,7 @@ impl Columns {
     }
 
     /// A new user column, shown, at the end; its id.
-    pub(crate) fn add_field(&mut self, name: &str, ty: FieldType) -> u32 {
+    pub fn add_field(&mut self, name: &str, ty: FieldType) -> u32 {
         let id = self.next_id;
         self.next_id += 1;
         self.fields.push(Field {
@@ -585,7 +585,7 @@ impl Columns {
     }
 
     /// Whether `name` is free for a user column (case ignored).
-    pub(crate) fn name_free(&self, name: &str, except: Option<u32>) -> bool {
+    pub fn name_free(&self, name: &str, except: Option<u32>) -> bool {
         let n = name.trim().to_lowercase();
         !n.is_empty()
             && !DEFAULTS
@@ -600,7 +600,7 @@ impl Columns {
     }
 
     /// Delete a user column: what is needed to put it back.
-    pub(crate) fn delete_field(&mut self, id: u32) -> Option<Deleted> {
+    pub fn delete_field(&mut self, id: u32) -> Option<Deleted> {
         let at = self
             .order
             .iter()
@@ -637,7 +637,7 @@ impl Columns {
     }
 
     /// Put back a deleted column, with its values.
-    pub(crate) fn restore(&mut self, d: Deleted) {
+    pub fn restore(&mut self, d: Deleted) {
         let id = d.field.id;
         self.fields
             .insert(d.field_at.min(self.fields.len()), d.field);
@@ -654,11 +654,11 @@ impl Columns {
         }
     }
 
-    pub(crate) fn value(&self, book: &str, field: u32) -> Option<&Value> {
+    pub fn value(&self, book: &str, field: u32) -> Option<&Value> {
         self.values.get(book)?.get(&field)
     }
 
-    pub(crate) fn value_updated_at(&self, book: &str, field: u32) -> u64 {
+    pub fn value_updated_at(&self, book: &str, field: u32) -> u64 {
         self.value_updated
             .get(book)
             .and_then(|m| m.get(&field))
@@ -667,18 +667,12 @@ impl Columns {
     }
 
     /// Set or (with `None`) clear a value, recording the current Unix timestamp in milliseconds.
-    pub(crate) fn set_value(&mut self, book: &str, field: u32, v: Option<Value>) {
+    pub fn set_value(&mut self, book: &str, field: u32, v: Option<Value>) {
         self.set_value_at(book, field, v, now_millis());
     }
 
     /// Set or (with `None`) clear a value with an explicit Unix millisecond timestamp.
-    pub(crate) fn set_value_at(
-        &mut self,
-        book: &str,
-        field: u32,
-        v: Option<Value>,
-        updated_ms: u64,
-    ) {
+    pub fn set_value_at(&mut self, book: &str, field: u32, v: Option<Value>, updated_ms: u64) {
         match v {
             Some(v) => {
                 self.values
@@ -715,7 +709,7 @@ impl Columns {
     }
 
     /// Book `old` is now `new` (its file was rebuilt): its values follow.
-    pub(crate) fn rekey(&mut self, old: &str, new: &str) -> bool {
+    pub fn rekey(&mut self, old: &str, new: &str) -> bool {
         if let Some(ts) = self.value_updated.remove(old) {
             self.value_updated.insert(new.to_owned(), ts);
         }
@@ -729,13 +723,13 @@ impl Columns {
     }
 
     /// A book is gone for good.
-    pub(crate) fn forget(&mut self, book: &str) -> bool {
+    pub fn forget(&mut self, book: &str) -> bool {
         self.value_updated.remove(book);
         self.values.remove(book).is_some()
     }
 
     /// The text of the book's Text columns, for the search box.
-    pub(crate) fn texts<'a>(&'a self, book: &str) -> impl Iterator<Item = &'a str> + 'a {
+    pub fn texts<'a>(&'a self, book: &str) -> impl Iterator<Item = &'a str> + 'a {
         let fields = &self.fields;
         self.values.get(book).into_iter().flat_map(move |vals| {
             vals.iter().filter_map(move |(id, v)| match v {
@@ -751,12 +745,12 @@ impl Columns {
         })
     }
 
-    pub(crate) fn filter(&self, c: HistCol) -> Option<&Filter> {
+    pub fn filter(&self, c: HistCol) -> Option<&Filter> {
         self.filters.iter().find(|(o, _)| *o == c).map(|(_, f)| f)
     }
 
     /// Set a column's filter; one that lets every book through is dropped.
-    pub(crate) fn set_filter(&mut self, c: HistCol, f: Filter) {
+    pub fn set_filter(&mut self, c: HistCol, f: Filter) {
         let at = self.filters.iter().position(|(o, _)| *o == c);
         match (at, f.is_all()) {
             (Some(i), true) => {
@@ -769,7 +763,7 @@ impl Columns {
     }
 
     /// Move the column at `from` (in [`Columns::order`]) to `to`.
-    pub(crate) fn move_to(&mut self, from: usize, to: usize) {
+    pub fn move_to(&mut self, from: usize, to: usize) {
         if from < self.order.len() {
             let c = self.order.remove(from);
             self.order.insert(to.min(self.order.len()), c);
@@ -779,7 +773,7 @@ impl Columns {
 
 /// A user column deleted, while it can be put back.
 #[derive(Clone, Debug, PartialEq)]
-pub(crate) struct Deleted {
+pub struct Deleted {
     pub field: Field,
     at: usize,
     shown: bool,
@@ -800,7 +794,7 @@ fn path() -> std::path::PathBuf {
 }
 
 /// The built-in columns' names.
-pub(crate) fn name(c: HistCol) -> &'static str {
+pub fn name(c: HistCol) -> &'static str {
     use HistCol::*;
     match c {
         Title => "Book",
@@ -834,7 +828,7 @@ pub(crate) fn name(c: HistCol) -> &'static str {
 }
 
 /// The built-in columns' explanations (header hover and the Columns window).
-pub(crate) fn hover(c: HistCol) -> &'static str {
+pub fn hover(c: HistCol) -> &'static str {
     use HistCol::*;
     match c {
         Title => "The book's title, or its file name",
@@ -890,7 +884,7 @@ pub(crate) fn hover(c: HistCol) -> &'static str {
 /// Split columns of `widths` into pages, in order, each at most `room` wide
 /// with `gap` between columns. A column wider than `room` gets a page of
 /// its own. No columns: one empty page.
-pub(crate) fn pack_pages(widths: &[f32], room: f32, gap: f32) -> Vec<Range<usize>> {
+pub fn pack_pages(widths: &[f32], room: f32, gap: f32) -> Vec<Range<usize>> {
     let mut pages = Vec::new();
     let mut start = 0;
     let mut used = 0.0;
@@ -909,7 +903,7 @@ pub(crate) fn pack_pages(widths: &[f32], room: f32, gap: f32) -> Vec<Range<usize
 }
 
 /// Day number ↔ (year, month, day): see `reading_stats::civil`.
-pub(crate) fn date_label(day: i32) -> String {
+pub fn date_label(day: i32) -> String {
     let (y, m, d) = crate::reading_stats::civil(day as i64);
     format!("{y:04}-{m:02}-{d:02}")
 }

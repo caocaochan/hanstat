@@ -1,6 +1,7 @@
 //! Kept samples live with the user's settings so clearing the audio cache
 //! leaves the references available for the next book.
 
+#[path = "voices/bundle.rs"]
 mod bundle;
 
 use super::{FRAME_SAMPLES, Reference, wav_samples};

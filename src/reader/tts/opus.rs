@@ -89,7 +89,7 @@ pub fn decode(bytes: Vec<u8>) -> Result<(Vec<f32>, u32), String> {
 
 /// Decode an Ogg Opus clip into `out` (reusing its allocation), returning the
 /// sample rate.
-pub(super) fn decode_into(bytes: &[u8], out: &mut Vec<f32>) -> Result<u32, String> {
+pub fn decode_into(bytes: &[u8], out: &mut Vec<f32>) -> Result<u32, String> {
     out.clear();
     let bad = |e: &dyn std::fmt::Display| format!("The audio can't be read: {e}");
     let mut r = ogg::PacketReader::new(Cursor::new(bytes));

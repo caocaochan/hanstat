@@ -232,8 +232,8 @@ pub fn build(b: &Book) -> Result<Vec<u8>, String> {
 
 #[cfg(test)]
 mod tests {
+    use super::super::data::Paragraph;
     use super::*;
-    use crate::duchinese::data::Paragraph;
 
     fn sample(traditional: bool, translations: bool) -> Vec<u8> {
         let one = Text {
@@ -319,7 +319,12 @@ mod tests {
             "one section per chapter, the nav left out"
         );
 
-        let epub = crate::reader::epub::Epub::open(&p).unwrap();
+        let epub = hanstat_reading_core::epub::Epub::open(
+            &p,
+            hanstat::extract::EncodingChoice::Auto,
+            hanstat::extract::LanguageChoice::Auto,
+        )
+        .unwrap();
         assert!(epub.duchinese, "DuChinese EPUB identified by urn");
         assert_eq!(epub.spine, ["OEBPS/l101.xhtml", "OEBPS/l102.xhtml"]);
         let labels: Vec<&str> = epub.toc.iter().map(|t| t.label.as_str()).collect();

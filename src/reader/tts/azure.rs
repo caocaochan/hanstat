@@ -52,7 +52,7 @@ pub struct VoiceTag {
 }
 
 impl Voice {
-    pub(super) fn is_korean(&self) -> bool {
+    pub fn is_korean(&self) -> bool {
         self.locale == "ko-KR"
     }
 

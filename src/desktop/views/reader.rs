@@ -1,0 +1,5257 @@
+//! Full GPUI Reader:
+//! - Dynamic `ReaderChrome` across 11 built-in palettes
+//! - 1-Page, 2-Page Spread (with spine gutter), Traditional `vertical-rl`, and Visual Novel modes
+//! - Character-level `WrappedLine` Shift-hover Yomitan lookup anchored above/below the word
+//! - Word-status underlines (`Off | Unknown | Anki status`) in the active reader theme's colours
+//! - Floating `Ctrl+F` in-book search with Peek & Return-to-reading-place pill
+//! - Slide-in Contents Drawer (`Chapters | Bookmarks | Passages`) & live Reading Stats popover
+
+use crate::app::{
+    PopupResizeDrag, ReaderContextMenu, ReaderLayoutMode, ReaderSelection, ReaderTranslation,
+    Route, YeduApp,
+};
+use crate::charts::progress_ring;
+use crate::components::{
+    ButtonVariant, button, divider_v, pill_badge, segmented_item, segmented_track, tip,
+};
+use crate::dict_popup::{ActiveLookup, LookupModifier};
+use crate::gloss::{GlossLine, GlossPill, GlossSpan, GlossTone};
+use crate::icons::{FONT_UI, Icon, active_reader_font, icon};
+use crate::motion;
+use crate::reader_state::{
+    ContentsTab, PageItem, PageSlice, WordHighlightMode, WordMark, compute_word_marks,
+    segmented_word_len_at,
+};
+use crate::store::{fmt_duration, fmt_int};
+use crate::theme::{READER_THEMES, ReaderTheme, YeduTheme, hex, resolve_reader_theme, with_alpha};
+use crate::typography::{
+    TypesetParagraph, TypographyOpts, split_vertical_ranges, typeset_paragraph_cached,
+};
+use gpui::{
+    AnimationExt, AnyElement, App, AvailableSpace, Bounds, Context, CursorStyle, Div, Element,
+    ElementId, Entity, FontStyle, FontWeight, GlobalElementId, HighlightStyle, Hitbox,
+    HitboxBehavior, Hsla, InspectorElementId, IntoElement, LayoutId, ModifiersChangedEvent,
+    MouseButton, MouseDownEvent, MouseMoveEvent, Pixels, ScrollDelta, ScrollWheelEvent,
+    SharedString, Stateful, Style, StyledText, Window, div, fill, font, img, linear_color_stop,
+    linear_gradient, point, prelude::*, px, size,
+};
+use hanstat::anki::Status;
+use hanstat::reading_stats as rs;
+use std::ops::Range;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+pub fn render_reader(app: &mut YeduApp, window: &mut Window, cx: &mut Context<YeduApp>) -> Div {
+    let rth_owned = resolve_reader_theme(&app.reader_theme_id, &app.custom_themes);
+    let rth = &rth_owned;
+    let app_th = YeduTheme::for_reader_theme(rth, app.store.settings.text_scale());
+    let reduce = app.reduce_motion;
+
+    let viewport = window.viewport_size();
+    app.ensure_reader_pages(viewport);
+
+    let Some(mut open) = app.store.open_book.clone() else {
+        return div()
+            .flex_1()
+            .size_full()
+            .bg(rth.desk())
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(
+                div()
+                    .p(px(28.0))
+                    .rounded(px(14.0))
+                    .bg(rth.page())
+                    .border_1()
+                    .border_color(rth.border())
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .gap(px(12.0))
+                    .child(
+                        div()
+                            .text_size(px(16.0))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(rth.text())
+                            .child("No book open in the Reader"),
+                    )
+                    .child(
+                        button(
+                            "reader-empty-home",
+                            "Return to Home",
+                            Some(Icon::ArrowLeft),
+                            ButtonVariant::Primary,
+                            false,
+                            &app_th,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.navigate(Route::Home, cx);
+                        })),
+                    ),
+            );
+    };
+
+    let ch_idx = open
+        .current_chapter
+        .min(open.chapters.len().saturating_sub(1));
+    let total_chapters = open.chapters.len().max(1);
+    let pages: Vec<PageSlice> = app.reader_pages_cache.clone();
+
+    let total_pages = match app.reader_layout {
+        ReaderLayoutMode::VisualNovel => open.chapters[ch_idx].paragraphs.len().max(1),
+        ReaderLayoutMode::Vertical => {
+            let vh = f32::from(viewport.height).max(520.0);
+            let col_chars =
+                (((vh - 180.0) / (app.reader_font_size * 1.12)).floor() as usize).clamp(14, 48);
+            let cols: usize = open.chapters[ch_idx]
+                .paragraphs
+                .iter()
+                .map(|p| (p.chars().count() + 2).div_ceil(col_chars).max(1))
+                .sum();
+            let cols_per_page = (((f32::from(viewport.width) - 180.0).min(1160.0))
+                / (app.reader_font_size * 1.72))
+                .floor()
+                .max(6.0) as usize;
+            cols.div_ceil(cols_per_page).max(1)
+        }
+        ReaderLayoutMode::ContinuousScroll => 1,
+        ReaderLayoutMode::SinglePage | ReaderLayoutMode::TwoPageSpread => pages.len().max(1),
+    };
+
+    let page_idx = if open.current_page >= total_pages {
+        let last = if app.reader_layout == ReaderLayoutMode::TwoPageSpread && total_pages >= 2 {
+            total_pages - 1 - ((total_pages - 1) % 2)
+        } else {
+            total_pages - 1
+        };
+        if let Some(ob) = &mut app.store.open_book {
+            ob.current_page = last;
+        }
+        open.current_page = last;
+        last
+    } else {
+        open.current_page
+    };
+
+    let chapter = &open.chapters[ch_idx];
+    let is_bookmarked = app.bookmarks.is_bookmarked(&open.id, ch_idx);
+
+    let book_total_chars: u64 = open
+        .chapters
+        .iter()
+        .map(|c| c.char_count as u64)
+        .sum::<u64>()
+        .max(1);
+    let chars_before_chapter: u64 = open.chapters[..ch_idx]
+        .iter()
+        .map(|c| c.char_count as u64)
+        .sum();
+    let ch_total_chars: u64 = pages
+        .last()
+        .map(|p| p.chars_before + p.chars_on_page)
+        .filter(|&n| n > 0)
+        .unwrap_or(chapter.char_count as u64)
+        .max(1);
+    let last_visible_page = if app.reader_layout == ReaderLayoutMode::TwoPageSpread {
+        (page_idx + 1).min(total_pages - 1)
+    } else {
+        page_idx
+    };
+    let ch_through_chars: u64 = match app.reader_layout {
+        ReaderLayoutMode::SinglePage | ReaderLayoutMode::TwoPageSpread => pages
+            .get(last_visible_page)
+            .map(|p| p.chars_before + p.chars_on_page)
+            .unwrap_or(ch_total_chars),
+        ReaderLayoutMode::ContinuousScroll => ch_total_chars,
+        _ => ((last_visible_page as u64 + 1) * ch_total_chars) / (total_pages as u64),
+    }
+    .min(ch_total_chars);
+
+    let ch_rem_chars = ch_total_chars.saturating_sub(ch_through_chars);
+    let book_through_chars = (chars_before_chapter + ch_through_chars).min(book_total_chars);
+    let book_rem_chars = book_total_chars.saturating_sub(book_through_chars);
+    let book_pct = (book_through_chars as f64 / book_total_chars as f64) * 100.0;
+    let ch_pct = (ch_through_chars as f64 / ch_total_chars as f64) * 100.0;
+
+    let cpm = rs::measured_now_of(open.korean).unwrap_or_else(|| {
+        if open.korean {
+            app.store.settings.ko_cpm.max(40.0) as f64
+        } else {
+            app.store.settings.cpm.max(40.0) as f64
+        }
+    });
+    let ch_secs_left = (ch_rem_chars as f64 / cpm) * 60.0;
+    let book_secs_left = (book_rem_chars as f64 / cpm) * 60.0;
+
+    let top_bar = render_reader_bar(
+        app,
+        &open.id,
+        &open.title,
+        &chapter.label,
+        chapter.paragraphs.first().map(String::as_str).unwrap_or(""),
+        ch_idx,
+        book_pct as f32,
+        is_bookmarked,
+        rth,
+        &app_th,
+        cx,
+    );
+    let stage = render_stage(
+        app,
+        &open,
+        chapter,
+        &pages,
+        ch_idx,
+        total_chapters,
+        page_idx,
+        total_pages,
+        viewport,
+        rth,
+        reduce,
+        cx,
+    );
+
+    let footer = render_reader_footer(
+        app,
+        ch_idx,
+        total_chapters,
+        page_idx,
+        last_visible_page,
+        total_pages,
+        ch_pct,
+        book_pct,
+        ch_through_chars,
+        ch_total_chars,
+        book_through_chars,
+        book_total_chars,
+        ch_secs_left,
+        book_secs_left,
+        rth,
+        &app_th,
+        cx,
+    );
+
+    let mut root = div()
+        .relative()
+        .flex_1()
+        .size_full()
+        .flex()
+        .flex_col()
+        .bg(rth.desk())
+        .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| {
+            let Some(drag) = this.popup_resize_drag else {
+                return;
+            };
+            if ev.pressed_button != Some(MouseButton::Left) {
+                this.popup_resize_drag = None;
+                this.dict_engine.save_config();
+                cx.notify();
+                return;
+            }
+            let dx = f32::from(ev.position.x - drag.start_mouse.x);
+            let dy = f32::from(ev.position.y - drag.start_mouse.y);
+            let new_w = if drag.resize_w {
+                (drag.start_size[0] + dx).clamp(280.0, 920.0)
+            } else {
+                drag.start_size[0]
+            };
+            let new_h = if drag.resize_h {
+                let delta = if drag.invert_h { -dy } else { dy };
+                (drag.start_size[1] + delta).clamp(160.0, 760.0)
+            } else {
+                drag.start_size[1]
+            };
+            this.dict_engine.config.popup_size = Some([new_w.round(), new_h.round()]);
+            cx.notify();
+        }))
+        .on_mouse_up(
+            MouseButton::Left,
+            cx.listener(|this, _, _, cx| {
+                let mut changed = false;
+                if this.popup_resize_drag.take().is_some() {
+                    this.dict_engine.save_config();
+                    changed = true;
+                }
+                if this.reader_selecting {
+                    this.reader_selecting = false;
+                    changed = true;
+                }
+                if changed {
+                    cx.notify();
+                }
+            }),
+        )
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(|this, _, _, cx| {
+                let mut changed = false;
+                if this.reader_context_menu.take().is_some() {
+                    changed = true;
+                }
+                if this.close_all_popups() {
+                    this.popup_dismissed_at = Instant::now();
+                    changed = true;
+                }
+                if changed {
+                    cx.notify();
+                }
+            }),
+        )
+        .child(top_bar)
+        .when_some(app.tts.last_error(), |d, err| {
+            d.child(
+                div()
+                    .w_full()
+                    .px(px(18.0))
+                    .py(px(7.0))
+                    .bg(with_alpha(app_th.red, 0.16))
+                    .border_b_1()
+                    .border_color(with_alpha(app_th.red, 0.35))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(12.0))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.0))
+                            .text_size(px(12.0))
+                            .text_color(app_th.red_ink)
+                            .child(icon(Icon::Info, 14.0, false, app_th.red_ink))
+                            .child(err),
+                    )
+                    .child(
+                        div()
+                            .id("tts-err-dismiss")
+                            .cursor(CursorStyle::PointingHand)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.tts.clear_error();
+                                cx.notify();
+                            }))
+                            .child(icon(Icon::X, 13.0, false, app_th.red_ink)),
+                    ),
+            )
+        })
+        .child(stage)
+        .child(footer);
+
+    if app.reader_contents_open {
+        root = root.child(render_contents_drawer(
+            app, &open, ch_idx, rth, &app_th, reduce, cx,
+        ));
+    }
+
+    if app.reader_search_open {
+        root = root.child(render_search_popover(app, rth, &app_th, reduce, window, cx));
+    }
+
+    if app.reader_stats_open {
+        root = root.child(render_stats_popover(app, &open, rth, &app_th, reduce, cx));
+    }
+
+    if app.reader_aa_open {
+        root = root.child(render_aa_popover(app, rth, &app_th, reduce, cx));
+    }
+
+    if app.reader_tts_open {
+        root = root.child(render_tts_popover(app, rth, &app_th, reduce, cx));
+    }
+
+    if let Some(ctx_menu) = app.reader_context_menu.clone() {
+        root = root.child(render_reader_context_menu(
+            &ctx_menu,
+            &open,
+            ch_idx,
+            window.viewport_size(),
+            rth,
+            &app_th,
+            cx,
+        ));
+    }
+
+    if let Some(tr) = app.reader_translation.clone() {
+        root = root.child(render_translation_card(
+            app,
+            &tr,
+            &open,
+            window.viewport_size(),
+            rth,
+            &app_th,
+            cx,
+        ));
+    }
+
+    if let Some(lookup) = app.active_lookup.clone() {
+        root = root.child(render_lookup_popup(
+            app,
+            0,
+            &lookup,
+            &open,
+            window.viewport_size(),
+            rth,
+            &app_th,
+            cx,
+        ));
+    }
+
+    for (ci, child_lookup) in app.popup_children.iter().cloned().enumerate() {
+        root = root.child(render_lookup_popup(
+            app,
+            ci + 1,
+            &child_lookup,
+            &open,
+            window.viewport_size(),
+            rth,
+            &app_th,
+            cx,
+        ));
+    }
+
+    root
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_reader_bar(
+    app: &YeduApp,
+    book_id: &str,
+    title: &str,
+    ch_label: &str,
+    first_para: &str,
+    ch_idx: usize,
+    progress_pct: f32,
+    is_bookmarked: bool,
+    rth: &ReaderTheme,
+    app_th: &YeduTheme,
+    cx: &mut Context<YeduApp>,
+) -> Div {
+    let r_btn = |id: &'static str, label: Option<&'static str>, ic: Option<Icon>, active: bool| {
+        let fg = if active { rth.accent() } else { rth.subtle() };
+        let bg = if active {
+            with_alpha(rth.accent(), 0.16)
+        } else {
+            with_alpha(rth.bar(), 0.0)
+        };
+        let hover = with_alpha(rth.muted(), 0.16);
+        let mut b = div()
+            .id(id)
+            .flex()
+            .items_center()
+            .gap(px(5.0))
+            .h(px(28.0))
+            .px(px(8.0))
+            .rounded(px(7.0))
+            .bg(bg)
+            .cursor(CursorStyle::PointingHand)
+            .text_size(px(12.5))
+            .font_weight(if active {
+                FontWeight::SEMIBOLD
+            } else {
+                FontWeight::MEDIUM
+            })
+            .text_color(fg)
+            .hover(move |s| s.bg(hover));
+        if let Some(i) = ic {
+            b = b.child(icon(i, 15.0, active, fg));
+        }
+        if let Some(l) = label {
+            b = b.child(l);
+        }
+        b
+    };
+
+    let bm_book_id = book_id.to_owned();
+    let bm_label = ch_label.to_owned();
+    let bm_excerpt: String = first_para.chars().take(64).collect();
+
+    div()
+        .w_full()
+        .h(px(44.0))
+        .px(px(14.0))
+        .bg(rth.bar())
+        .border_b_1()
+        .border_color(rth.border())
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap(px(12.0))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(10.0))
+                .min_w_0()
+                .child(
+                    r_btn("reader-back", Some("Back"), Some(Icon::CaretLeft), false).on_click(
+                        cx.listener(|this, _, _, cx| {
+                            this.close_reader_overlays();
+                            this.navigate(Route::Home, cx);
+                        }),
+                    ),
+                )
+                .child(divider_v(16.0, app_th))
+                .child(
+                    div()
+                        .text_size(px(14.0))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(rth.text())
+                        .truncate()
+                        .child(title.to_owned()),
+                )
+                .child(
+                    div()
+                        .text_size(px(12.0))
+                        .text_color(rth.muted())
+                        .child(format!("{progress_pct:.0}%")),
+                )
+                .when_some(app.reader_peek_return, |d, orig_ch| {
+                    d.child(
+                        div()
+                            .id("reader-peek-return")
+                            .flex()
+                            .items_center()
+                            .gap(px(6.0))
+                            .px(px(10.0))
+                            .py(px(3.0))
+                            .rounded_full()
+                            .bg(with_alpha(rth.accent(), 0.18))
+                            .border_1()
+                            .border_color(with_alpha(rth.accent(), 0.40))
+                            .cursor(CursorStyle::PointingHand)
+                            .text_size(px(11.5))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(rth.accent())
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                if let Some(b) = &mut this.store.open_book {
+                                    b.current_chapter = orig_ch;
+                                }
+                                this.reader_peek_return = None;
+                                this.reader_turn_epoch += 1;
+                                cx.notify();
+                            }))
+                            .child(icon(Icon::ArrowUUpLeft, 12.0, false, rth.accent()))
+                            .child("Return to reading place"),
+                    )
+                }),
+        )
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(3.0))
+                .child(
+                    r_btn(
+                        "reader-bookmark-btn",
+                        None,
+                        Some(Icon::BookBookmark),
+                        is_bookmarked,
+                    )
+                    .tooltip(tip(
+                        if is_bookmarked {
+                            "Remove bookmark for this chapter (B)"
+                        } else {
+                            "Bookmark this chapter (B)"
+                        },
+                        app_th.dark,
+                    ))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        let added = this.bookmarks.toggle_bookmark(
+                            &bm_book_id,
+                            ch_idx,
+                            bm_label.clone(),
+                            bm_excerpt.clone(),
+                        );
+                        this.push_toast(
+                            if added {
+                                "Bookmarked chapter"
+                            } else {
+                                "Bookmark removed"
+                            },
+                            cx,
+                        );
+                    })),
+                )
+                .child(
+                    r_btn(
+                        "reader-contents-btn",
+                        Some("Contents"),
+                        Some(Icon::List),
+                        app.reader_contents_open,
+                    )
+                    .tooltip(tip(
+                        "Table of Contents, Bookmarks & Saved Passages (C)",
+                        app_th.dark,
+                    ))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        let next = !this.reader_contents_open;
+                        this.close_reader_overlays();
+                        this.reader_contents_open = next;
+                        cx.notify();
+                    })),
+                )
+                .child(
+                    r_btn(
+                        "reader-search-btn",
+                        None,
+                        Some(Icon::MagnifyingGlass),
+                        app.reader_search_open,
+                    )
+                    .tooltip(tip("Search text inside this book (Ctrl+F)", app_th.dark))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        let next = !this.reader_search_open;
+                        this.close_reader_overlays();
+                        this.reader_search_open = next;
+                        cx.notify();
+                    })),
+                )
+                .child(
+                    r_btn(
+                        "reader-tts-btn",
+                        Some(if app.tts.is_playing() {
+                            "Reading…"
+                        } else if app.tts.is_paused() {
+                            "Paused"
+                        } else {
+                            "Read aloud"
+                        }),
+                        Some(if app.tts.is_playing() {
+                            Icon::Pause
+                        } else {
+                            Icon::Play
+                        }),
+                        app.tts.is_active() || app.reader_tts_open,
+                    )
+                    .tooltip(tip(
+                        "Read aloud controls, voice switcher, speed & pre-generation (K)",
+                        app_th.dark,
+                    ))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        let next = !this.reader_tts_open;
+                        this.close_reader_overlays();
+                        this.reader_tts_open = next;
+                        cx.notify();
+                    })),
+                )
+                .child(
+                    r_btn("reader-voice-settings", None, Some(Icon::Gear), false)
+                        .tooltip(tip(
+                            "Open Read aloud voice & Azure/Qwen3-TTS settings",
+                            app_th.dark,
+                        ))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.close_reader_overlays();
+                            this.open_settings(crate::app::SettingsPage::Audio, cx);
+                        })),
+                )
+                .when(app.tts.is_active(), |d| {
+                    let spd = app.tts.config.playback_speed;
+                    d.child(
+                        r_btn(
+                            "reader-tts-speed",
+                            Some(if (spd - 1.25).abs() < 0.05 {
+                                "1.25×"
+                            } else if (spd - 1.5).abs() < 0.05 {
+                                "1.5×"
+                            } else if (spd - 0.75).abs() < 0.05 {
+                                "0.75×"
+                            } else {
+                                "1.0×"
+                            }),
+                            None,
+                            false,
+                        )
+                        .tooltip(tip(
+                            "Cycle pitch-preserving Read aloud speed (0.75×–1.5×)",
+                            app_th.dark,
+                        ))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            let cur = this.tts.config.playback_speed;
+                            let next = if cur < 0.9 {
+                                1.0
+                            } else if cur < 1.15 {
+                                1.25
+                            } else if cur < 1.4 {
+                                1.5
+                            } else {
+                                0.75
+                            };
+                            this.tts.set_speed(next);
+                            cx.notify();
+                        })),
+                    )
+                })
+                .child(
+                    r_btn(
+                        "reader-stats-btn",
+                        Some("Stats"),
+                        Some(Icon::Hourglass),
+                        app.reader_stats_open,
+                    )
+                    .tooltip(tip(
+                        "Live session time, reading speed & daily goal progress",
+                        app_th.dark,
+                    ))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        let next = !this.reader_stats_open;
+                        this.close_reader_overlays();
+                        this.reader_stats_open = next;
+                        cx.notify();
+                    })),
+                )
+                .child(
+                    r_btn("reader-aa-btn", Some("Aa"), None, app.reader_aa_open)
+                        .tooltip(tip(
+                            "Reader layout, fonts, themes, custom themes, popup size & bottom bar",
+                            app_th.dark,
+                        ))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            let next = !this.reader_aa_open;
+                            this.close_reader_overlays();
+                            this.reader_aa_open = next;
+                            cx.notify();
+                        })),
+                ),
+        )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_reader_footer(
+    app: &YeduApp,
+    ch_idx: usize,
+    total_chapters: usize,
+    page_idx: usize,
+    last_visible_page: usize,
+    total_pages: usize,
+    ch_pct: f64,
+    book_pct: f64,
+    ch_through_chars: u64,
+    ch_total_chars: u64,
+    book_through_chars: u64,
+    book_total_chars: u64,
+    ch_secs_left: f64,
+    book_secs_left: f64,
+    rth: &ReaderTheme,
+    app_th: &YeduTheme,
+    cx: &mut Context<YeduApp>,
+) -> Stateful<Div> {
+    let bb = app.bottom_bar;
+
+    let mut left_parts: Vec<String> = Vec::new();
+    if bb.session_time {
+        let dur = fmt_duration(app.reader_timer.active_secs);
+        if app.reader_tts_playing {
+            left_parts.push(format!("Listening · {dur}"));
+        } else if app.reader_timer.paused {
+            left_parts.push(format!("Paused · {dur}"));
+        } else {
+            left_parts.push(dur);
+        }
+    }
+    if bb.session_chars && app.reader_timer.chars_read > 0 {
+        left_parts.push(format!("{} ch", fmt_int(app.reader_timer.chars_read)));
+    }
+    if bb.session_speed
+        && let Some(spd) = app.reader_timer.cpm()
+    {
+        left_parts.push(format!("{spd:.0}/min"));
+    }
+    let left_text = left_parts.join(" · ");
+
+    let center_text = if bb.page_number {
+        let page_str = if last_visible_page > page_idx {
+            format!(
+                "{}–{} / {}",
+                page_idx + 1,
+                last_visible_page + 1,
+                total_pages
+            )
+        } else {
+            format!("{} / {}", page_idx + 1, total_pages)
+        };
+        format!(
+            "Page {page_str}  ·  Ch. {} / {}",
+            ch_idx + 1,
+            total_chapters
+        )
+    } else {
+        String::new()
+    };
+
+    let mut right_parts: Vec<String> = Vec::new();
+    let mut ch_bits = Vec::new();
+    if bb.chapter_percent {
+        ch_bits.push(format!("{ch_pct:.0}%"));
+    }
+    if bb.chapter_chars {
+        ch_bits.push(format!(
+            "{} / {}",
+            fmt_int(ch_through_chars),
+            fmt_int(ch_total_chars)
+        ));
+    }
+    if bb.chapter_time_left {
+        if ch_secs_left < 60.0 {
+            ch_bits.push("<1 min left".to_owned());
+        } else {
+            ch_bits.push(format!("{} left", fmt_duration(ch_secs_left)));
+        }
+    }
+    if !ch_bits.is_empty() {
+        right_parts.push(format!("Chapter {}", ch_bits.join(" · ")));
+    }
+
+    let mut book_bits = Vec::new();
+    if bb.book_percent {
+        book_bits.push(format!("{book_pct:.0}%"));
+    }
+    if bb.book_chars {
+        book_bits.push(format!(
+            "{} / {}",
+            fmt_int(book_through_chars),
+            fmt_int(book_total_chars)
+        ));
+    }
+    if bb.book_time_left {
+        if book_secs_left < 60.0 {
+            book_bits.push("<1 min left".to_owned());
+        } else {
+            book_bits.push(format!("{} left", fmt_duration(book_secs_left)));
+        }
+    }
+    if !book_bits.is_empty() {
+        right_parts.push(format!("Book {}", book_bits.join(" · ")));
+    }
+    let right_text = right_parts.join("  ·  ");
+
+    let today = app
+        .store
+        .summary
+        .days
+        .get(&app.store.summary.today)
+        .copied()
+        .unwrap_or_default();
+    let goal_mins = app
+        .store
+        .summary
+        .goal
+        .map(|g| g.minutes)
+        .unwrap_or(30)
+        .max(1);
+    let total_today_secs = today.read_secs + app.reader_timer.active_secs;
+    let goal_frac = (total_today_secs as f32 / (goal_mins as f32 * 60.0)).clamp(0.0, 1.0);
+    let goal_fill = if goal_frac >= 1.0 {
+        app_th.green
+    } else {
+        rth.accent()
+    };
+
+    div()
+        .id("reader-footer-bar")
+        .w_full()
+        .h(px(32.0))
+        .bg(rth.desk())
+        .flex()
+        .flex_col()
+        .cursor(CursorStyle::PointingHand)
+        .tooltip(tip(
+            "Click to open live reading session & daily goal stats",
+            app_th.dark,
+        ))
+        .on_click(cx.listener(|this, _, _, cx| {
+            let next = !this.reader_stats_open;
+            this.close_reader_overlays();
+            this.reader_stats_open = next;
+            cx.notify();
+        }))
+        .when(bb.goal_bar, |d| {
+            let celebrating = app
+                .goal_celebrate_until
+                .is_some_and(|u| std::time::Instant::now() < u);
+            if celebrating {
+                // 5-second Catppuccin rainbow shimmer celebration bar
+                let palette = [
+                    app_th.red,
+                    app_th.peach,
+                    app_th.yellow,
+                    app_th.green,
+                    app_th.teal,
+                    app_th.blue,
+                    app_th.mauve,
+                    app_th.pink,
+                ];
+                let shift = app.mascot.frame % palette.len();
+                let mut bar = div().w_full().h(px(3.5)).flex();
+                for i in 0..palette.len() {
+                    let c = palette[(i + shift) % palette.len()];
+                    bar = bar.child(div().flex_1().h_full().bg(c));
+                }
+                d.child(bar)
+            } else {
+                d.child(
+                    div()
+                        .w_full()
+                        .h(px(2.0))
+                        .bg(with_alpha(rth.border(), 0.45))
+                        .child(div().h_full().w(gpui::relative(goal_frac)).bg(goal_fill)),
+                )
+            }
+        })
+        .child(
+            div()
+                .flex_1()
+                .w_full()
+                .px(px(22.0))
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(16.0))
+                .text_size(px(11.5))
+                .text_color(rth.muted())
+                .child(div().flex_1().min_w_0().truncate().child(left_text))
+                .child(
+                    div()
+                        .flex_none()
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(rth.subtle())
+                        .child(center_text),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .justify_end()
+                        .child(div().truncate().child(right_text)),
+                ),
+        )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_stage(
+    app: &YeduApp,
+    open: &crate::store::OpenBook,
+    chapter: &crate::store::ChapterView,
+    pages: &[PageSlice],
+    ch_idx: usize,
+    total_chapters: usize,
+    page_idx: usize,
+    total_pages: usize,
+    viewport: gpui::Size<Pixels>,
+    rth: &ReaderTheme,
+    reduce: bool,
+    cx: &mut Context<YeduApp>,
+) -> Stateful<Div> {
+    let font_size = app.reader_font_size;
+    let line_h = font_size * app.reader_line_height;
+    let para_gap = app
+        .reader_prefs
+        .paragraph_spacing
+        .map(|m| (font_size * m).clamp(0.0, font_size * 2.5))
+        .unwrap_or_else(|| (font_size * 0.65).clamp(10.0, 20.0));
+    let reader_font = SharedString::from(active_reader_font(&app.reader_prefs, open.korean));
+    let typo_opts = TypographyOpts {
+        korean: open.korean,
+        squeeze_punct: app.reader_prefs.squeeze_punct,
+        latin_gap: app.reader_prefs.latin_gap,
+        justify: true,
+        ko_syllables: true,
+    };
+    let entity = cx.entity().clone();
+    let modifier = app.dict_engine.modifier;
+    let active_lookup = app.active_lookup.clone();
+    let active_selection = app.reader_selection.clone();
+    let highlight_mode = app.reader_word_highlights;
+    let knowledge = app
+        .full_analysis
+        .as_ref()
+        .map(|a| a.knowledge.clone())
+        .or_else(|| {
+            if open.korean {
+                app.reader_knowledge_ko.clone()
+            } else {
+                app.reader_knowledge_zh.clone()
+            }
+        });
+    let user_names = &app.user_names;
+
+    let make_para = |idx: usize, text: &str, indent: bool| {
+        let rendered = SharedString::from(text.to_owned());
+        let first_line_indent = if indent && !open.korean {
+            font_size * 2.0
+        } else {
+            0.0
+        };
+        let highlights = active_lookup
+            .as_ref()
+            .filter(|a| a.chapter_idx == ch_idx && a.para_idx == idx)
+            .map(|a| a.highlight_byte_ranges.clone())
+            .unwrap_or_default();
+        let selection_range = active_selection
+            .as_ref()
+            .filter(|s| s.chapter_idx == ch_idx && s.para_idx == idx)
+            .map(ReaderSelection::byte_range)
+            .filter(|r| r.start < r.end);
+        let word_marks = if let Some(k) = &knowledge {
+            compute_word_marks(&rendered, k, user_names, highlight_mode, open.korean)
+        } else {
+            Vec::new()
+        };
+        let tts_sent = app.tts.current_sentence();
+        let tts_sent_range = tts_sent.and_then(|(p, r)| {
+            if p != idx {
+                return None;
+            }
+            let a = r.start.min(rendered.len());
+            let b = r.end.min(rendered.len());
+            (a < b && rendered.is_char_boundary(a) && rendered.is_char_boundary(b)).then_some(a..b)
+        });
+        let tts_bg = if tts_sent_range.is_none() && app.tts.current_para() == Some(idx) {
+            Some(with_alpha(hex(rth.cyan), 0.20))
+        } else {
+            None
+        };
+
+        ReaderParagraph {
+            entity: entity.clone(),
+            chapter_idx: ch_idx,
+            para_idx: idx,
+            text: rendered,
+            font_family: reader_font.clone(),
+            font_size: px(font_size),
+            line_height: px(line_h),
+            first_line_indent,
+            typo_opts,
+            ink: rth.ink(),
+            highlight_bg: with_alpha(hex(rth.yellow), if rth.dark { 0.30 } else { 0.38 }),
+            selection_bg: with_alpha(rth.accent(), if rth.dark { 0.34 } else { 0.26 }),
+            selection_range,
+            tts_sent_bg: with_alpha(hex(rth.cyan), if rth.dark { 0.28 } else { 0.24 }),
+            tts_sent_range,
+            word_colors: [
+                hex(rth.words[0]),
+                hex(rth.words[1]),
+                hex(rth.words[2]),
+                hex(rth.words[3]),
+                hex(rth.words[4]),
+            ],
+            tts_bg,
+            highlights,
+            word_marks,
+            modifier,
+        }
+    };
+
+    let nav_arrow = |id: &'static str, ic: Icon, enabled: bool, delta: isize| {
+        div()
+            .id(id)
+            .flex_none()
+            .w(px(36.0))
+            .h(px(72.0))
+            .rounded(px(10.0))
+            .flex()
+            .items_center()
+            .justify_center()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                cx.stop_propagation();
+            })
+            .when(enabled, |d| {
+                d.cursor(CursorStyle::PointingHand)
+                    .hover(|s| s.bg(with_alpha(rth.muted(), 0.14)))
+                    .tooltip(tip(
+                        if delta < 0 {
+                            "Previous page"
+                        } else {
+                            "Next page"
+                        },
+                        rth.dark,
+                    ))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.step_reader_page(delta, cx);
+                    }))
+            })
+            .when(!enabled, |d| d.opacity(0.20))
+            .child(icon(ic, 20.0, false, rth.subtle()))
+    };
+
+    let sheet_shadow = vec![gpui::BoxShadow {
+        color: gpui::hsla(0.0, 0.0, 0.0, if rth.dark { 0.45 } else { 0.14 }),
+        offset: gpui::point(px(0.0), px(8.0)),
+        blur_radius: px(28.0),
+        spread_radius: px(0.0),
+    }];
+
+    let is_vertical = app.reader_layout == ReaderLayoutMode::Vertical;
+
+    let render_page_item = |bi: usize, item: &PageItem, max_img_w: f32| -> AnyElement {
+        match item {
+            PageItem::ChapterTitle(title) => div()
+                .pb(px(10.0))
+                .border_b_1()
+                .border_color(rth.border())
+                .font_family(reader_font.clone())
+                .text_size(px(font_size + 4.0))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(rth.text())
+                .child(title.clone())
+                .into_any_element(),
+            PageItem::Heading(text) => div()
+                .pt(px(6.0))
+                .pb(px(2.0))
+                .font_family(reader_font.clone())
+                .text_size(px(font_size + 3.0))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(rth.text())
+                .child(text.clone())
+                .into_any_element(),
+            PageItem::Rule => div()
+                .w_full()
+                .py(px(6.0))
+                .flex()
+                .justify_center()
+                .child(div().w(px(140.0)).h(px(1.0)).bg(rth.border()))
+                .into_any_element(),
+            PageItem::Image { path, fit_page } => {
+                if let Some((render_img, iw, ih)) = open.images.get(path) {
+                    let cap_w = if *fit_page {
+                        max_img_w
+                    } else {
+                        max_img_w * 0.85
+                    };
+                    let cap_h = (f32::from(viewport.height) - 210.0).clamp(240.0, 620.0);
+                    let scale = (cap_w / (*iw).max(1.0))
+                        .min(cap_h / (*ih).max(1.0))
+                        .min(1.0);
+                    let dw = (*iw * scale).max(60.0);
+                    let dh = (*ih * scale).max(40.0);
+                    div()
+                        .w_full()
+                        .py(px(6.0))
+                        .flex()
+                        .justify_center()
+                        .child(
+                            div()
+                                .rounded(px(8.0))
+                                .overflow_hidden()
+                                .border_1()
+                                .border_color(rth.border())
+                                .child(img(render_img.clone()).w(px(dw)).h(px(dh))),
+                        )
+                        .into_any_element()
+                } else {
+                    div().into_any_element()
+                }
+            }
+            PageItem::Paragraph {
+                text,
+                para_idx,
+                indent,
+                uncounted,
+                spoiler,
+            } => {
+                let p_idx = *para_idx;
+                let revealed = !*spoiler || app.reader_revealed_spoilers.contains(&(ch_idx, p_idx));
+                if !revealed {
+                    return div()
+                        .id(("spoiler-blk", bi))
+                        .w_full()
+                        .px(px(12.0))
+                        .py(px(8.0))
+                        .rounded(px(8.0))
+                        .bg(with_alpha(rth.muted(), 0.14))
+                        .border_1()
+                        .border_color(rth.border())
+                        .cursor(CursorStyle::PointingHand)
+                        .text_size(px(12.5))
+                        .text_color(rth.muted())
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.reader_revealed_spoilers.insert((ch_idx, p_idx));
+                            cx.notify();
+                        }))
+                        .child("Click to reveal translation")
+                        .into_any_element();
+                }
+                let el = make_para(p_idx, text, *indent);
+                if *uncounted {
+                    div()
+                        .w_full()
+                        .opacity(0.68)
+                        .pl(px(10.0))
+                        .border_l_2()
+                        .border_color(rth.border())
+                        .child(el)
+                        .into_any_element()
+                } else {
+                    el.into_any_element()
+                }
+            }
+        }
+    };
+
+    let mscale = app.reader_prefs.margins.clamp(0.5, 1.8);
+    let pad_single = (48.0 * mscale).round();
+    let pad_spread = (38.0 * mscale).round();
+    let is_book_end = ch_idx + 1 >= total_chapters
+        && (app.reader_layout == ReaderLayoutMode::ContinuousScroll
+            || page_idx + 1 >= total_pages
+            || (app.reader_layout == ReaderLayoutMode::TwoPageSpread
+                && page_idx + 2 >= total_pages));
+    let book_already_read = app
+        .store
+        .books
+        .iter()
+        .any(|b| b.id == open.id && b.marked_read);
+    let finish_banner = || {
+        div()
+            .mt(px(14.0))
+            .p(px(14.0))
+            .rounded(px(10.0))
+            .bg(with_alpha(rth.accent(), if rth.dark { 0.14 } else { 0.10 }))
+            .border_1()
+            .border_color(with_alpha(rth.accent(), 0.35))
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(px(12.0))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.0))
+                    .child(
+                        div()
+                            .text_size(px(13.0))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(rth.text())
+                            .child("End of Book"),
+                    )
+                    .child(div().text_size(px(11.5)).text_color(rth.subtle()).child(
+                        if book_already_read {
+                            "Marked finished in your reading history."
+                        } else {
+                            "Record completion and update your reading stats."
+                        },
+                    )),
+            )
+            .child(
+                div()
+                    .id("reader-finish-book-btn")
+                    .px(px(12.0))
+                    .py(px(6.0))
+                    .rounded(px(7.0))
+                    .bg(rth.accent())
+                    .cursor(CursorStyle::PointingHand)
+                    .text_size(px(12.0))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(if rth.dark {
+                        hex(0x11111b)
+                    } else {
+                        hex(0xffffff)
+                    })
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.finish_open_book(cx);
+                    }))
+                    .child(if book_already_read {
+                        "Finished ✓"
+                    } else {
+                        "Mark Finished ✓"
+                    }),
+            )
+    };
+
+    let sheet: Div = match app.reader_layout {
+        ReaderLayoutMode::SinglePage => {
+            let mut body = div()
+                .flex_1()
+                .min_w_0()
+                .min_h_0()
+                .px(px(pad_single))
+                .py(px(26.0))
+                .flex()
+                .flex_col()
+                .gap(px(para_gap))
+                .overflow_hidden();
+            if let Some(slice) = pages.get(page_idx) {
+                for (bi, item) in slice.items.iter().enumerate() {
+                    body = body.child(render_page_item(bi, item, 660.0));
+                }
+            }
+            if is_book_end {
+                body = body.child(finish_banner());
+            }
+            div()
+                .w(px(780.0))
+                .max_w_full()
+                .h_full()
+                .rounded(px(12.0))
+                .bg(rth.page())
+                .border_1()
+                .border_color(rth.border())
+                .shadow(sheet_shadow)
+                .flex()
+                .flex_col()
+                .overflow_hidden()
+                .child(body)
+        }
+        ReaderLayoutMode::ContinuousScroll => {
+            let mut body = div()
+                .id(("reader-scroll-body", ch_idx))
+                .flex_1()
+                .min_w_0()
+                .min_h_0()
+                .overflow_y_scroll()
+                .px(px(pad_single))
+                .py(px(28.0))
+                .flex()
+                .flex_col()
+                .gap(px(para_gap));
+            let mut bi = 0usize;
+            for slice in pages {
+                for item in &slice.items {
+                    body = body.child(render_page_item(bi, item, 660.0));
+                    bi += 1;
+                }
+            }
+            body = body.child(
+                div()
+                    .pt(px(22.0))
+                    .mt(px(10.0))
+                    .border_t_1()
+                    .border_color(rth.border())
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .id("scroll-prev-ch")
+                            .px(px(12.0))
+                            .py(px(7.0))
+                            .rounded(px(8.0))
+                            .bg(with_alpha(rth.muted(), 0.12))
+                            .border_1()
+                            .border_color(rth.border())
+                            .text_size(px(12.5))
+                            .text_color(if ch_idx > 0 { rth.text() } else { rth.muted() })
+                            .when(ch_idx > 0, |d| {
+                                d.cursor(CursorStyle::PointingHand).on_click(cx.listener(
+                                    |this, _, _, cx| {
+                                        this.step_reader_page(-1, cx);
+                                    },
+                                ))
+                            })
+                            .child("← Previous chapter"),
+                    )
+                    .child(
+                        div()
+                            .id("scroll-next-ch")
+                            .px(px(12.0))
+                            .py(px(7.0))
+                            .rounded(px(8.0))
+                            .bg(if ch_idx + 1 < total_chapters {
+                                with_alpha(rth.accent(), 0.18)
+                            } else {
+                                with_alpha(rth.muted(), 0.12)
+                            })
+                            .border_1()
+                            .border_color(if ch_idx + 1 < total_chapters {
+                                rth.accent()
+                            } else {
+                                rth.border()
+                            })
+                            .text_size(px(12.5))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(if ch_idx + 1 < total_chapters {
+                                rth.accent()
+                            } else {
+                                rth.muted()
+                            })
+                            .when(ch_idx + 1 < total_chapters, |d| {
+                                d.cursor(CursorStyle::PointingHand).on_click(cx.listener(
+                                    |this, _, _, cx| {
+                                        this.step_reader_page(1, cx);
+                                    },
+                                ))
+                            })
+                            .child("Next chapter →"),
+                    ),
+            );
+            div()
+                .w(px(780.0))
+                .max_w_full()
+                .h_full()
+                .rounded(px(12.0))
+                .bg(rth.page())
+                .border_1()
+                .border_color(rth.border())
+                .shadow(sheet_shadow)
+                .flex()
+                .flex_col()
+                .overflow_hidden()
+                .child(body)
+        }
+        ReaderLayoutMode::TwoPageSpread => {
+            let mut left_col = div()
+                .flex_1()
+                .min_w_0()
+                .min_h_0()
+                .px(px(pad_spread))
+                .py(px(24.0))
+                .flex()
+                .flex_col()
+                .gap(px(para_gap))
+                .overflow_hidden();
+            if let Some(slice) = pages.get(page_idx) {
+                for (bi, item) in slice.items.iter().enumerate() {
+                    left_col = left_col.child(render_page_item(bi, item, 520.0));
+                }
+            }
+
+            let mut right_col = div()
+                .flex_1()
+                .min_w_0()
+                .min_h_0()
+                .px(px(pad_spread))
+                .py(px(24.0))
+                .flex()
+                .flex_col()
+                .gap(px(para_gap))
+                .overflow_hidden();
+            if let Some(slice) = pages.get(page_idx + 1) {
+                for (bi, item) in slice.items.iter().enumerate() {
+                    right_col = right_col.child(render_page_item(1000 + bi, item, 520.0));
+                }
+            }
+
+            div()
+                .relative()
+                .w_full()
+                .max_w(px(1320.0))
+                .h_full()
+                .rounded(px(12.0))
+                .bg(rth.page())
+                .border_1()
+                .border_color(rth.border())
+                .shadow(sheet_shadow)
+                .flex()
+                .overflow_hidden()
+                .child(left_col)
+                .child(div().w(px(28.0)).h_full().flex_none().bg(linear_gradient(
+                    90.0,
+                    linear_color_stop(with_alpha(gpui::black(), 0.0), 0.0),
+                    linear_color_stop(
+                        with_alpha(gpui::black(), if rth.dark { 0.28 } else { 0.09 }),
+                        0.5,
+                    ),
+                )))
+                .child(right_col)
+        }
+        ReaderLayoutMode::Vertical => {
+            let vh = f32::from(viewport.height).max(520.0);
+            let col_chars = (((vh - 180.0) / (font_size * 1.12)).floor() as usize).clamp(14, 48);
+            let cols_per_page = (((f32::from(viewport.width) - 180.0).min(1160.0))
+                / (font_size * 1.72))
+                .floor()
+                .max(6.0) as usize;
+            struct VCell {
+                para_idx: usize,
+                byte_off: Option<usize>,
+                ch: char,
+                mark: Option<Status>,
+                highlighted: bool,
+            }
+            let mut all_columns: Vec<Vec<VCell>> = Vec::new();
+            for (p_idx, para) in chapter.paragraphs.iter().enumerate() {
+                let marks = if let Some(k) = &knowledge {
+                    compute_word_marks(para, k, user_names, highlight_mode, open.korean)
+                } else {
+                    Vec::new()
+                };
+                let hl_ranges = active_lookup
+                    .as_ref()
+                    .filter(|a| a.chapter_idx == ch_idx && a.para_idx == p_idx)
+                    .map(|a| a.highlight_byte_ranges.as_slice())
+                    .unwrap_or(&[]);
+                let mut buf: Vec<VCell> = vec![
+                    VCell {
+                        para_idx: p_idx,
+                        byte_off: None,
+                        ch: '　',
+                        mark: None,
+                        highlighted: false,
+                    },
+                    VCell {
+                        para_idx: p_idx,
+                        byte_off: None,
+                        ch: '　',
+                        mark: None,
+                        highlighted: false,
+                    },
+                ];
+                for (boff, ch) in para.char_indices() {
+                    let mark = marks
+                        .iter()
+                        .find(|m| boff >= m.byte_range.start && boff < m.byte_range.end)
+                        .map(|m| m.status);
+                    let highlighted = hl_ranges.iter().any(|r| boff >= r.start && boff < r.end);
+                    buf.push(VCell {
+                        para_idx: p_idx,
+                        byte_off: Some(boff),
+                        ch,
+                        mark,
+                        highlighted,
+                    });
+                }
+                let chars_only: Vec<char> = buf.iter().map(|c| c.ch).collect();
+                for range in split_vertical_ranges(&chars_only, col_chars) {
+                    all_columns.push(
+                        buf[range]
+                            .iter()
+                            .map(|c| VCell {
+                                para_idx: c.para_idx,
+                                byte_off: c.byte_off,
+                                ch: c.ch,
+                                mark: c.mark,
+                                highlighted: c.highlighted,
+                            })
+                            .collect(),
+                    );
+                }
+            }
+            let start_col = page_idx * cols_per_page;
+            let end_col = (start_col + cols_per_page).min(all_columns.len());
+            let page_cols = if start_col < all_columns.len() {
+                &all_columns[start_col..end_col]
+            } else {
+                &[]
+            };
+
+            let mut row = div()
+                .flex_1()
+                .min_h_0()
+                .px(px(40.0))
+                .py(px(22.0))
+                .flex()
+                .flex_row_reverse()
+                .items_start()
+                .gap(px(font_size * 0.70))
+                .overflow_hidden();
+
+            let hl_bg = with_alpha(hex(rth.yellow), if rth.dark { 0.30 } else { 0.38 });
+            for (ci, col) in page_cols.iter().enumerate() {
+                let mut col_div = div()
+                    .flex_none()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .gap(px(2.0))
+                    .font_family(reader_font.clone())
+                    .text_size(px(font_size))
+                    .line_height(px(font_size * 1.08))
+                    .text_color(rth.ink());
+                for (ri, cell) in col.iter().enumerate() {
+                    let mapped = vertical_punct(cell.ch);
+                    let p_idx = cell.para_idx;
+                    let boff = cell.byte_off;
+                    let mark_col = cell.mark.map(|st| match st {
+                        Status::NotInAnki => with_alpha(hex(rth.words[0]), 0.75),
+                        Status::New => with_alpha(hex(rth.words[1]), 0.75),
+                        Status::Learning => with_alpha(hex(rth.words[2]), 0.80),
+                        Status::Young => with_alpha(hex(rth.words[3]), 0.70),
+                        Status::Mature | Status::Listed => with_alpha(hex(rth.words[4]), 0.55),
+                    });
+                    let cell_div = div()
+                        .id(("vcell", ci * 100 + ri))
+                        .px(px(2.0))
+                        .rounded(px(3.0))
+                        .when(cell.highlighted, |d| d.bg(hl_bg))
+                        .when_some(mark_col, |d, mc| d.border_r_2().border_color(mc))
+                        .on_mouse_move(cx.listener(move |this, ev: &MouseMoveEvent, _, cx| {
+                            if this.popup_resize_drag.is_some()
+                                || !this.dict_engine.modifier.is_held(&ev.modifiers)
+                            {
+                                return;
+                            }
+                            let Some(byte_idx) = boff else {
+                                return;
+                            };
+                            if let Some(cur) = &this.active_lookup
+                                && cur.chapter_idx == ch_idx
+                                && cur.para_idx == p_idx
+                                && cur.byte_start == byte_idx
+                            {
+                                return;
+                            }
+                            let Some(text) = this
+                                .store
+                                .open_book
+                                .as_ref()
+                                .and_then(|b| b.chapters.get(ch_idx))
+                                .and_then(|c| c.paragraphs.get(p_idx))
+                                .cloned()
+                            else {
+                                return;
+                            };
+                            let is_ko = this.store.open_book.as_ref().is_some_and(|b| b.korean);
+                            let word_len = segmented_word_len_at(&text, byte_idx, is_ko);
+                            if let Some((ranges, groups)) = this
+                                .dict_engine
+                                .lookup_in_paragraph(&text, byte_idx, word_len)
+                            {
+                                this.set_root_lookup(
+                                    ActiveLookup {
+                                        chapter_idx: ch_idx,
+                                        para_idx: p_idx,
+                                        byte_start: byte_idx,
+                                        highlight_byte_ranges: ranges,
+                                        word_bounds: Bounds::new(
+                                            point(ev.position.x, ev.position.y),
+                                            size(px(font_size), px(font_size * 1.2)),
+                                        ),
+                                        groups,
+                                    },
+                                    is_ko,
+                                    cx,
+                                );
+                            }
+                        }))
+                        .on_mouse_down(
+                            MouseButton::Right,
+                            cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                                let para_text = this
+                                    .store
+                                    .open_book
+                                    .as_ref()
+                                    .and_then(|b| b.chapters.get(ch_idx))
+                                    .and_then(|c| c.paragraphs.get(p_idx))
+                                    .cloned()
+                                    .unwrap_or_default();
+                                let (sent, ctx_opt) = sentence_and_context_at(&para_text, boff);
+                                if !sent.is_empty() {
+                                    this.reader_context_menu = Some(ReaderContextMenu {
+                                        position: ev.position,
+                                        para_idx: p_idx,
+                                        text: sent,
+                                        context: ctx_opt,
+                                    });
+                                    cx.notify();
+                                }
+                            }),
+                        )
+                        .child(mapped.to_string());
+                    col_div = col_div.child(cell_div);
+                }
+                row = row.child(col_div);
+            }
+
+            div()
+                .w_full()
+                .max_w(px(1220.0))
+                .h_full()
+                .rounded(px(12.0))
+                .bg(rth.page())
+                .border_1()
+                .border_color(rth.border())
+                .shadow(sheet_shadow)
+                .flex()
+                .flex_col()
+                .overflow_hidden()
+                .child(
+                    div()
+                        .px(px(32.0))
+                        .pt(px(12.0))
+                        .flex()
+                        .justify_between()
+                        .text_size(px(11.5))
+                        .text_color(rth.muted())
+                        .child("竖排 · Vertical (← next · → prev)")
+                        .child(chapter.label.clone()),
+                )
+                .child(row)
+        }
+        ReaderLayoutMode::VisualNovel => {
+            let line = chapter
+                .paragraphs
+                .get(page_idx)
+                .cloned()
+                .unwrap_or_else(|| chapter.label.clone());
+            div()
+                .w(px(780.0))
+                .p(px(34.0))
+                .rounded(px(16.0))
+                .bg(rth.page())
+                .border_1()
+                .border_color(rth.border())
+                .shadow(sheet_shadow)
+                .flex()
+                .flex_col()
+                .gap(px(18.0))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .child(
+                            div()
+                                .text_size(px(12.0))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(rth.accent())
+                                .child(chapter.label.clone()),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(11.5))
+                                .text_color(rth.muted())
+                                .child(format!("Line {} / {}", page_idx + 1, total_pages)),
+                        ),
+                )
+                .child(make_para(page_idx, &line, false))
+        }
+    };
+
+    let can_prev = ch_idx > 0 || page_idx > 0;
+    let can_next = ch_idx + 1 < total_chapters || page_idx + 1 < total_pages;
+    let (left_delta, right_delta, left_ok, right_ok) = if is_vertical {
+        (1isize, -1isize, can_next, can_prev)
+    } else {
+        (-1isize, 1isize, can_prev, can_next)
+    };
+
+    div()
+        .id("reader-stage-wheel")
+        .flex_1()
+        .min_h_0()
+        .w_full()
+        .px(px(14.0))
+        .py(px(8.0))
+        .flex()
+        .items_center()
+        .justify_center()
+        .gap(px(8.0))
+        .on_scroll_wheel(cx.listener(|this, ev: &ScrollWheelEvent, _, cx| {
+            if !this.reader_prefs.mouse_wheel
+                || this.reader_layout == ReaderLayoutMode::ContinuousScroll
+            {
+                return;
+            }
+            let now = Instant::now();
+            if now.duration_since(this.reader_last_wheel_turn) < Duration::from_millis(160) {
+                return;
+            }
+            let dy = match ev.delta {
+                ScrollDelta::Lines(p) => p.y,
+                ScrollDelta::Pixels(p) => f32::from(p.y) / 40.0,
+            };
+            if dy < -0.2 {
+                this.reader_last_wheel_turn = now;
+                this.step_reader_page(1, cx);
+            } else if dy > 0.2 {
+                this.reader_last_wheel_turn = now;
+                this.step_reader_page(-1, cx);
+            }
+        }))
+        .child(
+            div()
+                .id("reader-left-margin")
+                .h_full()
+                .flex()
+                .items_center()
+                .when(
+                    app.reader_prefs.click_margins
+                        && app.reader_layout != ReaderLayoutMode::ContinuousScroll
+                        && left_ok,
+                    |d| {
+                        d.cursor(CursorStyle::PointingHand).on_click(cx.listener(
+                            move |this, _, _, cx| {
+                                if this.popup_dismissed_at.elapsed() < Duration::from_millis(250) {
+                                    return;
+                                }
+                                this.step_reader_page(left_delta, cx);
+                            },
+                        ))
+                    },
+                )
+                .child(nav_arrow(
+                    "reader-left-arrow",
+                    Icon::CaretLeft,
+                    left_ok,
+                    left_delta,
+                )),
+        )
+        .child(
+            div()
+                .flex_1()
+                .h_full()
+                .min_h_0()
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(sheet.with_animation(
+                    ("reader-turn", app.reader_turn_epoch),
+                    motion::snappy(reduce),
+                    move |el, t| el.opacity(t),
+                )),
+        )
+        .child(
+            div()
+                .id("reader-right-margin")
+                .h_full()
+                .flex()
+                .items_center()
+                .when(
+                    app.reader_prefs.click_margins
+                        && app.reader_layout != ReaderLayoutMode::ContinuousScroll
+                        && right_ok,
+                    |d| {
+                        d.cursor(CursorStyle::PointingHand).on_click(cx.listener(
+                            move |this, _, _, cx| {
+                                if this.popup_dismissed_at.elapsed() < Duration::from_millis(250) {
+                                    return;
+                                }
+                                this.step_reader_page(right_delta, cx);
+                            },
+                        ))
+                    },
+                )
+                .child(nav_arrow(
+                    "reader-right-arrow",
+                    Icon::CaretRight,
+                    right_ok,
+                    right_delta,
+                )),
+        )
+}
+
+fn vertical_punct(ch: char) -> char {
+    match ch {
+        '「' => '﹁',
+        '」' => '﹂',
+        '『' => '﹃',
+        '』' => '﹄',
+        '《' => '︽',
+        '》' => '︾',
+        '（' => '︵',
+        '）' => '︶',
+        '—' => '︱',
+        '…' => '︙',
+        _ => ch,
+    }
+}
+
+/// Custom GPUI paragraph element powered by our CLREQ/KLREQ print-grade East Asian
+/// typography engine (`crate::typography`), with exact character-level Shift-hover lookup,
+/// word-status underlines, drag text selection, and right-click context menu.
+struct ReaderParagraph {
+    entity: Entity<YeduApp>,
+    chapter_idx: usize,
+    para_idx: usize,
+    text: SharedString,
+    font_family: SharedString,
+    font_size: Pixels,
+    line_height: Pixels,
+    first_line_indent: f32,
+    typo_opts: TypographyOpts,
+    ink: Hsla,
+    highlight_bg: Hsla,
+    selection_bg: Hsla,
+    selection_range: Option<Range<usize>>,
+    tts_sent_bg: Hsla,
+    tts_sent_range: Option<Range<usize>>,
+    word_colors: [Hsla; 5],
+    tts_bg: Option<Hsla>,
+    highlights: Vec<Range<usize>>,
+    word_marks: Vec<WordMark>,
+    modifier: LookupModifier,
+}
+
+struct ParagraphPrepaint {
+    typeset: Arc<TypesetParagraph>,
+    hitbox: Hitbox,
+}
+
+impl IntoElement for ReaderParagraph {
+    type Element = Self;
+    fn into_element(self) -> Self::Element {
+        self
+    }
+}
+
+impl Element for ReaderParagraph {
+    type RequestLayoutState = ();
+    type PrepaintState = ParagraphPrepaint;
+
+    fn id(&self) -> Option<ElementId> {
+        Some(ElementId::NamedInteger(
+            SharedString::from("reader-para-el"),
+            self.para_idx as u64,
+        ))
+    }
+
+    fn source_location(&self) -> Option<&'static core::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        window: &mut Window,
+        _cx: &mut App,
+    ) -> (LayoutId, Self::RequestLayoutState) {
+        let text = self.text.clone();
+        let font_family = self.font_family.clone();
+        let font_size = self.font_size;
+        let line_height = self.line_height;
+        let indent = self.first_line_indent;
+        let opts = self.typo_opts;
+
+        let mut style = Style::default();
+        style.size.width = gpui::relative(1.0).into();
+
+        let layout_id =
+            window.request_measured_layout(style, move |known, available, window, cx| {
+                let wrap_w = match known.width {
+                    Some(w) => w,
+                    None => match available.width {
+                        AvailableSpace::Definite(w) => w,
+                        AvailableSpace::MinContent => px(120.0),
+                        AvailableSpace::MaxContent => px(640.0),
+                    },
+                }
+                .max(px(80.0));
+
+                let mut f = font(font_family.clone());
+                f.fallbacks = Some(crate::icons::cjk_sans_fallbacks(opts.korean));
+                let ts = typeset_paragraph_cached(
+                    &text,
+                    &font_family,
+                    f,
+                    font_size,
+                    line_height,
+                    f32::from(wrap_w),
+                    indent,
+                    opts,
+                    window,
+                    cx,
+                );
+                size(wrap_w, ts.height().max(line_height))
+            });
+
+        (layout_id, ())
+    }
+
+    fn prepaint(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        _state: &mut Self::RequestLayoutState,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Self::PrepaintState {
+        let wrap_w = f32::from(bounds.size.width.max(px(80.0)));
+        let mut f = font(self.font_family.clone());
+        f.fallbacks = Some(crate::icons::cjk_sans_fallbacks(self.typo_opts.korean));
+        let typeset = typeset_paragraph_cached(
+            &self.text,
+            &self.font_family,
+            f,
+            self.font_size,
+            self.line_height,
+            wrap_w,
+            self.first_line_indent,
+            self.typo_opts,
+            window,
+            cx,
+        );
+        let hitbox = window.insert_hitbox(bounds, HitboxBehavior::Normal);
+        ParagraphPrepaint { typeset, hitbox }
+    }
+
+    fn paint(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        _req: &mut Self::RequestLayoutState,
+        prepaint: &mut Self::PrepaintState,
+        window: &mut Window,
+        _cx: &mut App,
+    ) {
+        if let Some(bg) = self.tts_bg {
+            window.paint_quad(fill(bounds, bg).corner_radii(px(6.0)));
+        }
+
+        let typeset = prepaint.typeset.clone();
+
+        // Word-status crisp rounded underlines (unknown / Anki status)
+        for mark in &self.word_marks {
+            let col = match mark.status {
+                Status::NotInAnki => with_alpha(self.word_colors[0], 0.88),
+                Status::New => with_alpha(self.word_colors[1], 0.85),
+                Status::Learning => with_alpha(self.word_colors[2], 0.88),
+                Status::Young => with_alpha(self.word_colors[3], 0.78),
+                Status::Mature | Status::Listed => with_alpha(self.word_colors[4], 0.65),
+            };
+            for rect in typeset.highlight_rects(bounds, &mark.byte_range) {
+                let ul = Bounds::new(
+                    point(rect.origin.x + px(1.0), rect.bottom() - px(1.5)),
+                    size((rect.size.width - px(2.0)).max(px(4.0)), px(2.0)),
+                );
+                window.paint_quad(fill(ul, col).corner_radii(px(1.0)));
+            }
+        }
+
+        // Active TTS sentence highlight
+        if let Some(sr) = &self.tts_sent_range {
+            for rect in typeset.highlight_rects(bounds, sr) {
+                window.paint_quad(fill(rect, self.tts_sent_bg).corner_radii(px(4.0)));
+            }
+        }
+
+        // Drag-selected text highlight
+        if let Some(sel) = &self.selection_range {
+            for rect in typeset.highlight_rects(bounds, sel) {
+                window.paint_quad(fill(rect, self.selection_bg).corner_radii(px(3.0)));
+            }
+        }
+
+        // Looked-up word highlight (ONLY the exact matched word!)
+        for range in &self.highlights {
+            for rect in typeset.highlight_rects(bounds, range) {
+                window.paint_quad(fill(rect, self.highlight_bg).corner_radii(px(4.0)));
+            }
+        }
+
+        typeset.paint(bounds.origin, self.ink, window);
+
+        // Modifier-key hover lookup AND drag-selection extension
+        let hitbox = prepaint.hitbox.clone();
+        let entity = self.entity.clone();
+        let text = self.text.clone();
+        let chapter_idx = self.chapter_idx;
+        let para_idx = self.para_idx;
+        let line_height = self.line_height;
+        let font_size = self.font_size;
+        let modifier = self.modifier;
+        let ts_for_move = typeset.clone();
+
+        window.on_mouse_event(move |ev: &MouseMoveEvent, phase, window, cx| {
+            if phase != gpui::DispatchPhase::Bubble || !hitbox.is_hovered(window) {
+                return;
+            }
+            let local = point(
+                ev.position.x - bounds.origin.x,
+                ev.position.y - bounds.origin.y,
+            );
+            let Some(byte_idx) = ts_for_move.char_start_at(local) else {
+                return;
+            };
+
+            if ev.pressed_button == Some(MouseButton::Left) {
+                let end_b = text[byte_idx..]
+                    .chars()
+                    .next()
+                    .map(|c| byte_idx + c.len_utf8())
+                    .unwrap_or(byte_idx);
+                entity.update(cx, |app, cx| {
+                    if app.reader_selecting
+                        && let Some(sel) = &mut app.reader_selection
+                        && sel.chapter_idx == chapter_idx
+                        && sel.para_idx == para_idx
+                    {
+                        sel.focus_byte = end_b;
+                        let r = sel.byte_range();
+                        if r.end <= text.len()
+                            && text.is_char_boundary(r.start)
+                            && text.is_char_boundary(r.end)
+                        {
+                            sel.text = text[r].trim_matches('　').to_owned();
+                        }
+                        cx.notify();
+                    }
+                });
+                return;
+            }
+
+            if !modifier.is_held(&ev.modifiers) {
+                return;
+            }
+
+            entity.update(cx, |app, cx| {
+                if app.popup_resize_drag.is_some() {
+                    return;
+                }
+                if let Some(cur) = &app.active_lookup
+                    && cur.chapter_idx == chapter_idx
+                    && cur.para_idx == para_idx
+                    && cur.byte_start == byte_idx
+                {
+                    return;
+                }
+                let is_ko = app.store.open_book.as_ref().is_some_and(|b| b.korean);
+                let word_len = segmented_word_len_at(&text, byte_idx, is_ko);
+                if let Some((ranges, groups)) = app
+                    .dict_engine
+                    .lookup_in_paragraph(&text, byte_idx, word_len)
+                {
+                    let word_bounds = ranges
+                        .first()
+                        .and_then(|r| ts_for_move.highlight_rects(bounds, r).into_iter().next())
+                        .unwrap_or(Bounds::new(
+                            point(ev.position.x, ev.position.y),
+                            size(font_size, line_height),
+                        ));
+                    app.set_root_lookup(
+                        ActiveLookup {
+                            chapter_idx,
+                            para_idx,
+                            byte_start: byte_idx,
+                            highlight_byte_ranges: ranges,
+                            word_bounds,
+                            groups,
+                        },
+                        is_ko,
+                        cx,
+                    );
+                }
+            });
+        });
+
+        let entity_mod = self.entity.clone();
+        let hitbox_mod = prepaint.hitbox.clone();
+        let ts_for_mod = typeset.clone();
+        let text_for_mod = self.text.clone();
+        window.on_modifiers_changed(move |ev: &ModifiersChangedEvent, window, cx| {
+            if !hitbox_mod.is_hovered(window) || !modifier.is_held(&ev.modifiers) {
+                return;
+            }
+            let mouse_pos = window.mouse_position();
+            let local = point(mouse_pos.x - bounds.origin.x, mouse_pos.y - bounds.origin.y);
+            let Some(byte_idx) = ts_for_mod.char_start_at(local) else {
+                return;
+            };
+            entity_mod.update(cx, |app, cx| {
+                if app.popup_resize_drag.is_some() {
+                    return;
+                }
+                if let Some(cur) = &app.active_lookup
+                    && cur.chapter_idx == chapter_idx
+                    && cur.para_idx == para_idx
+                    && cur.byte_start == byte_idx
+                {
+                    return;
+                }
+                let is_ko = app.store.open_book.as_ref().is_some_and(|b| b.korean);
+                let word_len = segmented_word_len_at(&text_for_mod, byte_idx, is_ko);
+                if let Some((ranges, groups)) =
+                    app.dict_engine
+                        .lookup_in_paragraph(&text_for_mod, byte_idx, word_len)
+                {
+                    let word_bounds = ranges
+                        .first()
+                        .and_then(|r| ts_for_mod.highlight_rects(bounds, r).into_iter().next())
+                        .unwrap_or(Bounds::new(mouse_pos, size(font_size, line_height)));
+                    app.set_root_lookup(
+                        ActiveLookup {
+                            chapter_idx,
+                            para_idx,
+                            byte_start: byte_idx,
+                            highlight_byte_ranges: ranges,
+                            word_bounds,
+                            groups,
+                        },
+                        is_ko,
+                        cx,
+                    );
+                }
+            });
+        });
+
+        let entity_click = self.entity.clone();
+        let hitbox_click = prepaint.hitbox.clone();
+        let ts_for_click = typeset;
+        let text_for_click = self.text.clone();
+        window.on_mouse_event(move |ev: &MouseDownEvent, phase, window, cx| {
+            if phase != gpui::DispatchPhase::Bubble || !hitbox_click.is_hovered(window) {
+                return;
+            }
+            if ev.button == MouseButton::Right {
+                let local = point(
+                    ev.position.x - bounds.origin.x,
+                    ev.position.y - bounds.origin.y,
+                );
+                let byte_idx = ts_for_click.char_start_at(local);
+                let (clicked_sentence, sent_ctx) =
+                    sentence_and_context_at(&text_for_click, byte_idx);
+                let pos = ev.position;
+                entity_click.update(cx, |app, cx| {
+                    let has_sel = app
+                        .reader_selection
+                        .as_ref()
+                        .is_some_and(|s| !s.text.trim().is_empty());
+                    let chosen = if has_sel {
+                        app.reader_selection
+                            .as_ref()
+                            .map(|s| s.text.clone())
+                            .unwrap_or_else(|| clicked_sentence.clone())
+                    } else {
+                        clicked_sentence.clone()
+                    };
+                    let mut context = if has_sel {
+                        let para_trim = text_for_click.trim_matches('　').trim();
+                        if para_trim != chosen.trim() && !para_trim.is_empty() {
+                            Some(para_trim.to_owned())
+                        } else {
+                            None
+                        }
+                    } else {
+                        sent_ctx.clone()
+                    };
+                    if context.is_none() && para_idx > 0 {
+                        context = app
+                            .store
+                            .open_book
+                            .as_ref()
+                            .and_then(|b| b.chapters.get(chapter_idx))
+                            .and_then(|c| c.paragraphs.get(para_idx - 1))
+                            .map(|p| {
+                                let t = p.trim_matches('　').trim();
+                                let cnt = t.chars().count();
+                                if cnt > 220 {
+                                    t.char_indices()
+                                        .nth(cnt - 220)
+                                        .map_or(t, |(i, _)| &t[i..])
+                                        .to_owned()
+                                } else {
+                                    t.to_owned()
+                                }
+                            })
+                            .filter(|s| !s.is_empty());
+                    }
+                    app.reader_context_menu = Some(ReaderContextMenu {
+                        position: pos,
+                        para_idx,
+                        text: chosen,
+                        context,
+                    });
+                    cx.notify();
+                });
+                return;
+            }
+            if ev.button == MouseButton::Left && !modifier.is_held(&ev.modifiers) {
+                let local = point(
+                    ev.position.x - bounds.origin.x,
+                    ev.position.y - bounds.origin.y,
+                );
+                let byte_idx = ts_for_click.char_start_at(local);
+                entity_click.update(cx, |app, cx| {
+                    app.reader_context_menu = None;
+                    app.close_all_popups();
+                    // Click-to-jump while Read Aloud is active
+                    if app.tts.is_active() && app.tts.current_para() != Some(para_idx) {
+                        app.start_reader_tts_from_para(para_idx, cx);
+                        return;
+                    }
+                    if let Some(b) = byte_idx {
+                        app.reader_selecting = true;
+                        app.reader_selection = Some(ReaderSelection {
+                            chapter_idx,
+                            para_idx,
+                            anchor_byte: b,
+                            focus_byte: b,
+                            text: String::new(),
+                        });
+                    } else {
+                        app.reader_selection = None;
+                    }
+                    cx.notify();
+                });
+            }
+        });
+    }
+}
+
+fn render_contents_drawer(
+    app: &YeduApp,
+    open: &crate::store::OpenBook,
+    active_ch: usize,
+    rth: &ReaderTheme,
+    app_th: &YeduTheme,
+    reduce: bool,
+    cx: &mut Context<YeduApp>,
+) -> impl IntoElement {
+    let tab = app.reader_contents_tab;
+    let book_id = open.id.clone();
+
+    let mut list = div()
+        .id("reader-toc-scroll")
+        .flex_1()
+        .overflow_y_scroll()
+        .p(px(10.0))
+        .flex()
+        .flex_col()
+        .gap(px(4.0));
+
+    match tab {
+        ContentsTab::Chapters => {
+            for (i, toc_item) in open.toc.iter().enumerate() {
+                let target_ch = toc_item.spine;
+                let selected = target_ch == active_ch;
+                let bg = if selected {
+                    with_alpha(rth.accent(), 0.16)
+                } else {
+                    with_alpha(rth.bar(), 0.0)
+                };
+                let hover = with_alpha(rth.muted(), 0.14);
+                let indent = (toc_item.depth.min(4) as f32) * 14.0;
+                list = list.child(
+                    div()
+                        .id(("toc-row", i))
+                        .pl(px(10.0 + indent))
+                        .pr(px(10.0))
+                        .py(px(8.0))
+                        .rounded(px(7.0))
+                        .bg(bg)
+                        .cursor(CursorStyle::PointingHand)
+                        .hover(move |s| s.bg(hover))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.jump_reader_chapter(target_ch, false, cx);
+                            this.reader_contents_open = false;
+                            cx.notify();
+                        }))
+                        .text_size(px(13.0))
+                        .font_weight(if selected {
+                            FontWeight::SEMIBOLD
+                        } else {
+                            FontWeight::NORMAL
+                        })
+                        .text_color(if selected { rth.accent() } else { rth.text() })
+                        .truncate()
+                        .child(toc_item.label.clone()),
+                );
+            }
+        }
+        ContentsTab::Bookmarks => {
+            let items = app
+                .bookmarks
+                .bookmarks
+                .get(&open.id)
+                .cloned()
+                .unwrap_or_default();
+            if items.is_empty() {
+                list = list.child(
+                    div()
+                        .p(px(16.0))
+                        .text_size(px(12.5))
+                        .text_color(rth.muted())
+                        .child("No bookmarks yet. Click the bookmark icon in the reader toolbar to save your place."),
+                );
+            } else {
+                for (i, bm) in items.iter().enumerate() {
+                    let target = bm.chapter;
+                    list = list.child(
+                        div()
+                            .id(("bm-row", i))
+                            .p(px(10.0))
+                            .rounded(px(8.0))
+                            .bg(with_alpha(rth.page(), 0.55))
+                            .border_1()
+                            .border_color(rth.border())
+                            .cursor(CursorStyle::PointingHand)
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.jump_reader_chapter(target, true, cx);
+                                this.reader_contents_open = false;
+                                cx.notify();
+                            }))
+                            .flex()
+                            .flex_col()
+                            .gap(px(4.0))
+                            .child(
+                                div()
+                                    .text_size(px(12.5))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(rth.accent())
+                                    .truncate()
+                                    .child(bm.chapter_label.clone()),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(12.0))
+                                    .text_color(rth.subtle())
+                                    .truncate()
+                                    .child(bm.excerpt.clone()),
+                            ),
+                    );
+                }
+            }
+        }
+        ContentsTab::Passages => {
+            let items = app
+                .bookmarks
+                .passages
+                .get(&open.id)
+                .cloned()
+                .unwrap_or_default();
+            if items.is_empty() {
+                list = list.child(
+                    div()
+                        .p(px(16.0))
+                        .text_size(px(12.5))
+                        .text_color(rth.muted())
+                        .child("No saved passages yet. Hold Shift over a word and click the bookmark button in the popup to save its passage."),
+                );
+            } else {
+                for (i, ps) in items.iter().enumerate() {
+                    let target = ps.chapter;
+                    let bid_del = book_id.clone();
+                    list = list.child(
+                        div()
+                            .id(("ps-row", i))
+                            .p(px(10.0))
+                            .rounded(px(8.0))
+                            .bg(with_alpha(rth.page(), 0.55))
+                            .border_1()
+                            .border_color(rth.border())
+                            .flex()
+                            .flex_col()
+                            .gap(px(5.0))
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .child(
+                                        div()
+                                            .id(("ps-jump", i))
+                                            .cursor(CursorStyle::PointingHand)
+                                            .text_size(px(11.5))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(rth.accent())
+                                            .truncate()
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.jump_reader_chapter(target, true, cx);
+                                                this.reader_contents_open = false;
+                                                cx.notify();
+                                            }))
+                                            .child(ps.chapter_label.clone()),
+                                    )
+                                    .child(
+                                        div()
+                                            .id(("ps-del", i))
+                                            .cursor(CursorStyle::PointingHand)
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.bookmarks.remove_passage(&bid_del, i);
+                                                cx.notify();
+                                            }))
+                                            .child(icon(Icon::Trash, 12.5, false, rth.muted())),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(12.5))
+                                    .line_height(px(18.0))
+                                    .text_color(rth.text())
+                                    .child(ps.excerpt.clone()),
+                            ),
+                    );
+                }
+            }
+        }
+    }
+
+    div()
+        .id("reader-drawer")
+        .occlude()
+        .absolute()
+        .top(px(44.0))
+        .bottom(px(28.0))
+        .right_0()
+        .w(px(330.0))
+        .bg(rth.bar())
+        .border_l_1()
+        .border_color(rth.border())
+        .flex()
+        .flex_col()
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
+        .child(
+            div()
+                .px(px(14.0))
+                .py(px(12.0))
+                .border_b_1()
+                .border_color(rth.border())
+                .flex()
+                .flex_col()
+                .gap(px(10.0))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .child(
+                            div()
+                                .text_size(px(13.5))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(rth.text())
+                                .child("Contents"),
+                        )
+                        .child(
+                            div()
+                                .id("drawer-close")
+                                .cursor(CursorStyle::PointingHand)
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.reader_contents_open = false;
+                                    cx.notify();
+                                }))
+                                .child(icon(Icon::X, 15.0, false, rth.subtle())),
+                        ),
+                )
+                .child(
+                    segmented_track(app_th)
+                        .child(
+                            segmented_item(
+                                "ct-ch",
+                                "Chapters",
+                                tab == ContentsTab::Chapters,
+                                app_th,
+                            )
+                            .flex_1()
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.reader_contents_tab = ContentsTab::Chapters;
+                                cx.notify();
+                            })),
+                        )
+                        .child(
+                            segmented_item(
+                                "ct-bm",
+                                "Bookmarks",
+                                tab == ContentsTab::Bookmarks,
+                                app_th,
+                            )
+                            .flex_1()
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.reader_contents_tab = ContentsTab::Bookmarks;
+                                cx.notify();
+                            })),
+                        )
+                        .child(
+                            segmented_item(
+                                "ct-ps",
+                                "Passages",
+                                tab == ContentsTab::Passages,
+                                app_th,
+                            )
+                            .flex_1()
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.reader_contents_tab = ContentsTab::Passages;
+                                cx.notify();
+                            })),
+                        ),
+                ),
+        )
+        .child(list)
+        .with_animation(
+            ("drawer-slide", app.reader_contents_open as usize),
+            motion::editorial(reduce),
+            move |el, t| {
+                let dx = if reduce { 0.0 } else { (1.0 - t) * 24.0 };
+                el.opacity(t).mr(px(-dx))
+            },
+        )
+}
+
+fn render_search_popover(
+    app: &YeduApp,
+    rth: &ReaderTheme,
+    app_th: &YeduTheme,
+    reduce: bool,
+    window: &Window,
+    cx: &mut Context<YeduApp>,
+) -> impl IntoElement {
+    let input_el = app.reader_search_input.update(cx, |inp, cx| {
+        inp.render_with_theme(app_th, window, cx).into_any_element()
+    });
+    let hit_count = app.reader_search_hits.len();
+
+    let mut results = div()
+        .id("reader-search-results")
+        .max_h(px(320.0))
+        .overflow_y_scroll()
+        .flex()
+        .flex_col()
+        .gap(px(4.0));
+
+    for (i, hit) in app.reader_search_hits.iter().take(40).enumerate() {
+        let target_ch = hit.chapter;
+        results = results.child(
+            div()
+                .id(("srch-hit", i))
+                .p(px(8.0))
+                .rounded(px(7.0))
+                .bg(with_alpha(rth.page(), 0.55))
+                .cursor(CursorStyle::PointingHand)
+                .hover(|s| s.bg(with_alpha(rth.accent(), 0.14)))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.jump_reader_chapter(target_ch, true, cx);
+                    cx.notify();
+                }))
+                .flex()
+                .flex_col()
+                .gap(px(2.0))
+                .child(
+                    div()
+                        .text_size(px(11.0))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(rth.accent())
+                        .truncate()
+                        .child(hit.chapter_label.clone()),
+                )
+                .child(
+                    div()
+                        .text_size(px(12.5))
+                        .text_color(rth.text())
+                        .child(hit.snippet.clone()),
+                ),
+        );
+    }
+
+    div()
+        .id("reader-search-pop")
+        .absolute()
+        .top(px(52.0))
+        .right(px(14.0))
+        .w(px(360.0))
+        .p(px(14.0))
+        .rounded(px(12.0))
+        .bg(rth.bar())
+        .border_1()
+        .border_color(rth.border())
+        .shadow(app_th.popover_shadow())
+        .flex()
+        .flex_col()
+        .gap(px(10.0))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(8.0))
+                .child(div().flex_1().child(input_el))
+                .child(
+                    div()
+                        .text_size(px(11.5))
+                        .text_color(rth.muted())
+                        .child(format!("{hit_count} hits")),
+                )
+                .child(
+                    div()
+                        .id("search-pop-close")
+                        .cursor(CursorStyle::PointingHand)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.reader_search_open = false;
+                            cx.notify();
+                        }))
+                        .child(icon(Icon::X, 14.0, false, rth.subtle())),
+                ),
+        )
+        .when(hit_count > 0, |d| d.child(results))
+        .with_animation("search-pop", motion::snappy(reduce), |el, t| el.opacity(t))
+}
+
+fn render_stats_popover(
+    app: &YeduApp,
+    open: &crate::store::OpenBook,
+    rth: &ReaderTheme,
+    app_th: &YeduTheme,
+    reduce: bool,
+    cx: &mut Context<YeduApp>,
+) -> impl IntoElement {
+    let today = app
+        .store
+        .summary
+        .days
+        .get(&app.store.summary.today)
+        .copied()
+        .unwrap_or_default();
+    let goal_mins = app
+        .store
+        .summary
+        .goal
+        .map(|g| g.minutes)
+        .unwrap_or(30)
+        .max(1);
+    let total_today_secs = today.read_secs + app.reader_timer.active_secs;
+    let frac = (total_today_secs as f32 / (goal_mins as f32 * 60.0)).clamp(0.0, 1.0);
+    let paused = app.reader_timer.paused;
+
+    div()
+        .id("reader-stats-pop")
+        .occlude()
+        .absolute()
+        .top(px(52.0))
+        .right(px(64.0))
+        .w(px(300.0))
+        .p(px(16.0))
+        .rounded(px(12.0))
+        .bg(rth.bar())
+        .border_1()
+        .border_color(rth.border())
+        .shadow(app_th.popover_shadow())
+        .flex()
+        .flex_col()
+        .gap(px(12.0))
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .child(
+                    div()
+                        .text_size(px(12.0))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(rth.muted())
+                        .child("READING STATISTICS"),
+                )
+                .child(
+                    button(
+                        "rstat-pause",
+                        if paused { "Resume" } else { "Pause" },
+                        Some(if paused { Icon::Play } else { Icon::Pause }),
+                        ButtonVariant::Secondary,
+                        false,
+                        app_th,
+                    )
+                    .h(px(24.0))
+                    .px(px(8.0))
+                    .text_size(px(11.5))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.reader_timer.paused = !this.reader_timer.paused;
+                        cx.notify();
+                    })),
+                ),
+        )
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(16.0))
+                .child(progress_ring(
+                    frac,
+                    82.0,
+                    7.5,
+                    rth.accent(),
+                    with_alpha(rth.muted(), 0.25),
+                    div()
+                        .text_size(px(15.0))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(rth.text())
+                        .child(format!("{:.0}%", frac * 100.0)),
+                ))
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(4.0))
+                        .child(
+                            div()
+                                .text_size(px(13.5))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(rth.text())
+                                .child(format!("Today: {}", fmt_duration(total_today_secs))),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(12.0))
+                                .text_color(rth.subtle())
+                                .child(format!(
+                                    "Session: {}",
+                                    fmt_duration(app.reader_timer.active_secs)
+                                )),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(11.5))
+                                .text_color(rth.muted())
+                                .child(format!(
+                                    "Chapter {} of {}",
+                                    open.current_chapter + 1,
+                                    open.chapters.len()
+                                )),
+                        ),
+                ),
+        )
+        .child(
+            div()
+                .pt(px(8.0))
+                .border_t_1()
+                .border_color(rth.border())
+                .flex()
+                .flex_col()
+                .gap(px(6.0))
+                .child(
+                    div()
+                        .text_size(px(10.5))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(rth.muted())
+                        .child("BOTTOM BAR"),
+                )
+                .child({
+                    let bb = app.bottom_bar;
+                    let chip = |id: &'static str, lbl: &'static str, on: bool| {
+                        div()
+                            .id(id)
+                            .px(px(8.0))
+                            .py(px(3.5))
+                            .rounded(px(6.0))
+                            .bg(if on {
+                                with_alpha(rth.accent(), 0.20)
+                            } else {
+                                with_alpha(rth.page(), 0.5)
+                            })
+                            .border_1()
+                            .border_color(if on { rth.accent() } else { rth.border() })
+                            .cursor(CursorStyle::PointingHand)
+                            .text_size(px(11.0))
+                            .font_weight(if on {
+                                FontWeight::SEMIBOLD
+                            } else {
+                                FontWeight::NORMAL
+                            })
+                            .text_color(if on { rth.accent() } else { rth.muted() })
+                            .child(lbl)
+                    };
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .gap(px(5.0))
+                        .child(chip("bb-pg", "Page", bb.page_number).on_click(cx.listener(
+                            |this, _, _, cx| {
+                                this.bottom_bar.page_number = !this.bottom_bar.page_number;
+                                this.bottom_bar.save();
+                                cx.notify();
+                            },
+                        )))
+                        .child(
+                            chip("bb-ses", "Session", bb.session_time).on_click(cx.listener(
+                                |this, _, _, cx| {
+                                    this.bottom_bar.session_time = !this.bottom_bar.session_time;
+                                    this.bottom_bar.save();
+                                    cx.notify();
+                                },
+                            )),
+                        )
+                        .child(
+                            chip("bb-spd", "Speed", bb.session_speed).on_click(cx.listener(
+                                |this, _, _, cx| {
+                                    this.bottom_bar.session_speed = !this.bottom_bar.session_speed;
+                                    this.bottom_bar.save();
+                                    cx.notify();
+                                },
+                            )),
+                        )
+                        .child(chip("bb-ch", "Chapter ETA", bb.chapter_time_left).on_click(
+                            cx.listener(|this, _, _, cx| {
+                                this.bottom_bar.chapter_time_left =
+                                    !this.bottom_bar.chapter_time_left;
+                                this.bottom_bar.save();
+                                cx.notify();
+                            }),
+                        ))
+                        .child(
+                            chip("bb-bk", "Book ETA", bb.book_time_left).on_click(cx.listener(
+                                |this, _, _, cx| {
+                                    this.bottom_bar.book_time_left =
+                                        !this.bottom_bar.book_time_left;
+                                    this.bottom_bar.save();
+                                    cx.notify();
+                                },
+                            )),
+                        )
+                        .child(chip("bb-pct", "%", bb.book_percent).on_click(cx.listener(
+                            |this, _, _, cx| {
+                                let next = !this.bottom_bar.book_percent;
+                                this.bottom_bar.book_percent = next;
+                                this.bottom_bar.chapter_percent = next;
+                                this.bottom_bar.save();
+                                cx.notify();
+                            },
+                        )))
+                        .child(chip("bb-ch-c", "Ch. chars", bb.chapter_chars).on_click(
+                            cx.listener(|this, _, _, cx| {
+                                this.bottom_bar.chapter_chars = !this.bottom_bar.chapter_chars;
+                                this.bottom_bar.save();
+                                cx.notify();
+                            }),
+                        ))
+                        .child(
+                            chip("bb-bk-c", "Book chars", bb.book_chars).on_click(cx.listener(
+                                |this, _, _, cx| {
+                                    this.bottom_bar.book_chars = !this.bottom_bar.book_chars;
+                                    this.bottom_bar.save();
+                                    cx.notify();
+                                },
+                            )),
+                        )
+                        .child(
+                            chip("bb-goal", "Goal bar", bb.goal_bar).on_click(cx.listener(
+                                |this, _, _, cx| {
+                                    this.bottom_bar.goal_bar = !this.bottom_bar.goal_bar;
+                                    this.bottom_bar.save();
+                                    cx.notify();
+                                },
+                            )),
+                        )
+                }),
+        )
+        .with_animation("stats-pop", motion::snappy(reduce), |el, t| el.opacity(t))
+}
+
+fn render_aa_popover(
+    app: &YeduApp,
+    rth: &ReaderTheme,
+    app_th: &YeduTheme,
+    reduce: bool,
+    cx: &mut Context<YeduApp>,
+) -> impl IntoElement {
+    let r_track = || {
+        div()
+            .p(px(3.0))
+            .rounded(px(9.0))
+            .bg(rth.desk())
+            .border_1()
+            .border_color(rth.border())
+            .flex()
+            .items_center()
+            .gap(px(2.0))
+    };
+    let r_seg = |id: &'static str, label: &'static str, active: bool| {
+        div()
+            .id(id)
+            .flex_1()
+            .h(px(26.0))
+            .px(px(6.0))
+            .rounded(px(6.5))
+            .flex()
+            .items_center()
+            .justify_center()
+            .cursor(CursorStyle::PointingHand)
+            .bg(if active {
+                rth.page()
+            } else {
+                gpui::transparent_black()
+            })
+            .border_1()
+            .border_color(if active {
+                rth.border()
+            } else {
+                gpui::transparent_black()
+            })
+            .text_size(px(11.5))
+            .font_weight(if active {
+                FontWeight::SEMIBOLD
+            } else {
+                FontWeight::MEDIUM
+            })
+            .text_color(if active { rth.accent() } else { rth.subtle() })
+            .child(label)
+    };
+    let r_step = |id: &'static str, label: &'static str| {
+        div()
+            .id(id)
+            .h(px(26.0))
+            .px(px(10.0))
+            .rounded(px(7.0))
+            .bg(rth.page())
+            .border_1()
+            .border_color(rth.border())
+            .flex()
+            .items_center()
+            .justify_center()
+            .cursor(CursorStyle::PointingHand)
+            .hover(|s| s.border_color(rth.accent()))
+            .text_size(px(12.0))
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(rth.text())
+            .child(label)
+    };
+
+    let mut swatches = div()
+        .id("aa-theme-swatches")
+        .max_h(px(210.0))
+        .overflow_y_scroll()
+        .flex()
+        .flex_wrap()
+        .gap(px(7.0));
+    for (i, t) in READER_THEMES.iter().enumerate() {
+        let active = app.reader_theme_id == t.id;
+        let id_str = t.id;
+        swatches = swatches.child(
+            div()
+                .id(("rtheme-swatch", i))
+                .w(px(88.0))
+                .p(px(7.0))
+                .rounded(px(8.0))
+                .bg(t.page())
+                .border_2()
+                .border_color(if active { t.accent() } else { t.border() })
+                .cursor(CursorStyle::PointingHand)
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.reader_theme_id = id_str.to_owned();
+                    this.save_reader_prefs();
+                    cx.notify();
+                }))
+                .flex()
+                .flex_col()
+                .gap(px(4.0))
+                .child(
+                    div()
+                        .text_size(px(12.0))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(t.ink())
+                        .child("夜读 Aa"),
+                )
+                .child(
+                    div()
+                        .text_size(px(9.5))
+                        .text_color(t.muted())
+                        .truncate()
+                        .child(t.name),
+                ),
+        );
+    }
+
+    for (ci, ct) in app.custom_themes.iter().enumerate() {
+        let t = ct.to_reader_theme();
+        let active = app.reader_theme_id == ct.id;
+        let id_str = ct.id.clone();
+        let name_str = ct.name.clone();
+        swatches = swatches.child(
+            div()
+                .id(("rtheme-custom", ci))
+                .w(px(88.0))
+                .p(px(7.0))
+                .rounded(px(8.0))
+                .bg(t.page())
+                .border_2()
+                .border_color(if active { t.accent() } else { t.border() })
+                .cursor(CursorStyle::PointingHand)
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.reader_theme_id = id_str.clone();
+                    this.save_reader_prefs();
+                    cx.notify();
+                }))
+                .flex()
+                .flex_col()
+                .gap(px(4.0))
+                .child(
+                    div()
+                        .text_size(px(12.0))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(t.ink())
+                        .child("夜读 ★"),
+                )
+                .child(
+                    div()
+                        .text_size(px(9.5))
+                        .text_color(t.muted())
+                        .truncate()
+                        .child(name_str),
+                ),
+        );
+    }
+
+    let korean_book = app.store.open_book.as_ref().is_some_and(|b| b.korean);
+    let cur_font = active_reader_font(&app.reader_prefs, korean_book);
+    let is_custom_active = app
+        .custom_themes
+        .iter()
+        .any(|c| c.id == app.reader_theme_id);
+    let active_custom_id = app.reader_theme_id.clone();
+
+    div()
+        .id("reader-aa-popover")
+        .occlude()
+        .absolute()
+        .top(px(52.0))
+        .right(px(14.0))
+        .w(px(336.0))
+        .p(px(16.0))
+        .rounded(px(12.0))
+        .bg(rth.bar())
+        .border_1()
+        .border_color(rth.border())
+        .shadow(app_th.popover_shadow())
+        .flex()
+        .flex_col()
+        .gap(px(12.0))
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
+        .child(
+            div()
+                .text_size(px(11.0))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(rth.muted())
+                .child("LAYOUT"),
+        )
+        .child(
+            r_track()
+                .child(
+                    r_seg(
+                        "rlay-1",
+                        "1 Pg",
+                        app.reader_layout == ReaderLayoutMode::SinglePage,
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.reader_layout = ReaderLayoutMode::SinglePage;
+                        this.save_reader_prefs();
+                        this.active_lookup = None;
+                        cx.notify();
+                    })),
+                )
+                .child(
+                    r_seg(
+                        "rlay-2",
+                        "2 Pg",
+                        app.reader_layout == ReaderLayoutMode::TwoPageSpread,
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.reader_layout = ReaderLayoutMode::TwoPageSpread;
+                        this.save_reader_prefs();
+                        this.active_lookup = None;
+                        cx.notify();
+                    })),
+                )
+                .child(
+                    r_seg(
+                        "rlay-sc",
+                        "Scroll",
+                        app.reader_layout == ReaderLayoutMode::ContinuousScroll,
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.reader_layout = ReaderLayoutMode::ContinuousScroll;
+                        this.save_reader_prefs();
+                        this.active_lookup = None;
+                        cx.notify();
+                    })),
+                )
+                .child(
+                    r_seg(
+                        "rlay-v",
+                        "Vert",
+                        app.reader_layout == ReaderLayoutMode::Vertical,
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.reader_layout = ReaderLayoutMode::Vertical;
+                        this.save_reader_prefs();
+                        this.active_lookup = None;
+                        cx.notify();
+                    })),
+                )
+                .child(
+                    r_seg(
+                        "rlay-vn",
+                        "VN",
+                        app.reader_layout == ReaderLayoutMode::VisualNovel,
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.reader_layout = ReaderLayoutMode::VisualNovel;
+                        this.save_reader_prefs();
+                        this.active_lookup = None;
+                        cx.notify();
+                    })),
+                ),
+        )
+        .child(
+            div()
+                .text_size(px(11.0))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(rth.muted())
+                .child("WORD HIGHLIGHTING"),
+        )
+        .child(
+            r_track()
+                .child(
+                    r_seg(
+                        "wh-off",
+                        WordHighlightMode::Off.label(),
+                        app.reader_word_highlights == WordHighlightMode::Off,
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.reader_word_highlights = WordHighlightMode::Off;
+                        this.save_reader_prefs();
+                        cx.notify();
+                    })),
+                )
+                .child(
+                    r_seg(
+                        "wh-unk",
+                        WordHighlightMode::UnknownOnly.label(),
+                        app.reader_word_highlights == WordHighlightMode::UnknownOnly,
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.reader_word_highlights = WordHighlightMode::UnknownOnly;
+                        this.save_reader_prefs();
+                        cx.notify();
+                    })),
+                )
+                .child(
+                    r_seg(
+                        "wh-anki",
+                        WordHighlightMode::ByAnkiStatus.label(),
+                        app.reader_word_highlights == WordHighlightMode::ByAnkiStatus,
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.reader_word_highlights = WordHighlightMode::ByAnkiStatus;
+                        this.save_reader_prefs();
+                        cx.notify();
+                    })),
+                ),
+        )
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .child(
+                    div()
+                        .text_size(px(12.5))
+                        .text_color(rth.text())
+                        .child(format!("Text size · {:.0} px", app.reader_font_size)),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .gap(px(6.0))
+                        .child(
+                            r_step("rfont-dec", "A−").on_click(cx.listener(|this, _, _, cx| {
+                                this.reader_font_size = (this.reader_font_size - 2.0).max(12.0);
+                                this.save_reader_prefs();
+                                this.active_lookup = None;
+                                cx.notify();
+                            })),
+                        )
+                        .child(r_step("rfont-inc", "A+").on_click(cx.listener(
+                            |this, _, _, cx| {
+                                this.reader_font_size = (this.reader_font_size + 2.0).min(40.0);
+                                this.save_reader_prefs();
+                                this.active_lookup = None;
+                                cx.notify();
+                            },
+                        ))),
+                ),
+        )
+        .child({
+            let pop_fs = app
+                .dict_engine
+                .config
+                .font_size
+                .unwrap_or(13.0)
+                .clamp(10.0, 26.0);
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .child(
+                    div()
+                        .text_size(px(12.5))
+                        .text_color(rth.text())
+                        .child(format!("Popup text · {:.0} px", pop_fs)),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .gap(px(6.0))
+                        .child(
+                            r_step("pfont-dec", "A−").on_click(cx.listener(|this, _, _, cx| {
+                                let cur = this.dict_engine.config.font_size.unwrap_or(13.0);
+                                this.dict_engine.config.font_size = Some((cur - 1.0).max(10.0));
+                                this.dict_engine.save_config();
+                                cx.notify();
+                            })),
+                        )
+                        .child(r_step("pfont-inc", "A+").on_click(cx.listener(
+                            |this, _, _, cx| {
+                                let cur = this.dict_engine.config.font_size.unwrap_or(13.0);
+                                this.dict_engine.config.font_size = Some((cur + 1.0).min(26.0));
+                                this.dict_engine.save_config();
+                                cx.notify();
+                            },
+                        ))),
+                )
+        })
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .child(
+                    div()
+                        .text_size(px(12.5))
+                        .text_color(rth.text())
+                        .child(format!("Line spacing · {:.1}×", app.reader_line_height)),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .gap(px(6.0))
+                        .child(
+                            r_step("rline-dec", "−").on_click(cx.listener(|this, _, _, cx| {
+                                this.reader_line_height =
+                                    ((this.reader_line_height - 0.1).max(1.2) * 10.0).round()
+                                        / 10.0;
+                                this.save_reader_prefs();
+                                this.active_lookup = None;
+                                cx.notify();
+                            })),
+                        )
+                        .child(
+                            r_step("rline-inc", "+").on_click(cx.listener(|this, _, _, cx| {
+                                this.reader_line_height =
+                                    ((this.reader_line_height + 0.1).min(2.6) * 10.0).round()
+                                        / 10.0;
+                                this.save_reader_prefs();
+                                this.active_lookup = None;
+                                cx.notify();
+                            })),
+                        ),
+                ),
+        )
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .child(
+                    div()
+                        .text_size(px(12.5))
+                        .text_color(rth.text())
+                        .child(format!("Margins · {:.1}×", app.reader_prefs.margins)),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .gap(px(6.0))
+                        .child(
+                            r_step("rmarg-dec", "−").on_click(cx.listener(|this, _, _, cx| {
+                                this.reader_prefs.margins =
+                                    ((this.reader_prefs.margins - 0.1).max(0.6) * 10.0).round()
+                                        / 10.0;
+                                this.save_reader_prefs();
+                                this.active_lookup = None;
+                                cx.notify();
+                            })),
+                        )
+                        .child(
+                            r_step("rmarg-inc", "+").on_click(cx.listener(|this, _, _, cx| {
+                                this.reader_prefs.margins =
+                                    ((this.reader_prefs.margins + 0.1).min(1.6) * 10.0).round()
+                                        / 10.0;
+                                this.save_reader_prefs();
+                                this.active_lookup = None;
+                                cx.notify();
+                            })),
+                        ),
+                ),
+        )
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(8.0))
+                .child(
+                    div()
+                        .text_size(px(12.5))
+                        .text_color(rth.text())
+                        .truncate()
+                        .child(format!("Font · {cur_font}")),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_none()
+                        .gap(px(5.0))
+                        .child(
+                            r_step(
+                                "rfont-style-tog",
+                                if app.reader_prefs.sans_default {
+                                    "Sans"
+                                } else {
+                                    "Serif"
+                                },
+                            )
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.reader_prefs.sans_default = !this.reader_prefs.sans_default;
+                                this.save_reader_prefs();
+                                this.reader_pages_cache_key.clear();
+                                cx.notify();
+                            })),
+                        )
+                        .child(r_step("rfont-prev", "‹").on_click(cx.listener(
+                            move |this, _, _, cx| {
+                                if this.reader_fonts.is_empty() {
+                                    return;
+                                }
+                                let ko = this.store.open_book.as_ref().is_some_and(|b| b.korean);
+                                let cur = active_reader_font(&this.reader_prefs, ko);
+                                let idx = this
+                                    .reader_fonts
+                                    .iter()
+                                    .position(|f| f == &cur)
+                                    .unwrap_or(0);
+                                let prev =
+                                    (idx + this.reader_fonts.len() - 1) % this.reader_fonts.len();
+                                let picked = this.reader_fonts[prev].clone();
+                                match (ko, this.reader_prefs.sans_default) {
+                                    (true, true) => this.reader_prefs.ko_sans = Some(picked),
+                                    (true, false) => this.reader_prefs.ko_serif = Some(picked),
+                                    (false, true) => this.reader_prefs.sans = Some(picked),
+                                    (false, false) => this.reader_prefs.serif = Some(picked),
+                                }
+                                this.save_reader_prefs();
+                                this.reader_pages_cache_key.clear();
+                                cx.notify();
+                            },
+                        )))
+                        .child(r_step("rfont-next", "›").on_click(cx.listener(
+                            move |this, _, _, cx| {
+                                if this.reader_fonts.is_empty() {
+                                    return;
+                                }
+                                let ko = this.store.open_book.as_ref().is_some_and(|b| b.korean);
+                                let cur = active_reader_font(&this.reader_prefs, ko);
+                                let idx = this
+                                    .reader_fonts
+                                    .iter()
+                                    .position(|f| f == &cur)
+                                    .unwrap_or(0);
+                                let next = (idx + 1) % this.reader_fonts.len();
+                                let picked = this.reader_fonts[next].clone();
+                                match (ko, this.reader_prefs.sans_default) {
+                                    (true, true) => this.reader_prefs.ko_sans = Some(picked),
+                                    (true, false) => this.reader_prefs.ko_serif = Some(picked),
+                                    (false, true) => this.reader_prefs.sans = Some(picked),
+                                    (false, false) => this.reader_prefs.serif = Some(picked),
+                                }
+                                this.save_reader_prefs();
+                                this.reader_pages_cache_key.clear();
+                                cx.notify();
+                            },
+                        ))),
+                ),
+        )
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .child(
+                    div()
+                        .text_size(px(11.0))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(rth.muted())
+                        .child(format!(
+                            "READER THEME ({})",
+                            READER_THEMES.len() + app.custom_themes.len()
+                        )),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .gap(px(5.0))
+                        .when(is_custom_active, |d| {
+                            let id_ed = active_custom_id.clone();
+                            d.child(
+                                r_step("rtheme-edit-custom", "Edit")
+                                    .h(px(22.0))
+                                    .px(px(7.0))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.open_custom_theme_editor(Some(id_ed.clone()), cx);
+                                    })),
+                            )
+                        })
+                        .child(
+                            r_step("rtheme-new-custom", "+ Custom")
+                                .h(px(22.0))
+                                .px(px(7.0))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.open_custom_theme_editor(None, cx);
+                                })),
+                        ),
+                ),
+        )
+        .child(swatches)
+        .with_animation("aa-pop", motion::snappy(reduce), |el, t| el.opacity(t))
+}
+
+fn render_tts_popover(
+    app: &YeduApp,
+    rth: &ReaderTheme,
+    app_th: &YeduTheme,
+    reduce: bool,
+    cx: &mut Context<YeduApp>,
+) -> impl IntoElement {
+    let active = app.tts.is_active();
+    let playing = app.tts.is_playing();
+    let src = app.tts.config.source;
+    let spd = app.tts.config.playback_speed;
+    let batch_snap = app
+        .tts
+        .batch
+        .as_ref()
+        .map(|b| (b.label.clone(), b.snapshot()));
+
+    let r_btn = |id: &'static str, lbl: &str, primary: bool| {
+        div()
+            .id(id)
+            .h(px(28.0))
+            .px(px(10.0))
+            .rounded(px(7.0))
+            .bg(if primary { rth.accent() } else { rth.page() })
+            .border_1()
+            .border_color(if primary { rth.accent() } else { rth.border() })
+            .flex()
+            .items_center()
+            .justify_center()
+            .cursor(CursorStyle::PointingHand)
+            .text_size(px(11.5))
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(if primary {
+                if rth.dark {
+                    hex(0x11111b)
+                } else {
+                    hex(0xffffff)
+                }
+            } else {
+                rth.text()
+            })
+            .child(lbl.to_owned())
+    };
+
+    div()
+        .id("reader-tts-popover")
+        .occlude()
+        .absolute()
+        .top(px(52.0))
+        .right(px(86.0))
+        .w(px(320.0))
+        .p(px(16.0))
+        .rounded(px(12.0))
+        .bg(rth.bar())
+        .border_1()
+        .border_color(rth.border())
+        .shadow(app_th.popover_shadow())
+        .font_family(SharedString::from(FONT_UI))
+        .flex()
+        .flex_col()
+        .gap(px(12.0))
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .child(
+                    div()
+                        .text_size(px(11.0))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(rth.muted())
+                        .child("READ ALOUD"),
+                )
+                .child(div().text_size(px(11.0)).text_color(rth.accent()).child(
+                    if src == crate::tts_engine::TtsSource::Local {
+                        if let Some(ref did) = app.tts.config.local_designed {
+                            app.tts
+                                .config
+                                .saved_local_voices
+                                .iter()
+                                .find(|v| &v.id == did)
+                                .map(|v| v.name.clone())
+                                .unwrap_or_else(|| "Custom voice".to_owned())
+                        } else {
+                            format!("Qwen3 · {}", app.tts.config.local_speaker)
+                        }
+                    } else {
+                        app.tts.config.active_azure_voice().to_owned()
+                    },
+                )),
+        )
+        // Transport controls
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(6.0))
+                .child(r_btn("rtts-prev", "‹ Prev", false).on_click(cx.listener(
+                    |this, _, _, _| {
+                        this.tts.step_sentence(-1);
+                    },
+                )))
+                .child(
+                    r_btn(
+                        "rtts-play",
+                        if playing {
+                            "Pause"
+                        } else if active {
+                            "Resume"
+                        } else {
+                            "Play"
+                        },
+                        true,
+                    )
+                    .flex_1()
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        if this.tts.is_active() {
+                            this.tts.toggle_pause();
+                            this.reader_tts_playing = this.tts.is_playing();
+                            cx.notify();
+                        } else {
+                            this.toggle_reader_tts(cx);
+                        }
+                    })),
+                )
+                .child(r_btn("rtts-next", "Next ›", false).on_click(cx.listener(
+                    |this, _, _, _| {
+                        this.tts.step_sentence(1);
+                    },
+                )))
+                .when(active, |d| {
+                    d.child(r_btn("rtts-stop", "Stop", false).on_click(cx.listener(
+                        |this, _, _, cx| {
+                            this.tts.stop();
+                            this.reader_tts_playing = false;
+                            cx.notify();
+                        },
+                    )))
+                }),
+        )
+        // Quick source switch
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(6.0))
+                .child(
+                    r_btn(
+                        "rtts-src-az",
+                        "Azure Neural",
+                        src == crate::tts_engine::TtsSource::Azure,
+                    )
+                    .flex_1()
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.tts.config.source = crate::tts_engine::TtsSource::Azure;
+                        this.tts.config.save();
+                        cx.notify();
+                    })),
+                )
+                .child(
+                    r_btn(
+                        "rtts-src-loc",
+                        "Local Qwen3",
+                        src == crate::tts_engine::TtsSource::Local,
+                    )
+                    .flex_1()
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.tts.config.source = crate::tts_engine::TtsSource::Local;
+                        this.tts.config.save();
+                        cx.notify();
+                    })),
+                ),
+        )
+        // Speed control
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .child(
+                    div()
+                        .text_size(px(12.5))
+                        .text_color(rth.text())
+                        .child(format!("Speed · {spd:.2}× (pitch-preserved)")),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .gap(px(5.0))
+                        .child(r_btn("rtts-spd-dn", "−", false).on_click(cx.listener(
+                            |this, _, _, cx| {
+                                let s = ((this.tts.config.playback_speed - 0.1).max(0.6) * 10.0)
+                                    .round()
+                                    / 10.0;
+                                this.tts.set_speed(s);
+                                this.tts.config.save();
+                                cx.notify();
+                            },
+                        )))
+                        .child(r_btn("rtts-spd-up", "+", false).on_click(cx.listener(
+                            |this, _, _, cx| {
+                                let s = ((this.tts.config.playback_speed + 0.1).min(2.0) * 10.0)
+                                    .round()
+                                    / 10.0;
+                                this.tts.set_speed(s);
+                                this.tts.config.save();
+                                cx.notify();
+                            },
+                        ))),
+                ),
+        )
+        // Batch pre-generate + .hbook export
+        .child(
+            div()
+                .pt(px(8.0))
+                .border_t_1()
+                .border_color(rth.border())
+                .flex()
+                .flex_col()
+                .gap(px(8.0))
+                .child(
+                    div()
+                        .text_size(px(10.5))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(rth.muted())
+                        .child("PRE-GENERATE & AUDIOBOOK"),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .gap(px(6.0))
+                        .child(
+                            r_btn("rtts-gen-ch", "Gen chapter", false)
+                                .flex_1()
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.pregenerate_tts_chapter(cx);
+                                })),
+                        )
+                        .child(r_btn("rtts-gen-bk", "Gen book", false).flex_1().on_click(
+                            cx.listener(|this, _, _, cx| {
+                                this.pregenerate_tts_book(cx);
+                            }),
+                        ))
+                        .child(r_btn("rtts-exp-hb", ".hbook…", false).on_click(cx.listener(
+                            |this, _, _, cx| {
+                                this.export_book_hbook(true, cx);
+                            },
+                        ))),
+                )
+                .when_some(batch_snap, |d, (lbl, (done, total, finished, err))| {
+                    d.child(
+                        div()
+                            .p(px(8.0))
+                            .rounded(px(7.0))
+                            .bg(rth.page())
+                            .border_1()
+                            .border_color(rth.border())
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(8.0))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .text_size(px(11.0))
+                                    .text_color(if err.is_some() {
+                                        app_th.red_ink
+                                    } else {
+                                        rth.text()
+                                    })
+                                    .truncate()
+                                    .child(if let Some(e) = err {
+                                        e
+                                    } else if finished {
+                                        format!("{lbl}: ready ({done}/{total} sentences)")
+                                    } else {
+                                        format!("Generating {lbl}: {done}/{total}…")
+                                    }),
+                            )
+                            .when(!finished, |row| {
+                                row.child(
+                                    r_btn("rtts-batch-cancel", "Cancel", false)
+                                        .h(px(22.0))
+                                        .px(px(7.0))
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.tts.cancel_batch();
+                                            cx.notify();
+                                        })),
+                                )
+                            }),
+                    )
+                }),
+        )
+        .with_animation("tts-pop", motion::snappy(reduce), |el, t| el.opacity(t))
+}
+
+fn sentence_and_context_at(paragraph: &str, byte_idx: Option<usize>) -> (String, Option<String>) {
+    let fallback = paragraph.trim_matches('　').trim().to_owned();
+    let sents = crate::tts_engine::split_sentences(paragraph);
+    if sents.is_empty() {
+        return (fallback, None);
+    }
+    let Some(b) = byte_idx else {
+        return (fallback, None);
+    };
+    let idx = sents
+        .iter()
+        .position(|(r, _)| r.start <= b && b < r.end)
+        .or_else(|| sents.iter().rposition(|(r, _)| r.start <= b))
+        .unwrap_or(0);
+    let target = sents[idx].1.trim_matches('　').trim().to_owned();
+    let target = if target.is_empty() { fallback } else { target };
+    let context = if idx > 0 {
+        let from = idx.saturating_sub(2);
+        let joined: String = sents[from..idx]
+            .iter()
+            .map(|(_, s)| s.trim_matches('　').trim())
+            .filter(|s| !s.is_empty())
+            .collect::<Vec<_>>()
+            .join(" ");
+        (!joined.is_empty()).then_some(joined)
+    } else {
+        None
+    };
+    (target, context)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_reader_context_menu(
+    menu: &ReaderContextMenu,
+    open: &crate::store::OpenBook,
+    ch_idx: usize,
+    viewport: gpui::Size<Pixels>,
+    rth: &ReaderTheme,
+    app_th: &YeduTheme,
+    cx: &mut Context<YeduApp>,
+) -> Stateful<Div> {
+    let mw = 210.0_f32;
+    let mh = 190.0_f32;
+    let vp_w = f32::from(viewport.width).max(mw + 24.0);
+    let vp_h = f32::from(viewport.height).max(mh + 24.0);
+    let left = f32::from(menu.position.x).clamp(12.0, (vp_w - mw - 12.0).max(12.0));
+    let top = f32::from(menu.position.y).clamp(50.0, (vp_h - mh - 12.0).max(50.0));
+
+    let text_copy = menu.text.clone();
+    let text_tr = menu.text.clone();
+    let ctx_tr = menu.context.clone();
+    let anchor_tr = menu.position;
+    let text_ps = menu.text.clone();
+    let text_qt = menu.text.clone();
+    let para_idx = menu.para_idx;
+    let korean = open.korean;
+    let book_id = open.id.clone();
+    let book_title = open.title.clone();
+    let ch_label = open
+        .chapters
+        .get(ch_idx)
+        .map(|c| c.label.clone())
+        .unwrap_or_default();
+
+    let row = |id: &'static str, lbl: &'static str, ic: Icon| {
+        div()
+            .id(id)
+            .w_full()
+            .px(px(10.0))
+            .py(px(7.0))
+            .rounded(px(7.0))
+            .flex()
+            .items_center()
+            .gap(px(8.0))
+            .cursor(CursorStyle::PointingHand)
+            .hover(|s| s.bg(with_alpha(rth.accent(), 0.14)))
+            .text_size(px(12.5))
+            .text_color(rth.text())
+            .child(icon(ic, 14.0, false, rth.subtle()))
+            .child(lbl)
+    };
+
+    div()
+        .id("reader-ctx-menu")
+        .occlude()
+        .absolute()
+        .top(px(top))
+        .left(px(left))
+        .w(px(mw))
+        .p(px(6.0))
+        .rounded(px(10.0))
+        .bg(rth.bar())
+        .border_1()
+        .border_color(rth.border())
+        .shadow(app_th.popover_shadow())
+        .font_family(SharedString::from(FONT_UI))
+        .flex()
+        .flex_col()
+        .gap(px(2.0))
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
+        .child(
+            row("rctx-copy", "Copy text", Icon::FloppyDisk).on_click(cx.listener(
+                move |this, _, _, cx| {
+                    this.reader_context_menu = None;
+                    cx.write_to_clipboard(gpui::ClipboardItem::new_string(text_copy.clone()));
+                    this.push_toast("Copied text to clipboard", cx);
+                },
+            )),
+        )
+        .child(
+            row("rctx-tts", "Read aloud from here", Icon::Play).on_click(cx.listener(
+                move |this, _, _, cx| {
+                    this.reader_context_menu = None;
+                    this.start_reader_tts_from_para(para_idx, cx);
+                },
+            )),
+        )
+        .child(
+            row("rctx-tr", "Translate (Hy-MT3)", Icon::Lightbulb).on_click(cx.listener(
+                move |this, _, _, cx| {
+                    this.reader_context_menu = None;
+                    this.translate_reader_sentence(
+                        text_tr.clone(),
+                        ctx_tr.clone(),
+                        korean,
+                        Some(anchor_tr),
+                        cx,
+                    );
+                },
+            )),
+        )
+        .child(
+            row("rctx-ps", "Save passage", Icon::BookBookmark).on_click(cx.listener(
+                move |this, _, _, cx| {
+                    this.reader_context_menu = None;
+                    this.bookmarks
+                        .add_passage(&book_id, ch_idx, ch_label.clone(), text_ps.clone());
+                    this.push_toast("Saved passage to Contents → Passages", cx);
+                },
+            )),
+        )
+        .child(
+            row("rctx-qt", "Export Quote Card…", Icon::Export).on_click(cx.listener(
+                move |this, _, _, cx| {
+                    this.reader_context_menu = None;
+                    let cl = this
+                        .store
+                        .open_book
+                        .as_ref()
+                        .and_then(|b| b.chapters.get(ch_idx))
+                        .map(|c| c.label.clone())
+                        .unwrap_or_default();
+                    this.open_quote_modal(text_qt.clone(), book_title.clone(), cl, cx);
+                },
+            )),
+        )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_translation_card(
+    app: &YeduApp,
+    tr: &ReaderTranslation,
+    open: &crate::store::OpenBook,
+    viewport: gpui::Size<Pixels>,
+    rth: &ReaderTheme,
+    app_th: &YeduTheme,
+    cx: &mut Context<YeduApp>,
+) -> impl IntoElement {
+    let vp_w = f32::from(viewport.width).max(360.0);
+    let vp_h = f32::from(viewport.height).max(280.0);
+    let margin = 16.0_f32;
+    let card_w = 430.0_f32.min((vp_w - margin * 2.0).max(280.0));
+    let max_h = 300.0_f32.min((vp_h - 110.0).max(160.0));
+
+    let (left, top) = if let Some(anchor) = tr.anchor {
+        let ax = f32::from(anchor.x);
+        let ay = f32::from(anchor.y);
+        let l = (ax - card_w * 0.35).clamp(margin, (vp_w - card_w - margin).max(margin));
+        let space_below = vp_h - ay - 46.0;
+        let t = if space_below >= 180.0 {
+            (ay + 14.0).min((vp_h - 170.0).max(54.0))
+        } else {
+            (ay - max_h.min(220.0) - 14.0).max(54.0)
+        };
+        (l, t)
+    } else {
+        (
+            ((vp_w - card_w) * 0.5).max(margin),
+            (vp_h - max_h.min(230.0) - 52.0).max(54.0),
+        )
+    };
+
+    let pop_fs = app
+        .dict_engine
+        .config
+        .font_size
+        .unwrap_or(13.5)
+        .clamp(11.0, 22.0);
+    let body_lh = (pop_fs * 1.50).round();
+
+    let (badge_bg, badge_fg) = if tr.is_error {
+        (app_th.red, app_th.red_ink)
+    } else if tr.needs_download.is_some() {
+        (app_th.peach, app_th.peach_ink)
+    } else {
+        (app_th.teal, app_th.teal_ink)
+    };
+    let badge_lbl = if tr.loading && !tr.translated.is_empty() {
+        format!("{} · Translating…", tr.status)
+    } else {
+        tr.status.clone()
+    };
+
+    let can_copy = !tr.translated.trim().is_empty() && !tr.is_error && tr.needs_download.is_none();
+    let copy_text = tr.translated.clone();
+
+    let mut header_actions = div().flex().items_center().gap(px(4.0));
+    if can_copy {
+        header_actions = header_actions.child(
+            div()
+                .id("tr-copy-btn")
+                .w(px(26.0))
+                .h(px(26.0))
+                .rounded(px(6.0))
+                .bg(with_alpha(rth.muted(), 0.14))
+                .flex()
+                .items_center()
+                .justify_center()
+                .cursor(CursorStyle::PointingHand)
+                .hover(|s| s.bg(with_alpha(rth.muted(), 0.24)))
+                .tooltip(tip("Copy translation", rth.dark))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    cx.write_to_clipboard(gpui::ClipboardItem::new_string(copy_text.clone()));
+                    this.push_toast("Copied translation to clipboard", cx);
+                }))
+                .child(icon(Icon::Copy, 13.0, false, rth.subtle())),
+        );
+    }
+    header_actions = header_actions.child(
+        div()
+            .id("tr-close-btn")
+            .w(px(26.0))
+            .h(px(26.0))
+            .rounded(px(6.0))
+            .flex()
+            .items_center()
+            .justify_center()
+            .cursor(CursorStyle::PointingHand)
+            .hover(|s| s.bg(with_alpha(rth.muted(), 0.20)))
+            .tooltip(tip("Close translation (Esc)", rth.dark))
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.dismiss_reader_translation();
+                cx.notify();
+            }))
+            .child(icon(Icon::X, 13.0, false, rth.subtle())),
+    );
+
+    let mut content = div()
+        .id("tr-card-scroll")
+        .w_full()
+        .min_w_0()
+        .max_h(px((max_h - 56.0).max(96.0)))
+        .overflow_y_scroll()
+        .flex()
+        .flex_col()
+        .gap(px(8.0))
+        .child(
+            div()
+                .w_full()
+                .pl(px(9.0))
+                .border_l_2()
+                .border_color(with_alpha(rth.accent(), 0.55))
+                .text_size(px((pop_fs - 1.0).max(11.0)))
+                .line_height(px((pop_fs * 1.42).round()))
+                .text_color(rth.subtle())
+                .child(tr.source.clone()),
+        );
+
+    if let Some(dl_bytes) = tr.needs_download {
+        let mb = (dl_bytes as f64 / (1024.0 * 1024.0)).round() as u64;
+        content = content
+            .child(
+                div()
+                    .text_size(px(pop_fs))
+                    .line_height(px(body_lh))
+                    .text_color(rth.text())
+                    .child(format!(
+                        "Hy-MT3 local translation model isn't downloaded yet (~{mb} MB). Download once for offline, private sentence translations."
+                    )),
+            )
+            .child(
+                div().flex().items_center().gap(px(8.0)).child(
+                    button(
+                        "tr-download-now",
+                        "Download & Translate",
+                        Some(Icon::Download),
+                        ButtonVariant::Primary,
+                        false,
+                        app_th,
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.download_and_translate_reader(cx);
+                    })),
+                ),
+            );
+    } else {
+        let display_text = if tr.translated.is_empty() && tr.loading {
+            "Waiting for local Hy-MT3 model…".to_owned()
+        } else {
+            tr.translated.clone()
+        };
+        content = content.child(
+            div()
+                .w_full()
+                .text_size(px(pop_fs))
+                .line_height(px(body_lh))
+                .text_color(if tr.is_error {
+                    app_th.red_ink
+                } else if tr.translated.is_empty() && tr.loading {
+                    rth.muted()
+                } else {
+                    rth.text()
+                })
+                .child(display_text),
+        );
+    }
+
+    div()
+        .id("reader-translation-card")
+        .occlude()
+        .absolute()
+        .top(px(top))
+        .left(px(left))
+        .w(px(card_w))
+        .max_h(px(max_h))
+        .p(px(14.0))
+        .rounded(px(12.0))
+        .bg(rth.bar())
+        .border_1()
+        .border_color(rth.border())
+        .shadow(app_th.popover_shadow())
+        .font_family(SharedString::from(FONT_UI))
+        .map(|mut el| {
+            el.style().text.get_or_insert_default().font_fallbacks =
+                Some(crate::icons::cjk_sans_fallbacks(open.korean));
+            el
+        })
+        .flex()
+        .flex_col()
+        .gap(px(10.0))
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
+        .child(
+            div()
+                .w_full()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(8.0))
+                .child(pill_badge(badge_lbl, badge_bg, badge_fg, rth.dark))
+                .child(header_actions),
+        )
+        .child(content)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_lookup_popup(
+    app: &YeduApp,
+    level: usize,
+    lookup: &ActiveLookup,
+    open: &crate::store::OpenBook,
+    viewport: gpui::Size<Pixels>,
+    rth: &ReaderTheme,
+    app_th: &YeduTheme,
+    cx: &mut Context<YeduApp>,
+) -> impl IntoElement {
+    let pop_cfg_ref = &app.dict_engine.config;
+    let custom_pop_theme = if !pop_cfg_ref.popup_theme.is_empty()
+        && !matches!(pop_cfg_ref.popup_theme.as_str(), "pages" | "same")
+    {
+        Some(resolve_reader_theme(
+            &pop_cfg_ref.popup_theme,
+            &app.custom_themes,
+        ))
+    } else {
+        None
+    };
+    let rth: &ReaderTheme = custom_pop_theme.as_ref().unwrap_or(rth);
+    let pop_th_owned = YeduTheme::for_reader_theme(rth, app.store.settings.text_scale());
+    let app_th = if custom_pop_theme.is_some() {
+        &pop_th_owned
+    } else {
+        app_th
+    };
+    let level_lists = app.store.known.level_lists();
+    let lib_counts = if open.korean {
+        app.lib_word_counts_ko.as_ref()
+    } else {
+        app.lib_word_counts_zh.as_ref()
+    };
+    let book_counts = app.book_word_counts.as_ref();
+
+    let saved_size = app.dict_engine.config.popup_size;
+    let [base_w, base_h] = saved_size.unwrap_or([400.0, 340.0]);
+    // Child popups are slightly more compact so they cascade cleanly over their parent.
+    let raw_w = if level == 0 {
+        base_w
+    } else {
+        (base_w * 0.90).max(300.0)
+    };
+    let raw_h = if level == 0 {
+        base_h
+    } else {
+        (base_h * 0.85).max(200.0)
+    };
+    let margin = 12.0_f32;
+    let gap = 8.0_f32;
+
+    let vp_w = f32::from(viewport.width).max(320.0);
+    let vp_h = f32::from(viewport.height).max(260.0);
+    let popup_w = raw_w.clamp(280.0, (vp_w - margin * 2.0).max(280.0));
+    let max_h = raw_h.clamp(160.0, (vp_h - 72.0).max(160.0));
+    let word_x = f32::from(lookup.word_bounds.origin.x);
+    let word_top = f32::from(lookup.word_bounds.origin.y);
+    let word_bottom = f32::from(lookup.word_bounds.bottom());
+
+    let left = word_x.clamp(margin, (vp_w - popup_w - margin).max(margin));
+    let space_below = vp_h - word_bottom - gap - margin;
+    let space_above = word_top - 48.0 - gap;
+    let place_above = space_below < 220.0 && space_above > space_below;
+    let top = if place_above {
+        (word_top - gap - max_h.min(space_above.max(140.0))).max(50.0)
+    } else {
+        (word_bottom + gap).min((vp_h - 160.0).max(50.0))
+    };
+    let actual_max_h = if place_above {
+        (word_top - gap - top).clamp(140.0, max_h)
+    } else {
+        (vp_h - top - margin).clamp(140.0, max_h)
+    };
+
+    let pop_fs = app
+        .dict_engine
+        .config
+        .font_size
+        .unwrap_or(13.0)
+        .clamp(10.0, 26.0);
+    let head_fs = (pop_fs * 1.55).round();
+    let read_fs = (pop_fs * 1.02).round();
+    let body_lh = (pop_fs * 1.48).round();
+
+    let ch = if level == 0 {
+        open.chapters.get(lookup.chapter_idx)
+    } else {
+        app.active_lookup
+            .as_ref()
+            .and_then(|root| open.chapters.get(root.chapter_idx))
+    };
+    let para_excerpt = if level == 0 {
+        ch.and_then(|c| c.paragraphs.get(lookup.para_idx))
+            .map(|p| p.chars().take(120).collect::<String>())
+            .unwrap_or_default()
+    } else {
+        app.active_lookup
+            .as_ref()
+            .and_then(|root| ch.and_then(|c| c.paragraphs.get(root.para_idx)))
+            .map(|p| p.chars().take(120).collect::<String>())
+            .unwrap_or_default()
+    };
+
+    let id_base = level * 100_000;
+    let mut body = div()
+        .id(("lookup-body-scroll", level))
+        .flex_1()
+        .w_full()
+        .min_w_0()
+        .min_h_0()
+        .overflow_y_scroll()
+        .flex()
+        .flex_col()
+        .gap(px(12.0));
+
+    let resolve_tone = |tone: u8, cfg: &crate::dict_popup::PopupConfig| -> Hsla {
+        if let Some(custom) = cfg.custom_tone_colors
+            && (1..=4).contains(&tone)
+        {
+            let [r, g, b] = custom[(tone - 1) as usize];
+            return hex(((r as u32) << 16) | ((g as u32) << 8) | (b as u32));
+        }
+        app_th.tone_color(tone)
+    };
+
+    let visible_group_limit = if level == 0 && app.popup_show_all_groups {
+        lookup.groups.len()
+    } else {
+        lookup.groups.len().min(3)
+    };
+
+    for (gi, g) in lookup.groups.iter().take(visible_group_limit).enumerate() {
+        let word_for_anki = g.book_word.clone();
+        let is_unlisted = g.unlisted;
+        let reading_for_anki: String = g
+            .reading_tones
+            .iter()
+            .map(|(s, _)| s.as_str())
+            .collect::<Vec<_>>()
+            .join(" ");
+        let gloss_for_anki: String = g
+            .entries
+            .iter()
+            .flat_map(|e| e.definitions.iter().take(2))
+            .cloned()
+            .collect::<Vec<_>>()
+            .join("; ");
+        let sent_for_anki = para_excerpt.clone();
+        let title_for_anki = open.title.clone();
+        let word_for_known = g.book_word.clone();
+        let word_for_unknown = g.book_word.clone();
+        let word_for_name = g.book_word.clone();
+        let korean_for_word = open.korean;
+        let pop_cfg = &app.dict_engine.config;
+
+        let mut reading_row = div()
+            .flex()
+            .flex_wrap()
+            .items_baseline()
+            .gap(px(4.0))
+            .font_family(SharedString::from(FONT_UI))
+            .text_size(px(read_fs))
+            .font_weight(FontWeight::SEMIBOLD);
+
+        for (syl, tone) in &g.reading_tones {
+            let col = if pop_cfg.tone_colors {
+                resolve_tone(*tone, pop_cfg)
+            } else {
+                rth.subtle()
+            };
+            reading_row = reading_row.child(div().text_color(col).child(syl.clone()));
+        }
+        if !g.pron.is_empty() {
+            reading_row = reading_row.child(
+                div()
+                    .text_color(rth.subtle())
+                    .font_weight(FontWeight::NORMAL)
+                    .child(g.pron.join(" ")),
+            );
+        }
+
+        let headword_el = if pop_cfg.tone_colors_word && !g.reading_tones.is_empty() {
+            let mut hw = div()
+                .flex()
+                .items_baseline()
+                .font_family(SharedString::from(FONT_UI))
+                .text_size(px(head_fs))
+                .font_weight(FontWeight::SEMIBOLD);
+            for (ci, ch) in g.headword.chars().enumerate() {
+                let col = g
+                    .reading_tones
+                    .get(ci)
+                    .map(|(_, t)| resolve_tone(*t, pop_cfg))
+                    .unwrap_or_else(|| rth.text());
+                hw = hw.child(div().text_color(col).child(ch.to_string()));
+            }
+            hw
+        } else {
+            div()
+                .font_family(SharedString::from(FONT_UI))
+                .text_size(px(head_fs))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(rth.text())
+                .child(g.headword.clone())
+        };
+
+        let mut header = div()
+            .w_full()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(px(8.0))
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_baseline()
+                    .gap(px(8.0))
+                    .min_w_0()
+                    .child(headword_el)
+                    .when(!g.reading_tones.is_empty() || !g.pron.is_empty(), |d| {
+                        d.child(reading_row)
+                    }),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .gap(px(4.0))
+                    .child(
+                        div()
+                            .id(("pop-known", id_base + gi))
+                            .w(px(26.0))
+                            .h(px(26.0))
+                            .rounded(px(6.0))
+                            .bg(with_alpha(app_th.green, 0.14))
+                            .border_1()
+                            .border_color(with_alpha(app_th.green, 0.32))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .cursor(CursorStyle::PointingHand)
+                            .tooltip(tip("Mark word as Known (A)", app_th.dark))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.mark_word_known(&word_for_known, cx);
+                            }))
+                            .child(icon(Icon::Check, 13.0, true, app_th.green_ink)),
+                    )
+                    .child(
+                        div()
+                            .id(("pop-unknown", id_base + gi))
+                            .w(px(26.0))
+                            .h(px(26.0))
+                            .rounded(px(6.0))
+                            .bg(with_alpha(app_th.red, 0.12))
+                            .border_1()
+                            .border_color(with_alpha(app_th.red, 0.30))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .cursor(CursorStyle::PointingHand)
+                            .tooltip(tip(
+                                "Mark word as Unknown (removes from known vocabulary)",
+                                app_th.dark,
+                            ))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.mark_word_unknown(&word_for_unknown, korean_for_word, cx);
+                            }))
+                            .child(icon(Icon::Minus, 13.0, true, app_th.red_ink)),
+                    )
+                    .child(
+                        div()
+                            .id(("pop-name", id_base + gi))
+                            .w(px(26.0))
+                            .h(px(26.0))
+                            .rounded(px(6.0))
+                            .bg(with_alpha(app_th.yellow, 0.14))
+                            .border_1()
+                            .border_color(with_alpha(app_th.yellow, 0.32))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .cursor(CursorStyle::PointingHand)
+                            .tooltip(tip(
+                                "Force word as a character Name / proper term (N)",
+                                app_th.dark,
+                            ))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.force_word_name(&word_for_name, korean_for_word, cx);
+                            }))
+                            .child(icon(Icon::User, 13.0, false, app_th.yellow_ink)),
+                    )
+                    .when(pop_cfg.anki.enabled, |d| {
+                        let is_dup = app.popup_anki_dups.contains(&word_for_anki);
+                        let w_browse = word_for_anki.clone();
+                        d.child(
+                            div()
+                                .id(("pop-anki", id_base + gi))
+                                .w(px(26.0))
+                                .h(px(26.0))
+                                .rounded(px(6.0))
+                                .bg(with_alpha(
+                                    if is_dup { app_th.green } else { app_th.mauve },
+                                    0.16,
+                                ))
+                                .border_1()
+                                .border_color(with_alpha(
+                                    if is_dup { app_th.green } else { app_th.mauve },
+                                    0.38,
+                                ))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .cursor(CursorStyle::PointingHand)
+                                .tooltip(tip(
+                                    if is_dup {
+                                        "Already in Anki — click to view card in Anki Browser"
+                                    } else {
+                                        "Add word to Anki via AnkiConnect"
+                                    },
+                                    app_th.dark,
+                                ))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    if is_dup {
+                                        this.open_anki_gui_browse(w_browse.clone(), cx);
+                                    } else {
+                                        let (final_reading, final_gloss) = if is_unlisted {
+                                            this.popup_unlisted_typed
+                                                .get(&word_for_anki)
+                                                .cloned()
+                                                .unwrap_or_default()
+                                        } else {
+                                            (reading_for_anki.clone(), gloss_for_anki.clone())
+                                        };
+                                        this.anki_connect_add_lookup(
+                                            word_for_anki.clone(),
+                                            final_reading,
+                                            final_gloss,
+                                            sent_for_anki.clone(),
+                                            title_for_anki.clone(),
+                                            korean_for_word,
+                                            cx,
+                                        );
+                                    }
+                                }))
+                                .child(icon(
+                                    Icon::Cards,
+                                    13.0,
+                                    is_dup,
+                                    if is_dup {
+                                        app_th.green_ink
+                                    } else {
+                                        app_th.mauve_ink
+                                    },
+                                )),
+                        )
+                    }),
+            );
+
+        let mut badges = div().flex().flex_wrap().items_center().gap(px(5.0));
+        let mut any_badge = false;
+        // HSK / TOCFL / NIKL curriculum level badges
+        if open.korean {
+            if let Some(lvl) = hanstat::korean::curriculum_level(&g.headword) {
+                badges = badges.child(
+                    div()
+                        .id(("pop-lvl", id_base + gi * 16))
+                        .tooltip(tip(
+                            "National Institute of Korean Language curriculum",
+                            rth.dark,
+                        ))
+                        .child(pill_badge(
+                            format!("NIKL {lvl}"),
+                            rth.accent(),
+                            rth.accent(),
+                            rth.dark,
+                        )),
+                );
+                any_badge = true;
+            }
+        } else {
+            for (li, ll) in level_lists.iter().enumerate() {
+                if let Some(n) = ll.level(&g.headword) {
+                    let (list_name, lvl_str) = ll.parts(n);
+                    badges = badges.child(
+                        div()
+                            .id(("pop-lvl", id_base + gi * 16 + li))
+                            .tooltip(tip(ll.name(), rth.dark))
+                            .child(pill_badge(
+                                format!("{list_name} {lvl_str}"),
+                                rth.accent(),
+                                rth.accent(),
+                                rth.dark,
+                            )),
+                    );
+                    any_badge = true;
+                }
+            }
+        }
+        if !g.trace.is_empty() {
+            badges = badges.child(pill_badge(
+                g.trace.join(" ← "),
+                rth.accent(),
+                rth.accent(),
+                rth.dark,
+            ));
+            any_badge = true;
+        }
+        if pop_cfg.show_freq && !g.freq_badges.is_empty() {
+            for (dtitle, val) in g.freq_badges.iter().take(4) {
+                let txt = if dtitle.is_empty() {
+                    val.clone()
+                } else {
+                    format!("{dtitle}: {val}")
+                };
+                badges = badges.child(pill_badge(txt, app_th.blue, app_th.blue_ink, rth.dark));
+                any_badge = true;
+            }
+        }
+        // Word occurrences in this book and across the Library ("12× in this book · 340× in 25 books")
+        let counts_str = pop_cfg
+            .show_counts
+            .then(|| {
+                let in_book = book_counts.and_then(|c| c.get(&g.headword)).map(|c| c.0);
+                let in_lib = lib_counts.and_then(|c| c.get(&g.headword));
+                crate::dict_popup::counts_line(in_book, in_lib)
+            })
+            .flatten();
+        if let Some(cs) = counts_str {
+            badges = badges.child(
+                div()
+                    .id(("pop-cnt", id_base + gi))
+                    .px(px(7.0))
+                    .py(px(2.0))
+                    .rounded(px(999.0))
+                    .bg(with_alpha(rth.muted(), if rth.dark { 0.16 } else { 0.12 }))
+                    .text_size(px(11.0))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(rth.subtle())
+                    .tooltip(tip(
+                        "Occurrences in this book and across your Library",
+                        rth.dark,
+                    ))
+                    .child(cs),
+            );
+            any_badge = true;
+        }
+        if pop_cfg.show_lookups
+            && let Some(l) = rs::lookup_of(&g.book_word, open.korean)
+            && l.count >= 2
+        {
+            let lu_tip = format!(
+                "First looked up on {}, last on {}. Popups shown for 1s count.",
+                rs::date_of(l.first),
+                rs::date_of(l.last)
+            );
+            badges = badges.child(
+                div()
+                    .id(("pop-lu", id_base + gi))
+                    .tooltip(tip(lu_tip, rth.dark))
+                    .child(pill_badge(
+                        format!("Looked up {}×", l.count),
+                        app_th.peach,
+                        app_th.peach_ink,
+                        rth.dark,
+                    )),
+            );
+            any_badge = true;
+        }
+        if !g.forms.is_empty() || any_badge {
+            let mut hdr_col = div().flex().flex_col().gap(px(5.0)).child(header);
+            if !g.forms.is_empty() {
+                hdr_col = hdr_col.child(
+                    div()
+                        .id(("pop-forms", id_base + gi))
+                        .w_full()
+                        .font_family(SharedString::from(FONT_UI))
+                        .text_size(px((pop_fs * 1.12).round()))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(rth.subtle())
+                        .tooltip(tip(
+                            "Other written forms (Traditional / Simplified / variants)",
+                            rth.dark,
+                        ))
+                        .child(g.forms.join(" · ")),
+                );
+            }
+            if any_badge {
+                hdr_col = hdr_col.child(badges);
+            }
+            header = hdr_col;
+        }
+
+        let mut group_el = div()
+            .w_full()
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .gap(px(8.0))
+            .when(gi > 0, |d| {
+                d.pt(px(12.0)).border_t_1().border_color(rth.border())
+            })
+            .child(header);
+
+        if g.unlisted {
+            let mut unlisted_box = div()
+                .w_full()
+                .p(px(10.0))
+                .rounded(px(8.0))
+                .bg(with_alpha(rth.muted(), if rth.dark { 0.12 } else { 0.08 }))
+                .border_1()
+                .border_color(rth.border())
+                .flex()
+                .flex_col()
+                .gap(px(6.0))
+                .child(div().text_size(px(11.5)).text_color(rth.subtle()).child(
+                    "Not in your dictionaries. Enter an optional reading & definition for Anki:",
+                ));
+            if app.popup_unlisted_word == g.book_word {
+                unlisted_box = unlisted_box
+                    .child(app.popup_unlisted_reading_input.clone())
+                    .child(app.popup_unlisted_def_input.clone());
+            }
+            group_el = group_el.child(unlisted_box);
+        }
+
+        for (ei, entry) in g.entries.iter().enumerate() {
+            let is_collapsed = app
+                .popup_collapsed_overrides
+                .get(&entry.dict_title)
+                .copied()
+                .unwrap_or(entry.collapsed);
+            let dt_tog = entry.dict_title.clone();
+            let def_el = if !is_collapsed {
+                Some(render_gloss_lines(
+                    app,
+                    level,
+                    &entry.lines,
+                    gi,
+                    ei,
+                    pop_fs,
+                    body_lh,
+                    rth,
+                    app_th,
+                    cx,
+                ))
+            } else {
+                None
+            };
+            let pill_lbl = format!(
+                "{} {}",
+                if is_collapsed { "▸" } else { "▾" },
+                entry.dict_title
+            );
+            group_el = group_el.child(
+                div()
+                    .w_full()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap(px(5.0))
+                    .child(
+                        div()
+                            .id(("pop-dict-hdr", id_base + gi * 64 + ei))
+                            .flex()
+                            .cursor(CursorStyle::PointingHand)
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                let next = !is_collapsed;
+                                this.popup_collapsed_overrides.insert(dt_tog.clone(), next);
+                                cx.notify();
+                            }))
+                            .child(pill_badge(pill_lbl, rth.accent(), rth.accent(), rth.dark)),
+                    )
+                    .when_some(def_el, |d, el| d.child(el)),
+            );
+        }
+
+        body = body.child(group_el);
+    }
+
+    if level == 0 && lookup.groups.len() > visible_group_limit {
+        let more = lookup.groups.len() - visible_group_limit;
+        body = body.child(
+            div()
+                .id(("pop-show-more-groups", level))
+                .w_full()
+                .py(px(5.0))
+                .rounded(px(7.0))
+                .bg(with_alpha(rth.muted(), 0.12))
+                .hover(|s| s.bg(with_alpha(rth.muted(), 0.22)))
+                .cursor(CursorStyle::PointingHand)
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_size(px(11.5))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(rth.subtle())
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.popup_show_all_groups = true;
+                    cx.notify();
+                }))
+                .child(format!(
+                    "Show {more} more {}",
+                    if more == 1 { "match" } else { "matches" }
+                )),
+        );
+    }
+
+    let cur_size = [popup_w, actual_max_h];
+    let grip_col = with_alpha(rth.muted(), 0.55);
+
+    let mut popup_el = div()
+        .id(("reader-lookup-popup", level))
+        .occlude()
+        .absolute()
+        .top(px(top))
+        .left(px(left))
+        .w(px(popup_w))
+        .when(saved_size.is_some() && level == 0, |d| {
+            d.h(px(actual_max_h))
+        })
+        .when(saved_size.is_none() || level > 0, |d| {
+            d.max_h(px(actual_max_h))
+        })
+        .p(px(14.0))
+        .rounded(px(12.0))
+        .bg(rth.bar())
+        .border_1()
+        .border_color(if level > 0 {
+            with_alpha(rth.accent(), 0.45)
+        } else {
+            rth.border()
+        })
+        .shadow(app_th.popover_shadow())
+        .font_family(SharedString::from(FONT_UI))
+        .map(|mut el| {
+            el.style().text.get_or_insert_default().font_fallbacks =
+                Some(crate::icons::cjk_sans_fallbacks(open.korean));
+            el
+        })
+        .flex()
+        .flex_col()
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(move |this, _, _, cx| {
+                // Clicking inside a parent popup dismisses any child popups stacked above it.
+                if this.popup_children.len() > level {
+                    this.popup_children.truncate(level);
+                    this.sync_unlisted_inputs(cx);
+                    cx.notify();
+                }
+                cx.stop_propagation();
+            }),
+        )
+        .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
+        .child(body);
+
+    if level == 0 {
+        popup_el = popup_el
+            // Right-edge resize handle
+            .child(
+                div()
+                    .id("lookup-resize-e")
+                    .absolute()
+                    .top(px(8.0))
+                    .bottom(px(16.0))
+                    .right(px(0.0))
+                    .w(px(7.0))
+                    .cursor(CursorStyle::ResizeLeftRight)
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                            this.popup_resize_drag = Some(PopupResizeDrag {
+                                start_mouse: ev.position,
+                                start_size: cur_size,
+                                resize_w: true,
+                                resize_h: false,
+                                invert_h: false,
+                            });
+                            cx.stop_propagation();
+                        }),
+                    ),
+            )
+            // Bottom-edge resize handle
+            .child(
+                div()
+                    .id("lookup-resize-s")
+                    .absolute()
+                    .left(px(8.0))
+                    .right(px(16.0))
+                    .bottom(px(0.0))
+                    .h(px(7.0))
+                    .cursor(CursorStyle::ResizeUpDown)
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                            this.popup_resize_drag = Some(PopupResizeDrag {
+                                start_mouse: ev.position,
+                                start_size: cur_size,
+                                resize_w: false,
+                                resize_h: true,
+                                invert_h: false,
+                            });
+                            cx.stop_propagation();
+                        }),
+                    ),
+            )
+            // Top-edge resize handle (convenient when popup opens above the word)
+            .when(place_above, |d| {
+                d.child(
+                    div()
+                        .id("lookup-resize-n")
+                        .absolute()
+                        .left(px(8.0))
+                        .right(px(8.0))
+                        .top(px(0.0))
+                        .h(px(7.0))
+                        .cursor(CursorStyle::ResizeUpDown)
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                                this.popup_resize_drag = Some(PopupResizeDrag {
+                                    start_mouse: ev.position,
+                                    start_size: cur_size,
+                                    resize_w: false,
+                                    resize_h: true,
+                                    invert_h: true,
+                                });
+                                cx.stop_propagation();
+                            }),
+                        ),
+                )
+            })
+            // Bottom-right corner resize grip
+            .child(
+                div()
+                    .id("lookup-resize-se")
+                    .absolute()
+                    .right(px(2.0))
+                    .bottom(px(2.0))
+                    .w(px(16.0))
+                    .h(px(16.0))
+                    .cursor(CursorStyle::ResizeUpLeftDownRight)
+                    .flex()
+                    .flex_col()
+                    .items_end()
+                    .justify_end()
+                    .gap(px(2.0))
+                    .p(px(3.0))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                            this.popup_resize_drag = Some(PopupResizeDrag {
+                                start_mouse: ev.position,
+                                start_size: cur_size,
+                                resize_w: true,
+                                resize_h: true,
+                                invert_h: false,
+                            });
+                            cx.stop_propagation();
+                        }),
+                    )
+                    .child(div().w(px(8.0)).h(px(1.5)).rounded_full().bg(grip_col))
+                    .child(div().w(px(5.0)).h(px(1.5)).rounded_full().bg(grip_col)),
+            );
+    }
+
+    popup_el
+}
+
+fn argb_to_hsla(argb: u32) -> Hsla {
+    let a = ((argb >> 24) & 0xff) as f32 / 255.0;
+    let c = hex(argb & 0x00ff_ffff);
+    Hsla { a, ..c }
+}
+
+fn blend_hsla(a: Hsla, b: Hsla, t: f32) -> Hsla {
+    let a_rgb = a.to_rgb();
+    let b_rgb = b.to_rgb();
+    let mix = |x: f32, y: f32| x + (y - x) * t;
+    gpui::rgba(
+        (((mix(a_rgb.r, b_rgb.r) * 255.0).round() as u32) << 24)
+            | (((mix(a_rgb.g, b_rgb.g) * 255.0).round() as u32) << 16)
+            | (((mix(a_rgb.b, b_rgb.b) * 255.0).round() as u32) << 8)
+            | ((mix(a_rgb.a, b_rgb.a) * 255.0).round() as u32),
+    )
+    .into()
+}
+
+fn gloss_pill_colors(span: &GlossSpan, rth: &ReaderTheme, app_th: &YeduTheme) -> (Hsla, Hsla) {
+    let dark = rth.dark;
+    match span.pill {
+        GlossPill::Simplified => (
+            with_alpha(rth.accent(), if dark { 0.18 } else { 0.12 }),
+            rth.accent(),
+        ),
+        GlossPill::Traditional => (
+            with_alpha(app_th.red, if dark { 0.18 } else { 0.12 }),
+            app_th.red_ink,
+        ),
+        GlossPill::Variant => (
+            with_alpha(app_th.peach, if dark { 0.18 } else { 0.12 }),
+            app_th.peach_ink,
+        ),
+        GlossPill::PartOfSpeech => (
+            with_alpha(rth.text(), if dark { 0.11 } else { 0.08 }),
+            rth.subtle(),
+        ),
+        GlossPill::Number => (
+            with_alpha(app_th.peach, if dark { 0.22 } else { 0.16 }),
+            app_th.peach_ink,
+        ),
+        GlossPill::ExampleLabel => (
+            with_alpha(app_th.teal, if dark { 0.18 } else { 0.13 }),
+            app_th.teal_ink,
+        ),
+        GlossPill::Meta => (
+            with_alpha(rth.text(), if dark { 0.08 } else { 0.06 }),
+            rth.text(),
+        ),
+        GlossPill::Own => {
+            let bg = span
+                .pill_color
+                .map(argb_to_hsla)
+                .unwrap_or_else(|| with_alpha(rth.text(), 0.10));
+            let fg = span.color.map(argb_to_hsla).unwrap_or_else(|| rth.text());
+            (bg, fg)
+        }
+        GlossPill::None => (Hsla::transparent_black(), rth.text()),
+    }
+}
+
+fn gloss_span_highlight(
+    span: &GlossSpan,
+    is_summary: bool,
+    rth: &ReaderTheme,
+    app_th: &YeduTheme,
+) -> HighlightStyle {
+    let mut style = HighlightStyle::default();
+    if span.pill != GlossPill::None {
+        let (bg, fg) = gloss_pill_colors(span, rth, app_th);
+        style.background_color = Some(bg);
+        style.color = Some(fg);
+        if span.bold
+            || matches!(
+                span.pill,
+                GlossPill::Number | GlossPill::Simplified | GlossPill::Traditional
+            )
+        {
+            style.font_weight = Some(FontWeight::SEMIBOLD);
+        }
+        return style;
+    }
+
+    let color = if span.muted {
+        Some(rth.subtle())
+    } else {
+        match span.tone {
+            GlossTone::Link => Some(rth.accent()),
+            GlossTone::Red => Some(app_th.red_ink),
+            GlossTone::Yellow => Some(app_th.yellow_ink),
+            GlossTone::Orange => Some(app_th.peach_ink),
+            GlossTone::Example => Some(blend_hsla(app_th.teal_ink, rth.subtle(), 0.38)),
+            GlossTone::Plain => span
+                .color
+                .map(argb_to_hsla)
+                .or_else(|| is_summary.then(|| rth.accent())),
+        }
+    };
+    style.color = color;
+    if span.bold {
+        style.font_weight = Some(FontWeight::SEMIBOLD);
+    }
+    if span.italic {
+        style.font_style = Some(FontStyle::Italic);
+    }
+    style
+}
+
+/// Render structured, CSS-styled `GlossLine`s with list indentation, hanging markers,
+/// inline theme-harmonised pills, CSS colours/bold/italic, clickable `<details>` folds,
+/// and Shift+hover cascading child popups.
+#[allow(clippy::too_many_arguments)]
+fn render_gloss_lines(
+    app: &YeduApp,
+    level: usize,
+    lines: &[GlossLine],
+    gi: usize,
+    ei: usize,
+    pop_fs: f32,
+    body_lh: f32,
+    rth: &ReaderTheme,
+    app_th: &YeduTheme,
+    cx: &mut Context<YeduApp>,
+) -> Div {
+    let fold_prefix = format!("{level}/{gi}/{ei}");
+    let summary_defaults: std::collections::HashMap<u32, bool> = lines
+        .iter()
+        .filter(|l| l.summary != 0)
+        .map(|l| (l.summary, l.open))
+        .collect();
+
+    let is_fold_open = |fold_id: u32| -> bool {
+        let key = format!("{fold_prefix}/{fold_id}");
+        if let Some(&v) = app.popup_open_folds.get(&key) {
+            return v;
+        }
+        summary_defaults.get(&fold_id).copied().unwrap_or(true)
+    };
+
+    let mut col = div().w_full().min_w_0().flex().flex_col().gap(px(4.0));
+
+    for (li, line) in lines.iter().enumerate() {
+        if !line.folds.iter().all(|&f| is_fold_open(f)) {
+            continue;
+        }
+        let is_summary = line.summary != 0;
+        let open_now = if is_summary {
+            is_fold_open(line.summary)
+        } else {
+            false
+        };
+
+        let mut buf = String::new();
+        let mut highlights: Vec<(Range<usize>, HighlightStyle)> = Vec::new();
+
+        if is_summary {
+            let start = buf.len();
+            buf.push_str(if open_now { "▾ " } else { "▸ " });
+            highlights.push((
+                start..buf.len(),
+                HighlightStyle {
+                    color: Some(rth.accent()),
+                    font_weight: Some(FontWeight::SEMIBOLD),
+                    ..HighlightStyle::default()
+                },
+            ));
+        }
+
+        let mut spaced = true;
+        let mut si = 0usize;
+        let spans = &line.spans;
+        while si < spans.len() {
+            let first = &spans[si];
+            if first.pill == GlossPill::None {
+                let start = buf.len();
+                buf.push_str(&first.text);
+                let end = buf.len();
+                if end > start {
+                    let hl = gloss_span_highlight(first, is_summary, rth, app_th);
+                    if hl != HighlightStyle::default() {
+                        highlights.push((start..end, hl));
+                    }
+                    if let Some(last_ch) = first.text.chars().last() {
+                        spaced = last_ch.is_whitespace();
+                    }
+                }
+                si += 1;
+                continue;
+            }
+            // Group contiguous spans belonging to one inline pill, padded with thin spaces.
+            let mut sj = si;
+            while sj < spans.len()
+                && spans[sj].pill == first.pill
+                && spans[sj].pill_id == first.pill_id
+            {
+                sj += 1;
+            }
+            if !spaced {
+                buf.push('\u{2009}');
+            }
+            let pill_start = buf.len();
+            buf.push('\u{2009}');
+            for sp in &spans[si..sj] {
+                buf.push_str(sp.text.trim());
+            }
+            buf.push('\u{2009}');
+            let pill_end = buf.len();
+            highlights.push((
+                pill_start..pill_end,
+                gloss_span_highlight(first, false, rth, app_th),
+            ));
+            spaced = false;
+            if sj < spans.len()
+                && spans[sj].pill == GlossPill::None
+                && spans[sj]
+                    .text
+                    .chars()
+                    .next()
+                    .is_some_and(|c| !c.is_whitespace())
+            {
+                buf.push('\u{2009}');
+                spaced = true;
+            }
+            si = sj;
+        }
+
+        if buf.trim().is_empty() {
+            continue;
+        }
+
+        let indent = if line.depth > 1 {
+            (line.depth - 1) as f32 * 14.0
+        } else {
+            0.0
+        };
+        let nested_text = buf.clone();
+        let nested_text_hover = buf.clone();
+        let styled = StyledText::new(SharedString::from(buf)).with_highlights(highlights);
+        let text_layout_hover = styled.layout().clone();
+        let text_layout_click = styled.layout().clone();
+
+        let mut row = div()
+            .id(("pop-gl", level * 100_000 + gi * 4096 + ei * 256 + li))
+            .w_full()
+            .min_w_0()
+            .pl(px(indent))
+            .flex()
+            .items_start()
+            .gap(px(4.0))
+            .font_family(SharedString::from(FONT_UI))
+            .text_size(px(pop_fs))
+            .line_height(px(body_lh))
+            .text_color(rth.text());
+
+        if line.depth > 0 {
+            let marker_col = if line.marker == "•" {
+                rth.muted()
+            } else {
+                rth.accent()
+            };
+            row = row.child(
+                div()
+                    .w(px(18.0))
+                    .flex_none()
+                    .font_weight(if line.marker == "•" {
+                        FontWeight::NORMAL
+                    } else {
+                        FontWeight::SEMIBOLD
+                    })
+                    .text_color(marker_col)
+                    .child(line.marker.clone()),
+            );
+        }
+
+        row = row.child(div().flex_1().min_w_0().child(styled));
+
+        if is_summary {
+            let fold_key = format!("{fold_prefix}/{}", line.summary);
+            row = row
+                .cursor(CursorStyle::PointingHand)
+                .hover(|s| s.bg(with_alpha(rth.accent(), 0.08)))
+                .rounded(px(4.0))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.popup_open_folds.insert(fold_key.clone(), !open_now);
+                    cx.notify();
+                }));
+        } else if level < 2 {
+            row = row
+                .on_mouse_move(cx.listener(move |this, ev: &MouseMoveEvent, _, cx| {
+                    if this.popup_resize_drag.is_some()
+                        || !this.dict_engine.modifier.is_held(&ev.modifiers)
+                    {
+                        return;
+                    }
+                    let Ok(mut idx) = text_layout_hover.index_for_position(ev.position) else {
+                        return;
+                    };
+                    if idx >= nested_text_hover.len() {
+                        return;
+                    }
+                    while idx > 0 && !nested_text_hover.is_char_boundary(idx) {
+                        idx -= 1;
+                    }
+                    this.open_child_popup(level, &nested_text_hover, idx, ev.position, cx);
+                }))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                        if this.dict_engine.modifier.is_held(&ev.modifiers) {
+                            let mut idx = text_layout_click
+                                .index_for_position(ev.position)
+                                .unwrap_or(0);
+                            if idx >= nested_text.len() {
+                                idx = 0;
+                            }
+                            while idx > 0 && !nested_text.is_char_boundary(idx) {
+                                idx -= 1;
+                            }
+                            this.open_child_popup(level, &nested_text, idx, ev.position, cx);
+                            cx.stop_propagation();
+                        }
+                    }),
+                );
+        }
+
+        col = col.child(row);
+    }
+
+    col
+}

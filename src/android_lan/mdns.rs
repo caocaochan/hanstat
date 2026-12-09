@@ -15,7 +15,7 @@ const MDNS_PORT: u16 = 5353;
 const ANNOUNCE_INTERVAL: Duration = Duration::from_secs(20);
 const TTL_SECONDS: u32 = 120;
 
-pub(crate) struct Advertiser {
+pub struct Advertiser {
     stop: Arc<AtomicBool>,
     handle: Option<JoinHandle<()>>,
 }
@@ -131,12 +131,7 @@ fn push_rr(out: &mut Vec<u8>, name: &str, rtype: u16, class: u16, ttl: u32, rdat
 }
 
 /// Build an RFC 6762 DNS-SD announcement packet containing PTR, SRV, TXT, and A records.
-pub(crate) fn build_announcement(
-    device_id: &str,
-    port: u16,
-    ips: &[Ipv4Addr],
-    ttl: u32,
-) -> Vec<u8> {
+pub fn build_announcement(device_id: &str, port: u16, ips: &[Ipv4Addr], ttl: u32) -> Vec<u8> {
     let short_id: String = device_id
         .chars()
         .filter(|c| c.is_ascii_alphanumeric() || *c == '-')
@@ -188,7 +183,7 @@ pub(crate) fn build_announcement(
 }
 
 /// Fast check whether an incoming mDNS query asks for `_yedu` or our host.
-pub(crate) fn is_yedu_query(packet: &[u8], device_id: &str) -> bool {
+pub fn is_yedu_query(packet: &[u8], device_id: &str) -> bool {
     if packet.len() < 12 {
         return false;
     }

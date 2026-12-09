@@ -834,7 +834,12 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let p = dir.path().join("book.epub");
         std::fs::write(&p, &built.bytes).unwrap();
-        let epub = crate::reader::epub::Epub::open(&p).unwrap();
+        let epub = hanstat_reading_core::epub::Epub::open(
+            &p,
+            hanstat::extract::EncodingChoice::Auto,
+            hanstat::extract::LanguageChoice::Auto,
+        )
+        .unwrap();
         assert_eq!(epub.spine.len(), 5);
         let labels: Vec<&str> = epub.toc.iter().map(|t| t.label.as_str()).collect();
         // The reader shows the ideographic space as a plain one.

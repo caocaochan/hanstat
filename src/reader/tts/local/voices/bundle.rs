@@ -1,7 +1,7 @@
 //! The portable .voice format. The WAV is stored without any audio conversion.
 
+use super::super::wav_data;
 use super::{Publication, VoiceInfo, VoiceStore, read_info, voice_id};
-use crate::reader::tts::local::wav_data;
 use serde::{Deserialize, Serialize};
 use std::fs::{self, File};
 use std::io::{Cursor, Read, Write};
@@ -186,8 +186,8 @@ impl VoiceStore {
 
 #[cfg(test)]
 mod tests {
+    use super::super::super::tests::test_wav;
     use super::*;
-    use crate::reader::tts::local::tests::test_wav;
 
     const NAME: &str = "深夜 / Radio: narrator 🎙";
 

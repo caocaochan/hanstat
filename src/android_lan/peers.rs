@@ -13,7 +13,7 @@ use subtle::ConstantTimeEq;
 const REPLAY_WINDOW_SECS: u64 = 300;
 const MAX_SEEN_NONCES: usize = 2_048;
 
-pub(crate) fn hex_encode(bytes: &[u8]) -> String {
+pub fn hex_encode(bytes: &[u8]) -> String {
     let mut out = String::with_capacity(bytes.len() * 2);
     for &b in bytes {
         use std::fmt::Write as _;
@@ -22,7 +22,7 @@ pub(crate) fn hex_encode(bytes: &[u8]) -> String {
     out
 }
 
-pub(crate) fn hex_decode(text: &str) -> Option<Vec<u8>> {
+pub fn hex_decode(text: &str) -> Option<Vec<u8>> {
     if !text.len().is_multiple_of(2) {
         return None;
     }
@@ -36,7 +36,7 @@ pub(crate) fn hex_decode(text: &str) -> Option<Vec<u8>> {
 }
 
 /// RFC 2104 HMAC-SHA256 returning lowercase 64-char hex.
-pub(crate) fn hmac_sha256_hex(key: &[u8], message: &[u8]) -> String {
+pub fn hmac_sha256_hex(key: &[u8], message: &[u8]) -> String {
     const BLOCK: usize = 64;
     let mut k = [0u8; BLOCK];
     if key.len() > BLOCK {
@@ -62,13 +62,13 @@ pub(crate) fn hmac_sha256_hex(key: &[u8], message: &[u8]) -> String {
     hex_encode(&outer.finalize())
 }
 
-pub(crate) fn random_hex(bytes: usize) -> Result<String, String> {
+pub fn random_hex(bytes: usize) -> Result<String, String> {
     let mut buf = vec![0u8; bytes];
     getrandom::fill(&mut buf).map_err(|e| e.to_string())?;
     Ok(hex_encode(&buf))
 }
 
-pub(crate) fn now_unix() -> u64 {
+pub fn now_unix() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs())
@@ -93,7 +93,7 @@ struct StoredIdentity {
 }
 
 #[derive(Clone)]
-pub(crate) struct DesktopIdentity {
+pub struct DesktopIdentity {
     pub device_id: String,
     pub device_name: String,
     pub cert_der: Vec<u8>,
@@ -166,7 +166,7 @@ impl DesktopIdentity {
 
 #[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(default)]
-pub(crate) struct PairedPeer {
+pub struct PairedPeer {
     pub id: String,
     pub name: String,
     pub secret: String,
@@ -183,14 +183,14 @@ struct StoredPeers {
     peers: Vec<PairedPeer>,
 }
 
-pub(crate) enum PeerAuth {
+pub enum PeerAuth {
     Authenticated(PairedPeer),
     Revoked,
     Forget(String),
     Rejected(#[allow(dead_code)] &'static str),
 }
 
-pub(crate) struct PeerStore {
+pub struct PeerStore {
     path: PathBuf,
     peers: Vec<PairedPeer>,
 }
@@ -354,7 +354,7 @@ impl PeerStore {
     }
 }
 
-pub(crate) fn lan_dir() -> PathBuf {
+pub fn lan_dir() -> PathBuf {
     hanstat::models::app_dir().join("android-lan")
 }
 

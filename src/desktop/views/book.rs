@@ -1,0 +1,1483 @@
+//! Full Book Analysis view backed by the real `hanstat::analyze` pipeline
+//! (LTP / Kiwi / Jieba + Anki coverage + Writing style + `discover` Name
+//! Suggestions), live Words search & filter, 1-click `+ Mark known`, interactive
+//! section checkboxes, and GPU charts.
+
+use crate::app::{BookTab, Route, WordFilter, YeduApp};
+use crate::charts::{BarItem, bar_chart_interactive, coverage_curve, stacked_bar};
+use crate::components::{
+    ButtonVariant, book_cover, button, card, difficulty_pill, kicker, pill_badge, progress_bar,
+    rich_tip, segmented_item, segmented_track, sub_tab, tip,
+};
+use crate::icons::{Icon, icon};
+use crate::stats_engine::FullBookAnalysis;
+use crate::store::{book_fallback_accent, fmt_duration, fmt_int};
+use crate::theme::{YeduTheme, with_alpha};
+use gpui::{
+    AnyElement, Context, CursorStyle, Div, FontWeight, SharedString, Window, div, prelude::*, px,
+};
+use hanstat::anki::{Difficulty, Status};
+
+pub fn render_book(
+    app: &mut YeduApp,
+    window: &mut Window,
+    cx: &mut Context<YeduApp>,
+) -> AnyElement {
+    let th = app.theme();
+    let Some(open) = app.store.open_book.clone() else {
+        return div()
+            .flex_1()
+            .size_full()
+            .bg(th.mantle)
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(
+                card(&th)
+                    .p(px(32.0))
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .gap(px(12.0))
+                    .child(
+                        div()
+                            .text_size(px(17.0))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(th.text)
+                            .child("No book selected"),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(13.0))
+                            .text_color(th.muted)
+                            .child("Pick a book from Home or Library, or add one from files."),
+                    )
+                    .child(
+                        button(
+                            "book-empty-open",
+                            "Add book from files…",
+                            Some(Icon::FolderOpen),
+                            ButtonVariant::Primary,
+                            false,
+                            &th,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.pick_and_open_book(cx);
+                        })),
+                    ),
+            )
+            .into_any_element();
+    };
+
+    let full = app
+        .full_analysis
+        .as_ref()
+        .filter(|a| a.id == open.id)
+        .cloned();
+    let row = app.store.books.iter().find(|b| b.id == open.id).cloned();
+    let cover_img = app.store.cover_for(&open.id).map(|c| c.image.clone());
+    let accent = book_fallback_accent(&open.id, &th);
+
+    let known_pct = full
+        .as_ref()
+        .and_then(|a| a.report.anki.as_ref().map(|k| k.running_words.percent()))
+        .or_else(|| row.as_ref().and_then(|r| r.known_pct));
+    let diff = known_pct.map(Difficulty::from_percent);
+    let seg_label = full
+        .as_ref()
+        .map(|a| format!("{:?}", a.report.segmenter))
+        .unwrap_or_else(|| {
+            if app.book_analyzing {
+                "Analysing…".to_owned()
+            } else {
+                "Preview".to_owned()
+            }
+        });
+
+    let header = card(&th)
+        .p(px(20.0))
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap(px(20.0))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(16.0))
+                .min_w_0()
+                .child(book_cover(
+                    &open.title,
+                    cover_img,
+                    accent,
+                    56.0,
+                    80.0,
+                    false,
+                    &th,
+                ))
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(6.0))
+                        .min_w_0()
+                        .child(
+                            div()
+                                .text_size(px(20.0))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(th.text)
+                                .truncate()
+                                .child(open.title.clone()),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .flex_wrap()
+                                .items_center()
+                                .gap(px(8.0))
+                                .child(pill_badge(
+                                    if open.korean { "Korean" } else { "Chinese" },
+                                    th.blue,
+                                    th.blue_ink,
+                                    th.dark,
+                                ))
+                                .child(pill_badge(seg_label, th.surface2, th.subtext1, th.dark))
+                                .when_some(diff, |d, dv| d.child(difficulty_pill(dv, &th)))
+                                .when_some(
+                                    full.as_ref().and_then(|a| a.style_score),
+                                    |d, score| {
+                                        d.child(pill_badge(
+                                            format!("Style {score:.1}"),
+                                            th.peach,
+                                            th.peach_ink,
+                                            th.dark,
+                                        ))
+                                    },
+                                ),
+                        ),
+                ),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap(px(10.0))
+                .child(
+                    button(
+                        "book-open-reader",
+                        "Read",
+                        Some(Icon::BookOpen),
+                        ButtonVariant::Primary,
+                        false,
+                        &th,
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.navigate(Route::Reader, cx);
+                    })),
+                )
+                .child(
+                    div()
+                        .relative()
+                        .child(
+                            button(
+                                "book-export-menu",
+                                "Export ▾",
+                                Some(Icon::Export),
+                                ButtonVariant::Secondary,
+                                full.is_none(),
+                                &th,
+                            )
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.book_export_open = !this.book_export_open;
+                                cx.notify();
+                            })),
+                        )
+                        .when(app.book_export_open && full.is_some(), |d| {
+                            d.child(
+                                div()
+                                    .absolute()
+                                    .right_0()
+                                    .top(px(38.0))
+                                    .w(px(210.0))
+                                    .p(px(6.0))
+                                    .rounded(px(10.0))
+                                    .bg(th.popover_bg)
+                                    .border_1()
+                                    .border_color(th.popover_border)
+                                    .shadow(th.popover_shadow())
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(2.0))
+                                    .child(
+                                        button(
+                                            "bexp-png",
+                                            "Report PNG…",
+                                            Some(Icon::Download),
+                                            ButtonVariant::Ghost,
+                                            false,
+                                            &th,
+                                        )
+                                        .w_full()
+                                        .justify_start()
+                                        .h(px(30.0))
+                                        .on_click(
+                                            cx.listener(|this, _, _, cx| {
+                                                this.book_export_open = false;
+                                                this.export_book_report_png(cx);
+                                            }),
+                                        ),
+                                    )
+                                    .child(
+                                        button(
+                                            "bexp-wcsv",
+                                            "Words CSV…",
+                                            Some(Icon::Export),
+                                            ButtonVariant::Ghost,
+                                            false,
+                                            &th,
+                                        )
+                                        .w_full()
+                                        .justify_start()
+                                        .h(px(30.0))
+                                        .on_click(
+                                            cx.listener(|this, _, _, cx| {
+                                                this.book_export_open = false;
+                                                this.export_book_words_csv(cx);
+                                            }),
+                                        ),
+                                    )
+                                    .child(
+                                        button(
+                                            "bexp-ccsv",
+                                            "Characters CSV…",
+                                            Some(Icon::Export),
+                                            ButtonVariant::Ghost,
+                                            false,
+                                            &th,
+                                        )
+                                        .w_full()
+                                        .justify_start()
+                                        .h(px(30.0))
+                                        .on_click(
+                                            cx.listener(|this, _, _, cx| {
+                                                this.book_export_open = false;
+                                                this.export_book_chars_csv(cx);
+                                            }),
+                                        ),
+                                    )
+                                    .child(
+                                        button(
+                                            "bexp-json",
+                                            "Full JSON…",
+                                            Some(Icon::FloppyDisk),
+                                            ButtonVariant::Ghost,
+                                            false,
+                                            &th,
+                                        )
+                                        .w_full()
+                                        .justify_start()
+                                        .h(px(30.0))
+                                        .on_click(
+                                            cx.listener(|this, _, _, cx| {
+                                                this.book_export_open = false;
+                                                this.export_book_json(cx);
+                                            }),
+                                        ),
+                                    )
+                                    .child(
+                                        button(
+                                            "bexp-hbook",
+                                            "Audio Package (.hbook)…",
+                                            Some(Icon::Play),
+                                            ButtonVariant::Ghost,
+                                            false,
+                                            &th,
+                                        )
+                                        .w_full()
+                                        .justify_start()
+                                        .h(px(30.0))
+                                        .on_click(
+                                            cx.listener(|this, _, _, cx| {
+                                                this.book_export_open = false;
+                                                this.export_book_hbook(true, cx);
+                                            }),
+                                        ),
+                                    )
+                                    .child(
+                                        button(
+                                            "bexp-unk",
+                                            "Unknown words TXT…",
+                                            Some(Icon::ListChecks),
+                                            ButtonVariant::Ghost,
+                                            false,
+                                            &th,
+                                        )
+                                        .w_full()
+                                        .justify_start()
+                                        .h(px(30.0))
+                                        .on_click(
+                                            cx.listener(|this, _, _, cx| {
+                                                this.book_export_open = false;
+                                                this.export_book_unknown_txt(cx);
+                                            }),
+                                        ),
+                                    )
+                                    .child(
+                                        button(
+                                            "bexp-cpy",
+                                            "Copy unique words",
+                                            Some(Icon::Check),
+                                            ButtonVariant::Ghost,
+                                            false,
+                                            &th,
+                                        )
+                                        .w_full()
+                                        .justify_start()
+                                        .h(px(30.0))
+                                        .on_click(
+                                            cx.listener(|this, _, _, cx| {
+                                                this.book_export_open = false;
+                                                this.copy_book_unique_words(cx);
+                                            }),
+                                        ),
+                                    ),
+                            )
+                        }),
+                ),
+        );
+
+    let words_count = full
+        .as_ref()
+        .map(|a| a.report.word_freq.len())
+        .unwrap_or(open.word_freq.len());
+    let chars_count = full
+        .as_ref()
+        .map(|a| a.report.char_freq.len())
+        .unwrap_or(open.char_freq.len());
+    let sec_count = full
+        .as_ref()
+        .map(|a| a.book.sections.len())
+        .unwrap_or(open.chapters.len());
+    let sug_count = full.as_ref().map(|a| a.suggestions.len()).unwrap_or(0);
+
+    let tabs = div()
+        .flex()
+        .items_center()
+        .gap(px(4.0))
+        .border_b_1()
+        .border_color(th.hairline)
+        .child(
+            sub_tab(
+                "btab-overview",
+                "Overview",
+                None,
+                app.book_tab == BookTab::Overview,
+                &th,
+            )
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.book_tab = BookTab::Overview;
+                cx.notify();
+            })),
+        )
+        .child(
+            sub_tab(
+                "btab-words",
+                "Words",
+                Some(fmt_int(words_count as u64)),
+                app.book_tab == BookTab::Words,
+                &th,
+            )
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.book_tab = BookTab::Words;
+                cx.notify();
+            })),
+        )
+        .child(
+            sub_tab(
+                "btab-chars",
+                "Characters",
+                Some(fmt_int(chars_count as u64)),
+                app.book_tab == BookTab::Characters,
+                &th,
+            )
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.book_tab = BookTab::Characters;
+                cx.notify();
+            })),
+        )
+        .child(
+            sub_tab(
+                "btab-sections",
+                "Sections",
+                Some(sec_count.to_string()),
+                app.book_tab == BookTab::Sections,
+                &th,
+            )
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.book_tab = BookTab::Sections;
+                cx.notify();
+            })),
+        )
+        .when(!open.korean, |d| {
+            d.child(
+                sub_tab(
+                    "btab-names",
+                    "Name suggestions",
+                    (sug_count > 0).then(|| sug_count.to_string()),
+                    app.book_tab == BookTab::Suggestions,
+                    &th,
+                )
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.book_tab = BookTab::Suggestions;
+                    cx.notify();
+                })),
+            )
+        });
+
+    let body = if let Some(analysis) = full {
+        match app.book_tab {
+            BookTab::Overview => render_full_overview(app, &analysis, &th, cx),
+            BookTab::Words => render_full_words(app, &analysis, &th, window, cx),
+            BookTab::Characters => render_full_chars(app, &analysis, &th, cx),
+            BookTab::Sections => render_full_sections(&analysis, &th, cx),
+            BookTab::Suggestions => render_name_suggestions(&analysis, &th, cx),
+        }
+    } else {
+        card(&th)
+            .p(px(28.0))
+            .flex()
+            .flex_col()
+            .gap(px(8.0))
+            .child(
+                div()
+                    .text_size(px(15.0))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(th.text)
+                    .child(if app.book_analyzing {
+                        "Running full segmentation & vocabulary analysis…"
+                    } else {
+                        "Analysis not loaded yet"
+                    }),
+            )
+            .child(
+                div()
+                    .text_size(px(13.0))
+                    .text_color(th.muted)
+                    .child("Using your cached LTP / Kiwi / Jieba segmentation and Anki + HSK/TOCFL vocabulary."),
+            )
+    };
+
+    div()
+        .id("book-view-scroll")
+        .flex_1()
+        .min_h_0()
+        .size_full()
+        .overflow_y_scroll()
+        .bg(th.mantle)
+        .px(px(28.0))
+        .py(px(22.0))
+        .child(
+            div()
+                .w_full()
+                .max_w(px(1140.0))
+                .mx_auto()
+                .flex()
+                .flex_col()
+                .gap(px(20.0))
+                .child(header)
+                .child(tabs)
+                .child(body),
+        )
+        .into_any_element()
+}
+
+fn render_full_overview(
+    app: &YeduApp,
+    a: &FullBookAnalysis,
+    th: &YeduTheme,
+    cx: &mut Context<YeduApp>,
+) -> Div {
+    let r = &a.report;
+    let cpm = if a.book.korean {
+        app.store.settings.ko_cpm.max(40.0) as f64
+    } else {
+        app.store.settings.cpm.max(40.0) as f64
+    };
+    let est_mins = r.han_total as f64 / cpm;
+
+    let kpi = |label: &'static str, val: String, sub: String, col: gpui::Hsla| {
+        card(th)
+            .flex_1()
+            .min_w(px(180.0))
+            .p(px(18.0))
+            .flex()
+            .flex_col()
+            .gap(px(5.0))
+            .child(kicker(label, th.muted))
+            .child(
+                div()
+                    .text_size(px(22.0))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(col)
+                    .child(val),
+            )
+            .child(div().text_size(px(12.0)).text_color(th.muted).child(sub))
+    };
+
+    // Real cumulative word coverage curve
+    let mut curve_pts = Vec::new();
+    let total_w = r.words_total.max(1) as f64;
+    let mut acc = 0u64;
+    let n = r.word_freq.len().max(1);
+    let step = (n / 36).max(1);
+    curve_pts.push((0.0, 0.0));
+    for (i, &(_, c)) in r.word_freq.iter().enumerate() {
+        acc += c as u64;
+        if (i + 1) % step == 0 || i + 1 == n {
+            curve_pts.push(((i + 1) as f32 / n as f32, (acc as f64 / total_w) as f32));
+        }
+    }
+
+    // Word length distribution bar chart
+    let wl_labels = ["1 ch", "2 ch", "3 ch", "4 ch", "5+ ch"];
+    let wl_bars: Vec<BarItem> = wl_labels
+        .iter()
+        .zip(r.word_length_tokens)
+        .map(|(&lbl, count)| {
+            let pct = (count as f64 / total_w) * 100.0;
+            BarItem {
+                label: SharedString::from(lbl),
+                value: count as f32,
+                color: th.blue,
+                tooltip_title: Some(format!("{lbl} words")),
+                tooltip_detail: Some(format!("{} tokens ({pct:.1}%)", fmt_int(count))),
+                book_id: None,
+                drill_day: None,
+            }
+        })
+        .collect();
+
+    let mut out = div().flex().flex_col().gap(px(18.0)).child(
+        div()
+            .flex()
+            .flex_wrap()
+            .gap(px(14.0))
+            .child(kpi(
+                "RUNNING WORDS KNOWN",
+                r.anki
+                    .as_ref()
+                    .map(|k| format!("{:.1}%", k.running_words.percent()))
+                    .unwrap_or_else(|| "—".to_owned()),
+                if app.store.settings.skip_hapax {
+                    "names & 1× words excluded".to_owned()
+                } else {
+                    "names excluded".to_owned()
+                },
+                th.mauve_ink,
+            ))
+            .child(kpi(
+                if a.book.korean {
+                    "SYLLABLES"
+                } else {
+                    "CHARACTERS"
+                },
+                fmt_int(r.han_total),
+                format!("{} unique", fmt_int(r.han_unique as u64)),
+                th.text,
+            ))
+            .child(kpi(
+                "WORDS",
+                fmt_int(r.words_total),
+                format!(
+                    "{} unique · avg {:.1} chars",
+                    fmt_int(r.words_unique as u64),
+                    r.avg_word_len
+                ),
+                th.text,
+            ))
+            .child(kpi(
+                "EST. READING TIME",
+                fmt_duration(est_mins * 60.0),
+                format!(
+                    "{} sentences · avg {:.0} ch",
+                    fmt_int(r.sentences),
+                    r.avg_sentence_han
+                ),
+                th.blue_ink,
+            )),
+    );
+
+    // Anki / Known breakdown stacked bar when coverage exists
+    if let Some(cov) = &r.anki {
+        let (mut mature, mut young, mut listed, mut learning, mut new_c, mut unknown) =
+            (0u64, 0u64, 0u64, 0u64, 0u64, 0u64);
+        for (&(_, count), &st) in r.word_freq.iter().zip(&cov.word_status) {
+            let n = count as u64;
+            match st {
+                Status::Mature => mature += n,
+                Status::Young => young += n,
+                Status::Listed => listed += n,
+                Status::Learning => learning += n,
+                Status::New => new_c += n,
+                Status::NotInAnki => unknown += n,
+            }
+        }
+        let segs = vec![
+            ("Mature".to_owned(), mature, th.green),
+            ("Young".to_owned(), young, th.teal),
+            ("Listed / Known".to_owned(), listed, th.mauve),
+            ("Learning".to_owned(), learning, th.yellow),
+            ("New".to_owned(), new_c, th.blue),
+            ("Unknown".to_owned(), unknown, th.red),
+        ];
+        out = out.child(
+            card(th)
+                .p(px(20.0))
+                .flex()
+                .flex_col()
+                .gap(px(12.0))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .child(kicker("KNOWN WORD BREAKDOWN (RUNNING WORDS)", th.subtext1))
+                        .child(
+                            div()
+                                .text_size(px(12.0))
+                                .text_color(th.muted)
+                                .child(format!(
+                                    "Unique words known: {:.1}% ({} of {})",
+                                    cov.unique_words.percent(),
+                                    fmt_int(cov.unique_words.known),
+                                    fmt_int(cov.unique_words.total)
+                                )),
+                        ),
+                )
+                .child(stacked_bar(&segs, th)),
+        );
+    }
+
+    // Coverage milestones (how many unique words reach 80 / 90 / 95 / 98 / 99%)
+    let milestones = [80u32, 90, 95, 98, 99];
+    let mut ms_row = div().flex().flex_wrap().gap(px(10.0));
+    for pct in milestones {
+        let target = ((total_w * pct as f64) / 100.0).ceil() as u64;
+        let mut s = 0u64;
+        let mut words_needed = 0u64;
+        for &(_, c) in &r.word_freq {
+            s += c as u64;
+            words_needed += 1;
+            if s >= target {
+                break;
+            }
+        }
+        ms_row = ms_row.child(
+            div()
+                .id(("book-ms", pct as usize))
+                .flex_1()
+                .min_w(px(110.0))
+                .px(px(12.0))
+                .py(px(9.0))
+                .rounded(px(9.0))
+                .bg(th.mantle)
+                .border_1()
+                .border_color(th.hairline)
+                .tooltip(rich_tip(
+                    format!("{pct}% cumulative word coverage"),
+                    vec![format!(
+                        "Knowing the top {} most frequent unique words in this book covers {pct}% of all word occurrences.",
+                        fmt_int(words_needed)
+                    )],
+                    None,
+                    th.dark,
+                ))
+                .flex()
+                .flex_col()
+                .gap(px(2.0))
+                .child(
+                    div()
+                        .text_size(px(10.5))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(th.muted)
+                        .child(format!("{pct}% COVERAGE")),
+                )
+                .child(
+                    div()
+                        .text_size(px(15.0))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(th.mauve_ink)
+                        .child(format!("{} words", fmt_int(words_needed))),
+                ),
+        );
+    }
+
+    out = out.child(
+        card(th)
+            .p(px(18.0))
+            .flex()
+            .flex_col()
+            .gap(px(10.0))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(kicker(
+                        "COVERAGE MILESTONES (MOST FREQUENT WORDS)",
+                        th.subtext1,
+                    ))
+                    .when_some(r.anki.as_ref(), |d, cov| {
+                        d.child(
+                            div()
+                                .text_size(px(12.0))
+                                .text_color(th.muted)
+                                .child(format!(
+                                    "Unique chars known: {:.1}% ({} / {})",
+                                    cov.unique_chars.percent(),
+                                    fmt_int(cov.unique_chars.known),
+                                    fmt_int(cov.unique_chars.total)
+                                )),
+                        )
+                    }),
+            )
+            .child(ms_row),
+    );
+
+    out.child(
+        div()
+            .flex()
+            .gap(px(18.0))
+            .child(
+                card(th)
+                    .flex_1()
+                    .p(px(20.0))
+                    .flex()
+                    .flex_col()
+                    .gap(px(10.0))
+                    .child(kicker("CUMULATIVE WORD COVERAGE", th.subtext1))
+                    .child(coverage_curve(curve_pts, 210.0, th.mauve, th)),
+            )
+            .child(
+                card(th)
+                    .w(px(340.0))
+                    .flex_none()
+                    .p(px(20.0))
+                    .flex()
+                    .flex_col()
+                    .gap(px(10.0))
+                    .child(kicker("WORD LENGTHS (TOKENS)", th.subtext1))
+                    .child(bar_chart_interactive(
+                        "book-wl",
+                        &wl_bars,
+                        210.0,
+                        app.chart_hovered_bar
+                            .and_then(|(cid, idx)| (cid == "book-wl").then_some(idx)),
+                        th,
+                        cx,
+                    )),
+            ),
+    )
+}
+
+fn render_full_words(
+    app: &YeduApp,
+    a: &FullBookAnalysis,
+    th: &YeduTheme,
+    window: &Window,
+    cx: &mut Context<YeduApp>,
+) -> Div {
+    let raw_q = app.book_word_search.read(cx).value.trim().to_lowercase();
+    let fold_q = hanstat::anki::fold(&raw_q, app.fold_trad_simp);
+    let filter = app.book_word_filter;
+    let korean = a.book.korean;
+    let search_bar = app.book_word_search.update(cx, |input, cx| {
+        input.render_with_theme(th, window, cx).into_any_element()
+    });
+
+    let total_tokens = a.report.words_total.max(1) as f64;
+    let mut cum_all = 0u64;
+    let rows: Vec<(&String, u32, f64, f64, Status)> = a
+        .report
+        .word_freq
+        .iter()
+        .filter_map(|(w, c)| {
+            let c = *c;
+            cum_all += c as u64;
+            let pct = (c as f64 / total_tokens) * 100.0;
+            let cum_pct = (cum_all as f64 / total_tokens) * 100.0;
+            if !raw_q.is_empty() {
+                let lw = w.to_lowercase();
+                let fw = hanstat::anki::fold(&lw, app.fold_trad_simp);
+                if !lw.contains(&raw_q) && !fw.contains(&fold_q) {
+                    return None;
+                }
+            }
+            let st = a.knowledge.word(w);
+            let keep = match filter {
+                WordFilter::All => true,
+                WordFilter::Unknown => !st.is_known(),
+                WordFilter::Learning => st == Status::Learning,
+                WordFilter::Young => st == Status::Young,
+                WordFilter::Mature => st == Status::Mature,
+                WordFilter::Listed => st == Status::Listed,
+                WordFilter::Known => st.is_known(),
+            };
+            keep.then_some((w, c, pct, cum_pct, st))
+        })
+        .collect();
+
+    let filters: &[(WordFilter, &str, &str, &str)] = &[
+        (
+            WordFilter::All,
+            "wf-all",
+            "All",
+            "Show all words in the book by frequency",
+        ),
+        (
+            WordFilter::Unknown,
+            "wf-unk",
+            "Unknown",
+            "Words not yet known in Anki, levels, or manual lists",
+        ),
+        (
+            WordFilter::Learning,
+            "wf-lrn",
+            "Learning",
+            "Anki cards currently in learning steps",
+        ),
+        (
+            WordFilter::Young,
+            "wf-yng",
+            "Young",
+            "Anki review cards with interval < 21 days",
+        ),
+        (
+            WordFilter::Mature,
+            "wf-mat",
+            "Mature",
+            "Anki review cards with interval ≥ 21 days",
+        ),
+        (
+            WordFilter::Listed,
+            "wf-lst",
+            "Listed",
+            "Known from HSK/TOCFL/NIKL levels, imported lists, manual words, or books read",
+        ),
+        (
+            WordFilter::Known,
+            "wf-kno",
+            "Known",
+            "All known words combined (Mature + Young + Listed)",
+        ),
+    ];
+    let mut fseg = segmented_track(th);
+    for &(wf, id, lbl, desc) in filters {
+        fseg = fseg.child(
+            segmented_item(id, lbl, filter == wf, th)
+                .tooltip(tip(desc, th.dark))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.book_word_filter = wf;
+                    this.book_words_limit = 250;
+                    cx.notify();
+                })),
+        );
+    }
+
+    let controls = div()
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .justify_between()
+        .gap(px(12.0))
+        .pb(px(12.0))
+        .child(div().w(px(240.0)).child(search_bar))
+        .child(fseg);
+
+    let mut table = card(th).flex().flex_col().child(
+        div()
+            .flex()
+            .items_center()
+            .px(px(16.0))
+            .py(px(10.0))
+            .bg(with_alpha(th.mantle, 0.72))
+            .border_b_1()
+            .border_color(th.hairline)
+            .text_size(px(11.0))
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(th.muted)
+            .child(div().w(px(52.0)).child("#"))
+            .child(div().flex_1().child("WORD"))
+            .child(div().w(px(80.0)).text_right().child("COUNT"))
+            .child(div().w(px(64.0)).text_right().child("%"))
+            .child(div().w(px(70.0)).text_right().child("CUM %"))
+            .child(div().w(px(110.0)).pl(px(14.0)).child("STATUS"))
+            .child(div().w(px(108.0)).text_right().child("ACTION")),
+    );
+
+    let limit = app.book_words_limit.max(250);
+    let max_c = rows.first().map(|x| x.1).unwrap_or(1).max(1) as f32;
+    for (i, &(word, count, pct, cum_pct, st)) in rows.iter().take(limit).enumerate() {
+        let (badge_tint, badge_ink, badge_lbl) = match st {
+            Status::Mature => (th.green, th.green_ink, "Mature"),
+            Status::Young => (th.teal, th.teal_ink, "Young"),
+            Status::Listed => (th.mauve, th.mauve_ink, "Listed"),
+            Status::Learning => (th.yellow, th.yellow_ink, "Learning"),
+            Status::New => (th.blue, th.blue_ink, "New"),
+            Status::NotInAnki => (th.red, th.red_ink, "Unknown"),
+        };
+        let word_mark = word.clone();
+        let word_unmark = word.clone();
+        let word_lookup = word.clone();
+
+        table = table.child(
+            div()
+                .flex()
+                .items_center()
+                .px(px(16.0))
+                .py(px(7.0))
+                .border_b_1()
+                .border_color(with_alpha(th.hairline, 0.45))
+                .child(
+                    div()
+                        .w(px(52.0))
+                        .text_size(px(12.0))
+                        .text_color(th.muted)
+                        .child(format!("{}", i + 1)),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .flex()
+                        .items_center()
+                        .gap(px(12.0))
+                        .child(
+                            div()
+                                .text_size(px(15.0))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(th.text)
+                                .child(word.clone()),
+                        )
+                        .child(div().w(px(72.0)).child(progress_bar(
+                            count as f32 / max_c,
+                            4.0,
+                            th.blue,
+                            th.mauve,
+                            th,
+                        ))),
+                )
+                .child(
+                    div()
+                        .w(px(80.0))
+                        .text_right()
+                        .text_size(px(12.5))
+                        .text_color(th.subtext1)
+                        .child(fmt_int(count as u64)),
+                )
+                .child(
+                    div()
+                        .w(px(64.0))
+                        .text_right()
+                        .text_size(px(11.5))
+                        .text_color(th.muted)
+                        .child(format!("{pct:.2}%")),
+                )
+                .child(
+                    div()
+                        .w(px(70.0))
+                        .text_right()
+                        .text_size(px(11.5))
+                        .text_color(th.muted)
+                        .child(format!("{cum_pct:.1}%")),
+                )
+                .child(
+                    div()
+                        .w(px(110.0))
+                        .pl(px(14.0))
+                        .child(pill_badge(badge_lbl, badge_tint, badge_ink, th.dark)),
+                )
+                .child(
+                    div()
+                        .w(px(142.0))
+                        .flex()
+                        .items_center()
+                        .justify_end()
+                        .gap(px(5.0))
+                        .child(
+                            button(
+                                ("bw-lu", i),
+                                "",
+                                Some(Icon::MagnifyingGlass),
+                                ButtonVariant::Ghost,
+                                false,
+                                th,
+                            )
+                            .w(px(24.0))
+                            .h(px(24.0))
+                            .px(px(0.0))
+                            .on_click(cx.listener(
+                                move |this, _, _, cx| {
+                                    this.lookup_book_word(word_lookup.clone(), cx);
+                                },
+                            )),
+                        )
+                        .child(if !st.is_known() {
+                            button(
+                                ("bw-mark", i),
+                                "+ Known",
+                                None,
+                                ButtonVariant::Secondary,
+                                false,
+                                th,
+                            )
+                            .h(px(24.0))
+                            .px(px(9.0))
+                            .text_size(px(11.5))
+                            .on_click(cx.listener(
+                                move |this, _, _, cx| {
+                                    this.mark_word_known(&word_mark, cx);
+                                },
+                            ))
+                        } else {
+                            button(
+                                ("bw-unmark", i),
+                                "− Unknown",
+                                None,
+                                ButtonVariant::Ghost,
+                                false,
+                                th,
+                            )
+                            .h(px(24.0))
+                            .px(px(8.0))
+                            .text_size(px(11.0))
+                            .on_click(cx.listener(
+                                move |this, _, _, cx| {
+                                    this.mark_word_unknown(&word_unmark, korean, cx);
+                                },
+                            ))
+                        }),
+                ),
+        );
+    }
+
+    if rows.len() > limit {
+        let rem = rows.len() - limit;
+        table = table.child(
+            div()
+                .p(px(12.0))
+                .flex()
+                .items_center()
+                .justify_center()
+                .gap(px(10.0))
+                .child(
+                    button(
+                        "bw-load-more",
+                        format!("Show more (+250 · {} remaining)", fmt_int(rem as u64)),
+                        None,
+                        ButtonVariant::Secondary,
+                        false,
+                        th,
+                    )
+                    .h(px(30.0))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.book_words_limit += 250;
+                        cx.notify();
+                    })),
+                ),
+        );
+    }
+
+    let mut out = div().flex().flex_col().gap(px(12.0)).child(controls);
+    if let Some((ref lw, ref groups)) = app.book_lookup {
+        let mut lcard = card(th).p(px(16.0)).flex().flex_col().gap(px(8.0)).child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .child(
+                    div()
+                        .flex()
+                        .items_baseline()
+                        .gap(px(8.0))
+                        .child(
+                            div()
+                                .text_size(px(18.0))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(th.text)
+                                .child(lw.clone()),
+                        )
+                        .child(kicker("YOMITAN DICTIONARY LOOKUP", th.mauve_ink)),
+                )
+                .child(
+                    button(
+                        "bw-lu-close",
+                        "Close",
+                        None,
+                        ButtonVariant::Ghost,
+                        false,
+                        th,
+                    )
+                    .h(px(24.0))
+                    .px(px(8.0))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.book_lookup = None;
+                        cx.notify();
+                    })),
+                ),
+        );
+        if groups.is_empty() {
+            lcard = lcard.child(
+                div()
+                    .text_size(px(12.5))
+                    .text_color(th.muted)
+                    .child("No dictionary entry found for this word."),
+            );
+        } else {
+            for g in groups.iter().take(2) {
+                let r_str: String = g
+                    .reading_tones
+                    .iter()
+                    .map(|(s, _)| s.as_str())
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                let mut gcol = div().flex().flex_col().gap(px(4.0));
+                if !r_str.is_empty() {
+                    gcol = gcol.child(
+                        div()
+                            .text_size(px(13.0))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(th.blue_ink)
+                            .child(r_str),
+                    );
+                }
+                for e in g.entries.iter().take(3) {
+                    gcol = gcol.child(
+                        div()
+                            .text_size(px(12.5))
+                            .text_color(th.subtext1)
+                            .child(format!("{} — {}", e.dict_title, e.definitions.join(" · "))),
+                    );
+                }
+                lcard = lcard.child(gcol);
+            }
+        }
+        out = out.child(lcard);
+    }
+    out.child(table)
+}
+
+fn render_full_chars(
+    app: &YeduApp,
+    a: &FullBookAnalysis,
+    th: &YeduTheme,
+    cx: &mut Context<YeduApp>,
+) -> Div {
+    let total_chars = a.report.han_total.max(1) as f64;
+    let limit = app.book_chars_limit.max(250);
+    let mut table = card(th).flex().flex_col().child(
+        div()
+            .flex()
+            .items_center()
+            .px(px(16.0))
+            .py(px(10.0))
+            .bg(with_alpha(th.mantle, 0.72))
+            .border_b_1()
+            .border_color(th.hairline)
+            .text_size(px(11.0))
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(th.muted)
+            .child(div().w(px(52.0)).child("#"))
+            .child(div().flex_1().child("CHARACTER"))
+            .child(div().w(px(90.0)).text_right().child("COUNT"))
+            .child(div().w(px(64.0)).text_right().child("%"))
+            .child(div().w(px(72.0)).text_right().child("CUM %"))
+            .child(div().w(px(120.0)).pl(px(16.0)).child("STATUS")),
+    );
+
+    let mut cum = 0u64;
+    for (i, &(ch, count)) in a.report.char_freq.iter().take(limit).enumerate() {
+        cum += count as u64;
+        let pct = (count as f64 / total_chars) * 100.0;
+        let cum_pct = (cum as f64 / total_chars) * 100.0;
+        let known = a.knowledge.char(ch).is_known();
+        table = table.child(
+            div()
+                .flex()
+                .items_center()
+                .px(px(16.0))
+                .py(px(7.0))
+                .border_b_1()
+                .border_color(with_alpha(th.hairline, 0.45))
+                .child(
+                    div()
+                        .w(px(52.0))
+                        .text_size(px(12.0))
+                        .text_color(th.muted)
+                        .child(format!("{}", i + 1)),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .text_size(px(16.0))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(th.text)
+                        .child(ch.to_string()),
+                )
+                .child(
+                    div()
+                        .w(px(90.0))
+                        .text_right()
+                        .text_size(px(12.5))
+                        .text_color(th.subtext1)
+                        .child(fmt_int(count as u64)),
+                )
+                .child(
+                    div()
+                        .w(px(64.0))
+                        .text_right()
+                        .text_size(px(11.5))
+                        .text_color(th.muted)
+                        .child(format!("{pct:.2}%")),
+                )
+                .child(
+                    div()
+                        .w(px(72.0))
+                        .text_right()
+                        .text_size(px(11.5))
+                        .text_color(th.muted)
+                        .child(format!("{cum_pct:.1}%")),
+                )
+                .child(div().w(px(120.0)).pl(px(16.0)).child(if known {
+                    pill_badge("Known", th.green, th.green_ink, th.dark)
+                } else {
+                    pill_badge("Unknown", th.red, th.red_ink, th.dark)
+                })),
+        );
+    }
+
+    if a.report.char_freq.len() > limit {
+        let rem = a.report.char_freq.len() - limit;
+        table = table.child(
+            div().p(px(12.0)).flex().justify_center().child(
+                button(
+                    "bc-load-more",
+                    format!("Show more (+250 · {} remaining)", fmt_int(rem as u64)),
+                    None,
+                    ButtonVariant::Secondary,
+                    false,
+                    th,
+                )
+                .h(px(30.0))
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.book_chars_limit += 250;
+                    cx.notify();
+                })),
+            ),
+        );
+    }
+    table
+}
+
+fn render_full_sections(a: &FullBookAnalysis, th: &YeduTheme, cx: &mut Context<YeduApp>) -> Div {
+    let mut table = card(th).flex().flex_col().child(
+        div()
+            .flex()
+            .items_center()
+            .px(px(16.0))
+            .py(px(10.0))
+            .bg(with_alpha(th.mantle, 0.72))
+            .border_b_1()
+            .border_color(th.hairline)
+            .text_size(px(11.0))
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(th.muted)
+            .child(div().w(px(44.0)).child("INC"))
+            .child(div().w(px(48.0)).child("#"))
+            .child(div().flex_1().child("SECTION"))
+            .child(div().w(px(110.0)).text_right().child("CHARACTERS"))
+            .child(div().w(px(86.0)).text_right().child("OPEN")),
+    );
+
+    for (i, sec) in a.book.sections.iter().enumerate() {
+        let inc = a.included.get(i).copied().unwrap_or(true);
+        let chars: usize = sec.paragraphs.iter().map(|p| p.chars().count()).sum();
+        let label = if sec.label.trim().is_empty() {
+            format!("Section {}", i + 1)
+        } else {
+            sec.label.clone()
+        };
+
+        table = table.child(
+            div()
+                .flex()
+                .items_center()
+                .px(px(16.0))
+                .py(px(8.0))
+                .border_b_1()
+                .border_color(with_alpha(th.hairline, 0.45))
+                .child(
+                    div().w(px(44.0)).child(
+                        div()
+                            .id(("sec-inc", i))
+                            .w(px(20.0))
+                            .h(px(20.0))
+                            .rounded(px(5.0))
+                            .bg(if inc { th.mauve } else { th.surface0 })
+                            .border_1()
+                            .border_color(if inc { th.mauve } else { th.surface2 })
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .cursor(CursorStyle::PointingHand)
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.toggle_book_section(i, cx);
+                            }))
+                            .when(inc, |d| {
+                                d.child(icon(Icon::Check, 12.0, true, th.on_accent))
+                            }),
+                    ),
+                )
+                .child(
+                    div()
+                        .w(px(48.0))
+                        .text_size(px(12.0))
+                        .text_color(th.muted)
+                        .child(format!("{}", i + 1)),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .text_size(px(13.5))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(if inc { th.text } else { th.muted })
+                        .truncate()
+                        .child(label),
+                )
+                .child(
+                    div()
+                        .w(px(110.0))
+                        .text_right()
+                        .text_size(px(12.5))
+                        .text_color(th.subtext1)
+                        .child(fmt_int(chars as u64)),
+                )
+                .child(
+                    div().w(px(86.0)).flex().justify_end().child(
+                        button(
+                            ("sec-read", i),
+                            "Read",
+                            None,
+                            ButtonVariant::Ghost,
+                            false,
+                            th,
+                        )
+                        .h(px(26.0))
+                        .px(px(10.0))
+                        .text_size(px(12.0))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if let Some(b) = &mut this.store.open_book {
+                                b.current_chapter = i.min(b.chapters.len().saturating_sub(1));
+                            }
+                            this.navigate(Route::Reader, cx);
+                        })),
+                    ),
+                ),
+        );
+    }
+    table
+}
+
+fn render_name_suggestions(a: &FullBookAnalysis, th: &YeduTheme, cx: &mut Context<YeduApp>) -> Div {
+    if a.suggestions.is_empty() {
+        return card(th)
+            .p(px(28.0))
+            .text_size(px(13.5))
+            .text_color(th.subtext1)
+            .child("No split character names or custom book terms suggested for this book.");
+    }
+
+    let mut table = card(th).flex().flex_col().child(
+        div()
+            .flex()
+            .items_center()
+            .px(px(16.0))
+            .py(px(10.0))
+            .bg(with_alpha(th.mantle, 0.72))
+            .border_b_1()
+            .border_color(th.hairline)
+            .text_size(px(11.0))
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(th.muted)
+            .child(div().w(px(48.0)).child("#"))
+            .child(div().flex_1().child("SUGGESTED NAME / TERM"))
+            .child(div().w(px(100.0)).text_right().child("TOTAL"))
+            .child(div().w(px(100.0)).text_right().child("SPLIT"))
+            .child(div().w(px(130.0)).text_right().child("ACTION")),
+    );
+
+    for (i, cand) in a.suggestions.iter().take(80).enumerate() {
+        let word_add = cand.word.clone();
+        table = table.child(
+            div()
+                .flex()
+                .items_center()
+                .px(px(16.0))
+                .py(px(8.0))
+                .border_b_1()
+                .border_color(with_alpha(th.hairline, 0.45))
+                .child(
+                    div()
+                        .w(px(48.0))
+                        .text_size(px(12.0))
+                        .text_color(th.muted)
+                        .child(format!("{}", i + 1)),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .text_size(px(15.0))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(th.text)
+                        .child(cand.word.clone()),
+                )
+                .child(
+                    div()
+                        .w(px(100.0))
+                        .text_right()
+                        .text_size(px(12.5))
+                        .text_color(th.subtext1)
+                        .child(fmt_int(cand.occurrences as u64)),
+                )
+                .child(
+                    div()
+                        .w(px(100.0))
+                        .text_right()
+                        .text_size(px(12.5))
+                        .text_color(th.peach_ink)
+                        .child(fmt_int(cand.split_occurrences() as u64)),
+                )
+                .child(
+                    div().w(px(130.0)).flex().justify_end().child(
+                        button(
+                            ("add-name", i),
+                            "+ Add name",
+                            Some(Icon::User),
+                            ButtonVariant::Secondary,
+                            false,
+                            th,
+                        )
+                        .h(px(26.0))
+                        .px(px(10.0))
+                        .text_size(px(11.5))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.add_user_name(&word_add, cx);
+                        })),
+                    ),
+                ),
+        );
+    }
+
+    table
+}

@@ -1,0 +1,1120 @@
+//! Reader state: bookmarks & saved passages persistence, in-book folded search
+//! (`hanstat_reading_core::search`), word-status highlighting spans, and live
+//! reading session timer synced to `hanstat::reading_stats`.
+
+use crate::store::{ChapterBlock, ChapterView, OpenBook};
+use hanstat::anki::{Knowledge, Status};
+use hanstat::script::{self, Variant};
+use hanstat::segment::{Segmenter, SegmenterKind};
+use hanstat_reading_core::lan::SavedItem as LanSavedItem;
+use hanstat_reading_core::search::{MAX_HITS, find, norm_query};
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
+use std::collections::{HashMap, HashSet};
+use std::ops::Range;
+use std::sync::OnceLock;
+use std::time::Instant;
+
+/// How unknown/Anki words are highlighted inside the Reader page.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum WordHighlightMode {
+    #[default]
+    Off,
+    UnknownOnly,
+    ByAnkiStatus,
+}
+
+impl WordHighlightMode {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Off => "Off",
+            Self::UnknownOnly => "Unknown",
+            Self::ByAnkiStatus => "Anki status",
+        }
+    }
+}
+
+/// Active tab inside the slide-in Reader Contents drawer.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ContentsTab {
+    #[default]
+    Chapters,
+    Bookmarks,
+    Passages,
+}
+
+/// A saved bookmark or literary passage for a book (drop-in compatible with
+/// `%LOCALAPPDATA%\hanstat\saved-items\{book_id}.json` shared with Android LAN sync).
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct SavedItem {
+    #[serde(default)]
+    pub id: String,
+    pub chapter: usize,
+    pub chapter_label: String,
+    pub excerpt: String,
+    pub note: String,
+    pub created: u64,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct BookmarksStore {
+    pub bookmarks: HashMap<String, Vec<SavedItem>>,
+    pub passages: HashMap<String, Vec<SavedItem>>,
+}
+
+impl BookmarksStore {
+    fn legacy_gpui_path() -> std::path::PathBuf {
+        hanstat::models::app_dir().join("gpui-saved-items.json")
+    }
+
+    fn book_path(book_id: &str) -> std::path::PathBuf {
+        hanstat::models::app_dir()
+            .join("saved-items")
+            .join(format!("{book_id}.json"))
+    }
+
+    pub fn load() -> Self {
+        let mut store = Self::default();
+        let dir = hanstat::models::app_dir().join("saved-items");
+        if let Ok(entries) = std::fs::read_dir(&dir) {
+            for entry in entries.flatten() {
+                let p = entry.path();
+                if p.extension().and_then(|e| e.to_str()) != Some("json") {
+                    continue;
+                }
+                let Some(book_id) = p.file_stem().and_then(|s| s.to_str()) else {
+                    continue;
+                };
+                let items = hanstat::android_lan_core::saved::load_book(book_id);
+                for it in items {
+                    let is_passage = it.passage.is_some();
+                    let row = SavedItem {
+                        id: it.id,
+                        chapter: it.spine as usize,
+                        chapter_label: format!("Chapter {}", it.spine + 1),
+                        excerpt: it.passage.unwrap_or_default(),
+                        note: it.note,
+                        created: 0,
+                    };
+                    if is_passage {
+                        store
+                            .passages
+                            .entry(book_id.to_owned())
+                            .or_default()
+                            .push(row);
+                    } else {
+                        store
+                            .bookmarks
+                            .entry(book_id.to_owned())
+                            .or_default()
+                            .push(row);
+                    }
+                }
+            }
+        }
+        if let Ok(raw) = std::fs::read_to_string(Self::legacy_gpui_path())
+            && let Ok(old) = serde_json::from_str::<Self>(&raw)
+        {
+            for (bid, list) in old.bookmarks {
+                let target = store.bookmarks.entry(bid).or_default();
+                for it in list {
+                    if !target
+                        .iter()
+                        .any(|x| x.chapter == it.chapter && x.excerpt == it.excerpt)
+                    {
+                        target.push(it);
+                    }
+                }
+            }
+            for (bid, list) in old.passages {
+                let target = store.passages.entry(bid).or_default();
+                for it in list {
+                    if !target
+                        .iter()
+                        .any(|x| x.chapter == it.chapter && x.excerpt == it.excerpt)
+                    {
+                        target.push(it);
+                    }
+                }
+            }
+        }
+        store
+    }
+
+    pub fn save_book(&self, book_id: &str) {
+        let mut combined: Vec<LanSavedItem> = Vec::new();
+        if let Some(bms) = self.bookmarks.get(book_id) {
+            for b in bms {
+                combined.push(LanSavedItem {
+                    id: if b.id.is_empty() {
+                        format!("bm-{}-{}", b.chapter, b.created)
+                    } else {
+                        b.id.clone()
+                    },
+                    spine: b.chapter as u32,
+                    start: 0,
+                    end: 0,
+                    passage: None,
+                    note: if b.note.is_empty() {
+                        b.excerpt.clone()
+                    } else {
+                        b.note.clone()
+                    },
+                });
+            }
+        }
+        if let Some(ps) = self.passages.get(book_id) {
+            for p in ps {
+                combined.push(LanSavedItem {
+                    id: if p.id.is_empty() {
+                        format!("ps-{}-{}", p.chapter, p.created)
+                    } else {
+                        p.id.clone()
+                    },
+                    spine: p.chapter as u32,
+                    start: 0,
+                    end: 0,
+                    passage: Some(p.excerpt.clone()),
+                    note: p.note.clone(),
+                });
+            }
+        }
+        let path = Self::book_path(book_id);
+        if let Some(dir) = path.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        if let Ok(bytes) = serde_json::to_vec(&combined) {
+            let _ = hanstat::saver::write(&path, bytes);
+        }
+    }
+
+    pub fn is_bookmarked(&self, book_id: &str, chapter: usize) -> bool {
+        self.bookmarks
+            .get(book_id)
+            .is_some_and(|v| v.iter().any(|b| b.chapter == chapter))
+    }
+
+    pub fn toggle_bookmark(
+        &mut self,
+        book_id: &str,
+        chapter: usize,
+        label: String,
+        excerpt: String,
+    ) -> bool {
+        let list = self.bookmarks.entry(book_id.to_owned()).or_default();
+        if let Some(pos) = list.iter().position(|b| b.chapter == chapter) {
+            list.remove(pos);
+            self.save_book(book_id);
+            false
+        } else {
+            let now = crate::store::now_unix();
+            list.push(SavedItem {
+                id: format!("bm-{chapter}-{now}"),
+                chapter,
+                chapter_label: label,
+                excerpt,
+                note: String::new(),
+                created: now,
+            });
+            self.save_book(book_id);
+            true
+        }
+    }
+
+    pub fn add_passage(&mut self, book_id: &str, chapter: usize, label: String, excerpt: String) {
+        let now = crate::store::now_unix();
+        let list = self.passages.entry(book_id.to_owned()).or_default();
+        list.insert(
+            0,
+            SavedItem {
+                id: format!("ps-{chapter}-{now}"),
+                chapter,
+                chapter_label: label,
+                excerpt,
+                note: String::new(),
+                created: now,
+            },
+        );
+        self.save_book(book_id);
+    }
+
+    pub fn remove_passage(&mut self, book_id: &str, idx: usize) {
+        if let Some(list) = self.passages.get_mut(book_id)
+            && idx < list.len()
+        {
+            list.remove(idx);
+            self.save_book(book_id);
+        }
+    }
+}
+
+/// One in-book `Ctrl+F` search hit.
+#[derive(Clone, Debug)]
+pub struct SearchHit {
+    pub chapter: usize,
+    pub chapter_label: String,
+    #[allow(dead_code)]
+    pub para_idx: usize,
+    pub snippet: String,
+}
+
+/// Search across all chapters of `book` using Traditional↔Simplified folded matching.
+pub fn search_book(book: &OpenBook, query: &str) -> Vec<SearchHit> {
+    let q = norm_query(query);
+    if q.is_empty() {
+        return Vec::new();
+    }
+    let mut hits = Vec::new();
+    for (ci, ch) in book.chapters.iter().enumerate() {
+        for (pi, para) in ch.paragraphs.iter().enumerate() {
+            let chars: Vec<char> = para.chars().collect();
+            let found = find(&chars, &q, MAX_HITS.saturating_sub(hits.len()));
+            for r in found {
+                let s = (r.start as usize).saturating_sub(18);
+                let e = (r.end as usize + 24).min(chars.len());
+                let mut snippet: String = chars[s..e].iter().collect();
+                if s > 0 {
+                    snippet.insert(0, '…');
+                }
+                if e < chars.len() {
+                    snippet.push('…');
+                }
+                hits.push(SearchHit {
+                    chapter: ci,
+                    chapter_label: ch.label.clone(),
+                    para_idx: pi,
+                    snippet,
+                });
+                if hits.len() >= 200 {
+                    return hits;
+                }
+            }
+        }
+    }
+    hits
+}
+
+/// One word-status underline/mark inside a rendered paragraph.
+#[derive(Clone, Debug)]
+pub struct WordMark {
+    pub byte_range: Range<usize>,
+    pub status: Status,
+}
+
+fn reader_jieba() -> Option<&'static Segmenter> {
+    static SEG: OnceLock<Option<Segmenter>> = OnceLock::new();
+    SEG.get_or_init(|| Segmenter::new(SegmenterKind::Jieba, &[], Variant::Simplified).ok())
+        .as_ref()
+}
+
+/// Return the character length of the segmented book word starting at `byte_start` in `para`
+/// (0 if `byte_start` is not at the start of a real word). Used to offer unlisted/custom
+/// entries when a word in the book is not present in any installed dictionary.
+pub fn segmented_word_len_at(para: &str, byte_start: usize, korean: bool) -> usize {
+    let Some(slice) = para.get(byte_start..) else {
+        return 0;
+    };
+    let Some(first) = slice.chars().next() else {
+        return 0;
+    };
+    if korean {
+        let is_w = |c: char| hanstat::korean::is_syllable(c) || hanstat::chars::is_han(c);
+        if !is_w(first) {
+            return 0;
+        }
+        // Only treat as a whole book word when at the start of a Hangul/Hanja run.
+        if para[..byte_start].chars().next_back().is_some_and(is_w) {
+            return 0;
+        }
+        return slice.chars().take_while(|&c| is_w(c)).count();
+    }
+    if !hanstat::chars::is_han(first) {
+        return 0;
+    }
+    if let Some(seg) = reader_jieba() {
+        let base_ptr = para.as_ptr() as usize;
+        let toks = seg.cut_many(&[para]).into_iter().next().unwrap_or_default();
+        for t in toks {
+            let s0 = t.as_ptr() as usize - base_ptr;
+            if s0 == byte_start && t.chars().any(hanstat::chars::is_han) {
+                return t.chars().count();
+            }
+            if s0 > byte_start {
+                break;
+            }
+        }
+    }
+    1
+}
+
+type MarkCacheKey = (u64, usize, u8, bool, usize, usize);
+
+thread_local! {
+    static MARK_CACHE: std::cell::RefCell<HashMap<MarkCacheKey, Vec<WordMark>>> =
+        std::cell::RefCell::new(HashMap::new());
+}
+
+/// Clear the cached per-paragraph word marks (called when known words or user names change).
+pub fn invalidate_word_mark_cache() {
+    MARK_CACHE.with(|c| c.borrow_mut().clear());
+}
+
+/// Compute word-status highlights for `rendered_text` using real word segmentation
+/// (`hanstat::segment::Segmenter` Jieba for Chinese + token-joining up to 4 tokens for known
+/// compounds, eojeol scanning for Korean) and skipping user-dictionary names.
+/// Cached per paragraph in thread-local storage for instant 120 FPS rendering.
+pub fn compute_word_marks(
+    rendered_text: &str,
+    knowledge: &Knowledge,
+    user_names: &HashSet<String>,
+    mode: WordHighlightMode,
+    korean: bool,
+) -> Vec<WordMark> {
+    use std::hash::{Hash, Hasher};
+
+    if mode == WordHighlightMode::Off || rendered_text.is_empty() {
+        return Vec::new();
+    }
+
+    let mode_u8 = match mode {
+        WordHighlightMode::Off => 0u8,
+        WordHighlightMode::UnknownOnly => 1,
+        WordHighlightMode::ByAnkiStatus => 2,
+    };
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    rendered_text.hash(&mut h);
+    let key = (
+        h.finish(),
+        rendered_text.len(),
+        mode_u8,
+        korean,
+        knowledge.words.len(),
+        user_names.len(),
+    );
+
+    if let Some(hit) = MARK_CACHE.with(|c| c.borrow().get(&key).cloned()) {
+        return hit;
+    }
+
+    let is_name = |w: &str| -> bool {
+        if user_names.contains(w) {
+            return true;
+        }
+        if knowledge.fold && user_names.contains(&script::fold_t2s(w)) {
+            return true;
+        }
+        false
+    };
+
+    let should_show = |status: Status| -> bool {
+        match mode {
+            WordHighlightMode::Off => false,
+            WordHighlightMode::UnknownOnly => !status.is_known(),
+            WordHighlightMode::ByAnkiStatus => !matches!(status, Status::Mature | Status::Listed),
+        }
+    };
+
+    let mut out = Vec::new();
+
+    if korean {
+        // Segment Korean into contiguous Hangul/Hanja words.
+        let mut start: Option<usize> = None;
+        for (bi, ch) in rendered_text.char_indices() {
+            let is_w = hanstat::korean::is_syllable(ch) || hanstat::chars::is_han(ch);
+            if is_w {
+                if start.is_none() {
+                    start = Some(bi);
+                }
+            } else if let Some(s0) = start.take() {
+                let tok = &rendered_text[s0..bi];
+                if !is_name(tok) {
+                    let st = knowledge.word(tok);
+                    if should_show(st) {
+                        out.push(WordMark {
+                            byte_range: s0..bi,
+                            status: st,
+                        });
+                    }
+                }
+            }
+        }
+        if let Some(s0) = start {
+            let tok = &rendered_text[s0..];
+            if !is_name(tok) {
+                let st = knowledge.word(tok);
+                if should_show(st) {
+                    out.push(WordMark {
+                        byte_range: s0..rendered_text.len(),
+                        status: st,
+                    });
+                }
+            }
+        }
+    } else if let Some(seg) = reader_jieba() {
+        // Real Chinese word segmentation with Jieba, plus up to 4-token compound joining for
+        // known words & user-dict character names (matching `src/reader/words.rs`).
+        let base_ptr = rendered_text.as_ptr() as usize;
+        let toks = seg
+            .cut_many(&[rendered_text])
+            .into_iter()
+            .next()
+            .unwrap_or_default();
+        let spans: Vec<(usize, usize, &str)> = toks
+            .into_iter()
+            .map(|t| {
+                let s0 = t.as_ptr() as usize - base_ptr;
+                (s0, s0 + t.len(), t)
+            })
+            .collect();
+
+        let mut i = 0usize;
+        while i < spans.len() {
+            let (s0, mut e0, first_tok) = spans[i];
+            if !first_tok.chars().any(hanstat::chars::is_han) {
+                i += 1;
+                continue;
+            }
+            // Check if 2..=4 contiguous Han tokens form a known compound word or user-dict name.
+            let mut best_join: Option<(usize, usize, Option<Status>)> = None;
+            let mut joined = first_tok.to_owned();
+            let mut n = 1usize;
+            while n < 4 && i + n < spans.len() {
+                let (ns, ne, ntok) = spans[i + n];
+                if ns != e0 || !ntok.chars().any(hanstat::chars::is_han) {
+                    break;
+                }
+                joined.push_str(ntok);
+                e0 = ne;
+                n += 1;
+                if joined.chars().count() > 8 {
+                    break;
+                }
+                if is_name(&joined) {
+                    best_join = Some((n, e0, None));
+                } else {
+                    let st = knowledge.word(&joined);
+                    if st != Status::NotInAnki {
+                        best_join = Some((n, e0, Some(st)));
+                    }
+                }
+            }
+
+            if let Some((step, end_b, maybe_st)) = best_join {
+                if let Some(st) = maybe_st
+                    && should_show(st)
+                {
+                    out.push(WordMark {
+                        byte_range: s0..end_b,
+                        status: st,
+                    });
+                }
+                i += step;
+            } else {
+                if !is_name(first_tok) {
+                    let st = knowledge.word(first_tok);
+                    if should_show(st) {
+                        out.push(WordMark {
+                            byte_range: s0..spans[i].1,
+                            status: st,
+                        });
+                    }
+                }
+                i += 1;
+            }
+        }
+    }
+
+    MARK_CACHE.with(|c| {
+        let mut map = c.borrow_mut();
+        if map.len() > 256 {
+            map.clear();
+        }
+        map.insert(key, out.clone());
+    });
+    out
+}
+
+/// Live reading timer for the current GPUI Reader session.
+pub struct ReaderSessionTimer {
+    pub active_secs: f64,
+    pub chars_read: u64,
+    pub last_tick: Instant,
+    pub paused: bool,
+}
+
+impl ReaderSessionTimer {
+    pub fn new() -> Self {
+        Self {
+            active_secs: 0.0,
+            chars_read: 0,
+            last_tick: Instant::now(),
+            paused: false,
+        }
+    }
+
+    pub fn reset(&mut self) {
+        self.active_secs = 0.0;
+        self.chars_read = 0;
+        self.last_tick = Instant::now();
+        self.paused = false;
+    }
+
+    pub fn tick(&mut self, menus_open: bool, peeking: bool) {
+        let now = Instant::now();
+        let dt = now.duration_since(self.last_tick).as_secs_f64();
+        self.last_tick = now;
+        if !self.paused && !menus_open && !peeking && dt > 0.0 && dt < 10.0 {
+            self.active_secs += dt;
+        }
+    }
+
+    pub fn cpm(&self) -> Option<f64> {
+        if self.active_secs >= 20.0 && self.chars_read > 0 {
+            Some(self.chars_read as f64 / (self.active_secs / 60.0))
+        } else {
+            None
+        }
+    }
+}
+
+/// Customizable Reader bottom-bar statistics (mirrors `src/reader/mod.rs::BottomBarSettings`,
+/// stored inside `%LOCALAPPDATA%\hanstat\reader.json` under `"bottom_bar"`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct BottomBarConfig {
+    pub page_number: bool,
+    pub session_time: bool,
+    pub session_chars: bool,
+    pub session_speed: bool,
+    pub chapter_time_left: bool,
+    pub book_time_left: bool,
+    pub chapter_chars: bool,
+    pub book_chars: bool,
+    pub chapter_percent: bool,
+    pub book_percent: bool,
+    pub goal_bar: bool,
+}
+
+impl Default for BottomBarConfig {
+    fn default() -> Self {
+        Self {
+            page_number: true,
+            session_time: true,
+            session_chars: true,
+            session_speed: true,
+            chapter_time_left: true,
+            book_time_left: true,
+            chapter_chars: false,
+            book_chars: false,
+            chapter_percent: false,
+            book_percent: false,
+            goal_bar: true,
+        }
+    }
+}
+
+impl BottomBarConfig {
+    #[allow(dead_code)]
+    pub fn load() -> Self {
+        ReaderPrefs::load().bottom_bar
+    }
+
+    pub fn save(&self) {
+        let mut prefs = ReaderPrefs::load();
+        prefs.bottom_bar = *self;
+        prefs.save();
+    }
+}
+
+/// Drop-in representation of `%LOCALAPPDATA%\hanstat\reader.json`.
+/// Unknown fields (`tts`, `vn`, `words`, `positions`, `body_weights`, `quote_*`,
+/// etc.) are preserved round-trip so existing users never lose any Reader setting.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ReaderPrefs {
+    pub serif: Option<String>,
+    pub sans: Option<String>,
+    pub kai: Option<String>,
+    pub ko_serif: Option<String>,
+    pub ko_sans: Option<String>,
+    pub sans_default: bool,
+    pub size: f32,
+    pub line_spacing: f32,
+    pub paragraph_spacing: Option<f32>,
+    pub squeeze_punct: bool,
+    pub latin_gap: bool,
+    pub margins: f32,
+    pub page_width: Option<f32>,
+    pub page_height: Option<f32>,
+    pub spread: bool,
+    pub vertical: bool,
+    pub mouse_wheel: bool,
+    pub click_margins: bool,
+    pub bottom_bar: BottomBarConfig,
+    pub theme: String,
+    pub search_keep_open: bool,
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+impl Default for ReaderPrefs {
+    fn default() -> Self {
+        Self {
+            serif: None,
+            sans: None,
+            kai: None,
+            ko_serif: None,
+            ko_sans: None,
+            sans_default: false,
+            size: 20.0,
+            line_spacing: 1.75,
+            paragraph_spacing: None,
+            squeeze_punct: true,
+            latin_gap: true,
+            margins: 1.0,
+            page_width: None,
+            page_height: None,
+            spread: true,
+            vertical: false,
+            mouse_wheel: true,
+            click_margins: true,
+            bottom_bar: BottomBarConfig::default(),
+            theme: "catppuccin-mocha".to_owned(),
+            search_keep_open: false,
+            extra: Map::new(),
+        }
+    }
+}
+
+impl ReaderPrefs {
+    pub fn path() -> std::path::PathBuf {
+        hanstat::models::app_dir().join("reader.json")
+    }
+
+    pub fn load() -> Self {
+        let p = Self::path();
+        std::fs::read_to_string(&p)
+            .ok()
+            .and_then(|s| serde_json::from_str::<Self>(&s).ok())
+            .unwrap_or_default()
+    }
+
+    pub fn save(&self) {
+        let p = Self::path();
+        if let Some(dir) = p.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        if let Ok(json) = serde_json::to_string_pretty(self) {
+            let _ = std::fs::write(p, json);
+        }
+    }
+}
+
+/// One visual block placed on a single paginated Reader page.
+#[derive(Clone, Debug)]
+pub enum PageItem {
+    ChapterTitle(String),
+    Heading(String),
+    Rule,
+    Image {
+        path: String,
+        fit_page: bool,
+    },
+    Paragraph {
+        text: String,
+        para_idx: usize,
+        indent: bool,
+        uncounted: bool,
+        spoiler: bool,
+    },
+}
+
+/// One paginated page inside a chapter, with exact character counts for stats.
+#[derive(Clone, Debug)]
+pub struct PageSlice {
+    pub items: Vec<PageItem>,
+    pub chars_before: u64,
+    pub chars_on_page: u64,
+}
+
+/// Count Han characters (or Hangul syllables for Korean) in `s`.
+pub fn count_counted_chars(s: &str, korean: bool) -> u64 {
+    s.chars()
+        .filter(|&c| {
+            if korean {
+                hanstat::korean::is_syllable(c)
+            } else {
+                hanstat::chars::is_han(c)
+            }
+        })
+        .count() as u64
+}
+
+fn char_width_em(c: char) -> f32 {
+    if c.is_ascii() {
+        if c.is_ascii_uppercase() || matches!(c, 'm' | 'w' | 'M' | 'W') {
+            0.66
+        } else if matches!(c, 'i' | 'l' | '1' | '.' | ',' | ':' | ';' | '!' | ' ') {
+            0.34
+        } else {
+            0.54
+        }
+    } else {
+        1.02
+    }
+}
+
+fn estimate_wrapped_lines(text: &str, indent: bool, content_w: f32, font_size: f32) -> usize {
+    let max_em = (content_w / font_size.max(8.0)).max(8.0);
+    let mut lines = 1usize;
+    let mut cur_em = if indent { 2.04 } else { 0.0 };
+    for ch in text.chars() {
+        if ch == '\n' {
+            lines += 1;
+            cur_em = 0.0;
+            continue;
+        }
+        let w = char_width_em(ch);
+        if cur_em + w > max_em && cur_em > 0.0 {
+            lines += 1;
+            cur_em = w;
+        } else {
+            cur_em += w;
+        }
+    }
+    lines
+}
+
+/// Split `text` so the first slice fits within `max_lines` wrapped lines.
+fn split_paragraph_for_lines(
+    text: &str,
+    indent: bool,
+    max_lines: usize,
+    content_w: f32,
+    font_size: f32,
+) -> (String, String) {
+    if max_lines == 0 {
+        return (String::new(), text.to_owned());
+    }
+    let max_em = (content_w / font_size.max(8.0)).max(8.0);
+    let mut lines = 1usize;
+    let mut cur_em = if indent { 2.04 } else { 0.0 };
+    let mut split_byte = text.len();
+
+    for (bi, ch) in text.char_indices() {
+        if ch == '\n' {
+            lines += 1;
+            cur_em = 0.0;
+            if lines > max_lines {
+                split_byte = bi;
+                break;
+            }
+            continue;
+        }
+        let w = char_width_em(ch);
+        if cur_em + w > max_em && cur_em > 0.0 {
+            lines += 1;
+            cur_em = w;
+            if lines > max_lines {
+                split_byte = bi;
+                break;
+            }
+        } else {
+            cur_em += w;
+        }
+    }
+
+    if split_byte == text.len() {
+        return (text.to_owned(), String::new());
+    }
+    if split_byte == 0 {
+        // Take at least one character so pagination always makes progress.
+        let first_end = text
+            .char_indices()
+            .nth(1)
+            .map(|(i, _)| i)
+            .unwrap_or(text.len());
+        return (text[..first_end].to_owned(), text[first_end..].to_owned());
+    }
+    (
+        text[..split_byte].to_owned(),
+        text[split_byte..].trim_start_matches('\n').to_owned(),
+    )
+}
+
+/// Paginate a chapter into pages sized cleanly to `(content_w, content_h)` so
+/// every page fills the full viewport height without vertical scrollbars.
+pub fn paginate_chapter(
+    chapter: &ChapterView,
+    korean: bool,
+    content_w: f32,
+    content_h: f32,
+    font_size: f32,
+    line_height_mult: f32,
+) -> Vec<PageSlice> {
+    let line_h = (font_size * line_height_mult).max(16.0);
+    let para_gap = (font_size * 0.65).clamp(10.0, 20.0);
+    let usable_h = content_h.max(line_h * 4.0);
+    let usable_w = content_w.max(220.0);
+
+    let mut pages: Vec<PageSlice> = Vec::new();
+    let mut cur_items: Vec<PageItem> = Vec::new();
+    let mut cur_h = 0.0_f32;
+    let mut cur_chars = 0u64;
+    let mut total_before = 0u64;
+
+    let flush_page = |pages: &mut Vec<PageSlice>,
+                      cur_items: &mut Vec<PageItem>,
+                      cur_h: &mut f32,
+                      cur_chars: &mut u64,
+                      total_before: &mut u64| {
+        if !cur_items.is_empty() {
+            pages.push(PageSlice {
+                items: std::mem::take(cur_items),
+                chars_before: *total_before,
+                chars_on_page: *cur_chars,
+            });
+            *total_before += *cur_chars;
+            *cur_chars = 0;
+            *cur_h = 0.0;
+        }
+    };
+
+    // Chapter title header on page 1
+    if !chapter.label.trim().is_empty() {
+        let title_h = font_size + 26.0;
+        cur_items.push(PageItem::ChapterTitle(chapter.label.clone()));
+        cur_h += title_h + para_gap;
+    }
+
+    for blk in &chapter.blocks {
+        match blk {
+            ChapterBlock::Rule => {
+                let rh = 20.0;
+                if !cur_items.is_empty() && cur_h + rh > usable_h {
+                    flush_page(
+                        &mut pages,
+                        &mut cur_items,
+                        &mut cur_h,
+                        &mut cur_chars,
+                        &mut total_before,
+                    );
+                }
+                cur_items.push(PageItem::Rule);
+                cur_h += rh + para_gap;
+            }
+            ChapterBlock::Heading { text } => {
+                let lines = estimate_wrapped_lines(text, false, usable_w, font_size + 3.0);
+                let hh = lines as f32 * (font_size + 3.0) * 1.35 + 14.0;
+                if !cur_items.is_empty() && cur_h + hh + line_h * 2.0 > usable_h {
+                    flush_page(
+                        &mut pages,
+                        &mut cur_items,
+                        &mut cur_h,
+                        &mut cur_chars,
+                        &mut total_before,
+                    );
+                }
+                cur_items.push(PageItem::Heading(text.clone()));
+                cur_h += hh + para_gap;
+            }
+            ChapterBlock::Image { path, fit_page } => {
+                let img_h = if *fit_page {
+                    (usable_h * 0.82).min(540.0)
+                } else {
+                    (usable_h * 0.55).min(380.0)
+                };
+                if !cur_items.is_empty() && cur_h + img_h > usable_h {
+                    flush_page(
+                        &mut pages,
+                        &mut cur_items,
+                        &mut cur_h,
+                        &mut cur_chars,
+                        &mut total_before,
+                    );
+                }
+                cur_items.push(PageItem::Image {
+                    path: path.clone(),
+                    fit_page: *fit_page,
+                });
+                cur_h += img_h + para_gap;
+            }
+            ChapterBlock::Paragraph {
+                text,
+                para_idx,
+                uncounted,
+                spoiler,
+            } => {
+                if *spoiler {
+                    let sh = 42.0;
+                    if !cur_items.is_empty() && cur_h + sh > usable_h {
+                        flush_page(
+                            &mut pages,
+                            &mut cur_items,
+                            &mut cur_h,
+                            &mut cur_chars,
+                            &mut total_before,
+                        );
+                    }
+                    cur_items.push(PageItem::Paragraph {
+                        text: text.clone(),
+                        para_idx: *para_idx,
+                        indent: false,
+                        uncounted: *uncounted,
+                        spoiler: true,
+                    });
+                    cur_h += sh + para_gap;
+                    continue;
+                }
+
+                let mut remaining = text.clone();
+                let mut indent = true;
+                while !remaining.is_empty() {
+                    let lines_needed =
+                        estimate_wrapped_lines(&remaining, indent, usable_w, font_size);
+                    let needed_h = lines_needed as f32 * line_h;
+                    if cur_h + needed_h <= usable_h {
+                        if !*uncounted {
+                            cur_chars += count_counted_chars(&remaining, korean);
+                        }
+                        cur_items.push(PageItem::Paragraph {
+                            text: remaining,
+                            para_idx: *para_idx,
+                            indent,
+                            uncounted: *uncounted,
+                            spoiler: false,
+                        });
+                        cur_h += needed_h + para_gap;
+                        break;
+                    }
+
+                    let avail_h = usable_h - cur_h;
+                    let avail_lines = (avail_h / line_h).floor() as usize;
+                    if avail_lines >= 2 {
+                        let (head, tail) = split_paragraph_for_lines(
+                            &remaining,
+                            indent,
+                            avail_lines,
+                            usable_w,
+                            font_size,
+                        );
+                        if !head.is_empty() {
+                            if !*uncounted {
+                                cur_chars += count_counted_chars(&head, korean);
+                            }
+                            cur_items.push(PageItem::Paragraph {
+                                text: head,
+                                para_idx: *para_idx,
+                                indent,
+                                uncounted: *uncounted,
+                                spoiler: false,
+                            });
+                            flush_page(
+                                &mut pages,
+                                &mut cur_items,
+                                &mut cur_h,
+                                &mut cur_chars,
+                                &mut total_before,
+                            );
+                            remaining = tail;
+                            indent = false;
+                            continue;
+                        }
+                    }
+
+                    if !cur_items.is_empty() {
+                        flush_page(
+                            &mut pages,
+                            &mut cur_items,
+                            &mut cur_h,
+                            &mut cur_chars,
+                            &mut total_before,
+                        );
+                    } else {
+                        // Safety: single page can't fit full paragraph, take max lines for full page
+                        let full_lines = (usable_h / line_h).floor().max(1.0) as usize;
+                        let (head, tail) = split_paragraph_for_lines(
+                            &remaining, indent, full_lines, usable_w, font_size,
+                        );
+                        if !*uncounted {
+                            cur_chars += count_counted_chars(&head, korean);
+                        }
+                        cur_items.push(PageItem::Paragraph {
+                            text: head,
+                            para_idx: *para_idx,
+                            indent,
+                            uncounted: *uncounted,
+                            spoiler: false,
+                        });
+                        flush_page(
+                            &mut pages,
+                            &mut cur_items,
+                            &mut cur_h,
+                            &mut cur_chars,
+                            &mut total_before,
+                        );
+                        remaining = tail;
+                        indent = false;
+                    }
+                }
+            }
+        }
+    }
+
+    flush_page(
+        &mut pages,
+        &mut cur_items,
+        &mut cur_h,
+        &mut cur_chars,
+        &mut total_before,
+    );
+
+    if pages.is_empty() {
+        pages.push(PageSlice {
+            items: vec![PageItem::ChapterTitle(chapter.label.clone())],
+            chars_before: 0,
+            chars_on_page: 0,
+        });
+    }
+    pages
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn paginator_splits_long_chapter_into_multiple_pages() {
+        let paras: Vec<String> = (0..30)
+            .map(|i| format!("第{i}段：暑假前的日子一眨眼就过去了，我们在教室领取成绩单。"))
+            .collect();
+        let blocks: Vec<ChapterBlock> = paras
+            .iter()
+            .enumerate()
+            .map(|(i, p)| ChapterBlock::Paragraph {
+                text: p.clone(),
+                para_idx: i,
+                uncounted: false,
+                spoiler: false,
+            })
+            .collect();
+        let ch = ChapterView {
+            label: "Chapter 1".to_owned(),
+            paragraphs: paras,
+            blocks,
+            char_count: 800,
+        };
+        let pages = paginate_chapter(&ch, false, 640.0, 560.0, 20.0, 1.75);
+        assert!(
+            pages.len() >= 2,
+            "expected multiple pages, got {}",
+            pages.len()
+        );
+        let total_counted: u64 = pages.iter().map(|p| p.chars_on_page).sum();
+        assert!(total_counted > 400);
+        // chars_before must be strictly monotonically increasing
+        for w in pages.windows(2) {
+            assert_eq!(w[1].chars_before, w[0].chars_before + w[0].chars_on_page);
+        }
+    }
+}

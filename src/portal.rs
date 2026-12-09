@@ -10,7 +10,7 @@ use std::path::Path;
 /// Whether `path` is such a grant: the name must be kept as it is, and no
 /// other file can be saved beside it. (A folder grant, .../doc/ID/folder, has
 /// its files one level deeper and is an ordinary folder.)
-pub(crate) fn single_file(path: &Path) -> bool {
+pub fn single_file(path: &Path) -> bool {
     cfg!(target_os = "linux") && is_grant(path)
 }
 
@@ -24,9 +24,12 @@ fn is_grant(path: &Path) -> bool {
 }
 
 /// A saved file as the user knows it: a grant's folder means nothing to them.
-pub(crate) fn shown(path: &Path) -> String {
+pub fn shown(path: &Path) -> String {
     if single_file(path) {
-        crate::file_name(path)
+        path.file_name()
+            .and_then(|n| n.to_str())
+            .map(str::to_owned)
+            .unwrap_or_else(|| path.display().to_string())
     } else {
         path.display().to_string()
     }

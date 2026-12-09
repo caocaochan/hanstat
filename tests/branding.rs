@@ -8,8 +8,6 @@ use std::path::{Path, PathBuf};
 /// and the text. Identifiers such as `hanstat-cli`, `hanstat.exe` or
 /// `urn:hanstat:…` need no entry (see [`is_word`]).
 const ALLOWED: &[(&str, &str)] = &[
-    // The app's name for eframe, which names folders after it.
-    ("src/main.rs", "hanstat"),
     // The app folders.
     ("src/models.rs", "hanstat"),
     ("src/books.rs", "hanstat"),
@@ -17,19 +15,23 @@ const ALLOWED: &[(&str, &str)] = &[
     ("src/gpu.rs", "hanstat"),
     // The tag on cards made from the popup, and the field of a test.
     ("src/anki_connect.rs", "hanstat"),
-    ("src/reader/anki.rs", "hanstat"),
-    ("src/reader/anki.rs", "{document-title} | hanstat"),
-    ("src/reader/anki.rs", "通往夏天的隧道 | hanstat"),
+    ("src/desktop/dict_popup.rs", "hanstat"),
     // What the cache and the stored secrets are found by.
     ("src/cache.rs", "hanstat analysis"),
     ("src/secret.rs", "hanstat"),
     ("src/secret.rs", "hanstat test secret"),
-    ("src/duchinese/worker.rs", "hanstat duchinese session"),
-    ("src/duchinese/worker.rs", "hanstat: DuChinese"),
-    ("src/duchinese/worker.rs", "hanstat: DuChinese session"),
-    ("src/jjwxc/worker.rs", "hanstat jjwxc session"),
-    ("src/jjwxc/worker.rs", "hanstat: JJWXC"),
-    ("src/jjwxc/worker.rs", "hanstat: JJWXC session"),
+    (
+        "src/desktop/catalogues_backend.rs",
+        "hanstat duchinese session",
+    ),
+    ("src/desktop/catalogues_backend.rs", "hanstat: DuChinese"),
+    (
+        "src/desktop/catalogues_backend.rs",
+        "hanstat: DuChinese session",
+    ),
+    ("src/desktop/tts_engine.rs", "hanstat azure speech key"),
+    ("src/desktop/tts_engine.rs", "hanstat: Azure Speech"),
+    ("src/desktop/tts_engine.rs", "hanstat: Azure Speech key"),
     ("src/reader/tts/key.rs", "hanstat azure speech key"),
     ("src/reader/tts/key.rs", "hanstat: Azure Speech"),
     ("src/reader/tts/key.rs", "hanstat: Azure Speech key"),

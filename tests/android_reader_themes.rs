@@ -1,6 +1,6 @@
 //! The Android reader's built-in themes (`ReaderAppearance.kt` `ReaderTheme`)
-//! must be the desktop's (`src/reader/theme.rs` `THEMES`): same ids, names,
-//! light/dark flag, order and colours. Both files are read as text.
+//! must be the desktop's (`src/desktop/theme.rs` `READER_THEMES`): same ids,
+//! names, light/dark flag, order and colours. Both files are read as text.
 
 use std::path::Path;
 
@@ -38,7 +38,7 @@ fn hexes(text: &str, at: usize) -> Vec<String> {
 
 /// Entries written as `<marker>"Name"?, "id", bool,` (Android) or `theme("id", "Name", bool,` (desktop).
 fn desktop() -> Vec<Entry> {
-    let text = read("src/reader/theme.rs");
+    let text = read("src/desktop/theme.rs");
     let mut out = Vec::new();
     for (at, _) in text.match_indices("    theme(\"") {
         let line = &text[at..text[at..].find('\n').map_or(text.len(), |n| at + n)];

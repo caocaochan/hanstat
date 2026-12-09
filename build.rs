@@ -33,30 +33,18 @@ fn icon() {
 /// here, including a file added later, is part of the fingerprint.
 const NOT_ANALYSIS: &[&str] = &[
     "src/main.rs",
-    "src/android_sync_preview.rs",
+    "src/desktop",
     "src/lib.rs",
     "src/bin",
     "src/history.rs",
     "src/books.rs",
     "src/book_cache.rs",
-    "src/book_transfer.rs",
     "src/history",
     "src/profile.rs",
     "src/plan.rs",
     "src/plan",
     "src/series.rs",
-    "src/charts.rs",
-    "src/library_stats.rs",
-    "src/library_reading.rs",
-    "src/home.rs",
-    "src/chapter_lengths.rs",
     "src/library_columns.rs",
-    "src/library_books.rs",
-    "src/book_series.rs",
-    "src/png_report.rs",
-    "src/raster.rs",
-    "src/read_books.rs",
-    "src/read_words.rs",
     "src/style.rs",
     "src/style_scale.rs",
     // Versioned by `seg_llm::method()` in the cache key, so prompt/parser
@@ -70,26 +58,17 @@ const NOT_ANALYSIS: &[&str] = &[
     "src/models.rs",
     "src/update.rs",
     "src/saver.rs",
-    "src/palette.rs",
-    "src/mascot.rs",
     "src/portal.rs",
     "src/settings.rs",
-    "src/shortcuts.rs",
     "src/search.rs",
-    "src/whats_new.rs",
     "src/reader",
-    "src/icons.rs",
     "src/reading_stats.rs",
     "src/dict",
     "src/duchinese",
     "src/jjwxc",
-    "src/duru.rs",
+    "src/duru_core.rs",
+    "src/slow_chinese",
     "src/secret.rs",
-    "src/startup.rs",
-    "src/window_frame.rs",
-    "src/navigation.rs",
-    "src/navigation",
-    "src/popup_info.rs",
     // LAN sync with the Android app: moves settings, books and marks, counts nothing.
     "src/android_lan",
 ];
@@ -226,13 +205,12 @@ fn analysis_fingerprint() {
     );
 }
 
-/// What `reader::tree::build` reads a chapter's text with.
+/// What `hanstat_reading_core::tree::build` reads a chapter's text with.
 const READER_TEXT_SOURCES: &[&str] = &[
-    "src/reader/tree.rs",
-    "src/reader/markup.rs",
-    "src/reader/css.rs",
-    "src/reader/style.rs",
-    "src/reader/epub.rs",
+    "crates/reading-core/src/tree.rs",
+    "crates/reading-core/src/css.rs",
+    "crates/reading-core/src/style.rs",
+    "crates/reading-core/src/epub.rs",
 ];
 
 /// Sources and data outside the analysis fingerprint that still change a

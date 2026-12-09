@@ -1,6 +1,6 @@
 //! The WebView JJWXC's pages run in: sign-in (Shumei device checks, signed
 //! requests, captchas) and VIP chapters (decrypted by the page's scripts)
-//! need JJWXC's own JavaScript. eframe owns this process's event loop, so
+//! need JJWXC's own JavaScript. GPUI owns this process's event loop, so
 //! the WebView lives in a helper process, this same exe started with
 //! `--jjwxc-web <profile folder>`: a hidden window holding a WebView, shown
 //! only when JJWXC asks for something the app can't do natively. On Windows

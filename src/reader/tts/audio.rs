@@ -20,7 +20,7 @@ pub fn decode_mp3(bytes: Vec<u8>) -> Result<(Vec<f32>, u32), String> {
 }
 
 /// Decode MP3 bytes into `out` (reusing its allocation), returning the sample rate.
-pub(super) fn decode_mp3_into(bytes: Vec<u8>, out: &mut Vec<f32>) -> Result<u32, String> {
+pub fn decode_mp3_into(bytes: Vec<u8>, out: &mut Vec<f32>) -> Result<u32, String> {
     use symphonia::core::codecs::audio::AudioDecoderOptions;
     use symphonia::core::errors::Error;
     use symphonia::core::formats::probe::Hint;
@@ -90,7 +90,7 @@ pub fn resample(input: &[f32], from: u32, to: u32) -> Vec<f32> {
 }
 
 /// Resample `input` from `from` Hz to `to` Hz into `out` (reusing its allocation).
-pub(super) fn resample_into(input: &[f32], from: u32, to: u32, out: &mut Vec<f32>) {
+pub fn resample_into(input: &[f32], from: u32, to: u32, out: &mut Vec<f32>) {
     out.clear();
     if from == to || input.is_empty() {
         out.extend_from_slice(input);
@@ -110,7 +110,7 @@ pub(super) fn resample_into(input: &[f32], from: u32, to: u32, out: &mut Vec<f32
 }
 
 /// Owned [`resample`]: returns `input` without copying when `from == to` or empty.
-pub(super) fn resample_owned(input: Vec<f32>, from: u32, to: u32) -> Vec<f32> {
+pub fn resample_owned(input: Vec<f32>, from: u32, to: u32) -> Vec<f32> {
     if from == to || input.is_empty() {
         return input;
     }
@@ -144,7 +144,7 @@ pub fn stretch(input: &[f32], rate: u32, speed: f32) -> Vec<f32> {
 
 /// Owned [`stretch`]: returns `input` without copying when `speed` is ~1.0 or
 /// the clip is too short to stretch.
-pub(super) fn stretch_owned(input: Vec<f32>, rate: u32, speed: f32) -> Vec<f32> {
+pub fn stretch_owned(input: Vec<f32>, rate: u32, speed: f32) -> Vec<f32> {
     let n = stretch_window(rate);
     if stretch_noop(input.len(), n, speed) {
         return input;

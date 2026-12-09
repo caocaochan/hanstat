@@ -15,7 +15,7 @@ use std::time::Duration;
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(7);
 const EXCHANGE_TIMEOUT: Duration = Duration::from_secs(90);
 
-pub(crate) enum ServerEvent {
+pub enum ServerEvent {
     NeedSnapshot {
         peer: PairedPeer,
         reply: mpsc::Sender<SessionInput>,
@@ -38,7 +38,7 @@ pub(crate) enum ServerEvent {
     Status(String),
 }
 
-pub(crate) struct PersistentServer {
+pub struct PersistentServer {
     pub port: u16,
     pub events: mpsc::Receiver<ServerEvent>,
     stop: Arc<AtomicBool>,
@@ -50,7 +50,7 @@ impl PersistentServer {
     pub fn start(
         identity: DesktopIdentity,
         peers: Arc<Mutex<PeerStore>>,
-        ctx: eframe::egui::Context,
+        repaint: crate::Repaint,
     ) -> Result<Self, String> {
         let listener = TcpListener::bind((Ipv4Addr::UNSPECIFIED, lan::DEFAULT_PERSISTENT_PORT))
             .or_else(|_| TcpListener::bind((Ipv4Addr::UNSPECIFIED, 0)))
@@ -83,7 +83,7 @@ impl PersistentServer {
                                 &peers_worker,
                                 &mut seen_nonces,
                                 &tx,
-                                &ctx,
+                                &repaint,
                             );
                         }
                         Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
@@ -132,7 +132,7 @@ fn handle_connection(
     peers: &Arc<Mutex<PeerStore>>,
     seen_nonces: &mut BTreeMap<String, u64>,
     tx: &mpsc::Sender<ServerEvent>,
-    ctx: &eframe::egui::Context,
+    repaint: &crate::Repaint,
 ) -> io::Result<()> {
     socket.set_nonblocking(false)?;
     socket.set_read_timeout(Some(HANDSHAKE_TIMEOUT))?;
@@ -161,7 +161,7 @@ fn handle_connection(
         }
         PeerAuth::Forget(peer_id) => {
             let _ = tx.send(ServerEvent::RemoteForget { peer_id });
-            ctx.request_repaint();
+            repaint();
             let _ = transport::write_frame(
                 &mut stream,
                 &Manifest {
@@ -189,7 +189,7 @@ fn handle_connection(
     {
         return Ok(());
     }
-    ctx.request_repaint();
+    repaint();
     let input = snap_rx
         .recv_timeout(Duration::from_secs(15))
         .map_err(|_| io::Error::other("Desktop busy."))?;
@@ -206,7 +206,7 @@ fn handle_connection(
                 offered,
                 reply: plan_tx.clone(),
             });
-            ctx.request_repaint();
+            repaint();
         }
         Event::Applying(applied) => {
             let _ = tx.send(ServerEvent::Applying {
@@ -215,7 +215,7 @@ fn handle_connection(
                 applied,
                 reply: receipt_tx.clone(),
             });
-            ctx.request_repaint();
+            repaint();
         }
         Event::Connected | Event::Paired(_) | Event::Done => {}
         Event::Error(err) => {
@@ -223,14 +223,14 @@ fn handle_connection(
                 "{}: {err}",
                 peer_for_report.name
             )));
-            ctx.request_repaint();
+            repaint();
         }
     };
 
     let result = transport::exchange(&mut stream, input, plan_rx, receipt_rx, &report);
     if result.is_ok() {
         let _ = tx.send(ServerEvent::Status(format!("Synced with {}", peer.name)));
-        ctx.request_repaint();
+        repaint();
     }
     result
 }

@@ -1,3 +1,13 @@
+extern crate self as hanstat;
+
+/// Toolkit-agnostic wakeup callback passed to background workers.
+pub type Repaint = std::sync::Arc<dyn Fn() + Send + Sync>;
+
+/// No-op wakeup callback (for tests or polled UIs).
+pub fn noop_repaint() -> Repaint {
+    std::sync::Arc::new(|| {})
+}
+
 pub mod analyze;
 pub mod anki;
 pub mod anki_connect;
@@ -14,19 +24,116 @@ pub mod history;
 pub mod known;
 pub mod korean;
 pub use hanstat_analysis::lexicon;
+pub mod library_columns;
 pub mod llm;
 pub mod models;
 pub mod plan;
+pub mod portal;
 pub mod profile;
+pub mod reading_stats;
 pub mod saver;
 pub use hanstat_reading_core::script;
 pub mod search;
+pub mod secret;
 pub mod seg_llm;
 pub mod segment;
 pub mod series;
 pub mod settings;
 pub mod style;
+pub mod style_scale;
 pub mod update;
+
+/// Pure-Rust DuChinese API, data model, EPUB builder, and record store.
+pub mod duchinese_core {
+    #[path = "../duchinese/api.rs"]
+    pub mod api;
+    #[path = "../duchinese/data.rs"]
+    pub mod data;
+    #[path = "../duchinese/epub.rs"]
+    pub mod epub;
+    #[path = "../duchinese/store.rs"]
+    pub mod store;
+
+    /// `2026-11-20…` as seconds since the Unix epoch (that day's UTC midnight).
+    pub fn date_secs(date: &str) -> Option<u64> {
+        let d = date.get(..10)?;
+        let mut it = d.split('-');
+        let y: i64 = it.next()?.parse().ok()?;
+        let m: i64 = it.next()?.parse().ok()?;
+        let day: i64 = it.next()?.parse().ok()?;
+        if !(1..=12).contains(&m) || !(1..=31).contains(&day) {
+            return None;
+        }
+        let days = crate::reading_stats::days_from_civil(y, m, day);
+        u64::try_from(days * 86_400).ok()
+    }
+
+    #[cfg(test)]
+    mod tests {
+        #[test]
+        fn dates() {
+            assert_eq!(super::date_secs("1970-01-02T00:00:00Z"), Some(86_400));
+            assert_eq!(super::date_secs("2026-11-20"), Some(1_795_132_800));
+            assert_eq!(super::date_secs("soon"), None);
+        }
+    }
+}
+
+/// Pure-Rust JJWXC client, VIP font decoder, EPUB 3 builder, store, and WebView helper.
+#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+pub mod jjwxc_core {
+    #[path = "../jjwxc/client.rs"]
+    pub mod client;
+    #[path = "../jjwxc/epub.rs"]
+    pub mod epub;
+    #[path = "../jjwxc/font.rs"]
+    pub mod font;
+    #[path = "../jjwxc/store.rs"]
+    pub mod store;
+    #[path = "../jjwxc/web.rs"]
+    pub mod web;
+    #[cfg(target_os = "linux")]
+    #[path = "../jjwxc/web_gtk.rs"]
+    pub mod web_gtk;
+}
+
+/// Pure-Rust Slow Chinese archive scraper, timing verifier, and EPUB 3 + SMIL builder.
+#[path = "slow_chinese/core.rs"]
+pub mod slow_chinese_core;
+
+/// Pure-Rust 두루책방 (Duru) catalogue & SHA-256 verified downloader.
+pub mod duru_core;
+
+/// Pure-Rust Read Aloud core: Azure REST, encrypted key, local GPU Qwen3-TTS,
+/// Ogg Opus codec, and WSOLA pitch-preserving audio output.
+pub mod tts_core {
+    #[path = "../reader/tts/audio.rs"]
+    pub mod audio;
+    #[path = "../reader/tts/azure.rs"]
+    pub mod azure;
+    #[path = "../reader/tts/key.rs"]
+    pub mod key;
+    #[path = "../reader/tts/local.rs"]
+    pub mod local;
+    #[path = "../reader/tts/opus.rs"]
+    pub mod opus;
+}
+
+/// Pure-Rust Android LAN sync protocol (TLS 1.3, mDNS, peers, revisions, saved items).
+pub mod android_lan_core {
+    #[path = "../android_lan/mdns.rs"]
+    pub mod mdns;
+    #[path = "../android_lan/peers.rs"]
+    pub mod peers;
+    #[path = "../android_lan/revisions.rs"]
+    pub mod revisions;
+    #[path = "../android_lan/saved.rs"]
+    pub mod saved;
+    #[path = "../android_lan/server.rs"]
+    pub mod server;
+    #[path = "../android_lan/transport.rs"]
+    pub mod transport;
+}
 
 /// Read a user dictionary: one word per line; anything after the first
 /// whitespace (jieba-style frequency/tag) is ignored; `#` starts a comment.

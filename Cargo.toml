@@ -1,6 +1,6 @@
 [package]
 name = "hanstat"
-version = "2026.1209.5"
+version = "2026.1209.6"
 edition = "2024"
 description = "Reading and vocabulary analysis for Chinese and Korean EPUB and TXT files"
 license = "MIT OR Apache-2.0"
@@ -27,12 +27,11 @@ aho-corasick = "1.1.5"
 chardetng = "1.0.0"
 # Reader read-aloud (src/reader/tts): sound output and MP3 decoding.
 cpal = "0.18.2"
-eframe = { version = "0.37.0", features = ["persistence"] }
 ego-tree = "0.11"
-egui_extras = { version = "0.37.0", features = ["datepicker", "serde"] }
 encoding_rs = "0.8.44"
 flate2 = { version = "1.1.11", default-features = false, features = ["zlib-rs"] }
 getrandom = "0.4.3"
+gpui = "0.2.2"
 hanstat-analysis = { path = "crates/analysis" }
 hanstat-reading-core = { path = "crates/reading-core" }
 if-addrs = { version = "0.15.0", features = ["link-local"] }

@@ -21,12 +21,12 @@ const TRANSFER_TIMEOUT: Duration = Duration::from_secs(90);
 const REVIEW_TIMEOUT: Duration = Duration::from_secs(240);
 
 #[derive(Clone)]
-pub(super) struct LocalOffer {
+pub struct LocalOffer {
     pub offer: Offer,
     pub path: PathBuf,
 }
 
-pub(super) struct AppliedTransfer {
+pub struct AppliedTransfer {
     pub plan: TransferPlan,
     pub files: Vec<crate::books::Imported>,
     pub phone: Receipt,
@@ -39,14 +39,14 @@ pub(super) struct AppliedTransfer {
     pub sessions: Vec<SyncSession>,
 }
 
-pub(super) struct PendingPeer {
+pub struct PendingPeer {
     pub id: String,
     pub name: String,
     pub secret: String,
     pub addr: String,
 }
 
-pub(super) enum Event {
+pub enum Event {
     Connected,
     Paired(PendingPeer),
     Review {
@@ -58,7 +58,7 @@ pub(super) enum Event {
     Error(String),
 }
 
-pub(super) struct SessionInput {
+pub struct SessionInput {
     pub offers: Vec<LocalOffer>,
     pub settings: PortableSettings,
     pub sessions: Vec<SyncSession>,
@@ -67,7 +67,7 @@ pub(super) struct SessionInput {
     pub grant: Option<PairingGrant>,
 }
 
-pub(super) struct Pairing {
+pub struct Pairing {
     pub qr: QrCode,
     pub code: String,
     pub expires: Instant,
@@ -94,7 +94,7 @@ impl Drop for Pairing {
     }
 }
 
-pub(super) fn addresses() -> Vec<(String, Ipv4Addr)> {
+pub fn addresses() -> Vec<(String, Ipv4Addr)> {
     let mut list: Vec<(String, Ipv4Addr)> = if_addrs::get_if_addrs()
         .unwrap_or_default()
         .into_iter()
@@ -120,7 +120,7 @@ impl Pairing {
         sessions: Vec<SyncSession>,
         shelf: BTreeMap<String, PathBuf>,
         books_dir: PathBuf,
-        ctx: eframe::egui::Context,
+        repaint: crate::Repaint,
     ) -> Result<Self, String> {
         let listener =
             TcpListener::bind((ip, 0)).map_err(|e| format!("Cannot listen on {ip}: {e}"))?;
@@ -151,7 +151,7 @@ impl Pairing {
             .spawn(move || {
                 let report = |event| {
                     if send.send(event).is_ok() {
-                        ctx.request_repaint();
+                        repaint();
                     }
                 };
                 let result = (|| {
@@ -222,7 +222,7 @@ impl Pairing {
     }
 }
 
-pub(super) type Tls = rustls::StreamOwned<rustls::ServerConnection, TcpStream>;
+pub type Tls = rustls::StreamOwned<rustls::ServerConnection, TcpStream>;
 
 fn authenticate(
     listener: TcpListener,
@@ -283,7 +283,7 @@ fn authenticate(
     ))
 }
 
-pub(super) fn exchange(
+pub fn exchange(
     stream: &mut Tls,
     input: SessionInput,
     approved: mpsc::Receiver<TransferPlan>,
@@ -705,7 +705,7 @@ fn copy_exact(reader: &mut impl Read, writer: &mut impl Write, bytes: u64) -> io
     Ok(())
 }
 
-pub(super) fn read_frame<T: DeserializeOwned>(input: &mut impl Read) -> io::Result<T> {
+pub fn read_frame<T: DeserializeOwned>(input: &mut impl Read) -> io::Result<T> {
     let mut size = [0; 4];
     input.read_exact(&mut size)?;
     let size = u32::from_be_bytes(size) as usize;
@@ -717,7 +717,7 @@ pub(super) fn read_frame<T: DeserializeOwned>(input: &mut impl Read) -> io::Resu
     serde_json::from_slice(&bytes).map_err(io::Error::other)
 }
 
-pub(super) fn write_frame(output: &mut impl Write, value: &impl Serialize) -> io::Result<()> {
+pub fn write_frame(output: &mut impl Write, value: &impl Serialize) -> io::Result<()> {
     let bytes = serde_json::to_vec(value)?;
     if bytes.len() > lan::MAX_FRAME {
         return Err(io::Error::other("Sync message exceeds the transfer limit."));
@@ -727,7 +727,7 @@ pub(super) fn write_frame(output: &mut impl Write, value: &impl Serialize) -> io
     output.flush()
 }
 
-pub(super) fn hex(bytes: &[u8]) -> String {
+pub fn hex(bytes: &[u8]) -> String {
     use std::fmt::Write as _;
     let mut text = String::with_capacity(bytes.len() * 2);
     for byte in bytes {
@@ -914,7 +914,7 @@ mod tests {
             desktop_sessions.clone(),
             BTreeMap::from([(desktop_id.clone(), desktop_book)]),
             books_dir.clone(),
-            eframe::egui::Context::default(),
+            crate::noop_repaint(),
         )
         .unwrap();
 

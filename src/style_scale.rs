@@ -9,12 +9,12 @@
 
 /// A logistic curve fitted to a set of ratings.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) struct StyleScale {
+pub struct StyleScale {
     center: f32,
     /// Model points per unit of log-odds.
     spread: f32,
     /// How many ratings it was fitted to.
-    pub(crate) books: usize,
+    pub books: usize,
 }
 
 /// Log-odds of 95%: the 95th percentile sits this many spreads above the median.
@@ -28,7 +28,7 @@ const MIN_SPREAD: f32 = 1e-3;
 
 impl StyleScale {
     /// Fitted to `scores` (any order). With none, every rating is 50%.
-    pub(crate) fn fit(scores: impl IntoIterator<Item = f32>) -> StyleScale {
+    pub fn fit(scores: impl IntoIterator<Item = f32>) -> StyleScale {
         let mut v: Vec<f32> = scores.into_iter().filter(|x| x.is_finite()).collect();
         v.sort_by(f32::total_cmp);
         let n = v.len();
@@ -55,18 +55,18 @@ impl StyleScale {
     }
 
     /// `score` as a percentage of the scale, 0–100.
-    pub(crate) fn share(&self, score: f32) -> f32 {
+    pub fn share(&self, score: f32) -> f32 {
         100.0 / (1.0 + (-(score - self.center) / self.spread).exp())
     }
 
     /// "47.3%".
-    pub(crate) fn pct(&self, score: f32) -> String {
+    pub fn pct(&self, score: f32) -> String {
         format!("{:.1}%", self.share(score))
     }
 
     /// What a rating's hover says: the model's own number, which is kept and
     /// counted, and what the percentage is measured against.
-    pub(crate) fn hover(&self, score: f32) -> String {
+    pub fn hover(&self, score: f32) -> String {
         format!(
             "The model's rating: {score:.2} on its scale of 1 (plain) to 9 (near classical Chinese); typical {:.2}. \
              It counts toward the difficulty with the weight set in Settings.\n\

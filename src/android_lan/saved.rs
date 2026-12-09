@@ -10,7 +10,7 @@ fn book_path(book_id: &str) -> PathBuf {
         .join(format!("{book_id}.json"))
 }
 
-pub(crate) fn load_book(book_id: &str) -> Vec<SavedItem> {
+pub fn load_book(book_id: &str) -> Vec<SavedItem> {
     if !lan::is_book_id(book_id) {
         return Vec::new();
     }
@@ -19,7 +19,7 @@ pub(crate) fn load_book(book_id: &str) -> Vec<SavedItem> {
 
 /// Merge `incoming` items into `existing` idempotently (matching by `id` or
 /// identical `(spine, start, end, passage)`). Returns whether `existing` changed.
-pub(super) fn merge_into(existing: &mut Vec<SavedItem>, incoming: &[SavedItem]) -> bool {
+pub fn merge_into(existing: &mut Vec<SavedItem>, incoming: &[SavedItem]) -> bool {
     let mut changed = false;
     for item in incoming {
         if let Some(prev) = existing.iter_mut().find(|cur| {
@@ -41,7 +41,7 @@ pub(super) fn merge_into(existing: &mut Vec<SavedItem>, incoming: &[SavedItem]) 
     changed
 }
 
-pub(crate) fn merge_book(book_id: &str, incoming: &[SavedItem]) -> Result<bool, String> {
+pub fn merge_book(book_id: &str, incoming: &[SavedItem]) -> Result<bool, String> {
     if !lan::is_book_id(book_id) {
         return Err("Invalid book identifier for saved items.".into());
     }
