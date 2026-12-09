@@ -1,5 +1,19 @@
 # Changelog
 
+## [2026.12.09.05] - 2026-12-09
+
+### Added
+
+- **Visual Novel mode, extended EPUB styling, custom themes, fonts and Quote Export parity on Android.** The Android reader now supports:
+  - **Extended EPUB CSS & internal links:** block backgrounds, borders and rounded corners, automatic dark-mode colour contrast flipping, underlines, strikethroughs, emphasis dots, superscript/subscript, tate-chu-yoko (`text-combine-upright`), page breaks, and tappable internal `<a href>` links with a back-jump banner.
+  - **Continuous layout sliders, 17-colour custom themes & downloadable/user fonts:** continuous font size, line spacing, paragraph spacing (including **Book default**), horizontal/vertical margins and max line width sliders; 17-colour custom theme editor (page, text, muted, accent, vocabulary highlight colours and more); custom user font imports and additional bundled/downloadable CJK fonts.
+  - **Visual Novel mode:** sentence-by-sentence or paragraph slides with dialogue grouping, context lines, optional typewriter reveal, scene illustrations, backlog drawer, and tap-to-reveal translation pills.
+  - **Quote Export upgrades:** 17-theme palette picker, separate quote and title font selection, and optional author, chapter and date metadata on exported quote cards.
+
+### Fixed
+
+- **DuChinese translation spoilers are now properly blurred on Android.** Unrevealed translation lines in the Android reader now render with the same smooth Gaussian-feathered word-blob blur as the desktop reader (drawing no real text while hidden, and blocking highlights, long-press selection and accessibility text until tapped), instead of faint readable text behind a translucent box.
+
 ## [2026.12.09.04] - 2026-12-09
 
 ### Added
