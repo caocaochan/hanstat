@@ -8,8 +8,10 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -325,31 +327,212 @@ internal fun ReaderSessionStats(
     chapter: Int,
     total: Int,
     bookTotals: BookReadingTotals,
+    korean: Boolean = false,
+    listenSeconds: Int = 0,
+    listenChars: Int = 0,
+    audioSeconds: Double = 0.0,
+    audioChars: Int = 0,
+    todaySummary: TodayReadingSummary = TodayReadingSummary(),
+    languageTotals: LanguageReadingTotals = LanguageReadingTotals(),
+    trackerSettings: ReadingTrackerSettings = ReadingTrackerSettings(),
+    bottomBarSettings: ReaderBottomBarSettings = ReaderBottomBarSettings(),
+    timerPaused: Boolean = false,
+    onTogglePause: () -> Unit = {},
+    onDiscardSession: () -> Unit = {},
+    onUpdateTrackerSettings: ((ReadingTrackerSettings) -> ReadingTrackerSettings) -> Unit = {},
+    onUpdateBottomBarSettings: ((ReaderBottomBarSettings) -> ReaderBottomBarSettings) -> Unit = {},
 ) {
-    val numberFormat = java.text.NumberFormat.getIntegerInstance()
-    val formatDuration: (Int) -> String = { s ->
-        when {
-            s < 60 -> "${s}s"
-            s < 3600 -> "${s / 60}m ${s % 60}s"
-            else -> "${s / 3600}h ${(s % 3600) / 60}m"
+    val p = LocalYedu.current
+    val nf = java.text.NumberFormat.getIntegerInstance()
+    val unit = if (korean) "syllables" else "chars"
+    val unitShort = if (korean) "syl/m" else "ch/m"
+    val speedAudio = trackerSettings.speedAudio
+    val goalListening = trackerSettings.goalListening
+    var confirmDiscard by rememberSaveable { mutableStateOf(false) }
+    var showSettings by rememberSaveable { mutableStateOf(false) }
+
+    SectionHeading("Reading statistics", if (showSettings) "Done" else "Settings") { showSettings = !showSettings }
+
+    // Manual pause / resume & discard controls
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        FilterChip(
+            selected = !timerPaused,
+            onClick = onTogglePause,
+            label = { Text(if (timerPaused) "Resume timer" else "Pause timer") },
+        )
+        if (seconds > 0 || chars > 0 || listenSeconds > 0 || audioChars > 0) {
+            TextButton(onClick = { confirmDiscard = true }) { Text("Discard session") }
         }
     }
-    SectionHeading("Reading session")
-    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-        Metric(formatDuration(seconds), "Time reading", Modifier.weight(1f))
-        Metric(numberFormat.format(chars), "Characters", Modifier.weight(1f))
-        Metric(pages.toString(), "Page turns", Modifier.weight(1f))
+
+    // Live summary rows: This session / Today / This book / All books
+    val sessionEffSecs = if (goalListening) seconds + listenSeconds else seconds
+    val sessionEffChars = if (goalListening) chars + listenChars else chars
+    val sessionSpeed = if (speedAudio) {
+        computeSpeedCpm(chars + audioChars, seconds.toDouble() + audioSeconds)
+    } else {
+        computeSpeedCpm(chars, seconds.toDouble())
     }
-    if (seconds >= 15 && chars > 0) {
-        val cpm = ((chars.toDouble() * 60.0) / seconds).toInt()
-        Text("Session speed · ${numberFormat.format(cpm)} chars/min", color = LocalYedu.current.muted)
-    }
-    if (bookTotals.seconds > 0 || bookTotals.chars > 0) {
-        SectionHeading("This book")
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            Metric(formatDuration(bookTotals.seconds), "Total time", Modifier.weight(1f))
-            Metric(numberFormat.format(bookTotals.chars), "Total chars", Modifier.weight(1f))
+    val sessionReadOnlySpeed = computeSpeedCpm(chars, seconds.toDouble())
+    val sessionAudioOnlySpeed = computeSpeedCpm(audioChars, audioSeconds)
+    val anyListening = listenSeconds > 0 || todaySummary.listenSecondsToday > 0 ||
+        bookTotals.listenSeconds > 0 || languageTotals.listenSeconds > 0
+
+    StatsTableRow(
+        label = "This session",
+        time = formatReadingDuration(sessionEffSecs),
+        chars = nf.format(sessionEffChars),
+        speed = sessionSpeed?.let { "${nf.format(it)} $unitShort" } ?: "—",
+        speedSplit = if (speedAudio && sessionReadOnlySpeed != null && sessionAudioOnlySpeed != null) {
+            "Read ${nf.format(sessionReadOnlySpeed)} · Audio ${nf.format(sessionAudioOnlySpeed)}"
+        } else null,
+        listening = if (anyListening && listenSeconds > 0) formatReadingDuration(listenSeconds) else null,
+    )
+    HorizontalDivider(color = p.border.copy(alpha = 0.4f))
+    val todayEffSecs = todaySummary.effectiveSeconds(goalListening)
+    val todayEffChars = todaySummary.effectiveChars(goalListening)
+    StatsTableRow(
+        label = "Today",
+        time = formatReadingDuration(todayEffSecs),
+        chars = nf.format(todayEffChars),
+        speed = todaySummary.speedCpm(speedAudio)?.let { "${nf.format(it)} $unitShort" } ?: "—",
+        listening = if (anyListening && todaySummary.listenSecondsToday > 0) formatReadingDuration(todaySummary.listenSecondsToday) else null,
+    )
+    HorizontalDivider(color = p.border.copy(alpha = 0.4f))
+    StatsTableRow(
+        label = "This book",
+        time = formatReadingDuration(bookTotals.effectiveSeconds(goalListening)),
+        chars = nf.format(bookTotals.effectiveChars(goalListening)),
+        speed = bookTotals.speedCpm(speedAudio)?.let { "${nf.format(it)} $unitShort" } ?: "—",
+        listening = if (anyListening && bookTotals.listenSeconds > 0) formatReadingDuration(bookTotals.listenSeconds) else null,
+    )
+    HorizontalDivider(color = p.border.copy(alpha = 0.4f))
+    StatsTableRow(
+        label = if (korean) "All Korean books" else "All Chinese books",
+        time = formatReadingDuration(languageTotals.effectiveSeconds(goalListening)),
+        chars = nf.format(languageTotals.effectiveChars(goalListening)),
+        speed = languageTotals.speedCpm(speedAudio)?.let { "${nf.format(it)} $unitShort" } ?: "—",
+        listening = if (anyListening && languageTotals.listenSeconds > 0) formatReadingDuration(languageTotals.listenSeconds) else null,
+    )
+
+    // Today's goal progress & streaks
+    val hasTimeGoal = trackerSettings.dailyGoalMinutes > 0
+    val hasCharGoal = trackerSettings.dailyGoalChars > 0
+    if (hasTimeGoal || hasCharGoal) {
+        val timeProg = if (hasTimeGoal) (todayEffSecs.toFloat() / (trackerSettings.dailyGoalMinutes * 60f)).coerceIn(0f, 1f) else 0f
+        val charProg = if (hasCharGoal) (todayEffChars.toFloat() / trackerSettings.dailyGoalChars.toFloat()).coerceIn(0f, 1f) else 0f
+        val progress = maxOf(timeProg, charProg)
+        val goalDesc = buildList {
+            if (hasTimeGoal) add("${todayEffSecs / 60} / ${trackerSettings.dailyGoalMinutes} min")
+            if (hasCharGoal) add("${nf.format(todayEffChars)} / ${nf.format(trackerSettings.dailyGoalChars)} $unit")
+        }.joinToString(" · ")
+        Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                Text("Daily goal · $goalDesc", style = MaterialTheme.typography.labelSmall, color = p.muted)
+                val streak = if (todaySummary.longestStreakDays > todaySummary.streakDays) {
+                    "${todaySummary.streakDays}d streak (best ${todaySummary.longestStreakDays}d)"
+                } else {
+                    "${todaySummary.streakDays}d streak"
+                }
+                Text(streak, style = MaterialTheme.typography.labelSmall, color = p.tealText)
+            }
+            ProgressLine(progress, p.teal, Modifier.fillMaxWidth())
         }
     }
-    Text("Chapter ${chapter + 1} of $total", color = LocalYedu.current.muted)
+
+    // Measured speed & book metadata
+    val measured = languageTotals.measuredCpm30d
+    val manual = trackerSettings.manualCpm(korean)
+    val speedNote = when {
+        manual > 0 -> "Reading time estimates use manual speed (${nf.format(manual)} $unitShort)."
+        measured != null -> "30-day measured speed: ${nf.format(measured)} $unitShort${if (speedAudio) " (including read aloud)" else ""}."
+        else -> "Chapter ${chapter + 1} of $total · $pages page turns this session."
+    }
+    Text(speedNote, style = MaterialTheme.typography.bodySmall, color = p.muted)
+    if (bookTotals.firstDayEpoch != null) {
+        val started = java.time.LocalDate.ofEpochDay(bookTotals.firstDayEpoch).toString()
+        Text(
+            "Book started $started · ${bookTotals.daysRead} ${if (bookTotals.daysRead == 1) "day" else "days"} read · Chapter ${chapter + 1} of $total",
+            style = MaterialTheme.typography.bodySmall,
+            color = p.muted,
+        )
+    }
+
+    if (showSettings) {
+        SectionHeading("Reading speed & timer")
+        AnalysisCheckRow(
+            "Include read aloud in reading speed",
+            "Add each completed read-aloud sentence's characters and audio length at playback speed",
+            trackerSettings.speedAudio,
+        ) { on -> onUpdateTrackerSettings { it.copy(speedAudio = on) } }
+        AnalysisCheckRow(
+            "Count listening (read aloud) as reading time",
+            "Include Read Aloud time toward your daily goal and totals",
+            trackerSettings.goalListening,
+        ) { on -> onUpdateTrackerSettings { it.copy(goalListening = on) } }
+        AnalysisCheckRow(
+            "Start timer when a book opens",
+            "When off, start timing manually from this panel",
+            trackerSettings.autoStartTimer,
+        ) { on -> onUpdateTrackerSettings { it.copy(autoStartTimer = on) } }
+
+        SectionHeading("Bottom bar items")
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            FilterChip(bottomBarSettings.pageNumber, { onUpdateBottomBarSettings { it.copy(pageNumber = !it.pageNumber) } }, { Text("Page number") })
+            FilterChip(bottomBarSettings.goalBar, { onUpdateBottomBarSettings { it.copy(goalBar = !it.goalBar) } }, { Text("Goal hairline") })
+            FilterChip(bottomBarSettings.sessionTime, { onUpdateBottomBarSettings { it.copy(sessionTime = !it.sessionTime) } }, { Text("Session time") })
+            FilterChip(bottomBarSettings.sessionChars, { onUpdateBottomBarSettings { it.copy(sessionChars = !it.sessionChars) } }, { Text("Session chars") })
+            FilterChip(bottomBarSettings.sessionSpeed, { onUpdateBottomBarSettings { it.copy(sessionSpeed = !it.sessionSpeed) } }, { Text("Session speed") })
+            FilterChip(bottomBarSettings.chapterTimeLeft, { onUpdateBottomBarSettings { it.copy(chapterTimeLeft = !it.chapterTimeLeft) } }, { Text("Chapter time left") })
+            FilterChip(bottomBarSettings.bookTimeLeft, { onUpdateBottomBarSettings { it.copy(bookTimeLeft = !it.bookTimeLeft) } }, { Text("Book time left") })
+            FilterChip(bottomBarSettings.chapterChars, { onUpdateBottomBarSettings { it.copy(chapterChars = !it.chapterChars) } }, { Text("Chapter chars") })
+            FilterChip(bottomBarSettings.bookChars, { onUpdateBottomBarSettings { it.copy(bookChars = !it.bookChars) } }, { Text("Book chars") })
+            FilterChip(bottomBarSettings.chapterPercent, { onUpdateBottomBarSettings { it.copy(chapterPercent = !it.chapterPercent) } }, { Text("Chapter %") })
+            FilterChip(bottomBarSettings.bookPercent, { onUpdateBottomBarSettings { it.copy(bookPercent = !it.bookPercent) } }, { Text("Book %") })
+        }
+    }
+
+    if (confirmDiscard) {
+        AlertDialog(
+            onDismissRequest = { confirmDiscard = false },
+            title = { Text("Discard this session?") },
+            text = { Text("Removes this session's reading time, characters, and listening stats from Today and this book.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmDiscard = false
+                    onDiscardSession()
+                }) { Text("Discard") }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmDiscard = false }) { Text("Cancel") }
+            },
+        )
+    }
+}
+
+@Composable
+private fun StatsTableRow(
+    label: String,
+    time: String,
+    chars: String,
+    speed: String,
+    speedSplit: String? = null,
+    listening: String? = null,
+) {
+    val p = LocalYedu.current
+    Column(Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(label, Modifier.weight(1.3f), style = MaterialTheme.typography.labelLarge)
+            Text(time, Modifier.weight(0.9f), style = MaterialTheme.typography.bodySmall)
+            Text(chars, Modifier.weight(0.9f), style = MaterialTheme.typography.bodySmall)
+            Text(speed, Modifier.weight(1.0f), style = MaterialTheme.typography.bodySmall, color = p.accentText)
+        }
+        if (speedSplit != null || listening != null) {
+            val sub = listOfNotNull(
+                speedSplit,
+                listening?.let { "Listened $it" },
+            ).joinToString(" · ")
+            Text(sub, style = MaterialTheme.typography.labelSmall, color = p.muted)
+        }
+    }
 }

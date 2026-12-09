@@ -55,7 +55,7 @@ import kotlin.math.roundToInt
 internal enum class SettingsGroup(val title: String, val detail: String) {
     Reader("Reader", "Default text size, layout, page colours and fullscreen controls"),
     Dictionary("Dictionaries", "Import, enable and order Yomitan dictionaries"),
-    Goals("Reading goal", "Daily reading time"),
+    Goals("Reading goal & speed", "Daily goals, reading speed, listening and timer"),
     Mascot("Mascot", "Design, switching at random and night look"),
     Analysis("Analysis options", "Chinese segmenter (LTP), Korean morphology (Kiwi)"),
     Voices("Read-aloud voices", "Azure Speech, offline .hbook, and device TTS"),
@@ -72,6 +72,10 @@ internal fun SettingsDetail(
     onDefaultVertical: (Boolean) -> Unit,
     goal: Int,
     onGoal: (Int) -> Unit,
+    trackerSettings: ReadingTrackerSettings = ReadingTrackerSettings(dailyGoalMinutes = goal),
+    onUpdateTrackerSettings: ((ReadingTrackerSettings) -> ReadingTrackerSettings) -> Unit = {},
+    loadLanguageTotals: suspend (Boolean) -> LanguageReadingTotals = { LanguageReadingTotals() },
+    onResetAllStats: () -> Unit = {},
     shortcuts: ReaderKeymap,
     onShortcuts: (ReaderKeymap) -> Unit,
     dictionaries: List<InstalledDictionary>,
@@ -79,9 +83,8 @@ internal fun SettingsDetail(
     onToggleDictionary: (String, Boolean) -> Unit,
     onMoveDictionary: (String, Int) -> Unit,
     onRemoveDictionary: (String) -> Unit,
-    popupShowCounts: Boolean,
-    popupShowLookups: Boolean,
-    onPopupInfo: (Boolean, Boolean) -> Unit,
+    popupSettings: PopupSettings,
+    onUpdatePopupSettings: ((PopupSettings) -> PopupSettings) -> Unit,
     readAloudConfig: ReadAloudConfig,
     azureVoices: List<AzureVoiceInfo>,
     onUpdateReadAloud: ((ReadAloudConfig) -> ReadAloudConfig) -> Unit,
@@ -111,38 +114,33 @@ internal fun SettingsDetail(
             SettingsGroup.Dictionary -> {
                 DictionarySettings(
                     dictionaries = dictionaries,
+                    collapsedDictIds = popupSettings.collapsedDictIds,
                     onImport = onImportDictionary,
                     onToggle = onToggleDictionary,
+                    onToggleCollapsed = { id, collapsed ->
+                        onUpdatePopupSettings { current ->
+                            val next = if (collapsed) current.collapsedDictIds + id else current.collapsedDictIds - id
+                            current.copy(collapsedDictIds = next)
+                        }
+                    },
                     onMove = onMoveDictionary,
                     onRemove = onRemoveDictionary,
                 )
-                SectionHeading("Popup header")
-                AnalysisCheckRow(
-                    "Show how often books use the word",
-                    "\"12× in this book · 340× in 25 books\", from the Library's analysis",
-                    popupShowCounts,
-                ) { onPopupInfo(it, popupShowLookups) }
-                AnalysisCheckRow(
-                    "Show how often you looked it up",
-                    "Lookups are still recorded for Vocabulary → Looked up",
-                    popupShowLookups,
-                ) { onPopupInfo(popupShowCounts, it) }
+                PopupDictionarySettingsSection(
+                    settings = popupSettings,
+                    dictionaries = dictionaries,
+                    onUpdate = onUpdatePopupSettings,
+                )
             }
             SettingsGroup.Goals -> {
-                val options = listOf(15, 25, 30, 45, 60)
-                AnalysisChoices("Minutes per day", options.map(Int::toString), goal.toString()) { onGoal(it.toInt()) }
-                val prefs = androidx.compose.ui.platform.LocalContext.current.getSharedPreferences("reader", android.content.Context.MODE_PRIVATE)
-                var goalSound by rememberSaveable { mutableStateOf(prefs.getBoolean("goal_sound", true)) }
-                AnalysisCheckRow("Play a sound when the goal is met", "While reading, once a day", goalSound) {
-                    goalSound = it
-                    prefs.edit().putBoolean("goal_sound", it).apply()
-                }
-                var goalGlow by rememberSaveable { mutableStateOf(prefs.getBoolean("goal_glow", true)) }
-                AnalysisCheckRow("Glow round the screen when it's met", "A rainbow round the edge for a few seconds", goalGlow) {
-                    goalGlow = it
-                    prefs.edit().putBoolean("goal_glow", it).apply()
-                }
-                if (goalSound) GoalClipSettings()
+                ReadingGoalAndSpeedSettings(
+                    goal = goal,
+                    onGoal = onGoal,
+                    settings = trackerSettings,
+                    onUpdate = onUpdateTrackerSettings,
+                    loadLanguageTotals = loadLanguageTotals,
+                    onResetAllStats = onResetAllStats,
+                )
             }
             SettingsGroup.Analysis -> AnalysisSettings(ltpState, ltpSizeBytes, onDownloadLtp, kiwiState, kiwiSizeBytes, kiwiUnpackedBytes, onDownloadKiwi)
             SettingsGroup.Voices -> VoiceSettingsScreen(
@@ -232,6 +230,185 @@ private fun ReaderDefaultSettings(
 }
 
 @Composable
+private fun ReadingGoalAndSpeedSettings(
+    goal: Int,
+    onGoal: (Int) -> Unit,
+    settings: ReadingTrackerSettings,
+    onUpdate: ((ReadingTrackerSettings) -> ReadingTrackerSettings) -> Unit,
+    loadLanguageTotals: suspend (Boolean) -> LanguageReadingTotals,
+    onResetAllStats: () -> Unit,
+) {
+    val p = LocalYedu.current
+    val nf = remember { java.text.NumberFormat.getIntegerInstance() }
+    val prefs = LocalContext.current.getSharedPreferences("reader", android.content.Context.MODE_PRIVATE)
+    var customMinText by rememberSaveable(settings.dailyGoalMinutes) { mutableStateOf(settings.dailyGoalMinutes.toString()) }
+    var customCharText by rememberSaveable(settings.dailyGoalChars) { mutableStateOf(settings.dailyGoalChars.toString()) }
+    var zhCpmText by rememberSaveable(settings.manualChineseCpm) { mutableStateOf(if (settings.manualChineseCpm > 0) settings.manualChineseCpm.toString() else "") }
+    var koCpmText by rememberSaveable(settings.manualKoreanCpm) { mutableStateOf(if (settings.manualKoreanCpm > 0) settings.manualKoreanCpm.toString() else "") }
+    var confirmReset by rememberSaveable { mutableStateOf(false) }
+
+    var measuredZh by remember { mutableStateOf<Int?>(null) }
+    var measuredKo by remember { mutableStateOf<Int?>(null) }
+    LaunchedEffect(settings.speedAudio, settings.dayStartHour) {
+        measuredZh = loadLanguageTotals(false).measuredCpm30d
+        measuredKo = loadLanguageTotals(true).measuredCpm30d
+    }
+
+    SectionHeading("Daily reading goal")
+    val minutePresets = listOf(0, 15, 25, 30, 45, 60)
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        minutePresets.forEach { m ->
+            androidx.compose.material3.FilterChip(
+                selected = settings.dailyGoalMinutes == m,
+                onClick = {
+                    onGoal(m)
+                    onUpdate { it.copy(dailyGoalMinutes = m) }
+                },
+                label = { Text(if (m == 0) "Off" else "$m min") },
+            )
+        }
+    }
+    OutlinedTextField(
+        value = customMinText,
+        onValueChange = { raw ->
+            customMinText = raw.filter(Char::isDigit).take(3)
+            val parsed = customMinText.toIntOrNull()?.coerceIn(0, 600)
+            if (parsed != null) {
+                onGoal(parsed)
+                onUpdate { it.copy(dailyGoalMinutes = parsed) }
+            }
+        },
+        label = { Text("Minutes per day (0 = off, up to 600)") },
+        singleLine = true,
+        modifier = Modifier.fillMaxWidth(),
+    )
+
+    val charPresets = listOf(0, 2000, 5000, 10000, 20000)
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        charPresets.forEach { c ->
+            androidx.compose.material3.FilterChip(
+                selected = settings.dailyGoalChars == c,
+                onClick = { onUpdate { it.copy(dailyGoalChars = c) } },
+                label = { Text(if (c == 0) "Chars: Off" else "${nf.format(c)} ch") },
+            )
+        }
+    }
+    OutlinedTextField(
+        value = customCharText,
+        onValueChange = { raw ->
+            customCharText = raw.filter(Char::isDigit).take(6)
+            val parsed = customCharText.toIntOrNull()?.coerceIn(0, 200_000)
+            if (parsed != null) onUpdate { it.copy(dailyGoalChars = parsed) }
+        },
+        label = { Text("Characters / syllables per day (0 = off)") },
+        singleLine = true,
+        modifier = Modifier.fillMaxWidth(),
+    )
+
+    var goalSound by rememberSaveable { mutableStateOf(prefs.getBoolean("goal_sound", true)) }
+    AnalysisCheckRow("Play a sound when the goal is met", "While reading, once a day", goalSound) {
+        goalSound = it
+        prefs.edit().putBoolean("goal_sound", it).apply()
+    }
+    var goalGlow by rememberSaveable { mutableStateOf(prefs.getBoolean("goal_glow", true)) }
+    AnalysisCheckRow("Glow round the screen when it's met", "A rainbow round the edge for a few seconds", goalGlow) {
+        goalGlow = it
+        prefs.edit().putBoolean("goal_glow", it).apply()
+    }
+    if (goalSound) GoalClipSettings()
+
+    SectionHeading("Reading speed & listening")
+    AnalysisCheckRow(
+        "Include read aloud in reading speed",
+        "Each sentence read aloud to its end adds its characters and audio length at playback speed. Sentences are kept either way so turning this on later uses them.",
+        settings.speedAudio,
+    ) { on -> onUpdate { it.copy(speedAudio = on) } }
+    AnalysisCheckRow(
+        "Count listening (read aloud) as reading time",
+        "Include Read Aloud time toward your daily goal, streaks, and reading totals",
+        settings.goalListening,
+    ) { on -> onUpdate { it.copy(goalListening = on) } }
+
+    Text(
+        "30-day measured speed · Chinese: ${measuredZh?.let { "${nf.format(it)} ch/min" } ?: "not enough data"} · Korean: ${measuredKo?.let { "${nf.format(it)} syl/min" } ?: "not enough data"}",
+        style = MaterialTheme.typography.bodySmall,
+        color = p.muted,
+    )
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        OutlinedTextField(
+            value = zhCpmText,
+            onValueChange = { raw ->
+                zhCpmText = raw.filter(Char::isDigit).take(4)
+                val parsed = zhCpmText.toIntOrNull()?.coerceIn(0, 5_000) ?: 0
+                onUpdate { it.copy(manualChineseCpm = parsed) }
+            },
+            label = { Text("Chinese ch/min (auto)") },
+            singleLine = true,
+            modifier = Modifier.weight(1f),
+        )
+        OutlinedTextField(
+            value = koCpmText,
+            onValueChange = { raw ->
+                koCpmText = raw.filter(Char::isDigit).take(4)
+                val parsed = koCpmText.toIntOrNull()?.coerceIn(0, 5_000) ?: 0
+                onUpdate { it.copy(manualKoreanCpm = parsed) }
+            },
+            label = { Text("Korean syl/min (auto)") },
+            singleLine = true,
+            modifier = Modifier.weight(1f),
+        )
+    }
+
+    SectionHeading("Timer & day boundary")
+    AnalysisCheckRow(
+        "Start timer when a book opens",
+        "Turn off to start and pause reading time manually",
+        settings.autoStartTimer,
+    ) { on -> onUpdate { it.copy(autoStartTimer = on) } }
+
+    val idleOptions = listOf(1, 2, 3, 5, 10, 15)
+    AnalysisChoices(
+        "Pause after no input (minutes)",
+        idleOptions.map { "$it min" },
+        "${settings.idleMinutes} min",
+    ) { chosen ->
+        val mins = chosen.removeSuffix(" min").toIntOrNull() ?: 3
+        onUpdate { it.copy(idleMinutes = mins) }
+    }
+
+    val dayStartOptions = listOf(0, 2, 3, 4, 5, 6)
+    AnalysisChoices(
+        "New reading day starts at",
+        dayStartOptions.map { "%02d:00".format(it) },
+        "%02d:00".format(settings.dayStartHour),
+    ) { chosen ->
+        val hr = chosen.substringBefore(':').toIntOrNull() ?: 4
+        onUpdate { it.copy(dayStartHour = hr) }
+    }
+
+    SectionHeading("Data management")
+    TextButton(onClick = { confirmReset = true }) {
+        Text("Reset all reading stats", color = p.red)
+    }
+    if (confirmReset) {
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { confirmReset = false },
+            title = { Text("Reset all reading stats?") },
+            text = { Text("Clears all recorded reading sessions, streaks, listening time, and speed history on this device. Books and vocabulary are kept.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmReset = false
+                    onResetAllStats()
+                }) { Text("Reset", color = p.red) }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmReset = false }) { Text("Cancel") }
+            },
+        )
+    }
+}
+
+@Composable
 private fun GoalClipSettings() {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -289,8 +466,10 @@ private fun GoalClipSettings() {
 @Composable
 private fun DictionarySettings(
     dictionaries: List<InstalledDictionary>,
+    collapsedDictIds: Set<String>,
     onImport: () -> Unit,
     onToggle: (String, Boolean) -> Unit,
+    onToggleCollapsed: (String, Boolean) -> Unit,
     onMove: (String, Int) -> Unit,
     onRemove: (String) -> Unit,
 ) {
@@ -310,31 +489,42 @@ private fun DictionarySettings(
                 if (dict.freqCount > 0) add("${formatCount(dict.freqCount)} freq")
                 if (dict.revision.isNotBlank()) add(dict.revision)
             }.joinToString(" · ")
-            Row(
+            val collapsed = dict.id in collapsedDictIds
+            Column(
                 Modifier
                     .fillMaxWidth()
                     .clip(cardShape)
                     .background(p.mantle)
                     .border(1.dp, p.border.copy(alpha = 0.6f), cardShape)
-                    .padding(start = 8.dp, end = 4.dp, top = 2.dp, bottom = 2.dp),
-                verticalAlignment = Alignment.CenterVertically,
+                    .padding(start = 8.dp, end = 4.dp, top = 2.dp, bottom = 4.dp),
             ) {
-                Column(Modifier.weight(1f)) {
-                    AnalysisCheckRow(dict.title, counts, dict.enabled) { enabled ->
-                        onToggle(dict.id, enabled)
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        AnalysisCheckRow(dict.title, counts, dict.enabled) { enabled ->
+                            onToggle(dict.id, enabled)
+                        }
+                    }
+                    TextButton(
+                        enabled = index > 0,
+                        onClick = { onMove(dict.id, -1) },
+                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp),
+                    ) { Text("↑") }
+                    TextButton(
+                        enabled = index < dictionaries.lastIndex,
+                        onClick = { onMove(dict.id, 1) },
+                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp),
+                    ) { Text("↓") }
+                    GlyphButton(Glyph.Close, "Remove ${dict.title}") { onRemove(dict.id) }
+                }
+                if (dict.enabled && dict.termCount > 0) {
+                    Row(Modifier.padding(start = 8.dp, bottom = 2.dp)) {
+                        androidx.compose.material3.FilterChip(
+                            selected = collapsed,
+                            onClick = { onToggleCollapsed(dict.id, !collapsed) },
+                            label = { Text(if (collapsed) "Starts collapsed" else "Start collapsed") },
+                        )
                     }
                 }
-                TextButton(
-                    enabled = index > 0,
-                    onClick = { onMove(dict.id, -1) },
-                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp),
-                ) { Text("↑") }
-                TextButton(
-                    enabled = index < dictionaries.lastIndex,
-                    onClick = { onMove(dict.id, 1) },
-                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp),
-                ) { Text("↓") }
-                GlyphButton(Glyph.Close, "Remove ${dict.title}") { onRemove(dict.id) }
             }
         }
     }

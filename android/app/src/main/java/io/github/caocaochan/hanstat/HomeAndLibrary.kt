@@ -71,6 +71,7 @@ internal fun HomeScreen(
     onLibrary: () -> Unit,
     onActivity: () -> Unit,
     onImport: () -> Unit,
+    trackerSettings: ReadingTrackerSettings = ReadingTrackerSettings(dailyGoalMinutes = readingGoal),
 ) {
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val wide = maxWidth >= 740.dp
@@ -100,7 +101,7 @@ internal fun HomeScreen(
                     if (wide) {
                         Row(horizontalArrangement = Arrangement.spacedBy(20.dp)) {
                             ContinueCard(current, chapter, { onContinue(current) }, Modifier.weight(1.35f))
-                            TodayCard(readingGoal, todayStats, onActivity, Modifier.weight(1f))
+                            TodayCard(readingGoal, todayStats, trackerSettings, onActivity, Modifier.weight(1f))
                         }
                     } else ContinueCard(current, chapter, { onContinue(current) })
                 }
@@ -113,7 +114,7 @@ internal fun HomeScreen(
                     }
                 }
             }
-            if (!wide || current == null) item { TodayCard(readingGoal, todayStats, onActivity) }
+            if (!wide || current == null) item { TodayCard(readingGoal, todayStats, trackerSettings, onActivity) }
             // The book in the Continue card isn't repeated here; with no other book, no section.
             val recent = library.books.filter { it.id != current?.id }.take(3)
             if (recent.isNotEmpty()) item {
@@ -188,22 +189,38 @@ private fun ContinueCard(book: LibraryBook, chapter: String?, onContinue: () -> 
 }
 
 @Composable
-private fun TodayCard(goal: Int, stats: TodayReadingSummary, onActivity: () -> Unit, modifier: Modifier = Modifier) {
+private fun TodayCard(
+    goal: Int,
+    stats: TodayReadingSummary,
+    trackerSettings: ReadingTrackerSettings,
+    onActivity: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
     val p = LocalYedu.current
     val shape = RoundedCornerShape(18.dp)
+    val nf = java.text.NumberFormat.getIntegerInstance()
+    val effSecs = stats.effectiveSeconds(trackerSettings.goalListening)
+    val effChars = stats.effectiveChars(trackerSettings.goalListening)
+    val timeGoal = trackerSettings.dailyGoalMinutes.takeIf { it > 0 } ?: goal
+    val charGoal = trackerSettings.dailyGoalChars
     val timeLabel = when {
-        stats.secondsToday in 1..59 -> "${stats.secondsToday} s"
-        else -> "${stats.minutesToday} min"
+        effSecs in 1..59 -> "${effSecs} s"
+        else -> "${effSecs / 60} min"
     }
-    val charsLabel = java.text.NumberFormat.getIntegerInstance().format(stats.charsToday)
+    val timeSub = if (timeGoal > 0) "of $timeGoal min goal" else "reading today"
+    val charsLabel = nf.format(effChars)
+    val charsSub = if (charGoal > 0) "of ${nf.format(charGoal)}" else "characters"
     val streakLabel = if (stats.streakDays == 1) "1 day" else "${stats.streakDays} days"
-    val progress = if (goal > 0) (stats.secondsToday.toFloat() / (goal * 60f)).coerceIn(0f, 1f) else 0f
+    val streakSub = if (stats.longestStreakDays > stats.streakDays) "best ${stats.longestStreakDays} d" else "streak"
+    val timeProg = if (timeGoal > 0) (effSecs.toFloat() / (timeGoal * 60f)).coerceIn(0f, 1f) else 0f
+    val charProg = if (charGoal > 0) (effChars.toFloat() / charGoal.toFloat()).coerceIn(0f, 1f) else 0f
+    val progress = maxOf(timeProg, charProg)
     Column(modifier.fillMaxWidth().clip(shape).background(p.mantle).border(1.dp, p.border.copy(alpha = 0.65f), shape).padding(horizontal = 16.dp, vertical = 10.dp)) {
         SectionHeading("Today", "Activity", onActivity)
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-            Metric(timeLabel, "of $goal min goal", Modifier.weight(1f))
-            Metric(charsLabel, "characters", Modifier.weight(1f))
-            Metric(streakLabel, "streak", Modifier.weight(1f), p.tealText)
+            Metric(timeLabel, timeSub, Modifier.weight(1f))
+            Metric(charsLabel, charsSub, Modifier.weight(1f))
+            Metric(streakLabel, streakSub, Modifier.weight(1f), p.tealText)
         }
         Spacer(Modifier.height(13.dp))
         ProgressLine(progress, p.teal, Modifier.fillMaxWidth())

@@ -2098,6 +2098,211 @@ class ReaderNativeTest {
         }
     }
 
+    @Test
+    fun parityBatchToneColorsAnkiTemplatesAndReadAloudSpeed() {
+        val baseContext = InstrumentationRegistry.getInstrumentation().targetContext
+        val tempRoot = Files.createTempDirectory(cacheDir.toPath(), "parity-batch-test-").toFile()
+        val popupPrefsName = "popup_test_${UUID.randomUUID()}"
+        val ankiPrefsName = "anki_test_${UUID.randomUUID()}"
+        val readerPrefsName = "reader_test_${UUID.randomUUID()}"
+        val dbName = "stats_parity_${UUID.randomUUID()}.db"
+        val isolated = object : ContextWrapper(baseContext) {
+            override fun getFilesDir(): File = tempRoot
+            override fun getSharedPreferences(name: String, mode: Int) = when (name) {
+                "popup" -> baseContext.getSharedPreferences(popupPrefsName, mode)
+                "ankidroid" -> baseContext.getSharedPreferences(ankiPrefsName, mode)
+                "reader" -> baseContext.getSharedPreferences(readerPrefsName, mode)
+                else -> baseContext.getSharedPreferences("${name}_${UUID.randomUUID()}", mode)
+            }
+        }
+        try {
+            // 1. PopupSettings: custom tone colours (tones 1-4), neutral unchanged, freq sort, persistence
+            val popupStore = PopupSettingsStore(isolated)
+            val customColors = listOf(0xFFFF1111.toInt(), 0xFF22CC22.toInt(), 0xFF3366FF.toInt(), 0xFFAA44EE.toInt())
+            val savedPopup = PopupSettings(
+                showCounts = false,
+                showLookups = true,
+                showFreq = false,
+                toneColors = true,
+                toneColorsWord = true,
+                customToneColors = customColors,
+                popupThemeId = "nord",
+                popupFontSizeSp = 18f,
+                freqSortDictId = "subtlex",
+                collapsedDictIds = setOf("d2"),
+            )
+            popupStore.save(savedPopup)
+            val loadedPopup = popupStore.load()
+            assertEquals(savedPopup, loadedPopup)
+
+            val basePal = YeduPalette(
+                true, androidx.compose.ui.graphics.Color(0xFF1E1E2E), androidx.compose.ui.graphics.Color(0xFF181825),
+                androidx.compose.ui.graphics.Color(0xFF11111B), androidx.compose.ui.graphics.Color(0xFF313244),
+                androidx.compose.ui.graphics.Color(0xFF45475A), androidx.compose.ui.graphics.Color(0xFFCDD6F4),
+                androidx.compose.ui.graphics.Color(0xFFBAC2DE), androidx.compose.ui.graphics.Color(0xFF89B4FA),
+                androidx.compose.ui.graphics.Color(0xFF11111B), androidx.compose.ui.graphics.Color(0xFF94E2D5),
+                androidx.compose.ui.graphics.Color(0xFFCBA6F7), androidx.compose.ui.graphics.Color(0xFFF38BA8),
+            )
+            val nordPalette = ReaderTheme.Nord.palette(basePal)
+            assertEquals(androidx.compose.ui.graphics.Color(0xFFFF1111.toInt()), loadedPopup.toneColor(1, nordPalette))
+            assertEquals(androidx.compose.ui.graphics.Color(0xFFAA44EE.toInt()), loadedPopup.toneColor(4, nordPalette))
+            assertEquals(nordPalette.text, loadedPopup.toneColor(5, nordPalette, neutralColor = nordPalette.text))
+            val headwordStyled = toneColoredHeadword("妈妈", "māma", nordPalette, loadedPopup)
+            assertEquals("妈妈", headwordStyled.text)
+            assertEquals(2, headwordStyled.spanStyles.size)
+            assertEquals(androidx.compose.ui.graphics.Color(0xFFFF1111.toInt()), headwordStyled.spanStyles[0].item.color)
+            assertEquals(nordPalette.text, headwordStyled.spanStyles[1].item.color)
+
+            val freqDicts = listOf(
+                InstalledDictionary("subtlex", "SUBTLEX", "", "", "zh", true, 0, 0, 1000, 4),
+            )
+            val g1 = DictionaryLookupGroup("过", emptyList(), 1, listOf("guō"), listOf(DictionaryFreqBadge("SUBTLEX", "5000", 5000)), emptyList())
+            val g2 = DictionaryLookupGroup("过", emptyList(), 1, listOf("guò"), listOf(DictionaryFreqBadge("SUBTLEX", "42", 42)), emptyList())
+            val sorted = loadedPopup.applyFreqSort(listOf(g1, g2), freqDicts)
+            assertEquals(listOf("guò", "guō"), sorted.map { it.readings.first() })
+
+            // 2. Per-language Anki config + full Yomitan field templates & markers
+            assertEquals("{expression-simplified}", defaultAnkiTemplate("Simplified", false))
+            assertEquals("{expression-traditional}", defaultAnkiTemplate("Traditional", false))
+            assertEquals("{frequency-harmonic-rank}", defaultAnkiTemplate("FreqSort", false))
+            assertEquals("subtlex-ch", ankiFreqMarkerName("SUBTLEX (CH)"))
+            assertEquals("這般", foldChineseS2t("这般"))
+
+            val cloze = extractSentenceCloze("她觉得这般景色真美。", 3, 2, "这般")
+            assertEquals("她觉得", cloze.prefix)
+            assertEquals("这般", cloze.body)
+            assertEquals("景色真美。", cloze.suffix)
+
+            val lookupGroup = DictionaryLookupGroup(
+                term = "干",
+                matchedLength = 1,
+                readings = listOf("qián"),
+                freqs = listOf(
+                    DictionaryFreqBadge("SUBTLEX", "100", 100),
+                    DictionaryFreqBadge("BLCU", "200", 200),
+                ),
+                senses = listOf(
+                    DictionarySense("d1", "CC-CEDICT", "qián", "noun", listOf("heaven", "first trigram"), 10),
+                ),
+                forms = listOf("乾"),
+            )
+            val cardCtx = AnkiCardContext(
+                word = "干",
+                korean = false,
+                bookTitle = "雾渡",
+                cloze = cloze,
+                group = lookupGroup,
+                frequencyDictTitles = listOf("SUBTLEX", "BLCU", "Unused List"),
+            )
+            assertEquals("干", fillAnkiTemplate("{expression}", cardCtx))
+            assertEquals("干", fillAnkiTemplate("{expression-simplified}", cardCtx))
+            assertEquals("乾", fillAnkiTemplate("{expression-traditional}", cardCtx))
+            assertEquals("qián", fillAnkiTemplate("{reading}", cardCtx))
+            assertEquals("她觉得<b>这般</b>景色真美。", fillAnkiTemplate("{sentence}", cardCtx))
+            assertEquals("雾渡", fillAnkiTemplate("{document-title}", cardCtx))
+            assertEquals("133", fillAnkiTemplate("{frequency-harmonic-rank}", cardCtx))
+            assertEquals("100", fillAnkiTemplate("{single-frequency-subtlex}", cardCtx))
+            assertEquals("", fillAnkiTemplate("{single-frequency-unused-list}", cardCtx))
+            assertEquals("{single-frequency-unknown}", fillAnkiTemplate("{single-frequency-unknown}", cardCtx))
+            assertTrue(fillAnkiTemplate("{main-definition}", cardCtx).contains("yomitan-glossary"))
+
+            val ankiStore = AnkiDroidStore(isolated)
+            val cfg = AnkiDroidConfig(
+                includeSuspended = true,
+                matureByStability = true,
+                matureStabilityDays = 30,
+                chinese = AnkiCardProfile(10L, "Chinese", 100L, "Lapis", listOf("Expression" to "{expression}", "Simplified" to "{expression-simplified}"), "yedu zh", true),
+                korean = AnkiCardProfile(20L, "Korean", 200L, "KoNote", listOf("Word" to "{expression}", "Sentence" to "{sentence}"), "yedu ko", false),
+            )
+            ankiStore.saveConfig(cfg)
+            val loadedCfg = ankiStore.loadConfig()
+            assertTrue(loadedCfg.includeSuspended)
+            assertTrue(loadedCfg.matureByStability)
+            assertEquals(30, loadedCfg.matureStabilityDays)
+            assertEquals("Chinese", loadedCfg.profile(false).deckName)
+            assertEquals("Korean", loadedCfg.profile(true).deckName)
+            assertEquals("{expression-simplified}", loadedCfg.profile(false).fields[1].second)
+            assertEquals("{sentence}", loadedCfg.profile(true).fields[1].second)
+            assertTrue(loadedCfg.profile(false).checkAllModels)
+
+            // 3. ReadingTrackerSettings & ReadingStatsStore v3 (speed_audio, listening, day_start_hour)
+            val trackerStore = ReadingTrackerSettingsStore(isolated)
+            val tSettings = ReadingTrackerSettings(
+                dailyGoalMinutes = 30,
+                dailyGoalChars = 5000,
+                idleMinutes = 5,
+                dayStartHour = 4,
+                autoStartTimer = false,
+                goalListening = true,
+                speedAudio = true,
+                manualChineseCpm = 350,
+                manualKoreanCpm = 220,
+            )
+            trackerStore.save(tSettings)
+            assertEquals(tSettings, trackerStore.load())
+
+            val bar = ReaderBottomBarSettings(pageNumber = true, goalBar = true, sessionTime = true, sessionSpeed = true, bookTimeLeft = true)
+            trackerStore.saveBottomBar(bar)
+            assertEquals(bar, trackerStore.loadBottomBar())
+
+            val utc = java.time.ZoneOffset.UTC
+            val day2am = java.time.ZonedDateTime.of(2026, 12, 9, 2, 0, 0, 0, utc).toInstant().toEpochMilli()
+            val day5am = java.time.ZonedDateTime.of(2026, 12, 9, 5, 0, 0, 0, utc).toInstant().toEpochMilli()
+            assertEquals(java.time.LocalDate.of(2026, 12, 8).toEpochDay(), localReadingDayEpoch(4, day2am, utc))
+            assertEquals(java.time.LocalDate.of(2026, 12, 9).toEpochDay(), localReadingDayEpoch(4, day5am, utc))
+
+            val statsDb = ReadingStatsStore(baseContext, dbName)
+            try {
+                val today = java.time.LocalDate.of(2026, 12, 9).toEpochDay()
+                statsDb.upsertSession(
+                    ReadingSessionRecord(
+                        id = "s-audio-1",
+                        bookId = "book-1",
+                        bookTitle = "雾渡",
+                        korean = false,
+                        dayEpoch = today,
+                        startedMs = day5am,
+                        endedMs = day5am + 600_000L,
+                        seconds = 60,
+                        chars = 200,
+                        pageTurns = 3,
+                        listenSeconds = 120,
+                        listenChars = 600,
+                        audioSeconds = 60.0,
+                        audioChars = 400,
+                    ),
+                )
+                val todayNoListen = statsDb.todaySummary(today, goalListening = false)
+                val todayWithListen = statsDb.todaySummary(today, goalListening = true)
+                assertEquals(60, todayNoListen.effectiveSeconds(false))
+                assertEquals(180, todayWithListen.effectiveSeconds(true))
+                assertEquals(200, todayNoListen.effectiveChars(false))
+                assertEquals(800, todayWithListen.effectiveChars(true))
+
+                val bookTot = statsDb.bookTotals("book-1")
+                // Reading only: 200 chars / 60s = 200 cpm; With read aloud: (200+400)/(60+60) = 300 cpm
+                assertEquals(200, bookTot.speedCpm(speedAudio = false))
+                assertEquals(300, bookTot.speedCpm(speedAudio = true))
+
+                val langReadOnly = statsDb.languageTotals(korean = false, speedAudio = false, todayEpoch = today)
+                val langWithAudio = statsDb.languageTotals(korean = false, speedAudio = true, todayEpoch = today)
+                assertEquals(200, langReadOnly.measuredCpm30d)
+                assertEquals(300, langWithAudio.measuredCpm30d)
+
+                statsDb.deleteSession("s-audio-1")
+                assertEquals(0, statsDb.bookTotals("book-1").seconds)
+            } finally {
+                statsDb.close()
+                baseContext.deleteDatabase(dbName)
+            }
+        } finally {
+            baseContext.deleteSharedPreferences(popupPrefsName)
+            baseContext.deleteSharedPreferences(ankiPrefsName)
+            baseContext.deleteSharedPreferences(readerPrefsName)
+            tempRoot.deleteRecursively()
+        }
+    }
+
     private fun writeEpub(file: File) {
         val entries = mapOf(
             "META-INF/container.xml" to """<container xmlns="urn:oasis:names:tc:opendocument:xmlns:container">

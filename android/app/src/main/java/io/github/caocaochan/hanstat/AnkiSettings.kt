@@ -1,5 +1,6 @@
 package io.github.caocaochan.hanstat
 
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
@@ -13,13 +14,16 @@ import androidx.compose.foundation.selection.toggleable
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -28,13 +32,16 @@ import androidx.compose.ui.unit.dp
 
 /**
  * Vocabulary → Anki, once connected: which decks and note types count as vocabulary (desktop
- * `anki::Settings.decks` / `note_types`), and, separately, where the reader's new cards go.
+ * `anki::Settings.decks` / `note_types`), and, separately, per-language (Chinese / Korean) card
+ * destinations with Yomitan field templates (desktop `src/reader/anki.rs::CardSettings`).
  */
 @Composable
 internal fun AnkiSourcesAndDestination(anki: AnkiDroidState, offlineLibrary: OfflineLibraryModel) {
     val p = LocalYedu.current
     var pickDecks by remember { mutableStateOf(false) }
     var pickTypes by remember { mutableStateOf(false) }
+    var editingKorean by rememberSaveable { mutableStateOf(false) }
+    var markerTargetField by remember { mutableStateOf<String?>(null) }
     val config = anki.config
 
     SectionHeading("Words to count")
@@ -79,78 +86,195 @@ internal fun AnkiSourcesAndDestination(anki: AnkiDroidState, offlineLibrary: Off
             }
         }
     }
+    AnalysisCheckRow(
+        "Include suspended cards",
+        "Count suspended cards alongside active ones when syncing statuses",
+        config.includeSuspended,
+    ) { on -> offlineLibrary.updateAnkiConfig { it.copy(includeSuspended = on) } }
+    AnalysisCheckRow(
+        "Judge maturity by FSRS stability",
+        "Use FSRS stability (prop:s) instead of 21-day interval",
+        config.matureByStability,
+    ) { on -> offlineLibrary.updateAnkiConfig { it.copy(matureByStability = on) } }
+    if (config.matureByStability) {
+        val dayChoices = listOf(14, 21, 30, 60, 90)
+        AnalysisChoices(
+            "Mature stability (days)",
+            dayChoices.map { "$it d" },
+            "${config.matureStabilityDays} d",
+        ) { chosen ->
+            val days = chosen.removeSuffix(" d").toIntOrNull() ?: 21
+            offlineLibrary.updateAnkiConfig { it.copy(matureStabilityDays = days) }
+        }
+    }
 
     SectionHeading("New cards")
     Text(
-        "Cards made with + in the dictionary popup.",
+        "Cards made with + in the dictionary popup. Chinese and Korean have separate decks, note types and field templates.",
         color = p.muted,
         style = MaterialTheme.typography.bodySmall,
     )
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        FilterChip(selected = !editingKorean, onClick = { editingKorean = false }, label = { Text("Chinese") })
+        FilterChip(selected = editingKorean, onClick = { editingKorean = true }, label = { Text("Korean") })
+    }
+
+    val profile = config.profile(editingKorean)
+    if (editingKorean && profile.isEmpty && !config.chinese.isEmpty) {
+        TextButton(onClick = {
+            offlineLibrary.updateAnkiConfig { it.copy(korean = it.chinese.copy()) }
+        }) { Text("Copy from Chinese") }
+    }
+
     if (anki.decks.isNotEmpty()) {
-        val selectedDeck = anki.decks.firstOrNull { it.id == config.deckId }?.name ?: config.deckName.ifBlank { anki.decks.first().name }
+        val selectedDeck = anki.decks.firstOrNull { it.id == profile.deckId }?.name
+            ?: profile.deckName.ifBlank { "Not set" }
         YeduDropdown(
             label = "Deck",
-            options = anki.decks.map { it.name },
+            options = listOf("Not set") + anki.decks.map { it.name },
             selected = selectedDeck,
             onSelect = { chosen ->
-                anki.decks.firstOrNull { it.name == chosen }?.let { found ->
-                    offlineLibrary.updateAnkiConfig { it.copy(deckId = found.id, deckName = found.name) }
-                }
-            },
-        )
-    }
-    if (anki.models.isNotEmpty()) {
-        val selectedModel = anki.models.firstOrNull { it.id == config.modelId } ?: anki.models.first()
-        YeduDropdown(
-            label = "Note type",
-            options = anki.models.map { it.name },
-            selected = selectedModel.name,
-            onSelect = { chosen ->
-                val found = anki.models.firstOrNull { it.name == chosen }
-                if (found != null) {
-                    offlineLibrary.updateAnkiConfig {
-                        it.copy(
-                            modelId = found.id,
-                            modelName = found.name,
-                            wordFieldIndex = 0,
-                            meaningFieldIndex = 1.coerceAtMost(found.fields.lastIndex),
-                            sentenceFieldIndex = if (found.fields.size > 2) 2 else -1,
-                        )
+                if (chosen == "Not set") {
+                    offlineLibrary.updateAnkiConfig { c -> c.withProfile(editingKorean) { it.copy(deckId = -1L, deckName = "") } }
+                } else {
+                    anki.decks.firstOrNull { it.name == chosen }?.let { found ->
+                        offlineLibrary.updateAnkiConfig { c -> c.withProfile(editingKorean) { it.copy(deckId = found.id, deckName = found.name) } }
                     }
                 }
             },
         )
-        if (selectedModel.fields.isNotEmpty()) {
-            YeduDropdown(
-                label = "Word field",
-                options = selectedModel.fields,
-                selected = selectedModel.fields.getOrElse(config.wordFieldIndex) { selectedModel.fields.first() },
-                onSelect = { chosen ->
-                    val idx = selectedModel.fields.indexOf(chosen).coerceAtLeast(0)
-                    offlineLibrary.updateAnkiConfig { it.copy(wordFieldIndex = idx) }
-                },
-            )
-            YeduDropdown(
-                label = "Meaning field",
-                options = selectedModel.fields,
-                selected = selectedModel.fields.getOrElse(config.meaningFieldIndex) {
-                    selectedModel.fields.getOrElse(1) { selectedModel.fields.first() }
-                },
-                onSelect = { chosen ->
-                    val idx = selectedModel.fields.indexOf(chosen).coerceAtLeast(0)
-                    offlineLibrary.updateAnkiConfig { it.copy(meaningFieldIndex = idx) }
-                },
-            )
-            YeduDropdown(
-                label = "Sentence field",
-                options = listOf("None") + selectedModel.fields,
-                selected = selectedModel.fields.getOrNull(config.sentenceFieldIndex) ?: "None",
-                onSelect = { chosen ->
-                    val idx = if (chosen == "None") -1 else selectedModel.fields.indexOf(chosen)
-                    offlineLibrary.updateAnkiConfig { it.copy(sentenceFieldIndex = idx) }
-                },
-            )
+    }
+
+    if (anki.models.isNotEmpty()) {
+        val selectedModel = anki.models.firstOrNull { it.id == profile.modelId }
+            ?: anki.models.firstOrNull { it.name == profile.modelName }
+        YeduDropdown(
+            label = "Note type",
+            options = listOf("Not set") + anki.models.map { it.name },
+            selected = selectedModel?.name ?: "Not set",
+            onSelect = { chosen ->
+                if (chosen == "Not set") {
+                    offlineLibrary.updateAnkiConfig { c ->
+                        c.withProfile(editingKorean) { it.copy(modelId = -1L, modelName = "", fields = emptyList()) }
+                    }
+                } else {
+                    val found = anki.models.firstOrNull { it.name == chosen }
+                    if (found != null) {
+                        offlineLibrary.updateAnkiConfig { c ->
+                            c.withProfile(editingKorean) {
+                                it.copy(
+                                    modelId = found.id,
+                                    modelName = found.name,
+                                    fields = ankiDefaultFields(found.fields),
+                                )
+                            }
+                        }
+                    }
+                }
+            },
+        )
+
+        if (selectedModel != null && selectedModel.fields.isNotEmpty()) {
+            val fieldMap = remember(profile.fields, selectedModel.fields) {
+                if (profile.fields.isEmpty()) ankiDefaultFields(selectedModel.fields).toMap()
+                else profile.fields.toMap()
+            }
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text("Field templates", Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
+                TextButton(onClick = {
+                    offlineLibrary.updateAnkiConfig { c ->
+                        c.withProfile(editingKorean) { it.copy(fields = ankiDefaultFields(selectedModel.fields)) }
+                    }
+                }) { Text("Reset defaults") }
+            }
+            selectedModel.fields.forEach { fieldName ->
+                val value = fieldMap[fieldName].orEmpty()
+                Row(
+                    Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    OutlinedTextField(
+                        value = value,
+                        onValueChange = { updated ->
+                            offlineLibrary.updateAnkiConfig { c ->
+                                c.withProfile(editingKorean) { cur ->
+                                    val base = if (cur.fields.isEmpty()) ankiDefaultFields(selectedModel.fields) else cur.fields
+                                    val byName = base.toMap().toMutableMap().apply { put(fieldName, updated) }
+                                    cur.copy(fields = selectedModel.fields.map { f -> f to byName[f].orEmpty() })
+                                }
+                            }
+                        },
+                        modifier = Modifier.weight(1f),
+                        label = { Text(fieldName) },
+                        singleLine = true,
+                    )
+                    TextButton(onClick = { markerTargetField = fieldName }) { Text("+ Marker") }
+                }
+            }
         }
+    }
+
+    OutlinedTextField(
+        value = profile.tags,
+        onValueChange = { next ->
+            offlineLibrary.updateAnkiConfig { c -> c.withProfile(editingKorean) { it.copy(tags = next) } }
+        },
+        modifier = Modifier.fillMaxWidth(),
+        label = { Text("Tags (space-separated)") },
+        singleLine = true,
+    )
+    AnalysisCheckRow(
+        "Check duplicates across all note types",
+        "Match the first field against any note type in the deck",
+        profile.checkAllModels,
+    ) { on ->
+        offlineLibrary.updateAnkiConfig { c -> c.withProfile(editingKorean) { it.copy(checkAllModels = on) } }
+    }
+
+    markerTargetField?.let { targetField ->
+        val selectedModel = anki.models.firstOrNull { it.id == profile.modelId }
+            ?: anki.models.firstOrNull { it.name == profile.modelName }
+        val freqMarkers = offlineLibrary.dictionaries
+            .filter { it.freqCount > 0 }
+            .map { dict ->
+                val slug = ankiFreqMarkerName(dict.title)
+                AnkiMarkerInfo("{single-frequency-$slug}", "Rank from ${dict.title} (empty if unranked)")
+            }
+        val allMarkers = ANKI_STANDARD_MARKERS + freqMarkers
+        AlertDialog(
+            onDismissRequest = { markerTargetField = null },
+            title = { Text("Insert marker into $targetField") },
+            text = {
+                LazyColumn(Modifier.heightIn(max = 420.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    items(allMarkers) { info ->
+                        Column(
+                            Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    markerTargetField = null
+                                    if (selectedModel != null) {
+                                        offlineLibrary.updateAnkiConfig { c ->
+                                            c.withProfile(editingKorean) { cur ->
+                                                val base = if (cur.fields.isEmpty()) ankiDefaultFields(selectedModel.fields) else cur.fields
+                                                val byName = base.toMap().toMutableMap()
+                                                byName[targetField] = byName[targetField].orEmpty() + info.marker
+                                                cur.copy(fields = selectedModel.fields.map { f -> f to byName[f].orEmpty() })
+                                            }
+                                        }
+                                    }
+                                }
+                                .padding(vertical = 8.dp),
+                        ) {
+                            Text(info.marker, style = MaterialTheme.typography.labelLarge, color = p.accentText)
+                            Text(info.description, style = MaterialTheme.typography.bodySmall, color = p.muted)
+                        }
+                        HorizontalDivider(color = p.border.copy(alpha = 0.4f))
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { markerTargetField = null }) { Text("Close") } },
+        )
     }
 
     if (pickDecks) {

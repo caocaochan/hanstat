@@ -8,6 +8,7 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -17,6 +18,7 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.systemBarsIgnoringVisibility
@@ -41,6 +43,7 @@ import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.State
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableDoubleStateOf
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
@@ -130,13 +133,21 @@ internal fun ReaderScreen(
     vocabVersion: Int = 0,
     ankiState: AnkiDroidState = AnkiDroidState(),
     onRefreshAnki: () -> Unit = {},
-    onCheckAnkiDuplicate: suspend (String) -> Boolean = { false },
-    onAddAnkiNote: suspend (String, String, String) -> AnkiAddResult = { _, _, _ -> AnkiAddResult.Failed("Not connected") },
+    onCheckAnkiDuplicate: suspend (String, Boolean) -> Boolean = { _, _ -> false },
+    onAddAnkiNoteFields: suspend (Boolean, List<String>, String) -> AnkiAddResult = { _, _, _ -> AnkiAddResult.Failed("Not connected") },
     wordKnowledgeStatus: (String, Boolean) -> WordKnowledgeStatus = { _, _ -> WordKnowledgeStatus.UNKNOWN },
     onSetWordKnown: (String, Boolean, Boolean) -> Unit = { _, _, _ -> },
     isName: (String, Boolean) -> Boolean = { _, _ -> false },
     onToggleName: (String, Boolean) -> Unit = { _, _ -> },
     todaySeconds: Int = 0,
+    todaySummary: TodayReadingSummary = TodayReadingSummary(secondsToday = todaySeconds),
+    trackerSettings: ReadingTrackerSettings = ReadingTrackerSettings(),
+    bottomBarSettings: ReaderBottomBarSettings = ReaderBottomBarSettings(),
+    bookTotalChars: Int = 0,
+    onUpdateTrackerSettings: ((ReadingTrackerSettings) -> ReadingTrackerSettings) -> Unit = {},
+    onUpdateBottomBarSettings: ((ReaderBottomBarSettings) -> ReaderBottomBarSettings) -> Unit = {},
+    onDiscardSession: (String) -> Unit = {},
+    loadLanguageTotals: suspend (Boolean) -> LanguageReadingTotals = { LanguageReadingTotals() },
     wordInfo: (String, Boolean) -> String? = { _, _ -> null },
     wordInfoVersion: Int = 0,
     onLookedUp: (String, Boolean) -> Unit = { _, _ -> },
@@ -149,6 +160,8 @@ internal fun ReaderScreen(
     onRecordSession: (ReadingSessionRecord, Boolean) -> Unit = { _, _ -> },
     loadBookTotals: suspend (String) -> BookReadingTotals = { BookReadingTotals() },
     hasDictionaries: Boolean = false,
+    popupSettings: PopupSettings = PopupSettings(),
+    dictionaries: List<InstalledDictionary> = emptyList(),
     cachedLookup: (String) -> List<DictionaryLookupGroup>? = { null },
     lookupWord: suspend (String) -> List<DictionaryLookupGroup> = { emptyList() },
     bookWordAt: (suspend (String, Int) -> io.github.caocaochan.hanstat.readerbridge.BookWord?)? = null,
@@ -167,13 +180,20 @@ internal fun ReaderScreen(
     var vocabMode by rememberSaveable { mutableStateOf(loadVocabHighlightMode(readerPrefs)) }
     val goalSound = remember(context) { GoalSound(context) }
     DisposableEffect(goalSound) { onDispose { goalSound.stop() } }
-    // Daily goal met while reading (once per day and goal).
+    // Daily goal met while reading (once per day and goal; supports time and/or character goals + listening).
     var goalSeen by remember { mutableStateOf<Pair<String, Boolean>?>(null) }
     var glowStart by remember { mutableStateOf<Long?>(null) }
-    LaunchedEffect(todaySeconds) {
-        val goalMinutes = readerPrefs.getInt("reading_goal_minutes", 25).coerceIn(5, 240)
-        val key = "${java.time.LocalDate.now()}|$goalMinutes"
-        val met = todaySeconds >= goalMinutes * 60
+    val effTodaySecs = todaySummary.effectiveSeconds(trackerSettings.goalListening)
+    val effTodayChars = todaySummary.effectiveChars(trackerSettings.goalListening)
+    LaunchedEffect(effTodaySecs, effTodayChars, trackerSettings.dailyGoalMinutes, trackerSettings.dailyGoalChars, trackerSettings.dayStartHour) {
+        val goalMinutes = trackerSettings.dailyGoalMinutes
+        val goalChars = trackerSettings.dailyGoalChars
+        if (goalMinutes <= 0 && goalChars <= 0) return@LaunchedEffect
+        val day = localReadingDayEpoch(trackerSettings.dayStartHour)
+        val key = "$day|$goalMinutes|$goalChars"
+        val timeMet = goalMinutes > 0 && effTodaySecs >= goalMinutes * 60
+        val charsMet = goalChars > 0 && effTodayChars >= goalChars
+        val met = timeMet || charsMet
         val was = goalSeen?.takeIf { it.first == key }?.second
         if (was == false && met) {
             android.widget.Toast.makeText(context, "Daily reading goal met", android.widget.Toast.LENGTH_SHORT).show()
@@ -202,6 +222,10 @@ internal fun ReaderScreen(
     var cardText by rememberSaveable { mutableStateOf("") }
     var cardMeaning by rememberSaveable { mutableStateOf("") }
     var cardSentence by rememberSaveable { mutableStateOf("") }
+    var cardCloze by remember { mutableStateOf(AnkiSentenceCloze()) }
+    var cardGroup by remember { mutableStateOf<DictionaryLookupGroup?>(null) }
+    var cardTypedReading by rememberSaveable { mutableStateOf("") }
+    var cardTypedDef by rememberSaveable { mutableStateOf("") }
     var cardReturn by rememberSaveable { mutableStateOf(ReaderPanel.Selection) }
     var selectedText by rememberSaveable { mutableStateOf("") }
     var selectionPosition by rememberSaveable(stateSaver = PositionSaver) { mutableStateOf<ReaderPosition?>(null) }
@@ -226,13 +250,21 @@ internal fun ReaderScreen(
     var playing by rememberSaveable { mutableStateOf(false) }
     var playbackRate by rememberSaveable { mutableFloatStateOf(1f) }
     var translationIndex by rememberSaveable { mutableIntStateOf(-1) }
-    val sessionId = rememberSaveable { UUID.randomUUID().toString() }
-    val sessionStartMs = rememberSaveable { System.currentTimeMillis() }
-    val sessionDayEpoch = rememberSaveable { LocalDate.now().toEpochDay() }
+    var sessionId by rememberSaveable { mutableStateOf(UUID.randomUUID().toString()) }
+    var sessionStartMs by rememberSaveable { mutableLongStateOf(System.currentTimeMillis()) }
+    var sessionDayEpoch by rememberSaveable { mutableLongStateOf(localReadingDayEpoch(trackerSettings.dayStartHour)) }
     var readingSeconds by rememberSaveable { mutableIntStateOf(0) }
     var charsRead by rememberSaveable { mutableIntStateOf(0) }
+    var charDebt by rememberSaveable { mutableIntStateOf(0) }
+    var creditedFinish by rememberSaveable { mutableStateOf(false) }
     var pageTurns by rememberSaveable { mutableIntStateOf(0) }
+    var listenSeconds by rememberSaveable { mutableIntStateOf(0) }
+    var listenChars by rememberSaveable { mutableIntStateOf(0) }
+    var audioSeconds by rememberSaveable { mutableDoubleStateOf(0.0) }
+    var audioChars by rememberSaveable { mutableIntStateOf(0) }
+    var timerPaused by rememberSaveable { mutableStateOf(!trackerSettings.autoStartTimer) }
     val lastInteractionRef = remember { longArrayOf(System.currentTimeMillis()) }
+    var idleTrimmed by remember { mutableStateOf(false) }
     var lastFlushedChars by remember { mutableIntStateOf(0) }
     val countedPages = remember { HashSet<Pair<Int, Int>>() }
     val scrollHighWater = remember { HashMap<Int, Int>() }
@@ -310,13 +342,16 @@ internal fun ReaderScreen(
         }
     }
     val sentences = preparedSentences.orEmpty()
-    val bookTotals by produceState(BookReadingTotals(), book.id, panel, readingSeconds, charsRead) {
+    val bookTotals by produceState(BookReadingTotals(), book.id, panel, readingSeconds, charsRead, listenSeconds, audioChars) {
         if (panel == ReaderPanel.Session) {
             value = loadBookTotals(book.id)
         }
     }
+    val languageTotals by produceState(LanguageReadingTotals(), book.language, panel, trackerSettings.speedAudio, readingSeconds, audioChars) {
+        value = loadLanguageTotals(book.language == BookLanguage.Korean)
+    }
     val flushSession: (Boolean) -> Unit = { sync ->
-        if (readingSeconds > 0 || charsRead > 0 || pageTurns > 0) {
+        if (readingSeconds > 0 || charsRead > 0 || pageTurns > 0 || listenSeconds > 0 || listenChars > 0 || audioChars > 0) {
             lastFlushedChars = charsRead
             onRecordSession(
                 ReadingSessionRecord(
@@ -330,9 +365,33 @@ internal fun ReaderScreen(
                     seconds = readingSeconds,
                     chars = charsRead,
                     pageTurns = pageTurns,
+                    listenSeconds = listenSeconds,
+                    listenChars = listenChars,
+                    audioSeconds = audioSeconds,
+                    audioChars = audioChars,
                 ),
                 sync,
             )
+        }
+    }
+    val addForwardChars: (Int) -> Unit = { count ->
+        if (count > 0) {
+            if (charDebt >= count) {
+                charDebt -= count
+            } else {
+                charsRead += count - charDebt
+                charDebt = 0
+            }
+        }
+    }
+    val subtractBackwardChars: (Int) -> Unit = { count ->
+        if (count > 0) {
+            if (charsRead >= count) {
+                charsRead -= count
+            } else {
+                charDebt += count - charsRead
+                charsRead = 0
+            }
         }
     }
     val items = saved.items.orEmpty()
@@ -571,14 +630,20 @@ internal fun ReaderScreen(
             viewportController.turnImmediate(target.offset)
         }
         lastInteractionRef[0] = System.currentTimeMillis()
+        idleTrimmed = false
         if (peek == null) {
             pageTurns++
             val forward = target.chapter > visible.chapter ||
                 (target.chapter == visible.chapter && target.offset > visible.offset)
             val measured = page
+            val koreanBook = book.language == BookLanguage.Korean
             if (forward && measured != null && countedPages.add(visible.chapter to measured.start)) {
                 val end = measured.next ?: Int.MAX_VALUE
-                charsRead += countChapterCharsInRange(entry, measured.start, end, book.language == BookLanguage.Korean)
+                addForwardChars(countChapterCharsInRange(entry, measured.start, end, koreanBook))
+            } else if (!forward && measured != null && target.chapter == visible.chapter) {
+                if (countedPages.remove(visible.chapter to target.offset)) {
+                    subtractBackwardChars(countChapterCharsInRange(entry, target.offset, measured.start, koreanBook))
+                }
             }
             if (target.chapter != visible.chapter) flushSession(true)
         }
@@ -640,7 +705,28 @@ internal fun ReaderScreen(
     val openAnkiCard: (String, String, ReaderPanel) -> Unit = { text, meaning, from ->
         cardText = text
         cardMeaning = meaning
-        cardSentence = selectionPosition?.let { extractSurroundingSentence(entry, it.offset) }.orEmpty()
+        cardGroup = null
+        cardTypedReading = ""
+        cardTypedDef = ""
+        val cloze = selectionPosition?.let { extractSurroundingCloze(entry, it.offset, text.length, text) }
+            ?: AnkiSentenceCloze(body = text)
+        cardCloze = cloze
+        cardSentence = cloze.full
+        cardReturn = from
+        onRefreshAnki()
+        panel = ReaderPanel.Anki
+    }
+    val openAnkiGroupCard: (DictionaryLookupGroup, String, String, ReaderPanel) -> Unit = { group, typedR, typedD, from ->
+        cardText = group.term
+        cardMeaning = ""
+        cardGroup = group
+        cardTypedReading = typedR
+        cardTypedDef = typedD
+        val matchLen = group.matchedLength.takeIf { it > 0 } ?: group.term.length
+        val cloze = selectionPosition?.let { extractSurroundingCloze(entry, it.offset, matchLen, group.term) }
+            ?: AnkiSentenceCloze(body = group.term)
+        cardCloze = cloze
+        cardSentence = cloze.full
         cardReturn = from
         onRefreshAnki()
         panel = ReaderPanel.Anki
@@ -682,16 +768,66 @@ internal fun ReaderScreen(
         }
         modeLocation = null
     }
-    LaunchedEffect(lifecycle, panel, peek != null) {
-        if (panel == null && peek == null) {
+    // Credit the final page of the final chapter once the reader reaches the end of the book.
+    LaunchedEffect(visible.chapter, page, peek == null, book.chapters.size) {
+        val measured = page ?: return@LaunchedEffect
+        if (peek == null && !creditedFinish && visible.chapter == book.chapters.lastIndex && measured.next == null) {
+            if (countedPages.add(visible.chapter to measured.start)) {
+                addForwardChars(countChapterCharsInRange(entry, measured.start, Int.MAX_VALUE, book.language == BookLanguage.Korean))
+                creditedFinish = true
+                flushSession(false)
+            }
+        }
+    }
+    // Completed Read Aloud sentences: always recorded so turning speed_audio on later uses them.
+    DisposableEffect(book.id) {
+        val listener: (CompletedSpokenSentence) -> Unit = { done ->
+            if (done.bookId == book.id) {
+                audioChars += done.chars
+                audioSeconds += done.audioSecondsAtSpeed
+                listenChars += done.chars
+                flushSession(false)
+            }
+        }
+        ReadAloudEngine.onSentenceCompleted = listener
+        onDispose {
+            if (ReadAloudEngine.onSentenceCompleted === listener) {
+                ReadAloudEngine.onSentenceCompleted = null
+            }
+        }
+    }
+    // Live listening timer: runs whenever Read Aloud is playing, unaffected by touch idle.
+    LaunchedEffect(liveAudioActive, liveAudio.playing) {
+        if (liveAudioActive && liveAudio.playing) {
+            while (true) {
+                delay(1_000)
+                listenSeconds++
+                if (listenSeconds % 10 == 0) flushSession(false)
+            }
+        }
+    }
+    LaunchedEffect(lifecycle, panel, peek != null, timerPaused, trackerSettings.idleMinutes, liveAudioActive, liveAudio.playing) {
+        if (panel == null && peek == null && !timerPaused && !(liveAudioActive && liveAudio.playing)) {
             lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
                 lastInteractionRef[0] = System.currentTimeMillis()
+                idleTrimmed = false
+                val idleMs = trackerSettings.idleMinutes.coerceIn(1, 60) * 60_000L
                 try {
                     while (true) {
                         delay(1_000)
-                        if (System.currentTimeMillis() - lastInteractionRef[0] <= 90_000L) {
+                        val elapsed = System.currentTimeMillis() - lastInteractionRef[0]
+                        if (elapsed <= idleMs) {
+                            idleTrimmed = false
                             readingSeconds++
                             if (readingSeconds % 10 == 0) flushSession(false)
+                        } else if (!idleTrimmed) {
+                            // Trim the idle tail back to the last interaction, matching desktop Tracker.
+                            idleTrimmed = true
+                            val trimSecs = ((elapsed - 1_000L) / 1_000L).toInt().coerceAtMost(readingSeconds)
+                            if (trimSecs > 0) {
+                                readingSeconds = (readingSeconds - trimSecs).coerceAtLeast(0)
+                                flushSession(false)
+                            }
                         }
                     }
                 } finally {
@@ -1026,35 +1162,112 @@ internal fun ReaderScreen(
                             onStop = clearPeek,
                         )
                     }
+                    val koreanBook = book.language == BookLanguage.Korean
+                    val effCpm = trackerSettings.manualCpm(koreanBook).takeIf { it > 0 }
+                        ?: languageTotals.measuredCpm30d
+                        ?: if (koreanBook) 250 else 300
+                    val chapterCharsTotal = remember(entry, koreanBook) {
+                        countChapterCharsInRange(entry, 0, Int.MAX_VALUE, koreanBook)
+                    }
+                    val chapterCharsReadNow = remember(entry, page, scrollPercent, isContinuous, koreanBook) {
+                        if (isContinuous) ((chapterCharsTotal * scrollPercent) / 100)
+                        else page?.let { countChapterCharsInRange(entry, 0, it.next ?: Int.MAX_VALUE, koreanBook) } ?: 0
+                    }
+                    val chapterPct = if (isContinuous) scrollPercent
+                    else page?.let { (((it.lastIndex + 1f) / it.count.coerceAtLeast(1)) * 100f).roundToInt() } ?: 0
+                    val bookPct = (((visible.chapter + chapterPct / 100f) / book.chapters.size.coerceAtLeast(1)) * 100f).roundToInt().coerceIn(0, 100)
+                    val nf = remember { java.text.NumberFormat.getIntegerInstance() }
+                    val extraMetrics = buildList {
+                        if (bottomBarSettings.sessionTime) {
+                            val t = if (trackerSettings.goalListening) readingSeconds + listenSeconds else readingSeconds
+                            add(if (timerPaused) "⏸ ${formatReadingDuration(t)}" else formatReadingDuration(t))
+                        }
+                        if (bottomBarSettings.sessionChars) {
+                            val c = if (trackerSettings.goalListening) charsRead + listenChars else charsRead
+                            add("${nf.format(c)} ch")
+                        }
+                        if (bottomBarSettings.sessionSpeed) {
+                            val spd = if (trackerSettings.speedAudio) {
+                                computeSpeedCpm(charsRead + audioChars, readingSeconds.toDouble() + audioSeconds)
+                            } else {
+                                computeSpeedCpm(charsRead, readingSeconds.toDouble())
+                            }
+                            if (spd != null) add("${nf.format(spd)}/m")
+                        }
+                        if (bottomBarSettings.chapterTimeLeft && chapterCharsTotal > 0) {
+                            val remSecs = (((chapterCharsTotal - chapterCharsReadNow).coerceAtLeast(0).toDouble() / effCpm) * 60.0).toInt()
+                            add("Ch ${formatMinutesShort(remSecs)} left")
+                        }
+                        if (bottomBarSettings.bookTimeLeft && bookTotalChars > 0) {
+                            val remBookChars = (bookTotalChars * (1.0 - bookPct / 100.0)).toInt().coerceAtLeast(0)
+                            val remSecs = ((remBookChars.toDouble() / effCpm) * 60.0).toInt()
+                            add("Book ${formatMinutesShort(remSecs)} left")
+                        }
+                        if (bottomBarSettings.chapterChars && chapterCharsTotal > 0) {
+                            add("${nf.format(chapterCharsReadNow)}/${nf.format(chapterCharsTotal)}")
+                        }
+                        if (bottomBarSettings.bookChars && bookTotalChars > 0) {
+                            val doneBook = (bookTotalChars * (bookPct / 100.0)).toInt()
+                            add("${nf.format(doneBook)}/${nf.format(bookTotalChars)}")
+                        }
+                        if (bottomBarSettings.chapterPercent) add("Ch $chapterPct%")
+                        if (bottomBarSettings.bookPercent) add("Book $bookPct%")
+                    }
                     Row(
                         Modifier.fillMaxWidth().padding(horizontal = 4.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(3.dp),
                     ) {
                         GlyphButton(Glyph.Previous, if (isContinuous) "Scroll up" else "Previous page", enabled = previous != null) { stepViewport(false) }
-                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                        Column(
+                            Modifier.weight(1f).clickable { panel = ReaderPanel.Session },
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
                             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                                 Text(chapterIndicator.orEmpty(), color = p.muted, style = MaterialTheme.typography.bodySmall)
-                                if (isContinuous) {
-                                    Text(
-                                        "Scroll · $scrollPercent%",
-                                        color = p.accentText,
-                                        style = MaterialTheme.typography.labelSmall,
-                                    )
-                                } else {
-                                    page?.let {
-                                        val label = if (it.firstIndex == it.lastIndex) {
-                                            "Page ${it.firstIndex + 1} of ${it.count}"
-                                        } else {
-                                            "Pages ${it.firstIndex + 1}–${it.lastIndex + 1} of ${it.count}"
+                                if (bottomBarSettings.pageNumber) {
+                                    if (isContinuous) {
+                                        Text(
+                                            "Scroll · $scrollPercent%",
+                                            color = p.accentText,
+                                            style = MaterialTheme.typography.labelSmall,
+                                        )
+                                    } else {
+                                        page?.let {
+                                            val label = if (it.firstIndex == it.lastIndex) {
+                                                "Page ${it.firstIndex + 1} of ${it.count}"
+                                            } else {
+                                                "Pages ${it.firstIndex + 1}–${it.lastIndex + 1} of ${it.count}"
+                                            }
+                                            Text(label, color = p.accentText, style = MaterialTheme.typography.labelSmall)
                                         }
-                                        Text(label, color = p.accentText, style = MaterialTheme.typography.labelSmall)
                                     }
                                 }
+                            }
+                            if (extraMetrics.isNotEmpty()) {
+                                Text(
+                                    extraMetrics.joinToString(" · "),
+                                    color = p.muted,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
                             }
                             ProgressLine(progress, p.accent, Modifier.fillMaxWidth())
                         }
                         GlyphButton(Glyph.Next, if (isContinuous) "Scroll down" else "Next page", enabled = next != null) { stepViewport(true) }
+                    }
+                    if (bottomBarSettings.goalBar && (trackerSettings.dailyGoalMinutes > 0 || trackerSettings.dailyGoalChars > 0)) {
+                        val timeGoalProg = if (trackerSettings.dailyGoalMinutes > 0) {
+                            (effTodaySecs.toFloat() / (trackerSettings.dailyGoalMinutes * 60f)).coerceIn(0f, 1f)
+                        } else 0f
+                        val charGoalProg = if (trackerSettings.dailyGoalChars > 0) {
+                            (effTodayChars.toFloat() / trackerSettings.dailyGoalChars.toFloat()).coerceIn(0f, 1f)
+                        } else 0f
+                        val goalFrac = maxOf(timeGoalProg, charGoalProg)
+                        Box(Modifier.fillMaxWidth().height(2.dp).background(p.border.copy(alpha = 0.25f))) {
+                            Box(Modifier.fillMaxWidth(goalFrac).height(2.dp).background(p.teal))
+                        }
                     }
                 }
             },
@@ -1125,10 +1338,16 @@ internal fun ReaderScreen(
                 wordInfoVersion = wordInfoVersion,
                 onSampleMarkKnown = onKnownWord,
                 onAnki = { word, meaning -> openAnkiCard(word, meaning, ReaderPanel.Lookup) },
+                onAnkiGroup = { grp, typedR, typedD -> openAnkiGroupCard(grp, typedR, typedD, ReaderPanel.Lookup) },
+                checkAnkiDuplicate = onCheckAnkiDuplicate,
+                ankiReady = ankiState.connection == AnkiConnectionState.Ready,
                 onTools = tools,
                 performance = lookupPerformance,
                 performanceId = lookupPerformanceId.takeIf { lookupOpen },
                 wordSpan = lookupWordSpan,
+                popupSettings = popupSettings,
+                dictionaries = dictionaries,
+                appPalette = p,
                 onDismiss = {
                     lookupPerformance.cancel()
                     lookupPerformanceId = null
@@ -1408,13 +1627,21 @@ internal fun ReaderScreen(
                     quoteText, book, quoteChapter, pagePalette, layout, quoteOptions, { quoteOptions = it },
                 ) { panel = quoteReturn }
                 ReaderPanel.Anki -> AnkiDroidCardSheet(
-                    initialWord = cardText,
-                    initialMeaning = cardMeaning,
-                    initialSentence = cardSentence,
+                    cardContext = AnkiCardContext(
+                        word = cardText,
+                        korean = book.language == BookLanguage.Korean,
+                        bookTitle = book.title,
+                        cloze = cardCloze,
+                        group = cardGroup,
+                        typedReading = cardTypedReading,
+                        typedDefinition = cardTypedDef,
+                        plainMeaningFallback = cardMeaning,
+                        frequencyDictTitles = dictionaries.filter { it.freqCount > 0 }.map { it.title },
+                    ),
                     anki = ankiState,
                     onRefreshAnki = onRefreshAnki,
                     onCheckDuplicate = onCheckAnkiDuplicate,
-                    onAddNote = onAddAnkiNote,
+                    onAddNoteFields = onAddAnkiNoteFields,
                     onBack = { panel = cardReturn },
                 )
                 ReaderPanel.Novel -> sentences.getOrNull(novelIndex)?.let { sentence ->
@@ -1462,7 +1689,49 @@ internal fun ReaderScreen(
                     }
                 }
                 ReaderPanel.Session -> ReaderSessionStats(
-                    readingSeconds, charsRead, pageTurns, position.chapter, book.chapters.size, bookTotals,
+                    seconds = readingSeconds,
+                    chars = charsRead,
+                    pages = pageTurns,
+                    chapter = position.chapter,
+                    total = book.chapters.size,
+                    bookTotals = bookTotals,
+                    korean = book.language == BookLanguage.Korean,
+                    listenSeconds = listenSeconds,
+                    listenChars = listenChars,
+                    audioSeconds = audioSeconds,
+                    audioChars = audioChars,
+                    todaySummary = todaySummary,
+                    languageTotals = languageTotals,
+                    trackerSettings = trackerSettings,
+                    bottomBarSettings = bottomBarSettings,
+                    timerPaused = timerPaused,
+                    onTogglePause = {
+                        timerPaused = !timerPaused
+                        if (!timerPaused) {
+                            lastInteractionRef[0] = System.currentTimeMillis()
+                            idleTrimmed = false
+                        }
+                    },
+                    onDiscardSession = {
+                        val oldId = sessionId
+                        readingSeconds = 0
+                        charsRead = 0
+                        charDebt = 0
+                        creditedFinish = false
+                        pageTurns = 0
+                        listenSeconds = 0
+                        listenChars = 0
+                        audioSeconds = 0.0
+                        audioChars = 0
+                        countedPages.clear()
+                        scrollHighWater.clear()
+                        sessionId = UUID.randomUUID().toString()
+                        sessionStartMs = System.currentTimeMillis()
+                        sessionDayEpoch = localReadingDayEpoch(trackerSettings.dayStartHour)
+                        onDiscardSession(oldId)
+                    },
+                    onUpdateTrackerSettings = onUpdateTrackerSettings,
+                    onUpdateBottomBarSettings = onUpdateBottomBarSettings,
                 )
             }
         }
@@ -1540,22 +1809,22 @@ internal fun countChapterCharsInRange(
     return counted
 }
 
-private fun extractSurroundingSentence(chapter: ReaderChapter, offset: Int): String {
-    var result = ""
+private fun extractSurroundingCloze(
+    chapter: ReaderChapter,
+    offset: Int,
+    matchLength: Int,
+    fallbackWord: String,
+): AnkiSentenceCloze {
+    var result: AnkiSentenceCloze? = null
     chapter.forEachParagraph { _, pStart, paragraph ->
-        if (result.isNotEmpty()) return@forEachParagraph
+        if (result != null) return@forEachParagraph
         val pEnd = pStart + paragraph.length
         if (offset in pStart..pEnd) {
             val rel = (offset - pStart).coerceIn(0, paragraph.length)
-            var start = rel
-            while (start > 0 && paragraph[start - 1] !in "。！？!?…\n") start--
-            var end = rel
-            while (end < paragraph.length && paragraph[end] !in "。！？!?…\n") end++
-            if (end < paragraph.length && paragraph[end] in "。！？!?…") end++
-            result = paragraph.substring(start, end).trim()
+            result = extractSentenceCloze(paragraph, rel, matchLength, fallbackWord)
         }
     }
-    return result
+    return result ?: AnkiSentenceCloze(body = fallbackWord)
 }
 
 /** How long the goal-met glow lasts, in seconds (as on desktop). */

@@ -17,6 +17,10 @@ internal data class ReadingSessionRecord(
     val seconds: Int,
     val chars: Int,
     val pageTurns: Int,
+    val listenSeconds: Int = 0,
+    val listenChars: Int = 0,
+    val audioSeconds: Double = 0.0,
+    val audioChars: Int = 0,
 )
 
 internal data class TodayReadingSummary(
@@ -24,8 +28,24 @@ internal data class TodayReadingSummary(
     val charsToday: Int = 0,
     val streakDays: Int = 0,
     val longestStreakDays: Int = 0,
+    val listenSecondsToday: Int = 0,
+    val listenCharsToday: Int = 0,
+    val audioSecondsToday: Double = 0.0,
+    val audioCharsToday: Int = 0,
 ) {
     val minutesToday: Int get() = secondsToday / 60
+
+    fun effectiveSeconds(goalListening: Boolean): Int =
+        if (goalListening) secondsToday + listenSecondsToday else secondsToday
+
+    fun effectiveChars(goalListening: Boolean): Int =
+        if (goalListening) charsToday + listenCharsToday else charsToday
+
+    fun speedCpm(speedAudio: Boolean): Int? = if (speedAudio) {
+        computeSpeedCpm(charsToday + audioCharsToday, secondsToday.toDouble() + audioSecondsToday)
+    } else {
+        computeSpeedCpm(charsToday, secondsToday.toDouble())
+    }
 }
 
 internal data class BookDayReading(
@@ -41,6 +61,10 @@ internal data class DailyReading(
     val chars: Int = 0,
     val pageTurns: Int = 0,
     val books: List<BookDayReading> = emptyList(),
+    val listenSeconds: Int = 0,
+    val listenChars: Int = 0,
+    val audioSeconds: Double = 0.0,
+    val audioChars: Int = 0,
 ) {
     val minutes: Int get() = seconds / 60
 }
@@ -50,7 +74,48 @@ internal data class BookReadingTotals(
     val chars: Int = 0,
     val pageTurns: Int = 0,
     val sessions: Int = 0,
-)
+    val listenSeconds: Int = 0,
+    val listenChars: Int = 0,
+    val audioSeconds: Double = 0.0,
+    val audioChars: Int = 0,
+    val firstDayEpoch: Long? = null,
+    val lastDayEpoch: Long? = null,
+    val daysRead: Int = 0,
+) {
+    fun effectiveSeconds(goalListening: Boolean): Int =
+        if (goalListening) seconds + listenSeconds else seconds
+
+    fun effectiveChars(goalListening: Boolean): Int =
+        if (goalListening) chars + listenChars else chars
+
+    fun speedCpm(speedAudio: Boolean): Int? = if (speedAudio) {
+        computeSpeedCpm(chars + audioChars, seconds.toDouble() + audioSeconds)
+    } else {
+        computeSpeedCpm(chars, seconds.toDouble())
+    }
+}
+
+internal data class LanguageReadingTotals(
+    val seconds: Int = 0,
+    val chars: Int = 0,
+    val listenSeconds: Int = 0,
+    val listenChars: Int = 0,
+    val audioSeconds: Double = 0.0,
+    val audioChars: Int = 0,
+    val measuredCpm30d: Int? = null,
+) {
+    fun effectiveSeconds(goalListening: Boolean): Int =
+        if (goalListening) seconds + listenSeconds else seconds
+
+    fun effectiveChars(goalListening: Boolean): Int =
+        if (goalListening) chars + listenChars else chars
+
+    fun speedCpm(speedAudio: Boolean): Int? = if (speedAudio) {
+        computeSpeedCpm(chars + audioChars, seconds.toDouble() + audioSeconds)
+    } else {
+        computeSpeedCpm(chars, seconds.toDouble())
+    }
+}
 
 /** Counts Chinese Han characters or Korean Hangul syllables, matching desktop's `tree::counted`. */
 internal fun countReadingChars(text: String, korean: Boolean): Int {
@@ -92,7 +157,7 @@ internal fun lookupKey(word: String, korean: Boolean): String {
 
 /** SQLite-backed reading session tracker with stable UUID session IDs for idempotent sync. */
 internal class ReadingStatsStore(context: Context, name: String = "reading_stats.db") :
-    SQLiteOpenHelper(context.applicationContext, name, null, 2) {
+    SQLiteOpenHelper(context.applicationContext, name, null, 3) {
 
     override fun onConfigure(db: SQLiteDatabase) {
         super.onConfigure(db)
@@ -112,7 +177,11 @@ internal class ReadingStatsStore(context: Context, name: String = "reading_stats
                 ended_ms INTEGER NOT NULL,
                 seconds INTEGER NOT NULL,
                 chars INTEGER NOT NULL,
-                page_turns INTEGER NOT NULL
+                page_turns INTEGER NOT NULL,
+                listen_secs INTEGER NOT NULL DEFAULT 0,
+                listen_chars INTEGER NOT NULL DEFAULT 0,
+                audio_secs REAL NOT NULL DEFAULT 0.0,
+                audio_chars INTEGER NOT NULL DEFAULT 0
             )
             """.trimIndent(),
         )
@@ -123,6 +192,19 @@ internal class ReadingStatsStore(context: Context, name: String = "reading_stats
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
         if (oldVersion < 2) createLookups(db)
+        if (oldVersion < 3) addAudioColumns(db)
+    }
+
+    private fun addAudioColumns(db: SQLiteDatabase) {
+        val existing = HashSet<String>()
+        db.rawQuery("PRAGMA table_info(sessions)", null).use { c ->
+            val nameIdx = c.getColumnIndex("name")
+            while (c.moveToNext()) if (nameIdx >= 0) existing.add(c.getString(nameIdx))
+        }
+        if ("listen_secs" !in existing) db.execSQL("ALTER TABLE sessions ADD COLUMN listen_secs INTEGER NOT NULL DEFAULT 0")
+        if ("listen_chars" !in existing) db.execSQL("ALTER TABLE sessions ADD COLUMN listen_chars INTEGER NOT NULL DEFAULT 0")
+        if ("audio_secs" !in existing) db.execSQL("ALTER TABLE sessions ADD COLUMN audio_secs REAL NOT NULL DEFAULT 0.0")
+        if ("audio_chars" !in existing) db.execSQL("ALTER TABLE sessions ADD COLUMN audio_chars INTEGER NOT NULL DEFAULT 0")
     }
 
     /** Words looked up in the reader, as the desktop keeps them: one row per word folded to Simplified (Korean keyed apart). */
@@ -237,7 +319,8 @@ internal class ReadingStatsStore(context: Context, name: String = "reading_stats
     )
 
     fun upsertSession(session: ReadingSessionRecord) {
-        if (session.seconds <= 0 && session.chars <= 0 && session.pageTurns <= 0) return
+        if (session.seconds <= 0 && session.chars <= 0 && session.pageTurns <= 0 &&
+            session.listenSeconds <= 0 && session.listenChars <= 0 && session.audioChars <= 0) return
         val values = ContentValues().apply {
             put("id", session.id)
             put("book_id", session.bookId)
@@ -249,8 +332,20 @@ internal class ReadingStatsStore(context: Context, name: String = "reading_stats
             put("seconds", session.seconds.coerceAtLeast(0))
             put("chars", session.chars.coerceAtLeast(0))
             put("page_turns", session.pageTurns.coerceAtLeast(0))
+            put("listen_secs", session.listenSeconds.coerceAtLeast(0))
+            put("listen_chars", session.listenChars.coerceAtLeast(0))
+            put("audio_secs", session.audioSeconds.coerceAtLeast(0.0))
+            put("audio_chars", session.audioChars.coerceAtLeast(0))
         }
         writableDatabase.insertWithOnConflict("sessions", null, values, SQLiteDatabase.CONFLICT_REPLACE)
+    }
+
+    fun deleteSession(sessionId: String) {
+        writableDatabase.delete("sessions", "id = ?", arrayOf(sessionId))
+    }
+
+    fun resetAllStats() {
+        writableDatabase.delete("sessions", null, null)
     }
 
     /** Idempotently merges synced sessions inside one SQLite transaction. */
@@ -261,7 +356,8 @@ internal class ReadingStatsStore(context: Context, name: String = "reading_stats
         db.beginTransaction()
         try {
             for (session in sessions) {
-                if (session.seconds <= 0 && session.chars <= 0 && session.pageTurns <= 0) continue
+                if (session.seconds <= 0 && session.chars <= 0 && session.pageTurns <= 0 &&
+                    session.listenSeconds <= 0 && session.listenChars <= 0 && session.audioChars <= 0) continue
                 val values = ContentValues().apply {
                     put("id", session.id)
                     put("book_id", session.bookId)
@@ -273,6 +369,10 @@ internal class ReadingStatsStore(context: Context, name: String = "reading_stats
                     put("seconds", session.seconds.coerceAtLeast(0))
                     put("chars", session.chars.coerceAtLeast(0))
                     put("page_turns", session.pageTurns.coerceAtLeast(0))
+                    put("listen_secs", session.listenSeconds.coerceAtLeast(0))
+                    put("listen_chars", session.listenChars.coerceAtLeast(0))
+                    put("audio_secs", session.audioSeconds.coerceAtLeast(0.0))
+                    put("audio_chars", session.audioChars.coerceAtLeast(0))
                 }
                 db.insertWithOnConflict("sessions", null, values, SQLiteDatabase.CONFLICT_REPLACE)
                 applied++
@@ -284,27 +384,91 @@ internal class ReadingStatsStore(context: Context, name: String = "reading_stats
         return applied
     }
 
-    fun todaySummary(todayEpoch: Long = LocalDate.now().toEpochDay()): TodayReadingSummary {
+    fun todaySummary(
+        todayEpoch: Long = LocalDate.now().toEpochDay(),
+        goalListening: Boolean = false,
+    ): TodayReadingSummary {
         var secondsToday = 0
         var charsToday = 0
+        var listenSecondsToday = 0
+        var listenCharsToday = 0
+        var audioSecondsToday = 0.0
+        var audioCharsToday = 0
         val daySeconds = HashMap<Long, Int>()
         readableDatabase.rawQuery(
-            "SELECT day_epoch, SUM(seconds), SUM(chars) FROM sessions GROUP BY day_epoch",
+            "SELECT day_epoch, SUM(seconds), SUM(chars), SUM(listen_secs), SUM(listen_chars), SUM(audio_secs), SUM(audio_chars) FROM sessions GROUP BY day_epoch",
             null,
         ).use { cursor ->
             while (cursor.moveToNext()) {
                 val day = cursor.getLong(0)
                 val secs = cursor.getInt(1)
                 val chars = cursor.getInt(2)
-                daySeconds[day] = secs
+                val lSecs = cursor.getInt(3)
+                val lChars = cursor.getInt(4)
+                val aSecs = cursor.getDouble(5)
+                val aChars = cursor.getInt(6)
+                daySeconds[day] = if (goalListening) secs + lSecs else secs
                 if (day == todayEpoch) {
                     secondsToday = secs
                     charsToday = chars
+                    listenSecondsToday = lSecs
+                    listenCharsToday = lChars
+                    audioSecondsToday = aSecs
+                    audioCharsToday = aChars
                 }
             }
         }
         val (current, longest) = computeStreaks(daySeconds, todayEpoch)
-        return TodayReadingSummary(secondsToday, charsToday, current, longest)
+        return TodayReadingSummary(
+            secondsToday = secondsToday,
+            charsToday = charsToday,
+            streakDays = current,
+            longestStreakDays = longest,
+            listenSecondsToday = listenSecondsToday,
+            listenCharsToday = listenCharsToday,
+            audioSecondsToday = audioSecondsToday,
+            audioCharsToday = audioCharsToday,
+        )
+    }
+
+    fun measuredSpeedCpm(
+        korean: Boolean,
+        speedAudio: Boolean,
+        todayEpoch: Long = LocalDate.now().toEpochDay(),
+    ): Int? {
+        val cutoff = todayEpoch - 29L
+        readableDatabase.rawQuery(
+            "SELECT COALESCE(SUM(seconds), 0), COALESCE(SUM(chars), 0), COALESCE(SUM(audio_secs), 0.0), COALESCE(SUM(audio_chars), 0) FROM sessions WHERE korean = ? AND day_epoch >= ?",
+            arrayOf(if (korean) "1" else "0", cutoff.toString()),
+        ).use { c ->
+            if (!c.moveToFirst()) return null
+            val secs = c.getInt(0).toDouble() + if (speedAudio) c.getDouble(2) else 0.0
+            val chars = c.getInt(1) + if (speedAudio) c.getInt(3) else 0
+            return computeSpeedCpm(chars, secs, minSeconds = 60.0)
+        }
+    }
+
+    fun languageTotals(
+        korean: Boolean,
+        speedAudio: Boolean,
+        todayEpoch: Long = LocalDate.now().toEpochDay(),
+    ): LanguageReadingTotals {
+        val measured = measuredSpeedCpm(korean, speedAudio, todayEpoch)
+        readableDatabase.rawQuery(
+            "SELECT COALESCE(SUM(seconds), 0), COALESCE(SUM(chars), 0), COALESCE(SUM(listen_secs), 0), COALESCE(SUM(listen_chars), 0), COALESCE(SUM(audio_secs), 0.0), COALESCE(SUM(audio_chars), 0) FROM sessions WHERE korean = ?",
+            arrayOf(if (korean) "1" else "0"),
+        ).use { c ->
+            if (!c.moveToFirst()) return LanguageReadingTotals(measuredCpm30d = measured)
+            return LanguageReadingTotals(
+                seconds = c.getInt(0),
+                chars = c.getInt(1),
+                listenSeconds = c.getInt(2),
+                listenChars = c.getInt(3),
+                audioSeconds = c.getDouble(4),
+                audioChars = c.getInt(5),
+                measuredCpm30d = measured,
+            )
+        }
     }
 
     fun dailyTotals(korean: Boolean, startEpoch: Long, endEpoch: Long): Map<Long, DailyReading> {
@@ -344,11 +508,30 @@ internal class ReadingStatsStore(context: Context, name: String = "reading_stats
 
     fun bookTotals(bookId: String): BookReadingTotals {
         readableDatabase.rawQuery(
-            "SELECT COALESCE(SUM(seconds), 0), COALESCE(SUM(chars), 0), COALESCE(SUM(page_turns), 0), COUNT(*) FROM sessions WHERE book_id = ?",
+            """
+            SELECT COALESCE(SUM(seconds), 0), COALESCE(SUM(chars), 0), COALESCE(SUM(page_turns), 0), COUNT(*),
+                   COALESCE(SUM(listen_secs), 0), COALESCE(SUM(listen_chars), 0),
+                   COALESCE(SUM(audio_secs), 0.0), COALESCE(SUM(audio_chars), 0),
+                   MIN(day_epoch), MAX(day_epoch), COUNT(DISTINCT day_epoch)
+            FROM sessions WHERE book_id = ?
+            """.trimIndent(),
             arrayOf(bookId),
         ).use { cursor ->
             if (!cursor.moveToFirst()) return BookReadingTotals()
-            return BookReadingTotals(cursor.getInt(0), cursor.getInt(1), cursor.getInt(2), cursor.getInt(3))
+            val count = cursor.getInt(3)
+            return BookReadingTotals(
+                seconds = cursor.getInt(0),
+                chars = cursor.getInt(1),
+                pageTurns = cursor.getInt(2),
+                sessions = count,
+                listenSeconds = cursor.getInt(4),
+                listenChars = cursor.getInt(5),
+                audioSeconds = cursor.getDouble(6),
+                audioChars = cursor.getInt(7),
+                firstDayEpoch = if (count > 0 && !cursor.isNull(8)) cursor.getLong(8) else null,
+                lastDayEpoch = if (count > 0 && !cursor.isNull(9)) cursor.getLong(9) else null,
+                daysRead = cursor.getInt(10),
+            )
         }
     }
 
@@ -374,7 +557,7 @@ internal class ReadingStatsStore(context: Context, name: String = "reading_stats
     fun allSessions(): List<ReadingSessionRecord> {
         val out = mutableListOf<ReadingSessionRecord>()
         readableDatabase.rawQuery(
-            "SELECT id, book_id, book_title, korean, day_epoch, started_ms, ended_ms, seconds, chars, page_turns FROM sessions ORDER BY started_ms ASC",
+            "SELECT id, book_id, book_title, korean, day_epoch, started_ms, ended_ms, seconds, chars, page_turns, listen_secs, listen_chars, audio_secs, audio_chars FROM sessions ORDER BY started_ms ASC",
             null,
         ).use { cursor ->
             while (cursor.moveToNext()) {
@@ -390,6 +573,10 @@ internal class ReadingStatsStore(context: Context, name: String = "reading_stats
                         seconds = cursor.getInt(7),
                         chars = cursor.getInt(8),
                         pageTurns = cursor.getInt(9),
+                        listenSeconds = cursor.getInt(10),
+                        listenChars = cursor.getInt(11),
+                        audioSeconds = cursor.getDouble(12),
+                        audioChars = cursor.getInt(13),
                     ),
                 )
             }

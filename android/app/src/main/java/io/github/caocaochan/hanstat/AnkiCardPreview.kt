@@ -13,7 +13,9 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -27,13 +29,11 @@ internal enum class AnkiPreviewAccess { Ready, Disconnected, Denied, Unavailable
 
 @Composable
 internal fun AnkiDroidCardSheet(
-    initialWord: String,
-    initialMeaning: String,
-    initialSentence: String,
+    cardContext: AnkiCardContext,
     anki: AnkiDroidState,
     onRefreshAnki: () -> Unit,
-    onCheckDuplicate: suspend (String) -> Boolean,
-    onAddNote: suspend (frontWord: String, meaning: String, sentence: String) -> AnkiAddResult,
+    onCheckDuplicate: suspend (String, Boolean) -> Boolean,
+    onAddNoteFields: suspend (korean: Boolean, fields: List<String>, headword: String) -> AnkiAddResult,
     onBack: () -> Unit,
 ) {
     val p = LocalYedu.current
@@ -42,17 +42,29 @@ internal fun AnkiDroidCardSheet(
         onRefreshAnki()
     }
 
-    var front by rememberSaveable(initialWord) { mutableStateOf(initialWord) }
-    var meaning by rememberSaveable(initialWord, initialMeaning) { mutableStateOf(initialMeaning) }
-    var sentence by rememberSaveable(initialWord, initialSentence) { mutableStateOf(initialSentence) }
-    var duplicate by rememberSaveable(initialWord) { mutableStateOf(false) }
+    val korean = cardContext.korean
+    val profile = anki.config.profile(korean)
+    val activeModel = remember(anki.models, profile.modelId, profile.modelName) {
+        anki.models.firstOrNull { it.id == profile.modelId }
+            ?: anki.models.firstOrNull { it.name == profile.modelName }
+            ?: if (!korean) anki.models.firstOrNull() else null
+    }
+    val initialFields = remember(cardContext, profile, activeModel) {
+        if (activeModel != null) buildAnkiFields(profile, activeModel, cardContext) else emptyList()
+    }
+    val fieldValues = remember(cardContext, activeModel?.id, profile.fields) {
+        mutableStateListOf<String>().apply { addAll(initialFields) }
+    }
+    var showEmptyFields by rememberSaveable { mutableStateOf(false) }
+    var duplicate by rememberSaveable(cardContext.word, korean) { mutableStateOf(false) }
     var busy by rememberSaveable { mutableStateOf(false) }
     var resultText by rememberSaveable { mutableStateOf<String?>(null) }
     var resultFailed by rememberSaveable { mutableStateOf(false) }
 
-    LaunchedEffect(front, anki.connection, anki.config) {
-        duplicate = if (anki.connection == AnkiConnectionState.Ready && front.isNotBlank()) {
-            onCheckDuplicate(front)
+    val firstFieldValue = fieldValues.firstOrNull().orEmpty()
+    LaunchedEffect(firstFieldValue, anki.connection, profile) {
+        duplicate = if (anki.connection == AnkiConnectionState.Ready && firstFieldValue.isNotBlank()) {
+            onCheckDuplicate(firstFieldValue, korean)
         } else {
             false
         }
@@ -79,59 +91,73 @@ internal fun AnkiDroidCardSheet(
             }
         }
         AnkiConnectionState.Ready -> {
-            val activeDeck = anki.config.deckName.ifBlank { anki.decks.firstOrNull()?.name ?: "Default" }
-            val activeModel = anki.models.firstOrNull { it.id == anki.config.modelId } ?: anki.models.firstOrNull()
-            if (activeModel == null) {
-                Text("No AnkiDroid note types found. Open AnkiDroid to initialize your collection.", color = p.muted)
+            val activeDeck = profile.deckName.ifBlank {
+                if (!korean) anki.decks.firstOrNull()?.name ?: "Default" else ""
+            }
+            if (activeModel == null || activeDeck.isBlank()) {
+                val langName = if (korean) "Korean" else "Chinese"
+                Text(
+                    "Set up your $langName deck and note type in Vocabulary → Anki → New cards first.",
+                    color = p.muted,
+                )
                 Button(onClick = onRefreshAnki) { Text("Reload collection") }
                 return
             }
+            val templatedNames = remember(profile.fields, activeModel.fields) {
+                val map = if (profile.fields.isEmpty()) ankiDefaultFields(activeModel.fields).toMap() else profile.fields.toMap()
+                map.filterValues { it.isNotBlank() }.keys
+            }
+            val hiddenEmptyCount = activeModel.fields.indices.count { idx ->
+                val name = activeModel.fields[idx]
+                idx > 0 && name !in templatedNames && fieldValues.getOrNull(idx).isNullOrBlank()
+            }
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
-                    "Deck: $activeDeck · Note type: ${activeModel.name}",
+                    "${if (korean) "Korean" else "Chinese"} · Deck: $activeDeck · Note type: ${activeModel.name}",
                     style = MaterialTheme.typography.bodySmall,
                     color = p.muted,
                 )
-                OutlinedTextField(
-                    value = front,
-                    onValueChange = { front = it; resultText = null },
-                    modifier = Modifier.fillMaxWidth(),
-                    label = { Text(activeModel.fields.getOrNull(anki.config.wordFieldIndex) ?: "Front") },
-                    singleLine = true,
-                )
-                OutlinedTextField(
-                    value = meaning,
-                    onValueChange = { meaning = it; resultText = null },
-                    modifier = Modifier.fillMaxWidth(),
-                    label = { Text(activeModel.fields.getOrNull(anki.config.meaningFieldIndex) ?: "Meaning") },
-                    minLines = 2,
-                )
-                if (anki.config.sentenceFieldIndex in activeModel.fields.indices) {
-                    OutlinedTextField(
-                        value = sentence,
-                        onValueChange = { sentence = it },
-                        modifier = Modifier.fillMaxWidth(),
-                        label = { Text(activeModel.fields[anki.config.sentenceFieldIndex]) },
-                        minLines = 2,
-                    )
+                activeModel.fields.forEachIndexed { idx, fieldName ->
+                    val valNow = fieldValues.getOrElse(idx) { "" }
+                    val visible = showEmptyFields || idx == 0 || fieldName in templatedNames || valNow.isNotBlank()
+                    if (visible) {
+                        OutlinedTextField(
+                            value = valNow,
+                            onValueChange = { next ->
+                                while (fieldValues.size <= idx) fieldValues.add("")
+                                fieldValues[idx] = next
+                                resultText = null
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                            label = { Text(fieldName) },
+                            singleLine = idx == 0,
+                            minLines = if (idx == 0) 1 else 2,
+                        )
+                    }
+                }
+                if (hiddenEmptyCount > 0) {
+                    TextButton(onClick = { showEmptyFields = !showEmptyFields }) {
+                        Text(if (showEmptyFields) "Hide empty fields" else "Show $hiddenEmptyCount more fields")
+                    }
                 }
                 if (duplicate) {
-                    Text("This deck already has a card for \"${front.trim()}\".", color = p.tealText)
+                    Text("This deck already has a card for \"${firstFieldValue.trim()}\".", color = p.tealText)
                 }
                 resultText?.let { msg ->
                     OperationStatus(msg, failed = resultFailed)
                 }
                 Button(
-                    enabled = !busy && !duplicate && front.isNotBlank(),
+                    enabled = !busy && !duplicate && firstFieldValue.isNotBlank(),
                     onClick = {
                         busy = true
                         resultText = null
                         scope.launch {
-                            when (val res = onAddNote(front.trim(), meaning.trim(), sentence.trim())) {
+                            val fieldsToSave = fieldValues.toList()
+                            when (val res = onAddNoteFields(korean, fieldsToSave, cardContext.word)) {
                                 AnkiAddResult.Added -> {
                                     duplicate = true
                                     resultFailed = false
-                                    resultText = "Added \"${front.trim()}\" to $activeDeck."
+                                    resultText = "Added \"${firstFieldValue.trim()}\" to $activeDeck."
                                 }
                                 AnkiAddResult.Duplicate -> {
                                     duplicate = true

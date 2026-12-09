@@ -51,10 +51,10 @@ internal data class YeduPalette(
 
     /** Pinyin tone colours 1–4 and neutral (index 0..4), matching desktop src/reader/popup.rs. */
     fun toneColor(tone: Int): Color = when (tone) {
-        1 -> red
+        1 -> words?.getOrNull(0) ?: red
         2 -> peach
-        3 -> green
-        4 -> if (dark) accent else Color(0xFF1D5EE1)
+        3 -> words?.getOrNull(4) ?: green
+        4 -> words?.getOrNull(1) ?: if (dark) accent else Color(0xFF1D5EE1)
         else -> muted
     }
 }

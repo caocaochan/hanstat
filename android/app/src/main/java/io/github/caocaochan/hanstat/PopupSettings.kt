@@ -1,0 +1,539 @@
+package io.github.caocaochan.hanstat
+
+import android.content.Context
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.SheetValue
+import androidx.compose.material3.Slider
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberBottomSheetState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.core.content.edit
+import org.json.JSONArray
+import kotlin.math.roundToInt
+
+/**
+ * Popup dictionary display and ordering preferences, matching desktop `src/reader/popup.rs`
+ * (`PopupSettings`).
+ */
+internal data class PopupSettings(
+    val showCounts: Boolean = true,
+    val showLookups: Boolean = true,
+    val showFreq: Boolean = true,
+    /** Colour the headword's pinyin syllables by tone. */
+    val toneColors: Boolean = true,
+    /** Colour the headword's Han characters by tone. */
+    val toneColorsWord: Boolean = false,
+    /** Custom RGB colours (0xFFRRGGBB) for tones 1–4; null = active popup theme's colours. */
+    val customToneColors: List<Int>? = null,
+    /** Built-in ReaderTheme id for the popup, or empty to match the reader / app theme. */
+    val popupThemeId: String = "",
+    /** Custom popup body font size in sp, or null for Auto. */
+    val popupFontSizeSp: Float? = null,
+    /** Frequency dictionary ID used to order equal-length lookup groups; null = dictionary order. */
+    val freqSortDictId: String? = null,
+    /** Dictionary IDs whose entries start collapsed in the popup. */
+    val collapsedDictIds: Set<String> = emptySet(),
+) {
+    /** Resolve the effective palette for the dictionary popup. */
+    fun resolvePalette(readerPalette: YeduPalette, appPalette: YeduPalette): YeduPalette {
+        val theme = popupThemeId.takeIf { it.isNotBlank() }?.let(ReaderTheme::byId) ?: return readerPalette
+        return theme.palette(appPalette)
+    }
+
+    /** Effective colour for tone 1–4; neutral/other falls back to [neutralColor]. */
+    fun toneColor(tone: Int, palette: YeduPalette, neutralColor: Color = palette.muted): Color {
+        if (tone !in 1..4) return neutralColor
+        val custom = customToneColors?.getOrNull(tone - 1)
+        return if (custom != null) Color(custom or 0xFF000000.toInt()) else palette.toneColor(tone)
+    }
+
+    /** Scale multiplier relative to default body text (14 sp) when custom popup font size is set. */
+    val fontScale: Float get() = popupFontSizeSp?.let { (it / 14f).coerceIn(0.75f, 1.75f) } ?: 1f
+
+    /**
+     * Reorder equal-length lookup groups by the chosen frequency list's best positive rank,
+     * preserving unlisted words at the front and dictionary order for ties.
+     */
+    fun applyFreqSort(
+        groups: List<DictionaryLookupGroup>,
+        dictionaries: List<InstalledDictionary>,
+    ): List<DictionaryLookupGroup> {
+        val dictId = freqSortDictId?.takeIf { it.isNotBlank() } ?: return groups
+        if (groups.size <= 1) return groups
+        val dictTitle = dictionaries.firstOrNull { it.id == dictId }?.title ?: return groups
+        val unlisted = groups.filter { it.unlisted }
+        val listed = groups.filterNot { it.unlisted }
+        val indexed = listed.withIndex()
+        val sorted = indexed.sortedWith(
+            compareByDescending<IndexedValue<DictionaryLookupGroup>> { it.value.matchedLength }
+                .thenBy { entry ->
+                    entry.value.freqs
+                        .filter { it.dictionaryTitle == dictTitle && it.value > 0 }
+                        .minOfOrNull { it.value }
+                        ?: Int.MAX_VALUE
+                }
+                .thenBy { it.index },
+        ).map { it.value }
+        return unlisted + sorted
+    }
+}
+
+internal class PopupSettingsStore(context: Context) {
+    private val prefs = context.getSharedPreferences("popup", Context.MODE_PRIVATE)
+
+    fun load(): PopupSettings {
+        val custom = prefs.getString("custom_tone_colors", null)?.let { raw ->
+            runCatching {
+                val arr = JSONArray(raw)
+                if (arr.length() == 4) List(4) { i -> arr.getInt(i) or 0xFF000000.toInt() } else null
+            }.getOrNull()
+        }
+        val collapsed = prefs.getStringSet("collapsed_dicts", null)?.toSet() ?: emptySet()
+        val fontSize = prefs.getFloat("popup_font_size_sp", 0f).takeIf { it in 10f..28f }
+        return PopupSettings(
+            showCounts = prefs.getBoolean("show_counts", true),
+            showLookups = prefs.getBoolean("show_lookups", true),
+            showFreq = prefs.getBoolean("show_freq", true),
+            toneColors = prefs.getBoolean("tone_colors", true),
+            toneColorsWord = prefs.getBoolean("tone_colors_word", false),
+            customToneColors = custom,
+            popupThemeId = prefs.getString("popup_theme_id", "").orEmpty(),
+            popupFontSizeSp = fontSize,
+            freqSortDictId = prefs.getString("freq_sort_dict_id", null)?.takeIf { it.isNotBlank() },
+            collapsedDictIds = collapsed,
+        )
+    }
+
+    fun save(settings: PopupSettings) {
+        prefs.edit {
+            putBoolean("show_counts", settings.showCounts)
+            putBoolean("show_lookups", settings.showLookups)
+            putBoolean("show_freq", settings.showFreq)
+            putBoolean("tone_colors", settings.toneColors)
+            putBoolean("tone_colors_word", settings.toneColorsWord)
+            if (settings.customToneColors != null && settings.customToneColors.size == 4) {
+                putString("custom_tone_colors", JSONArray(settings.customToneColors).toString())
+            } else {
+                remove("custom_tone_colors")
+            }
+            if (settings.popupThemeId.isBlank()) remove("popup_theme_id") else putString("popup_theme_id", settings.popupThemeId)
+            if (settings.popupFontSizeSp == null) remove("popup_font_size_sp") else putFloat("popup_font_size_sp", settings.popupFontSizeSp)
+            if (settings.freqSortDictId.isNullOrBlank()) remove("freq_sort_dict_id") else putString("freq_sort_dict_id", settings.freqSortDictId)
+            putStringSet("collapsed_dicts", settings.collapsedDictIds)
+        }
+    }
+}
+
+private fun colorToHex(color: Color): String {
+    val rgb = color.toArgb() and 0xFFFFFF
+    return "#%06X".format(rgb)
+}
+
+private val TonePreviewSamples = listOf(
+    Triple("妈", "mā", 1),
+    Triple("麻", "má", 2),
+    Triple("马", "mǎ", 3),
+    Triple("骂", "mà", 4),
+    Triple("吗", "ma", 5),
+)
+
+private val QuickToneSwatches = listOf(
+    // Catppuccin Mocha / Latte / vivid tone classics
+    0xFFF38BA8.toInt(), 0xFFD20F39.toInt(), 0xFFE64553.toInt(), 0xFFFB4934.toInt(),
+    0xFFFAB387.toInt(), 0xFFFE640B.toInt(), 0xFFDF8E1D.toInt(), 0xFFF9E2AF.toInt(),
+    0xFFA6E3A1.toInt(), 0xFF40A02B.toInt(), 0xFF179299.toInt(), 0xFF94E2D5.toInt(),
+    0xFF89B4FA.toInt(), 0xFF1E66F5.toInt(), 0xFFCBA6F7.toInt(), 0xFF8839EF.toInt(),
+)
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun PopupDictionarySettingsSection(
+    settings: PopupSettings,
+    dictionaries: List<InstalledDictionary>,
+    onUpdate: ((PopupSettings) -> PopupSettings) -> Unit,
+) {
+    val appPalette = LocalYedu.current
+    val previewPalette = remember(settings.popupThemeId, appPalette) {
+        settings.resolvePalette(appPalette, appPalette)
+    }
+    var editingTone by rememberSaveable { mutableIntStateOf(0) } // 1..4 when editing
+    var pickTheme by rememberSaveable { mutableStateOf(false) }
+
+    SectionHeading("Popup dictionary")
+
+    // Frequency ordering
+    val freqDicts = remember(dictionaries) {
+        dictionaries.filter { it.freqCount > 0 && !it.sourceLanguage.equals("ko", ignoreCase = true) }
+    }
+    if (freqDicts.isNotEmpty()) {
+        val currentLabel = settings.freqSortDictId
+            ?.let { id -> freqDicts.firstOrNull { it.id == id }?.let { "${it.title} ranks" } }
+            ?: "Dictionary order"
+        YeduDropdown(
+            label = "Order entries by",
+            options = listOf("Dictionary order") + freqDicts.map { "${it.title} ranks" },
+            selected = currentLabel,
+            onSelect = { chosen ->
+                val id = if (chosen == "Dictionary order") null
+                else freqDicts.firstOrNull { "${it.title} ranks" == chosen }?.id
+                onUpdate { it.copy(freqSortDictId = id) }
+            },
+        )
+    }
+
+    AnalysisCheckRow(
+        "Show frequency ranks",
+        "Display frequency badges beside the headword",
+        settings.showFreq,
+    ) { on -> onUpdate { it.copy(showFreq = on) } }
+
+    AnalysisCheckRow(
+        "Colour pinyin by tone",
+        "The headword's reading in the colours for tones 1–4 below",
+        settings.toneColors,
+    ) { on -> onUpdate { it.copy(toneColors = on) } }
+
+    AnalysisCheckRow(
+        "Colour the word by tone",
+        "Each character of the headword in its syllable's tone colour",
+        settings.toneColorsWord,
+    ) { on -> onUpdate { it.copy(toneColorsWord = on) } }
+
+    // Tone colours 1–4 swatches + live preview + Reset to default
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .background(previewPalette.base)
+            .border(1.dp, appPalette.border.copy(alpha = 0.6f), RoundedCornerShape(14.dp))
+            .padding(14.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("Tone colours", style = MaterialTheme.typography.titleSmall, color = previewPalette.text)
+                Text(
+                    "Tap a tone to customise. The neutral tone keeps the usual text colour.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = previewPalette.muted,
+                )
+            }
+            if (settings.customToneColors != null) {
+                TextButton(onClick = { onUpdate { it.copy(customToneColors = null) } }) {
+                    Text("Reset to default")
+                }
+            }
+        }
+        // Live preview line
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
+            for ((hanzi, pinyin, tone) in TonePreviewSamples) {
+                val wordCol = if (settings.toneColorsWord) {
+                    settings.toneColor(tone, previewPalette, previewPalette.text)
+                } else {
+                    previewPalette.text
+                }
+                val pyCol = if (settings.toneColors) {
+                    settings.toneColor(tone, previewPalette, previewPalette.muted)
+                } else {
+                    previewPalette.muted
+                }
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text(hanzi, style = MaterialTheme.typography.titleMedium, color = wordCol)
+                    Text(pinyin, style = MaterialTheme.typography.bodySmall, color = pyCol)
+                }
+            }
+        }
+        // 4 tone buttons
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            for (tone in 1..4) {
+                val color = settings.toneColor(tone, previewPalette)
+                val shape = RoundedCornerShape(10.dp)
+                Row(
+                    Modifier
+                        .weight(1f)
+                        .clip(shape)
+                        .background(previewPalette.mantle)
+                        .border(1.dp, previewPalette.border.copy(alpha = 0.6f), shape)
+                        .clickable(role = Role.Button) { editingTone = tone }
+                        .padding(horizontal = 8.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.Center,
+                ) {
+                    Box(
+                        Modifier
+                            .size(16.dp)
+                            .clip(CircleShape)
+                            .background(color)
+                            .border(1.dp, previewPalette.text.copy(alpha = 0.25f), CircleShape),
+                    )
+                    Spacer(Modifier.size(6.dp))
+                    Text("$tone", style = MaterialTheme.typography.labelLarge, color = previewPalette.text)
+                }
+            }
+        }
+    }
+
+    // Popup theme & font size
+    val activePopupTheme = settings.popupThemeId.takeIf { it.isNotBlank() }?.let(ReaderTheme::byId)
+    ActionRow(
+        title = "Popup theme",
+        detail = activePopupTheme?.title ?: "Match reader",
+        glyph = Glyph.Layout,
+        onClick = { pickTheme = true },
+    )
+
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        val label = settings.popupFontSizeSp?.let { "Popup text size · ${it.roundToInt()} sp" } ?: "Popup text size · Auto"
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text(label, Modifier.weight(1f), style = MaterialTheme.typography.labelLarge)
+            if (settings.popupFontSizeSp != null) {
+                TextButton(onClick = { onUpdate { it.copy(popupFontSizeSp = null) } }) { Text("Auto") }
+            }
+        }
+        Slider(
+            value = settings.popupFontSizeSp ?: 14f,
+            onValueChange = { value -> onUpdate { it.copy(popupFontSizeSp = value.roundToInt().toFloat()) } },
+            valueRange = 11f..22f,
+            steps = 10,
+        )
+    }
+
+    SectionHeading("Popup header")
+    AnalysisCheckRow(
+        "Show how often books use the word",
+        "\"12× in this book · 340× in 25 books\", from the Library's analysis",
+        settings.showCounts,
+    ) { on -> onUpdate { it.copy(showCounts = on) } }
+    AnalysisCheckRow(
+        "Show how often you looked it up",
+        "Lookups are still recorded for Vocabulary → Looked up",
+        settings.showLookups,
+    ) { on -> onUpdate { it.copy(showLookups = on) } }
+
+    if (editingTone in 1..4) {
+        val initial = settings.toneColor(editingTone, previewPalette)
+        ToneColorPickerDialog(
+            tone = editingTone,
+            initial = initial,
+            defaultColor = previewPalette.toneColor(editingTone),
+            onDismiss = { editingTone = 0 },
+            onConfirm = { chosen ->
+                val toneIdx = editingTone - 1
+                editingTone = 0
+                onUpdate { current ->
+                    val base = current.customToneColors ?: List(4) { i ->
+                        previewPalette.toneColor(i + 1).toArgb()
+                    }
+                    val updated = base.toMutableList().apply { this[toneIdx] = chosen.toArgb() }
+                    current.copy(customToneColors = updated)
+                }
+            },
+        )
+    }
+
+    if (pickTheme) {
+        ModalBottomSheet(
+            onDismissRequest = { pickTheme = false },
+            sheetState = rememberBottomSheetState(SheetValue.Hidden, setOf(SheetValue.Hidden, SheetValue.Expanded)),
+        ) {
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .padding(22.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                SectionHeading("Popup theme", "Done") { pickTheme = false }
+                FilterChip(
+                    selected = activePopupTheme == null,
+                    onClick = {
+                        onUpdate { it.copy(popupThemeId = "") }
+                        pickTheme = false
+                    },
+                    label = { Text("Match reader") },
+                )
+                Text("Light", style = MaterialTheme.typography.labelLarge, color = appPalette.muted)
+                PopupThemeChips(ReaderTheme.builtIn.filterNot { it.dark }, activePopupTheme, appPalette) { theme ->
+                    onUpdate { it.copy(popupThemeId = theme.id.orEmpty()) }
+                    pickTheme = false
+                }
+                Text("Dark", style = MaterialTheme.typography.labelLarge, color = appPalette.muted)
+                PopupThemeChips(ReaderTheme.builtIn.filter { it.dark }, activePopupTheme, appPalette) { theme ->
+                    onUpdate { it.copy(popupThemeId = theme.id.orEmpty()) }
+                    pickTheme = false
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PopupThemeChips(
+    themes: List<ReaderTheme>,
+    selected: ReaderTheme?,
+    app: YeduPalette,
+    onSelect: (ReaderTheme) -> Unit,
+) {
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        for (theme in themes) {
+            val p = theme.palette(app)
+            val isSelected = selected == theme
+            val shape = RoundedCornerShape(10.dp)
+            Row(
+                Modifier
+                    .clip(shape)
+                    .background(p.base)
+                    .border(if (isSelected) 2.dp else 1.dp, if (isSelected) app.accent else app.border, shape)
+                    .clickable(role = Role.RadioButton) { onSelect(theme) }
+                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Text(theme.title, style = MaterialTheme.typography.labelMedium, color = p.text)
+                Box(Modifier.size(8.dp).background(p.accent, CircleShape))
+            }
+        }
+    }
+}
+
+@Composable
+private fun ToneColorPickerDialog(
+    tone: Int,
+    initial: Color,
+    defaultColor: Color,
+    onDismiss: () -> Unit,
+    onConfirm: (Color) -> Unit,
+) {
+    val startArgb = initial.toArgb()
+    var r by remember { mutableFloatStateOf(((startArgb shr 16) and 0xFF).toFloat()) }
+    var g by remember { mutableFloatStateOf(((startArgb shr 8) and 0xFF).toFloat()) }
+    var b by remember { mutableFloatStateOf((startArgb and 0xFF).toFloat()) }
+    var hex by remember { mutableStateOf(colorToHex(initial)) }
+
+    fun setFromColor(c: Color) {
+        val argb = c.toArgb()
+        r = ((argb shr 16) and 0xFF).toFloat()
+        g = ((argb shr 8) and 0xFF).toFloat()
+        b = (argb and 0xFF).toFloat()
+        hex = colorToHex(c)
+    }
+
+    val current = Color(r.roundToInt(), g.roundToInt(), b.roundToInt())
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Box(
+                    Modifier
+                        .size(24.dp)
+                        .clip(CircleShape)
+                        .background(current)
+                        .border(1.dp, LocalYedu.current.border, CircleShape),
+                )
+                Text("Tone $tone colour")
+            }
+        },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                val sample = TonePreviewSamples[tone - 1]
+                Text(
+                    buildAnnotatedString {
+                        pushStyle(SpanStyle(color = current, fontWeight = FontWeight.SemiBold))
+                        append("${sample.first}  ${sample.second}")
+                        pop()
+                    },
+                    style = MaterialTheme.typography.titleMedium,
+                )
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    for (swatch in QuickToneSwatches) {
+                        val c = Color(swatch)
+                        Box(
+                            Modifier
+                                .size(28.dp)
+                                .clip(CircleShape)
+                                .background(c)
+                                .border(
+                                    if (c.toArgb() == current.toArgb()) 2.dp else 1.dp,
+                                    if (c.toArgb() == current.toArgb()) LocalYedu.current.text else LocalYedu.current.border,
+                                    CircleShape,
+                                )
+                                .clickable { setFromColor(c) },
+                        )
+                    }
+                }
+                Spacer(Modifier.height(2.dp))
+                Text("Red · ${r.roundToInt()}", style = MaterialTheme.typography.labelSmall)
+                Slider(value = r, onValueChange = { r = it; hex = colorToHex(Color(r.roundToInt(), g.roundToInt(), b.roundToInt())) }, valueRange = 0f..255f)
+                Text("Green · ${g.roundToInt()}", style = MaterialTheme.typography.labelSmall)
+                Slider(value = g, onValueChange = { g = it; hex = colorToHex(Color(r.roundToInt(), g.roundToInt(), b.roundToInt())) }, valueRange = 0f..255f)
+                Text("Blue · ${b.roundToInt()}", style = MaterialTheme.typography.labelSmall)
+                Slider(value = b, onValueChange = { b = it; hex = colorToHex(Color(r.roundToInt(), g.roundToInt(), b.roundToInt())) }, valueRange = 0f..255f)
+                OutlinedTextField(
+                    value = hex,
+                    onValueChange = { next ->
+                        hex = next
+                        parsePageColor(next)?.let { parsed ->
+                            val argb = parsed.toArgb()
+                            r = ((argb shr 16) and 0xFF).toFloat()
+                            g = ((argb shr 8) and 0xFF).toFloat()
+                            b = (argb and 0xFF).toFloat()
+                        }
+                    },
+                    label = { Text("Hex (#RRGGBB)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = { onConfirm(current) }) { Text("Apply") }
+        },
+        dismissButton = {
+            Row {
+                TextButton(onClick = { setFromColor(defaultColor) }) { Text("Theme default") }
+                TextButton(onClick = onDismiss) { Text("Cancel") }
+            }
+        },
+    )
+}

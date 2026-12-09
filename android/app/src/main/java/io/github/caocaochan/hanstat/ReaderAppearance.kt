@@ -345,7 +345,11 @@ internal class ReaderDisplayStore(context: Context, id: String) {
     }
 }
 
-internal fun ReaderTheme.palette(app: YeduPalette, custom: String, ink: String): YeduPalette {
+internal fun ReaderTheme.palette(
+    app: YeduPalette,
+    custom: String = "#F6EEE3",
+    ink: String = "#302723",
+): YeduPalette {
     colors?.let { c ->
         // Desktop roles onto the reader's: secondary text (ruby, muted lines) is `subtle`,
         // rules and the chapter-end buttons `muted`, saved passages and the sentence read
@@ -374,7 +378,7 @@ internal fun ReaderTheme.palette(app: YeduPalette, custom: String, ink: String):
 internal fun Color.toHex(): String = "#%06x".format(toArgb() and 0xFFFFFF)
 
 private val HexColor = Regex("#?[0-9a-fA-F]{6}")
-private fun parsePageColor(value: String): Color? {
+internal fun parsePageColor(value: String): Color? {
     val text = value.trim()
     if (!HexColor.matches(text)) return null
     return Color(0xFF000000.toInt() or text.removePrefix("#").toInt(16))

@@ -42,6 +42,13 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 
+internal data class CompletedSpokenSentence(
+    val bookId: String,
+    val korean: Boolean,
+    val chars: Int,
+    val audioSecondsAtSpeed: Double,
+)
+
 internal data class ReadAloudState(
     val active: Boolean = false,
     val playing: Boolean = false,
@@ -181,6 +188,18 @@ internal object ReadAloudEngine {
     private var prefetchJob: Job? = null
     private var onChapterFinished: ((Int) -> Unit)? = null
     private var pausedByLookup = false
+    @Volatile var onSentenceCompleted: ((CompletedSpokenSentence) -> Unit)? = null
+
+    private fun reportCompletedSentence(book: ImportedBook, text: String, audioMs: Long, speed: Float) {
+        if (audioMs <= 0L) return
+        val korean = book.language == BookLanguage.Korean
+        val chars = countReadingChars(text, korean)
+        if (chars <= 0) return
+        val effectiveSecs = (audioMs / 1000.0) / speed.coerceIn(0.5f, 2.5f).toDouble()
+        if (effectiveSecs > 0.05) {
+            onSentenceCompleted?.invoke(CompletedSpokenSentence(book.id, korean, chars, effectiveSecs))
+        }
+    }
 
     fun ensureInitialized(context: Context): ExoPlayer {
         val app = context.applicationContext
@@ -408,6 +427,9 @@ internal object ReadAloudEngine {
                     // If this clip has an explicit end and the next clip is in a different audio file, switch now.
                     val nextClip = nativeClips.getOrNull(curIdx + 1)
                     if (curEnd != null && posMs >= curEnd && nextClip != null && nextClip.audioPath != path) {
+                        activeBook?.let { b ->
+                            reportCompletedSentence(b, curClip.text, (curEnd - curClip.beginMs.toLong()).coerceAtLeast(0L), _state.value.speed)
+                        }
                         playNativeClipAt(curIdx + 1, autoPlay = true)
                         return@launch
                     }
@@ -415,6 +437,9 @@ internal object ReadAloudEngine {
                     // If we've passed the explicit end of the final clip in the chapter, finish cleanly
                     // (avoids playing a long podcast outro after the last transcript line).
                     if (curEnd != null && nextClip == null && posMs >= curEnd + 350L) {
+                        activeBook?.let { b ->
+                            reportCompletedSentence(b, curClip.text, (curEnd - curClip.beginMs.toLong()).coerceAtLeast(0L), _state.value.speed)
+                        }
                         finishChapter()
                         return@launch
                     }
@@ -431,6 +456,13 @@ internal object ReadAloudEngine {
                         }
                     }
                     if (matchedIdx != curIdx) {
+                        // Advancing forward sequentially means the previous clip played to its end.
+                        if (matchedIdx == curIdx + 1) {
+                            val clipEnd = curEnd ?: nativeClips[matchedIdx].beginMs.toLong()
+                            activeBook?.let { b ->
+                                reportCompletedSentence(b, curClip.text, (clipEnd - curClip.beginMs.toLong()).coerceAtLeast(0L), _state.value.speed)
+                            }
+                        }
                         val matched = nativeClips[matchedIdx]
                         _state.value = _state.value.copy(
                             sentenceIndex = matchedIdx,
@@ -590,7 +622,15 @@ internal object ReadAloudEngine {
     private fun advanceAfterSentenceEnd() {
         val current = _state.value
         if (!current.active) return
+        val book = activeBook
+        val exoDurationMs = player?.duration?.takeIf { it > 0L && it != C.TIME_UNSET } ?: 0L
         if (nativeClips.isNotEmpty()) {
+            val curClip = nativeClips.getOrNull(current.sentenceIndex)
+            if (book != null && curClip != null) {
+                val clipEnd = curClip.endMs?.toLong() ?: exoDurationMs
+                val dur = (clipEnd - curClip.beginMs.toLong()).coerceAtLeast(0L)
+                reportCompletedSentence(book, curClip.text, dur, current.speed)
+            }
             val nextOtherFile = ((current.sentenceIndex + 1) until nativeClips.size)
                 .firstOrNull { nativeClips[it].audioPath != nativeCurrentAudioPath }
             if (nextOtherFile != null) {
@@ -599,6 +639,10 @@ internal object ReadAloudEngine {
                 finishChapter()
             }
             return
+        }
+        val finishedSentence = sentences.getOrNull(current.sentenceIndex)
+        if (book != null && finishedSentence != null && exoDurationMs > 0L) {
+            reportCompletedSentence(book, finishedSentence.text, exoDurationMs, current.speed)
         }
         val next = current.sentenceIndex + 1
         if (next < sentences.size) {

@@ -103,7 +103,7 @@ internal class MainActivity : ComponentActivity() {
                 shortcuts = savedShortcuts
                 appearance = savedAppearance
                 defaultVertical = readerPreferences.getBoolean("default_vertical", false)
-                readingGoal = readerPreferences.getInt("reading_goal_minutes", 25).coerceIn(5, 240)
+                readingGoal = readerPreferences.getInt("reading_goal_minutes", 25).coerceIn(0, 600)
                 showSamples = readerPreferences.getBoolean("show_sample_books", false)
             }
             YeduTheme(appearance) {
@@ -400,12 +400,20 @@ private fun YeduApp(
                     ankiState = offlineLibrary.anki,
                     onRefreshAnki = offlineLibrary::refreshAnkiConnection,
                     onCheckAnkiDuplicate = offlineLibrary::hasAnkiDuplicate,
-                    onAddAnkiNote = offlineLibrary::addAnkiNote,
+                    onAddAnkiNoteFields = offlineLibrary::addAnkiNoteFields,
                     wordKnowledgeStatus = offlineLibrary::wordStatus,
                     onSetWordKnown = offlineLibrary::setWordKnown,
                     isName = offlineLibrary::isName,
                     onToggleName = offlineLibrary::toggleName,
                     todaySeconds = offlineLibrary.todayStats.secondsToday,
+                    todaySummary = offlineLibrary.todayStats,
+                    trackerSettings = offlineLibrary.trackerSettings,
+                    bottomBarSettings = offlineLibrary.bottomBarSettings,
+                    bookTotalChars = offlineLibrary.shelfSummaries[selectedBook.id]?.totalCharacters?.toInt() ?: 0,
+                    onUpdateTrackerSettings = offlineLibrary::updateTrackerSettings,
+                    onUpdateBottomBarSettings = offlineLibrary::updateBottomBarSettings,
+                    onDiscardSession = offlineLibrary::discardSession,
+                    loadLanguageTotals = offlineLibrary::loadLanguageTotals,
                     wordInfo = { word, korean -> offlineLibrary.wordInfoLine(word, korean, selectedBook.id) },
                     wordInfoVersion = offlineLibrary.lookupsVersion * 31 + offlineLibrary.wordCountsVersion,
                     onLookedUp = { word, korean -> offlineLibrary.recordLookup(word, korean, selectedBook.id) },
@@ -419,6 +427,8 @@ private fun YeduApp(
                     onRecordSession = { record, sync -> offlineLibrary.recordSession(record, sync) },
                     loadBookTotals = offlineLibrary::loadBookTotals,
                     hasDictionaries = offlineLibrary.dictionaries.isNotEmpty(),
+                    popupSettings = offlineLibrary.popupSettings,
+                    dictionaries = offlineLibrary.dictionaries,
                     cachedLookup = offlineLibrary::cachedLookup,
                     lookupWord = offlineLibrary::lookupWord,
                     loadChapterSpokenSentences = offlineLibrary::loadChapterSpokenSentences,
@@ -594,15 +604,18 @@ private fun YeduApp(
                                         settingsGroup, tapToToggle, onTapToToggle,
                                         defaultVertical, onDefaultVertical,
                                         readingGoal, onReadingGoal,
+                                        trackerSettings = offlineLibrary.trackerSettings,
+                                        onUpdateTrackerSettings = offlineLibrary::updateTrackerSettings,
+                                        loadLanguageTotals = offlineLibrary::loadLanguageTotals,
+                                        onResetAllStats = offlineLibrary::resetAllReadingStats,
                                         shortcuts, onShortcuts,
                                         dictionaries = offlineLibrary.dictionaries,
                                         onImportDictionary = pickDictionary,
                                         onToggleDictionary = offlineLibrary::setDictionaryEnabled,
                                         onMoveDictionary = offlineLibrary::moveDictionary,
                                         onRemoveDictionary = offlineLibrary::removeDictionary,
-                                        popupShowCounts = offlineLibrary.popupShowCounts,
-                                        popupShowLookups = offlineLibrary.popupShowLookups,
-                                        onPopupInfo = offlineLibrary::setPopupInfo,
+                                        popupSettings = offlineLibrary.popupSettings,
+                                        onUpdatePopupSettings = offlineLibrary::updatePopupSettings,
                                         readAloudConfig = offlineLibrary.readAloudConfig,
                                         azureVoices = offlineLibrary.azureVoices,
                                         onUpdateReadAloud = offlineLibrary::updateReadAloudConfig,
@@ -632,6 +645,7 @@ private fun YeduApp(
                                             sourcePosition,
                                             readingGoal, offlineLibrary.todayStats, showMascot, openReader, openBook, { tab = Destination.Library },
                                             { statsPage = StatsPage.Activity; tab = Destination.Stats }, pickBook,
+                                            trackerSettings = offlineLibrary.trackerSettings,
                                         )
                                         if (showMascot) {
                                             MascotOnHome(Modifier.align(Alignment.BottomEnd).padding(end = 12.dp, bottom = 8.dp))

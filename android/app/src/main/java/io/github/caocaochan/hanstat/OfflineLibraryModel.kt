@@ -142,7 +142,10 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
             val loaded = withContext(Dispatchers.IO) {
                 val books = storage.readBooks()
                 val places = books.mapNotNull { book -> storage.place(book)?.let { book.id to it } }.toMap()
-                val today = stats.todaySummary()
+                val today = stats.todaySummary(
+                    todayEpoch = localReadingDayEpoch(trackerSettings.dayStartHour),
+                    goalListening = trackerSettings.goalListening,
+                )
                 val dicts = dictStore.list()
                 val vocab = vocabStore.load()
                 val ankiState = loadAnkiStateInternal()
@@ -1257,21 +1260,62 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
         }
     }
 
-    // ----- Popup header: Library/book counts and lookup history (desktop popup_info) -----
+    // ----- Reading tracker, goals, speed & reader bottom-bar settings -----
 
-    private val popupPrefs = application.getSharedPreferences("popup", android.content.Context.MODE_PRIVATE)
+    private val trackerStore = ReadingTrackerSettingsStore(application)
+
+    var trackerSettings by mutableStateOf(trackerStore.load())
+        private set
+
+    var bottomBarSettings by mutableStateOf(trackerStore.loadBottomBar())
+        private set
+
+    fun updateTrackerSettings(transform: (ReadingTrackerSettings) -> ReadingTrackerSettings) {
+        val next = transform(trackerSettings)
+        if (next == trackerSettings) return
+        trackerSettings = next
+        trackerStore.save(next)
+        viewModelScope.launch {
+            val today = withContext(Dispatchers.IO) {
+                stats.todaySummary(
+                    todayEpoch = localReadingDayEpoch(next.dayStartHour),
+                    goalListening = next.goalListening,
+                )
+            }
+            todayStats = today
+            statsVersion++
+        }
+    }
+
+    fun updateBottomBarSettings(transform: (ReaderBottomBarSettings) -> ReaderBottomBarSettings) {
+        val next = transform(bottomBarSettings)
+        if (next == bottomBarSettings) return
+        bottomBarSettings = next
+        trackerStore.saveBottomBar(next)
+    }
+
+    // ----- Popup dictionary settings, header counts and lookup history (desktop popup_info / PopupSettings) -----
+
+    private val popupStore = PopupSettingsStore(application)
+
+    var popupSettings by mutableStateOf(popupStore.load())
+        private set
 
     /** Popup header toggles (desktop `show_counts` / `show_lookups`). */
-    var popupShowCounts by mutableStateOf(popupPrefs.getBoolean("show_counts", true))
-        private set
-    var popupShowLookups by mutableStateOf(popupPrefs.getBoolean("show_lookups", true))
-        private set
+    val popupShowCounts: Boolean get() = popupSettings.showCounts
+    val popupShowLookups: Boolean get() = popupSettings.showLookups
+
+    fun updatePopupSettings(transform: (PopupSettings) -> PopupSettings) {
+        val next = transform(popupSettings)
+        if (next == popupSettings) return
+        val infoChanged = next.showCounts != popupSettings.showCounts || next.showLookups != popupSettings.showLookups
+        popupSettings = next
+        popupStore.save(next)
+        if (infoChanged) lookupsVersion++
+    }
 
     fun setPopupInfo(showCounts: Boolean, showLookups: Boolean) {
-        popupShowCounts = showCounts
-        popupShowLookups = showLookups
-        popupPrefs.edit().putBoolean("show_counts", showCounts).putBoolean("show_lookups", showLookups).apply()
-        lookupsVersion++
+        updatePopupSettings { it.copy(showCounts = showCounts, showLookups = showLookups) }
     }
 
     /** Bumped when lookups are recorded or forgotten. */
@@ -1436,10 +1480,15 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
                     val activeConfig = fresh.config.copy(
                         scanDecks = cfg.scanDecks,
                         scanNoteTypes = cfg.scanNoteTypes,
-                        deckId = cfg.deckId.takeIf { it > 0 } ?: fresh.config.deckId,
-                        deckName = cfg.deckName.ifBlank { fresh.config.deckName },
-                        modelId = cfg.modelId.takeIf { it > 0 } ?: fresh.config.modelId,
-                        modelName = cfg.modelName.ifBlank { fresh.config.modelName },
+                        includeSuspended = cfg.includeSuspended,
+                        matureByStability = cfg.matureByStability,
+                        matureStabilityDays = cfg.matureStabilityDays,
+                        chinese = cfg.chinese,
+                        korean = cfg.korean,
+                        deckId = cfg.chinese.deckId.takeIf { it > 0 } ?: cfg.deckId.takeIf { it > 0 } ?: fresh.config.deckId,
+                        deckName = cfg.chinese.deckName.ifBlank { cfg.deckName.ifBlank { fresh.config.deckName } },
+                        modelId = cfg.chinese.modelId.takeIf { it > 0 } ?: cfg.modelId.takeIf { it > 0 } ?: fresh.config.modelId,
+                        modelName = cfg.chinese.modelName.ifBlank { cfg.modelName.ifBlank { fresh.config.modelName } },
                         wordFieldIndex = cfg.wordFieldIndex,
                         meaningFieldIndex = cfg.meaningFieldIndex,
                         sentenceFieldIndex = cfg.sentenceFieldIndex,
@@ -1485,8 +1534,37 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
         }
     }
 
-    suspend fun hasAnkiDuplicate(word: String): Boolean = withContext(Dispatchers.IO) {
-        ankiStore.hasDuplicate(word, anki.config)
+    suspend fun hasAnkiDuplicate(word: String, korean: Boolean = false): Boolean = withContext(Dispatchers.IO) {
+        ankiStore.hasDuplicate(word, anki.config, korean)
+    }
+
+    suspend fun addAnkiNoteFields(korean: Boolean, fields: List<String>, headword: String): AnkiAddResult {
+        val state = anki
+        val profile = state.config.profile(korean)
+        val model = (state.models.firstOrNull { it.id == profile.modelId }
+            ?: state.models.firstOrNull { it.name == profile.modelName }
+            ?: if (!korean) state.models.firstOrNull() else null)
+            ?: return AnkiAddResult.Failed(
+                "Select a ${if (korean) "Korean" else "Chinese"} note type in Vocabulary → Anki first.",
+            )
+        val resolvedProfile = if (profile.modelId <= 0L) profile.copy(modelId = model.id, modelName = model.name) else profile
+        val result = withContext(Dispatchers.IO) {
+            ankiStore.addNoteFields(resolvedProfile, model, fields)
+        }
+        if (result is AnkiAddResult.Added) {
+            val clean = headword.trim().ifEmpty { fields.firstOrNull()?.trim().orEmpty() }
+            if (clean.isNotEmpty()) {
+                val updatedSnap = anki.snapshot.copy(newWords = (anki.snapshot.newWords + clean).distinct())
+                withContext(Dispatchers.IO) {
+                    ankiStore.saveCachedSnapshot(updatedSnap)
+                    rebuildMatcher(vocabulary, updatedSnap)
+                }
+                anki = anki.copy(snapshot = updatedSnap)
+                vocabVersion++
+                refreshShelfSummariesAsync()
+            }
+        }
+        return result
     }
 
     suspend fun addAnkiNote(frontWord: String, meaning: String, sentence: String): AnkiAddResult {
@@ -1679,16 +1757,18 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
         }
 
     fun recordSession(session: ReadingSessionRecord, sync: Boolean = false) {
+        val ts = trackerSettings
+        val todayEpoch = localReadingDayEpoch(ts.dayStartHour)
         if (sync) {
             stats.upsertSession(session)
-            todayStats = stats.todaySummary()
+            todayStats = stats.todaySummary(todayEpoch, ts.goalListening)
             bookSeconds = stats.allBookSeconds()
             statsVersion++
         } else {
             viewModelScope.launch {
                 val (updated, secs) = withContext(Dispatchers.IO) {
                     stats.upsertSession(session)
-                    stats.todaySummary() to stats.allBookSeconds()
+                    stats.todaySummary(todayEpoch, ts.goalListening) to stats.allBookSeconds()
                 }
                 todayStats = updated
                 bookSeconds = secs
@@ -1697,11 +1777,45 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
         }
     }
 
+    fun discardSession(sessionId: String) {
+        val ts = trackerSettings
+        val todayEpoch = localReadingDayEpoch(ts.dayStartHour)
+        viewModelScope.launch {
+            val (updated, secs) = withContext(Dispatchers.IO) {
+                stats.deleteSession(sessionId)
+                stats.todaySummary(todayEpoch, ts.goalListening) to stats.allBookSeconds()
+            }
+            todayStats = updated
+            bookSeconds = secs
+            statsVersion++
+        }
+    }
+
+    fun resetAllReadingStats() {
+        val ts = trackerSettings
+        val todayEpoch = localReadingDayEpoch(ts.dayStartHour)
+        viewModelScope.launch {
+            val (updated, secs) = withContext(Dispatchers.IO) {
+                stats.resetAllStats()
+                stats.todaySummary(todayEpoch, ts.goalListening) to stats.allBookSeconds()
+            }
+            todayStats = updated
+            bookSeconds = secs
+            statsVersion++
+        }
+    }
+
     suspend fun loadDailyTotals(korean: Boolean, startEpoch: Long, endEpoch: Long): Map<Long, DailyReading> =
         withContext(Dispatchers.IO) { stats.dailyTotals(korean, startEpoch, endEpoch) }
 
     suspend fun loadBookTotals(bookId: String): BookReadingTotals =
         withContext(Dispatchers.IO) { stats.bookTotals(bookId) }
+
+    suspend fun loadLanguageTotals(korean: Boolean): LanguageReadingTotals =
+        withContext(Dispatchers.IO) {
+            val ts = trackerSettings
+            stats.languageTotals(korean, ts.speedAudio, localReadingDayEpoch(ts.dayStartHour))
+        }
 
     fun select(uri: Uri) = runLibraryTask("Opening document…") {
         pendingImport = withContext(Dispatchers.IO) { resolver.describeBook(uri) }

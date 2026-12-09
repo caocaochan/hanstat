@@ -26,14 +26,37 @@ internal data class AnkiModelInfo(val id: Long, val name: String, val fields: Li
 /** A note type whose notes count as vocabulary, and the fields holding the word (desktop `anki::NoteTypeSel`; names, since Anki has no stable field ids). */
 internal data class AnkiScanNoteType(val id: Long, val name: String, val fields: List<String>)
 
+/** Per-language card creation profile (desktop `src/reader/anki.rs::CardProfile`). */
+internal data class AnkiCardProfile(
+    val deckId: Long = -1L,
+    val deckName: String = "",
+    val modelId: Long = -1L,
+    val modelName: String = "",
+    /** Note-type field names in order, each paired with its Yomitan template string. */
+    val fields: List<Pair<String, String>> = emptyList(),
+    /** Space-separated tags added to new notes. */
+    val tags: String = "yedu",
+    /** Check duplicates across all note types rather than only [modelId]. */
+    val checkAllModels: Boolean = false,
+) {
+    val isEmpty: Boolean get() = deckId <= 0L && deckName.isBlank() && modelId <= 0L && modelName.isBlank() && fields.isEmpty()
+
+    fun ready(): Boolean = deckId > 0L && modelId > 0L && fields.firstOrNull()?.second?.isNotBlank() == true
+}
+
 /**
  * [scanDecks] / [scanNoteTypes]: where vocabulary counts and card statuses come from (empty = all
- * decks / every note type's sort field; a deck includes its subdecks). [deckId] / [modelId] and the
- * field indices: where new cards from the reader go, independent of the scan.
+ * decks / every note type's sort field; a deck includes its subdecks). [chinese] / [korean]:
+ * per-language destinations and Yomitan field templates for new cards from the reader.
  */
 internal data class AnkiDroidConfig(
     val scanDecks: List<AnkiDeckInfo> = emptyList(),
     val scanNoteTypes: List<AnkiScanNoteType> = emptyList(),
+    val includeSuspended: Boolean = false,
+    val matureByStability: Boolean = false,
+    val matureStabilityDays: Int = 21,
+    val chinese: AnkiCardProfile = AnkiCardProfile(),
+    val korean: AnkiCardProfile = AnkiCardProfile(),
     val deckId: Long = -1L,
     val deckName: String = "",
     val modelId: Long = -1L,
@@ -42,7 +65,22 @@ internal data class AnkiDroidConfig(
     val meaningFieldIndex: Int = 1,
     val sentenceFieldIndex: Int = -1,
     val lastSyncedAtMs: Long = 0L,
-)
+) {
+    fun profile(korean: Boolean): AnkiCardProfile = if (korean) this.korean else chinese
+
+    fun withProfile(korean: Boolean, transform: (AnkiCardProfile) -> AnkiCardProfile): AnkiDroidConfig =
+        if (korean) copy(korean = transform(this.korean))
+        else {
+            val next = transform(chinese)
+            copy(
+                chinese = next,
+                deckId = next.deckId,
+                deckName = next.deckName,
+                modelId = next.modelId,
+                modelName = next.modelName,
+            )
+        }
+}
 
 internal data class AnkiCardSnapshot(
     val newWords: List<String> = emptyList(),
@@ -122,28 +160,97 @@ internal class AnkiDroidStore(private val context: Context) {
     /** False until the scan sources were saved once (configs from before 2026-12-08). */
     fun hasScanSources(): Boolean = prefs.contains("scan_sources")
 
-    private fun loadCardConfig(): AnkiDroidConfig = AnkiDroidConfig(
-        deckId = prefs.getLong("deck_id", -1L),
-        deckName = prefs.getString("deck_name", "").orEmpty(),
-        modelId = prefs.getLong("model_id", -1L),
-        modelName = prefs.getString("model_name", "").orEmpty(),
-        wordFieldIndex = prefs.getInt("word_field_index", 0),
-        meaningFieldIndex = prefs.getInt("meaning_field_index", 1),
-        sentenceFieldIndex = prefs.getInt("sentence_field_index", -1),
-        lastSyncedAtMs = prefs.getLong("last_synced_at", 0L),
-    )
+    private fun parseProfile(obj: JSONObject?): AnkiCardProfile {
+        if (obj == null) return AnkiCardProfile()
+        val fArr = obj.optJSONArray("fields") ?: JSONArray()
+        val fields = buildList {
+            for (i in 0 until fArr.length()) {
+                val item = fArr.optJSONObject(i) ?: continue
+                val name = item.optString("name")
+                if (name.isNotEmpty()) add(name to item.optString("template"))
+            }
+        }
+        return AnkiCardProfile(
+            deckId = obj.optLong("deck_id", -1L),
+            deckName = obj.optString("deck_name"),
+            modelId = obj.optLong("model_id", -1L),
+            modelName = obj.optString("model_name"),
+            fields = fields,
+            tags = obj.optString("tags", "yedu"),
+            checkAllModels = obj.optBoolean("check_all_models", false),
+        )
+    }
+
+    private fun serializeProfile(profile: AnkiCardProfile): JSONObject = JSONObject().apply {
+        put("deck_id", profile.deckId)
+        put("deck_name", profile.deckName)
+        put("model_id", profile.modelId)
+        put("model_name", profile.modelName)
+        put("fields", JSONArray(profile.fields.map { (name, tmpl) -> JSONObject().put("name", name).put("template", tmpl) }))
+        put("tags", profile.tags)
+        put("check_all_models", profile.checkAllModels)
+    }
+
+    private fun loadCardConfig(): AnkiDroidConfig {
+        val legacyDeckId = prefs.getLong("deck_id", -1L)
+        val legacyDeckName = prefs.getString("deck_name", "").orEmpty()
+        val legacyModelId = prefs.getLong("model_id", -1L)
+        val legacyModelName = prefs.getString("model_name", "").orEmpty()
+        val legacyWordIdx = prefs.getInt("word_field_index", 0)
+        val legacyMeaningIdx = prefs.getInt("meaning_field_index", 1)
+        val legacySentenceIdx = prefs.getInt("sentence_field_index", -1)
+
+        val profilesJson = prefs.getString("card_profiles", null)?.let { raw ->
+            runCatching { JSONObject(raw) }.getOrNull()
+        }
+        val chinese = if (profilesJson != null) {
+            parseProfile(profilesJson.optJSONObject("chinese"))
+        } else {
+            AnkiCardProfile(
+                deckId = legacyDeckId,
+                deckName = legacyDeckName,
+                modelId = legacyModelId,
+                modelName = legacyModelName,
+            )
+        }
+        val korean = if (profilesJson != null) parseProfile(profilesJson.optJSONObject("korean")) else AnkiCardProfile()
+
+        return AnkiDroidConfig(
+            includeSuspended = prefs.getBoolean("include_suspended", false),
+            matureByStability = prefs.getBoolean("mature_by_stability", false),
+            matureStabilityDays = prefs.getInt("mature_stability_days", 21).coerceIn(1, 365),
+            chinese = chinese,
+            korean = korean,
+            deckId = chinese.deckId.takeIf { it > 0L } ?: legacyDeckId,
+            deckName = chinese.deckName.ifBlank { legacyDeckName },
+            modelId = chinese.modelId.takeIf { it > 0L } ?: legacyModelId,
+            modelName = chinese.modelName.ifBlank { legacyModelName },
+            wordFieldIndex = legacyWordIdx,
+            meaningFieldIndex = legacyMeaningIdx,
+            sentenceFieldIndex = legacySentenceIdx,
+            lastSyncedAtMs = prefs.getLong("last_synced_at", 0L),
+        )
+    }
 
     fun saveConfig(config: AnkiDroidConfig) {
         val sources = JSONObject().apply {
             put("decks", JSONArray(config.scanDecks.map { JSONObject().put("id", it.id).put("name", it.name) }))
             put("note_types", JSONArray(config.scanNoteTypes.map { JSONObject().put("id", it.id).put("name", it.name).put("fields", JSONArray(it.fields)) }))
         }
+        val profiles = JSONObject().apply {
+            put("chinese", serializeProfile(config.chinese))
+            put("korean", serializeProfile(config.korean))
+        }
         prefs.edit {
             putString("scan_sources", sources.toString())
-            putLong("deck_id", config.deckId)
-            putString("deck_name", config.deckName)
-            putLong("model_id", config.modelId)
-            putString("model_name", config.modelName)
+            putString("card_profiles", profiles.toString())
+            putBoolean("include_suspended", config.includeSuspended)
+            putBoolean("mature_by_stability", config.matureByStability)
+            putInt("mature_stability_days", config.matureStabilityDays.coerceIn(1, 365))
+            putLong("deck_id", config.chinese.deckId.takeIf { it > 0L } ?: config.deckId)
+            putString("deck_name", config.chinese.deckName.ifBlank { config.deckName })
+            putLong("model_id", config.chinese.modelId.takeIf { it > 0L } ?: config.modelId)
+            putString("model_name", config.chinese.modelName.ifBlank { config.modelName })
             putInt("word_field_index", config.wordFieldIndex)
             putInt("meaning_field_index", config.meaningFieldIndex)
             putInt("sentence_field_index", config.sentenceFieldIndex)
@@ -290,10 +397,21 @@ internal class AnkiDroidStore(private val context: Context) {
             return words.toList()
         }
 
-        val mature = queryWords("${deckPrefix}is:review prop:ivl>=21")
-        val young = queryWords("${deckPrefix}is:review prop:ivl<21")
-        val learning = queryWords("${deckPrefix}is:learn")
-        val newWords = queryWords("${deckPrefix}is:new")
+        val suspendedPrefix = if (config.includeSuspended) "" else "-is:suspended "
+        val prefix = "$deckPrefix$suspendedPrefix"
+        val matureThreshold = config.matureStabilityDays.coerceIn(1, 365)
+        val mature = if (config.matureByStability) {
+            queryWords("${prefix}is:review prop:s>=$matureThreshold")
+        } else {
+            queryWords("${prefix}is:review prop:ivl>=21")
+        }
+        val young = if (config.matureByStability) {
+            queryWords("${prefix}is:review prop:s<$matureThreshold")
+        } else {
+            queryWords("${prefix}is:review prop:ivl<21")
+        }
+        val learning = queryWords("${prefix}is:learn")
+        val newWords = queryWords("${prefix}is:new")
         val snapshot = AnkiCardSnapshot(
             newWords = newWords,
             learningWords = learning,
@@ -305,17 +423,26 @@ internal class AnkiDroidStore(private val context: Context) {
         return snapshot
     }
 
-    fun hasDuplicate(word: String, config: AnkiDroidConfig): Boolean {
+    fun hasDuplicate(word: String, config: AnkiDroidConfig, korean: Boolean = false): Boolean {
+        val profile = config.profile(korean)
+        return hasDuplicateForProfile(word, profile, fallbackWordFieldIndex = config.wordFieldIndex)
+    }
+
+    fun hasDuplicateForProfile(
+        word: String,
+        profile: AnkiCardProfile,
+        fallbackWordFieldIndex: Int = 0,
+    ): Boolean {
         val target = stripAnkiMarkup(word)
         if (target.isEmpty() || connectionState() != AnkiConnectionState.Ready) return false
         val escaped = target.replace("\"", "\\\"")
-        val deckPrefix = if (config.deckName.isNotBlank()) {
-            "deck:\"${config.deckName.replace("\"", "\\\"")}\" "
+        val deckPrefix = if (profile.deckName.isNotBlank()) {
+            "deck:\"${profile.deckName.replace("\"", "\\\"")}\" "
         } else {
             ""
         }
         val query = "$deckPrefix\"$escaped\""
-        val fieldIdx = config.wordFieldIndex.coerceAtLeast(0)
+        val fieldIdx = if (profile.fields.isNotEmpty()) 0 else fallbackWordFieldIndex.coerceAtLeast(0)
         return runCatching {
             var found = false
             context.contentResolver.query(
@@ -329,7 +456,7 @@ internal class AnkiDroidStore(private val context: Context) {
                 val fldsIdx = cursor.getColumnIndex("flds")
                 val sfldIdx = cursor.getColumnIndex("sfld")
                 while (cursor.moveToNext()) {
-                    if (config.modelId > 0L && midIdx >= 0 && cursor.getLong(midIdx) != config.modelId) {
+                    if (!profile.checkAllModels && profile.modelId > 0L && midIdx >= 0 && cursor.getLong(midIdx) != profile.modelId) {
                         continue
                     }
                     val raw = if (fldsIdx >= 0) {
@@ -349,6 +476,39 @@ internal class AnkiDroidStore(private val context: Context) {
         }.getOrDefault(false)
     }
 
+    fun addNoteFields(
+        profile: AnkiCardProfile,
+        model: AnkiModelInfo,
+        fields: List<String>,
+    ): AnkiAddResult {
+        if (connectionState() != AnkiConnectionState.Ready) {
+            return AnkiAddResult.Failed("Grant AnkiDroid database access first.")
+        }
+        val firstVal = fields.firstOrNull()?.trim().orEmpty()
+        if (firstVal.isEmpty()) return AnkiAddResult.Failed("First field cannot be empty.")
+        if (hasDuplicateForProfile(firstVal, profile)) return AnkiAddResult.Duplicate
+
+        val sized = List(model.fields.size) { idx -> fields.getOrElse(idx) { "" } }
+        val cleanTags = profile.tags.trim().split(Regex("\\s+")).filter { it.isNotBlank() }.joinToString(" ")
+        return runCatching {
+            val values = ContentValues().apply {
+                put("mid", model.id)
+                put("flds", sized.joinToString(FIELD_SEPARATOR))
+                put("tags", cleanTags.ifEmpty { "yedu" })
+            }
+            val noteUri = context.contentResolver.insert(notesUri, values)
+                ?: return AnkiAddResult.Failed("AnkiDroid did not accept the note.")
+            if (profile.deckId > 0L) {
+                val cardsUri = Uri.withAppendedPath(noteUri, "cards")
+                val cardValues = ContentValues().apply { put("deck_id", profile.deckId) }
+                context.contentResolver.update(cardsUri, cardValues, null, null)
+            }
+            AnkiAddResult.Added
+        }.getOrElse { err ->
+            AnkiAddResult.Failed(err.message ?: "Failed to add card to AnkiDroid.")
+        }
+    }
+
     fun addNote(
         config: AnkiDroidConfig,
         model: AnkiModelInfo,
@@ -356,16 +516,9 @@ internal class AnkiDroidStore(private val context: Context) {
         meaning: String,
         sentence: String,
     ): AnkiAddResult {
-        if (connectionState() != AnkiConnectionState.Ready) {
-            return AnkiAddResult.Failed("Grant AnkiDroid database access first.")
-        }
-        val cleanWord = frontWord.trim()
-        if (cleanWord.isEmpty()) return AnkiAddResult.Failed("Word cannot be empty.")
-        if (hasDuplicate(cleanWord, config)) return AnkiAddResult.Duplicate
-
         val fields = MutableList(model.fields.size) { "" }
         val wIdx = config.wordFieldIndex.coerceIn(0, fields.lastIndex)
-        fields[wIdx] = cleanWord
+        fields[wIdx] = frontWord.trim()
         val mIdx = config.meaningFieldIndex.takeIf { it in fields.indices && it != wIdx }
             ?: fields.indices.firstOrNull { it != wIdx }
         if (mIdx != null) {
@@ -375,24 +528,13 @@ internal class AnkiDroidStore(private val context: Context) {
         if (sIdx != null && sentence.isNotBlank()) {
             fields[sIdx] = sentence.trim()
         }
-
-        return runCatching {
-            val values = ContentValues().apply {
-                put("mid", model.id)
-                put("flds", fields.joinToString(FIELD_SEPARATOR))
-                put("tags", "yedu")
-            }
-            val noteUri = context.contentResolver.insert(notesUri, values)
-                ?: return AnkiAddResult.Failed("AnkiDroid did not accept the note.")
-            if (config.deckId > 0L) {
-                val cardsUri = Uri.withAppendedPath(noteUri, "cards")
-                val cardValues = ContentValues().apply { put("deck_id", config.deckId) }
-                context.contentResolver.update(cardsUri, cardValues, null, null)
-            }
-            AnkiAddResult.Added
-        }.getOrElse { err ->
-            AnkiAddResult.Failed(err.message ?: "Failed to add card to AnkiDroid.")
-        }
+        val profile = config.chinese.copy(
+            deckId = config.chinese.deckId.takeIf { it > 0L } ?: config.deckId,
+            deckName = config.chinese.deckName.ifBlank { config.deckName },
+            modelId = model.id,
+            modelName = model.name,
+        )
+        return addNoteFields(profile, model, fields)
     }
 }
 
