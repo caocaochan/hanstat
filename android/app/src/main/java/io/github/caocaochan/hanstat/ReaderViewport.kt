@@ -7,7 +7,10 @@ import android.content.Context
 import android.content.res.Resources
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.BlendMode
+import android.graphics.BlendModeColorFilter
 import android.graphics.Canvas
+import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Rect
 import android.graphics.RectF
@@ -38,9 +41,11 @@ import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.viewinterop.AndroidView
 import java.util.Locale
 import kotlin.math.abs
+import kotlin.math.exp
 import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.roundToInt
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -358,6 +363,8 @@ internal class NativePageView(context: Context) : View(context) {
         strokeWidth = 1.8f * density
     }
     private val bitmapPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+    private val spoilerPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+    private var spoilerTintArgb = 0
     private val tmpRect = RectF()
     private val handleRadius = 7f * density
     private val handleHitRadius = 26f * density
@@ -375,9 +382,27 @@ internal class NativePageView(context: Context) : View(context) {
         for (idx in spoilerRanges.indices) {
             if (idx in revealedSpoilers) continue
             val sp = spoilerRanges[idx]
-            if (sp.last >= line.utf16Start && sp.first < line.utf16End) return sp
+            if (!sp.isEmpty() && sp.last >= line.utf16Start && sp.first < line.utf16End) return sp
         }
         return null
+    }
+
+    private fun isInUnrevealedSpoiler(utf16Offset: Int): Boolean {
+        if (spoilerRanges.isEmpty()) return false
+        for (idx in spoilerRanges.indices) {
+            if (idx in revealedSpoilers) continue
+            if (utf16Offset in spoilerRanges[idx]) return true
+        }
+        return false
+    }
+
+    private fun drawSpoilerBlur(canvas: Canvas, line: NativeTextLine, spoilerRange: IntRange) {
+        val tint = mutedArgb or 0xFF000000.toInt()
+        if (tint != spoilerTintArgb || spoilerPaint.colorFilter == null) {
+            spoilerTintArgb = tint
+            spoilerPaint.colorFilter = BlendModeColorFilter(tint, BlendMode.SRC_IN)
+        }
+        SpoilerBlur.drawLine(canvas, line, spoilerRange, darkTheme, spoilerPaint, tmpRect)
     }
 
     private fun isContinuous(): Boolean = laidOut?.continuous == true
@@ -573,6 +598,7 @@ internal class NativePageView(context: Context) : View(context) {
         override fun onLongPress(e: MotionEvent) {
             if (!presenting) return
             val hit = hitTestOffset(e.x, e.y) ?: return
+            if (isInUnrevealedSpoiler(hit)) return
             performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
             val (start, end) = initialSelectionRange(hit)
             selectionAnchor = start
@@ -782,8 +808,10 @@ internal class NativePageView(context: Context) : View(context) {
             if (!range.isEmpty()) {
                 for (i in range) {
                     if (sb.length >= 1_500) break
+                    val line = page.lines[i]
+                    if (unrevealedSpoilerFor(line) != null) continue
                     if (sb.isNotEmpty()) sb.append(' ')
-                    sb.append(page.lines[i].text)
+                    sb.append(line.text)
                 }
             }
         } else {
@@ -792,6 +820,7 @@ internal class NativePageView(context: Context) : View(context) {
             for (i in first..last) {
                 for (line in chapter.pages[i].lines) {
                     if (sb.length >= 1_500) break
+                    if (unrevealedSpoilerFor(line) != null) continue
                     if (sb.isNotEmpty()) sb.append(' ')
                     sb.append(line.text)
                 }
@@ -850,6 +879,7 @@ internal class NativePageView(context: Context) : View(context) {
             if (hasVocab || hasSaved || spoken != null || match != null || lookupHl != null || activeSel || hasLinks) {
                 for (line in page.lines) {
                     if (line.utf16End <= line.utf16Start) continue
+                    if (unrevealedSpoilerFor(line) != null) continue
                     if (hasVocab) {
                         drawVocabHighlightsForLine(canvas, line, vocabRanges, vocabUnderline)
                     }
@@ -882,20 +912,11 @@ internal class NativePageView(context: Context) : View(context) {
                 }
             }
 
-            // 3. Text & Ruby (mask unrevealed DuChinese translation spoilers with a frosted pill).
+            // 3. Text & Ruby (paint Gaussian cloud blur over unrevealed DuChinese translation spoilers).
             for (line in page.lines) {
                 val hiddenSpoiler = unrevealedSpoilerFor(line)
                 if (hiddenSpoiler != null) {
-                    applyLineLook(line)
-                    textPaint.color = withAlpha(mutedArgb, 0.10f)
-                    if (!line.vertical) {
-                        textPaint.textAlign = Paint.Align.LEFT
-                        line.drawHorizontal(canvas, textPaint)
-                    } else {
-                        drawVerticalLine(canvas, line)
-                    }
-                    fillPaint.color = withAlpha(mutedArgb, 0.24f)
-                    drawRangeHighlight(canvas, line, hiddenSpoiler.first, hiddenSpoiler.last + 1, fillPaint, false)
+                    drawSpoilerBlur(canvas, line, hiddenSpoiler)
                     continue
                 }
                 applyLineLook(line)
@@ -1001,6 +1022,7 @@ internal class NativePageView(context: Context) : View(context) {
             for (i in firstLine..lastLine) {
                 val line = page.lines[i]
                 if (line.utf16End <= line.utf16Start) continue
+                if (unrevealedSpoilerFor(line) != null) continue
                 if (hasVocab) {
                     drawVocabHighlightsForLine(canvas, line, vocabRanges, vocabUnderline)
                 }
@@ -1048,15 +1070,7 @@ internal class NativePageView(context: Context) : View(context) {
                 val line = page.lines[i]
                 val hiddenSpoiler = unrevealedSpoilerFor(line)
                 if (hiddenSpoiler != null) {
-                    applyLineLook(line)
-                    textPaint.color = withAlpha(mutedArgb, 0.10f)
-                    line.drawHorizontal(canvas, textPaint)
-                    fillPaint.color = withAlpha(mutedArgb, 0.24f)
-                    drawRangeHighlight(canvas, line, hiddenSpoiler.first, hiddenSpoiler.last + 1, fillPaint, false)
-                    textPaint.letterSpacing = 0f
-                    lastSize = -1f
-                    lastBold = -1
-                    lastMuted = -1
+                    drawSpoilerBlur(canvas, line, hiddenSpoiler)
                     continue
                 }
                 if (line.runs != null || line.italic || line.alpha < 1f || line.letterSpacing != 0f ||
@@ -2252,4 +2266,171 @@ internal class NativePageView(context: Context) : View(context) {
         private fun isCornerPunctuation(cp: Int): Boolean =
             cp == '，'.code || cp == '。'.code || cp == '、'.code || cp == '：'.code || cp == '；'.code
     }
+}
+
+/**
+ * Smooth Gaussian-feathered word-blob blur for unrevealed DuChinese translation spoilers,
+ * matching the desktop reader (`src/reader/mod.rs` `paint_spoiler_blur` & `src/reader/layout.rs`
+ * `spoiler_blobs_*`). Draws no real glyphs while hidden, so translations are genuinely unreadable
+ * until tapped.
+ */
+internal object SpoilerBlur {
+    private const val WIDTH = 64
+    private const val HEIGHT = 32
+    private const val SQRT_2 = 1.41421356f
+
+    /** Shared 64×32 white Gaussian-feathered cloud bitmap, tinted at draw time for any theme. */
+    val cloudBitmap: Bitmap by lazy {
+        val vals = FloatArray(WIDTH * HEIGHT)
+        var peak = 0f
+        for (y in 0 until HEIGHT) {
+            val v = (y + 0.5f) / HEIGHT
+            val gy = gaussianBox(v, 0.30f, 0.145f)
+            val row = y * WIDTH
+            for (x in 0 until WIDTH) {
+                val u = (x + 0.5f) / WIDTH
+                val gx = gaussianBox(u, 0.24f, 0.11f)
+                val value = gx * gy
+                vals[row + x] = value
+                if (value > peak) peak = value
+            }
+        }
+        val scale = if (peak > 0f) 1f / peak else 1f
+        val pixels = IntArray(WIDTH * HEIGHT) { i ->
+            val a = (vals[i] * scale * 255f).roundToInt().coerceIn(0, 255)
+            Color.argb(a, 255, 255, 255)
+        }
+        Bitmap.createBitmap(pixels, WIDTH, HEIGHT, Bitmap.Config.ARGB_8888)
+    }
+
+    /** Abramowitz & Stegun 7.1.26 approximation of `erf(x)` (max error 1.5e-7). */
+    private fun erfApprox(x: Float): Float {
+        val sign = when {
+            x < 0f -> -1f
+            x > 0f -> 1f
+            else -> 0f
+        }
+        val ax = abs(x)
+        val t = 1f / (1f + 0.3275911f * ax)
+        val y = 1f - (((((1.0614054f * t - 1.453152f) * t) + 1.4214137f) * t - 0.28449674f) * t +
+            0.2548296f) * t * exp(-ax * ax)
+        return sign * y
+    }
+
+    /** 1D box `[a, 1 - a]` convolved with a Gaussian of std `sigma`, tapered to zero at edges. */
+    private fun gaussianBox(t: Float, a: Float, sigma: Float): Float {
+        val s = sigma * SQRT_2
+        val raw = 0.5f * (erfApprox((t - a) / s) - erfApprox((t - (1f - a)) / s))
+        val edge = (min(t, 1f - t) / 0.08f).coerceIn(0f, 1f)
+        val smoothEdge = edge * edge * (3f - 2f * edge)
+        return max(0f, raw * smoothEdge)
+    }
+
+    internal fun wordWeight(text: String, start: Int, end: Int): Float {
+        var h = 0u
+        var dense = 0
+        var i = start
+        while (i < end) {
+            val cp = text.codePointAt(i)
+            h = h * 31u + cp.toUInt()
+            if (Character.isLetterOrDigit(cp)) {
+                dense++
+            }
+            i += Character.charCount(cp)
+        }
+        val lenBias = (min(dense, 7) / 7f) * 0.14f
+        val jitter = ((h % 11u).toFloat() / 10f) * 0.18f
+        return min(1f, 0.68f + lenBias + jitter)
+    }
+
+    fun drawLine(
+        canvas: Canvas,
+        line: NativeTextLine,
+        spoilerRange: IntRange,
+        darkTheme: Boolean,
+        paint: Paint,
+        tmpRect: RectF,
+    ) {
+        val text = line.text
+        val offsets = line.charOffsets
+        val maxLen = min(text.length, offsets.lastIndex)
+        if (maxLen <= 0) return
+        val rangeStart = (spoilerRange.first - line.utf16Start).coerceIn(0, maxLen)
+        val rangeEnd = (spoilerRange.last + 1 - line.utf16Start).coerceIn(rangeStart, maxLen)
+        if (rangeEnd <= rangeStart) return
+
+        val fp = line.fontSize
+        val baseAlpha = if (darkTheme) 0.42f else 0.38f
+        val bitmap = cloudBitmap
+        val padX = if (line.vertical) fp * 0.42f else fp * 0.45f
+        val padY = fp * 0.42f
+        val verticalHalf = fp * 0.30f
+
+        var i = rangeStart
+        while (i < rangeEnd) {
+            while (i < rangeEnd) {
+                val cp = text.codePointAt(i)
+                if (!isSpoilerSpace(cp)) break
+                i += Character.charCount(cp)
+            }
+            if (i >= rangeEnd) break
+            val wordStart = i
+            while (i < rangeEnd) {
+                val cp = text.codePointAt(i)
+                if (isSpoilerSpace(cp)) break
+                i += Character.charCount(cp)
+            }
+            val wordEnd = i
+
+            var s = wordStart
+            while (s < wordEnd) {
+                var e = s + Character.charCount(text.codePointAt(s))
+                while (e < wordEnd && (offsets[e] - offsets[s]) < fp * 1.9f) {
+                    e += Character.charCount(text.codePointAt(e))
+                }
+                if (e < wordEnd && e + Character.charCount(text.codePointAt(e)) >= wordEnd) {
+                    e = wordEnd
+                }
+                val alpha = (baseAlpha * wordWeight(text, s, e)).coerceIn(0.12f, 0.72f)
+                paint.alpha = (alpha * 255f).roundToInt().coerceIn(0, 255)
+                if (!line.vertical) {
+                    val x0 = line.x + offsets[s]
+                    val x1 = line.x + offsets[e]
+                    if (x1 > x0) {
+                        var hasTall = false
+                        var hasDesc = false
+                        var k = s
+                        while (k < e) {
+                            val ch = text[k]
+                            if (!hasTall && (ch.isUpperCase() || ch == 'b' || ch == 'd' || ch == 'f' ||
+                                    ch == 'h' || ch == 'k' || ch == 'l' || ch == 't')
+                            ) {
+                                hasTall = true
+                            }
+                            if (!hasDesc && (ch == 'g' || ch == 'j' || ch == 'p' || ch == 'q' || ch == 'y')) {
+                                hasDesc = true
+                            }
+                            if (hasTall && hasDesc) break
+                            k++
+                        }
+                        val y0 = line.baseline - fp * if (hasTall) 0.68f else 0.54f
+                        val y1 = line.baseline + fp * if (hasDesc) 0.14f else 0.02f
+                        tmpRect.set(x0 - padX, y0 - padY, x1 + padX, y1 + padY)
+                        canvas.drawBitmap(bitmap, null, tmpRect, paint)
+                    }
+                } else {
+                    val y0 = line.y + offsets[s]
+                    val y1 = line.y + offsets[e]
+                    if (y1 > y0) {
+                        tmpRect.set(line.x - verticalHalf - padX, y0 - padY, line.x + verticalHalf + padX, y1 + padY)
+                        canvas.drawBitmap(bitmap, null, tmpRect, paint)
+                    }
+                }
+                s = e
+            }
+        }
+    }
+
+    private fun isSpoilerSpace(cp: Int): Boolean =
+        cp == ' '.code || cp == '\u3000'.code || Character.isWhitespace(cp)
 }
