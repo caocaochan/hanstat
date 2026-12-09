@@ -386,6 +386,9 @@ pub struct CustomColumnsSync {
     pub columns: Vec<CustomColumnDefSync>,
     /// Book SHA-256 id -> (column id -> serialized string value).
     pub values: BTreeMap<String, BTreeMap<String, String>>,
+    /// Book SHA-256 id -> (column id -> Unix milliseconds when that cell was last edited).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub updated: BTreeMap<String, BTreeMap<String, u64>>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
@@ -673,7 +676,10 @@ pub fn validate_settings(settings: &PortableSettings) -> Result<(), &'static str
         return Err("The peer sent invalid reading tracker settings.");
     }
     if let Some(cols) = &settings.custom_columns {
-        if cols.columns.len() > MAX_CUSTOM_COLUMNS || cols.values.len() > MAX_CUSTOM_COLUMN_BOOKS {
+        if cols.columns.len() > MAX_CUSTOM_COLUMNS
+            || cols.values.len() > MAX_CUSTOM_COLUMN_BOOKS
+            || cols.updated.len() > MAX_CUSTOM_COLUMN_BOOKS
+        {
             return Err("Too many custom library columns in this transfer.");
         }
         let bad_col = cols.columns.iter().any(|c| {
@@ -698,7 +704,14 @@ pub fn validate_settings(settings: &PortableSettings) -> Result<(), &'static str
                         || v.chars().any(char::is_control)
                 })
         });
-        if bad_col || bad_vals {
+        let bad_updated = cols.updated.iter().any(|(book_id, map)| {
+            !is_book_id(book_id)
+                || map.len() > MAX_CUSTOM_COLUMNS
+                || map
+                    .keys()
+                    .any(|k| k.len() > 64 || k.chars().any(char::is_control))
+        });
+        if bad_col || bad_vals || bad_updated {
             return Err("The peer sent invalid custom column data.");
         }
     }
@@ -1202,6 +1215,7 @@ mod tests {
                     kind: "rating".into(),
                 }],
                 values,
+                updated: BTreeMap::from([(id('a'), BTreeMap::from([("col1".to_owned(), 1_700_000_000_000)]))]),
             }),
             skip_hapax: Some(true),
             ..Default::default()

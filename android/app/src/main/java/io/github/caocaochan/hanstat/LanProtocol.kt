@@ -342,6 +342,7 @@ internal data class LanCustomColumnDef(
 internal data class LanCustomColumnsSync(
     val columns: List<LanCustomColumnDef> = emptyList(),
     val values: Map<String, Map<String, String>> = emptyMap(),
+    val updated: Map<String, Map<String, Long>> = emptyMap(),
 ) {
     val any: Boolean get() = columns.isNotEmpty() || values.isNotEmpty()
 
@@ -353,7 +354,17 @@ internal data class LanCustomColumnsSync(
                     row.forEach { (colId, v) -> put(colId, v) }
                 })
             }
-        })
+        }).apply {
+            if (updated.isNotEmpty()) {
+                put("updated", JSONObject().apply {
+                    updated.forEach { (bookId, row) ->
+                        put(bookId, JSONObject().apply {
+                            row.forEach { (colId, ts) -> if (ts > 0L) put(colId, ts) }
+                        })
+                    }
+                })
+            }
+        }
 }
 
 internal data class LanPeerSyncPrefs(
@@ -922,7 +933,26 @@ private fun JSONObject.readPortableSettings(): LanPortableSettings {
                 if (row.isNotEmpty()) values[bookId] = row
             }
         }
-        LanCustomColumnsSync(cols, values).takeIf { it.any }
+        val updatedObj = cc.optJSONObject("updated")
+        val updated = LinkedHashMap<String, Map<String, Long>>()
+        if (updatedObj != null) {
+            val bookKeys = updatedObj.keys()
+            while (bookKeys.hasNext()) {
+                if (updated.size >= MaxLanCustomColumnBooks) break
+                val bookId = bookKeys.next()
+                if (!Digest.matches(bookId)) continue
+                val rowObj = updatedObj.optJSONObject(bookId) ?: continue
+                val row = LinkedHashMap<String, Long>()
+                val colKeys = rowObj.keys()
+                while (colKeys.hasNext()) {
+                    val colId = colKeys.next()
+                    val ts = rowObj.optLong(colId, 0L)
+                    if (colId.length <= 64 && !colId.any(Char::isISOControl) && ts > 0L) row[colId] = ts
+                }
+                if (row.isNotEmpty()) updated[bookId] = row
+            }
+        }
+        LanCustomColumnsSync(cols, values, updated).takeIf { it.any }
     }
     val skipHapax = if (isNull("skip_hapax") || !has("skip_hapax")) null else getBoolean("skip_hapax")
     return LanPortableSettings(

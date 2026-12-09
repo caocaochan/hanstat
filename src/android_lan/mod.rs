@@ -201,6 +201,9 @@ impl Manager {
                                     phone_place: incoming.clone(),
                                 });
                             } else {
+                                if change == PlaceChange::Same {
+                                    self.conflicts.retain(|c| c.book_id != offer.id);
+                                }
                                 accept_place =
                                     matches!(change, PlaceChange::Apply | PlaceChange::Same)
                                         && (local.is_some() || file);
@@ -294,6 +297,7 @@ impl Manager {
                         Some(a) => (a.offered, a.proposal.upload, a.expected),
                         None => (Vec::new(), Vec::new(), BTreeMap::new()),
                     };
+                    let phone_places = applied.phone.places.clone();
                     let receipt = apply_transfer(
                         app,
                         ctx,
@@ -303,6 +307,10 @@ impl Manager {
                         &proposal_upload,
                         &expected,
                     );
+                    self.conflicts.retain(|c| {
+                        !receipt.places.contains(&c.book_id)
+                            && !phone_places.contains(&c.book_id)
+                    });
                     let _ = self.peers.lock().unwrap().mark_synced(&peer_id, &peer_addr);
                     let _ = reply.send(receipt);
                 }
@@ -447,6 +455,7 @@ impl Manager {
                 }
                 if let Some((idx, use_phone)) = resolved_idx {
                     let c = self.conflicts.remove(idx);
+                    self.revisions = Revisions::load();
                     if use_phone {
                         if let Some(entry) = app.history.find(&c.book_id).cloned()
                             && let Ok((offset, _)) = transport_read_pos(&entry.path, &c.book_id, &c.phone_place)
@@ -455,7 +464,7 @@ impl Manager {
                             let _ = self.revisions.save();
                         }
                     } else {
-                        self.revisions.acknowledge(&c.book_id, &c.phone_place.revision);
+                        self.revisions.adopt_base(&c.book_id, &c.phone_place.revision);
                         let _ = self.revisions.save();
                     }
                 }
@@ -1735,11 +1744,13 @@ fn export_custom_columns_sync(cols: &Columns) -> Option<CustomColumnsSync> {
         })
         .collect();
     let mut values = BTreeMap::new();
+    let mut updated = BTreeMap::new();
     for (book_id, map) in &cols.values {
         if !lan::is_book_id(book_id) || values.len() >= lan::MAX_CUSTOM_COLUMN_BOOKS {
             continue;
         }
         let mut book_vals = BTreeMap::new();
+        let mut book_updated = BTreeMap::new();
         for (&fid, val) in map {
             let s = match val {
                 Value::Text(t) => t.clone(),
@@ -1752,14 +1763,26 @@ fn export_custom_columns_sync(cols: &Columns) -> Option<CustomColumnsSync> {
                 }
             };
             if !s.is_empty() {
-                book_vals.insert(fid.to_string(), s);
+                let key = fid.to_string();
+                let ts = cols.value_updated_at(book_id, fid);
+                if ts > 0 {
+                    book_updated.insert(key.clone(), ts);
+                }
+                book_vals.insert(key, s);
             }
         }
         if !book_vals.is_empty() {
             values.insert(book_id.clone(), book_vals);
+            if !book_updated.is_empty() {
+                updated.insert(book_id.clone(), book_updated);
+            }
         }
     }
-    Some(CustomColumnsSync { columns, values })
+    Some(CustomColumnsSync {
+        columns,
+        values,
+        updated,
+    })
 }
 
 fn merge_custom_columns_sync(cols: &mut Columns, incoming: &CustomColumnsSync) -> bool {
@@ -1797,6 +1820,7 @@ fn merge_custom_columns_sync(cols: &mut Columns, incoming: &CustomColumnsSync) -
         if !lan::is_book_id(book_id) {
             continue;
         }
+        let inc_ts_map = incoming.updated.get(book_id);
         for (raw_col_id, raw_val) in map {
             let Some(&(fid, ty)) = id_map.get(raw_col_id) else {
                 continue;
@@ -1818,10 +1842,29 @@ fn merge_custom_columns_sync(cols: &mut Columns, incoming: &CustomColumnsSync) -
                 FieldType::Date => parse_iso_date_days(raw_val.trim()).map(Value::Date),
             };
             if let Some(val) = parsed {
-                let entry = cols.values.entry(book_id.clone()).or_default();
-                if entry.get(&fid) != Some(&val) {
-                    entry.insert(fid, val);
-                    changed = true;
+                let inc_ts = inc_ts_map
+                    .and_then(|m| m.get(raw_col_id))
+                    .copied()
+                    .unwrap_or(0);
+                let local_ts = cols.value_updated_at(book_id, fid);
+                match cols.value(book_id, fid) {
+                    None => {
+                        cols.set_value_at(book_id, fid, Some(val), inc_ts);
+                        changed = true;
+                    }
+                    Some(existing) if existing == &val => {
+                        if inc_ts > local_ts {
+                            cols.set_value_at(book_id, fid, Some(val), inc_ts);
+                            changed = true;
+                        }
+                    }
+                    // Strictly newer phone edit wins; on tie (including untimestamped 0 == 0),
+                    // desktop wins so both peers converge identically instead of swapping values.
+                    Some(_) if inc_ts > local_ts => {
+                        cols.set_value_at(book_id, fid, Some(val), inc_ts);
+                        changed = true;
+                    }
+                    Some(_) => {}
                 }
             }
         }
@@ -2190,5 +2233,62 @@ mod tests {
         let out = export_vocabulary_config(&known).unwrap();
         assert_eq!(out.read_books.len(), 2);
         assert_eq!(out.taken_back_zh, ["河堤"]);
+    }
+
+    #[test]
+    fn custom_columns_merge_uses_timestamps_and_desktop_tiebreak() {
+        let book_a = "aa".repeat(32);
+        let book_b = "bb".repeat(32);
+        let book_c = "cc".repeat(32);
+        let mut cols = Columns::default();
+        let fid = cols.add_field("Rating", FieldType::Rating);
+        cols.set_value_at(&book_a, fid, Some(Value::Stars(5)), 2_000);
+        cols.set_value_at(&book_b, fid, Some(Value::Stars(4)), 1_000);
+        // Untimestamped legacy cell on desktop.
+        cols.set_value_at(&book_c, fid, Some(Value::Stars(3)), 0);
+
+        let incoming = CustomColumnsSync {
+            columns: vec![CustomColumnDefSync {
+                id: "phone-col".into(),
+                name: "Rating".into(),
+                kind: "rating".into(),
+            }],
+            values: BTreeMap::from([
+                // Stale phone value (older timestamp) must NOT overwrite desktop.
+                (
+                    book_a.clone(),
+                    BTreeMap::from([("phone-col".into(), "2".into())]),
+                ),
+                // Newer phone edit MUST overwrite desktop and preserve phone timestamp.
+                (
+                    book_b.clone(),
+                    BTreeMap::from([("phone-col".into(), "5".into())]),
+                ),
+                // Tied untimestamped conflict (0 == 0): desktop wins to prevent swapping.
+                (
+                    book_c.clone(),
+                    BTreeMap::from([("phone-col".into(), "1".into())]),
+                ),
+            ]),
+            updated: BTreeMap::from([
+                (book_a.clone(), BTreeMap::from([("phone-col".into(), 1_000)])),
+                (book_b.clone(), BTreeMap::from([("phone-col".into(), 3_000)])),
+            ]),
+        };
+
+        assert!(merge_custom_columns_sync(&mut cols, &incoming));
+        assert_eq!(cols.value(&book_a, fid), Some(&Value::Stars(5)));
+        assert_eq!(cols.value_updated_at(&book_a, fid), 2_000);
+        assert_eq!(cols.value(&book_b, fid), Some(&Value::Stars(5)));
+        assert_eq!(cols.value_updated_at(&book_b, fid), 3_000);
+        assert_eq!(cols.value(&book_c, fid), Some(&Value::Stars(3)));
+        assert_eq!(cols.value_updated_at(&book_c, fid), 0);
+
+        // Replaying the same batch is a no-op, and export carries timestamps forward.
+        assert!(!merge_custom_columns_sync(&mut cols, &incoming));
+        let exported = export_custom_columns_sync(&cols).unwrap();
+        assert_eq!(exported.updated[&book_a][&fid.to_string()], 2_000);
+        assert_eq!(exported.updated[&book_b][&fid.to_string()], 3_000);
+        assert!(!exported.updated.contains_key(&book_c));
     }
 }

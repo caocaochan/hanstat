@@ -44,6 +44,8 @@ internal data class CustomColumnsState(
     val columns: List<CustomColumnDef> = emptyList(),
     /** bookId -> (columnId -> rawValue) */
     val values: Map<String, Map<String, String>> = emptyMap(),
+    /** bookId -> (columnId -> Unix milliseconds when that cell was last edited) */
+    val updated: Map<String, Map<String, Long>> = emptyMap(),
 ) {
     fun valueFor(bookId: String, columnId: String): String =
         values[bookId]?.get(columnId).orEmpty()
@@ -163,9 +165,11 @@ internal class LibraryMetadataStore(context: Context) {
     fun deleteColumn(columnId: String): CustomColumnsState = synchronized(lock) {
         val cur = loadCustomColumns()
         val nextValues = cur.values.mapValues { (_, row) -> row - columnId }.filterValues { it.isNotEmpty() }
+        val nextUpdated = cur.updated.mapValues { (_, row) -> row - columnId }.filterValues { it.isNotEmpty() }
         val next = cur.copy(
             columns = cur.columns.filterNot { it.id == columnId },
             values = nextValues,
+            updated = nextUpdated,
         )
         saveCustomColumns(next)
         next
@@ -177,7 +181,14 @@ internal class LibraryMetadataStore(context: Context) {
         val existingRow = cur.values[bookId].orEmpty()
         val nextRow = if (clean.isEmpty()) existingRow - columnId else existingRow + (columnId to clean)
         val nextValues = if (nextRow.isEmpty()) cur.values - bookId else cur.values + (bookId to nextRow)
-        val next = cur.copy(values = nextValues)
+        val existingTsRow = cur.updated[bookId].orEmpty()
+        val nextTsRow = if (clean.isEmpty()) {
+            existingTsRow - columnId
+        } else {
+            existingTsRow + (columnId to System.currentTimeMillis())
+        }
+        val nextUpdated = if (nextTsRow.isEmpty()) cur.updated - bookId else cur.updated + (bookId to nextTsRow)
+        val next = cur.copy(values = nextValues, updated = nextUpdated)
         saveCustomColumns(next)
         next
     }
@@ -185,15 +196,20 @@ internal class LibraryMetadataStore(context: Context) {
     fun rekeyBook(oldId: String, newId: String): CustomColumnsState = synchronized(lock) {
         val cur = loadCustomColumns()
         val row = cur.values[oldId] ?: return cur
-        val next = cur.copy(values = cur.values - oldId + (newId to row))
+        val tsRow = cur.updated[oldId]
+        val nextUpdated = if (tsRow != null) cur.updated - oldId + (newId to tsRow) else cur.updated - oldId
+        val next = cur.copy(
+            values = cur.values - oldId + (newId to row),
+            updated = nextUpdated,
+        )
         saveCustomColumns(next)
         next
     }
 
     fun removeBookValues(bookId: String): CustomColumnsState = synchronized(lock) {
         val cur = loadCustomColumns()
-        if (bookId !in cur.values) return cur
-        val next = cur.copy(values = cur.values - bookId)
+        if (bookId !in cur.values && bookId !in cur.updated) return cur
+        val next = cur.copy(values = cur.values - bookId, updated = cur.updated - bookId)
         saveCustomColumns(next)
         next
     }
@@ -205,13 +221,16 @@ internal class LibraryMetadataStore(context: Context) {
             LanCustomColumnDef(col.id, col.name, kind)
         }
         val values = LinkedHashMap<String, Map<String, String>>()
+        val updated = LinkedHashMap<String, Map<String, Long>>()
         for ((bookId, row) in state.values) {
             if (values.size >= MaxLanCustomColumnBooks) break
             if (bookId.length == 64 && bookId.all { it in '0'..'9' || it in 'a'..'f' } && row.isNotEmpty()) {
                 values[bookId] = row
+                val tsRow = state.updated[bookId]?.filter { (colId, ts) -> colId in row && ts > 0L }
+                if (!tsRow.isNullOrEmpty()) updated[bookId] = tsRow
             }
         }
-        return LanCustomColumnsSync(defs, values)
+        return LanCustomColumnsSync(defs, values, updated)
     }
 
     fun mergeSyncedCustomColumns(incoming: LanCustomColumnsSync): CustomColumnsState = synchronized(lock) {
@@ -239,17 +258,35 @@ internal class LibraryMetadataStore(context: Context) {
             }
         }
         val nextValues = cur.values.mapValues { it.value.toMutableMap() }.toMutableMap()
+        val nextUpdated = cur.updated.mapValues { it.value.toMutableMap() }.toMutableMap()
         for ((bookId, row) in incoming.values) {
             val target = nextValues.getOrPut(bookId) { LinkedHashMap() }
+            val targetTs = nextUpdated.getOrPut(bookId) { LinkedHashMap() }
+            val incTsRow = incoming.updated[bookId]
             for ((incColId, rawVal) in row) {
                 val localColId = idMap[incColId] ?: incColId
                 val clean = rawVal.trim()
-                if (clean.isNotEmpty()) target[localColId] = clean
+                if (clean.isEmpty()) continue
+                val incTs = incTsRow?.get(incColId) ?: 0L
+                val localVal = target[localColId]
+                val localTs = targetTs[localColId] ?: 0L
+                if (localVal == null) {
+                    target[localColId] = clean
+                    if (incTs > 0L) targetTs[localColId] = incTs
+                } else if (localVal == clean) {
+                    if (incTs > localTs) targetTs[localColId] = incTs
+                } else if (incTs >= localTs) {
+                    // Newer desktop edit wins; on tie (including untimestamped 0 == 0),
+                    // desktop wins so both peers converge identically instead of swapping values.
+                    target[localColId] = clean
+                    if (incTs > 0L) targetTs[localColId] = incTs else targetTs.remove(localColId)
+                }
             }
         }
         val next = CustomColumnsState(
             columns = cols,
             values = nextValues.filterValues { it.isNotEmpty() }.mapValues { it.value.toMap() },
+            updated = nextUpdated.filterValues { it.isNotEmpty() }.mapValues { it.value.toMap() },
         )
         saveCustomColumns(next)
         next
@@ -274,6 +311,15 @@ internal class LibraryMetadataStore(context: Context) {
                 })
             }
         })
+        if (state.updated.isNotEmpty()) {
+            put("updated", JSONObject().apply {
+                state.updated.forEach { (bookId, row) ->
+                    put(bookId, JSONObject().apply {
+                        row.forEach { (colId, ts) -> if (ts > 0L) put(colId, ts) }
+                    })
+                }
+            })
+        }
     }
 
     private fun parseCustomColumns(json: JSONObject): CustomColumnsState {
@@ -316,7 +362,26 @@ internal class LibraryMetadataStore(context: Context) {
                 }
             }
         }
-        return CustomColumnsState(columns, values)
+        val updatedObj = json.optJSONObject("updated")
+        val updated = buildMap<String, Map<String, Long>> {
+            if (updatedObj != null) {
+                val keys = updatedObj.keys()
+                while (keys.hasNext()) {
+                    val bookId = keys.next()
+                    val rowObj = updatedObj.optJSONObject(bookId) ?: continue
+                    val row = buildMap<String, Long> {
+                        val rowKeys = rowObj.keys()
+                        while (rowKeys.hasNext()) {
+                            val colId = rowKeys.next()
+                            val ts = rowObj.optLong(colId, 0L)
+                            if (ts > 0L) put(colId, ts)
+                        }
+                    }
+                    if (row.isNotEmpty()) put(bookId, row)
+                }
+            }
+        }
+        return CustomColumnsState(columns, values, updated)
     }
 }
 

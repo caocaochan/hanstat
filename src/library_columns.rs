@@ -409,6 +409,9 @@ pub(crate) struct ColumnsFile {
     pub next_id: u32,
     /// By book id, then field id.
     pub values: BTreeMap<String, BTreeMap<u32, Value>>,
+    /// Unix milliseconds when each `(book_id, field_id)` value was last set.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub value_updated: BTreeMap<String, BTreeMap<u32, u64>>,
     /// Active filters, by [`HistCol::key`].
     pub filters: Vec<(String, Filter)>,
 }
@@ -421,6 +424,7 @@ pub(crate) struct Columns {
     pub fields: Vec<Field>,
     pub next_id: u32,
     pub values: BTreeMap<String, BTreeMap<u32, Value>>,
+    pub value_updated: BTreeMap<String, BTreeMap<u32, u64>>,
     pub filters: Vec<(HistCol, Filter)>,
 }
 
@@ -489,6 +493,7 @@ impl Columns {
             fields,
             next_id,
             values: f.values,
+            value_updated: f.value_updated,
             filters,
         }
     }
@@ -499,6 +504,7 @@ impl Columns {
             fields: self.fields.clone(),
             next_id: self.next_id,
             values: self.values.clone(),
+            value_updated: self.value_updated.clone(),
             filters: self
                 .filters
                 .iter()
@@ -605,10 +611,16 @@ impl Columns {
         let mut values = Vec::new();
         for (book, vals) in &mut self.values {
             if let Some(v) = vals.remove(&id) {
-                values.push((book.clone(), v));
+                let ts = self
+                    .value_updated
+                    .get_mut(book)
+                    .and_then(|m| m.remove(&id))
+                    .unwrap_or(0);
+                values.push((book.clone(), v, ts));
             }
         }
         self.values.retain(|_, v| !v.is_empty());
+        self.value_updated.retain(|_, v| !v.is_empty());
         let filter = self
             .filters
             .iter()
@@ -631,8 +643,11 @@ impl Columns {
             .insert(d.field_at.min(self.fields.len()), d.field);
         self.order
             .insert(d.at.min(self.order.len()), (HistCol::Field(id), d.shown));
-        for (book, v) in d.values {
-            self.values.entry(book).or_default().insert(id, v);
+        for (book, v, ts) in d.values {
+            self.values.entry(book.clone()).or_default().insert(id, v);
+            if ts > 0 {
+                self.value_updated.entry(book).or_default().insert(id, ts);
+            }
         }
         if let Some(f) = d.filter {
             self.filters.push((HistCol::Field(id), f));
@@ -643,14 +658,44 @@ impl Columns {
         self.values.get(book)?.get(&field)
     }
 
-    /// Set or (with `None`) clear a value.
+    pub(crate) fn value_updated_at(&self, book: &str, field: u32) -> u64 {
+        self.value_updated
+            .get(book)
+            .and_then(|m| m.get(&field))
+            .copied()
+            .unwrap_or(0)
+    }
+
+    /// Set or (with `None`) clear a value, recording the current Unix timestamp in milliseconds.
     pub(crate) fn set_value(&mut self, book: &str, field: u32, v: Option<Value>) {
+        self.set_value_at(book, field, v, now_millis());
+    }
+
+    /// Set or (with `None`) clear a value with an explicit Unix millisecond timestamp.
+    pub(crate) fn set_value_at(
+        &mut self,
+        book: &str,
+        field: u32,
+        v: Option<Value>,
+        updated_ms: u64,
+    ) {
         match v {
             Some(v) => {
                 self.values
                     .entry(book.to_owned())
                     .or_default()
                     .insert(field, v);
+                if updated_ms > 0 {
+                    self.value_updated
+                        .entry(book.to_owned())
+                        .or_default()
+                        .insert(field, updated_ms);
+                } else if let Some(ts) = self.value_updated.get_mut(book) {
+                    ts.remove(&field);
+                    if ts.is_empty() {
+                        self.value_updated.remove(book);
+                    }
+                }
             }
             None => {
                 if let Some(vals) = self.values.get_mut(book) {
@@ -659,12 +704,21 @@ impl Columns {
                         self.values.remove(book);
                     }
                 }
+                if let Some(ts) = self.value_updated.get_mut(book) {
+                    ts.remove(&field);
+                    if ts.is_empty() {
+                        self.value_updated.remove(book);
+                    }
+                }
             }
         }
     }
 
     /// Book `old` is now `new` (its file was rebuilt): its values follow.
     pub(crate) fn rekey(&mut self, old: &str, new: &str) -> bool {
+        if let Some(ts) = self.value_updated.remove(old) {
+            self.value_updated.insert(new.to_owned(), ts);
+        }
         match self.values.remove(old) {
             Some(v) => {
                 self.values.insert(new.to_owned(), v);
@@ -676,6 +730,7 @@ impl Columns {
 
     /// A book is gone for good.
     pub(crate) fn forget(&mut self, book: &str) -> bool {
+        self.value_updated.remove(book);
         self.values.remove(book).is_some()
     }
 
@@ -729,8 +784,15 @@ pub(crate) struct Deleted {
     at: usize,
     shown: bool,
     field_at: usize,
-    pub values: Vec<(String, Value)>,
+    pub values: Vec<(String, Value, u64)>,
     filter: Option<Filter>,
+}
+
+fn now_millis() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
 }
 
 fn path() -> std::path::PathBuf {
@@ -886,6 +948,7 @@ mod tests {
             }],
             next_id: 0,
             values: BTreeMap::new(),
+            value_updated: BTreeMap::new(),
             filters: vec![
                 (
                     "Field:9".into(),

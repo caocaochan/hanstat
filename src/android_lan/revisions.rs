@@ -75,6 +75,20 @@ impl Revisions {
         }
     }
 
+    /// Mark the peer's `base_revision` as superseded by the current local
+    /// position so the next sync applies desktop's position to that peer.
+    pub fn adopt_base(&mut self, id: &str, base_revision: &str) {
+        if self.get(id).is_some() {
+            self.set_base(id, base_revision);
+        }
+    }
+
+    fn set_base(&mut self, id: &str, base_revision: &str) {
+        if let Some(record) = self.records.get_mut(id) {
+            record.place.base = Some(base_revision.to_owned());
+        }
+    }
+
     fn record(&mut self, id: &str, local: LeftAt, place: Place) {
         self.records.insert(
             id.to_owned(),
@@ -88,5 +102,69 @@ impl Revisions {
     pub fn save(&self) -> Result<(), String> {
         let data = serde_json::to_vec(&self.records).map_err(|error| error.to_string())?;
         hanstat::saver::write(&self.path, data)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use hanstat_reading_core::lan::{PlaceChange, compare_places};
+
+    #[test]
+    fn adopt_base_resolves_position_conflict_in_desktops_favor() {
+        let book_id = "ab".repeat(32);
+        let desktop_rev = "11".repeat(32);
+        let phone_rev = "22".repeat(32);
+        let desktop_place = Place {
+            locator: BookPosition {
+                spine: 5,
+                source: 10,
+            },
+            revision: desktop_rev.clone(),
+            base: None,
+            passage: None,
+        };
+        let phone_place = Place {
+            locator: BookPosition {
+                spine: 3,
+                source: 4,
+            },
+            revision: phone_rev.clone(),
+            base: None,
+            passage: None,
+        };
+        // Initially both devices conflict.
+        assert_eq!(
+            compare_places(Some(&phone_place), &desktop_place),
+            PlaceChange::Conflict
+        );
+        assert_eq!(
+            compare_places(Some(&desktop_place), &phone_place),
+            PlaceChange::Conflict
+        );
+
+        let mut revs = Revisions {
+            path: PathBuf::new(),
+            records: BTreeMap::from([(
+                book_id.clone(),
+                RecordedPlace {
+                    saved: 100,
+                    place: desktop_place,
+                },
+            )]),
+        };
+        revs.set_base(&book_id, &phone_rev);
+        let updated = &revs.records[&book_id].place;
+        assert_eq!(updated.revision, desktop_rev);
+        assert_eq!(updated.base.as_deref(), Some(phone_rev.as_str()));
+        // Next sync: phone applies desktop's position; desktop sees phone's as older.
+        assert_eq!(
+            compare_places(Some(&phone_place), updated),
+            PlaceChange::Apply
+        );
+        assert_eq!(
+            compare_places(Some(updated), &phone_place),
+            PlaceChange::Older
+        );
     }
 }
