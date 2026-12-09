@@ -24,6 +24,16 @@ internal data class NativeStyleRun(
     val italic: Boolean,
     val alpha: Float,
     val letterSpacing: Float,
+    val colorArgb: Int? = null,
+    val backgroundArgb: Int? = null,
+    val underline: Boolean = false,
+    val strike: Boolean = false,
+    val emphasis: String = "",
+    val emphasisColorArgb: Int? = null,
+    val emphasisUnder: Boolean = false,
+    val valign: Int = 0,
+    val family: Int = 0,
+    val combine: Boolean = false,
 )
 
 internal data class NativeTextLine(
@@ -55,6 +65,14 @@ internal data class NativeTextLine(
     val letterSpacing: Float = 0f,
     /** Inline runs in other looks, covering the whole line in order; null: one look. */
     val runs: List<NativeStyleRun>? = null,
+    val colorArgb: Int? = null,
+    val underline: Boolean = false,
+    val strike: Boolean = false,
+    val emphasis: String = "",
+    val emphasisColorArgb: Int? = null,
+    val emphasisUnder: Boolean = false,
+    val valign: Int = 0,
+    val family: Int = 0,
 ) {
     /** Draws [text] (horizontal lines) at [x], [baseline], in pieces when punctuation was squeezed. */
     fun drawHorizontal(canvas: android.graphics.Canvas, paint: Paint) {
@@ -122,6 +140,8 @@ internal object PunctuationSqueeze {
         korean: Boolean = false,
         squeezePunct: Boolean = true,
         latinGap: Boolean = false,
+        squeezeLineStart: Boolean = false,
+        squeezeLineEnd: Boolean = false,
     ): Pair<IntArray, FloatArray>? {
         if (text.length < 2) return null
         var left: FloatArray? = null
@@ -129,6 +149,23 @@ internal object PunctuationSqueeze {
         var extraGap: FloatArray? = null
         if (squeezePunct) {
             if (korean) {
+                // Line-start opening punctuation push-in (CLREQ 6.3.2.1): trim leading half-cell blank.
+                if (squeezeLineStart && text.isNotEmpty() && text[0] in SQUEEZE_OPEN) {
+                    val room0 = room(paint, text[0], true)
+                    if (room0 > 0f && widths[0] >= paint.measureText(text[0].toString()) * 0.95f) {
+                        val l = left ?: FloatArray(text.length).also { left = it }
+                        l[0] = room0
+                    }
+                }
+                // Line-end closing punctuation trim (CLREQ 6.3.2.1) on wrapped non-final lines.
+                val lastIdx = text.lastIndex
+                if (squeezeLineEnd && lastIdx >= 0 && text[lastIdx] in SQUEEZE_CLOSE) {
+                    val roomLast = room(paint, text[lastIdx], false)
+                    if (roomLast > 0f && widths[lastIdx] >= paint.measureText(text[lastIdx].toString()) * 0.95f) {
+                        val r = right ?: FloatArray(text.length).also { right = it }
+                        if (r[lastIdx] == 0f) r[lastIdx] = roomLast
+                    }
+                }
                 for (i in 1 until text.length) {
                     val a = text[i - 1]
                     val b = text[i]
@@ -149,6 +186,23 @@ internal object PunctuationSqueeze {
                     }
                 }
             } else {
+                // Line-start opening punctuation push-in (CLREQ 6.3.2.1): trim leading half-cell blank.
+                if (squeezeLineStart && text.isNotEmpty() && text[0] in SQUEEZE_OPEN) {
+                    val room0 = room(paint, text[0], true)
+                    if (room0 > 0f && widths[0] >= paint.measureText(text[0].toString()) * 0.95f) {
+                        val l = left ?: FloatArray(text.length).also { left = it }
+                        l[0] = room0
+                    }
+                }
+                // Line-end closing punctuation trim (CLREQ 6.3.2.1) on wrapped non-final lines.
+                val lastIdx = text.lastIndex
+                if (squeezeLineEnd && lastIdx >= 0 && text[lastIdx] in SQUEEZE_CLOSE) {
+                    val roomLast = room(paint, text[lastIdx], false)
+                    if (roomLast > 0f && widths[lastIdx] >= paint.measureText(text[lastIdx].toString()) * 0.95f) {
+                        val r = right ?: FloatArray(text.length).also { right = it }
+                        if (r[lastIdx] == 0f) r[lastIdx] = roomLast
+                    }
+                }
                 for (i in 1 until text.length) {
                     val a = text[i - 1]
                     val b = text[i]
@@ -224,6 +278,21 @@ internal data class NativeDecoration(
     val inkAlpha: Float = Float.NaN,
 )
 
+/** A CSS block box (background fill, borders, border-radius) behind paragraph lines. */
+internal data class NativeBlockBox(
+    val left: Float,
+    val top: Float,
+    val right: Float,
+    val bottom: Float,
+    val backgroundArgb: Int? = null,
+    val borderColorArgb: Int? = null,
+    val borderTop: Float = 0f,
+    val borderRight: Float = 0f,
+    val borderBottom: Float = 0f,
+    val borderLeft: Float = 0f,
+    val radius: Float = 0f,
+)
+
 internal data class NativePageImage(
     val bitmap: Bitmap,
     val dest: RectF,
@@ -236,6 +305,7 @@ internal data class NativePage(
     val images: List<NativePageImage>,
     val startOffset: Int,
     val endOffset: Int,
+    val boxes: List<NativeBlockBox> = emptyList(),
 )
 
 internal data class LaidOutChapter(
@@ -435,10 +505,13 @@ internal object NativeReaderLayoutEngine {
         val continuousScroll: Boolean,
         val showRuby: Boolean,
         val font: ReaderFont,
-        /** The chosen family for [font] in this script ("": the system's). */
+        /** The chosen family + kai + weights for this script. */
         val fontFamily: String,
-        val spacing: ReaderSpacing,
-        val margins: ReaderMargins,
+        val lineSpacing: Float,
+        val paragraphSpacing: Float,
+        val marginH: Int,
+        val marginV: Int,
+        val maxLineWidthDp: Int,
         val fontScale: Float,
         val squeezePunct: Boolean,
         val latinGap: Boolean,
@@ -454,8 +527,8 @@ internal object NativeReaderLayoutEngine {
     private val italicCache = HashMap<Typeface, Typeface>()
 
     /** As [typefaceFor]; italic is the font's own or slanted by the system when it has none. */
-    fun typefaceFor(font: ReaderFont, bold: Boolean, italic: Boolean, language: BookLanguage): Typeface {
-        val base = ReaderTypefaces.typeface(font, bold, language)
+    fun typefaceFor(font: ReaderFont, bold: Boolean, italic: Boolean, language: BookLanguage, cssFamily: Int = 0): Typeface {
+        val base = ReaderTypefaces.typefaceForCssFamily(cssFamily, font, bold, language)
         if (!italic) return base
         return synchronized(italicCache) {
             italicCache.getOrPut(base) { Typeface.create(base, if (bold) Typeface.BOLD_ITALIC else Typeface.ITALIC) }
@@ -484,9 +557,12 @@ internal object NativeReaderLayoutEngine {
         continuousScroll = layout.continuousScroll,
         showRuby = layout.showRuby,
         font = layout.font,
-        fontFamily = ReaderTypefaces.chosen(layout.font, language == BookLanguage.Korean)?.family.orEmpty(),
-        spacing = layout.spacing,
-        margins = layout.margins,
+        fontFamily = ReaderTypefaces.key(layout.font, language),
+        lineSpacing = layout.effectiveLineSpacing,
+        paragraphSpacing = if (layout.bookDefaultParagraphSpacing) -1f else layout.effectiveParagraphSpacing,
+        marginH = layout.effectiveMarginH,
+        marginV = layout.effectiveMarginV,
+        maxLineWidthDp = layout.effectiveMaxLineWidthDp,
         fontScale = fontScale,
         squeezePunct = layout.squeezePunct,
         latinGap = layout.latinGap,
@@ -542,8 +618,8 @@ internal object NativeReaderLayoutEngine {
         fontScale: Float,
         layout: ReaderLayout,
     ): LaidOutChapter {
-        val marginH = layout.margins.horizontal * density
-        val marginV = layout.margins.vertical * density
+        val marginH = layout.effectiveMarginH * density
+        val marginV = layout.effectiveMarginV * density
         val bodyPx = (layout.fontSize.toInt() * fontScale * density).coerceAtLeast(12f)
         val availW = (widthPx - 2f * marginH).coerceAtLeast(1f)
         val availH = (heightPx - 2f * marginV).coerceAtLeast(1f)
@@ -574,10 +650,14 @@ internal object NativeReaderLayoutEngine {
 
         val continuous = layout.continuousScroll && !layout.vertical
         val widthDp = widthPx / density
-        val spreadMinDp = maxOf(720f, ceil(32f * layout.fontSize * fontScale) + 48f + 2f * layout.margins.horizontal)
+        val spreadMinDp = maxOf(720f, ceil(32f * layout.fontSize * fontScale) + 48f + 2f * layout.effectiveMarginH)
         val useSpread = layout.spread && !layout.vertical && !continuous && widthDp >= spreadMinDp
         val pagesPerView = if (useSpread) 2 else 1
-        val maxContentW = (if (useSpread) 86f else 46f) * 16f * density
+        val maxContentW = when {
+            layout.effectiveMaxLineWidthDp > 0 && !useSpread -> layout.effectiveMaxLineWidthDp * density
+            useSpread -> 86f * 16f * density
+            else -> 46f * 16f * density
+        }
         val contentW = min(availW, maxContentW)
         val marginLeft = ((widthPx - contentW) / 2f).coerceAtLeast(marginH)
         val columnGap = if (useSpread) 48f * density else 0f
@@ -610,7 +690,7 @@ internal object NativeReaderLayoutEngine {
         fun paintFor(look: TextStyleLook): Paint = paints.getOrPut(look) {
             Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 textSize = (bodyPx * look.scale).coerceAtLeast(8f)
-                typeface = typefaceFor(layout.font, look.bold, look.italic, language)
+                typeface = typefaceFor(layout.font, look.bold, look.italic, language, look.family)
                 textLocale = locale
                 letterSpacing = look.letterSpacing
             }
@@ -622,14 +702,15 @@ internal object NativeReaderLayoutEngine {
             textLocale = locale
         }
 
-        val baseLineHeight = bodyPx * layout.spacing.lines
-        val paraGap = bodyPx * layout.spacing.paragraphs
+        val baseLineHeight = bodyPx * layout.effectiveLineSpacing
+        val paraGap = if (layout.bookDefaultParagraphSpacing) 0f else bodyPx * layout.effectiveParagraphSpacing
         val rubyExtra = bodyPx * 0.34f
 
         val pages = mutableListOf<NativePage>()
         var lines = mutableListOf<NativeTextLine>()
         var decorations = mutableListOf<NativeDecoration>()
         var images = mutableListOf<NativePageImage>()
+        var boxes = mutableListOf<NativeBlockBox>()
         var y = 0f
         var maxOffsetSeen = 0
         // The reader's paragraph spacing owed after the last text paragraph.
@@ -643,16 +724,17 @@ internal object NativeReaderLayoutEngine {
         var koAfterHeading = true
 
         fun flushPage(forceNextOffset: Int? = null) {
-            if (lines.isEmpty() && decorations.isEmpty() && images.isEmpty()) return
+            if (lines.isEmpty() && decorations.isEmpty() && images.isEmpty() && boxes.isEmpty()) return
             val start = lines.firstOrNull()?.utf16Start
                 ?: images.firstOrNull()?.offset
                 ?: forceNextOffset
                 ?: maxOffsetSeen
             val end = lines.lastOrNull()?.utf16End ?: start
-            pages.add(NativePage(lines, decorations, images, start, end))
+            pages.add(NativePage(lines, decorations, images, start, end, boxes))
             lines = mutableListOf()
             decorations = mutableListOf()
             images = mutableListOf()
+            boxes = mutableListOf()
             y = 0f
             marginsAtTop = false
         }
@@ -681,14 +763,30 @@ internal object NativeReaderLayoutEngine {
             if (bmp.width <= 0 || bmp.height <= 0) return
             if (y > 0f) y += pendingGap
             pendingGap = 0f
-            val maxH = pageHeight * if (art.fitPage) (if (continuous) 0.85f else 0.92f) else 0.68f
-            val fitted = fitSize(bmp.width, bmp.height, pageWidth, maxH)
+            val defaultMaxH = pageHeight * if (art.fitPage) (if (continuous) 0.85f else 0.92f) else 0.68f
+            val cssMaxW = when {
+                art.width > 0f -> (art.width * bodyPx).coerceAtMost(pageWidth)
+                art.widthPct > 0f -> (art.widthPct * pageWidth).coerceIn(bodyPx, pageWidth)
+                else -> pageWidth
+            }.let { w ->
+                if (art.maxWidthPct > 0f) min(w, (art.maxWidthPct * pageWidth).coerceAtLeast(bodyPx)) else w
+            }
+            val cssMaxH = when {
+                art.height > 0f -> (art.height * bodyPx).coerceAtMost(pageHeight * 0.92f)
+                art.heightPct > 0f -> (art.heightPct * pageHeight).coerceIn(bodyPx, pageHeight * 0.92f)
+                else -> defaultMaxH
+            }
+            val fitted = fitSize(bmp.width, bmp.height, cssMaxW, cssMaxH)
             val pad = bodyPx * 0.5f
             if (!continuous && y > 0f && y + pad + fitted.second > pageHeight) {
                 flushPage(art.offset)
             }
             val top = if (y == 0f) 0f else y + pad
-            val left = (pageWidth - fitted.first) / 2f
+            val left = when (art.floatSide) {
+                1 -> 0f
+                2 -> (pageWidth - fitted.first).coerceAtLeast(0f)
+                else -> (pageWidth - fitted.first) / 2f
+            }
             val dest = RectF(left, top, left + fitted.first, top + fitted.second)
             val imgOffset = maxOf(art.offset, maxOffsetSeen + if (lines.isEmpty() && pages.isNotEmpty()) 1 else 0)
             images.add(NativePageImage(bmp, dest, imgOffset))
@@ -803,13 +901,17 @@ internal object NativeReaderLayoutEngine {
             val lineFactor = when {
                 style != null && style.lineHeight > 0f && !readerGap -> style.lineHeight.coerceIn(1f, 3f)
                 isHeading -> 1.45f
-                else -> layout.spacing.lines
+                else -> layout.effectiveLineSpacing
             }
             val lineHeight = fontSize * lineFactor
+            val hasBox = style != null && (style.background != null || style.borderTop > 0f || style.borderRight > 0f || style.borderBottom > 0f || style.borderLeft > 0f)
+            val boxPadH = if (hasBox) bodyPx * 0.45f else 0f
+            val boxPadTop = if (hasBox) (style.padTop * bodyPx).coerceAtLeast(bodyPx * 0.3f) else 0f
+            val boxPadBottom = if (hasBox) (style.padBottom * bodyPx).coerceAtLeast(bodyPx * 0.3f) else 0f
             val (insetL, insetR) = insets(style?.insetStart ?: 0f, style?.insetEnd ?: 0f)
             val quoteLeft = if (isQuote) bodyPx * 1.6f else 0f
-            val leftEdge = insetL + quoteLeft
-            val availLineW = (pageWidth - leftEdge - insetR).coerceAtLeast(fontSize * 2f)
+            val leftEdge = insetL + quoteLeft + boxPadH
+            val availLineW = (pageWidth - leftEdge - insetR - boxPadH).coerceAtLeast(fontSize * 2f)
             val firstIndent = when {
                 isHeading || isQuote || align != TextAlign.START -> 0f
                 language == BookLanguage.Korean && style?.indent == false -> when (layout.koIndent) {
@@ -917,6 +1019,16 @@ internal object NativeReaderLayoutEngine {
                             italic = piece.look.italic,
                             alpha = piece.look.opacity,
                             letterSpacing = piece.look.letterSpacing,
+                            colorArgb = piece.look.color,
+                            backgroundArgb = piece.look.background,
+                            underline = piece.look.underline,
+                            strike = piece.look.strike,
+                            emphasis = piece.look.emphasis,
+                            emphasisColorArgb = piece.look.emphasisColor,
+                            emphasisUnder = piece.look.emphasisUnder,
+                            valign = piece.look.valign,
+                            family = piece.look.family,
+                            combine = piece.look.combine,
                         )
                     }
                     null
@@ -929,6 +1041,8 @@ internal object NativeReaderLayoutEngine {
                         korean = language == BookLanguage.Korean,
                         squeezePunct = layout.squeezePunct,
                         latinGap = layout.latinGap,
+                        squeezeLineStart = !firstLine || indentNow == 0f,
+                        squeezeLineEnd = lineEnd < paragraph.length,
                     )
                 }
                 val offsets = cumulativeOffsets(widths)
@@ -943,7 +1057,7 @@ internal object NativeReaderLayoutEngine {
                         )
                     } else null
                 }
-                val topPad = if (lineRuby.isNotEmpty()) rubyExtra else 0f
+                val topPad = if (lineRuby.isNotEmpty() || look.emphasis.isNotEmpty() || lineRuns?.any { it.emphasis.isNotEmpty() } == true) rubyExtra else 0f
                 val ownH = lineHeight * sizeRatio
                 val totalH = ownH + topPad
                 val x = leftEdge + when (align) {
@@ -959,15 +1073,48 @@ internal object NativeReaderLayoutEngine {
                 firstLine = false
             }
 
+            // CLREQ widow avoidance: if the last line has a single non-space character (or 1 char + punct)
+            // and the preceding line has >= 6 code points, rebalance 1 code point down onto the last line.
+            if (pending.size >= 2 && allWidths == null && readings.isEmpty() && align == TextAlign.START) {
+                val last = pending[pending.lastIndex]
+                val prev = pending[pending.lastIndex - 1]
+                val lastCpCount = last.text.codePointCount(0, last.text.length)
+                val prevCpCount = prev.text.codePointCount(0, prev.text.length)
+                if (lastCpCount == 1 && prevCpCount >= 6) {
+                    val cut = cjkBreak(paragraph, prev.localStart, prev.localEnd - Character.charCount(paragraph.codePointBefore(prev.localEnd)))
+                    if (cut > prev.localStart && cut < prev.localEnd) {
+                        val t1 = paragraph.substring(prev.localStart, cut)
+                        val t2 = paragraph.substring(cut, last.localEnd)
+                        val w1 = FloatArray(t1.length).also { paint.getTextWidths(t1, it) }
+                        val s1 = PunctuationSqueeze.apply(t1, w1, paint, language == BookLanguage.Korean, layout.squeezePunct, layout.latinGap)
+                        val o1 = cumulativeOffsets(w1)
+                        val w2 = FloatArray(t2.length).also { paint.getTextWidths(t2, it) }
+                        val s2 = PunctuationSqueeze.apply(t2, w2, paint, language == BookLanguage.Korean, layout.squeezePunct, layout.latinGap)
+                        val o2 = cumulativeOffsets(w2)
+                        if (o2.last() <= availLineW) {
+                            pending[pending.lastIndex - 1] = prev.copy(text = t1, localEnd = cut, width = o1.last(), offsets = o1, squeeze = s1)
+                            pending[pending.lastIndex] = last.copy(text = t2, localStart = cut, width = o2.last(), offsets = o2, squeeze = s2)
+                        }
+                    }
+                }
+            }
+
             val book = maxOf(carriedBook, if (style != null) maxOf(style.spaceBefore * bodyPx, style.spaceBeforePct * pageWidth) else 0f)
             if (!continuous && isHeading && y > 0f) {
                 val headingTotal = maxOf(pendingGap, book) + pending.sumOf { it.lineH.toDouble() }.toFloat() + bodyPx * 0.6f + baseLineHeight
                 if (y + headingTotal > pageHeight) flushPage(start)
+            } else if (!continuous && pending.size >= 2 && y > pageHeight * 0.65f) {
+                // Orphan avoidance: don't leave a lone first line of a multi-line paragraph at page bottom.
+                val firstTwoH = maxOf(pendingGap, book) + boxPadTop + pending[0].lineH + pending[1].lineH
+                if (y + firstTwoH > pageHeight) flushPage(start)
             }
             spaceBefore(book)
+            if (hasBox) y += boxPadTop
 
             var quoteTopOnPage = Float.NaN
             var quoteBottomOnPage = Float.NaN
+            var boxTopOnPage = Float.NaN
+            var boxBottomOnPage = Float.NaN
             fun commitQuoteBar() {
                 if (isQuote && !quoteTopOnPage.isNaN() && quoteBottomOnPage > quoteTopOnPage) {
                     val barX = insetL + bodyPx * 0.65f
@@ -976,10 +1123,32 @@ internal object NativeReaderLayoutEngine {
                 quoteTopOnPage = Float.NaN
                 quoteBottomOnPage = Float.NaN
             }
+            fun commitBlockBox() {
+                if (hasBox && !boxTopOnPage.isNaN() && boxBottomOnPage > boxTopOnPage) {
+                    boxes.add(
+                        NativeBlockBox(
+                            left = insetL,
+                            top = (boxTopOnPage - boxPadTop).coerceAtLeast(0f),
+                            right = (pageWidth - insetR).coerceAtLeast(insetL + bodyPx),
+                            bottom = boxBottomOnPage + boxPadBottom,
+                            backgroundArgb = style.background,
+                            borderColorArgb = style.borderColor,
+                            borderTop = style.borderTop * bodyPx,
+                            borderRight = style.borderRight * bodyPx,
+                            borderBottom = style.borderBottom * bodyPx,
+                            borderLeft = style.borderLeft * bodyPx,
+                            radius = style.borderRadius * bodyPx,
+                        ),
+                    )
+                }
+                boxTopOnPage = Float.NaN
+                boxBottomOnPage = Float.NaN
+            }
 
             for (pl in pending) {
                 if (!continuous && y > 0f && y + pl.lineH > pageHeight) {
                     commitQuoteBar()
+                    commitBlockBox()
                     flushPage(start + pl.localStart)
                 }
                 val lineY = y
@@ -1005,18 +1174,38 @@ internal object NativeReaderLayoutEngine {
                         alpha = look.opacity,
                         letterSpacing = look.letterSpacing,
                         runs = pl.runs,
+                        colorArgb = look.color,
+                        underline = look.underline,
+                        strike = look.strike,
+                        emphasis = look.emphasis,
+                        emphasisColorArgb = look.emphasisColor,
+                        emphasisUnder = look.emphasisUnder,
+                        valign = look.valign,
+                        family = look.family,
                     ),
                 )
                 if (isQuote) {
                     if (quoteTopOnPage.isNaN()) quoteTopOnPage = lineY + pl.lineH * 0.1f
                     quoteBottomOnPage = lineY + pl.lineH * 0.9f
                 }
+                if (hasBox) {
+                    if (boxTopOnPage.isNaN()) boxTopOnPage = lineY
+                    boxBottomOnPage = lineY + pl.lineH
+                }
                 maxOffsetSeen = maxOf(maxOffsetSeen, start + pl.localEnd)
                 y += pl.lineH
                 marginsAtTop = false
             }
             commitQuoteBar()
-            pendingGap = if (readerGap) paraGap else 0f
+            commitBlockBox()
+            if (hasBox) y += boxPadBottom
+            if (style?.breakAfter == true && !continuous) {
+                flushPage(start + paragraph.length)
+                marginsAtTop = true
+                pendingGap = 0f
+            } else {
+                pendingGap = if (readerGap) paraGap else 0f
+            }
 
             val endOffset = start + paragraph.length
             while (imageCursor < illustrations.size && illustrations[imageCursor].offset < endOffset) {
@@ -1059,8 +1248,8 @@ internal object NativeReaderLayoutEngine {
         bodyPx: Float,
         layout: ReaderLayout,
     ): LaidOutChapter {
-        val colStride = bodyPx * layout.spacing.lines
-        val paraGap = bodyPx * layout.spacing.paragraphs
+        val colStride = bodyPx * layout.effectiveLineSpacing
+        val paraGap = if (layout.bookDefaultParagraphSpacing) 0f else bodyPx * layout.effectiveParagraphSpacing
         val hasRuby = layout.showRuby && chapter.rubyByParagraph.values.any { it.isNotEmpty() }
         val rubyBand = if (hasRuby) bodyPx * 0.36f else 0f
 
@@ -1101,8 +1290,18 @@ internal object NativeReaderLayoutEngine {
             if (bmp.width <= 0 || bmp.height <= 0) return
             if (colRight < pageWidth) colRight -= pendingGap
             pendingGap = 0f
-            val maxW = pageWidth * if (art.fitPage) 0.92f else 0.68f
-            val fitted = fitSize(bmp.width, bmp.height, maxW, pageHeight)
+            val defaultMaxW = pageWidth * if (art.fitPage) 0.92f else 0.68f
+            val cssMaxW = when {
+                art.width > 0f -> (art.width * bodyPx).coerceAtMost(pageWidth)
+                art.widthPct > 0f -> (art.widthPct * pageWidth).coerceIn(bodyPx, pageWidth)
+                else -> defaultMaxW
+            }
+            val cssMaxH = when {
+                art.height > 0f -> (art.height * bodyPx).coerceAtMost(pageHeight)
+                art.heightPct > 0f -> (art.heightPct * pageHeight).coerceIn(bodyPx, pageHeight)
+                else -> pageHeight
+            }
+            val fitted = fitSize(bmp.width, bmp.height, cssMaxW, cssMaxH)
             val pad = bodyPx * 0.5f
             if (colRight < pageWidth && colRight - pad - fitted.first < 0f) flushPage(art.offset)
             val right = if (colRight == pageWidth) pageWidth else colRight - pad
@@ -1117,7 +1316,7 @@ internal object NativeReaderLayoutEngine {
         }
 
         fun emitRule(rule: RuleLayout) {
-            val book = maxOf(carriedBook, (rule.spaceBefore * bodyPx).coerceAtMost(bodyPx * 4f))
+            val book = maxOf(carriedBook, maxOf((rule.spaceBefore * bodyPx).coerceAtMost(bodyPx * 4f), rule.spaceBeforePct * pageWidth))
             carriedBook = 0f
             val gap = if (colRight < pageWidth) maxOf(pendingGap, book) else if (marginsAtTop) book else 0f
             pendingGap = 0f
@@ -1154,7 +1353,7 @@ internal object NativeReaderLayoutEngine {
                 marginsAtTop = true
             }
             if (isBlankParagraph(paragraph, style)) {
-                if (style != null) carriedBook = maxOf(carriedBook, (style.spaceBefore * bodyPx).coerceAtMost(bodyPx * 4f))
+                if (style != null) carriedBook = maxOf(carriedBook, maxOf((style.spaceBefore * bodyPx).coerceAtMost(bodyPx * 4f), style.spaceBeforePct * pageWidth))
                 while (imageCursor < illustrations.size && illustrations[imageCursor].offset < start + paragraph.length) {
                     emitIllustration(illustrations[imageCursor++])
                 }
@@ -1162,18 +1361,23 @@ internal object NativeReaderLayoutEngine {
             }
             val isHeading = style?.heading == true
             val isQuote = style?.quote == true
+            val align = style?.align ?: TextAlign.START
             val indent = if (style != null) style.indent else true
             val look = style?.look ?: TextStyleLook.Plain
             val fontSize = (bodyPx * look.scale).coerceAtLeast(8f)
             val readerGap = style?.readerGap != false
             val step = (if (isHeading || !readerGap) fontSize * 1.45f else colStride * look.scale) + rubyBand
-            val book = maxOf(carriedBook, ((style?.spaceBefore ?: 0f) * bodyPx).coerceAtMost(bodyPx * 4f))
+            val book = maxOf(
+                carriedBook,
+                maxOf(((style?.spaceBefore ?: 0f) * bodyPx).coerceAtMost(bodyPx * 4f), (style?.spaceBeforePct ?: 0f) * pageWidth),
+            )
             if (colRight < pageWidth) colRight -= maxOf(pendingGap, book) else if (marginsAtTop) colRight -= book
             pendingGap = 0f
             carriedBook = 0f
-            val firstIndent = if (indent && !isHeading && !isQuote) bodyPx * 2f else 0f
+            val firstIndent = if (indent && !isHeading && !isQuote && align == TextAlign.START) bodyPx * 2f else 0f
             val topPad = (if (isQuote) bodyPx * 1.2f else 0f) +
                 ((style?.insetStart ?: 0f) * bodyPx).coerceAtMost(pageHeight * 0.3f)
+            val bottomPad = ((style?.insetEnd ?: 0f) * bodyPx).coerceAtMost(pageHeight * 0.3f)
 
             val readings = if (layout.showRuby) {
                 chapter.rubyByParagraph[index].orEmpty().mapNotNull { r ->
@@ -1182,18 +1386,40 @@ internal object NativeReaderLayoutEngine {
                 }
             } else emptyList()
 
+            val spans = style?.runs.orEmpty().filter { it.end > it.start && it.start >= 0 && it.end <= paragraph.length }
+            val pieces: List<StyledSpan>? = if (spans.isEmpty()) null else buildList {
+                var at = 0
+                for (span in spans.sortedBy { it.start }) {
+                    if (span.start < at) continue
+                    if (span.start > at) add(StyledSpan(at, span.start, look))
+                    add(span)
+                    at = span.end
+                }
+                if (at < paragraph.length) add(StyledSpan(at, paragraph.length, look))
+            }
+
             var cursor = 0
             var firstCol = true
             while (cursor < paragraph.length) {
                 if (colRight < pageWidth && colRight - step < 0f) {
                     flushPage(start + cursor)
                 }
-                val startY = topPad + if (firstCol) firstIndent else 0f
-                val maxH = (pageHeight - startY).coerceAtLeast(fontSize)
+                val colTopBase = topPad + if (firstCol) firstIndent else 0f
+                val maxH = (pageHeight - colTopBase - bottomPad).coerceAtLeast(fontSize)
                 val colStart = cursor
                 val offsetsList = mutableListOf(0f)
                 var colY = 0f
                 while (cursor < paragraph.length) {
+                    // Check if cursor begins a text-combine-upright run (occupies one cell).
+                    val combineRun = pieces?.firstOrNull { it.look.combine && it.start == cursor && it.end - it.start in 1..4 }
+                    if (combineRun != null) {
+                        val adv = fontSize * 1.04f
+                        if (colY > 0f && colY + adv > maxH) break
+                        colY += adv
+                        repeat(combineRun.end - combineRun.start) { offsetsList.add(colY) }
+                        cursor = combineRun.end
+                        continue
+                    }
                     val cp = paragraph.codePointAt(cursor)
                     val charLen = Character.charCount(cp)
                     val adv = verticalAdvance(cp, fontSize)
@@ -1223,6 +1449,35 @@ internal object NativeReaderLayoutEngine {
                         )
                     } else null
                 }
+                val colRuns = pieces?.mapNotNull { piece ->
+                    val s = maxOf(piece.start, colStart)
+                    val e = minOf(piece.end, cursor)
+                    if (e <= s) return@mapNotNull null
+                    NativeStyleRun(
+                        start = s - colStart,
+                        end = e - colStart,
+                        fontSize = (bodyPx * piece.look.scale).coerceAtLeast(8f),
+                        bold = piece.look.bold,
+                        italic = piece.look.italic,
+                        alpha = piece.look.opacity,
+                        letterSpacing = piece.look.letterSpacing,
+                        colorArgb = piece.look.color,
+                        backgroundArgb = piece.look.background,
+                        underline = piece.look.underline,
+                        strike = piece.look.strike,
+                        emphasis = piece.look.emphasis,
+                        emphasisColorArgb = piece.look.emphasisColor,
+                        emphasisUnder = piece.look.emphasisUnder,
+                        valign = piece.look.valign,
+                        family = piece.look.family,
+                        combine = piece.look.combine,
+                    )
+                }
+                val startY = when (align) {
+                    TextAlign.CENTER -> topPad + ((pageHeight - topPad - bottomPad - colY) * 0.5f).coerceAtLeast(0f)
+                    TextAlign.END -> (pageHeight - bottomPad - colY).coerceAtLeast(topPad)
+                    TextAlign.START -> colTopBase
+                }
                 val centerX = colRight - rubyBand - fontSize * 0.55f
                 lines.add(
                     NativeTextLine(
@@ -1242,6 +1497,15 @@ internal object NativeReaderLayoutEngine {
                         charOffsets = FloatArray(offsetCount) { offsetsList[it] },
                         italic = look.italic,
                         alpha = look.opacity,
+                        runs = colRuns,
+                        colorArgb = look.color,
+                        underline = look.underline,
+                        strike = look.strike,
+                        emphasis = look.emphasis,
+                        emphasisColorArgb = look.emphasisColor,
+                        emphasisUnder = look.emphasisUnder,
+                        valign = look.valign,
+                        family = look.family,
                     ),
                 )
                 maxOffsetSeen = maxOf(maxOffsetSeen, start + cursor)
@@ -1249,7 +1513,13 @@ internal object NativeReaderLayoutEngine {
                 firstCol = false
                 marginsAtTop = false
             }
-            pendingGap = if (readerGap) paraGap else 0f
+            if (style?.breakAfter == true) {
+                flushPage(start + paragraph.length)
+                marginsAtTop = true
+                pendingGap = 0f
+            } else {
+                pendingGap = if (readerGap) paraGap else 0f
+            }
             val endOffset = start + paragraph.length
             while (imageCursor < illustrations.size && illustrations[imageCursor].offset < endOffset) {
                 emitIllustration(illustrations[imageCursor++])

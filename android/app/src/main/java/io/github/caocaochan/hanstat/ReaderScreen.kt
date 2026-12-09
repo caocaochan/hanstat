@@ -106,7 +106,7 @@ private class LiveScrollState(
 
 private enum class ReaderPanel {
     Contents, Find, Appearance, Actions, Selection, Lookup, SavedItems, SavedItem, Note, RemoveSavedItem, Quote,
-    Novel, Backlog, Playback, Translation, Session, Theme, Fonts, VocabularyHighlights, Anki,
+    Novel, Backlog, VnSettings, VnBacklog, Playback, Translation, Session, Theme, Fonts, VocabularyHighlights, Anki,
 }
 private val PositionSaver = listSaver<ReaderPosition?, Int>(
     save = { it?.let { listOf(it.chapter, it.offset) } ?: emptyList() },
@@ -211,11 +211,13 @@ internal fun ReaderScreen(
     var theme by rememberSaveable { mutableStateOf(initialDisplay?.theme ?: ReaderTheme.FollowApp) }
     var pageColor by rememberSaveable { mutableStateOf(initialDisplay?.paper ?: "#F6EEE3") }
     var textColor by rememberSaveable { mutableStateOf(initialDisplay?.ink ?: "#302723") }
-    val saveDisplay = { onDisplay(ReaderDisplay(layout, theme, pageColor, textColor)) }
-    val pagePalette = theme.palette(p, pageColor, textColor)
+    var customColors by remember { mutableStateOf(initialDisplay?.customColors) }
+    val saveDisplay = { onDisplay(ReaderDisplay(layout, theme, pageColor, textColor, customColors)) }
+    val pagePalette = theme.palette(p, pageColor, textColor, customColors)
     val saved = rememberReaderSavedItems(book.imported?.positionKey ?: book.id)
     var savedQuery by rememberSaveable { mutableStateOf("") }
     var savedPreviewLabel by rememberSaveable { mutableStateOf<String?>(null) }
+    var linkBackStack by remember { mutableStateOf<List<ReaderPosition>>(emptyList()) }
     var activeItemId by rememberSaveable { mutableStateOf<String?>(null) }
     var noteDraft by rememberSaveable { mutableStateOf("") }
     var detailReturn by rememberSaveable { mutableStateOf(ReaderPanel.SavedItems) }
@@ -223,7 +225,10 @@ internal fun ReaderScreen(
     var quoteReturn by rememberSaveable { mutableStateOf(ReaderPanel.Selection) }
     var quoteText by rememberSaveable { mutableStateOf("") }
     var quoteChapter by rememberSaveable { mutableStateOf("") }
-    var quoteOptions by rememberSaveable { mutableStateOf(QuoteOptions()) }
+    val quoteStore = remember(context) { QuoteOptionsStore(context) }
+    var quoteOptions by remember { mutableStateOf(quoteStore.load()) }
+    val vnStore = remember(context) { VnSettingsStore(context) }
+    var vnSettings by remember { mutableStateOf(vnStore.load()) }
     var cardText by rememberSaveable { mutableStateOf("") }
     var cardMeaning by rememberSaveable { mutableStateOf("") }
     var cardSentence by rememberSaveable { mutableStateOf("") }
@@ -612,14 +617,45 @@ internal fun ReaderScreen(
     }
     val clearPeek = {
         stopPlayback()
-        peek = null
+        if (linkBackStack.isNotEmpty()) {
+            val prev = linkBackStack.last()
+            linkBackStack = linkBackStack.dropLast(1)
+            if (linkBackStack.isEmpty() && prev == position) {
+                peek = null
+                savedPreviewLabel = null
+            } else {
+                peek = prev
+                savedPreviewLabel = if (linkBackStack.isNotEmpty()) "Linked passage" else savedPreviewLabel
+            }
+        } else {
+            peek = null
+            savedPreviewLabel = null
+        }
         searchHit = null
         searchHits = emptyList()
         searchHitIndex = -1
-        savedPreviewLabel = null
         query = ""
         pendingContents = null
         contentsError = null
+    }
+    val followLink: (ReaderLink) -> Unit = { link ->
+        val targetSpine = link.spine.coerceIn(0, book.chapters.lastIndex)
+        val origin = visible
+        val frag = link.fragment
+        if (frag.isNullOrBlank()) {
+            linkBackStack = (linkBackStack + origin).takeLast(16)
+            savedPreviewLabel = "Linked passage"
+            peek = ReaderPosition(targetSpine, 0)
+        } else {
+            lookupScope.launch {
+                val off = withContext(Dispatchers.IO) {
+                    runCatching { native?.reader?.fragmentOffset(targetSpine.toUInt(), frag)?.toInt() }.getOrNull()
+                } ?: 0
+                linkBackStack = (linkBackStack + origin).takeLast(16)
+                savedPreviewLabel = "Linked passage"
+                peek = ReaderPosition(targetSpine, off)
+            }
+        }
     }
     LaunchedEffect(native, pendingContents) {
         val pending = pendingContents ?: return@LaunchedEffect
@@ -1019,6 +1055,141 @@ internal fun ReaderScreen(
                     spoken != null && spoken.position.chapter == visible.chapter -> spoken.range
                     else -> null
                 }
+                val handleWordTap: (ViewportSelection, Int?) -> Unit = { tapped, performanceId ->
+                    if (tapped.text.isNotBlank()) {
+                        pendingLookupJob?.cancel()
+                        val location = visible.copy(offset = tapped.offset)
+                        fun showLookup(results: List<DictionaryLookupGroup>) {
+                            performanceId?.let { lookupPerformance.mark(it, "ready") }
+                            lookupPerformanceId = performanceId
+                            selectedText = tapped.text
+                            selectionPosition = location
+                            selectionEnd = tapped.endOffset
+                            lookupWordSpan = tapped.wordTop..tapped.wordBottom
+                            preloadedLookup = tapped.text to results
+                            panel = ReaderPanel.Lookup
+                        }
+                        val cached = cachedLookup(tapped.text)
+                        if (cached != null) showLookup(cached)
+                        // Bring the fitted sheet and the result highlight into view together.
+                        pendingLookupJob = lookupScope.launch {
+                            val results = cached ?: lookupWord(tapped.text).also { showLookup(it) }
+                            val raw = entry.source?.raw ?: return@launch
+                            val word = bookWordAt?.takeIf { hasDictionaries }?.invoke(raw, tapped.offset) ?: return@launch
+                            val chars = word.word.codePointCount(0, word.word.length)
+                            if (chars < 2) return@launch
+                            val start = word.start.toInt().coerceIn(0, raw.length)
+                            if (start != tapped.offset && results.any { !it.unlisted && it.matchedLength >= 2 }) return@launch
+                            val fromStart = if (start == tapped.offset) {
+                                tapped.text to results
+                            } else {
+                                val text = raw.substring(start, (tapped.offset + tapped.text.length).coerceIn(start, raw.length))
+                                text to lookupWord(text)
+                            }
+                            val listed = if (book.language == BookLanguage.Korean) {
+                                fromStart.second.any { it.term == word.word }
+                            } else {
+                                fromStart.second.any { it.matchedLength >= chars }
+                            }
+                            if (listed) return@launch
+                            if (panel != ReaderPanel.Lookup || selectedText != tapped.text) return@launch
+                            val unlisted = DictionaryLookupGroup(
+                                term = word.word,
+                                matchedLength = chars,
+                                readings = emptyList(),
+                                freqs = emptyList(),
+                                senses = emptyList(),
+                                unlisted = true,
+                            )
+                            selectedText = fromStart.first
+                            selectionPosition = visible.copy(offset = start)
+                            selectionEnd = word.end.toInt()
+                            preloadedLookup = fromStart.first to (listOf(unlisted) + fromStart.second)
+                        }
+                    }
+                }
+                val handleSelection: (ViewportSelection) -> Unit = { selection ->
+                    if (selection.text.isNotBlank()) {
+                        selectedText = selection.text
+                        selectionPosition = visible.copy(offset = selection.offset)
+                        selectionEnd = selection.endOffset
+                        panel = ReaderPanel.Selection
+                    }
+                }
+                val vnSlides = remember(entry, vnSettings.grouping, vnSettings.keepDialogue, layout.visualNovel) {
+                    if (layout.visualNovel) buildVnSlides(entry, vnSettings) else emptyList()
+                }
+                var vnSlideIndex by remember(visible.chapter, vnSlides) {
+                    mutableIntStateOf(vnSlides.indexForOffset(visible.offset))
+                }
+                LaunchedEffect(visible.offset, vnSlides) {
+                    if (layout.visualNovel && vnSlides.isNotEmpty()) {
+                        val targetIdx = vnSlides.indexForOffset(visible.offset)
+                        val cur = vnSlides.getOrNull(vnSlideIndex)
+                        if (cur == null || visible.offset !in cur.utf16Start..cur.utf16End) {
+                            vnSlideIndex = targetIdx
+                        }
+                    }
+                }
+                if (layout.visualNovel) {
+                    VisualNovelViewport(
+                        language = book.language,
+                        chapter = entry,
+                        slides = vnSlides,
+                        slideIndex = vnSlideIndex,
+                        settings = vnSettings,
+                        layout = layout,
+                        palette = pagePalette,
+                        vocabulary = wordMarks,
+                        savedHighlights = highlights,
+                        spokenHighlight = spokenHighlightRange,
+                        match = match,
+                        lookupHighlight = lookupHighlight,
+                        revealedSpoilers = revealedSpoilers,
+                        onToggleSpoiler = { idx ->
+                            revealedSpoilers = if (idx in revealedSpoilers) revealedSpoilers - idx else revealedSpoilers + idx
+                        },
+                        performance = performance,
+                        lookupPerformance = lookupPerformance,
+                        coveredByLookup = lookupOpen,
+                        hasPreviousChapter = visible.chapter > 0,
+                        hasNextChapter = visible.chapter < book.chapters.lastIndex,
+                        onStepSlide = { nextIdx ->
+                            val target = vnSlides.getOrNull(nextIdx) ?: return@VisualNovelViewport
+                            val forward = nextIdx > vnSlideIndex
+                            val prevSlide = vnSlides.getOrNull(vnSlideIndex)
+                            vnSlideIndex = nextIdx
+                            lastInteractionRef[0] = System.currentTimeMillis()
+                            if (forward && !previewing && prevSlide is VnSlide.Text) {
+                                charsRead += countChapterCharsInRange(
+                                    entry,
+                                    prevSlide.utf16Start,
+                                    prevSlide.utf16End,
+                                    book.language == BookLanguage.Korean,
+                                )
+                                pageTurns++
+                            }
+                            val newPos = ReaderPosition(visible.chapter, target.utf16Start)
+                            if (previewing) peek = newPos else onProgress(newPos)
+                            if (!previewing) {
+                                entry.source?.let { src ->
+                                    val pct = (((visible.chapter + (nextIdx + 1f) / vnSlides.size.coerceAtLeast(1)) / book.chapters.size) * 100).roundToInt()
+                                    onSourceProgress(SourcePosition(visible.chapter.toUInt(), src.sourceOffset(target.utf16Start)), pct, false)
+                                }
+                            }
+                            if (forward && vnSettings.voiceOnStep && book.imported != null && target is VnSlide.Text) {
+                                startLiveReadAloud(visible.chapter, target.utf16Start)
+                            }
+                        },
+                        onChapterAdvance = handleChapterAdvance,
+                        onWordTap = handleWordTap,
+                        onSelection = handleSelection,
+                        onLinkTap = followLink,
+                        onBlankTap = toggleControls.takeIf { tapToToggle || fullscreen },
+                        onOpenBacklog = { panel = ReaderPanel.VnBacklog },
+                        onOpenVnSettings = { panel = ReaderPanel.VnSettings },
+                    )
+                } else {
                 ReaderViewport(
                     language = book.language,
                     chapter = entry,
@@ -1033,6 +1204,8 @@ internal fun ReaderScreen(
                     onToggleSpoiler = { idx ->
                         revealedSpoilers = if (idx in revealedSpoilers) revealedSpoilers - idx else revealedSpoilers + idx
                     },
+                    links = entry.source?.links.orEmpty(),
+                    onLinkTap = followLink,
                     layout = layout,
                     palette = pagePalette,
                     performance = performance,
@@ -1092,73 +1265,8 @@ internal fun ReaderScreen(
                     hasPreviousChapter = visible.chapter > 0,
                     hasNextChapter = visible.chapter < book.chapters.lastIndex,
                     lookupPerformance = lookupPerformance,
-                    onWordTap = { tapped, performanceId ->
-                        if (tapped.text.isNotBlank()) {
-                            pendingLookupJob?.cancel()
-                            val location = visible.copy(offset = tapped.offset)
-                            fun showLookup(results: List<DictionaryLookupGroup>) {
-                                performanceId?.let { lookupPerformance.mark(it, "ready") }
-                                lookupPerformanceId = performanceId
-                                selectedText = tapped.text
-                                selectionPosition = location
-                                selectionEnd = tapped.endOffset
-                                lookupWordSpan = tapped.wordTop..tapped.wordBottom
-                                preloadedLookup = tapped.text to results
-                                panel = ReaderPanel.Lookup
-                            }
-                            val cached = cachedLookup(tapped.text)
-                            if (cached != null) showLookup(cached)
-                            // Bring the fitted sheet and the result highlight into view together.
-                            pendingLookupJob = lookupScope.launch {
-                                val results = cached ?: lookupWord(tapped.text).also { showLookup(it) }
-                                // The book's word, when no dictionary has it whole, as an entry of its
-                                // own from the word's start (desktop: 黛 in 林黛玉 → 林黛玉, then 林).
-                                val raw = entry.source?.raw ?: return@launch
-                                val word = bookWordAt?.takeIf { hasDictionaries }?.invoke(raw, tapped.offset) ?: return@launch
-                                val chars = word.word.codePointCount(0, word.word.length)
-                                if (chars < 2) return@launch
-                                val start = word.start.toInt().coerceIn(0, raw.length)
-                                // Tapped inside it on a dictionary word of its own (豪 in 英雄豪杰 → 豪杰):
-                                // that word, not the whole. Names still go to their start (黛 in 林黛玉).
-                                if (start != tapped.offset && results.any { !it.unlisted && it.matchedLength >= 2 }) return@launch
-                                val fromStart = if (start == tapped.offset) {
-                                    tapped.text to results
-                                } else {
-                                    val text = raw.substring(start, (tapped.offset + tapped.text.length).coerceIn(start, raw.length))
-                                    text to lookupWord(text)
-                                }
-                                // Korean: the deinflector can cover a name's syllables with another
-                                // word (하남 → 하다 + -남), so it is listed only under Kiwi's own form.
-                                val listed = if (book.language == BookLanguage.Korean) {
-                                    fromStart.second.any { it.term == word.word }
-                                } else {
-                                    fromStart.second.any { it.matchedLength >= chars }
-                                }
-                                if (listed) return@launch
-                                if (panel != ReaderPanel.Lookup || selectedText != tapped.text) return@launch
-                                val unlisted = DictionaryLookupGroup(
-                                    term = word.word,
-                                    matchedLength = chars,
-                                    readings = emptyList(),
-                                    freqs = emptyList(),
-                                    senses = emptyList(),
-                                    unlisted = true,
-                                )
-                                selectedText = fromStart.first
-                                selectionPosition = visible.copy(offset = start)
-                                selectionEnd = word.end.toInt()
-                                preloadedLookup = fromStart.first to (listOf(unlisted) + fromStart.second)
-                            }
-                        }
-                    },
-                    onSelection = { selection ->
-                        if (selection.text.isNotBlank()) {
-                            selectedText = selection.text
-                            selectionPosition = visible.copy(offset = selection.offset)
-                            selectionEnd = selection.endOffset
-                            panel = ReaderPanel.Selection
-                        }
-                    },
+                    onWordTap = handleWordTap,
+                    onSelection = handleSelection,
                     onBlankTap = toggleControls.takeIf { tapToToggle || fullscreen },
                     onPageSwipe = { forward -> (if (forward) next else previous)?.let(turnPage) },
                     modifier = Modifier.semantics {
@@ -1184,6 +1292,7 @@ internal fun ReaderScreen(
                         }
                     }
                 )
+                }
                 SlidingReaderControls(slide, fullscreen, overlayControls, towardTop = false) {
                     HorizontalDivider(color = p.border.copy(alpha = 0.6f))
                     if (liveAudioActive) {
@@ -1464,6 +1573,23 @@ internal fun ReaderScreen(
                 }
                 return@ModalBottomSheet
             }
+            ReaderPanel.VnBacklog -> {
+                val slides = remember(entry, vnSettings.grouping, vnSettings.keepDialogue) { buildVnSlides(entry, vnSettings) }
+                val curIdx = slides.indexForOffset(visible.offset)
+                VnChapterBacklogSheet(
+                    chapterTitle = entry.title,
+                    slides = slides,
+                    currentIndex = curIdx,
+                    onJump = { idx ->
+                        val target = slides.getOrNull(idx) ?: return@VnChapterBacklogSheet
+                        val pos = ReaderPosition(visible.chapter, target.utf16Start)
+                        if (previewing) peek = pos else onProgress(pos)
+                        panel = null
+                    },
+                    onClose = { panel = null },
+                )
+                return@ModalBottomSheet
+            }
             else -> Unit
         }
         Column(
@@ -1484,14 +1610,27 @@ internal fun ReaderScreen(
                 }
             }
             when (activePanel) {
-                ReaderPanel.Contents, ReaderPanel.Find -> Unit
+                ReaderPanel.Contents, ReaderPanel.Find, ReaderPanel.VnBacklog -> Unit
                 ReaderPanel.Appearance -> {
                     ReadingAppearancePanel(
                         layout, { layout = it; saveDisplay() }, theme, { panel = ReaderPanel.Theme }, tapToToggle, onTapToToggle,
                         language = book.language, onFonts = { panel = ReaderPanel.Fonts },
+                        onVnSettings = { panel = ReaderPanel.VnSettings },
                     )
                     ActionRow("Vocabulary highlighting", vocabMode.label) { panel = ReaderPanel.VocabularyHighlights }
                 }
+                ReaderPanel.VnSettings -> VnSettingsPanel(
+                    settings = vnSettings,
+                    vertical = layout.vertical,
+                    onVertical = { v -> layout = layout.copy(vertical = v); saveDisplay() },
+                    onChange = { nextVn -> vnSettings = nextVn; vnStore.save(nextVn) },
+                    onExitVn = {
+                        layout = layout.copy(visualNovel = false)
+                        saveDisplay()
+                        panel = null
+                    },
+                    onBack = { panel = ReaderPanel.Appearance },
+                )
                 ReaderPanel.VocabularyHighlights -> VocabularyHighlightPanel(
                     mode = vocabMode,
                     decoration = vocabDecoration,
@@ -1522,6 +1661,14 @@ internal fun ReaderScreen(
                     },
                     onBack = { panel = ReaderPanel.Appearance },
                     app = appPalette,
+                    customColors = customColors,
+                    onCustomColors = { cc ->
+                        theme = ReaderTheme.Custom
+                        pageColor = cc.page
+                        textColor = cc.ink
+                        customColors = cc
+                        saveDisplay()
+                    },
                 )
                 ReaderPanel.Actions -> {
                     SectionHeading("Reading tools")
@@ -1562,7 +1709,18 @@ internal fun ReaderScreen(
                         }
                     }
                     if (entry.paragraphs.isNotEmpty()) {
-                        ActionRow("Visual Novel") { openMode(ReaderPanel.Novel, visible) }
+                        ActionRow(
+                            if (layout.visualNovel) "Visual Novel options" else "Visual Novel mode",
+                            if (layout.visualNovel) "Active" else "Full-screen dialogue cards",
+                        ) {
+                            if (layout.visualNovel) {
+                                panel = ReaderPanel.VnSettings
+                            } else {
+                                layout = layout.copy(visualNovel = true, continuousScroll = false)
+                                saveDisplay()
+                                panel = null
+                            }
+                        }
                         if (book.imported == null) {
                             ActionRow("Read aloud", glyph = Glyph.Play) { openMode(ReaderPanel.Playback, visible) }
                             ActionRow("Translate this sentence") { openMode(ReaderPanel.Translation, visible) }
@@ -1705,7 +1863,8 @@ internal fun ReaderScreen(
                     }
                 }
                 ReaderPanel.Quote -> QuoteExportPanel(
-                    quoteText, book, quoteChapter, pagePalette, layout, quoteOptions, { quoteOptions = it },
+                    quoteText, book, quoteChapter, pagePalette, layout, quoteOptions,
+                    { quoteOptions = it; quoteStore.save(it) },
                 ) { panel = quoteReturn }
                 ReaderPanel.Anki -> AnkiDroidCardSheet(
                     cardContext = AnkiCardContext(

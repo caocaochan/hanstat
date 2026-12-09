@@ -43,8 +43,10 @@ use hanstat_reading_core::extract::{EncodingChoice, LanguageChoice};
 use hanstat_reading_core::position::{BookPosition, ChapterOffsets};
 use hanstat_reading_core::script::{fold_s2t, fold_t2s};
 use hanstat_reading_core::search;
-use hanstat_reading_core::style::{Align, Len, Style};
-use hanstat_reading_core::tree::{self, Block, BlockKind, Chapter, Child, Img, Inline, SheetCache};
+use hanstat_reading_core::style::{Align, Display, Emphasis, Family, Float, Len, Style, VAlign};
+use hanstat_reading_core::tree::{
+    self, Block, BlockKind, Chapter, Child, Img, Inline, LinkTarget, SheetCache,
+};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
@@ -163,6 +165,17 @@ pub struct ReaderImage {
     /// UTF-16 offset into `ChapterSource::text` where this image appears.
     pub offset: u32,
     pub inline: bool,
+    /// CSS width/height in multiples of the reader's text size; 0: auto.
+    pub width: f32,
+    /// CSS width as a fraction of page width (0..1); 0: auto.
+    pub width_pct: f32,
+    pub height: f32,
+    /// CSS height as a fraction of page height (0..1); 0: auto.
+    pub height_pct: f32,
+    /// CSS max-width as a fraction of page width (0..1); 0: auto.
+    pub max_width_pct: f32,
+    /// CSS float: 0 = none, 1 = left, 2 = right.
+    pub float_side: u8,
 }
 
 /// How the book's CSS sets a run of text (the desktop reader draws the same).
@@ -176,6 +189,23 @@ pub struct TextLook {
     pub opacity: f32,
     /// CSS `letter-spacing`, a multiple of this text's own font size.
     pub letter_spacing: f32,
+    /// CSS `color` as 0xAARRGGBB; None = theme ink.
+    pub color: Option<u32>,
+    /// Inline CSS `background-color` as 0xAARRGGBB; None = transparent.
+    pub background: Option<u32>,
+    pub underline: bool,
+    pub strike: bool,
+    /// CSS `text-emphasis`: "" = none, "\u{0001}" = auto filled, "\u{0002}" = auto open, else mark.
+    pub emphasis: String,
+    /// CSS `text-emphasis-color` as 0xAARRGGBB; None = current text color.
+    pub emphasis_color: Option<u32>,
+    pub emphasis_under: bool,
+    /// CSS `vertical-align`: 0 = baseline, 1 = super, 2 = sub.
+    pub valign: u8,
+    /// CSS `font-family` slot: 0 = default, 1 = serif, 2 = sans, 3 = kai.
+    pub family: u8,
+    /// CSS `text-combine-upright` (tate-chu-yoko in vertical text).
+    pub combine: bool,
 }
 
 impl Default for TextLook {
@@ -186,12 +216,32 @@ impl Default for TextLook {
             italic: false,
             opacity: 1.0,
             letter_spacing: 0.0,
+            color: None,
+            background: None,
+            underline: false,
+            strike: false,
+            emphasis: String::new(),
+            emphasis_color: None,
+            emphasis_under: false,
+            valign: 0,
+            family: 0,
+            combine: false,
         }
     }
 }
 
+fn emphasis_code(e: &Emphasis) -> String {
+    match e {
+        Emphasis::None => String::new(),
+        Emphasis::Auto(false) => "\u{0001}".to_owned(),
+        Emphasis::Auto(true) => "\u{0002}".to_owned(),
+        Emphasis::Mark(m) => (*m).to_owned(),
+        Emphasis::Custom(m) => m.to_string(),
+    }
+}
+
 impl TextLook {
-    fn of(style: &Style) -> Self {
+    fn of(style: &Style, include_bg: bool) -> Self {
         let scale = if style.font.is_finite() && style.font > 0.0 {
             style.font.clamp(0.4, 4.0)
         } else {
@@ -201,6 +251,17 @@ impl TextLook {
             style.letter_spacing / style.font
         } else {
             0.0
+        };
+        let valign = match style.valign {
+            VAlign::Baseline => 0,
+            VAlign::Super => 1,
+            VAlign::Sub => 2,
+        };
+        let family = match style.family {
+            Family::Default => 0,
+            Family::Serif => 1,
+            Family::Sans => 2,
+            Family::Kai => 3,
         };
         Self {
             scale,
@@ -212,6 +273,29 @@ impl TextLook {
             } else {
                 0.0
             },
+            color: style.color.map(|c| {
+                let [r, g, b, a] = c.to_srgba_unmultiplied();
+                ((a as u32) << 24) | ((r as u32) << 16) | ((g as u32) << 8) | (b as u32)
+            }),
+            background: if include_bg {
+                style.background.map(|c| {
+                    let [r, g, b, a] = c.to_srgba_unmultiplied();
+                    ((a as u32) << 24) | ((r as u32) << 16) | ((g as u32) << 8) | (b as u32)
+                })
+            } else {
+                None
+            },
+            underline: style.underline,
+            strike: style.strike,
+            emphasis: emphasis_code(&style.emphasis),
+            emphasis_color: style.emphasis_color.map(|c| {
+                let [r, g, b, a] = c.to_srgba_unmultiplied();
+                ((a as u32) << 24) | ((r as u32) << 16) | ((g as u32) << 8) | (b as u32)
+            }),
+            emphasis_under: style.emphasis_under,
+            valign,
+            family,
+            combine: style.combine,
         }
     }
 
@@ -221,6 +305,16 @@ impl TextLook {
             && self.italic == other.italic
             && (self.opacity - other.opacity).abs() < 0.005
             && (self.letter_spacing - other.letter_spacing).abs() < 0.005
+            && self.color == other.color
+            && self.background == other.background
+            && self.underline == other.underline
+            && self.strike == other.strike
+            && self.emphasis == other.emphasis
+            && self.emphasis_color == other.emphasis_color
+            && self.emphasis_under == other.emphasis_under
+            && self.valign == other.valign
+            && self.family == other.family
+            && self.combine == other.combine
     }
 }
 
@@ -262,6 +356,34 @@ pub struct ParagraphStyle {
     /// Shown but never counted (an author's note, `Block::uncounted`):
     /// reading stats leave its letters out.
     pub uncounted: bool,
+    /// CSS `break-after: page`.
+    pub break_after: bool,
+    /// Block CSS background colour (0xAARRGGBB).
+    pub background: Option<u32>,
+    /// Block CSS border colour (0xAARRGGBB); None = border/ink colour.
+    pub border_color: Option<u32>,
+    /// Block CSS border widths (top, right, bottom, left) in base units.
+    pub border_top: f32,
+    pub border_right: f32,
+    pub border_bottom: f32,
+    pub border_left: f32,
+    /// Block CSS `border-radius` in base units.
+    pub border_radius: f32,
+    /// Inner vertical padding for boxed blocks (background or border), in base units.
+    pub pad_top: f32,
+    pub pad_bottom: f32,
+    /// HTML `<li>` (`Display::ListItem`).
+    pub list_item: bool,
+}
+
+/// An internal `<a href>` link inside a chapter pointing to another chapter or footnote anchor.
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct ChapterLink {
+    /// UTF-16 offsets in `ChapterSource::text`.
+    pub start: u32,
+    pub end: u32,
+    pub spine: u32,
+    pub fragment: Option<String>,
 }
 
 /// A horizontal rule (`<hr>`).
@@ -304,6 +426,8 @@ pub struct ChapterSource {
     pub paragraphs: Vec<ParagraphStyle>,
     /// Spoiler/translation ranges (UTF-16 offsets, e.g. DuChinese English translations).
     pub spoiler_ranges: Vec<SpoilerRange>,
+    /// Internal EPUB `<a href>` chapter and footnote links.
+    pub links: Vec<ChapterLink>,
 }
 
 #[derive(uniffi::Record)]
@@ -420,12 +544,14 @@ impl ReaderBook {
     }
 
     pub fn chapter(&self, spine: u32) -> Result<ChapterSource, ReaderError> {
+        let spine_paths = &self.epub.spine;
         self.with_chapter(spine, |path, chapter| {
             let mut annotations = ChapterDetails::default();
             annotations.block(
                 &chapter.tree.root,
                 &chapter.tree,
                 &chapter.offsets,
+                spine_paths,
                 BlockContext::default(),
             );
             let text: String = chapter.tree.chars.iter().collect();
@@ -452,6 +578,7 @@ impl ReaderBook {
                 rules: annotations.rules,
                 paragraphs: annotations.paragraphs,
                 spoiler_ranges,
+                links: annotations.links,
             }
         })
     }
@@ -614,12 +741,23 @@ struct BlockContext {
     indent: bool,
     quote: bool,
     break_before: bool,
+    break_after: bool,
     /// A text paragraph's block (desktop `paragraph_kind`): reader spacing.
     reader_gap: bool,
     inset_start: f32,
     inset_end: f32,
     line_height: f32,
     uncounted: bool,
+    background: Option<u32>,
+    border_color: Option<u32>,
+    border_top: f32,
+    border_right: f32,
+    border_bottom: f32,
+    border_left: f32,
+    border_radius: f32,
+    pad_top: f32,
+    pad_bottom: f32,
+    list_item: bool,
 }
 
 impl Default for BlockContext {
@@ -630,11 +768,22 @@ impl Default for BlockContext {
             indent: true,
             quote: false,
             break_before: false,
+            break_after: false,
             reader_gap: true,
             inset_start: 0.0,
             inset_end: 0.0,
             line_height: 0.0,
             uncounted: false,
+            background: None,
+            border_color: None,
+            border_top: 0.0,
+            border_right: 0.0,
+            border_bottom: 0.0,
+            border_left: 0.0,
+            border_radius: 0.0,
+            pad_top: 0.0,
+            pad_bottom: 0.0,
+            list_item: false,
         }
     }
 }
@@ -727,6 +876,7 @@ struct ChapterDetails {
     images: Vec<ReaderImage>,
     rules: Vec<ReaderRule>,
     paragraphs: Vec<ParagraphStyle>,
+    links: Vec<ChapterLink>,
     cursor_src: u32,
     pending_break: bool,
     space: PendingSpace,
@@ -737,16 +887,47 @@ impl ChapterDetails {
         offsets.to_utf16(self.cursor_src).unwrap_or(0)
     }
 
-    fn image(&mut self, img: &Img, offsets: &ChapterOffsets, inline: bool) {
+    fn image(&mut self, img: &Img, style: &Style, offsets: &ChapterOffsets, inline: bool) {
         if !inline {
             // Images keep the reader's own space around them.
             self.space = PendingSpace::default();
         }
+        let (width, width_pct) = match style.width {
+            Len::Base(v) if v.is_finite() && v > 0.0 => (v, 0.0),
+            Len::Pct(p) if p.is_finite() && p > 0.0 => (0.0, (p / 100.0).min(1.0)),
+            _ => match img.attr_w {
+                Some(px) if px.is_finite() && px > 0.0 && !img.fit_page => (px / 16.0, 0.0),
+                _ => (0.0, 0.0),
+            },
+        };
+        let (height, height_pct) = match style.height {
+            Len::Base(v) if v.is_finite() && v > 0.0 => (v, 0.0),
+            Len::Pct(p) if p.is_finite() && p > 0.0 => (0.0, (p / 100.0).min(1.0)),
+            _ => match img.attr_h {
+                Some(px) if px.is_finite() && px > 0.0 && !img.fit_page => (px / 16.0, 0.0),
+                _ => (0.0, 0.0),
+            },
+        };
+        let max_width_pct = match style.max_width {
+            Len::Pct(p) if p.is_finite() && p > 0.0 => (p / 100.0).min(1.0),
+            _ => 0.0,
+        };
+        let float_side = match style.float {
+            Float::None => 0,
+            Float::Left => 1,
+            Float::Right => 2,
+        };
         self.images.push(ReaderImage {
             path: img.path.clone(),
             fit_page: img.fit_page,
             offset: self.utf16_cursor(offsets),
             inline,
+            width,
+            width_pct,
+            height,
+            height_pct,
+            max_width_pct,
+            float_side,
         });
     }
 
@@ -788,6 +969,17 @@ impl ChapterDetails {
             inset_start: ctx.inset_start,
             inset_end: ctx.inset_end,
             uncounted: ctx.uncounted,
+            break_after: ctx.break_after,
+            background: ctx.background,
+            border_color: ctx.border_color,
+            border_top: ctx.border_top,
+            border_right: ctx.border_right,
+            border_bottom: ctx.border_bottom,
+            border_left: ctx.border_left,
+            border_radius: ctx.border_radius,
+            pad_top: ctx.pad_top,
+            pad_bottom: ctx.pad_bottom,
+            list_item: ctx.list_item,
         });
     }
 
@@ -863,11 +1055,51 @@ impl ChapterDetails {
         }
     }
 
+    fn record_link(
+        &mut self,
+        src: u32,
+        len: u32,
+        link_id: u32,
+        chapter: &Chapter,
+        offsets: &ChapterOffsets,
+        spine_paths: &[String],
+    ) {
+        let Some(LinkTarget::Chapter { path, fragment }) = chapter.links.get(link_id as usize)
+        else {
+            return;
+        };
+        let Some(spine) = spine_paths.iter().position(|p| p == path) else {
+            return;
+        };
+        let (Some(start), Some(end)) = (offsets.to_utf16(src), offsets.to_utf16(src + len)) else {
+            return;
+        };
+        if end <= start {
+            return;
+        }
+        let spine = spine as u32;
+        if let Some(last) = self.links.last_mut()
+            && last.end == start
+            && last.spine == spine
+            && last.fragment == *fragment
+        {
+            last.end = end;
+            return;
+        }
+        self.links.push(ChapterLink {
+            start,
+            end,
+            spine,
+            fragment: fragment.clone(),
+        });
+    }
+
     fn block(
         &mut self,
         block: &Block,
         chapter: &Chapter,
         offsets: &ChapterOffsets,
+        spine_paths: &[String],
         parent: BlockContext,
     ) {
         let style = &chapter.styles[block.style as usize];
@@ -877,13 +1109,25 @@ impl ChapterDetails {
             Align::Start | Align::Justify => TextAlign::Start,
         };
         let heading = parent.heading || block.heading;
+        let list_item = parent.list_item || style.display == Display::ListItem;
+        let has_box_border = style.border.iter().enumerate().any(|(i, b)| {
+            b.visible()
+                && !(i == 3
+                    && !style.border[0].visible()
+                    && !style.border[1].visible()
+                    && !style.border[2].visible()
+                    && style.background.is_none())
+        });
         let own_quote = !parent.quote
+            && !list_item
+            && style.background.is_none()
+            && !has_box_border
             && (style.border[3].visible()
                 || (!block.paragraph
                     && !heading
                     && matches!(style.margin[3], Len::Base(v) if v >= 1.2)));
         let quote = parent.quote || own_quote;
-        let indent = if heading || align == TextAlign::Center || quote {
+        let indent = if heading || align == TextAlign::Center || quote || list_item {
             false
         } else {
             match style.indent {
@@ -905,7 +1149,10 @@ impl ChapterDetails {
             self.space.margin(style.margin[0]);
         }
         let pad = |i: usize| base_len(style.padding[i]).max(0.0);
-        self.space.padding(pad(0));
+        let has_box = !rule && (style.background.is_some() || has_box_border);
+        if !has_box {
+            self.space.padding(pad(0));
+        }
         // A quote's left margin is the reader's quote indent.
         let start_side = if own_quote {
             0.0
@@ -919,12 +1166,41 @@ impl ChapterDetails {
             }
             _ => parent.line_height,
         };
+        let background = style
+            .background
+            .map(|c| {
+                let [r, g, b, a] = c.to_srgba_unmultiplied();
+                ((a as u32) << 24) | ((r as u32) << 16) | ((g as u32) << 8) | (b as u32)
+            })
+            .or(parent.background);
+        let b_width = |i: usize| {
+            if has_box_border && style.border[i].visible() {
+                style.border[i].width.clamp(0.0, 1.0)
+            } else {
+                0.0
+            }
+        };
+        let border_color = if has_box_border {
+            style
+                .border
+                .iter()
+                .find(|b| b.visible())
+                .and_then(|b| b.color)
+                .map(|c| {
+                    let [r, g, b, a] = c.to_srgba_unmultiplied();
+                    ((a as u32) << 24) | ((r as u32) << 16) | ((g as u32) << 8) | (b as u32)
+                })
+                .or(parent.border_color)
+        } else {
+            parent.border_color
+        };
         let ctx = BlockContext {
             heading,
             align,
             indent,
             quote,
             break_before: false,
+            break_after: parent.break_after || style.break_after,
             reader_gap,
             inset_start: if rule {
                 parent.inset_start
@@ -938,23 +1214,72 @@ impl ChapterDetails {
             },
             line_height,
             uncounted: parent.uncounted || block.uncounted,
+            background,
+            border_color,
+            border_top: if has_box_border {
+                b_width(0)
+            } else {
+                parent.border_top
+            },
+            border_right: if has_box_border {
+                b_width(1)
+            } else {
+                parent.border_right
+            },
+            border_bottom: if has_box_border {
+                b_width(2)
+            } else {
+                parent.border_bottom
+            },
+            border_left: if has_box_border {
+                b_width(3)
+            } else {
+                parent.border_left
+            },
+            border_radius: if has_box {
+                style.radius.clamp(0.0, 2.0)
+            } else {
+                parent.border_radius
+            },
+            pad_top: if has_box {
+                pad(0).max(0.35)
+            } else {
+                parent.pad_top
+            },
+            pad_bottom: if has_box {
+                pad(2).max(0.35)
+            } else {
+                parent.pad_bottom
+            },
+            list_item,
         };
         match &block.kind {
-            BlockKind::Image(img) => self.image(img, offsets, false),
+            BlockKind::Image(img) => self.image(img, style, offsets, false),
             BlockKind::Rule => self.rule(style, parent, offsets),
             BlockKind::Flow => {}
         }
-        let look = TextLook::of(style);
+        let look = TextLook::of(style, false);
         for child in &block.children {
             match child {
-                Child::Block(child_block) => self.block(child_block, chapter, offsets, ctx),
-                Child::Inline(items) => self.inlines(items, chapter, offsets, ctx, &look),
+                Child::Block(child_block) => {
+                    self.block(child_block, chapter, offsets, spine_paths, ctx)
+                }
+                Child::Inline(items) => {
+                    self.inlines(items, chapter, offsets, spine_paths, ctx, &look)
+                }
             }
             self.advance_separator(&chapter.chars);
         }
-        self.space.padding(pad(2));
-        if !reader_gap {
-            self.space.margin(style.margin[2]);
+        if style.break_after {
+            self.pending_break = true;
+            self.space = PendingSpace::default();
+        } else {
+            if !has_box {
+                self.space.padding(pad(2));
+            }
+            if !reader_gap {
+                self.space.margin(style.margin[2]);
+            }
         }
     }
 
@@ -963,6 +1288,7 @@ impl ChapterDetails {
         items: &[Inline],
         chapter: &Chapter,
         offsets: &ChapterOffsets,
+        spine_paths: &[String],
         ctx: BlockContext,
         look: &TextLook,
     ) {
@@ -972,7 +1298,10 @@ impl ChapterDetails {
             match item {
                 Inline::RubyStart { annotation, .. } => open_ruby = Some((annotation, None, None)),
                 Inline::Text {
-                    text, src, style, ..
+                    text,
+                    src,
+                    style,
+                    link,
                 } => {
                     let len = text.chars().count() as u32;
                     if !text.is_empty() {
@@ -980,7 +1309,14 @@ impl ChapterDetails {
                             self.record_paragraph(*src, ctx, look, offsets);
                             at_segment_start = false;
                         }
-                        let run_look = TextLook::of(&chapter.styles[*style as usize]);
+                        let mut run_look = TextLook::of(&chapter.styles[*style as usize], true);
+                        if let Some(link_id) = *link {
+                            self.record_link(*src, len, link_id, chapter, offsets, spine_paths);
+                            // Let the active reader theme's accent paint default UA-blue links.
+                            if run_look.color == Some(0xFF26_8BD2) {
+                                run_look.color = None;
+                            }
+                        }
                         self.run(*src, len, run_look, offsets);
                         self.cursor_src = *src + len;
                     }
@@ -1008,8 +1344,12 @@ impl ChapterDetails {
                         });
                     }
                 }
-                Inline::Image { img, .. } => self.image(img, offsets, true),
-                Inline::Box { items, .. } => self.inlines(items, chapter, offsets, ctx, look),
+                Inline::Image { img, style, .. } => {
+                    self.image(img, &chapter.styles[*style as usize], offsets, true)
+                }
+                Inline::Box { items, .. } => {
+                    self.inlines(items, chapter, offsets, spine_paths, ctx, look)
+                }
                 Inline::Anchor(_) => {}
             }
         }
@@ -1265,6 +1605,99 @@ mod tests {
         assert!(close(para("正文二").space_before, 0.0));
         // A blank line between them is a text paragraph too: the reader folds it.
         assert!(para("　　").reader_gap);
+    }
+
+    #[test]
+    fn chapter_carries_extended_css_and_internal_links() {
+        let path = std::env::temp_dir().join(format!(
+            "yedu-ext-css-{}-{}.epub",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let css = "div.box { background: #f0f4f8; border: 2px solid #268bd2; border-radius: 6px; padding: 0.5em; }
+            p.kai { font-family: KaiTi, serif; }
+            span.red { color: #cc2222; text-decoration: underline line-through; }
+            span.emph { text-emphasis: filled dot #aa3300; }
+            span.tcy { text-combine-upright: all; }
+            p.after { page-break-after: always; }
+            img.half { width: 50%; max-width: 80%; }";
+        let ch1 = "<?xml version=\"1.0\" encoding=\"utf-8\"?><html xmlns=\"http://www.w3.org/1999/xhtml\"><head><link rel=\"stylesheet\" href=\"s.css\"/></head><body><div class=\"box\"><p>框中正文</p></div><p class=\"kai\">楷体<span class=\"red\">重点</span><span class=\"emph\">着重</span><sup>1</sup><span class=\"tcy\">23</span><a href=\"ch2.xhtml#fn1\">注释</a></p><ul><li>条目一</li><li>条目二</li></ul><p class=\"after\">分页前</p><p>分页后</p><div><img class=\"half\" src=\"fig.png\" style=\"display:block\"/></div></body></html>";
+        let ch2 = "<?xml version=\"1.0\" encoding=\"utf-8\"?><html xmlns=\"http://www.w3.org/1999/xhtml\"><body><p id=\"fn1\">这里是脚注正文。</p></body></html>";
+        write_stored_zip(
+            &path,
+            &[
+                (
+                    "META-INF/container.xml",
+                    br#"<container xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="package.opf" media-type="application/oebps-package+xml"/></rootfiles></container>"#,
+                ),
+                (
+                    "package.opf",
+                    r#"<package xmlns="http://www.idpf.org/2007/opf" version="3.0"><metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>扩展样式</dc:title><dc:language>zh-Hans</dc:language></metadata><manifest><item id="c1" href="ch1.xhtml" media-type="application/xhtml+xml"/><item id="c2" href="ch2.xhtml" media-type="application/xhtml+xml"/><item id="s" href="s.css" media-type="text/css"/><item id="fig" href="fig.png" media-type="image/png"/></manifest><spine><itemref idref="c1"/><itemref idref="c2"/></spine></package>"#.as_bytes(),
+                ),
+                ("ch1.xhtml", ch1.as_bytes()),
+                ("ch2.xhtml", ch2.as_bytes()),
+                ("s.css", css.as_bytes()),
+                ("fig.png", b"PNG"),
+            ],
+        );
+        let book = ReaderBook::open(
+            path.to_string_lossy().into_owned(),
+            TextEncoding::Auto,
+            TextLanguage::Auto,
+        )
+        .unwrap();
+        let ch = book.chapter(0).unwrap();
+        let _ = std::fs::remove_file(&path);
+        let at = |needle: &str| {
+            let i = ch.text.find(needle).unwrap();
+            ch.text[..i].encode_utf16().count() as u32
+        };
+        let para = |needle: &str| {
+            let start = at(needle);
+            ch.paragraphs.iter().find(|p| p.start == start).unwrap()
+        };
+
+        let boxed = para("框中正文");
+        assert_eq!(boxed.background, Some(0xFFF0_F4F8));
+        assert_eq!(boxed.border_color, Some(0xFF26_8BD2));
+        assert!(boxed.border_top > 0.0 && boxed.border_left > 0.0 && boxed.border_radius > 0.0);
+
+        let kai = para("楷体");
+        assert_eq!(kai.look.family, 3);
+        let red_run = kai.runs.iter().find(|r| r.start == at("重点")).unwrap();
+        assert_eq!(red_run.look.color, Some(0xFFCC_2222));
+        assert!(red_run.look.underline && red_run.look.strike);
+
+        let emph_run = kai.runs.iter().find(|r| r.start == at("着重")).unwrap();
+        assert!(!emph_run.look.emphasis.is_empty());
+        assert_eq!(emph_run.look.emphasis_color, Some(0xFFAA_3300));
+
+        let sup_run = kai.runs.iter().find(|r| r.start == at("1")).unwrap();
+        assert_eq!(sup_run.look.valign, 1);
+
+        let tcy_run = kai.runs.iter().find(|r| r.start == at("23")).unwrap();
+        assert!(tcy_run.look.combine);
+
+        assert_eq!(ch.links.len(), 1);
+        assert_eq!(ch.links[0].spine, 1);
+        assert_eq!(ch.links[0].fragment.as_deref(), Some("fn1"));
+        assert_eq!(
+            (ch.links[0].start, ch.links[0].end),
+            (at("注释"), at("注释") + 2)
+        );
+
+        let li = para("• 条目一");
+        assert!(li.list_item && !li.indent);
+
+        let after = para("分页后");
+        assert!(after.break_before);
+
+        assert_eq!(ch.images.len(), 1);
+        assert!((ch.images[0].width_pct - 0.5).abs() < 0.01);
+        assert!((ch.images[0].max_width_pct - 0.8).abs() < 0.01);
     }
 
     #[test]

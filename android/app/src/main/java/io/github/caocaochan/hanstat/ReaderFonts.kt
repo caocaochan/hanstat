@@ -113,14 +113,22 @@ internal data class ChosenFont(val family: String, val faces: List<FontFaceInfo>
 }
 
 /**
- * The reader's chosen font families, app-wide as on the desktop (`serif`, `sans`, `ko_serif`,
- * `ko_sans`): one per typeface for Chinese books and one for Korean books. No choice draws with
- * the system's serif or sans serif, as before. Typefaces fall back to the system's for characters
- * the chosen font lacks.
+ * The reader's chosen font families, app-wide as on the desktop (`serif`, `sans`, `kai`,
+ * `ko_serif`, `ko_sans`, plus separate Simplified / Traditional Chinese slots) and per-family
+ * body weights (`body_weights`). No choice draws with the system's serif or sans serif.
+ * Typefaces fall back to the system's for characters the chosen font lacks.
  */
+internal enum class ReaderFontSlot(val key: String, val title: String) {
+    Serif("serif", "Serif"),
+    Sans("sans", "Sans serif"),
+    Kai("kai", "Kai / FangSong"),
+}
+
 internal object ReaderTypefaces {
     private const val PREFS = "reader_fonts"
+    private const val WEIGHT_PREFIX = "weight_"
     private val choices = ConcurrentHashMap<String, ChosenFont>()
+    private val bodyWeights = ConcurrentHashMap<String, Int>()
     private val cache = ConcurrentHashMap<String, Typeface>()
     @Volatile private var loaded = false
 
@@ -137,44 +145,121 @@ internal object ReaderTypefaces {
             if (loaded) return
             val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
             for ((key, value) in prefs.all) {
-                val chosen = (value as? String)?.let { runCatching { ChosenFont.fromJson(JSONObject(it)) }.getOrNull() }
-                if (chosen != null) choices[key] = chosen
+                if (key.startsWith(WEIGHT_PREFIX) && value is Int) {
+                    bodyWeights[key.removePrefix(WEIGHT_PREFIX)] = value.coerceIn(100, 900)
+                } else {
+                    val chosen = (value as? String)?.let { runCatching { ChosenFont.fromJson(JSONObject(it)) }.getOrNull() }
+                    if (chosen != null) choices[key] = chosen
+                }
             }
             loaded = true
         }
     }
 
+    private fun scriptPrefix(language: BookLanguage): String = when (language) {
+        BookLanguage.Simplified -> "zh_hans_"
+        BookLanguage.Traditional -> "zh_hant_"
+        BookLanguage.Korean -> "ko_"
+    }
+
+    fun slotKey(slot: ReaderFontSlot, language: BookLanguage): String =
+        scriptPrefix(language) + slot.key
+
+    private fun legacySlotKey(slot: ReaderFontSlot, language: BookLanguage): String? = when (language) {
+        BookLanguage.Simplified, BookLanguage.Traditional -> when (slot) {
+            ReaderFontSlot.Serif -> "zh_serif"
+            ReaderFontSlot.Sans -> "zh_sans"
+            ReaderFontSlot.Kai -> null
+        }
+        BookLanguage.Korean -> null
+    }
+
     fun slot(font: ReaderFont, korean: Boolean): String =
         (if (korean) "ko_" else "zh_") + (if (font == ReaderFont.Serif) "serif" else "sans")
 
-    fun chosen(font: ReaderFont, korean: Boolean): ChosenFont? = choices[slot(font, korean)]
+    fun chosen(slot: ReaderFontSlot, language: BookLanguage): ChosenFont? =
+        choices[slotKey(slot, language)] ?: legacySlotKey(slot, language)?.let { choices[it] }
 
-    /** What the layout depends on: the slot's family, or "" for the system's. Reads [version]. */
-    fun key(font: ReaderFont, language: BookLanguage): String {
-        version
-        return chosen(font, language == BookLanguage.Korean)?.family.orEmpty()
+    fun chosen(font: ReaderFont, korean: Boolean): ChosenFont? =
+        chosen(if (font == ReaderFont.Serif) ReaderFontSlot.Serif else ReaderFontSlot.Sans, if (korean) BookLanguage.Korean else BookLanguage.Simplified)
+
+    fun bodyWeight(family: String): Int = bodyWeights[family.lowercase()] ?: 0
+
+    fun setBodyWeight(context: Context, family: String, weight: Int) {
+        val k = family.lowercase()
+        val clean = if (weight <= 0 || weight == 400) 0 else weight.coerceIn(100, 900)
+        if (clean == 0) bodyWeights.remove(k) else bodyWeights[k] = clean
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit {
+            if (clean == 0) remove("$WEIGHT_PREFIX$k") else putInt("$WEIGHT_PREFIX$k", clean)
+        }
+        cache.keys.removeIf { it.startsWith("$family|") }
+        version++
     }
 
-    fun choose(context: Context, font: ReaderFont, korean: Boolean, family: ChosenFont?) {
-        val slot = slot(font, korean)
-        if (family == null) choices.remove(slot) else choices[slot] = family
+    /** What the layout depends on: the slot's family + kai family + weights. Reads [version]. */
+    fun key(font: ReaderFont, language: BookLanguage): String {
+        version
+        val primary = chosen(if (font == ReaderFont.Serif) ReaderFontSlot.Serif else ReaderFontSlot.Sans, language)
+        val kai = if (language != BookLanguage.Korean) chosen(ReaderFontSlot.Kai, language) else null
+        val w1 = primary?.let { bodyWeight(it.family) } ?: 0
+        val w2 = kai?.let { bodyWeight(it.family) } ?: 0
+        return "${primary?.family.orEmpty()}:$w1|${kai?.family.orEmpty()}:$w2"
+    }
+
+    fun choose(context: Context, slot: ReaderFontSlot, language: BookLanguage, family: ChosenFont?) {
+        val key = slotKey(slot, language)
+        if (family == null) choices.remove(key) else choices[key] = family
+        val legacy = legacySlotKey(slot, language)
+        if (family == null && legacy != null && language == BookLanguage.Simplified) {
+            choices.remove(legacy)
+        }
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit {
-            if (family == null) remove(slot) else putString(slot, family.toJson().toString())
+            if (family == null) {
+                remove(key)
+                if (legacy != null && language == BookLanguage.Simplified) remove(legacy)
+            } else {
+                putString(key, family.toJson().toString())
+            }
         }
         version++
     }
 
+    fun choose(context: Context, font: ReaderFont, korean: Boolean, family: ChosenFont?) {
+        val slot = if (font == ReaderFont.Serif) ReaderFontSlot.Serif else ReaderFontSlot.Sans
+        val lang = if (korean) BookLanguage.Korean else BookLanguage.Simplified
+        choose(context, slot, lang, family)
+    }
+
     /** Forget choices of a family whose files are gone. */
     fun forget(context: Context, family: String) {
-        for (font in ReaderFont.entries) for (korean in listOf(false, true)) {
-            if (chosen(font, korean)?.family.equals(family, ignoreCase = true)) choose(context, font, korean, null)
+        val toClear = choices.entries.filter { it.value.family.equals(family, ignoreCase = true) }.map { it.key }
+        if (toClear.isNotEmpty()) {
+            val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            prefs.edit { for (k in toClear) remove(k) }
+            for (k in toClear) choices.remove(k)
+            version++
         }
         cache.keys.removeIf { it.startsWith("$family|") }
     }
 
-    fun typeface(font: ReaderFont, bold: Boolean, language: BookLanguage): Typeface {
-        val chosen = chosen(font, language == BookLanguage.Korean)
-        val serif = font == ReaderFont.Serif
+    fun typeface(font: ReaderFont, bold: Boolean, language: BookLanguage): Typeface =
+        typefaceForSlot(if (font == ReaderFont.Serif) ReaderFontSlot.Serif else ReaderFontSlot.Sans, bold, language)
+
+    /** Resolves CSS `font-family` (`0`=default, `1`=serif, `2`=sans, `3`=kai). */
+    fun typefaceForCssFamily(cssFamily: Int, defaultFont: ReaderFont, bold: Boolean, language: BookLanguage): Typeface {
+        val slot = when (cssFamily) {
+            1 -> ReaderFontSlot.Serif
+            2 -> ReaderFontSlot.Sans
+            3 -> if (language == BookLanguage.Korean) ReaderFontSlot.Serif else ReaderFontSlot.Kai
+            else -> if (defaultFont == ReaderFont.Serif) ReaderFontSlot.Serif else ReaderFontSlot.Sans
+        }
+        return typefaceForSlot(slot, bold, language)
+    }
+
+    fun typefaceForSlot(slot: ReaderFontSlot, bold: Boolean, language: BookLanguage): Typeface {
+        val chosen = chosen(slot, language)
+            ?: if (slot == ReaderFontSlot.Kai) chosen(ReaderFontSlot.Serif, language) else null
+        val serif = slot != ReaderFontSlot.Sans
         if (chosen != null) build(chosen, serif, bold)?.let { return it }
         return when {
             serif && bold -> serifBold
@@ -184,25 +269,32 @@ internal object ReaderTypefaces {
         }
     }
 
+    /** Build a typeface for any installed family (used by Quote Export and font previews). */
+    fun typefaceForInstalled(info: FontFamilyInfo, bold: Boolean = false, fallbackSerif: Boolean = true): Typeface? =
+        build(ChosenFont(info.name, info.faces), serif = fallbackSerif, bold = bold)
+
     /** The family's own typeface (regular), for previews; null if its files can't be read. */
     fun preview(info: FontFamilyInfo): Typeface? = build(ChosenFont(info.name, info.faces), serif = true, bold = false)
 
     private fun build(chosen: ChosenFont, serif: Boolean, bold: Boolean): Typeface? {
-        val key = "${chosen.family}|$serif|$bold"
+        val bw = bodyWeight(chosen.family)
+        val key = "${chosen.family}|$serif|$bold|$bw"
         cache[key]?.let { return it }
-        val built = runCatching { buildUncached(chosen.faces, serif, bold) }
+        val built = runCatching { buildUncached(chosen.faces, serif, bold, bw) }
             .onFailure { android.util.Log.w("ReaderFonts", "Can't load ${chosen.family}", it) }
             .getOrNull() ?: return null
         cache[key] = built
         return built
     }
 
-    private fun buildUncached(faces: List<FontFaceInfo>, serif: Boolean, bold: Boolean): Typeface? {
+    private fun buildUncached(faces: List<FontFaceInfo>, serif: Boolean, bold: Boolean, bodyWeight: Int): Typeface? {
         val upright = faces.filterNot { it.italic }.ifEmpty { faces }
         fun weightOf(face: FontFaceInfo, wanted: Int): Int =
             if (face.axisMax > 0u) wanted.coerceIn(face.axisMin.toInt(), face.axisMax.toInt()) else face.weight.toInt()
         fun closest(wanted: Int) = upright.minByOrNull { kotlin.math.abs(weightOf(it, wanted) - wanted) }
-        val regularFace = closest(400) ?: return null
+        val targetReg = if (bodyWeight > 0) bodyWeight else 400
+        val targetBold = (targetReg + 300).coerceIn(600, 900)
+        val regularFace = closest(targetReg) ?: return null
         fun font(face: FontFaceInfo, wanted: Int): Font {
             val weight = weightOf(face, wanted).coerceIn(1, 1000)
             return Font.Builder(File(face.path)).setTtcIndex(face.index.toInt()).apply {
@@ -211,16 +303,16 @@ internal object ReaderTypefaces {
                 setSlant(FontStyle.FONT_SLANT_UPRIGHT)
             }.build()
         }
-        val regular = font(regularFace, 400)
+        val regular = font(regularFace, targetReg)
         val family = PlatformFontFamily.Builder(regular)
-        val boldFace = closest(700)
-        if (boldFace != null && weightOf(boldFace, 700) >= 600 && weightOf(boldFace, 700) != regular.style.weight) {
-            runCatching { family.addFont(font(boldFace, 700)) }
+        val boldFace = closest(targetBold)
+        if (boldFace != null && weightOf(boldFace, targetBold) >= 600 && weightOf(boldFace, targetBold) != regular.style.weight) {
+            runCatching { family.addFont(font(boldFace, targetBold)) }
         }
         // Without a bold face the platform makes one (fake bold) for weight 700.
         return Typeface.CustomFallbackBuilder(family.build())
             .setSystemFallback(if (serif) "serif" else "sans-serif")
-            .setStyle(FontStyle(if (bold) 700 else regular.style.weight, FontStyle.FONT_SLANT_UPRIGHT))
+            .setStyle(FontStyle(if (bold) targetBold else regular.style.weight, FontStyle.FONT_SLANT_UPRIGHT))
             .build()
     }
 }
@@ -389,7 +481,12 @@ internal fun ReaderFontPanel(
     val p = LocalYedu.current
     val scope = rememberCoroutineScope()
     val store = remember(context) { ReaderFontStore(context) }
-    var korean by rememberSaveable { mutableStateOf(language == BookLanguage.Korean) }
+    var selectedLang by rememberSaveable { mutableStateOf(language ?: BookLanguage.Simplified) }
+    val korean = selectedLang == BookLanguage.Korean
+    var selectedSlot by rememberSaveable {
+        mutableStateOf(if (layout.font == ReaderFont.Serif) ReaderFontSlot.Serif else ReaderFontSlot.Sans)
+    }
+    if (korean && selectedSlot == ReaderFontSlot.Kai) selectedSlot = ReaderFontSlot.Serif
     var families by remember { mutableStateOf<List<InstalledFont>?>(null) }
     var rescan by remember { mutableIntStateOf(0) }
     var message by remember { mutableStateOf<Pair<String, Boolean>?>(null) }
@@ -397,10 +494,9 @@ internal fun ReaderFontPanel(
     LaunchedEffect(rescan, FontDownloads.finished) {
         families = withContext(Dispatchers.IO) { store.scan() }
     }
-    val font = layout.font
-    val chosen = ReaderTypefaces.chosen(font, korean)
+    val chosen = ReaderTypefaces.chosen(selectedSlot, selectedLang)
     fun choose(info: FontFamilyInfo?) {
-        ReaderTypefaces.choose(context, font, korean, info?.let { ChosenFont(it.name, it.faces) })
+        ReaderTypefaces.choose(context, selectedSlot, selectedLang, info?.let { ChosenFont(it.name, it.faces) })
     }
     val pick = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri == null) return@rememberLauncherForActivityResult
@@ -414,26 +510,83 @@ internal fun ReaderFontPanel(
             }.onFailure { message = (it.message ?: "Could not add the font.") to true }
         }
     }
-    val sample = when {
-        korean -> SAMPLE_KO
-        language == BookLanguage.Traditional -> SAMPLE_ZH_TC
-        else -> SAMPLE_ZH
+    val sample = when (selectedLang) {
+        BookLanguage.Korean -> SAMPLE_KO
+        BookLanguage.Traditional -> SAMPLE_ZH_TC
+        BookLanguage.Simplified -> SAMPLE_ZH
     }
 
     SectionHeading("Fonts", "Back", onBack)
     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        FilterChip(!korean, { korean = false }, { Text("Chinese books") })
-        FilterChip(korean, { korean = true }, { Text("Korean books") })
+        FilterChip(selectedLang == BookLanguage.Simplified, { selectedLang = BookLanguage.Simplified }, { Text("Simplified") })
+        FilterChip(selectedLang == BookLanguage.Traditional, { selectedLang = BookLanguage.Traditional }, { Text("Traditional") })
+        FilterChip(selectedLang == BookLanguage.Korean, { selectedLang = BookLanguage.Korean }, { Text("Korean") })
     }
-    Text("Body text", style = MaterialTheme.typography.labelLarge)
+    Text("Font slot", style = MaterialTheme.typography.labelLarge)
     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        for (f in ReaderFont.entries) FilterChip(font == f, { onLayout(layout.copy(font = f)) }, { Text(f.title) })
+        val slots = if (korean) listOf(ReaderFontSlot.Serif, ReaderFontSlot.Sans) else ReaderFontSlot.entries
+        for (slot in slots) {
+            FilterChip(
+                selected = selectedSlot == slot,
+                onClick = {
+                    selectedSlot = slot
+                    when (slot) {
+                        ReaderFontSlot.Serif -> onLayout(layout.copy(font = ReaderFont.Serif))
+                        ReaderFontSlot.Sans -> onLayout(layout.copy(font = ReaderFont.Sans))
+                        ReaderFontSlot.Kai -> Unit
+                    }
+                },
+                label = { Text(slot.title) },
+            )
+        }
     }
-    Text(
-        "Pick the ${font.title.lowercase()} font for ${if (korean) "Korean" else "Chinese"} books. " +
-            "Characters it lacks come from the system font.",
-        color = p.muted, style = MaterialTheme.typography.bodySmall,
-    )
+    val langLabel = when (selectedLang) {
+        BookLanguage.Simplified -> "Simplified Chinese"
+        BookLanguage.Traditional -> "Traditional Chinese"
+        BookLanguage.Korean -> "Korean"
+    }
+    val slotDesc = if (selectedSlot == ReaderFontSlot.Kai) {
+        "Used for EPUB Kai / FangSong passages (letters, epigraphs, citations) in $langLabel books."
+    } else {
+        "Pick the ${selectedSlot.title.lowercase()} font for $langLabel books. Characters it lacks come from the system font."
+    }
+    Text(slotDesc, color = p.muted, style = MaterialTheme.typography.bodySmall)
+
+    // Per-family body weight selector when the chosen family has variable wght or multiple static weights.
+    if (chosen != null) {
+        val upright = chosen.faces.filterNot { it.italic }.ifEmpty { chosen.faces }
+        val varFace = upright.firstOrNull { it.axisMax > it.axisMin }
+        val staticWeights = upright.map { it.weight.toInt() }.distinct().sorted()
+        val weightOptions = when {
+            varFace != null -> listOf(300, 350, 400, 450, 500, 600).filter { it in varFace.axisMin.toInt()..varFace.axisMax.toInt() }
+            staticWeights.size >= 2 -> staticWeights
+            else -> emptyList()
+        }
+        if (weightOptions.size >= 2) {
+            val currentWeight = ReaderTypefaces.bodyWeight(chosen.family).takeIf { it > 0 } ?: 400
+            Text("Body weight · ${chosen.family} ($currentWeight)", style = MaterialTheme.typography.labelLarge)
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                for (w in weightOptions) {
+                    val label = when (w) {
+                        300 -> "Light (300)"
+                        350 -> "350"
+                        400 -> "Regular (400)"
+                        450 -> "450"
+                        500 -> "Medium (500)"
+                        600 -> "SemiBold (600)"
+                        700 -> "Bold (700)"
+                        else -> w.toString()
+                    }
+                    FilterChip(
+                        selected = currentWeight == w,
+                        onClick = { ReaderTypefaces.setBodyWeight(context, chosen.family, w) },
+                        label = { Text(label) },
+                    )
+                }
+            }
+        }
+    }
+
     message?.let { (text, failed) -> OperationStatus(text, failed) }
 
     // Order (user, 2026-12-07): your own fonts, then downloads, then the device's.
@@ -445,7 +598,7 @@ internal fun ReaderFontPanel(
             label = f.label,
             detail = null,
             sample = sample,
-            typeface = remember(f.name, f.info.faces) { ReaderTypefaces.preview(f.info) },
+            typeface = remember(f.name, f.info.faces, ReaderTypefaces.version) { ReaderTypefaces.preview(f.info) },
             onClick = { choose(f.info) },
             onRemove = if (f.source == FontSource.System) null else {
                 {
@@ -475,7 +628,7 @@ internal fun ReaderFontPanel(
             FontDownloadRow(d, onDownload = {
                 FontDownloads.start(context, d) { info ->
                     if (info != null) ReaderTypefaces.choose(
-                        context, font, d.korean, ChosenFont(info.name, info.faces),
+                        context, selectedSlot, selectedLang, ChosenFont(info.name, info.faces),
                     )
                 }
             })
@@ -485,10 +638,14 @@ internal fun ReaderFontPanel(
     SectionHeading("On this device")
     FontOption(
         selected = chosen == null,
-        label = "System default",
-        detail = "This device's own ${font.title.lowercase()} font",
+        label = if (selectedSlot == ReaderFontSlot.Kai) "Fall back to Serif" else "System default",
+        detail = if (selectedSlot == ReaderFontSlot.Kai) {
+            "Uses the $langLabel serif font for Kai / FangSong text"
+        } else {
+            "This device's own ${selectedSlot.title.lowercase()} font"
+        },
         sample = sample,
-        typeface = if (font == ReaderFont.Serif) Typeface.SERIF else Typeface.SANS_SERIF,
+        typeface = if (selectedSlot == ReaderFontSlot.Sans) Typeface.SANS_SERIF else Typeface.SERIF,
         onClick = { choose(null) },
     )
     if (list == null) {
@@ -581,6 +738,8 @@ private fun fontPreview(context: Context, id: String): ImageBitmap? = previewCac
 /** The label shown in Aa for the slot the book uses. */
 internal fun readerFontLabel(font: ReaderFont, language: BookLanguage?): String {
     ReaderTypefaces.version
-    val chosen = ReaderTypefaces.chosen(font, language == BookLanguage.Korean)
+    val lang = language ?: BookLanguage.Simplified
+    val slot = if (font == ReaderFont.Serif) ReaderFontSlot.Serif else ReaderFontSlot.Sans
+    val chosen = ReaderTypefaces.chosen(slot, lang)
     return "${font.title} · ${chosen?.family ?: "System default"}"
 }

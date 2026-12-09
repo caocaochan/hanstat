@@ -110,6 +110,8 @@ internal fun ReaderViewport(
     spoilerRanges: List<IntRange> = emptyList(),
     revealedSpoilers: Set<Int> = emptySet(),
     onToggleSpoiler: ((Int) -> Unit)? = null,
+    links: List<ReaderLink> = emptyList(),
+    onLinkTap: ((ReaderLink) -> Unit)? = null,
     layout: ReaderLayout,
     palette: YeduPalette,
     performance: ReaderPerformance,
@@ -226,6 +228,7 @@ internal fun ReaderViewport(
                     view.onScrollInteraction = onScrollInteraction
                     view.onWordTap = onWordTap
                     view.onToggleSpoiler = onToggleSpoiler
+                    view.onLinkTap = onLinkTap
                     view.lookupPerformance = lookupPerformance
                     view.onSelection = onSelection
                     view.onBlankTap = onBlankTap
@@ -247,6 +250,7 @@ internal fun ReaderViewport(
                             vocabulary = vocabulary,
                             spoilerRanges = spoilerRanges,
                             revealedSpoilers = revealedSpoilers,
+                            links = links,
                         )
                     } else {
                         view.pausePage(palette.base.toArgb())
@@ -267,6 +271,7 @@ internal class NativePageView(context: Context) : View(context) {
     var onScrollInteraction: () -> Unit = {}
     var onWordTap: ((ViewportSelection, Int?) -> Unit)? = null
     var onToggleSpoiler: ((Int) -> Unit)? = null
+    var onLinkTap: ((ReaderLink) -> Unit)? = null
     var lookupPerformance: ReaderPerformance? = null
     var onSelection: (ViewportSelection) -> Unit = {}
     var onBlankTap: (() -> Unit)? = null
@@ -279,6 +284,7 @@ internal class NativePageView(context: Context) : View(context) {
     private var language: BookLanguage = BookLanguage.Simplified
     private var font: ReaderFont = ReaderFont.Serif
     private var palette: YeduPalette? = null
+    private var darkTheme: Boolean = false
     private var baseArgb: Int = 0xFFFFFFFF.toInt()
     private var textArgb: Int = 0xFF1F1D2E.toInt()
     private var mutedArgb: Int = 0xFF6E6A86.toInt()
@@ -304,6 +310,7 @@ internal class NativePageView(context: Context) : View(context) {
     private var vocabulary: VocabularyOverlay = VocabularyOverlay()
     private var spoilerRanges: List<IntRange> = emptyList()
     private var revealedSpoilers: Set<Int> = emptySet()
+    private var links: List<ReaderLink> = emptyList()
 
     // Continuous scroll state (only active when laidOut?.continuous == true).
     private val scroller = OverScroller(context)
@@ -502,13 +509,23 @@ internal class NativePageView(context: Context) : View(context) {
                     return true
                 }
             }
-            if (spoilerRanges.isNotEmpty()) {
+            if (spoilerRanges.isNotEmpty() || (links.isNotEmpty() && onLinkTap != null)) {
                 val tappedOffset = hitTestOffset(e.x, e.y)
                 if (tappedOffset != null) {
-                    val spoilerIdx = spoilerRanges.indexOfFirst { tappedOffset in it }
-                    if (spoilerIdx >= 0) {
-                        onToggleSpoiler?.invoke(spoilerIdx)
-                        return true
+                    if (spoilerRanges.isNotEmpty()) {
+                        val spoilerIdx = spoilerRanges.indexOfFirst { tappedOffset in it }
+                        if (spoilerIdx >= 0) {
+                            onToggleSpoiler?.invoke(spoilerIdx)
+                            return true
+                        }
+                    }
+                    val linkHandler = onLinkTap
+                    if (linkHandler != null && links.isNotEmpty()) {
+                        val hitLink = links.firstOrNull { tappedOffset in it.start until it.end }
+                        if (hitLink != null) {
+                            linkHandler(hitLink)
+                            return true
+                        }
                     }
                 }
             }
@@ -602,6 +619,7 @@ internal class NativePageView(context: Context) : View(context) {
         lookupHighlight: IntRange? = null,
         spoilerRanges: List<IntRange> = emptyList(),
         revealedSpoilers: Set<Int> = emptySet(),
+        links: List<ReaderLink> = emptyList(),
     ) {
         val resumed = !presenting
         presenting = true
@@ -611,7 +629,8 @@ internal class NativePageView(context: Context) : View(context) {
         val styleChanged = this.language != language || this.font != font || this.palette != palette
         val highlightsChanged = matchRange != match || lookupHighlightRange != lookupHighlight ||
             savedHighlights != saved || spokenHighlight != spoken || this.vocabulary != vocabulary ||
-            this.spoilerRanges != spoilerRanges || this.revealedSpoilers != revealedSpoilers
+            this.spoilerRanges != spoilerRanges || this.revealedSpoilers != revealedSpoilers ||
+            this.links != links
 
         // The screen forgets its page when the chapter changes, so a one-page chapter
         // after another one-page chapter (cover, then title page) must still report.
@@ -624,6 +643,7 @@ internal class NativePageView(context: Context) : View(context) {
         this.language = language
         this.font = font
         this.palette = palette
+        darkTheme = palette.dark
         baseArgb = palette.base.toArgb()
         textArgb = palette.text.toArgb()
         mutedArgb = palette.muted.toArgb()
@@ -644,6 +664,7 @@ internal class NativePageView(context: Context) : View(context) {
         this.vocabulary = vocabulary
         this.spoilerRanges = spoilerRanges
         this.revealedSpoilers = revealedSpoilers
+        this.links = links
         if (appliedLocaleTag != language.tag) {
             appliedLocaleTag = language.tag
             val loc = Locale.forLanguageTag(language.tag)
@@ -732,6 +753,7 @@ internal class NativePageView(context: Context) : View(context) {
         onScrollInteraction = {}
         onWordTap = null
         onToggleSpoiler = null
+        onLinkTap = null
         onSelection = {}
         onBlankTap = null
         onPageSwipe = {}
@@ -810,6 +832,9 @@ internal class NativePageView(context: Context) : View(context) {
             canvas.save()
             canvas.translate(originX, originY)
 
+            // 0. CSS block boxes (backgrounds & borders).
+            for (b in page.boxes) drawBlockBox(canvas, b)
+
             // 1. Decorations (scene break rules & blockquote bars).
             for (d in page.decorations) {
                 if (d.isRule) {
@@ -820,12 +845,16 @@ internal class NativePageView(context: Context) : View(context) {
                 }
             }
 
-            // 2. Highlights behind text.
-            if (hasVocab || hasSaved || spoken != null || match != null || lookupHl != null || activeSel) {
+            // 2. Highlights behind text (and internal EPUB links).
+            val hasLinks = links.isNotEmpty()
+            if (hasVocab || hasSaved || spoken != null || match != null || lookupHl != null || activeSel || hasLinks) {
                 for (line in page.lines) {
                     if (line.utf16End <= line.utf16Start) continue
                     if (hasVocab) {
                         drawVocabHighlightsForLine(canvas, line, vocabRanges, vocabUnderline)
+                    }
+                    if (hasLinks) {
+                        drawLinksForLine(canvas, line)
                     }
                     if (hasSaved) {
                         fillPaint.color = withAlpha(tealArgb, 0.28f)
@@ -872,7 +901,11 @@ internal class NativePageView(context: Context) : View(context) {
                 applyLineLook(line)
                 if (!line.vertical) {
                     textPaint.textAlign = Paint.Align.LEFT
-                    if (line.runs != null) drawStyledRuns(canvas, line) else line.drawHorizontal(canvas, textPaint)
+                    if (line.runs != null) {
+                        drawStyledRuns(canvas, line)
+                    } else {
+                        drawHorizontalWithDecorations(canvas, line)
+                    }
                     if (line.ruby.isNotEmpty()) {
                         rubyPaint.textSize = line.fontSize * 0.50f
                         rubyPaint.typeface = NativeReaderLayoutEngine.typefaceFor(font, bold = false, language)
@@ -939,6 +972,15 @@ internal class NativePageView(context: Context) : View(context) {
         canvas.save()
         canvas.translate(chapter.marginLeft, chapter.marginTop - sy)
 
+        // 0. Visible CSS block boxes (backgrounds & borders).
+        if (page.boxes.isNotEmpty()) {
+            for (i in page.boxes.indices) {
+                val b = page.boxes[i]
+                if (b.bottom < minY || b.top > maxVisibleY) continue
+                drawBlockBox(canvas, b)
+            }
+        }
+
         // 1. Visible decorations.
         if (page.decorations.isNotEmpty()) {
             for (i in page.decorations.indices) {
@@ -953,13 +995,17 @@ internal class NativePageView(context: Context) : View(context) {
             }
         }
 
-        // 2. Highlights behind visible lines.
-        if (firstLine >= 0 && lastLine >= firstLine && (hasVocab || hasSaved || spoken != null || match != null || lookupHl != null || activeSel)) {
+        // 2. Highlights behind visible lines (and internal EPUB links).
+        val hasLinks = links.isNotEmpty()
+        if (firstLine >= 0 && lastLine >= firstLine && (hasVocab || hasSaved || spoken != null || match != null || lookupHl != null || activeSel || hasLinks)) {
             for (i in firstLine..lastLine) {
                 val line = page.lines[i]
                 if (line.utf16End <= line.utf16Start) continue
                 if (hasVocab) {
                     drawVocabHighlightsForLine(canvas, line, vocabRanges, vocabUnderline)
+                }
+                if (hasLinks) {
+                    drawLinksForLine(canvas, line)
                 }
                 if (hasSaved) {
                     fillPaint.color = withAlpha(tealArgb, 0.28f)
@@ -1013,10 +1059,13 @@ internal class NativePageView(context: Context) : View(context) {
                     lastMuted = -1
                     continue
                 }
-                if (line.runs != null || line.italic || line.alpha < 1f || line.letterSpacing != 0f) {
+                if (line.runs != null || line.italic || line.alpha < 1f || line.letterSpacing != 0f ||
+                    line.colorArgb != null || line.underline || line.strike || line.emphasis.isNotEmpty() ||
+                    line.valign != 0 || line.family != 0
+                ) {
                     // The book's own look: set everything, and make the next plain line set it back.
                     applyLineLook(line)
-                    if (line.runs != null) drawStyledRuns(canvas, line) else line.drawHorizontal(canvas, textPaint)
+                    if (line.runs != null) drawStyledRuns(canvas, line) else drawHorizontalWithDecorations(canvas, line)
                     textPaint.letterSpacing = 0f
                     lastSize = -1f
                     lastBold = -1
@@ -1137,24 +1186,193 @@ internal class NativePageView(context: Context) : View(context) {
         }
     }
 
-    /** Sets [textPaint] to [line]'s look: size, weight, slant, the book's opacity and letter spacing. */
+    private fun resolveBookTextColor(colorArgb: Int?, muted: Boolean, alpha: Float): Int {
+        val raw = colorArgb?.let { BookColors.bookText(it, baseArgb, darkTheme) }
+            ?: if (muted) mutedArgb else textArgb
+        return faded(raw, alpha)
+    }
+
+    private fun resolveEmphasisMark(code: String, vertical: Boolean): String = when (code) {
+        "" -> ""
+        "\u0001" -> if (vertical) "﹅" else "●"
+        "\u0002" -> if (vertical) "﹆" else "○"
+        else -> code
+    }
+
+    private fun drawBlockBox(canvas: Canvas, b: NativeBlockBox) {
+        tmpRect.set(b.left, b.top, b.right, b.bottom)
+        b.backgroundArgb?.let { bg ->
+            fillPaint.color = BookColors.bookFill(bg, darkTheme)
+            if (b.radius > 0.5f) {
+                canvas.drawRoundRect(tmpRect, b.radius, b.radius, fillPaint)
+            } else {
+                canvas.drawRect(tmpRect, fillPaint)
+            }
+        }
+        val maxB = maxOf(b.borderTop, b.borderRight, b.borderBottom, b.borderLeft)
+        if (maxB > 0f) {
+            val col = b.borderColorArgb?.let { BookColors.bookText(it, baseArgb, darkTheme) } ?: borderArgb
+            rulePaint.color = col
+            val uniform = b.borderTop == b.borderRight && b.borderRight == b.borderBottom && b.borderBottom == b.borderLeft
+            if (uniform && b.radius > 0.5f) {
+                rulePaint.strokeWidth = maxOf(b.borderTop, 1f * density)
+                canvas.drawRoundRect(tmpRect, b.radius, b.radius, rulePaint)
+            } else {
+                if (b.borderTop > 0f) {
+                    rulePaint.strokeWidth = maxOf(b.borderTop, 1f * density)
+                    canvas.drawLine(b.left, b.top, b.right, b.top, rulePaint)
+                }
+                if (b.borderBottom > 0f) {
+                    rulePaint.strokeWidth = maxOf(b.borderBottom, 1f * density)
+                    canvas.drawLine(b.left, b.bottom, b.right, b.bottom, rulePaint)
+                }
+                if (b.borderLeft > 0f) {
+                    rulePaint.strokeWidth = maxOf(b.borderLeft, 1f * density)
+                    canvas.drawLine(b.left, b.top, b.left, b.bottom, rulePaint)
+                }
+                if (b.borderRight > 0f) {
+                    rulePaint.strokeWidth = maxOf(b.borderRight, 1f * density)
+                    canvas.drawLine(b.right, b.top, b.right, b.bottom, rulePaint)
+                }
+            }
+            rulePaint.strokeWidth = 1f * density
+        }
+    }
+
+    private fun drawLinksForLine(canvas: Canvas, line: NativeTextLine) {
+        rulePaint.color = withAlpha(accentArgb, 0.72f)
+        rulePaint.strokeWidth = maxOf(1f * density, line.fontSize * 0.055f)
+        for (link in links) {
+            if (link.end <= line.utf16Start || link.start >= line.utf16End) continue
+            val s = (link.start - line.utf16Start).coerceIn(0, line.text.length)
+            val e = (link.end - line.utf16Start).coerceIn(s, line.text.length)
+            if (e <= s) continue
+            if (!line.vertical) {
+                val left = line.x + line.charOffsets[s]
+                val right = line.x + line.charOffsets[e]
+                val uy = line.baseline + line.fontSize * 0.14f
+                canvas.drawLine(left, uy, right, uy, rulePaint)
+            } else {
+                val top = line.y + line.charOffsets[s]
+                val bot = line.y + line.charOffsets[e]
+                val ux = line.x - line.fontSize * 0.52f
+                canvas.drawLine(ux, top, ux, bot, rulePaint)
+            }
+        }
+        rulePaint.strokeWidth = 1f * density
+    }
+
+    private fun drawHorizontalDecorations(
+        canvas: Canvas,
+        line: NativeTextLine,
+        start: Int,
+        end: Int,
+        baseline: Float,
+        fontSize: Float,
+        inkColor: Int,
+        underline: Boolean,
+        strike: Boolean,
+        emphasis: String,
+        emphasisColorArgb: Int?,
+        emphasisUnder: Boolean,
+    ) {
+        val left = line.x + line.charOffsets[start]
+        val right = line.x + line.charOffsets[end]
+        if (underline) {
+            rulePaint.color = inkColor
+            rulePaint.strokeWidth = maxOf(1f * density, fontSize * 0.06f)
+            val uy = baseline + fontSize * 0.14f
+            canvas.drawLine(left, uy, right, uy, rulePaint)
+            rulePaint.strokeWidth = 1f * density
+        }
+        if (strike) {
+            rulePaint.color = inkColor
+            rulePaint.strokeWidth = maxOf(1f * density, fontSize * 0.06f)
+            val sy = baseline - fontSize * 0.32f
+            canvas.drawLine(left, sy, right, sy, rulePaint)
+            rulePaint.strokeWidth = 1f * density
+        }
+        val mark = resolveEmphasisMark(emphasis, vertical = false)
+        if (mark.isNotEmpty()) {
+            rubyPaint.textSize = fontSize * 0.38f
+            rubyPaint.typeface = NativeReaderLayoutEngine.typefaceFor(font, bold = false, language)
+            rubyPaint.color = emphasisColorArgb?.let { BookColors.bookText(it, baseArgb, darkTheme) } ?: inkColor
+            val ey = if (emphasisUnder) baseline + fontSize * 0.34f else baseline - fontSize * 0.94f
+            var i = start
+            while (i < end) {
+                val cp = line.text.codePointAt(i)
+                val len = Character.charCount(cp)
+                if (!Character.isWhitespace(cp)) {
+                    val cx = line.x + (line.charOffsets[i] + line.charOffsets[i + len]) * 0.5f
+                    canvas.drawText(mark, cx, ey, rubyPaint)
+                }
+                i += len
+            }
+        }
+    }
+
+    private fun drawHorizontalWithDecorations(canvas: Canvas, line: NativeTextLine) {
+        val yShift = when (line.valign) {
+            1 -> -line.fontSize * 0.32f
+            2 -> line.fontSize * 0.22f
+            else -> 0f
+        }
+        if (yShift == 0f) {
+            line.drawHorizontal(canvas, textPaint)
+        } else {
+            canvas.save()
+            canvas.translate(0f, yShift)
+            line.drawHorizontal(canvas, textPaint)
+            canvas.restore()
+        }
+        if (line.underline || line.strike || line.emphasis.isNotEmpty()) {
+            drawHorizontalDecorations(
+                canvas, line, 0, line.text.length, line.baseline + yShift, line.fontSize, textPaint.color,
+                line.underline, line.strike, line.emphasis, line.emphasisColorArgb, line.emphasisUnder,
+            )
+        }
+    }
+
+    /** Sets [textPaint] to [line]'s look: size, weight, slant, family, colour, opacity and letter spacing. */
     private fun applyLineLook(line: NativeTextLine) {
         textPaint.textSize = line.fontSize
-        textPaint.typeface = NativeReaderLayoutEngine.typefaceFor(font, line.bold, line.italic, language)
-        textPaint.color = faded(if (line.muted) mutedArgb else textArgb, line.alpha)
+        textPaint.typeface = NativeReaderLayoutEngine.typefaceFor(font, line.bold, line.italic, language, line.family)
+        textPaint.color = resolveBookTextColor(line.colorArgb, line.muted, line.alpha)
         textPaint.letterSpacing = if (line.vertical) 0f else line.letterSpacing
     }
 
     /** A line with inline runs in other looks (the book's `<b>`, `<span style>`), each drawn in its own. */
     private fun drawStyledRuns(canvas: Canvas, line: NativeTextLine) {
-        val base = if (line.muted) mutedArgb else textArgb
         for (run in line.runs.orEmpty()) {
             if (run.end <= run.start) continue
+            val runLeft = line.x + line.charOffsets[run.start]
+            val runRight = line.x + line.charOffsets[run.end]
+            run.backgroundArgb?.let { bg ->
+                fillPaint.color = BookColors.bookFill(bg, darkTheme)
+                tmpRect.set(runLeft, line.baseline - run.fontSize * 0.92f, runRight, line.baseline + run.fontSize * 0.22f)
+                canvas.drawRoundRect(tmpRect, highlightRadius, highlightRadius, fillPaint)
+            }
+            val isLinked = links.any { it.start < line.utf16Start + run.end && it.end > line.utf16Start + run.start }
             textPaint.textSize = run.fontSize
-            textPaint.typeface = NativeReaderLayoutEngine.typefaceFor(font, run.bold, run.italic, language)
-            textPaint.color = faded(base, run.alpha)
+            textPaint.typeface = NativeReaderLayoutEngine.typefaceFor(font, run.bold, run.italic, language, run.family)
+            textPaint.color = if (isLinked && run.colorArgb == null) {
+                faded(accentArgb, run.alpha)
+            } else {
+                resolveBookTextColor(run.colorArgb, line.muted, run.alpha)
+            }
             textPaint.letterSpacing = run.letterSpacing
-            canvas.drawText(line.text, run.start, run.end, line.x + line.charOffsets[run.start], line.baseline, textPaint)
+            val yShift = when (run.valign) {
+                1 -> -line.fontSize * 0.32f
+                2 -> line.fontSize * 0.22f
+                else -> 0f
+            }
+            canvas.drawText(line.text, run.start, run.end, runLeft, line.baseline + yShift, textPaint)
+            if (run.underline || run.strike || run.emphasis.isNotEmpty()) {
+                drawHorizontalDecorations(
+                    canvas, line, run.start, run.end, line.baseline + yShift, run.fontSize, textPaint.color,
+                    run.underline, run.strike, run.emphasis, run.emphasisColorArgb, run.emphasisUnder,
+                )
+            }
         }
         // Ruby and the next line expect the line's own look.
         applyLineLook(line)
@@ -1169,11 +1387,50 @@ internal class NativePageView(context: Context) : View(context) {
 
     private fun drawVerticalLine(canvas: Canvas, line: NativeTextLine) {
         textPaint.textAlign = Paint.Align.CENTER
-        val fm = textPaint.fontMetrics
-        val centerOffset = -(fm.ascent + fm.descent) * 0.5f
         val text = line.text
+        val runs = line.runs
+        fun runAt(index: Int): NativeStyleRun? = runs?.firstOrNull { index in it.start until it.end }
+
         var i = 0
         while (i < text.length) {
+            val run = runAt(i)
+            val effFontSize = run?.fontSize ?: line.fontSize
+            val effBold = run?.bold ?: line.bold
+            val effItalic = run?.italic ?: line.italic
+            val effFamily = run?.family ?: line.family
+            val effAlpha = run?.alpha ?: line.alpha
+            val effColor = run?.colorArgb ?: line.colorArgb
+            val effUnderline = run?.underline ?: line.underline
+            val effStrike = run?.strike ?: line.strike
+            val effEmphasis = run?.emphasis ?: line.emphasis
+            val effEmphasisColor = run?.emphasisColorArgb ?: line.emphasisColorArgb
+
+            textPaint.textSize = effFontSize
+            textPaint.typeface = NativeReaderLayoutEngine.typefaceFor(font, effBold, effItalic, language, effFamily)
+            val isLinked = links.any { it.start <= line.utf16Start + i && it.end > line.utf16Start + i }
+            textPaint.color = if (isLinked && effColor == null) {
+                faded(accentArgb, effAlpha)
+            } else {
+                resolveBookTextColor(effColor, line.muted, effAlpha)
+            }
+            val fm = textPaint.fontMetrics
+            val centerOffset = -(fm.ascent + fm.descent) * 0.5f
+
+            // Tate-chu-yoko (`text-combine-upright`): draw short run upright horizontally in one cell.
+            if (run != null && run.combine && run.start == i && run.end - run.start in 1..4) {
+                val top = line.y + line.charOffsets[run.start]
+                val bot = line.y + line.charOffsets[run.end]
+                val midY = (top + bot) * 0.5f
+                val sub = text.substring(run.start, run.end)
+                val combinedSize = (effFontSize * (if (sub.length <= 2) 0.72f else 0.54f)).coerceAtLeast(8f)
+                textPaint.textSize = combinedSize
+                val cfm = textPaint.fontMetrics
+                val cCenter = -(cfm.ascent + cfm.descent) * 0.5f
+                canvas.drawText(sub, line.x, midY + cCenter, textPaint)
+                i = run.end
+                continue
+            }
+
             val cp = text.codePointAt(i)
             val len = Character.charCount(cp)
             val top = line.y + line.charOffsets[i]
@@ -1190,8 +1447,8 @@ internal class NativePageView(context: Context) : View(context) {
                 isCornerPunctuation(cp) -> {
                     canvas.drawText(
                         text, i, i + len,
-                        line.x + line.fontSize * 0.28f,
-                        midY + centerOffset - line.fontSize * 0.24f,
+                        line.x + effFontSize * 0.28f,
+                        midY + centerOffset - effFontSize * 0.24f,
                         textPaint,
                     )
                 }
@@ -1199,8 +1456,31 @@ internal class NativePageView(context: Context) : View(context) {
                     canvas.drawText(text, i, i + len, line.x, midY + centerOffset, textPaint)
                 }
             }
+            if (effUnderline) {
+                rulePaint.color = textPaint.color
+                rulePaint.strokeWidth = maxOf(1f * density, effFontSize * 0.06f)
+                val ux = line.x - effFontSize * 0.54f
+                canvas.drawLine(ux, top, ux, bot, rulePaint)
+                rulePaint.strokeWidth = 1f * density
+            }
+            if (effStrike) {
+                rulePaint.color = textPaint.color
+                rulePaint.strokeWidth = maxOf(1f * density, effFontSize * 0.06f)
+                canvas.drawLine(line.x, top, line.x, bot, rulePaint)
+                rulePaint.strokeWidth = 1f * density
+            }
+            val mark = resolveEmphasisMark(effEmphasis, vertical = true)
+            if (mark.isNotEmpty() && !Character.isWhitespace(cp)) {
+                rubyPaint.textSize = effFontSize * 0.38f
+                rubyPaint.typeface = NativeReaderLayoutEngine.typefaceFor(font, bold = false, language)
+                rubyPaint.color = effEmphasisColor?.let { BookColors.bookText(it, baseArgb, darkTheme) } ?: textPaint.color
+                val rfm = rubyPaint.fontMetrics
+                val rCenter = -(rfm.ascent + rfm.descent) * 0.5f
+                canvas.drawText(mark, line.x + effFontSize * 0.66f, midY + rCenter, rubyPaint)
+            }
             i += len
         }
+        applyLineLook(line)
         if (line.ruby.isNotEmpty()) {
             rubyPaint.textSize = line.fontSize * 0.44f
             rubyPaint.typeface = NativeReaderLayoutEngine.typefaceFor(font, bold = false, language)

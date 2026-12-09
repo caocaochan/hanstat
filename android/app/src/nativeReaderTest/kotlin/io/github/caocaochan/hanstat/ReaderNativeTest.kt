@@ -2659,6 +2659,198 @@ class ReaderNativeTest {
         }
     }
 
+    @Test
+    fun stage2ReaderParityCssThemeLinksQuoteAndVisualNovel() {
+        val target = InstrumentationRegistry.getInstrumentation().targetContext
+
+        // 1. EPUB dark-mode colour contrast flipping matches desktop BookColors rules.
+        val darkPage = 0xFF1E1E2E.toInt()
+        val darkInk = 0xFF111122.toInt()
+        val flippedText = BookColors.bookText(darkInk, darkPage, dark = true)
+        assertTrue("Dark text on dark page must flip brighter", BookColors.contrast(flippedText, darkPage) > 4.0f)
+        val lightBox = 0xFFF4F6FA.toInt()
+        val flippedFill = BookColors.bookFill(lightBox, dark = true)
+        assertTrue("Light box on dark page must flip darker", BookColors.luminance(flippedFill) < 0.2f)
+
+        // 2. Continuous layout sliders + Book default paragraph spacing + 17-colour CustomReaderColors persistence.
+        val defaults = ReaderDefaultsStore(target)
+        val prevDefaults = defaults.get()
+        val themeStore = ReaderThemeStore(target)
+        val testThemeName = "__stage2_parity_17_test__"
+        try {
+            val custom17 = CustomReaderColors.fromBuiltIn(ReaderTheme.CatppuccinMocha).copy(
+                page = "#1c1e2a",
+                accent = "#ff79c6",
+                wordUnseen = "#ff5555",
+            )
+            assertTrue(custom17.valid())
+            val savedList = themeStore.save(SavedReaderTheme(testThemeName, custom17.page, custom17.ink, custom17))
+            val reloadedTheme = savedList.firstOrNull { it.name == testThemeName }
+            assertNotNull(reloadedTheme)
+            assertEquals("#ff79c6", reloadedTheme!!.colors.accent)
+            assertEquals("#ff5555", reloadedTheme.colors.wordUnseen)
+
+            val customLayout = ReaderLayout(
+                fontSize = 24f,
+                lineSpacing = 1.95f,
+                paragraphSpacing = -1f, // Book default
+                marginH = 28,
+                marginV = 22,
+                maxLineWidthDp = 640,
+                visualNovel = true,
+            )
+            defaults.saveLayout(customLayout)
+            defaults.saveTheme(ReaderDisplay(customLayout, ReaderTheme.Custom, custom17.page, custom17.ink, custom17))
+            val roundTripped = defaults.get()
+            assertEquals(1.95f, roundTripped.layout.effectiveLineSpacing, 0.01f)
+            assertTrue(roundTripped.layout.bookDefaultParagraphSpacing)
+            assertEquals(28, roundTripped.layout.effectiveMarginH)
+            assertEquals(22, roundTripped.layout.effectiveMarginV)
+            assertEquals(640, roundTripped.layout.effectiveMaxLineWidthDp)
+            assertTrue(roundTripped.layout.visualNovel)
+            assertEquals("#ff79c6", roundTripped.customColors?.accent)
+        } finally {
+            themeStore.remove(testThemeName)
+            defaults.saveLayout(prevDefaults.layout)
+            defaults.saveTheme(prevDefaults)
+        }
+
+        // 3. Extended EPUB CSS + internal <a href> links + NativeReaderLayoutEngine block boxes & runs.
+        val epubFile = File(target.cacheDir, "stage2-parity-ext-css.epub")
+        try {
+            ZipOutputStream(epubFile.outputStream()).use { zip ->
+                val entries = mapOf(
+                    "META-INF/container.xml" to """<container xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
+                      <rootfiles><rootfile full-path="package.opf" media-type="application/oebps-package+xml"/></rootfiles></container>""",
+                    "package.opf" to """<package xmlns="http://www.idpf.org/2007/opf" version="3.0">
+                      <metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>样式与链接</dc:title><dc:creator>测试作者</dc:creator><dc:language>zh-Hans</dc:language></metadata>
+                      <manifest><item id="c1" href="c1.xhtml" media-type="application/xhtml+xml"/><item id="c2" href="c2.xhtml" media-type="application/xhtml+xml"/><item id="s" href="s.css" media-type="text/css"/></manifest>
+                      <spine><itemref idref="c1"/><itemref idref="c2"/></spine></package>""",
+                    "s.css" to """div.card { background: #eef2f6; border: 2px solid #268bd2; border-radius: 6px; padding: 0.5em; }
+                      span.em { color: #b42318; text-decoration: underline line-through; text-emphasis: filled dot; }
+                      p.after { page-break-after: always; }""",
+                    "c1.xhtml" to """<html xmlns="http://www.w3.org/1999/xhtml"><head><link rel="stylesheet" href="s.css"/></head>
+                      <body><div class="card"><p>卡片内的<span class="em">重点</span>文字与<a href="c2.xhtml#note1">脚注</a>。</p></div>
+                      <p class="after">“第一句对话。第二句也在引号内。”旁白句。</p><p>分页后的第二页。</p></body></html>""",
+                    "c2.xhtml" to """<html xmlns="http://www.w3.org/1999/xhtml"><body><p id="note1">这里是目标脚注内容。</p></body></html>""",
+                )
+                entries.forEach { (name, body) ->
+                    zip.putNextEntry(ZipEntry(name))
+                    zip.write(body.toByteArray(Charsets.UTF_8))
+                    zip.closeEntry()
+                }
+            }
+            val readerBook = ReaderBook.open(epubFile.path, TextEncoding.AUTO, TextLanguage.AUTO)
+            val session = NativeBookSession(readerBook)
+            val ch = session.chapter("第一章", 0)
+            val src = ch.source!!
+            assertEquals(1, src.links.size)
+            assertEquals(1, src.links[0].spine)
+            assertEquals("note1", src.links[0].fragment)
+            assertEquals(0, readerBook.fragmentOffset(1u, "note1")?.toInt())
+
+            val laid = NativeReaderLayoutEngine.layout(
+                language = BookLanguage.Simplified,
+                chapter = ch,
+                fullPageBitmap = null,
+                widthPx = 1080,
+                heightPx = 1920,
+                density = 3f,
+                fontScale = 1f,
+                layout = ReaderLayout(),
+            )
+            assertTrue("page-break-after should produce at least 2 pages", laid.pages.size >= 2)
+            assertTrue("CSS box should be laid out on page 0", laid.pages[0].boxes.isNotEmpty())
+            val firstLineRuns = laid.pages[0].lines.first().runs.orEmpty()
+            assertTrue("Styled span should carry underline, strike & emphasis", firstLineRuns.any { it.underline && it.strike && it.emphasis.isNotEmpty() })
+
+            // 4. Visual Novel slide slicing, dialogue grouping, and settings persistence.
+            val vnStore = VnSettingsStore(target)
+            val prevVn = vnStore.load()
+            try {
+                val customVn = VnSettings(
+                    grouping = VnGrouping.OneSentence,
+                    keepDialogue = true,
+                    placement = VnPlacement.Bottom,
+                    contextLines = 2,
+                    typewriter = false,
+                    revealCps = 80f,
+                    clickToAdvance = false,
+                    sceneIllustrations = false,
+                    voiceOnStep = true,
+                )
+                vnStore.save(customVn)
+                assertEquals(customVn, vnStore.load())
+            } finally {
+                vnStore.save(prevVn)
+            }
+            val dialogueSplit = splitVnParagraphSentences("“第一句对话。第二句也在引号内。”旁白句。", keepDialogue = true)
+            assertEquals(2, dialogueSplit.size)
+            val slides = buildVnSlides(ch, VnSettings(grouping = VnGrouping.OneSentence, keepDialogue = true))
+            assertTrue("VN should build slides for chapter", slides.size >= 3)
+            val textSlide = slides.filterIsInstance<VnSlide.Text>().first()
+            val sliced = sliceChapterForVnSlide(ch, textSlide)
+            assertEquals(textSlide.utf16Start, sliced.source!!.starts.single())
+            assertEquals(textSlide.text, sliced.paragraphs.single())
+
+            // 5. Quote Export persistence + 17-theme palette resolution + author/date card rendering.
+            val qStore = QuoteOptionsStore(target)
+            val prevQ = qStore.load()
+            try {
+                val qOpts = QuoteOptions(
+                    layout = QuoteLayout.Landscape,
+                    direction = QuoteDirection.Horizontal,
+                    themeId = "tokyo-night",
+                    quoteFontFamily = "serif",
+                    titleFontFamily = QUOTE_TITLE_SAME_AS_QUOTE,
+                    showAuthor = true,
+                    showChapter = true,
+                    showDate = true,
+                )
+                qStore.save(qOpts)
+                assertEquals(qOpts, qStore.load())
+            } finally {
+                qStore.save(prevQ)
+            }
+            val basePalette = YeduPalette(
+                dark = false,
+                base = androidx.compose.ui.graphics.Color.White,
+                mantle = androidx.compose.ui.graphics.Color.White,
+                crust = androidx.compose.ui.graphics.Color.LightGray,
+                surface = androidx.compose.ui.graphics.Color.LightGray,
+                border = androidx.compose.ui.graphics.Color.Gray,
+                text = androidx.compose.ui.graphics.Color.Black,
+                muted = androidx.compose.ui.graphics.Color.DarkGray,
+                accent = androidx.compose.ui.graphics.Color.Blue,
+                teal = androidx.compose.ui.graphics.Color.Cyan,
+                mauve = androidx.compose.ui.graphics.Color.Magenta,
+                red = androidx.compose.ui.graphics.Color.Red,
+                peach = androidx.compose.ui.graphics.Color.Yellow,
+                yellow = androidx.compose.ui.graphics.Color.Yellow,
+                green = androidx.compose.ui.graphics.Color.Green,
+                onAccent = androidx.compose.ui.graphics.Color.White,
+            )
+            val tokyoPalette = resolveQuotePalette("tokyo-night", basePalette, basePalette, emptyList())
+            val quoteBmp = renderQuoteCardForTest(
+                text = "夜深了，还想再读一页。",
+                bookTitle = "样式与链接",
+                author = "测试作者",
+                chapter = "第一章",
+                date = "2026-12-09",
+                language = BookLanguage.Simplified,
+                layout = QuoteLayout.Landscape,
+                vertical = false,
+                palette = tokyoPalette,
+            )
+            assertNotNull(quoteBmp)
+            assertEquals(1024, quoteBmp!!.width)
+            assertEquals(640, quoteBmp.height)
+            quoteBmp.recycle()
+        } finally {
+            epubFile.delete()
+        }
+    }
+
     private fun writeEpub(file: File) {
         val entries = mapOf(
             "META-INF/container.xml" to """<container xmlns="urn:oasis:names:tc:opendocument:xmlns:container">

@@ -1,9 +1,11 @@
 package io.github.caocaochan.hanstat
 
 import android.content.ActivityNotFoundException
+import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Paint
+import android.graphics.Typeface
 import android.text.StaticLayout
 import android.text.TextPaint
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -19,6 +21,7 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
@@ -31,6 +34,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import androidx.core.content.edit
 import androidx.core.graphics.createBitmap
 import androidx.core.graphics.withTranslation
 import kotlinx.coroutines.Dispatchers
@@ -38,6 +42,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.IOException
 import java.io.Serializable
+import java.time.LocalDate
 import java.util.Locale
 
 internal enum class QuoteLayout(val label: String, val width: Int, val height: Int) {
@@ -50,18 +55,55 @@ internal enum class QuoteDirection(val label: String) {
     Reader("Follow reader"), Horizontal("Horizontal"), Vertical("Vertical"),
 }
 
-internal enum class QuoteTheme(val label: String) {
-    Reader("Reader page"), Paper("Light paper"), DarkPaper("Dark paper"),
-}
+internal const val QUOTE_TITLE_SAME_AS_QUOTE = "__same__"
 
 internal data class QuoteOptions(
     val layout: QuoteLayout = QuoteLayout.Square,
     val direction: QuoteDirection = QuoteDirection.Reader,
-    val theme: QuoteTheme = QuoteTheme.Reader,
-    val font: ReaderFont? = null,
-    val titleFont: ReaderFont = ReaderFont.Serif,
+    /** null = Follow reader; built-in theme id (e.g. "solarized-light"); or "saved:<name>". */
+    val themeId: String? = null,
+    /** null = Follow reader font; "serif" / "sans" / installed family name. */
+    val quoteFontFamily: String? = null,
+    /** null = WenKai / default serif; QUOTE_TITLE_SAME_AS_QUOTE = same as quote; or installed family name. */
+    val titleFontFamily: String? = null,
+    val showAuthor: Boolean = true,
     val showChapter: Boolean = true,
+    val showDate: Boolean = true,
 ) : Serializable
+
+internal class QuoteOptionsStore(context: Context) {
+    private val prefs = context.getSharedPreferences("reader", Context.MODE_PRIVATE)
+
+    fun load(): QuoteOptions {
+        val layout = prefs.getString("quote_layout", null)?.let { n -> QuoteLayout.entries.firstOrNull { it.name == n } }
+            ?: QuoteLayout.Square
+        val direction = prefs.getString("quote_direction", null)?.let { n -> QuoteDirection.entries.firstOrNull { it.name == n } }
+            ?: QuoteDirection.Reader
+        return QuoteOptions(
+            layout = layout,
+            direction = direction,
+            themeId = prefs.getString("quote_theme_id", null)?.takeIf { it.isNotBlank() },
+            quoteFontFamily = prefs.getString("quote_font_family", null)?.takeIf { it.isNotBlank() },
+            titleFontFamily = prefs.getString("quote_title_font_family", null),
+            showAuthor = prefs.getBoolean("quote_show_author", true),
+            showChapter = prefs.getBoolean("quote_show_chapter", true),
+            showDate = prefs.getBoolean("quote_show_date", true),
+        )
+    }
+
+    fun save(options: QuoteOptions) {
+        prefs.edit {
+            putString("quote_layout", options.layout.name)
+            putString("quote_direction", options.direction.name)
+            if (options.themeId == null) remove("quote_theme_id") else putString("quote_theme_id", options.themeId)
+            if (options.quoteFontFamily == null) remove("quote_font_family") else putString("quote_font_family", options.quoteFontFamily)
+            if (options.titleFontFamily == null) remove("quote_title_font_family") else putString("quote_title_font_family", options.titleFontFamily)
+            putBoolean("quote_show_author", options.showAuthor)
+            putBoolean("quote_show_chapter", options.showChapter)
+            putBoolean("quote_show_date", options.showDate)
+        }
+    }
+}
 
 private data class QuoteColors(val paper: Int, val ink: Int, val muted: Int, val accent: Int, val border: Int) : Serializable
 
@@ -70,19 +112,70 @@ private data class QuoteStyle(
     val vertical: Boolean,
     val colors: QuoteColors,
     val font: ReaderFont,
-    val titleFont: ReaderFont,
+    val quoteFontFamily: String?,
+    val titleFontFamily: String?,
+    val showAuthor: Boolean,
     val showChapter: Boolean,
+    val showDate: Boolean,
 ) : Serializable
 
 private data class QuoteCard(
     val text: String,
     val book: String,
+    val author: String,
     val chapter: String,
+    val date: String,
     val language: BookLanguage,
     val style: QuoteStyle,
+    val quoteTypeface: Typeface,
+    val titleTypeface: Typeface,
 )
 
-private data class QuotePreview(val card: QuoteCard, val bitmap: Bitmap?)
+private data class QuotePreview(val key: QuoteStyle, val bitmap: Bitmap?)
+
+internal fun resolveQuotePalette(
+    themeId: String?,
+    readerPage: YeduPalette,
+    app: YeduPalette,
+    savedThemes: List<SavedReaderTheme>,
+): YeduPalette {
+    if (themeId == null) return readerPage
+    if (themeId.startsWith("saved:")) {
+        val name = themeId.removePrefix("saved:")
+        val preset = savedThemes.firstOrNull { it.name.equals(name, ignoreCase = true) }
+        if (preset != null) return preset.colors.toPalette(app)
+    }
+    ReaderTheme.byId(themeId)?.let { return it.palette(app) }
+    return readerPage
+}
+
+private fun resolveQuoteTypeface(
+    family: String?,
+    defaultFont: ReaderFont,
+    language: BookLanguage,
+    installed: List<InstalledFont>,
+    preferWenkai: Boolean = false,
+): Typeface {
+    if (family == null) {
+        if (preferWenkai && language != BookLanguage.Korean) {
+            val wenkai = installed.firstOrNull { it.name.contains("WenKai", ignoreCase = true) }
+            if (wenkai != null) ReaderTypefaces.typefaceForInstalled(wenkai.info, bold = false, fallbackSerif = true)?.let { return it }
+            ReaderTypefaces.chosen(ReaderFontSlot.Kai, language)?.let {
+                return ReaderTypefaces.typefaceForSlot(ReaderFontSlot.Kai, bold = false, language)
+            }
+        }
+        return ReaderTypefaces.typeface(defaultFont, bold = false, language)
+    }
+    when (family) {
+        "serif" -> return ReaderTypefaces.typeface(ReaderFont.Serif, bold = false, language)
+        "sans" -> return ReaderTypefaces.typeface(ReaderFont.Sans, bold = false, language)
+    }
+    val found = installed.firstOrNull { it.name.equals(family, ignoreCase = true) }
+    if (found != null) {
+        ReaderTypefaces.typefaceForInstalled(found.info, bold = false, fallbackSerif = true)?.let { return it }
+    }
+    return ReaderTypefaces.typeface(defaultFont, bold = false, language)
+}
 
 @Composable
 internal fun QuoteExportPanel(
@@ -98,16 +191,20 @@ internal fun QuoteExportPanel(
     val p = LocalYedu.current
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val fontStore = remember(context) { ReaderFontStore(context) }
+    val themeStore = remember(context) { ReaderThemeStore(context) }
+    val savedThemes = remember(themeStore) { themeStore.all() }
+    var installedFonts by remember { mutableStateOf<List<InstalledFont>>(emptyList()) }
+    LaunchedEffect(fontStore) {
+        installedFonts = withContext(Dispatchers.IO) { fontStore.scan() }
+    }
     var pending by rememberSaveable { mutableStateOf<QuoteStyle?>(null) }
     var showOptions by rememberSaveable { mutableStateOf(false) }
     var status by rememberSaveable { mutableStateOf<String?>(null) }
     var exportFailed by rememberSaveable { mutableStateOf(false) }
     var saving by remember { mutableStateOf(false) }
-    val palette = when (options.theme) {
-        QuoteTheme.Reader -> page
-        QuoteTheme.Paper -> ReaderTheme.Paper.palette(p, "", "")
-        QuoteTheme.DarkPaper -> ReaderTheme.DarkPaper.palette(p, "", "")
-    }
+
+    val palette = resolveQuotePalette(options.themeId, page, p, savedThemes)
     val colors = QuoteColors(palette.mantle.toArgb(), palette.text.toArgb(), palette.muted.toArgb(), palette.accentText.toArgb(), palette.border.toArgb())
     val vertical = when (options.direction) {
         QuoteDirection.Reader -> readerLayout.vertical
@@ -115,18 +212,40 @@ internal fun QuoteExportPanel(
         QuoteDirection.Vertical -> true
     }
     val layout = options.layout
-    val style = QuoteStyle(layout, vertical, colors, options.font ?: readerLayout.font, options.titleFont, options.showChapter)
-    val request = QuoteCard(text, book.title, chapter, book.language, style)
-    val preview by produceState<QuotePreview?>(null, request) {
-        value = withContext(Dispatchers.Default) { QuotePreview(request, renderQuote(request)) }
+    val style = QuoteStyle(
+        layout = layout,
+        vertical = vertical,
+        colors = colors,
+        font = readerLayout.font,
+        quoteFontFamily = options.quoteFontFamily,
+        titleFontFamily = options.titleFontFamily,
+        showAuthor = options.showAuthor,
+        showChapter = options.showChapter,
+        showDate = options.showDate,
+    )
+    val quoteTypeface = remember(options.quoteFontFamily, readerLayout.font, book.language, installedFonts, ReaderTypefaces.version) {
+        resolveQuoteTypeface(options.quoteFontFamily, readerLayout.font, book.language, installedFonts)
     }
-    val current = preview?.takeIf { it.card == request }
+    val titleTypeface = remember(options.titleFontFamily, options.quoteFontFamily, readerLayout.font, book.language, installedFonts, ReaderTypefaces.version) {
+        if (options.titleFontFamily == QUOTE_TITLE_SAME_AS_QUOTE) {
+            quoteTypeface
+        } else {
+            resolveQuoteTypeface(options.titleFontFamily, ReaderFont.Serif, book.language, installedFonts, preferWenkai = true)
+        }
+    }
+    val author = book.imported?.author?.trim().orEmpty()
+    val today = remember { LocalDate.now().toString() }
+    val request = QuoteCard(text, book.title, author, chapter, today, book.language, style, quoteTypeface, titleTypeface)
+    val preview by produceState<QuotePreview?>(null, style, text, installedFonts) {
+        value = withContext(Dispatchers.Default) { QuotePreview(style, renderQuote(request)) }
+    }
+    val current = preview?.takeIf { it.key == style }
     val save = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("image/png")) { uri ->
         val settings = pending
         pending = null
         if (uri != null && settings != null) {
             val savedRequest = request.copy(style = settings)
-            val readyBitmap = current?.takeIf { it.card == savedRequest }?.bitmap
+            val readyBitmap = current?.takeIf { it.key == settings }?.bitmap
             saving = true
             scope.launch {
                 try {
@@ -166,26 +285,67 @@ internal fun QuoteExportPanel(
         AnalysisChoices("Text direction", QuoteDirection.entries.map { it.label }, options.direction.label) { label ->
             changeOptions(options.copy(direction = QuoteDirection.entries.first { it.label == label }))
         }
+
+        // All 17 built-in themes + saved custom themes + Reader page
+        val themeEntries: List<Pair<String, String?>> = buildList {
+            add("Reader page" to null)
+            for (t in ReaderTheme.builtIn) add(t.title to t.id)
+            for (s in savedThemes) add("${s.name} (saved)" to "saved:${s.name}")
+        }
+        val selectedThemeLabel = themeEntries.firstOrNull { it.second == options.themeId }?.first ?: "Reader page"
         YeduDropdown(
             label = "Card theme",
-            options = QuoteTheme.entries.map { it.label },
-            selected = options.theme.label,
-            onSelect = { label -> changeOptions(options.copy(theme = QuoteTheme.entries.first { it.label == label })) },
+            options = themeEntries.map { it.first },
+            selected = selectedThemeLabel,
+            onSelect = { label ->
+                val id = themeEntries.firstOrNull { it.first == label }?.second
+                changeOptions(options.copy(themeId = id))
+            },
         )
-        val fonts = ReaderFont.entries.map { it.title }
+
+        val scriptFonts = installedFonts
+            .filter { fitsScript(it.info, book.language == BookLanguage.Korean) }
+            .sortedBy { it.source.ordinal }
+        val quoteFontEntries: List<Pair<String, String?>> = buildList {
+            add("Reader font" to null)
+            add("Serif (slot)" to "serif")
+            add("Sans serif (slot)" to "sans")
+            for (f in scriptFonts) add(f.name to f.name)
+        }
+        val selectedQuoteFontLabel = quoteFontEntries.firstOrNull { it.second == options.quoteFontFamily }?.first ?: "Reader font"
         YeduDropdown(
             label = "Quote font",
-            options = listOf("Reader font") + fonts,
-            selected = options.font?.title ?: "Reader font",
-            onSelect = { label -> changeOptions(options.copy(font = ReaderFont.entries.firstOrNull { it.title == label })) },
+            options = quoteFontEntries.map { it.first },
+            selected = selectedQuoteFontLabel,
+            onSelect = { label ->
+                val fam = quoteFontEntries.firstOrNull { it.first == label }?.second
+                changeOptions(options.copy(quoteFontFamily = fam))
+            },
         )
+
+        val titleFontEntries: List<Pair<String, String?>> = buildList {
+            add("Default (WenKai / Serif)" to null)
+            add("Same as quote" to QUOTE_TITLE_SAME_AS_QUOTE)
+            add("Serif (slot)" to "serif")
+            add("Sans serif (slot)" to "sans")
+            for (f in scriptFonts) add(f.name to f.name)
+        }
+        val selectedTitleFontLabel = titleFontEntries.firstOrNull { it.second == options.titleFontFamily }?.first ?: "Default (WenKai / Serif)"
         YeduDropdown(
             label = "Book title font",
-            options = fonts,
-            selected = options.titleFont.title,
-            onSelect = { label -> changeOptions(options.copy(titleFont = ReaderFont.entries.first { it.title == label })) },
+            options = titleFontEntries.map { it.first },
+            selected = selectedTitleFontLabel,
+            onSelect = { label ->
+                val fam = titleFontEntries.firstOrNull { it.first == label }?.second
+                changeOptions(options.copy(titleFontFamily = fam))
+            },
         )
+
+        if (author.isNotBlank()) {
+            AnalysisCheckRow("Include author ($author)", null, options.showAuthor) { changeOptions(options.copy(showAuthor = it)) }
+        }
         AnalysisCheckRow("Include chapter title", null, options.showChapter) { changeOptions(options.copy(showChapter = it)) }
+        AnalysisCheckRow("Include date ($today)", null, options.showDate) { changeOptions(options.copy(showDate = it)) }
     }
     val bitmap = current?.bitmap
     when {
@@ -216,6 +376,26 @@ internal fun QuoteExportPanel(
     ) { Text(if (saving) "Saving PNG…" else "Save PNG") }
 }
 
+internal fun renderQuoteCardForTest(
+    text: String,
+    bookTitle: String,
+    author: String,
+    chapter: String,
+    date: String,
+    language: BookLanguage,
+    layout: QuoteLayout,
+    vertical: Boolean,
+    palette: YeduPalette,
+    showAuthor: Boolean = true,
+    showChapter: Boolean = true,
+    showDate: Boolean = true,
+): Bitmap? {
+    val colors = QuoteColors(palette.mantle.toArgb(), palette.text.toArgb(), palette.muted.toArgb(), palette.accentText.toArgb(), palette.border.toArgb())
+    val style = QuoteStyle(layout, vertical, colors, ReaderFont.Serif, null, null, showAuthor, showChapter, showDate)
+    val tf = ReaderTypefaces.typeface(ReaderFont.Serif, bold = false, language)
+    return renderQuote(QuoteCard(text, bookTitle, author, chapter, date, language, style, tf, tf))
+}
+
 private fun renderQuote(card: QuoteCard): Bitmap? {
     val style = card.style
     val width = style.layout.width
@@ -223,13 +403,18 @@ private fun renderQuote(card: QuoteCard): Bitmap? {
     val margin = 64
     val bodyWidth = width - 2 * margin
     val bodyTop = if (style.vertical) 78 else 126
-    val showChapter = style.showChapter && card.chapter.isNotBlank()
-    val footerLine = height - if (showChapter) 146 else 110
+    val metaParts = buildList {
+        if (style.showAuthor && card.author.isNotBlank()) add(card.author)
+        if (style.showChapter && card.chapter.isNotBlank()) add(card.chapter)
+        if (style.showDate && card.date.isNotBlank()) add(card.date)
+    }
+    val hasMeta = metaParts.isNotEmpty()
+    val footerLine = height - if (hasMeta) 146 else 110
     val bodyHeight = footerLine - bodyTop - 34
     val locale = Locale.forLanguageTag(card.language.tag)
     val paint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
         color = style.colors.ink
-        typeface = ReaderTypefaces.typeface(style.font, bold = false, card.language)
+        typeface = card.quoteTypeface
         textLocale = locale
     }
 
@@ -268,13 +453,13 @@ private fun renderQuote(card: QuoteCard): Bitmap? {
     canvas.withTranslation(margin.toFloat(), bodyTop.toFloat()) { body(this) }
 
     paint.color = style.colors.ink
-    paint.typeface = ReaderTypefaces.typeface(style.titleFont, bold = false, card.language)
+    paint.typeface = card.titleTypeface
     paint.textSize = 34f
     drawImageLabel(canvas, card.book, paint, margin, footerLine + 16, bodyWidth)
-    if (showChapter) {
+    if (hasMeta) {
         paint.color = style.colors.muted
-        paint.textSize = 25f
-        drawImageLabel(canvas, card.chapter, paint, margin, footerLine + 63, bodyWidth)
+        paint.textSize = 24f
+        drawImageLabel(canvas, metaParts.joinToString(" · "), paint, margin, footerLine + 63, bodyWidth)
     }
     return bitmap
 }
@@ -287,4 +472,3 @@ private fun horizontalQuote(text: String, paint: TextPaint, width: Int, height: 
     if (layout.height > height) return null
     return { canvas -> canvas.withTranslation(0f, (height - layout.height) / 2f) { layout.draw(this) } }
 }
-

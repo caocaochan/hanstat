@@ -223,6 +223,11 @@ private fun ReaderDefaultSettings(
                         store.saveTheme(display)
                     },
                     onBack = { colours = false },
+                    customColors = display.customColors,
+                    onCustomColors = { custom ->
+                        display = display.copy(theme = ReaderTheme.Custom, paper = custom.page, ink = custom.ink, customColors = custom)
+                        store.saveTheme(display)
+                    },
                 )
             }
         }

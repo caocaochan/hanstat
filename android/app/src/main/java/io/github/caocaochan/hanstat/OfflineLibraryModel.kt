@@ -1980,16 +1980,13 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
             LanDirectionSettings(current.layout.vertical, current.layout.spread, current.layout.continuousScroll)
         } else null
         val typography = if (choice.typography) {
-            val marginsHundredths = when (current.layout.margins) {
-                ReaderMargins.Narrow -> 70
-                ReaderMargins.Standard -> 100
-                ReaderMargins.Wide -> 145
-            }
+            val marginsHundredths = ((current.layout.effectiveMarginH / 20f) * 100f).roundToInt().coerceIn(40, 250)
             LanTypographySettings(
                 sansDefault = current.layout.font == ReaderFont.Sans,
                 fontSize = current.layout.fontSize.roundToInt().coerceIn(12, 48),
-                lineSpacingHundredths = (current.layout.spacing.lines * 100f).roundToInt(),
-                paragraphSpacingHundredths = (current.layout.spacing.paragraphs * 100f).roundToInt(),
+                lineSpacingHundredths = (current.layout.effectiveLineSpacing * 100f).roundToInt(),
+                paragraphSpacingHundredths = if (current.layout.bookDefaultParagraphSpacing) null
+                else (current.layout.effectiveParagraphSpacing * 100f).roundToInt(),
                 marginsHundredths = marginsHundredths,
             )
         } else null
@@ -2103,14 +2100,22 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
             val typo = incoming.typography
             val font = if (typo.sansDefault) ReaderFont.Sans else ReaderFont.Serif
             val fontSize = typo.fontSize.toFloat().coerceIn(16f, 35f)
+            val lineSpacing = (typo.lineSpacingHundredths / 100f).coerceIn(1.2f, 2.6f)
+            val paraSpacing = typo.paragraphSpacingHundredths?.let { (it / 100f).coerceIn(0f, 2.0f) } ?: -1f
             val spacing = ReaderSpacing.entries.minBy { abs(it.lines * 100f - typo.lineSpacingHundredths) }
             val margins = when {
                 typo.marginsHundredths <= 82 -> ReaderMargins.Narrow
                 typo.marginsHundredths >= 122 -> ReaderMargins.Wide
                 else -> ReaderMargins.Standard
             }
-            defaults.saveTypography(font, fontSize, spacing, margins)
-            currentBooks.forEach { ReaderDisplayStore(appContext, it.id).applyTypography(font, fontSize, spacing, margins) }
+            val marginH = ((typo.marginsHundredths / 100f) * 20f).roundToInt().coerceIn(4, 64)
+            val marginV = ((typo.marginsHundredths / 100f) * 18f).roundToInt().coerceIn(4, 48)
+            defaults.saveTypography(font, fontSize, spacing, margins, lineSpacing, paraSpacing, marginH, marginV)
+            currentBooks.forEach {
+                ReaderDisplayStore(appContext, it.id).applyTypography(
+                    font, fontSize, spacing, margins, lineSpacing, paraSpacing, marginH, marginV,
+                )
+            }
             appliedTypography = true
         }
         if (choice.theme && incoming.theme != null) {

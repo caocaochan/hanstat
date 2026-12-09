@@ -12,10 +12,30 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
 private fun io.github.caocaochan.hanstat.readerbridge.TextLook.toLayout(): TextStyleLook =
-    if (scale == 1f && !bold && !italic && opacity == 1f && letterSpacing == 0f) {
+    if (scale == 1f && !bold && !italic && opacity == 1f && letterSpacing == 0f &&
+        color == null && background == null && !underline && !strike &&
+        emphasis.isEmpty() && emphasisColor == null && !emphasisUnder &&
+        valign == 0.toUByte() && family == 0.toUByte() && !combine
+    ) {
         TextStyleLook.Plain
     } else {
-        TextStyleLook(scale, bold, italic, opacity, letterSpacing)
+        TextStyleLook(
+            scale = scale,
+            bold = bold,
+            italic = italic,
+            opacity = opacity,
+            letterSpacing = letterSpacing,
+            color = color?.toInt(),
+            background = background?.toInt(),
+            underline = underline,
+            strike = strike,
+            emphasis = emphasis,
+            emphasisColor = emphasisColor?.toInt(),
+            emphasisUnder = emphasisUnder,
+            valign = valign.toInt(),
+            family = family.toInt(),
+            combine = combine,
+        )
     }
 
 internal data class ChapterIllustration(
@@ -23,6 +43,12 @@ internal data class ChapterIllustration(
     val bitmap: Bitmap,
     val inline: Boolean,
     val fitPage: Boolean,
+    val width: Float = 0f,
+    val widthPct: Float = 0f,
+    val height: Float = 0f,
+    val heightPct: Float = 0f,
+    val maxWidthPct: Float = 0f,
+    val floatSide: Int = 0,
 )
 
 /** How the book's CSS sets a run of text (Rust `TextLook`). */
@@ -34,6 +60,22 @@ internal data class TextStyleLook(
     val opacity: Float = 1f,
     /** A multiple of this text's own font size. */
     val letterSpacing: Float = 0f,
+    /** CSS `color` as 0xAARRGGBB; null = theme ink. */
+    val color: Int? = null,
+    /** Inline CSS `background-color` as 0xAARRGGBB. */
+    val background: Int? = null,
+    val underline: Boolean = false,
+    val strike: Boolean = false,
+    /** CSS `text-emphasis` code ("" none, "\u0001" auto filled, "\u0002" auto open, else literal). */
+    val emphasis: String = "",
+    val emphasisColor: Int? = null,
+    val emphasisUnder: Boolean = false,
+    /** CSS `vertical-align`: 0 baseline, 1 super, 2 sub. */
+    val valign: Int = 0,
+    /** CSS `font-family` slot: 0 default, 1 serif, 2 sans, 3 kai. */
+    val family: Int = 0,
+    /** CSS `text-combine-upright` (tate-chu-yoko in vertical mode). */
+    val combine: Boolean = false,
 ) {
     companion object {
         val Plain = TextStyleLook()
@@ -63,6 +105,25 @@ internal data class ParagraphLayout(
     val insetEnd: Float = 0f,
     /** An author's note: shown, but its letters never count toward reading stats. */
     val uncounted: Boolean = false,
+    val breakAfter: Boolean = false,
+    val background: Int? = null,
+    val borderColor: Int? = null,
+    val borderTop: Float = 0f,
+    val borderRight: Float = 0f,
+    val borderBottom: Float = 0f,
+    val borderLeft: Float = 0f,
+    val borderRadius: Float = 0f,
+    val padTop: Float = 0f,
+    val padBottom: Float = 0f,
+    val listItem: Boolean = false,
+)
+
+/** An internal EPUB `<a href>` chapter or footnote link. */
+internal data class ReaderLink(
+    val start: Int,
+    val end: Int,
+    val spine: Int,
+    val fragment: String?,
 )
 
 /** A horizontal rule (Rust `ReaderRule`); sizes in multiples of the text size. */
@@ -89,6 +150,7 @@ internal class ImportedChapter(
     val rules: List<RuleLayout> = emptyList(),
     val paragraphStyles: Map<Int, ParagraphLayout> = emptyMap(),
     val spoilerRanges: List<IntRange> = emptyList(),
+    val links: List<ReaderLink> = emptyList(),
 ) {
     private val sourceLength = raw.length
     // At and beyond each low surrogate, the UTF-16 offset exceeds the Rust offset by one.
@@ -222,7 +284,20 @@ internal class NativeBookSession(val reader: ReaderBook, private val cachePrefix
                     }
                 }
                 if (bmp != null) {
-                    out.add(ChapterIllustration(img.offset.toInt(), bmp, img.inline, img.fitPage))
+                    out.add(
+                        ChapterIllustration(
+                            offset = img.offset.toInt(),
+                            bitmap = bmp,
+                            inline = img.inline,
+                            fitPage = img.fitPage,
+                            width = img.width,
+                            widthPct = img.widthPct,
+                            height = img.height,
+                            heightPct = img.heightPct,
+                            maxWidthPct = img.maxWidthPct,
+                            floatSide = img.floatSide.toInt(),
+                        ),
+                    )
                 }
             }
             out
@@ -251,6 +326,17 @@ internal class NativeBookSession(val reader: ReaderBook, private val cachePrefix
                             insetStart = style.insetStart,
                             insetEnd = style.insetEnd,
                             uncounted = style.uncounted,
+                            breakAfter = style.breakAfter,
+                            background = style.background?.toInt(),
+                            borderColor = style.borderColor?.toInt(),
+                            borderTop = style.borderTop,
+                            borderRight = style.borderRight,
+                            borderBottom = style.borderBottom,
+                            borderLeft = style.borderLeft,
+                            borderRadius = style.borderRadius,
+                            padTop = style.padTop,
+                            padBottom = style.padBottom,
+                            listItem = style.listItem,
                         ),
                     )
                 }
@@ -270,9 +356,12 @@ internal class NativeBookSession(val reader: ReaderBook, private val cachePrefix
             )
         }
         val spoilers = chapter.spoilerRanges.map { it.start.toInt() until it.end.toInt() }
+        val links = chapter.links.map {
+            ReaderLink(it.start.toInt(), it.end.toInt(), it.spine.toInt(), it.fragment)
+        }
         return ReaderChapter(
             title, paragraphs, readings,
-            source = ImportedChapter(starts, chapter.text, image, mixedImages, rules, paragraphStyles, spoilers),
+            source = ImportedChapter(starts, chapter.text, image, mixedImages, rules, paragraphStyles, spoilers, links),
         )
     }
 

@@ -88,7 +88,26 @@ internal data class ReaderLayout(
     val latinGap: Boolean = true,
     val koBreaks: KoreanLineBreaks = KoreanLineBreaks.Auto,
     val koIndent: KoreanParagraphIndent = KoreanParagraphIndent.None,
-)
+    /** Continuous line-height multiplier (1.20..2.60). */
+    val lineSpacing: Float = spacing.lines,
+    /** Continuous paragraph gap in em (0.0..2.0), or negative for "Book default". */
+    val paragraphSpacing: Float = spacing.paragraphs,
+    /** Continuous horizontal page margin in dp (4..64). */
+    val marginH: Int = margins.horizontal,
+    /** Continuous vertical page margin in dp (4..48). */
+    val marginV: Int = margins.vertical,
+    /** Optional max content width in dp (0 = automatic default; else 360..960). */
+    val maxLineWidthDp: Int = 0,
+    /** First-class full-screen Visual Novel mode. */
+    val visualNovel: Boolean = false,
+) {
+    val effectiveLineSpacing: Float get() = lineSpacing.coerceIn(1.2f, 2.6f)
+    val bookDefaultParagraphSpacing: Boolean get() = paragraphSpacing < 0f
+    val effectiveParagraphSpacing: Float get() = if (paragraphSpacing < 0f) 0f else paragraphSpacing.coerceIn(0f, 2.0f)
+    val effectiveMarginH: Int get() = marginH.coerceIn(4, 64)
+    val effectiveMarginV: Int get() = marginV.coerceIn(4, 48)
+    val effectiveMaxLineWidthDp: Int get() = if (maxLineWidthDp <= 0) 0 else maxLineWidthDp.coerceIn(360, 960)
+}
 
 internal val ReaderLayoutSaver = listSaver<ReaderLayout, Any>(
     save = {
@@ -96,17 +115,27 @@ internal val ReaderLayoutSaver = listSaver<ReaderLayout, Any>(
             it.fontSize, it.vertical, it.spread, it.showRuby,
             it.font.name, it.spacing.name, it.margins.name, it.continuousScroll,
             it.squeezePunct, it.latinGap, it.koBreaks.name, it.koIndent.name,
+            it.lineSpacing, it.paragraphSpacing, it.marginH, it.marginV, it.maxLineWidthDp,
+            it.visualNovel,
         )
     },
     restore = {
+        val spacing = ReaderSpacing.valueOf(it[5] as String)
+        val margins = ReaderMargins.valueOf(it[6] as String)
         ReaderLayout(
             it[0] as Float, it[1] as Boolean, it[2] as Boolean, it[3] as Boolean,
-            ReaderFont.valueOf(it[4] as String), ReaderSpacing.valueOf(it[5] as String), ReaderMargins.valueOf(it[6] as String),
+            ReaderFont.valueOf(it[4] as String), spacing, margins,
             continuousScroll = it.getOrNull(7) as? Boolean ?: false,
             squeezePunct = it.getOrNull(8) as? Boolean ?: true,
             latinGap = it.getOrNull(9) as? Boolean ?: true,
             koBreaks = (it.getOrNull(10) as? String)?.let { n -> KoreanLineBreaks.entries.firstOrNull { e -> e.name == n } } ?: KoreanLineBreaks.Auto,
             koIndent = (it.getOrNull(11) as? String)?.let { n -> KoreanParagraphIndent.entries.firstOrNull { e -> e.name == n } } ?: KoreanParagraphIndent.None,
+            lineSpacing = it.getOrNull(12) as? Float ?: spacing.lines,
+            paragraphSpacing = it.getOrNull(13) as? Float ?: spacing.paragraphs,
+            marginH = it.getOrNull(14) as? Int ?: margins.horizontal,
+            marginV = it.getOrNull(15) as? Int ?: margins.vertical,
+            maxLineWidthDp = it.getOrNull(16) as? Int ?: 0,
+            visualNovel = it.getOrNull(17) as? Boolean ?: false,
         )
     },
 )
@@ -213,11 +242,226 @@ internal enum class ReaderTheme(
     }
 }
 
+/** All 17 desktop reader colour roles for a user-created custom theme (`src/reader/theme.rs`). */
+internal data class CustomReaderColors(
+    val page: String = "#f6eee3",
+    val desk: String = "#eae0d2",
+    val bar: String = "#efe6d9",
+    val ink: String = "#302723",
+    val text: String = "#302723",
+    val subtle: String = "#63574f",
+    val muted: String = "#93857b",
+    val accent: String = "#1f6feb",
+    val yellow: String = "#df8e1d",
+    val cyan: String = "#179299",
+    val red: String = "#cf222e",
+    val orange: String = "#bc4c00",
+    val wordUnseen: String = "#cf222e",
+    val wordNew: String = "#1f6feb",
+    val wordLearning: String = "#df8e1d",
+    val wordYoung: String = "#179299",
+    val wordMature: String = "#1a7f37",
+) {
+    fun valid(): Boolean = listOf(
+        page, desk, bar, ink, text, subtle, muted, accent, yellow, cyan, red, orange,
+        wordUnseen, wordNew, wordLearning, wordYoung, wordMature,
+    ).all { parsePageColor(it) != null }
+
+    fun toJson(): JSONObject = JSONObject()
+        .put("page", page).put("desk", desk).put("bar", bar)
+        .put("ink", ink).put("text", text).put("subtle", subtle).put("muted", muted)
+        .put("accent", accent).put("yellow", yellow).put("cyan", cyan)
+        .put("red", red).put("orange", orange)
+        .put("words", JSONArray(listOf(wordUnseen, wordNew, wordLearning, wordYoung, wordMature)))
+
+    fun toPalette(app: YeduPalette): YeduPalette {
+        val pageC = parsePageColor(page) ?: app.base
+        val deskC = parsePageColor(desk) ?: lerp(pageC, parsePageColor(ink) ?: app.text, 0.06f)
+        val barC = parsePageColor(bar) ?: lerp(pageC, parsePageColor(ink) ?: app.text, 0.10f)
+        val inkC = parsePageColor(ink) ?: app.text
+        val subtleC = parsePageColor(subtle) ?: lerp(pageC, inkC, 0.72f)
+        val mutedC = parsePageColor(muted) ?: lerp(pageC, inkC, 0.30f)
+        val accentC = parsePageColor(accent) ?: app.accent
+        val yellowC = parsePageColor(yellow) ?: app.yellow
+        val cyanC = parsePageColor(cyan) ?: app.teal
+        val redC = parsePageColor(red) ?: app.red
+        val orangeC = parsePageColor(orange) ?: app.peach
+        val words = listOf(
+            parsePageColor(wordUnseen) ?: redC,
+            parsePageColor(wordNew) ?: accentC,
+            parsePageColor(wordLearning) ?: yellowC,
+            parsePageColor(wordYoung) ?: cyanC,
+            parsePageColor(wordMature) ?: app.green,
+        )
+        val isDark = pageC.luminance() < 0.2f
+        return app.copy(
+            dark = isDark,
+            base = pageC,
+            mantle = pageC,
+            crust = deskC,
+            surface = barC,
+            border = mutedC,
+            text = inkC,
+            muted = subtleC,
+            accent = accentC,
+            teal = cyanC,
+            mauve = cyanC,
+            red = redC,
+            peach = orangeC,
+            yellow = yellowC,
+            green = words[4],
+            words = words,
+            onAccent = if (isDark) deskC else pageC,
+        )
+    }
+
+    companion object {
+        fun fromBuiltIn(theme: ReaderTheme): CustomReaderColors {
+            val c = theme.colors ?: ReaderTheme.Paper.colors!!
+            return CustomReaderColors(
+                page = c.page.toHex(),
+                desk = c.desk.toHex(),
+                bar = c.bar.toHex(),
+                ink = c.ink.toHex(),
+                text = c.text.toHex(),
+                subtle = c.subtle.toHex(),
+                muted = c.muted.toHex(),
+                accent = c.accent.toHex(),
+                yellow = c.yellow.toHex(),
+                cyan = c.cyan.toHex(),
+                red = c.red.toHex(),
+                orange = c.orange.toHex(),
+                wordUnseen = c.words[0].toHex(),
+                wordNew = c.words[1].toHex(),
+                wordLearning = c.words[2].toHex(),
+                wordYoung = c.words[3].toHex(),
+                wordMature = c.words[4].toHex(),
+            )
+        }
+
+        fun fromPaperInk(paper: String, ink: String): CustomReaderColors {
+            val paperC = parsePageColor(paper) ?: Color(0xFFF6EEE3)
+            val inkC = parsePageColor(ink) ?: Color(0xFF302723)
+            val base = fromBuiltIn(if (paperC.luminance() < 0.2f) ReaderTheme.DarkPaper else ReaderTheme.Paper)
+            return base.copy(
+                page = paperC.toHex(),
+                desk = lerp(paperC, inkC, 0.06f).toHex(),
+                bar = lerp(paperC, inkC, 0.10f).toHex(),
+                ink = inkC.toHex(),
+                text = inkC.toHex(),
+                subtle = lerp(paperC, inkC, 0.72f).toHex(),
+                muted = lerp(paperC, inkC, 0.30f).toHex(),
+            )
+        }
+
+        fun fromJson(o: JSONObject?): CustomReaderColors? {
+            if (o == null) return null
+            val page = o.optString("page").ifBlank { o.optString("paper") }
+            val ink = o.optString("ink")
+            if (parsePageColor(page) == null || parsePageColor(ink) == null) return null
+            val fallback = fromPaperInk(page, ink)
+            val words = o.optJSONArray("words")
+            fun hexOr(key: String, def: String): String =
+                o.optString(key).takeIf { parsePageColor(it) != null } ?: def
+            fun wordOr(i: Int, def: String): String =
+                words?.optString(i)?.takeIf { parsePageColor(it) != null } ?: def
+            return CustomReaderColors(
+                page = page,
+                desk = hexOr("desk", fallback.desk),
+                bar = hexOr("bar", fallback.bar),
+                ink = ink,
+                text = hexOr("text", fallback.text),
+                subtle = hexOr("subtle", fallback.subtle),
+                muted = hexOr("muted", fallback.muted),
+                accent = hexOr("accent", fallback.accent),
+                yellow = hexOr("yellow", fallback.yellow),
+                cyan = hexOr("cyan", fallback.cyan),
+                red = hexOr("red", fallback.red),
+                orange = hexOr("orange", fallback.orange),
+                wordUnseen = wordOr(0, fallback.wordUnseen),
+                wordNew = wordOr(1, fallback.wordNew),
+                wordLearning = wordOr(2, fallback.wordLearning),
+                wordYoung = wordOr(3, fallback.wordYoung),
+                wordMature = wordOr(4, fallback.wordMature),
+            )
+        }
+    }
+}
+
+/**
+ * Port of desktop `src/reader/theme.rs` EPUB dark-mode contrast flipping:
+ * on dark themes, dark book text colours flip HSL lightness so they stay readable, and light
+ * book backgrounds turn dark.
+ */
+internal object BookColors {
+    private fun linear(v: Float): Float =
+        if (v <= 0.04045f) v / 12.92f else Math.pow(((v + 0.055f) / 1.055f).toDouble(), 2.4).toFloat()
+
+    fun luminance(argb: Int): Float {
+        val r = linear(((argb ushr 16) and 0xFF) / 255f)
+        val g = linear(((argb ushr 8) and 0xFF) / 255f)
+        val b = linear((argb and 0xFF) / 255f)
+        return 0.2126f * r + 0.7152f * g + 0.0722f * b
+    }
+
+    fun contrast(a: Int, b: Int): Float {
+        val la = luminance(a)
+        val lb = luminance(b)
+        val hi = maxOf(la, lb)
+        val lo = minOf(la, lb)
+        return (hi + 0.05f) / (lo + 0.05f)
+    }
+
+    fun flip(argb: Int): Int {
+        val a = (argb ushr 24) and 0xFF
+        val r = ((argb ushr 16) and 0xFF) / 255f
+        val g = ((argb ushr 8) and 0xFF) / 255f
+        val b = (argb and 0xFF) / 255f
+        val max = maxOf(r, g, b)
+        val min = minOf(r, g, b)
+        val d = max - min
+        val l = (max + min) * 0.5f
+        val s = if (d == 0f) 0f else d / (1f - kotlin.math.abs(2f * l - 1f))
+        val h = when {
+            d == 0f -> 0f
+            max == r -> ((g - b) / d + if (g < b) 6f else 0f) / 6f
+            max == g -> ((b - r) / d + 2f) / 6f
+            else -> ((r - g) / d + 4f) / 6f
+        }
+        val newL = 1f - l
+        val c = (1f - kotlin.math.abs(2f * newL - 1f)) * s
+        val x = c * (1f - kotlin.math.abs((h * 6f) % 2f - 1f))
+        val m = newL - c * 0.5f
+        val (rf, gf, bf) = when ((h * 6f).toInt().coerceIn(0, 5)) {
+            0 -> Triple(c, x, 0f)
+            1 -> Triple(x, c, 0f)
+            2 -> Triple(0f, c, x)
+            3 -> Triple(0f, x, c)
+            4 -> Triple(x, 0f, c)
+            else -> Triple(c, 0f, x)
+        }
+        fun ch(v: Float) = ((v + m).coerceIn(0f, 1f) * 255f + 0.5f).toInt().coerceIn(0, 255)
+        return (a shl 24) or (ch(rf) shl 16) or (ch(gf) shl 8) or ch(bf)
+    }
+
+    fun bookText(argb: Int, pageArgb: Int, dark: Boolean): Int {
+        if (!dark || ((argb ushr 24) and 0xFF) == 0) return argb
+        val opaque = argb or 0xFF000000.toInt()
+        val before = contrast(opaque, pageArgb)
+        if (before >= 3.0f) return argb
+        val flipped = flip(argb)
+        return if (contrast(flipped or 0xFF000000.toInt(), pageArgb) > before) flipped else argb
+    }
+
+    fun bookFill(argb: Int, dark: Boolean): Int = if (dark) flip(argb) else argb
+}
+
 internal data class ReaderDisplay(
     val layout: ReaderLayout,
     val theme: ReaderTheme = ReaderTheme.FollowApp,
     val paper: String = "#F6EEE3",
     val ink: String = "#302723",
+    val customColors: CustomReaderColors? = null,
 )
 
 /** Global default reading appearance, synced as portable reader settings. */
@@ -230,6 +474,27 @@ internal class ReaderDefaultsStore(context: Context) {
             val saved = preferences.getString(key, null)
             return values.firstOrNull { it.name == saved } ?: default
         }
+        val spacing = enumValue("default_spacing", ReaderSpacing.entries, defaults.layout.spacing)
+        val margins = enumValue("default_margins", ReaderMargins.entries, defaults.layout.margins)
+        val lineSpacing = if (preferences.contains("default_line_spacing")) {
+            preferences.getFloat("default_line_spacing", spacing.lines).coerceIn(1.2f, 2.6f)
+        } else spacing.lines
+        val paragraphSpacing = if (preferences.contains("default_paragraph_spacing")) {
+            val raw = preferences.getFloat("default_paragraph_spacing", spacing.paragraphs)
+            if (raw < 0f) -1f else raw.coerceIn(0f, 2.0f)
+        } else spacing.paragraphs
+        val marginH = if (preferences.contains("default_margin_h")) {
+            preferences.getInt("default_margin_h", margins.horizontal).coerceIn(4, 64)
+        } else margins.horizontal
+        val marginV = if (preferences.contains("default_margin_v")) {
+            preferences.getInt("default_margin_v", margins.vertical).coerceIn(4, 48)
+        } else margins.vertical
+        val maxLineW = preferences.getInt("default_max_line_width", 0).let { if (it <= 0) 0 else it.coerceIn(360, 960) }
+        val paper = preferences.getString("default_paper", defaults.paper) ?: defaults.paper
+        val ink = preferences.getString("default_ink", defaults.ink) ?: defaults.ink
+        val customColors = preferences.getString("default_custom_colors", null)?.let { raw ->
+            runCatching { CustomReaderColors.fromJson(JSONObject(raw)) }.getOrNull()
+        }
         return ReaderDisplay(
             ReaderLayout(
                 fontSize = preferences.getFloat("default_font_size", defaults.layout.fontSize).coerceIn(16f, 35f),
@@ -237,17 +502,24 @@ internal class ReaderDefaultsStore(context: Context) {
                 spread = preferences.getBoolean("default_spread", defaults.layout.spread),
                 showRuby = preferences.getBoolean("default_ruby", defaults.layout.showRuby),
                 font = enumValue("default_font", ReaderFont.entries, defaults.layout.font),
-                spacing = enumValue("default_spacing", ReaderSpacing.entries, defaults.layout.spacing),
-                margins = enumValue("default_margins", ReaderMargins.entries, defaults.layout.margins),
+                spacing = spacing,
+                margins = margins,
                 continuousScroll = preferences.getBoolean("default_continuous_scroll", defaults.layout.continuousScroll),
                 squeezePunct = preferences.getBoolean("default_squeeze_punct", defaults.layout.squeezePunct),
                 latinGap = preferences.getBoolean("default_latin_gap", defaults.layout.latinGap),
                 koBreaks = enumValue("default_ko_breaks", KoreanLineBreaks.entries, defaults.layout.koBreaks),
                 koIndent = enumValue("default_ko_indent", KoreanParagraphIndent.entries, defaults.layout.koIndent),
+                lineSpacing = lineSpacing,
+                paragraphSpacing = paragraphSpacing,
+                marginH = marginH,
+                marginV = marginV,
+                maxLineWidthDp = maxLineW,
+                visualNovel = preferences.getBoolean("default_visual_novel", false),
             ),
             enumValue("default_theme", ReaderTheme.entries, defaults.theme),
-            preferences.getString("default_paper", defaults.paper) ?: defaults.paper,
-            preferences.getString("default_ink", defaults.ink) ?: defaults.ink,
+            paper,
+            ink,
+            customColors,
         )
     }
 
@@ -261,24 +533,42 @@ internal class ReaderDefaultsStore(context: Context) {
         }
     }
 
-    fun saveTypography(font: ReaderFont, fontSize: Float, spacing: ReaderSpacing, margins: ReaderMargins) {
+    fun saveTypography(
+        font: ReaderFont,
+        fontSize: Float,
+        spacing: ReaderSpacing,
+        margins: ReaderMargins,
+        lineSpacing: Float = spacing.lines,
+        paragraphSpacing: Float = spacing.paragraphs,
+        marginH: Int = margins.horizontal,
+        marginV: Int = margins.vertical,
+    ) {
         preferences.edit {
             putString("default_font", font.name)
             putFloat("default_font_size", fontSize.coerceIn(16f, 35f))
             putString("default_spacing", spacing.name)
             putString("default_margins", margins.name)
+            putFloat("default_line_spacing", lineSpacing.coerceIn(1.2f, 2.6f))
+            putFloat("default_paragraph_spacing", if (paragraphSpacing < 0f) -1f else paragraphSpacing.coerceIn(0f, 2.0f))
+            putInt("default_margin_h", marginH.coerceIn(4, 64))
+            putInt("default_margin_v", marginV.coerceIn(4, 48))
         }
     }
 
     fun saveLayout(layout: ReaderLayout) {
         saveDirection(layout.vertical, layout.spread, layout.continuousScroll)
-        saveTypography(layout.font, layout.fontSize, layout.spacing, layout.margins)
+        saveTypography(
+            layout.font, layout.fontSize, layout.spacing, layout.margins,
+            layout.lineSpacing, layout.paragraphSpacing, layout.marginH, layout.marginV,
+        )
         preferences.edit {
             putBoolean("default_ruby", layout.showRuby)
             putBoolean("default_squeeze_punct", layout.squeezePunct)
             putBoolean("default_latin_gap", layout.latinGap)
             putString("default_ko_breaks", layout.koBreaks.name)
             putString("default_ko_indent", layout.koIndent.name)
+            putInt("default_max_line_width", layout.effectiveMaxLineWidthDp)
+            putBoolean("default_visual_novel", layout.visualNovel)
         }
     }
 
@@ -289,15 +579,22 @@ internal class ReaderDefaultsStore(context: Context) {
             ReaderTheme.Custom -> desktopThemeId()?.takeIf { ReaderTheme.byId(it) == null }
             else -> display.theme.id
         }
-        saveTheme(display.theme, display.paper, display.ink, themeId)
+        saveTheme(display.theme, display.paper, display.ink, themeId, display.customColors)
     }
 
-    fun saveTheme(theme: ReaderTheme, paper: String, ink: String, desktopThemeId: String?) {
+    fun saveTheme(
+        theme: ReaderTheme,
+        paper: String,
+        ink: String,
+        desktopThemeId: String?,
+        customColors: CustomReaderColors? = null,
+    ) {
         preferences.edit {
             putString("default_theme", theme.name)
             putString("default_paper", paper)
             putString("default_ink", ink)
             if (desktopThemeId == null) remove("default_theme_id") else putString("default_theme_id", desktopThemeId)
+            if (customColors == null) remove("default_custom_colors") else putString("default_custom_colors", customColors.toJson().toString())
         }
     }
 }
@@ -314,6 +611,27 @@ internal class ReaderDisplayStore(context: Context, id: String) {
             val saved = preferences.getString(key, null)
             return values.firstOrNull { it.name == saved } ?: default
         }
+        val spacing = enumValue("spacing", ReaderSpacing.entries, defaults.layout.spacing)
+        val margins = enumValue("margins", ReaderMargins.entries, defaults.layout.margins)
+        val lineSpacing = if (preferences.contains("line_spacing")) {
+            preferences.getFloat("line_spacing", defaults.layout.lineSpacing).coerceIn(1.2f, 2.6f)
+        } else if (preferences.contains("spacing")) spacing.lines else defaults.layout.lineSpacing
+        val paragraphSpacing = if (preferences.contains("paragraph_spacing")) {
+            val raw = preferences.getFloat("paragraph_spacing", defaults.layout.paragraphSpacing)
+            if (raw < 0f) -1f else raw.coerceIn(0f, 2.0f)
+        } else if (preferences.contains("spacing")) spacing.paragraphs else defaults.layout.paragraphSpacing
+        val marginH = if (preferences.contains("margin_h")) {
+            preferences.getInt("margin_h", defaults.layout.marginH).coerceIn(4, 64)
+        } else if (preferences.contains("margins")) margins.horizontal else defaults.layout.marginH
+        val marginV = if (preferences.contains("margin_v")) {
+            preferences.getInt("margin_v", defaults.layout.marginV).coerceIn(4, 48)
+        } else if (preferences.contains("margins")) margins.vertical else defaults.layout.marginV
+        val maxLineW = if (preferences.contains("max_line_width")) {
+            preferences.getInt("max_line_width", 0).let { if (it <= 0) 0 else it.coerceIn(360, 960) }
+        } else defaults.layout.maxLineWidthDp
+        val customColors = preferences.getString("custom_colors", null)?.let { raw ->
+            runCatching { CustomReaderColors.fromJson(JSONObject(raw)) }.getOrNull()
+        } ?: defaults.customColors
         return ReaderDisplay(
             ReaderLayout(
                 fontSize = preferences.getFloat("font_size", defaults.layout.fontSize).coerceIn(16f, 35f),
@@ -321,17 +639,24 @@ internal class ReaderDisplayStore(context: Context, id: String) {
                 spread = preferences.getBoolean("spread", defaults.layout.spread),
                 showRuby = preferences.getBoolean("ruby", defaults.layout.showRuby),
                 font = enumValue("font", ReaderFont.entries, defaults.layout.font),
-                spacing = enumValue("spacing", ReaderSpacing.entries, defaults.layout.spacing),
-                margins = enumValue("margins", ReaderMargins.entries, defaults.layout.margins),
+                spacing = spacing,
+                margins = margins,
                 continuousScroll = preferences.getBoolean("continuous_scroll", defaults.layout.continuousScroll),
                 squeezePunct = preferences.getBoolean("squeeze_punct", defaults.layout.squeezePunct),
                 latinGap = preferences.getBoolean("latin_gap", defaults.layout.latinGap),
                 koBreaks = enumValue("ko_breaks", KoreanLineBreaks.entries, defaults.layout.koBreaks),
                 koIndent = enumValue("ko_indent", KoreanParagraphIndent.entries, defaults.layout.koIndent),
+                lineSpacing = lineSpacing,
+                paragraphSpacing = paragraphSpacing,
+                marginH = marginH,
+                marginV = marginV,
+                maxLineWidthDp = maxLineW,
+                visualNovel = preferences.getBoolean("visual_novel", defaults.layout.visualNovel),
             ),
             enumValue("theme", ReaderTheme.entries, defaults.theme),
             preferences.getString("paper", defaults.paper) ?: defaults.paper,
             preferences.getString("ink", defaults.ink) ?: defaults.ink,
+            customColors,
         )
     }
 
@@ -343,20 +668,34 @@ internal class ReaderDisplayStore(context: Context, id: String) {
         }
     }
 
-    fun applyTypography(font: ReaderFont, fontSize: Float, spacing: ReaderSpacing, margins: ReaderMargins) {
+    fun applyTypography(
+        font: ReaderFont,
+        fontSize: Float,
+        spacing: ReaderSpacing,
+        margins: ReaderMargins,
+        lineSpacing: Float = spacing.lines,
+        paragraphSpacing: Float = spacing.paragraphs,
+        marginH: Int = margins.horizontal,
+        marginV: Int = margins.vertical,
+    ) {
         preferences.edit {
             putString("font", font.name)
             putFloat("font_size", fontSize.coerceIn(16f, 35f))
             putString("spacing", spacing.name)
             putString("margins", margins.name)
+            putFloat("line_spacing", lineSpacing.coerceIn(1.2f, 2.6f))
+            putFloat("paragraph_spacing", if (paragraphSpacing < 0f) -1f else paragraphSpacing.coerceIn(0f, 2.0f))
+            putInt("margin_h", marginH.coerceIn(4, 64))
+            putInt("margin_v", marginV.coerceIn(4, 48))
         }
     }
 
-    fun applyTheme(theme: ReaderTheme, paper: String, ink: String) {
+    fun applyTheme(theme: ReaderTheme, paper: String, ink: String, customColors: CustomReaderColors? = null) {
         preferences.edit {
             putString("theme", theme.name)
             putString("paper", paper)
             putString("ink", ink)
+            if (customColors == null) remove("custom_colors") else putString("custom_colors", customColors.toJson().toString())
         }
     }
 
@@ -366,10 +705,16 @@ internal class ReaderDisplayStore(context: Context, id: String) {
             putBoolean("vertical", display.layout.vertical)
             putBoolean("spread", display.layout.spread)
             putBoolean("continuous_scroll", display.layout.continuousScroll)
+            putBoolean("visual_novel", display.layout.visualNovel)
             putBoolean("ruby", display.layout.showRuby)
             putString("font", display.layout.font.name)
             putString("spacing", display.layout.spacing.name)
             putString("margins", display.layout.margins.name)
+            putFloat("line_spacing", display.layout.effectiveLineSpacing)
+            putFloat("paragraph_spacing", if (display.layout.bookDefaultParagraphSpacing) -1f else display.layout.effectiveParagraphSpacing)
+            putInt("margin_h", display.layout.effectiveMarginH)
+            putInt("margin_v", display.layout.effectiveMarginV)
+            putInt("max_line_width", display.layout.effectiveMaxLineWidthDp)
             putBoolean("squeeze_punct", display.layout.squeezePunct)
             putBoolean("latin_gap", display.layout.latinGap)
             putString("ko_breaks", display.layout.koBreaks.name)
@@ -377,6 +722,7 @@ internal class ReaderDisplayStore(context: Context, id: String) {
             putString("theme", display.theme.name)
             putString("paper", display.paper)
             putString("ink", display.ink)
+            if (display.customColors == null) remove("custom_colors") else putString("custom_colors", display.customColors.toJson().toString())
         }
         globalDefaults.saveLayout(display.layout)
         globalDefaults.saveTheme(display)
@@ -387,6 +733,7 @@ internal fun ReaderTheme.palette(
     app: YeduPalette,
     custom: String = "#F6EEE3",
     ink: String = "#302723",
+    customColors: CustomReaderColors? = null,
 ): YeduPalette {
     colors?.let { c ->
         // Desktop roles onto the reader's: secondary text (ruby, muted lines) is `subtle`,
@@ -401,6 +748,7 @@ internal fun ReaderTheme.palette(
     }
     return when (this) {
         ReaderTheme.Custom -> {
+            if (customColors != null) return customColors.toPalette(app)
             val paper = parsePageColor(custom) ?: app.base
             val text = parsePageColor(ink) ?: app.text
             app.copy(
@@ -422,7 +770,12 @@ internal fun parsePageColor(value: String): Color? {
     return Color(0xFF000000.toInt() or text.removePrefix("#").toInt(16))
 }
 
-internal data class SavedReaderTheme(val name: String, val paper: String, val ink: String)
+internal data class SavedReaderTheme(
+    val name: String,
+    val paper: String,
+    val ink: String,
+    val colors: CustomReaderColors = CustomReaderColors.fromPaperInk(paper, ink),
+)
 
 /** Presets are device-local. A book keeps its copied colours if a preset is removed. */
 internal class ReaderThemeStore(context: Context) {
@@ -438,9 +791,13 @@ internal class ReaderThemeStore(context: Context) {
         return buildList {
             for (index in 0 until rows.length()) {
                 val row = rows.optJSONObject(index) ?: continue
-                val theme = SavedReaderTheme(row.optString("name"), row.optString("paper"), row.optString("ink"))
-                if (theme.name.isNotBlank() && parsePageColor(theme.paper) != null && parsePageColor(theme.ink) != null) {
-                    add(theme)
+                val name = row.optString("name")
+                val paper = row.optString("paper").ifBlank { row.optString("page") }
+                val ink = row.optString("ink")
+                if (name.isNotBlank() && parsePageColor(paper) != null && parsePageColor(ink) != null) {
+                    val colors = CustomReaderColors.fromJson(row.optJSONObject("colors") ?: row)
+                        ?: CustomReaderColors.fromPaperInk(paper, ink)
+                    add(SavedReaderTheme(name, paper, ink, colors))
                 }
             }
         }
@@ -448,8 +805,13 @@ internal class ReaderThemeStore(context: Context) {
 
     fun save(theme: SavedReaderTheme): List<SavedReaderTheme> = synchronized(ReaderThemeStore::class.java) {
         val themes = all().toMutableList()
-        val clean = SavedReaderTheme(theme.name.trim(), theme.paper.trim(), theme.ink.trim())
-        if (clean.name.isEmpty() || parsePageColor(clean.paper) == null || parsePageColor(clean.ink) == null) {
+        val clean = SavedReaderTheme(
+            name = theme.name.trim(),
+            paper = theme.colors.page.trim(),
+            ink = theme.colors.ink.trim(),
+            colors = theme.colors,
+        )
+        if (clean.name.isEmpty() || !clean.colors.valid()) {
             return@synchronized themes
         }
         val at = themes.indexOfFirst { it.name.equals(clean.name, ignoreCase = true) }
@@ -464,7 +826,13 @@ internal class ReaderThemeStore(context: Context) {
     private fun store(themes: List<SavedReaderTheme>): List<SavedReaderTheme> {
         val rows = JSONArray()
         for (theme in themes) {
-            rows.put(JSONObject().put("name", theme.name).put("paper", theme.paper).put("ink", theme.ink))
+            rows.put(
+                JSONObject()
+                    .put("name", theme.name)
+                    .put("paper", theme.paper)
+                    .put("ink", theme.ink)
+                    .put("colors", theme.colors.toJson()),
+            )
         }
         preferences.edit { putString("custom_themes", rows.toString()) }
         return themes
@@ -484,9 +852,12 @@ internal fun ReadingAppearancePanel(
     /** The open book's language; null in Settings (fonts for Chinese books first). */
     language: BookLanguage? = null,
     onFonts: () -> Unit = {},
+    onVnSettings: (() -> Unit)? = null,
 ) {
+    val p = LocalYedu.current
     SectionHeading(title)
-    val size = remember { SliderState(layout.fontSize, steps = 18, trackRange = 16f..35f) }
+    var showFineLayout by rememberSaveable { mutableStateOf(false) }
+    val size = remember(layout.fontSize) { SliderState(layout.fontSize, steps = 18, trackRange = 16f..35f) }
     Text("Text size · ${size.value.toInt()}", style = MaterialTheme.typography.labelLarge)
     Slider(
         state = size,
@@ -494,10 +865,30 @@ internal fun ReadingAppearancePanel(
         onValueChangeFinished = { onLayout(layout.copy(fontSize = size.value)) },
     )
     FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        // One three-way choice: vertical text is paged, scrolling is horizontal only.
-        FilterChip(!layout.continuousScroll && !layout.vertical, { onLayout(layout.copy(continuousScroll = false, vertical = false)) }, { Text("Pages") })
-        FilterChip(layout.continuousScroll, { onLayout(layout.copy(continuousScroll = true, vertical = false)) }, { Text("Scroll") })
-        FilterChip(layout.vertical, { onLayout(layout.copy(vertical = true, continuousScroll = false)) }, { Text("Vertical") })
+        // First-class reading modes: Pages, Scroll, Vertical, Visual Novel.
+        FilterChip(
+            selected = !layout.continuousScroll && !layout.vertical && !layout.visualNovel,
+            onClick = { onLayout(layout.copy(continuousScroll = false, vertical = false, visualNovel = false)) },
+            label = { Text("Pages") },
+        )
+        FilterChip(
+            selected = layout.continuousScroll && !layout.visualNovel,
+            onClick = { onLayout(layout.copy(continuousScroll = true, vertical = false, visualNovel = false)) },
+            label = { Text("Scroll") },
+        )
+        FilterChip(
+            selected = layout.vertical && !layout.visualNovel,
+            onClick = { onLayout(layout.copy(vertical = true, continuousScroll = false, visualNovel = false)) },
+            label = { Text("Vertical") },
+        )
+        FilterChip(
+            selected = layout.visualNovel,
+            onClick = { onLayout(layout.copy(visualNovel = true, continuousScroll = false)) },
+            label = { Text("Visual Novel") },
+        )
+    }
+    if (layout.visualNovel && onVnSettings != null) {
+        ActionRow("Visual Novel options", if (layout.vertical) "Vertical cards" else "Horizontal cards", Glyph.Layout, onClick = onVnSettings)
     }
     ActionRow("Font", readerFontLabel(layout.font, language), Glyph.Layout, onClick = onFonts)
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -505,22 +896,100 @@ internal fun ReadingAppearancePanel(
             label = "Spacing",
             options = ReaderSpacing.entries.map { it.title },
             selected = layout.spacing.title,
-            onSelect = { label -> onLayout(layout.copy(spacing = ReaderSpacing.entries.first { it.title == label })) },
+            onSelect = { label ->
+                val preset = ReaderSpacing.entries.first { it.title == label }
+                onLayout(layout.copy(spacing = preset, lineSpacing = preset.lines, paragraphSpacing = preset.paragraphs))
+            },
             modifier = Modifier.weight(1f),
         )
         YeduDropdown(
             label = "Margins",
             options = ReaderMargins.entries.map { it.title },
             selected = layout.margins.title,
-            onSelect = { label -> onLayout(layout.copy(margins = ReaderMargins.entries.first { it.title == label })) },
+            onSelect = { label ->
+                val preset = ReaderMargins.entries.first { it.title == label }
+                onLayout(layout.copy(margins = preset, marginH = preset.horizontal, marginV = preset.vertical))
+            },
             modifier = Modifier.weight(1f),
         )
+    }
+    TextButton(onClick = { showFineLayout = !showFineLayout }) {
+        Text(
+            if (showFineLayout) "Hide fine layout sliders"
+            else "Fine-tune spacing, margins & line width (${"%.2f".format(layout.effectiveLineSpacing)}× · ${layout.effectiveMarginH} dp)",
+        )
+    }
+    if (showFineLayout) {
+        Column(
+            Modifier.fillMaxWidth().background(p.crust, RoundedCornerShape(12.dp)).padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            var lineDraft by remember(layout.effectiveLineSpacing) { mutableStateOf(layout.effectiveLineSpacing) }
+            Text("Line spacing · ${"%.2f".format(lineDraft)}×", style = MaterialTheme.typography.labelMedium)
+            Slider(
+                value = lineDraft,
+                onValueChange = { lineDraft = (kotlin.math.round(it * 20f) / 20f).coerceIn(1.2f, 2.6f) },
+                onValueChangeFinished = { onLayout(layout.copy(lineSpacing = lineDraft)) },
+                valueRange = 1.2f..2.6f,
+            )
+
+            ReaderSwitch(
+                "Use book's paragraph spacing",
+                layout.bookDefaultParagraphSpacing,
+                { useBook ->
+                    onLayout(layout.copy(paragraphSpacing = if (useBook) -1f else layout.spacing.paragraphs))
+                },
+            )
+            if (!layout.bookDefaultParagraphSpacing) {
+                var paraDraft by remember(layout.effectiveParagraphSpacing) { mutableStateOf(layout.effectiveParagraphSpacing) }
+                Text("Paragraph spacing · ${"%.2f".format(paraDraft)} em", style = MaterialTheme.typography.labelMedium)
+                Slider(
+                    value = paraDraft,
+                    onValueChange = { paraDraft = (kotlin.math.round(it * 20f) / 20f).coerceIn(0f, 2.0f) },
+                    onValueChangeFinished = { onLayout(layout.copy(paragraphSpacing = paraDraft)) },
+                    valueRange = 0f..2.0f,
+                )
+            }
+
+            var mhDraft by remember(layout.effectiveMarginH) { mutableStateOf(layout.effectiveMarginH.toFloat()) }
+            Text("Side margins · ${mhDraft.toInt()} dp", style = MaterialTheme.typography.labelMedium)
+            Slider(
+                value = mhDraft,
+                onValueChange = { mhDraft = kotlin.math.round(it).coerceIn(4f, 64f) },
+                onValueChangeFinished = { onLayout(layout.copy(marginH = mhDraft.toInt())) },
+                valueRange = 4f..64f,
+            )
+
+            var mvDraft by remember(layout.effectiveMarginV) { mutableStateOf(layout.effectiveMarginV.toFloat()) }
+            Text("Top & bottom margins · ${mvDraft.toInt()} dp", style = MaterialTheme.typography.labelMedium)
+            Slider(
+                value = mvDraft,
+                onValueChange = { mvDraft = kotlin.math.round(it).coerceIn(4f, 48f) },
+                onValueChangeFinished = { onLayout(layout.copy(marginV = mvDraft.toInt())) },
+                valueRange = 4f..48f,
+            )
+
+            var maxWDraft by remember(layout.effectiveMaxLineWidthDp) {
+                mutableStateOf(if (layout.effectiveMaxLineWidthDp == 0) 320f else layout.effectiveMaxLineWidthDp.toFloat())
+            }
+            val maxWLabel = if (maxWDraft <= 340f) "Auto (screen width)" else "${maxWDraft.toInt()} dp"
+            Text("Maximum line width · $maxWLabel", style = MaterialTheme.typography.labelMedium)
+            Slider(
+                value = maxWDraft,
+                onValueChange = { maxWDraft = (kotlin.math.round(it / 20f) * 20f).coerceIn(320f, 960f) },
+                onValueChangeFinished = {
+                    val v = if (maxWDraft <= 340f) 0 else maxWDraft.toInt()
+                    onLayout(layout.copy(maxLineWidthDp = v))
+                },
+                valueRange = 320f..960f,
+            )
+        }
     }
     ReaderSwitch(
         "Two pages on wide screens",
         layout.spread,
         { onLayout(layout.copy(spread = it)) },
-        enabled = !layout.vertical && !layout.continuousScroll,
+        enabled = !layout.vertical && !layout.continuousScroll && !layout.visualNovel,
     )
     ReaderSwitch("Show pronunciation guides", layout.showRuby, { onLayout(layout.copy(showRuby = it)) })
     ReaderSwitch(
@@ -570,40 +1039,130 @@ internal fun ReaderThemePanel(
     onBack: () -> Unit,
     /** The app's own palette, for Follow app's swatch (the reader may provide its theme's). */
     app: YeduPalette = LocalYedu.current,
+    customColors: CustomReaderColors? = null,
+    onCustomColors: ((CustomReaderColors) -> Unit)? = null,
 ) {
     val context = LocalContext.current
     val store = remember(context) { ReaderThemeStore(context) }
     var saved by remember(store) { mutableStateOf(store.all()) }
-    var paper by rememberSaveable { mutableStateOf(pageColor) }
-    var ink by rememberSaveable { mutableStateOf(textColor) }
+    var draft by remember(pageColor, textColor, customColors) {
+        mutableStateOf(customColors ?: CustomReaderColors.fromPaperInk(pageColor, textColor))
+    }
     var themeName by rememberSaveable { mutableStateOf("") }
+    var activeGroup by rememberSaveable { mutableStateOf(0) } // 0=Surface & Text, 1=Accents, 2=Word marks
+    var editingRole by rememberSaveable { mutableStateOf<String?>(null) }
+
     SectionHeading("Page colours", "Back", onBack)
     val swatch: @Composable RowScope.(ReaderTheme) -> Unit = { theme ->
-        ThemeSwatch(theme, selected == theme, theme.palette(app, paper, ink)) { onTheme(theme) }
+        ThemeSwatch(theme, selected == theme, theme.palette(app, draft.page, draft.ink, draft)) { onTheme(theme) }
     }
     ThemeGrid(listOf(ReaderTheme.FollowApp, ReaderTheme.Custom), swatch)
     Text("Light", style = MaterialTheme.typography.labelLarge, color = LocalYedu.current.muted)
     ThemeGrid(ReaderTheme.builtIn.filterNot { it.dark }, swatch)
     Text("Dark", style = MaterialTheme.typography.labelLarge, color = LocalYedu.current.muted)
     ThemeGrid(ReaderTheme.builtIn.filter { it.dark }, swatch)
-    val palette = selected.palette(app, paper, ink)
-    Column(Modifier.fillMaxWidth().background(palette.base, RoundedCornerShape(12.dp)).padding(18.dp)) {
-        Text(sample, color = palette.text, style = MaterialTheme.typography.bodyLarge)
+
+    val palette = selected.palette(app, draft.page, draft.ink, draft)
+    // Rich multi-role preview showing page, desk, body text, accent link, lookup/read-aloud highlights & 5 word marks.
+    Column(
+        Modifier.fillMaxWidth().background(palette.crust, RoundedCornerShape(14.dp)).padding(8.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Column(
+            Modifier.fillMaxWidth().background(palette.base, RoundedCornerShape(10.dp)).padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Text(sample, color = palette.text, style = MaterialTheme.typography.bodyLarge)
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text("Subtle", color = palette.muted, style = MaterialTheme.typography.labelSmall)
+                Text("Link", color = palette.accent, style = MaterialTheme.typography.labelSmall)
+                Text(
+                    "Lookup", color = palette.text, style = MaterialTheme.typography.labelSmall,
+                    modifier = Modifier.background(palette.yellow.copy(alpha = 0.35f), RoundedCornerShape(4.dp)).padding(horizontal = 4.dp),
+                )
+                Text(
+                    "Read aloud", color = palette.text, style = MaterialTheme.typography.labelSmall,
+                    modifier = Modifier.background(palette.teal.copy(alpha = 0.28f), RoundedCornerShape(4.dp)).padding(horizontal = 4.dp),
+                )
+            }
+            val wordLabels = listOf("Unknown", "New", "Learning", "Young", "Mature")
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                wordLabels.forEachIndexed { idx, lbl ->
+                    val wc = palette.wordColors.getOrElse(idx) { palette.accent }
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Box(Modifier.size(8.dp).background(wc, CircleShape))
+                        Text(lbl, color = palette.muted, style = MaterialTheme.typography.labelSmall)
+                    }
+                }
+            }
+        }
     }
+
     if (selected == ReaderTheme.Custom) {
-        AnalysisSearch("Paper color (#RRGGBB)", paper, { paper = it })
-        AnalysisSearch("Text color (#RRGGBB)", ink, { ink = it })
-        val valid = parsePageColor(paper) != null && parsePageColor(ink) != null
+        YeduDropdown(
+            label = "Copy starting colours from",
+            options = ReaderTheme.builtIn.map { it.title },
+            selected = "Choose built-in theme…",
+            onSelect = { label ->
+                ReaderTheme.builtIn.firstOrNull { it.title == label }?.let { base ->
+                    draft = CustomReaderColors.fromBuiltIn(base)
+                }
+            },
+        )
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FilterChip(activeGroup == 0, { activeGroup = 0 }, { Text("Surface & text (7)") })
+            FilterChip(activeGroup == 1, { activeGroup = 1 }, { Text("Accents (5)") })
+            FilterChip(activeGroup == 2, { activeGroup = 2 }, { Text("Word marks (5)") })
+        }
+        val roles: List<Triple<String, String, (String) -> CustomReaderColors>> = when (activeGroup) {
+            0 -> listOf(
+                Triple("Page background", draft.page) { v -> draft.copy(page = v) },
+                Triple("Desk / outer margin", draft.desk) { v -> draft.copy(desk = v) },
+                Triple("Toolbar & panels", draft.bar) { v -> draft.copy(bar = v) },
+                Triple("Body ink", draft.ink) { v -> draft.copy(ink = v) },
+                Triple("UI text", draft.text) { v -> draft.copy(text = v) },
+                Triple("Secondary / ruby", draft.subtle) { v -> draft.copy(subtle = v) },
+                Triple("Muted / borders", draft.muted) { v -> draft.copy(muted = v) },
+            )
+            1 -> listOf(
+                Triple("Accent & links", draft.accent) { v -> draft.copy(accent = v) },
+                Triple("Lookup highlight", draft.yellow) { v -> draft.copy(yellow = v) },
+                Triple("Read aloud & saved", draft.cyan) { v -> draft.copy(cyan = v) },
+                Triple("Warning / red", draft.red) { v -> draft.copy(red = v) },
+                Triple("Search match / orange", draft.orange) { v -> draft.copy(orange = v) },
+            )
+            else -> listOf(
+                Triple("Unknown / not in Anki", draft.wordUnseen) { v -> draft.copy(wordUnseen = v) },
+                Triple("Anki New", draft.wordNew) { v -> draft.copy(wordNew = v) },
+                Triple("Anki Learning", draft.wordLearning) { v -> draft.copy(wordLearning = v) },
+                Triple("Anki Young", draft.wordYoung) { v -> draft.copy(wordYoung = v) },
+                Triple("Anki Mature", draft.wordMature) { v -> draft.copy(wordMature = v) },
+            )
+        }
+        for ((label, hex, update) in roles) {
+            CustomColorRoleRow(
+                label = label,
+                hex = hex,
+                expanded = editingRole == label,
+                onToggle = { editingRole = if (editingRole == label) null else label },
+                onChange = { draft = update(it) },
+            )
+        }
+        val valid = draft.valid()
         Button(
             enabled = valid,
-            onClick = { onColors(paper.trim(), ink.trim()) },
+            onClick = {
+                onCustomColors?.invoke(draft)
+                onColors(draft.page.trim(), draft.ink.trim())
+            },
         ) { Text("Apply colours") }
         AnalysisSearch("Theme name", themeName, { themeName = it })
         val existing = saved.firstOrNull { it.name.equals(themeName.trim(), ignoreCase = true) }
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Button(enabled = valid && themeName.isNotBlank(), onClick = {
-                saved = store.save(SavedReaderTheme(themeName, paper, ink))
-                onColors(paper.trim(), ink.trim())
+                saved = store.save(SavedReaderTheme(themeName, draft.page, draft.ink, draft))
+                onCustomColors?.invoke(draft)
+                onColors(draft.page.trim(), draft.ink.trim())
             }) { Text(if (existing == null) "Save theme" else "Update theme") }
             if (existing != null) {
                 TextButton(onClick = {
@@ -618,10 +1177,67 @@ internal fun ReaderThemePanel(
         for (preset in saved) {
             ActionRow(preset.name, "${preset.paper} · ${preset.ink}") {
                 themeName = preset.name
-                paper = preset.paper
-                ink = preset.ink
+                draft = preset.colors
+                onCustomColors?.invoke(preset.colors)
                 onColors(preset.paper, preset.ink)
             }
+        }
+    }
+}
+
+@Composable
+private fun CustomColorRoleRow(
+    label: String,
+    hex: String,
+    expanded: Boolean,
+    onToggle: () -> Unit,
+    onChange: (String) -> Unit,
+) {
+    val p = LocalYedu.current
+    val parsed = parsePageColor(hex)
+    Column(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp))
+            .border(1.dp, if (expanded) p.accent else p.border, RoundedCornerShape(10.dp))
+            .padding(horizontal = 12.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Row(
+            Modifier.fillMaxWidth().selectable(expanded, role = Role.Button, onClick = onToggle),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Box(
+                Modifier.size(22.dp).clip(CircleShape)
+                    .background(parsed ?: p.border)
+                    .border(1.dp, p.border, CircleShape),
+            )
+            Text(label, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+            Text(hex.uppercase(), color = if (parsed != null) p.muted else p.red, style = MaterialTheme.typography.labelSmall)
+        }
+        if (expanded) {
+            val rgb = parsed?.toArgb() ?: 0xFF888888.toInt()
+            var r = ((rgb ushr 16) and 0xFF).toFloat()
+            var g = ((rgb ushr 8) and 0xFF).toFloat()
+            var b = (rgb and 0xFF).toFloat()
+            fun emit() {
+                onChange("#%02x%02x%02x".format(r.toInt().coerceIn(0, 255), g.toInt().coerceIn(0, 255), b.toInt().coerceIn(0, 255)))
+            }
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("R", style = MaterialTheme.typography.labelSmall, color = p.muted)
+                Slider(r, { r = it; emit() }, valueRange = 0f..255f, modifier = Modifier.weight(1f))
+                Text(r.toInt().toString(), style = MaterialTheme.typography.labelSmall, color = p.muted)
+            }
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("G", style = MaterialTheme.typography.labelSmall, color = p.muted)
+                Slider(g, { g = it; emit() }, valueRange = 0f..255f, modifier = Modifier.weight(1f))
+                Text(g.toInt().toString(), style = MaterialTheme.typography.labelSmall, color = p.muted)
+            }
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("B", style = MaterialTheme.typography.labelSmall, color = p.muted)
+                Slider(b, { b = it; emit() }, valueRange = 0f..255f, modifier = Modifier.weight(1f))
+                Text(b.toInt().toString(), style = MaterialTheme.typography.labelSmall, color = p.muted)
+            }
+            AnalysisSearch("Hex (#RRGGBB)", hex, onChange)
         }
     }
 }
