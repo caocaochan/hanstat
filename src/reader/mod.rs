@@ -401,6 +401,7 @@ pub(crate) fn portable_settings(
         theme,
         dictionaries: None,
         vocabulary: None,
+        ..Default::default()
     }
 }
 

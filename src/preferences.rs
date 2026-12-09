@@ -723,7 +723,14 @@ impl App {
     fn system_preferences(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         let now_t = ui.input(|i| i.time);
         ui.strong("System");
-        if ui.button("Sync with Android…").clicked() {
+        let open_pair = if let Some(mut lan_mgr) = self.android_lan_manager.take() {
+            let clicked = lan_mgr.settings_ui(ui, self, ctx);
+            self.android_lan_manager = Some(lan_mgr);
+            clicked
+        } else {
+            false
+        };
+        if open_pair {
             if crate::android_sync_preview::enabled() {
                 crate::android_sync_preview::open(ctx);
             } else {

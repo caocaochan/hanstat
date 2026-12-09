@@ -1,6 +1,7 @@
 package io.github.caocaochan.hanstat
 
 import android.content.ActivityNotFoundException
+import android.content.res.Configuration
 import android.os.Bundle
 import android.view.KeyEvent
 import android.view.Window
@@ -68,6 +69,17 @@ import io.github.caocaochan.hanstat.readerbridge.SourcePosition
 internal class MainActivity : ComponentActivity() {
     private val readerKeyInput = ReaderKeyInput()
     private val offlineLibrary by viewModels<OfflineLibraryModel>()
+
+    override fun onStart() {
+        super.onStart()
+        val night = (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
+        offlineLibrary.lan.onAppForeground(night)
+    }
+
+    override fun onStop() {
+        offlineLibrary.lan.onAppBackground()
+        super.onStop()
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)

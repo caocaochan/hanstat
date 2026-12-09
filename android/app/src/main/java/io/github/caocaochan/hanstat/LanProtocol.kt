@@ -3,10 +3,14 @@ package io.github.caocaochan.hanstat
 import android.net.Uri
 import io.github.caocaochan.hanstat.readerbridge.SourcePosition
 import java.io.IOException
+import javax.crypto.Mac
+import javax.crypto.spec.SecretKeySpec
 import org.json.JSONArray
 import org.json.JSONObject
 
 internal const val LanVersion = 1
+internal const val LanDefaultPersistentPort = 41835
+internal const val LanMdnsServiceType = "_yedu._tcp."
 internal const val MaxLanFrame = 8 * 1024 * 1024
 internal const val MaxLanBooks = 500
 internal const val MaxLanSavedItemsPerBook = 2_000
@@ -17,8 +21,24 @@ internal const val MaxLanVocabLists = 50
 internal const val MaxLanReadBooks = 5_000
 internal const val MaxLanReadWords = 500_000
 internal const val MaxLanLookups = 100_000
+internal const val MaxLanCustomColumns = 64
+internal const val MaxLanCustomColumnBooks = 5_000
 private val Digest = Regex("[0-9a-f]{64}")
 private val HexColor = Regex("#[0-9a-fA-F]{6}")
+
+internal fun lanPersistentAuthMessage(
+    action: String,
+    peerId: String,
+    desktopId: String,
+    timestamp: Long,
+    nonce: String,
+): String = "yedu-lan-v$LanVersion|$action|$peerId|$desktopId|$timestamp|$nonce"
+
+internal fun hmacSha256Hex(secret: String, message: String): String {
+    val mac = Mac.getInstance("HmacSHA256")
+    mac.init(SecretKeySpec(secret.toByteArray(Charsets.UTF_8), "HmacSHA256"))
+    return mac.doFinal(message.toByteArray(Charsets.UTF_8)).toHexString()
+}
 
 internal class LanCode(val host: String, val port: Int, val pin: ByteArray, val token: String) {
     companion object {
@@ -268,6 +288,8 @@ internal data class LanSyncSession(
     val listenSecs: Int = 0,
     val listenChars: Long = 0,
     val pageTurns: Int = 0,
+    val audioSecsMs: Long = 0L,
+    val audioChars: Long = 0L,
 ) {
     fun json(): JSONObject = JSONObject()
         .put("id", id)
@@ -282,7 +304,132 @@ internal data class LanSyncSession(
         .put("listen_secs", listenSecs)
         .put("listen_chars", listenChars)
         .put("page_turns", pageTurns)
+        .put("audio_secs_ms", audioSecsMs)
+        .put("audio_chars", audioChars)
 }
+
+internal data class LanTrackerSettings(
+    val dailyGoalMinutes: Int = 25,
+    val dailyGoalChars: Int = 0,
+    val idleMinutes: Int = 3,
+    val dayStartHour: Int = 4,
+    val autoStart: Boolean = true,
+    val goalListening: Boolean = false,
+    val speedAudio: Boolean = false,
+) {
+    fun json(): JSONObject = JSONObject()
+        .put("daily_goal_minutes", dailyGoalMinutes)
+        .put("daily_goal_chars", dailyGoalChars)
+        .put("idle_minutes", idleMinutes)
+        .put("day_start_hour", dayStartHour)
+        .put("auto_start", autoStart)
+        .put("goal_listening", goalListening)
+        .put("speed_audio", speedAudio)
+}
+
+internal data class LanCustomColumnDef(
+    val id: String,
+    val name: String,
+    /** One of: "text", "number", "bool", "rating", "date". */
+    val kind: String,
+) {
+    fun json(): JSONObject = JSONObject()
+        .put("id", id)
+        .put("name", name)
+        .put("kind", kind)
+}
+
+internal data class LanCustomColumnsSync(
+    val columns: List<LanCustomColumnDef> = emptyList(),
+    val values: Map<String, Map<String, String>> = emptyMap(),
+) {
+    val any: Boolean get() = columns.isNotEmpty() || values.isNotEmpty()
+
+    fun json(): JSONObject = JSONObject()
+        .put("columns", JSONArray(columns.map(LanCustomColumnDef::json)))
+        .put("values", JSONObject().apply {
+            values.forEach { (bookId, row) ->
+                put(bookId, JSONObject().apply {
+                    row.forEach { (colId, v) -> put(colId, v) }
+                })
+            }
+        })
+}
+
+internal data class LanPeerSyncPrefs(
+    val bookFiles: Boolean = false,
+    val places: Boolean = true,
+    val shelf: Boolean = true,
+    val savedItems: Boolean = true,
+    val sessions: Boolean = true,
+    val vocabulary: Boolean = true,
+    val direction: Boolean = true,
+    val typography: Boolean = true,
+    val theme: Boolean = false,
+    val dictOrder: Boolean = true,
+    val dictEnabled: Boolean = false,
+    val tracker: Boolean = true,
+    val customColumns: Boolean = true,
+    val skipHapax: Boolean = true,
+) {
+    fun settingsChoice(): LanSettingsChoice = LanSettingsChoice(
+        direction = direction,
+        typography = typography,
+        theme = theme,
+        dictOrder = dictOrder,
+        dictEnabled = dictEnabled,
+        vocabulary = vocabulary,
+        tracker = tracker,
+        customColumns = customColumns,
+        skipHapax = skipHapax,
+    )
+
+    fun json(): JSONObject = JSONObject()
+        .put("book_files", bookFiles)
+        .put("places", places)
+        .put("shelf", shelf)
+        .put("saved_items", savedItems)
+        .put("sessions", sessions)
+        .put("vocabulary", vocabulary)
+        .put("direction", direction)
+        .put("typography", typography)
+        .put("theme", theme)
+        .put("dict_order", dictOrder)
+        .put("dict_enabled", dictEnabled)
+        .put("tracker", tracker)
+        .put("custom_columns", customColumns)
+        .put("skip_hapax", skipHapax)
+
+    companion object {
+        fun fromJson(obj: JSONObject?): LanPeerSyncPrefs {
+            if (obj == null) return LanPeerSyncPrefs()
+            return LanPeerSyncPrefs(
+                bookFiles = obj.optBoolean("book_files", false),
+                places = obj.optBoolean("places", true),
+                shelf = obj.optBoolean("shelf", true),
+                savedItems = obj.optBoolean("saved_items", true),
+                sessions = obj.optBoolean("sessions", true),
+                vocabulary = obj.optBoolean("vocabulary", true),
+                direction = obj.optBoolean("direction", true),
+                typography = obj.optBoolean("typography", true),
+                theme = obj.optBoolean("theme", false),
+                dictOrder = obj.optBoolean("dict_order", true),
+                dictEnabled = obj.optBoolean("dict_enabled", false),
+                tracker = obj.optBoolean("tracker", true),
+                customColumns = obj.optBoolean("custom_columns", true),
+                skipHapax = obj.optBoolean("skip_hapax", true),
+            )
+        }
+    }
+}
+
+internal data class LanPairingGrant(
+    val desktopId: String,
+    val desktopName: String,
+    val certPin: String,
+    val secret: String,
+    val persistentPort: Int,
+)
 
 internal data class LanPortableSettings(
     val direction: LanDirectionSettings? = null,
@@ -290,8 +437,14 @@ internal data class LanPortableSettings(
     val theme: LanThemeSettings? = null,
     val dictionaries: LanDictionaryConfig? = null,
     val vocabulary: LanVocabularyConfig? = null,
+    val tracker: LanTrackerSettings? = null,
+    val customColumns: LanCustomColumnsSync? = null,
+    val skipHapax: Boolean? = null,
 ) {
-    val any get() = direction != null || typography != null || theme != null || dictionaries != null || vocabulary != null
+    val any
+        get() = direction != null || typography != null || theme != null ||
+            dictionaries != null || vocabulary != null || tracker != null ||
+            customColumns != null || skipHapax != null
 
     fun json(): JSONObject = JSONObject()
         .put("direction", direction?.json() ?: JSONObject.NULL)
@@ -299,6 +452,9 @@ internal data class LanPortableSettings(
         .put("theme", theme?.json() ?: JSONObject.NULL)
         .put("dictionaries", dictionaries?.json() ?: JSONObject.NULL)
         .put("vocabulary", vocabulary?.json() ?: JSONObject.NULL)
+        .put("tracker", tracker?.json() ?: JSONObject.NULL)
+        .put("custom_columns", customColumns?.json() ?: JSONObject.NULL)
+        .put("skip_hapax", skipHapax ?: JSONObject.NULL)
 }
 
 internal data class LanSettingsChoice(
@@ -308,14 +464,23 @@ internal data class LanSettingsChoice(
     val dictOrder: Boolean = false,
     val dictEnabled: Boolean = false,
     val vocabulary: Boolean = false,
+    val tracker: Boolean = false,
+    val customColumns: Boolean = false,
+    val skipHapax: Boolean = false,
 ) {
-    val any get() = direction || typography || theme || dictOrder || dictEnabled || vocabulary
-    val count get() = (if (direction) 1 else 0) + (if (typography) 1 else 0) + (if (theme) 1 else 0) +
-        (if (dictOrder || dictEnabled) 1 else 0) + (if (vocabulary) 1 else 0)
+    val any
+        get() = direction || typography || theme || dictOrder || dictEnabled ||
+            vocabulary || tracker || customColumns || skipHapax
+    val count
+        get() = (if (direction) 1 else 0) + (if (typography) 1 else 0) + (if (theme) 1 else 0) +
+            (if (dictOrder || dictEnabled) 1 else 0) + (if (vocabulary) 1 else 0) +
+            (if (tracker) 1 else 0) + (if (customColumns) 1 else 0) + (if (skipHapax) 1 else 0)
+
     fun within(allowed: LanSettingsChoice) =
         (!direction || allowed.direction) && (!typography || allowed.typography) && (!theme || allowed.theme) &&
             (!dictOrder || allowed.dictOrder) && (!dictEnabled || allowed.dictEnabled) &&
-            (!vocabulary || allowed.vocabulary)
+            (!vocabulary || allowed.vocabulary) && (!tracker || allowed.tracker) &&
+            (!customColumns || allowed.customColumns) && (!skipHapax || allowed.skipHapax)
 
     fun json(): JSONObject = JSONObject()
         .put("direction", direction)
@@ -324,12 +489,17 @@ internal data class LanSettingsChoice(
         .put("dict_order", dictOrder)
         .put("dict_enabled", dictEnabled)
         .put("vocabulary", vocabulary)
+        .put("tracker", tracker)
+        .put("custom_columns", customColumns)
+        .put("skip_hapax", skipHapax)
 }
 
 internal data class LanManifest(
     val offers: List<LanOffer>,
     val settings: LanPortableSettings = LanPortableSettings(),
     val sessions: List<LanSyncSession> = emptyList(),
+    val persistent: LanPairingGrant? = null,
+    val revoked: Boolean = false,
 )
 
 internal data class LanOffer(
@@ -406,11 +576,26 @@ internal data class LanReceipt(
         .put("sessions", sessions)
 }
 
-internal fun JSONObject.manifest(): LanManifest = LanManifest(
-    offers = offers(),
-    settings = optJSONObject("settings")?.readPortableSettings() ?: LanPortableSettings(),
-    sessions = optJSONArray("sessions")?.readSyncSessions().orEmpty(),
-)
+internal fun JSONObject.manifest(): LanManifest {
+    val revoked = optBoolean("revoked", false)
+    val persistent = optJSONObject("persistent")?.let { g ->
+        val desktopId = g.optString("desktop_id").trim()
+        val desktopName = g.optString("desktop_name").trim().ifEmpty { "Desktop" }
+        val certPin = g.optString("cert_pin").trim().lowercase()
+        val secret = g.optString("secret").trim().lowercase()
+        val port = g.optInt("persistent_port", LanDefaultPersistentPort)
+        if (desktopId.isNotEmpty() && Digest.matches(certPin) && Digest.matches(secret) && port in 1..65535) {
+            LanPairingGrant(desktopId, desktopName.take(80), certPin, secret, port)
+        } else null
+    }
+    return LanManifest(
+        offers = if (revoked && !has("offers")) emptyList() else offers(),
+        settings = optJSONObject("settings")?.readPortableSettings() ?: LanPortableSettings(),
+        sessions = optJSONArray("sessions")?.readSyncSessions().orEmpty(),
+        persistent = persistent,
+        revoked = revoked,
+    )
+}
 
 internal fun JSONObject.offers(): List<LanOffer> {
     val seen = hashSetOf<String>()
@@ -485,6 +670,9 @@ internal fun JSONObject.confirmedPlan(proposal: LanProposal): LanPlan {
         dictOrder = proposal.uploadSettings.dictionaries != null,
         dictEnabled = proposal.uploadSettings.dictionaries != null,
         vocabulary = proposal.uploadSettings.vocabulary != null,
+        tracker = proposal.uploadSettings.tracker != null,
+        customColumns = proposal.uploadSettings.customColumns != null,
+        skipHapax = proposal.uploadSettings.skipHapax != null,
     )
     val downloadSessions = optBoolean("download_sessions")
     val uploadSessions = optBoolean("upload_sessions")
@@ -556,6 +744,9 @@ private fun JSONObject.readSettingsChoice(): LanSettingsChoice = LanSettingsChoi
     dictOrder = optBoolean("dict_order"),
     dictEnabled = optBoolean("dict_enabled"),
     vocabulary = optBoolean("vocabulary"),
+    tracker = optBoolean("tracker"),
+    customColumns = optBoolean("custom_columns"),
+    skipHapax = optBoolean("skip_hapax"),
 )
 
 private fun JSONObject.readPortableSettings(): LanPortableSettings {
@@ -686,7 +877,57 @@ private fun JSONObject.readPortableSettings(): LanPortableSettings {
         if (total > MaxLanVocabWords) throw IOException("Too many vocabulary entries in sync payload.")
         cfg
     }
-    return LanPortableSettings(direction, typography, theme, dictionaries, vocabulary)
+    val tracker = optJSONObject("tracker")?.let { t ->
+        LanTrackerSettings(
+            dailyGoalMinutes = t.optInt("daily_goal_minutes", 25).coerceIn(0, 600),
+            dailyGoalChars = t.optInt("daily_goal_chars", 0).coerceIn(0, 200_000),
+            idleMinutes = t.optInt("idle_minutes", 3).coerceIn(1, 60),
+            dayStartHour = t.optInt("day_start_hour", 4).coerceIn(0, 23),
+            autoStart = t.optBoolean("auto_start", true),
+            goalListening = t.optBoolean("goal_listening", false),
+            speedAudio = t.optBoolean("speed_audio", false),
+        )
+    }
+    val customColumns = optJSONObject("custom_columns")?.let { cc ->
+        val colsArr = cc.optJSONArray("columns")
+        if ((colsArr?.length() ?: 0) > MaxLanCustomColumns) {
+            throw IOException("Too many custom columns in sync payload.")
+        }
+        val cols = if (colsArr != null) {
+            List(colsArr.length()) { i ->
+                val o = colsArr.getJSONObject(i)
+                LanCustomColumnDef(
+                    id = o.optString("id").trim().take(64),
+                    name = o.optString("name").trim().take(128),
+                    kind = o.optString("kind", "text").trim().lowercase(),
+                )
+            }.filter { it.id.isNotEmpty() && it.name.isNotEmpty() }
+        } else emptyList()
+        val valuesObj = cc.optJSONObject("values")
+        val values = LinkedHashMap<String, Map<String, String>>()
+        if (valuesObj != null) {
+            val bookKeys = valuesObj.keys()
+            while (bookKeys.hasNext()) {
+                if (values.size >= MaxLanCustomColumnBooks) break
+                val bookId = bookKeys.next()
+                if (!Digest.matches(bookId)) continue
+                val rowObj = valuesObj.optJSONObject(bookId) ?: continue
+                val row = LinkedHashMap<String, String>()
+                val colKeys = rowObj.keys()
+                while (colKeys.hasNext()) {
+                    val colId = colKeys.next()
+                    val v = rowObj.optString(colId).trim()
+                    if (colId.length <= 64 && v.isNotEmpty() && v.length <= 1024) row[colId] = v
+                }
+                if (row.isNotEmpty()) values[bookId] = row
+            }
+        }
+        LanCustomColumnsSync(cols, values).takeIf { it.any }
+    }
+    val skipHapax = if (isNull("skip_hapax") || !has("skip_hapax")) null else getBoolean("skip_hapax")
+    return LanPortableSettings(
+        direction, typography, theme, dictionaries, vocabulary, tracker, customColumns, skipHapax,
+    )
 }
 
 private fun JSONArray.readSavedItems(): List<LanSavedItem> {
@@ -725,15 +966,18 @@ private fun JSONArray.readSyncSessions(): List<LanSyncSession> {
         val listenSecs = row.optInt("listen_secs", 0)
         val listenChars = row.optLong("listen_chars", 0L)
         val pageTurns = row.optInt("page_turns", 0)
+        val audioSecsMs = row.optLong("audio_secs_ms", 0L).coerceAtLeast(0L)
+        val audioChars = row.optLong("audio_chars", 0L).coerceAtLeast(0L)
         if (id.isBlank() || id.encodeToByteArray().size > 64 || id.any(Char::isISOControl) ||
             !seen.add(id) || bookTitle.encodeToByteArray().size > 512 ||
             readSecs < 0 || readSecs > 86_400 * 7 || listenSecs < 0 || listenSecs > 86_400 * 7 ||
-            readChars < 0 || readChars > 50_000_000L || listenChars < 0 || listenChars > 50_000_000L) {
+            readChars < 0 || readChars > 50_000_000L || listenChars < 0 || listenChars > 50_000_000L ||
+            audioSecsMs > 86_400_000L * 7 || audioChars > 50_000_000L) {
             throw IOException("The desktop sent an invalid reading session.")
         }
         LanSyncSession(
             id, bookId, bookTitle, korean, dayEpoch, startedSecs, endedSecs,
-            readSecs, readChars, listenSecs, listenChars, pageTurns,
+            readSecs, readChars, listenSecs, listenChars, pageTurns, audioSecsMs, audioChars,
         )
     }
 }

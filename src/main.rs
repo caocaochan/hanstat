@@ -1000,6 +1000,7 @@ struct App {
     /// to decide whether to replace matching books.
     pending_open: Option<PendingOpen>,
     android_lan: Option<android_lan::Dialog>,
+    android_lan_manager: Option<android_lan::Manager>,
     /// Files being opened, sorted on a thread into Korean books (added to
     /// the Library at once, not analysed) and the rest.
     /// Sort column and direction (descending) of the Characters, Words,
@@ -1941,6 +1942,7 @@ impl Default for App {
             reset_stats: false,
             pending_open: None,
             android_lan: None,
+            android_lan_manager: Some(android_lan::Manager::default()),
             char_sort: (CharCol::Rank, false),
             word_sort: (WordCol::Rank, false),
             section_sort: (SectionCol::Index, false),
@@ -3643,6 +3645,10 @@ impl eframe::App for App {
         self.poll_report(false);
         self.poll_profiles(false);
         self.poll_suggestions(&ctx);
+        if let Some(mut lan_mgr) = self.android_lan_manager.take() {
+            lan_mgr.poll(self, &ctx);
+            self.android_lan_manager = Some(lan_mgr);
+        }
         self.start_discovery(&ctx);
         self.poll_anki(&ctx);
         self.poll_plan(&ctx);

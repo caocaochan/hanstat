@@ -6,6 +6,8 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
 pub const PROTOCOL_VERSION: u32 = 1;
+pub const DEFAULT_PERSISTENT_PORT: u16 = 41835;
+pub const MDNS_SERVICE_TYPE: &str = "_yedu._tcp.local.";
 pub const MAX_FRAME: usize = 8 * 1024 * 1024;
 pub const MAX_BOOKS: usize = 500;
 pub const MAX_SAVED_ITEMS_PER_BOOK: usize = 2_000;
@@ -17,6 +19,19 @@ pub const MAX_READ_BOOKS: usize = 5_000;
 /// All read books' words together.
 pub const MAX_READ_WORDS: usize = 500_000;
 pub const MAX_LOOKUPS: usize = 100_000;
+pub const MAX_CUSTOM_COLUMNS: usize = 64;
+pub const MAX_CUSTOM_COLUMN_BOOKS: usize = 5_000;
+
+/// Canonical payload signed with HMAC-SHA256(pairing_secret) for persistent LAN auth.
+pub fn persistent_auth_message(
+    action: &str,
+    peer_id: &str,
+    desktop_id: &str,
+    timestamp: u64,
+    nonce: &str,
+) -> String {
+    format!("yedu-lan-v{PROTOCOL_VERSION}|{action}|{peer_id}|{desktop_id}|{timestamp}|{nonce}")
+}
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -337,6 +352,40 @@ pub struct SyncSession {
     pub listen_chars: u64,
     #[serde(default)]
     pub page_turns: u32,
+    /// Completed read-aloud sentence audio duration (milliseconds at playback speed).
+    #[serde(default)]
+    pub audio_secs_ms: u64,
+    /// Completed read-aloud sentence characters/syllables.
+    #[serde(default)]
+    pub audio_chars: u64,
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(default)]
+pub struct TrackerSyncSettings {
+    pub daily_goal_minutes: u32,
+    pub daily_goal_chars: u32,
+    pub idle_minutes: u32,
+    pub day_start_hour: u8,
+    pub auto_start: bool,
+    pub goal_listening: bool,
+    pub speed_audio: bool,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+pub struct CustomColumnDefSync {
+    pub id: String,
+    pub name: String,
+    /// One of: "text", "number", "bool", "rating", "date".
+    pub kind: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(default)]
+pub struct CustomColumnsSync {
+    pub columns: Vec<CustomColumnDefSync>,
+    /// Book SHA-256 id -> (column id -> serialized string value).
+    pub values: BTreeMap<String, BTreeMap<String, String>>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
@@ -351,6 +400,12 @@ pub struct PortableSettings {
     pub dictionaries: Option<DictionaryConfig>,
     #[serde(default)]
     pub vocabulary: Option<VocabularyConfig>,
+    #[serde(default)]
+    pub tracker: Option<TrackerSyncSettings>,
+    #[serde(default)]
+    pub custom_columns: Option<CustomColumnsSync>,
+    #[serde(default)]
+    pub skip_hapax: Option<bool>,
 }
 
 impl PortableSettings {
@@ -360,6 +415,9 @@ impl PortableSettings {
             || self.theme.is_some()
             || self.dictionaries.is_some()
             || self.vocabulary.is_some()
+            || self.tracker.is_some()
+            || self.custom_columns.is_some()
+            || self.skip_hapax.is_some()
     }
 }
 
@@ -377,6 +435,12 @@ pub struct SettingsChoice {
     pub dict_enabled: bool,
     #[serde(default)]
     pub vocabulary: bool,
+    #[serde(default)]
+    pub tracker: bool,
+    #[serde(default)]
+    pub custom_columns: bool,
+    #[serde(default)]
+    pub skip_hapax: bool,
 }
 
 impl SettingsChoice {
@@ -387,6 +451,9 @@ impl SettingsChoice {
             || self.dict_order
             || self.dict_enabled
             || self.vocabulary
+            || self.tracker
+            || self.custom_columns
+            || self.skip_hapax
     }
 
     pub fn count(self) -> usize {
@@ -395,6 +462,9 @@ impl SettingsChoice {
             + usize::from(self.theme)
             + usize::from(self.dict_order || self.dict_enabled)
             + usize::from(self.vocabulary)
+            + usize::from(self.tracker)
+            + usize::from(self.custom_columns)
+            + usize::from(self.skip_hapax)
     }
 
     pub fn within(self, allowed: Self) -> bool {
@@ -404,6 +474,66 @@ impl SettingsChoice {
             && (!self.dict_order || allowed.dict_order)
             && (!self.dict_enabled || allowed.dict_enabled)
             && (!self.vocabulary || allowed.vocabulary)
+            && (!self.tracker || allowed.tracker)
+            && (!self.custom_columns || allowed.custom_columns)
+            && (!self.skip_hapax || allowed.skip_hapax)
+    }
+}
+
+/// Categories synced automatically with a persistently paired peer.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(default)]
+pub struct PeerSyncPrefs {
+    pub book_files: bool,
+    pub places: bool,
+    pub shelf: bool,
+    pub saved_items: bool,
+    pub sessions: bool,
+    pub vocabulary: bool,
+    pub direction: bool,
+    pub typography: bool,
+    pub theme: bool,
+    pub dict_order: bool,
+    pub dict_enabled: bool,
+    pub tracker: bool,
+    pub custom_columns: bool,
+    pub skip_hapax: bool,
+}
+
+impl Default for PeerSyncPrefs {
+    fn default() -> Self {
+        Self {
+            book_files: false,
+            places: true,
+            shelf: true,
+            saved_items: true,
+            sessions: true,
+            vocabulary: true,
+            direction: true,
+            typography: true,
+            theme: false,
+            dict_order: true,
+            dict_enabled: false,
+            tracker: true,
+            custom_columns: true,
+            skip_hapax: true,
+        }
+    }
+}
+
+impl PeerSyncPrefs {
+    pub fn settings_choice(self) -> SettingsChoice {
+        SettingsChoice {
+            direction: self.direction,
+            typography: self.typography,
+            theme: self.theme,
+            dict_order: self.dict_order,
+            dict_enabled: self.dict_enabled,
+            vocabulary: self.vocabulary,
+            tracker: self.tracker,
+            custom_columns: self.custom_columns,
+            skip_hapax: self.skip_hapax,
+        }
     }
 }
 
@@ -534,6 +664,44 @@ pub fn validate_settings(settings: &PortableSettings) -> Result<(), &'static str
             return Err("The peer sent invalid vocabulary data.");
         }
     }
+    if let Some(tracker) = &settings.tracker
+        && (tracker.daily_goal_minutes > 600
+            || tracker.daily_goal_chars > 200_000
+            || tracker.idle_minutes > 60
+            || tracker.day_start_hour > 23)
+    {
+        return Err("The peer sent invalid reading tracker settings.");
+    }
+    if let Some(cols) = &settings.custom_columns {
+        if cols.columns.len() > MAX_CUSTOM_COLUMNS || cols.values.len() > MAX_CUSTOM_COLUMN_BOOKS {
+            return Err("Too many custom library columns in this transfer.");
+        }
+        let bad_col = cols.columns.iter().any(|c| {
+            c.id.trim().is_empty()
+                || c.id.len() > 64
+                || c.name.trim().is_empty()
+                || c.name.len() > 128
+                || c.id.chars().any(char::is_control)
+                || c.name.chars().any(char::is_control)
+                || !matches!(
+                    c.kind.as_str(),
+                    "text" | "number" | "bool" | "rating" | "date"
+                )
+        });
+        let bad_vals = cols.values.iter().any(|(book_id, map)| {
+            !is_book_id(book_id)
+                || map.len() > MAX_CUSTOM_COLUMNS
+                || map.iter().any(|(k, v)| {
+                    k.len() > 64
+                        || v.len() > 512
+                        || k.chars().any(char::is_control)
+                        || v.chars().any(char::is_control)
+                })
+        });
+        if bad_col || bad_vals {
+            return Err("The peer sent invalid custom column data.");
+        }
+    }
     Ok(())
 }
 
@@ -546,6 +714,9 @@ pub fn select_settings(
         || (pick.theme && offered.theme.is_none())
         || ((pick.dict_order || pick.dict_enabled) && offered.dictionaries.is_none())
         || (pick.vocabulary && offered.vocabulary.is_none())
+        || (pick.tracker && offered.tracker.is_none())
+        || (pick.custom_columns && offered.custom_columns.is_none())
+        || (pick.skip_hapax && offered.skip_hapax.is_none())
     {
         return Err("The peer requested settings outside the offer.");
     }
@@ -683,19 +854,52 @@ pub fn select<'a>(offers: &'a [Offer], picks: &[Choice]) -> Result<Vec<&'a Offer
         .collect()
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
+/// Returned inside `Manifest` over the pinned TLS 1.3 tunnel after a QR pairing succeeds,
+/// establishing lasting trust between the phone and desktop.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct PairingGrant {
+    pub desktop_id: String,
+    pub desktop_name: String,
+    pub cert_pin: String,
+    pub secret: String,
+    pub persistent_port: u16,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[serde(default)]
 pub struct Hello {
     pub version: u32,
     pub token: String,
+    /// Stable device ID of the Android phone (32–64 hex/UUID chars).
+    pub device_id: Option<String>,
+    /// Friendly name of the Android phone (e.g., "Pixel 8 Pro").
+    pub device_name: Option<String>,
+    /// True during QR pairing when Android wants to establish persistent trust.
+    pub want_persistent: bool,
+    /// Present on persistent reconnects (replaces one-time QR `token`).
+    pub peer_id: Option<String>,
+    /// Unix seconds for replay-window validation on persistent reconnects.
+    pub timestamp: Option<u64>,
+    /// 32-hex random nonce for replay protection.
+    pub nonce: Option<String>,
+    /// 64-hex HMAC-SHA256 of `persistent_auth_message` using the shared pairing secret.
+    pub auth_mac: Option<String>,
+    /// True when reconnecting automatically (skip manual confirmation dialog on desktop).
+    pub auto_sync: bool,
+    /// True when Android is notifying the desktop that the user tapped "Forget".
+    pub forget: bool,
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[serde(default)]
 pub struct Manifest {
     pub offers: Vec<Offer>,
-    #[serde(default)]
     pub settings: PortableSettings,
-    #[serde(default)]
     pub sessions: Vec<SyncSession>,
+    /// Sent on QR pairing when `Hello.want_persistent` is true.
+    pub persistent: Option<PairingGrant>,
+    /// True if desktop forgot this peer; Android should remove the stored pairing.
+    pub revoked: bool,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -779,6 +983,7 @@ mod tests {
                 enabled_titles: vec!["CC-CEDICT".into()],
             }),
             vocabulary: None,
+            ..Default::default()
         };
         assert!(validate_settings(&valid).is_ok());
         assert!(
@@ -791,6 +996,7 @@ mod tests {
                     dict_order: true,
                     dict_enabled: false,
                     vocabulary: false,
+                    ..Default::default()
                 }
             )
             .is_ok()
@@ -798,10 +1004,7 @@ mod tests {
 
         let partial = PortableSettings {
             direction: valid.direction,
-            typography: None,
-            theme: None,
-            dictionaries: None,
-            vocabulary: None,
+            ..Default::default()
         };
         assert!(
             select_settings(
@@ -813,6 +1016,7 @@ mod tests {
                     dict_order: false,
                     dict_enabled: false,
                     vocabulary: false,
+                    ..Default::default()
                 }
             )
             .is_err()
@@ -966,10 +1170,60 @@ mod tests {
             listen_secs: 0,
             listen_chars: 0,
             page_turns: 6,
+            audio_secs_ms: 0,
+            audio_chars: 0,
         };
         assert!(validate_sessions(std::slice::from_ref(&sess)).is_ok());
         // Duplicate session IDs must be rejected.
         assert!(validate_sessions(&[sess.clone(), sess]).is_err());
+    }
+
+    #[test]
+    fn persistent_tracker_and_custom_columns_validate() {
+        let mut values = BTreeMap::new();
+        values.insert(
+            id('a'),
+            BTreeMap::from([("col1".to_owned(), "5".to_owned())]),
+        );
+        let settings = PortableSettings {
+            tracker: Some(TrackerSyncSettings {
+                daily_goal_minutes: 30,
+                daily_goal_chars: 5000,
+                idle_minutes: 3,
+                day_start_hour: 4,
+                auto_start: true,
+                goal_listening: true,
+                speed_audio: true,
+            }),
+            custom_columns: Some(CustomColumnsSync {
+                columns: vec![CustomColumnDefSync {
+                    id: "col1".into(),
+                    name: "Rating".into(),
+                    kind: "rating".into(),
+                }],
+                values,
+            }),
+            skip_hapax: Some(true),
+            ..Default::default()
+        };
+        assert!(validate_settings(&settings).is_ok());
+        assert!(select_settings(&settings, PeerSyncPrefs::default().settings_choice()).is_err());
+        assert!(
+            select_settings(
+                &settings,
+                SettingsChoice {
+                    tracker: true,
+                    custom_columns: true,
+                    skip_hapax: true,
+                    ..Default::default()
+                }
+            )
+            .is_ok()
+        );
+        assert_eq!(
+            persistent_auth_message("sync", "peer1", "desk1", 1234, "abcd"),
+            "yedu-lan-v1|sync|peer1|desk1|1234|abcd"
+        );
     }
 
     #[test]

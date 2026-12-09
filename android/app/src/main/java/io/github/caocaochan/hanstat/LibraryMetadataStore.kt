@@ -111,6 +111,12 @@ internal class LibraryMetadataStore(context: Context) {
         }
     }
 
+    fun loadSkipHapax(): Boolean = prefs.getBoolean("skip_hapax", false)
+
+    fun saveSkipHapax(skip: Boolean) {
+        prefs.edit { putBoolean("skip_hapax", skip) }
+    }
+
     fun loadCustomColumns(): CustomColumnsState = synchronized(lock) {
         if (!columnsFile.isFile) return CustomColumnsState()
         val raw = runCatching { columnsFile.readText(Charsets.UTF_8) }.getOrNull() ?: return CustomColumnsState()
@@ -188,6 +194,63 @@ internal class LibraryMetadataStore(context: Context) {
         val cur = loadCustomColumns()
         if (bookId !in cur.values) return cur
         val next = cur.copy(values = cur.values - bookId)
+        saveCustomColumns(next)
+        next
+    }
+
+    fun exportSyncedCustomColumns(): LanCustomColumnsSync {
+        val state = loadCustomColumns()
+        val defs = state.columns.take(MaxLanCustomColumns).map { col ->
+            val kind = if (col.type == CustomColumnType.YesNo) "bool" else col.type.wire
+            LanCustomColumnDef(col.id, col.name, kind)
+        }
+        val values = LinkedHashMap<String, Map<String, String>>()
+        for ((bookId, row) in state.values) {
+            if (values.size >= MaxLanCustomColumnBooks) break
+            if (bookId.length == 64 && bookId.all { it in '0'..'9' || it in 'a'..'f' } && row.isNotEmpty()) {
+                values[bookId] = row
+            }
+        }
+        return LanCustomColumnsSync(defs, values)
+    }
+
+    fun mergeSyncedCustomColumns(incoming: LanCustomColumnsSync): CustomColumnsState = synchronized(lock) {
+        val cur = loadCustomColumns()
+        val cols = cur.columns.toMutableList()
+        val idMap = LinkedHashMap<String, String>()
+        for (inc in incoming.columns.take(MaxLanCustomColumns)) {
+            val cleanName = inc.name.trim()
+            if (cleanName.isEmpty()) continue
+            val existing = cols.firstOrNull { it.id == inc.id || it.name.equals(cleanName, ignoreCase = true) }
+            if (existing != null) {
+                idMap[inc.id] = existing.id
+            } else if (cols.size < MaxLanCustomColumns) {
+                val colType = when (inc.kind.lowercase()) {
+                    "bool", "yesno" -> CustomColumnType.YesNo
+                    "number" -> CustomColumnType.Number
+                    "rating" -> CustomColumnType.Rating
+                    "date" -> CustomColumnType.Date
+                    else -> CustomColumnType.Text
+                }
+                val newId = inc.id.takeIf { it.isNotBlank() && cols.none { c -> c.id == it } }
+                    ?: UUID.randomUUID().toString()
+                cols.add(CustomColumnDef(newId, cleanName, colType, showOnShelf = true))
+                idMap[inc.id] = newId
+            }
+        }
+        val nextValues = cur.values.mapValues { it.value.toMutableMap() }.toMutableMap()
+        for ((bookId, row) in incoming.values) {
+            val target = nextValues.getOrPut(bookId) { LinkedHashMap() }
+            for ((incColId, rawVal) in row) {
+                val localColId = idMap[incColId] ?: incColId
+                val clean = rawVal.trim()
+                if (clean.isNotEmpty()) target[localColId] = clean
+            }
+        }
+        val next = CustomColumnsState(
+            columns = cols,
+            values = nextValues.filterValues { it.isNotEmpty() }.mapValues { it.value.toMap() },
+        )
         saveCustomColumns(next)
         next
     }

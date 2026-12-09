@@ -2303,6 +2303,154 @@ class ReaderNativeTest {
         }
     }
 
+    @Test
+    fun stage1cPersistentLanSyncAuthPeerStoreAndExtendedSettings() {
+        val baseContext = InstrumentationRegistry.getInstrumentation().targetContext
+        val suffix = UUID.randomUUID().toString().replace("-", "").take(10)
+        val tempRoot = File(cacheDir, "stage1c_test_$suffix").apply { mkdirs() }
+        val idPrefsName = "lan_id_test_$suffix"
+        val libPrefsName = "lib_prefs_test_$suffix"
+        val isolated = object : android.content.ContextWrapper(baseContext) {
+            override fun getApplicationContext(): android.content.Context = this
+            override fun getFilesDir(): File = tempRoot
+            override fun getSharedPreferences(name: String?, mode: Int): android.content.SharedPreferences = when (name) {
+                "lan_sync_identity" -> baseContext.getSharedPreferences(idPrefsName, mode)
+                "library_prefs" -> baseContext.getSharedPreferences(libPrefsName, mode)
+                else -> super.getSharedPreferences(name, mode)
+            }
+        }
+        try {
+            // 1. RFC 4231 test vector #2 & canonical persistent auth payload
+            assertEquals(
+                "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843",
+                hmacSha256Hex("Jefe", "what do ya want for nothing?"),
+            )
+            assertEquals(
+                "yedu-lan-v1|sync|peer1|desk1|1700000000|deadbeef",
+                lanPersistentAuthMessage("sync", "peer1", "desk1", 1700000000L, "deadbeef"),
+            )
+
+            // 2. Private IPv4 filtering
+            assertTrue(isPrivateIpv4("192.168.1.42"))
+            assertTrue(isPrivateIpv4("10.0.0.5"))
+            assertTrue(isPrivateIpv4("172.16.4.9"))
+            assertTrue(isPrivateIpv4("169.254.1.2"))
+            assertFalse(isPrivateIpv4("8.8.8.8"))
+            assertFalse(isPrivateIpv4("127.0.0.1"))
+
+            // 3. LanPeerStore persistence + encrypted secret on disk
+            val store = LanPeerStore(isolated)
+            val deviceId = store.deviceId()
+            assertEquals(32, deviceId.length)
+            assertEquals(deviceId, store.deviceId())
+            val secret = "a".repeat(64)
+            val pin = "b".repeat(64)
+            val peer = PairedDesktop(
+                desktopId = "desktop-test-1",
+                desktopName = "Workstation",
+                certPin = pin,
+                secret = secret,
+                lastHost = "192.168.1.50",
+                lastPort = LanDefaultPersistentPort,
+                lastSyncMs = 1_700_000_000_000L,
+                autoSync = true,
+                prefs = LanPeerSyncPrefs(bookFiles = true, theme = true, tracker = true),
+            )
+            store.upsert(peer)
+            val onDisk = File(tempRoot, "lan/peers.json").readText(Charsets.UTF_8)
+            assertFalse("Secret should be encrypted via Android Keystore on disk", onDisk.contains(secret))
+            val loaded = store.list()
+            assertEquals(1, loaded.size)
+            assertEquals(peer, loaded.single())
+            store.update("desktop-test-1") { it.copy(autoSync = false) }
+            assertFalse(store.list().single().autoSync)
+            store.remove("desktop-test-1")
+            assertTrue(store.list().isEmpty())
+
+            // 4. Extended Manifest (PairingGrant, revoked, tracker, custom_columns, skip_hapax, audio sessions)
+            val bookId = "c".repeat(64)
+            val manifestJson = org.json.JSONObject(
+                """
+                {
+                  "offers": [],
+                  "persistent": {
+                    "desktop_id": "desk-99",
+                    "desktop_name": "Studio PC",
+                    "cert_pin": "$pin",
+                    "secret": "$secret",
+                    "persistent_port": 41835
+                  },
+                  "settings": {
+                    "tracker": {
+                      "daily_goal_minutes": 45,
+                      "daily_goal_chars": 15000,
+                      "idle_minutes": 5,
+                      "day_start_hour": 3,
+                      "auto_start": false,
+                      "goal_listening": true,
+                      "speed_audio": true
+                    },
+                    "custom_columns": {
+                      "columns": [
+                        {"id": "1", "name": "Finished", "kind": "bool"},
+                        {"id": "2", "name": "Source", "kind": "text"}
+                      ],
+                      "values": {
+                        "$bookId": {"1": "true", "2": "JJWXC"}
+                      }
+                    },
+                    "skip_hapax": true
+                  },
+                  "sessions": [
+                    {
+                      "id": "sess-1",
+                      "book_id": "$bookId",
+                      "book_title": "渡口",
+                      "korean": false,
+                      "day_epoch": 20796,
+                      "started_secs": 1700000000,
+                      "ended_secs": 1700000600,
+                      "read_secs": 120,
+                      "read_chars": 500,
+                      "listen_secs": 90,
+                      "listen_chars": 350,
+                      "page_turns": 4,
+                      "audio_secs_ms": 60000,
+                      "audio_chars": 300
+                    }
+                  ]
+                }
+                """.trimIndent(),
+            )
+            val parsed = manifestJson.manifest()
+            assertFalse(parsed.revoked)
+            assertEquals("desk-99", parsed.persistent?.desktopId)
+            assertEquals(41835, parsed.persistent?.persistentPort)
+            assertEquals(45, parsed.settings.tracker?.dailyGoalMinutes)
+            assertEquals(15000, parsed.settings.tracker?.dailyGoalChars)
+            assertEquals(true, parsed.settings.tracker?.speedAudio)
+            assertEquals(true, parsed.settings.skipHapax)
+            assertEquals(60_000L, parsed.sessions.single().audioSecsMs)
+            assertEquals(300L, parsed.sessions.single().audioChars)
+
+            val revokedParsed = org.json.JSONObject("""{"revoked": true}""").manifest()
+            assertTrue(revokedParsed.revoked)
+
+            // 5. Custom columns sync merge & bool <-> YesNo mapping
+            val metaStore = LibraryMetadataStore(isolated)
+            val mergedCols = metaStore.mergeSyncedCustomColumns(parsed.settings.customColumns!!)
+            assertEquals(2, mergedCols.columns.size)
+            assertEquals(CustomColumnType.YesNo, mergedCols.columns.first { it.name == "Finished" }.type)
+            assertEquals("JJWXC", mergedCols.valueFor(bookId, "2"))
+            val exportedCols = metaStore.exportSyncedCustomColumns()
+            assertEquals("bool", exportedCols.columns.first { it.name == "Finished" }.kind)
+        } finally {
+            baseContext.deleteSharedPreferences(idPrefsName)
+            baseContext.deleteSharedPreferences(libPrefsName)
+            tempRoot.deleteRecursively()
+        }
+    }
+
     private fun writeEpub(file: File) {
         val entries = mapOf(
             "META-INF/container.xml" to """<container xmlns="urn:oasis:names:tc:opendocument:xmlns:container">

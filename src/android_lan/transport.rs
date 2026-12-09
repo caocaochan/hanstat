@@ -1,11 +1,10 @@
+use super::peers::{self, DesktopIdentity};
 use hanstat_reading_core::lan::{
-    self, BookOptions, Hello, Manifest, Offer, Passage, Place, PortableSettings, Proposal, Receipt,
-    SavedItem, SettingsChoice, ShelfMeta, SyncSession, TransferPlan,
+    self, BookOptions, Hello, Manifest, Offer, PairingGrant, Passage, Place, PortableSettings,
+    Proposal, Receipt, SavedItem, SettingsChoice, ShelfMeta, SyncSession, TransferPlan,
 };
 use qrcodegen::{QrCode, QrCodeEcc};
-use rustls::pki_types::PrivatePkcs8KeyDer;
 use serde::{Serialize, de::DeserializeOwned};
-use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
 use std::io::{self, Read, Seek, Write};
@@ -40,8 +39,16 @@ pub(super) struct AppliedTransfer {
     pub sessions: Vec<SyncSession>,
 }
 
+pub(super) struct PendingPeer {
+    pub id: String,
+    pub name: String,
+    pub secret: String,
+    pub addr: String,
+}
+
 pub(super) enum Event {
     Connected,
+    Paired(PendingPeer),
     Review {
         proposal: Box<Proposal>,
         offered: Vec<Offer>,
@@ -51,12 +58,13 @@ pub(super) enum Event {
     Error(String),
 }
 
-struct SessionInput {
-    offers: Vec<LocalOffer>,
-    settings: PortableSettings,
-    sessions: Vec<SyncSession>,
-    shelf: BTreeMap<String, PathBuf>,
-    books_dir: PathBuf,
+pub(super) struct SessionInput {
+    pub offers: Vec<LocalOffer>,
+    pub settings: PortableSettings,
+    pub sessions: Vec<SyncSession>,
+    pub shelf: BTreeMap<String, PathBuf>,
+    pub books_dir: PathBuf,
+    pub grant: Option<PairingGrant>,
 }
 
 pub(super) struct Pairing {
@@ -101,8 +109,12 @@ pub(super) fn addresses() -> Vec<(String, Ipv4Addr)> {
 }
 
 impl Pairing {
+    #[allow(clippy::too_many_arguments)]
     pub fn start(
         ip: Ipv4Addr,
+        identity: &DesktopIdentity,
+        persistent_port: u16,
+        allow_persistent: bool,
         offers: Vec<LocalOffer>,
         settings: PortableSettings,
         sessions: Vec<SyncSession>,
@@ -114,19 +126,11 @@ impl Pairing {
             TcpListener::bind((ip, 0)).map_err(|e| format!("Cannot listen on {ip}: {e}"))?;
         listener.set_nonblocking(true).map_err(|e| e.to_string())?;
         let port = listener.local_addr().map_err(|e| e.to_string())?.port();
-        let rcgen::CertifiedKey { cert, signing_key } =
-            rcgen::generate_simple_self_signed(vec![ip.to_string()]).map_err(|e| e.to_string())?;
-        let fingerprint = hex(&Sha256::digest(cert.der().as_ref()));
-        let tls = rustls::ServerConfig::builder_with_protocol_versions(&[&rustls::version::TLS13])
-            .with_no_client_auth()
-            .with_single_cert(
-                vec![cert.der().clone()],
-                PrivatePkcs8KeyDer::from(signing_key.serialize_der()).into(),
-            )
-            .map_err(|e| e.to_string())?;
-        let mut token_bytes = [0; 32];
-        getrandom::fill(&mut token_bytes).map_err(|e| e.to_string())?;
-        let token = hex(&token_bytes);
+        let fingerprint = identity.fingerprint.clone();
+        let tls = identity.tls_config()?;
+        let desktop_id = identity.device_id.clone();
+        let desktop_name = identity.device_name.clone();
+        let token = peers::random_hex(32)?;
         let expires = Instant::now() + QR_LIFETIME;
         let expires_unix = (SystemTime::now() + QR_LIFETIME)
             .duration_since(UNIX_EPOCH)
@@ -151,9 +155,38 @@ impl Pairing {
                     }
                 };
                 let result = (|| {
-                    let mut stream =
-                        authenticate(listener, Arc::new(tls), &token, expires, &worker_control)?;
+                    let (mut stream, hello, peer_addr) =
+                        authenticate(listener, tls, &token, expires, &worker_control)?;
                     report(Event::Connected);
+                    let grant = if allow_persistent
+                        && hello.want_persistent
+                        && let Some(device_id) = hello
+                            .device_id
+                            .as_deref()
+                            .map(str::trim)
+                            .filter(|s| s.len() >= 8 && s.len() <= 64)
+                    {
+                        let secret = peers::random_hex(32).map_err(io::Error::other)?;
+                        let name = hello
+                            .device_name
+                            .clone()
+                            .unwrap_or_else(|| "Android device".to_owned());
+                        report(Event::Paired(PendingPeer {
+                            id: device_id.to_owned(),
+                            name,
+                            secret: secret.clone(),
+                            addr: peer_addr,
+                        }));
+                        Some(PairingGrant {
+                            desktop_id,
+                            desktop_name,
+                            cert_pin: fingerprint,
+                            secret,
+                            persistent_port,
+                        })
+                    } else {
+                        None
+                    };
                     exchange(
                         &mut stream,
                         SessionInput {
@@ -162,6 +195,7 @@ impl Pairing {
                             sessions,
                             shelf,
                             books_dir,
+                            grant,
                         },
                         approved,
                         receive_applied,
@@ -188,7 +222,7 @@ impl Pairing {
     }
 }
 
-type Tls = rustls::StreamOwned<rustls::ServerConnection, TcpStream>;
+pub(super) type Tls = rustls::StreamOwned<rustls::ServerConnection, TcpStream>;
 
 fn authenticate(
     listener: TcpListener,
@@ -196,11 +230,11 @@ fn authenticate(
     token: &str,
     expires: Instant,
     control: &Control,
-) -> io::Result<Tls> {
+) -> io::Result<(Tls, Hello, String)> {
     // Close the listening socket as soon as the first valid QR is redeemed.
     while Instant::now() < expires && !control.cancelled.load(Ordering::Relaxed) {
         match listener.accept() {
-            Ok((socket, _)) => {
+            Ok((socket, peer)) => {
                 // Winsock can inherit the listener's nonblocking mode.
                 socket.set_nonblocking(false)?;
                 socket.set_read_timeout(Some(CONNECT_TIMEOUT))?;
@@ -226,15 +260,15 @@ fn authenticate(
                 let hello = read_frame::<Hello>(&mut stream);
                 finished.store(true, Ordering::Release);
                 let _ = finished_tx.send(());
-                if hello.is_ok_and(|hello| {
-                    hello.version == lan::PROTOCOL_VERSION
-                        && Instant::now() < expires
-                        && bool::from(token.as_bytes().ct_eq(hello.token.as_bytes()))
-                }) && !control.cancelled.load(Ordering::Relaxed)
+                if let Ok(hello) = hello
+                    && hello.version == lan::PROTOCOL_VERSION
+                    && Instant::now() < expires
+                    && bool::from(token.as_bytes().ct_eq(hello.token.as_bytes()))
+                    && !control.cancelled.load(Ordering::Relaxed)
                 {
                     stream.sock.set_read_timeout(Some(REVIEW_TIMEOUT))?;
                     stream.sock.set_write_timeout(Some(TRANSFER_TIMEOUT))?;
-                    return Ok(stream);
+                    return Ok((stream, hello, peer.ip().to_string()));
                 }
                 *control.socket.lock().unwrap() = None;
             }
@@ -249,7 +283,7 @@ fn authenticate(
     ))
 }
 
-fn exchange(
+pub(super) fn exchange(
     stream: &mut Tls,
     input: SessionInput,
     approved: mpsc::Receiver<TransferPlan>,
@@ -262,6 +296,7 @@ fn exchange(
         sessions: offered_sessions,
         mut shelf,
         books_dir,
+        grant,
     } = input;
     let books_dir = books_dir.as_path();
     let mut offers = Vec::with_capacity(local.len());
@@ -283,6 +318,8 @@ fn exchange(
             offers: offers.clone(),
             settings: offered_settings.clone(),
             sessions: offered_sessions.clone(),
+            persistent: grant,
+            revoked: false,
         },
     )?;
     let proposal: Proposal = read_frame(stream)?;
@@ -431,6 +468,21 @@ fn exchange(
             .upload_settings
             .vocabulary
             .then_some(proposal.upload_settings.vocabulary)
+            .flatten(),
+        tracker: plan
+            .upload_settings
+            .tracker
+            .then_some(proposal.upload_settings.tracker)
+            .flatten(),
+        custom_columns: plan
+            .upload_settings
+            .custom_columns
+            .then_some(proposal.upload_settings.custom_columns)
+            .flatten(),
+        skip_hapax: plan
+            .upload_settings
+            .skip_hapax
+            .then_some(proposal.upload_settings.skip_hapax)
             .flatten(),
     };
     let incoming_sessions = if plan.upload_sessions {
@@ -653,7 +705,7 @@ fn copy_exact(reader: &mut impl Read, writer: &mut impl Write, bytes: u64) -> io
     Ok(())
 }
 
-fn read_frame<T: DeserializeOwned>(input: &mut impl Read) -> io::Result<T> {
+pub(super) fn read_frame<T: DeserializeOwned>(input: &mut impl Read) -> io::Result<T> {
     let mut size = [0; 4];
     input.read_exact(&mut size)?;
     let size = u32::from_be_bytes(size) as usize;
@@ -665,7 +717,7 @@ fn read_frame<T: DeserializeOwned>(input: &mut impl Read) -> io::Result<T> {
     serde_json::from_slice(&bytes).map_err(io::Error::other)
 }
 
-fn write_frame(output: &mut impl Write, value: &impl Serialize) -> io::Result<()> {
+pub(super) fn write_frame(output: &mut impl Write, value: &impl Serialize) -> io::Result<()> {
     let bytes = serde_json::to_vec(value)?;
     if bytes.len() > lan::MAX_FRAME {
         return Err(io::Error::other("Sync message exceeds the transfer limit."));
@@ -694,6 +746,7 @@ mod tests {
     use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
     use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
     use rustls::{DigitallySignedStruct, SignatureScheme};
+    use sha2::{Digest, Sha256};
 
     #[derive(Debug)]
     struct PinVerifier {
@@ -794,6 +847,7 @@ mod tests {
                 enabled_titles: vec!["CC-CEDICT".into()],
             }),
             vocabulary: None,
+            ..Default::default()
         };
 
         let desktop_sessions = vec![SyncSession {
@@ -809,6 +863,8 @@ mod tests {
             listen_secs: 0,
             listen_chars: 0,
             page_turns: 8,
+            audio_secs_ms: 0,
+            audio_chars: 0,
         }];
 
         let rev = hex(&Sha256::digest(b"rev-desktop-1"));
@@ -844,8 +900,12 @@ mod tests {
             }]),
         };
 
+        let identity = DesktopIdentity::load_or_create_in(dir.path()).unwrap();
         let pairing = Pairing::start(
             Ipv4Addr::LOCALHOST,
+            &identity,
+            lan::DEFAULT_PERSISTENT_PORT,
+            true,
             vec![LocalOffer {
                 offer,
                 path: desktop_book.clone(),
@@ -884,12 +944,21 @@ mod tests {
                 &Hello {
                     version: lan::PROTOCOL_VERSION,
                     token,
+                    device_id: Some("pixel-test-0001".into()),
+                    device_name: Some("Pixel 8 Pro".into()),
+                    want_persistent: true,
+                    ..Default::default()
                 },
             )
             .unwrap();
 
             let manifest: Manifest = read_frame(&mut stream).unwrap();
             assert_eq!(manifest.offers.len(), 1);
+            assert!(manifest.persistent.is_some());
+            assert_eq!(
+                manifest.persistent.as_ref().unwrap().persistent_port,
+                lan::DEFAULT_PERSISTENT_PORT
+            );
             assert_eq!(
                 manifest.offers[0].shelf.as_ref().unwrap().series.as_deref(),
                 Some("江南夜行")
@@ -946,6 +1015,7 @@ mod tests {
                     dict_order: true,
                     dict_enabled: false,
                     vocabulary: false,
+                    ..Default::default()
                 },
                 upload_settings: PortableSettings {
                     direction: None,
@@ -958,6 +1028,7 @@ mod tests {
                     }),
                     dictionaries: None,
                     vocabulary: None,
+                    ..Default::default()
                 },
                 download_sessions: true,
                 upload_sessions: vec![SyncSession {
@@ -973,6 +1044,8 @@ mod tests {
                     listen_secs: 0,
                     listen_chars: 0,
                     page_turns: 5,
+                    audio_secs_ms: 0,
+                    audio_chars: 0,
                 }],
             };
             write_frame(&mut stream, &proposal).unwrap();
@@ -1002,6 +1075,7 @@ mod tests {
                     dict_order: true,
                     dict_enabled: false,
                     vocabulary: false,
+                    ..Default::default()
                 },
                 sessions: 1,
                 errors: Vec::new(),
@@ -1020,9 +1094,16 @@ mod tests {
         });
 
         let mut got_applying = false;
+        let mut got_paired = false;
         while let Ok(event) = pairing.events.recv_timeout(Duration::from_secs(10)) {
             match event {
                 Event::Connected => {}
+                Event::Paired(p) => {
+                    assert_eq!(p.id, "pixel-test-0001");
+                    assert_eq!(p.name, "Pixel 8 Pro");
+                    assert_eq!(p.secret.len(), 64);
+                    got_paired = true;
+                }
                 Event::Review { proposal, .. } => {
                     let plan = TransferPlan {
                         download: proposal.download,
@@ -1042,6 +1123,7 @@ mod tests {
                             dict_order: false,
                             dict_enabled: false,
                             vocabulary: false,
+                            ..Default::default()
                         },
                         download_sessions: proposal.download_sessions,
                         upload_sessions: !proposal.upload_sessions.is_empty(),
@@ -1080,6 +1162,7 @@ mod tests {
                                 dict_order: false,
                                 dict_enabled: false,
                                 vocabulary: false,
+                                ..Default::default()
                             },
                             sessions: 1,
                             errors: Vec::new(),
@@ -1091,6 +1174,7 @@ mod tests {
             }
         }
         assert!(got_applying);
+        assert!(got_paired);
         client.join().unwrap();
     }
 }

@@ -767,6 +767,8 @@ pub fn export_sync_sessions() -> Vec<hanstat_reading_core::lan::SyncSession> {
                 listen_secs: sess.totals.listen_secs.round().clamp(0.0, 86_400.0 * 7.0) as u32,
                 listen_chars: sess.totals.listen_chars,
                 page_turns: 0,
+                audio_secs_ms: (sess.totals.audio_secs.max(0.0) * 1000.0).round() as u64,
+                audio_chars: sess.totals.audio_chars,
             });
         }
         if book_dirty {
@@ -798,7 +800,8 @@ pub(crate) fn merge_sessions_into(
             read_chars: s.read_chars,
             listen_secs: f64::from(s.listen_secs),
             listen_chars: s.listen_chars,
-            ..Day::default()
+            audio_secs: (s.audio_secs_ms as f64) / 1000.0,
+            audio_chars: s.audio_chars,
         };
         if next_day.is_empty() {
             continue;
@@ -823,18 +826,31 @@ pub(crate) fn merge_sessions_into(
             let d_listen_chars = next_day
                 .listen_chars
                 .saturating_sub(existing.totals.listen_chars);
-            if d_read_secs >= 0.5 || d_read_chars > 0 || d_listen_secs >= 0.5 || d_listen_chars > 0
+            let d_audio_secs = (next_day.audio_secs - existing.totals.audio_secs).max(0.0);
+            let d_audio_chars = next_day
+                .audio_chars
+                .saturating_sub(existing.totals.audio_chars);
+            if d_read_secs >= 0.5
+                || d_read_chars > 0
+                || d_listen_secs >= 0.5
+                || d_listen_chars > 0
+                || d_audio_secs >= 0.05
+                || d_audio_chars > 0
             {
                 existing.totals.read_secs += d_read_secs;
                 existing.totals.read_chars += d_read_chars;
                 existing.totals.listen_secs += d_listen_secs;
                 existing.totals.listen_chars += d_listen_chars;
+                existing.totals.audio_secs += d_audio_secs;
+                existing.totals.audio_chars += d_audio_chars;
                 existing.end = existing.end.max(s.ended_secs);
                 let day_entry = book.days.entry(s.day_epoch).or_default();
                 day_entry.read_secs += d_read_secs;
                 day_entry.read_chars += d_read_chars;
                 day_entry.listen_secs += d_listen_secs;
                 day_entry.listen_chars += d_listen_chars;
+                day_entry.audio_secs += d_audio_secs;
+                day_entry.audio_chars += d_audio_chars;
                 changed_books.insert(s.book_id.clone());
             }
         } else {
@@ -883,6 +899,47 @@ pub fn merge_sync_sessions(
         save()?;
     }
     Ok(incoming.len())
+}
+
+pub fn export_tracker_sync_settings() -> hanstat_reading_core::lan::TrackerSyncSettings {
+    let s = store();
+    let day = local_day(now(), s.stats.settings.day_start_hour);
+    let goal = s.stats.goal_on(day);
+    hanstat_reading_core::lan::TrackerSyncSettings {
+        daily_goal_minutes: goal.map_or(0, |g| g.minutes),
+        daily_goal_chars: goal.map_or(0, |g| g.chars.min(200_000) as u32),
+        idle_minutes: s.stats.settings.idle_mins.clamp(1, 60),
+        day_start_hour: s.stats.settings.day_start_hour.min(23) as u8,
+        auto_start: s.stats.settings.auto_start,
+        goal_listening: s.stats.settings.goal_listening,
+        speed_audio: s.stats.settings.speed_audio,
+    }
+}
+
+pub fn apply_tracker_sync_settings(
+    incoming: hanstat_reading_core::lan::TrackerSyncSettings,
+) -> Result<(), String> {
+    if let Some(error) = problem() {
+        return Err(error);
+    }
+    {
+        let mut s = store();
+        let set = &mut s.stats.settings;
+        set.idle_mins = incoming.idle_minutes.clamp(1, 60);
+        set.day_start_hour = u32::from(incoming.day_start_hour.min(23));
+        set.auto_start = incoming.auto_start;
+        set.goal_listening = incoming.goal_listening;
+        set.speed_audio = incoming.speed_audio;
+        let today = local_day(now(), set.day_start_hour);
+        s.stats.set_goal(
+            today,
+            incoming.daily_goal_minutes.min(600),
+            u64::from(incoming.daily_goal_chars.min(200_000)),
+        );
+        s.meta_dirty = true;
+        s.revision += 1;
+    }
+    save()
 }
 
 /// Remove every book's reading stats: time, characters, days, sessions and
@@ -2705,6 +2762,8 @@ mod tests {
             listen_secs: 0,
             listen_chars: 0,
             page_turns: 4,
+            audio_secs_ms: 0,
+            audio_chars: 0,
         }];
         let first = merge_sessions_into(&mut stats, &incoming);
         assert_eq!(first.len(), 1);

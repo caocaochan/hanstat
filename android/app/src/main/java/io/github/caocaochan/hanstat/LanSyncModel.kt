@@ -1,10 +1,11 @@
 package io.github.caocaochan.hanstat
 
+import android.content.Context
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
-import java.io.IOException
 import java.io.EOFException
+import java.io.IOException
 import java.io.OutputStream
 import java.net.SocketTimeoutException
 import java.nio.file.Files
@@ -13,8 +14,21 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+
+internal data class LanPositionConflict(
+    val desktopId: String,
+    val desktopName: String,
+    val bookId: String,
+    val bookTitle: String,
+    val phoneChapter: Int,
+    val desktopChapter: Int,
+    val desktopExcerpt: String,
+    val desktopOffer: LanOffer,
+)
 
 internal sealed interface LanState {
     data object Scan : LanState
@@ -25,17 +39,120 @@ internal sealed interface LanState {
         val sessions: List<LanSyncSession>,
         val localSessionsCount: Int,
         val localSavedCounts: Map<String, Int>,
+        val host: String = "",
+        val grant: LanPairingGrant? = null,
     ) : LanState
     data class Transferring(val message: String) : LanState
-    data class Finished(val phone: LanReceipt, val desktop: LanReceipt) : LanState
+    data class Finished(
+        val phone: LanReceipt,
+        val desktop: LanReceipt,
+        val pairedPersistently: Boolean = false,
+        val desktopName: String? = null,
+    ) : LanState
     data class Failed(val message: String) : LanState
 }
 
-internal class LanSyncModel(private val library: OfflineLibraryModel, private val scope: CoroutineScope) {
+internal class LanSyncModel(
+    private val library: OfflineLibraryModel,
+    context: Context,
+    private val scope: CoroutineScope,
+) {
+    private val appContext = context.applicationContext
+    internal val peerStore = LanPeerStore(appContext)
+
     var state by mutableStateOf<LanState>(LanState.Scan)
         private set
+    var pairedDesktops by mutableStateOf<List<PairedDesktop>>(emptyList())
+        private set
+    var discoveredDesktops by mutableStateOf<Map<String, DiscoveredDesktop>>(emptyMap())
+        private set
+    var syncingDesktopIds by mutableStateOf<Set<String>>(emptySet())
+        private set
+    var peerStatus by mutableStateOf<Map<String, String>>(emptyMap())
+        private set
+    var peerErrors by mutableStateOf<Map<String, String>>(emptyMap())
+        private set
+    var pendingConflicts by mutableStateOf<List<LanPositionConflict>>(emptyList())
+        private set
+    var notice by mutableStateOf<String?>(null)
+        private set
+
     private var connection: LanClient? = null
     private var operation: Job? = null
+    private var nsd: NsdDiscovery? = null
+    private var foregrounded = false
+    private var lastAppDark = false
+    private var debounceJob: Job? = null
+    private var periodicJob: Job? = null
+    private val lastAutoAttemptMs = HashMap<String, Long>()
+
+    init {
+        scope.launch {
+            val loaded = withContext(Dispatchers.IO) { peerStore.list() }
+            pairedDesktops = loaded
+        }
+    }
+
+    /** Foreground-only: start mDNS browsing and periodic auto-sync catch-up. */
+    fun onAppForeground(appDark: Boolean) {
+        lastAppDark = appDark
+        if (foregrounded) return
+        foregrounded = true
+        if (nsd == null) {
+            nsd = NsdDiscovery(appContext) { found ->
+                val previous = discoveredDesktops
+                discoveredDesktops = found
+                for ((id, info) in found) {
+                    if (id !in previous) {
+                        val peer = pairedDesktops.firstOrNull { it.desktopId == id }
+                        if (peer != null && peer.autoSync) {
+                            maybeAutoSync(peer, force = true)
+                        }
+                    }
+                }
+            }
+        }
+        nsd?.start()
+        scope.launch {
+            val loaded = withContext(Dispatchers.IO) { peerStore.list() }
+            pairedDesktops = loaded
+            if (loaded.any { it.autoSync }) {
+                delay(600L)
+                if (foregrounded) triggerAutoSyncAll(force = true)
+            }
+        }
+        periodicJob?.cancel()
+        periodicJob = scope.launch {
+            while (isActive && foregrounded) {
+                delay(60_000L)
+                if (foregrounded) triggerAutoSyncAll(force = false)
+            }
+        }
+    }
+
+    /** Stop mDNS, multicast lock, and timers cleanly whenever the app leaves the foreground. */
+    fun onAppBackground() {
+        foregrounded = false
+        debounceJob?.cancel()
+        debounceJob = null
+        periodicJob?.cancel()
+        periodicJob = null
+        nsd?.stop()
+    }
+
+    /** Debounced foreground auto-sync trigger after local position/session/vocab edits. */
+    fun notifyLocalChange() {
+        if (!foregrounded || pairedDesktops.none { it.autoSync }) return
+        debounceJob?.cancel()
+        debounceJob = scope.launch {
+            delay(5_000L)
+            if (foregrounded) triggerAutoSyncAll(force = true)
+        }
+    }
+
+    fun dismissNotice() {
+        notice = null
+    }
 
     fun pair(raw: String) {
         if (state != LanState.Scan) return
@@ -50,17 +167,27 @@ internal class LanSyncModel(private val library: OfflineLibraryModel, private va
         state = LanState.Connecting
         operation = scope.launch {
             try {
-                val manifest = withContext(Dispatchers.IO) { session.connect() }
-                val localSessionsCount = library.exportSyncSessions().size
-                val localSavedCounts = library.books.associate { book ->
-                    book.id to library.exportSavedItems(book).size
+                val (manifest, localSessionsCount, localSavedCounts) = withContext(Dispatchers.IO) {
+                    val m = session.connect(
+                        deviceId = peerStore.deviceId(),
+                        deviceName = peerStore.deviceName(),
+                        wantPersistent = true,
+                    )
+                    val sessionsCount = library.exportSyncSessions().size
+                    val booksSnapshot = withContext(Dispatchers.Main) { library.books }
+                    val savedCounts = booksSnapshot.associate { book ->
+                        book.id to library.exportSavedItems(book).size
+                    }
+                    Triple(m, sessionsCount, savedCounts)
                 }
                 state = LanState.Review(
-                    manifest.offers,
-                    manifest.settings,
-                    manifest.sessions,
-                    localSessionsCount,
-                    localSavedCounts,
+                    offers = manifest.offers,
+                    settings = manifest.settings,
+                    sessions = manifest.sessions,
+                    localSessionsCount = localSessionsCount,
+                    localSavedCounts = localSavedCounts,
+                    host = code.host,
+                    grant = manifest.persistent,
                 )
             } catch (cancelled: CancellationException) {
                 throw cancelled
@@ -78,9 +205,11 @@ internal class LanSyncModel(private val library: OfflineLibraryModel, private va
         downloadSessions: Boolean,
         uploadSessions: Boolean,
         appDark: Boolean,
+        rememberDesktop: Boolean = true,
     ) {
         val review = state as? LanState.Review ?: return
         val session = connection ?: return
+        lastAppDark = appDark
         val offered = review.offers.associateBy { it.id }
         val local = library.books.associateBy { it.id }
         val places = library.places
@@ -88,164 +217,544 @@ internal class LanSyncModel(private val library: OfflineLibraryModel, private va
         operation = scope.launch {
             try {
                 val (phone, desktop) = withContext(Dispatchers.IO) {
-                    val submissions = upload.map { choice ->
-                        val book = local.getValue(choice.id)
-                        val bytes = if (choice.file) Files.size(book.document.toPath()).also { size ->
-                            if (size !in 1..book.format.maxMiB.toLong() * 1024 * 1024) throw IOException("${book.title} exceeds the transfer limit.")
-                        } else null
-                        val place = places[book.id]?.portable?.takeIf { choice.place }?.let { saved ->
-                            book.open().use { reader ->
-                                val excerpt = reader.sourceExcerpt(saved.position)
-                                    ?: throw IOException("${book.title}: The saved reading position is outside this chapter.")
-                                saved.copy(passage = LanPassage(
-                                    reader.info().textEncoding,
-                                    book.chapterTitle(saved.position.spine.toInt()).take(250),
-                                    excerpt,
-                                ))
-                            }
-                        }
-                        val shelf = if (choice.shelf) {
-                            LanShelfMeta(
-                                title = book.title.take(250),
-                                series = book.series.take(250),
-                                seriesIndexTenths = book.seriesIndexTenths,
-                                read = book.read,
-                            )
-                        } else null
-                        val savedItems = if (choice.savedItems) {
-                            library.exportSavedItems(book).takeIf { it.isNotEmpty() }
-                        } else null
-                        val filename = book.filename.filterNot { it.isISOControl() || it in "/\\:" }.take(60).ifBlank { "Book" }
-                        LanOffer(
-                            book.id, book.title.take(250), filename, book.format, bytes, place,
-                            book.options.takeIf { choice.options }, shelf, savedItems,
-                        )
-                    }
-                    val offeredSettings = library.exportPortableSettings(uploadSettings, appDark)
-                    val outgoingSessions = if (uploadSessions) library.exportSyncSessions() else emptyList()
-                    val proposal = LanProposal(
-                        download,
-                        submissions,
-                        downloadSettings,
-                        offeredSettings,
-                        downloadSessions && review.sessions.isNotEmpty(),
-                        outgoingSessions,
+                    executeExchange(
+                        session = session,
+                        offered = offered,
+                        remoteSettings = review.settings,
+                        remoteSessions = review.sessions,
+                        local = local,
+                        places = places,
+                        download = download,
+                        upload = upload,
+                        downloadSettings = downloadSettings,
+                        uploadSettings = uploadSettings,
+                        downloadSessions = downloadSessions,
+                        uploadSessions = uploadSessions,
+                        appDark = appDark,
+                        onProgress = { msg -> report(session, msg) },
                     )
-                    val plan = session.confirm(proposal)
-                    val stored = mutableListOf<String>()
-                    val relocated = mutableListOf<String>()
-                    val updated = mutableListOf<String>()
-                    val shelfUpdated = mutableListOf<String>()
-                    val savedUpdated = mutableListOf<String>()
-                    val errors = mutableListOf<String>()
-                    for (choice in plan.download) {
-                        val offer = offered.getValue(choice.id)
-                        val options = offer.options.takeIf { choice.options }
-                        if (choice.file) {
-                            report(session, "Receiving ${offer.title}…")
-                            val input = session.incoming(requireNotNull(offer.bytes))
-                            try {
-                                library.receive(offer, input, options)
-                                stored.add(offer.id)
-                            } catch (cancelled: CancellationException) {
-                                throw cancelled
-                            } catch (failure: Exception) {
-                                errors.add("${offer.title}: ${bookError(failure)}")
-                                input.copyTo(Discard, 64 * 1024)
-                            }
-                        }
-                        var expected = places[offer.id]
-                        if (options != null) {
-                            try {
-                                if (library.applyOptions(offer.id, options)) {
-                                    updated.add(offer.id)
-                                    expected = withContext(Dispatchers.Main) { library.places[offer.id] }
-                                } else errors.add("${offer.title}: Reading options require the matching book.")
-                            } catch (cancelled: CancellationException) {
-                                throw cancelled
-                            } catch (failure: Exception) {
-                                errors.add("${offer.title}: ${bookError(failure)}")
-                            }
-                        }
-                        if (choice.shelf && offer.shelf != null) {
-                            try {
-                                if (library.applyShelf(offer.id, offer.shelf)) shelfUpdated.add(offer.id)
-                                else errors.add("${offer.title}: Shelf metadata requires the matching book.")
-                            } catch (cancelled: CancellationException) {
-                                throw cancelled
-                            } catch (failure: Exception) {
-                                errors.add("${offer.title}: ${bookError(failure)}")
-                            }
-                        }
-                        if (choice.savedItems && !offer.savedItems.isNullOrEmpty()) {
-                            try {
-                                if (library.mergeSavedItems(offer.id, offer.savedItems)) savedUpdated.add(offer.id)
-                            } catch (cancelled: CancellationException) {
-                                throw cancelled
-                            } catch (failure: Exception) {
-                                errors.add("${offer.title}: ${bookError(failure)}")
-                            }
-                        }
-                        if (choice.place && (options == null || offer.id in updated)) {
-                            try {
-                                if (library.receivePlace(offer, expected)) relocated.add(offer.id)
-                                else errors.add("${offer.title}: The phone could not apply the offered reading position.")
-                            } catch (cancelled: CancellationException) {
-                                throw cancelled
-                            } catch (failure: Exception) {
-                                errors.add("${offer.title}: ${bookError(failure)}")
-                            }
-                        }
-                    }
-                    val appliedSettings = if (plan.downloadSettings.any) {
-                        try {
-                            library.applyPortableSettings(review.settings, plan.downloadSettings)
-                        } catch (cancelled: CancellationException) {
-                            throw cancelled
-                        } catch (failure: Exception) {
-                            errors.add(bookError(failure))
-                            LanSettingsChoice()
-                        }
-                    } else LanSettingsChoice()
-                    val appliedSessions = if (plan.downloadSessions && review.sessions.isNotEmpty()) {
-                        try {
-                            library.mergeSyncSessions(review.sessions)
-                        } catch (cancelled: CancellationException) {
-                            throw cancelled
-                        } catch (failure: Exception) {
-                            errors.add(bookError(failure))
-                            0
-                        }
-                    } else 0
-                    val receipt = LanReceipt(
-                        stored, relocated, errors.take(MaxLanBooks), updated, shelfUpdated,
-                        appliedSettings, savedUpdated, appliedSessions,
-                    )
-                    session.downloaded(receipt)
-                    val submitted = submissions.associateBy { it.id }
-                    for (choice in plan.upload) {
-                        if (choice.file) {
-                            report(session, "Sending ${submitted.getValue(choice.id).title}…")
-                            session.upload(submitted.getValue(choice.id), local.getValue(choice.id).document)
-                        }
-                    }
-                    report(session, "Waiting for desktop to save the transfer…")
-                    receipt to session.finish(plan, outgoingSessions.size)
                 }
                 for (id in desktop.places) {
-                    // The sending snapshot is the one the desktop approved.
-                    val book = local.getValue(id)
+                    val book = local[id] ?: continue
                     val place = places[id]?.portable
                     library.acknowledge(LanOffer(id, book.title, book.filename, book.format, null, place))
                 }
+                var savedName: String? = null
+                val grant = review.grant
+                if (rememberDesktop && grant != null) {
+                    val prefs = LanPeerSyncPrefs(
+                        bookFiles = false,
+                        places = true,
+                        shelf = true,
+                        savedItems = true,
+                        sessions = downloadSessions || uploadSessions,
+                        vocabulary = downloadSettings.vocabulary || uploadSettings.vocabulary,
+                        direction = downloadSettings.direction,
+                        typography = downloadSettings.typography,
+                        theme = downloadSettings.theme,
+                        dictOrder = downloadSettings.dictOrder,
+                        dictEnabled = downloadSettings.dictEnabled,
+                        tracker = downloadSettings.tracker,
+                        customColumns = downloadSettings.customColumns || uploadSettings.customColumns,
+                        skipHapax = downloadSettings.skipHapax,
+                    )
+                    val peer = PairedDesktop(
+                        desktopId = grant.desktopId,
+                        desktopName = grant.desktopName,
+                        certPin = grant.certPin,
+                        secret = grant.secret,
+                        lastHost = review.host,
+                        lastPort = grant.persistentPort,
+                        lastSyncMs = System.currentTimeMillis(),
+                        autoSync = true,
+                        prefs = prefs,
+                    )
+                    val updated = withContext(Dispatchers.IO) { peerStore.upsert(peer) }
+                    pairedDesktops = updated
+                    peerStatus = peerStatus + (grant.desktopId to summarizeReceipts(phone, desktop))
+                    peerErrors = peerErrors - grant.desktopId
+                    savedName = grant.desktopName
+                }
                 closeSession()
-                state = LanState.Finished(phone, desktop)
+                state = LanState.Finished(
+                    phone = phone,
+                    desktop = desktop,
+                    pairedPersistently = savedName != null,
+                    desktopName = savedName,
+                )
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (failure: Exception) {
                 fail(session, failure)
             }
         }
+    }
+
+    fun syncNow(desktop: PairedDesktop, appDark: Boolean = lastAppDark) {
+        lastAppDark = appDark
+        syncPaired(desktop, manual = true, appDark = appDark)
+    }
+
+    fun setPeerAutoSync(desktopId: String, enabled: Boolean) {
+        scope.launch {
+            val updated = withContext(Dispatchers.IO) {
+                peerStore.update(desktopId) { it.copy(autoSync = enabled) }
+            }
+            pairedDesktops = updated
+        }
+    }
+
+    fun updatePeerPrefs(desktopId: String, transform: (LanPeerSyncPrefs) -> LanPeerSyncPrefs) {
+        scope.launch {
+            val updated = withContext(Dispatchers.IO) {
+                peerStore.update(desktopId) { it.copy(prefs = transform(it.prefs)) }
+            }
+            pairedDesktops = updated
+        }
+    }
+
+    fun forgetDesktop(desktop: PairedDesktop) {
+        val discovered = discoveredDesktops[desktop.desktopId]
+        val host = discovered?.host ?: desktop.lastHost
+        val port = discovered?.port ?: desktop.lastPort
+        scope.launch {
+            val updated = withContext(Dispatchers.IO) { peerStore.remove(desktop.desktopId) }
+            pairedDesktops = updated
+            peerStatus = peerStatus - desktop.desktopId
+            peerErrors = peerErrors - desktop.desktopId
+            pendingConflicts = pendingConflicts.filterNot { it.desktopId == desktop.desktopId }
+            if (host.isNotBlank() && isPrivateIpv4(host)) {
+                withContext(Dispatchers.IO) {
+                    runCatching {
+                        LanClient(host, port, desktop.certPin.hexToByteArray(), pinLabel = "saved pairing").use { client ->
+                            client.connectPersistent(
+                                peerId = peerStore.deviceId(),
+                                desktopId = desktop.desktopId,
+                                secret = desktop.secret,
+                                action = "forget",
+                                autoSync = false,
+                                forget = true,
+                                connectTimeoutMs = 3_000,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fun resolveConflict(bookId: String, useDesktop: Boolean) {
+        val conflict = pendingConflicts.firstOrNull { it.bookId == bookId } ?: return
+        pendingConflicts = pendingConflicts.filterNot { it.bookId == bookId }
+        scope.launch {
+            if (useDesktop) {
+                val expected = library.places[bookId]
+                val ok = withContext(Dispatchers.IO) {
+                    runCatching { library.receivePlace(conflict.desktopOffer, expected) }.getOrDefault(false)
+                }
+                if (ok) {
+                    notice = "Applied desktop position for ${conflict.bookTitle}."
+                }
+            } else {
+                conflict.desktopOffer.place?.revision?.let { rev ->
+                    library.adoptBaseRevision(bookId, rev)
+                }
+                notice = "Kept phone position for ${conflict.bookTitle}."
+                pairedDesktops.firstOrNull { it.desktopId == conflict.desktopId }?.let { peer ->
+                    syncPaired(peer, manual = false, appDark = lastAppDark)
+                }
+            }
+        }
+    }
+
+    private fun triggerAutoSyncAll(force: Boolean) {
+        if (state != LanState.Scan) return
+        for (peer in pairedDesktops) {
+            if (peer.autoSync) maybeAutoSync(peer, force = force)
+        }
+    }
+
+    private fun maybeAutoSync(peer: PairedDesktop, force: Boolean) {
+        if (state != LanState.Scan) return
+        if (peer.desktopId in syncingDesktopIds) return
+        val now = System.currentTimeMillis()
+        val last = lastAutoAttemptMs[peer.desktopId] ?: 0L
+        val minInterval = if (force) 4_000L else 45_000L
+        if (now - last < minInterval) return
+        val discovered = discoveredDesktops[peer.desktopId]
+        val host = discovered?.host ?: peer.lastHost
+        if (host.isBlank() || !isPrivateIpv4(host)) return
+        lastAutoAttemptMs[peer.desktopId] = now
+        syncPaired(peer, manual = false, appDark = lastAppDark)
+    }
+
+    private fun syncPaired(desktop: PairedDesktop, manual: Boolean, appDark: Boolean) {
+        if (desktop.desktopId in syncingDesktopIds) return
+        val discovered = discoveredDesktops[desktop.desktopId]
+        val host = discovered?.host ?: desktop.lastHost
+        val port = discovered?.port ?: desktop.lastPort
+        if (host.isBlank() || !isPrivateIpv4(host)) {
+            if (manual) {
+                peerErrors = peerErrors + (desktop.desktopId to "Desktop not found on this Wi-Fi network yet.")
+            }
+            return
+        }
+        syncingDesktopIds = syncingDesktopIds + desktop.desktopId
+        if (manual) {
+            peerErrors = peerErrors - desktop.desktopId
+            peerStatus = peerStatus + (desktop.desktopId to "Syncing…")
+        }
+        scope.launch {
+            try {
+                val result = withContext(Dispatchers.IO) {
+                    LanClient(host, port, desktop.certPin.hexToByteArray(), pinLabel = "saved pairing").use { client ->
+                        val manifest = client.connectPersistent(
+                            peerId = peerStore.deviceId(),
+                            desktopId = desktop.desktopId,
+                            secret = desktop.secret,
+                            action = "sync",
+                            autoSync = true,
+                            forget = false,
+                            connectTimeoutMs = if (manual) 6_000 else 3_500,
+                        )
+                        if (manifest.revoked) {
+                            return@use AutoSyncOutcome.Revoked
+                        }
+                        val (local, places) = withContext(Dispatchers.Main) {
+                            library.books.associateBy { it.id } to library.places
+                        }
+                        val offered = manifest.offers.associateBy { it.id }
+                        val prefs = desktop.prefs
+                        val downloadChoices = mutableListOf<LanChoice>()
+                        val uploadChoices = mutableListOf<LanChoice>()
+                        val newConflicts = mutableListOf<LanPositionConflict>()
+
+                        for (offer in manifest.offers) {
+                            val hasBook = offer.id in local
+                            val file = prefs.bookFiles && offer.bytes != null && !hasBook
+                            val localPlace = places[offer.id]?.portable
+                            var takePlace = false
+                            if (prefs.places && (file || hasBook) && offer.place != null) {
+                                when (comparePlaces(localPlace, offer.place)) {
+                                    LanPlaceChange.Apply -> takePlace = true
+                                    LanPlaceChange.Conflict -> {
+                                        if (localPlace != null) {
+                                            newConflicts.add(
+                                                LanPositionConflict(
+                                                    desktopId = desktop.desktopId,
+                                                    desktopName = desktop.desktopName,
+                                                    bookId = offer.id,
+                                                    bookTitle = offer.title,
+                                                    phoneChapter = localPlace.position.spine.toInt() + 1,
+                                                    desktopChapter = offer.place.position.spine.toInt() + 1,
+                                                    desktopExcerpt = offer.place.passage?.excerpt.orEmpty(),
+                                                    desktopOffer = offer,
+                                                ),
+                                            )
+                                        } else {
+                                            takePlace = true
+                                        }
+                                    }
+                                    LanPlaceChange.Same, LanPlaceChange.Older -> Unit
+                                }
+                            }
+                            val shelf = prefs.shelf && (file || hasBook) && offer.shelf != null
+                            val savedItems = prefs.savedItems && !offer.savedItems.isNullOrEmpty()
+                            val choice = LanChoice(
+                                id = offer.id,
+                                file = file,
+                                place = takePlace,
+                                options = false,
+                                shelf = shelf,
+                                savedItems = savedItems,
+                            )
+                            if (choice.selected) downloadChoices.add(choice)
+                        }
+
+                        val downloadById = downloadChoices.associateBy { it.id }
+                        val conflictIds = newConflicts.mapTo(hashSetOf()) { it.bookId }
+                        for ((id, book) in local) {
+                            val remoteOffer = offered[id]
+                            val dl = downloadById[id]
+                            val file = prefs.bookFiles && remoteOffer == null
+                            val localPlace = places[id]?.portable
+                            val sendPlace = prefs.places && localPlace != null &&
+                                dl?.place != true && id !in conflictIds &&
+                                (remoteOffer?.place == null || comparePlaces(localPlace, remoteOffer.place) == LanPlaceChange.Older)
+                            val sendShelf = prefs.shelf && dl?.shelf != true
+                            val hasSaved = prefs.savedItems && library.exportSavedItems(book).isNotEmpty()
+                            val choice = LanChoice(
+                                id = id,
+                                file = file,
+                                place = sendPlace,
+                                options = false,
+                                shelf = sendShelf,
+                                savedItems = hasSaved,
+                            )
+                            if (choice.selected) uploadChoices.add(choice)
+                        }
+
+                        val desired = prefs.settingsChoice()
+                        val downloadSettings = LanSettingsChoice(
+                            direction = desired.direction && manifest.settings.direction != null,
+                            typography = desired.typography && manifest.settings.typography != null,
+                            theme = desired.theme && manifest.settings.theme != null,
+                            dictOrder = desired.dictOrder && manifest.settings.dictionaries != null,
+                            dictEnabled = desired.dictEnabled && manifest.settings.dictionaries != null,
+                            vocabulary = desired.vocabulary && manifest.settings.vocabulary != null,
+                            tracker = desired.tracker && manifest.settings.tracker != null,
+                            customColumns = desired.customColumns && manifest.settings.customColumns != null,
+                            skipHapax = desired.skipHapax && manifest.settings.skipHapax != null,
+                        )
+                        // Merge additive settings back up to desktop automatically.
+                        val uploadSettings = LanSettingsChoice(
+                            vocabulary = prefs.vocabulary,
+                            customColumns = prefs.customColumns,
+                        )
+                        val downloadSessions = prefs.sessions && manifest.sessions.isNotEmpty()
+                        val uploadSessions = prefs.sessions
+
+                        val (phoneReceipt, desktopReceipt) = executeExchange(
+                            session = client,
+                            offered = offered,
+                            remoteSettings = manifest.settings,
+                            remoteSessions = manifest.sessions,
+                            local = local,
+                            places = places,
+                            download = downloadChoices,
+                            upload = uploadChoices,
+                            downloadSettings = downloadSettings,
+                            uploadSettings = uploadSettings,
+                            downloadSessions = downloadSessions,
+                            uploadSessions = uploadSessions,
+                            appDark = appDark,
+                            onProgress = {},
+                        )
+                        AutoSyncOutcome.Success(phoneReceipt, desktopReceipt, local, places, newConflicts)
+                    }
+                }
+                when (result) {
+                    AutoSyncOutcome.Revoked -> {
+                        val updated = withContext(Dispatchers.IO) { peerStore.remove(desktop.desktopId) }
+                        pairedDesktops = updated
+                        peerStatus = peerStatus - desktop.desktopId
+                        peerErrors = peerErrors - desktop.desktopId
+                        pendingConflicts = pendingConflicts.filterNot { it.desktopId == desktop.desktopId }
+                        notice = "${desktop.desktopName} removed this device. Pair again with a QR code if needed."
+                    }
+                    is AutoSyncOutcome.Success -> {
+                        for (id in result.desktop.places) {
+                            val book = result.local[id] ?: continue
+                            val place = result.places[id]?.portable
+                            library.acknowledge(LanOffer(id, book.title, book.filename, book.format, null, place))
+                        }
+                        val updated = withContext(Dispatchers.IO) {
+                            peerStore.update(desktop.desktopId) {
+                                it.copy(
+                                    lastHost = host,
+                                    lastPort = port,
+                                    lastSyncMs = System.currentTimeMillis(),
+                                )
+                            }
+                        }
+                        pairedDesktops = updated
+                        val kept = pendingConflicts.filterNot { it.desktopId == desktop.desktopId }
+                        pendingConflicts = kept + result.conflicts
+                        val summary = summarizeReceipts(result.phone, result.desktop)
+                        peerStatus = peerStatus + (desktop.desktopId to summary)
+                        val allErrors = result.phone.errors + result.desktop.errors
+                        if (allErrors.isNotEmpty()) {
+                            peerErrors = peerErrors + (desktop.desktopId to allErrors.first())
+                        } else {
+                            peerErrors = peerErrors - desktop.desktopId
+                        }
+                    }
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                if (manual) {
+                    val msg = when (failure) {
+                        is SocketTimeoutException -> "${desktop.desktopName} did not respond on this Wi-Fi network."
+                        is SSLException -> "Could not verify ${desktop.desktopName}'s certificate. Pair again if desktop data was reset."
+                        is EOFException -> "${desktop.desktopName} closed the connection."
+                        else -> bookError(failure)
+                    }
+                    peerErrors = peerErrors + (desktop.desktopId to msg)
+                    peerStatus = peerStatus - desktop.desktopId
+                }
+            } finally {
+                syncingDesktopIds = syncingDesktopIds - desktop.desktopId
+            }
+        }
+    }
+
+    private suspend fun executeExchange(
+        session: LanClient,
+        offered: Map<String, LanOffer>,
+        remoteSettings: LanPortableSettings,
+        remoteSessions: List<LanSyncSession>,
+        local: Map<String, ImportedBook>,
+        places: Map<String, ImportedPlace>,
+        download: List<LanChoice>,
+        upload: List<LanChoice>,
+        downloadSettings: LanSettingsChoice,
+        uploadSettings: LanSettingsChoice,
+        downloadSessions: Boolean,
+        uploadSessions: Boolean,
+        appDark: Boolean,
+        onProgress: suspend (String) -> Unit,
+    ): Pair<LanReceipt, LanReceipt> {
+        val submissions = upload.mapNotNull { choice ->
+            val book = local[choice.id] ?: return@mapNotNull null
+            val bytes = if (choice.file) Files.size(book.document.toPath()).also { size ->
+                if (size !in 1..book.format.maxMiB.toLong() * 1024 * 1024) {
+                    throw IOException("${book.title} exceeds the transfer limit.")
+                }
+            } else null
+            val place = places[book.id]?.portable?.takeIf { choice.place }?.let { saved ->
+                book.open().use { reader ->
+                    val excerpt = reader.sourceExcerpt(saved.position)
+                        ?: throw IOException("${book.title}: The saved reading position is outside this chapter.")
+                    saved.copy(
+                        passage = LanPassage(
+                            reader.info().textEncoding,
+                            book.chapterTitle(saved.position.spine.toInt()).take(250),
+                            excerpt,
+                        ),
+                    )
+                }
+            }
+            val shelf = if (choice.shelf) {
+                LanShelfMeta(
+                    title = book.title.take(250),
+                    series = book.series.take(250),
+                    seriesIndexTenths = book.seriesIndexTenths,
+                    read = book.read,
+                )
+            } else null
+            val savedItems = if (choice.savedItems) {
+                library.exportSavedItems(book).takeIf { it.isNotEmpty() }
+            } else null
+            val filename = book.filename.filterNot { it.isISOControl() || it in "/\\:" }.take(60).ifBlank { "Book" }
+            if (bytes == null && place == null && shelf == null && savedItems == null && !choice.options) {
+                return@mapNotNull null
+            }
+            LanOffer(
+                book.id, book.title.take(250), filename, book.format, bytes, place,
+                book.options.takeIf { choice.options }, shelf, savedItems,
+            )
+        }
+        val offeredSettings = library.exportPortableSettings(uploadSettings, appDark)
+        val outgoingSessions = if (uploadSessions) library.exportSyncSessions() else emptyList()
+        val proposal = LanProposal(
+            download,
+            submissions,
+            downloadSettings,
+            offeredSettings,
+            downloadSessions && remoteSessions.isNotEmpty(),
+            outgoingSessions,
+        )
+        val plan = session.confirm(proposal)
+        val stored = mutableListOf<String>()
+        val relocated = mutableListOf<String>()
+        val updated = mutableListOf<String>()
+        val shelfUpdated = mutableListOf<String>()
+        val savedUpdated = mutableListOf<String>()
+        val errors = mutableListOf<String>()
+        for (choice in plan.download) {
+            val offer = offered.getValue(choice.id)
+            val options = offer.options.takeIf { choice.options }
+            if (choice.file) {
+                onProgress("Receiving ${offer.title}…")
+                val input = session.incoming(requireNotNull(offer.bytes))
+                try {
+                    library.receive(offer, input, options)
+                    stored.add(offer.id)
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (failure: Exception) {
+                    errors.add("${offer.title}: ${bookError(failure)}")
+                    input.copyTo(Discard, 64 * 1024)
+                }
+            }
+            var expected = places[offer.id]
+            if (options != null) {
+                try {
+                    if (library.applyOptions(offer.id, options)) {
+                        updated.add(offer.id)
+                        expected = withContext(Dispatchers.Main) { library.places[offer.id] }
+                    } else errors.add("${offer.title}: Reading options require the matching book.")
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (failure: Exception) {
+                    errors.add("${offer.title}: ${bookError(failure)}")
+                }
+            }
+            if (choice.shelf && offer.shelf != null) {
+                try {
+                    if (library.applyShelf(offer.id, offer.shelf)) shelfUpdated.add(offer.id)
+                    else errors.add("${offer.title}: Shelf metadata requires the matching book.")
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (failure: Exception) {
+                    errors.add("${offer.title}: ${bookError(failure)}")
+                }
+            }
+            if (choice.savedItems && !offer.savedItems.isNullOrEmpty()) {
+                try {
+                    if (library.mergeSavedItems(offer.id, offer.savedItems)) savedUpdated.add(offer.id)
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (failure: Exception) {
+                    errors.add("${offer.title}: ${bookError(failure)}")
+                }
+            }
+            if (choice.place && (options == null || offer.id in updated)) {
+                try {
+                    if (library.receivePlace(offer, expected)) relocated.add(offer.id)
+                    else errors.add("${offer.title}: The phone could not apply the offered reading position.")
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (failure: Exception) {
+                    errors.add("${offer.title}: ${bookError(failure)}")
+                }
+            }
+        }
+        val appliedSettings = if (plan.downloadSettings.any) {
+            try {
+                library.applyPortableSettings(remoteSettings, plan.downloadSettings)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                errors.add(bookError(failure))
+                LanSettingsChoice()
+            }
+        } else LanSettingsChoice()
+        val appliedSessions = if (plan.downloadSessions && remoteSessions.isNotEmpty()) {
+            try {
+                library.mergeSyncSessions(remoteSessions)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                errors.add(bookError(failure))
+                0
+            }
+        } else 0
+        val receipt = LanReceipt(
+            stored, relocated, errors.take(MaxLanBooks), updated, shelfUpdated,
+            appliedSettings, savedUpdated, appliedSessions,
+        )
+        session.downloaded(receipt)
+        val submitted = submissions.associateBy { it.id }
+        for (choice in plan.upload) {
+            if (choice.file) {
+                onProgress("Sending ${submitted.getValue(choice.id).title}…")
+                session.upload(submitted.getValue(choice.id), local.getValue(choice.id).document)
+            }
+        }
+        onProgress("Waiting for desktop to save the transfer…")
+        return receipt to session.finish(plan, outgoingSessions.size)
     }
 
     fun reset() {
@@ -279,6 +788,32 @@ internal class LanSyncModel(private val library: OfflineLibraryModel, private va
         }
         connection = null
     }
+
+    private sealed interface AutoSyncOutcome {
+        data object Revoked : AutoSyncOutcome
+        data class Success(
+            val phone: LanReceipt,
+            val desktop: LanReceipt,
+            val local: Map<String, ImportedBook>,
+            val places: Map<String, ImportedPlace>,
+            val conflicts: List<LanPositionConflict>,
+        ) : AutoSyncOutcome
+    }
+}
+
+internal fun summarizeReceipts(phone: LanReceipt, desktop: LanReceipt): String {
+    val parts = mutableListOf<String>()
+    val files = phone.stored.size + desktop.stored.size
+    val places = phone.places.size + desktop.places.size
+    val sessions = phone.sessions + desktop.sessions
+    val saved = phone.savedItems.size + desktop.savedItems.size
+    val settings = phone.settings.count + desktop.settings.count
+    if (files > 0) parts.add("$files ${if (files == 1) "book" else "books"}")
+    if (places > 0) parts.add("$places ${if (places == 1) "position" else "positions"}")
+    if (sessions > 0) parts.add("$sessions ${if (sessions == 1) "session" else "sessions"}")
+    if (saved > 0) parts.add("$saved ${if (saved == 1) "book's notes" else "books' notes"}")
+    if (settings > 0) parts.add("$settings ${if (settings == 1) "setting" else "settings"}")
+    return if (parts.isEmpty()) "Up to date" else "Synced " + parts.joinToString(" · ")
 }
 
 private object Discard : OutputStream() {

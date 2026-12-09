@@ -127,7 +127,7 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
         private set
     var addedBook by mutableStateOf<String?>(null)
         private set
-    internal val lan = LanSyncModel(this, viewModelScope)
+    internal val lan = LanSyncModel(this, appContext, viewModelScope)
 
     init {
         if (ltpStore.isDownloaded()) {
@@ -1764,6 +1764,7 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
             todayStats = stats.todaySummary(todayEpoch, ts.goalListening)
             bookSeconds = stats.allBookSeconds()
             statsVersion++
+            lan.notifyLocalChange()
         } else {
             viewModelScope.launch {
                 val (updated, secs) = withContext(Dispatchers.IO) {
@@ -1773,6 +1774,7 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
                 todayStats = updated
                 bookSeconds = secs
                 statsVersion++
+                lan.notifyLocalChange()
             }
         }
     }
@@ -1978,7 +1980,26 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
                 },
             ).takeIf { it.any }
         } else null
-        return LanPortableSettings(direction, typography, theme, dictionaries, vocabCfg)
+        val trackerCfg = if (choice.tracker) {
+            val t = trackerSettings
+            LanTrackerSettings(
+                dailyGoalMinutes = t.dailyGoalMinutes,
+                dailyGoalChars = t.dailyGoalChars,
+                idleMinutes = t.idleMinutes,
+                dayStartHour = t.dayStartHour,
+                autoStart = t.autoStartTimer,
+                goalListening = t.goalListening,
+                speedAudio = t.speedAudio,
+            )
+        } else null
+        val customColsCfg = if (choice.customColumns) {
+            libraryMetaStore.exportSyncedCustomColumns().takeIf { it.any }
+        } else null
+        val skipHapaxCfg = if (choice.skipHapax) libraryMetaStore.loadSkipHapax() else null
+        return LanPortableSettings(
+            direction, typography, theme, dictionaries, vocabCfg,
+            trackerCfg, customColsCfg, skipHapaxCfg,
+        )
     }
 
     suspend fun applyPortableSettings(
@@ -2062,8 +2083,44 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
             mergeLanReadBooksAndLookups(v)
             appliedVocab = true
         }
+        var appliedTracker = false
+        if (choice.tracker && incoming.tracker != null) {
+            val inc = incoming.tracker
+            val updated = trackerStore.load().copy(
+                dailyGoalMinutes = inc.dailyGoalMinutes.coerceIn(0, 600),
+                dailyGoalChars = inc.dailyGoalChars.coerceIn(0, 200_000),
+                idleMinutes = inc.idleMinutes.coerceIn(1, 60),
+                dayStartHour = inc.dayStartHour.coerceIn(0, 23),
+                autoStartTimer = inc.autoStart,
+                goalListening = inc.goalListening,
+                speedAudio = inc.speedAudio,
+            )
+            trackerStore.save(updated)
+            val today = stats.todaySummary(
+                todayEpoch = localReadingDayEpoch(updated.dayStartHour),
+                goalListening = updated.goalListening,
+            )
+            withContext(Dispatchers.Main) {
+                trackerSettings = updated
+                todayStats = today
+                statsVersion++
+            }
+            appliedTracker = true
+        }
+        var appliedCustomCols = false
+        if (choice.customColumns && incoming.customColumns != null && incoming.customColumns.any) {
+            val mergedCols = libraryMetaStore.mergeSyncedCustomColumns(incoming.customColumns)
+            withContext(Dispatchers.Main) { customColumns = mergedCols }
+            appliedCustomCols = true
+        }
+        var appliedSkipHapax = false
+        if (choice.skipHapax && incoming.skipHapax != null) {
+            libraryMetaStore.saveSkipHapax(incoming.skipHapax)
+            appliedSkipHapax = true
+        }
         val applied = LanSettingsChoice(
             appliedDirection, appliedTypography, appliedTheme, appliedDictOrder, appliedDictEnabled, appliedVocab,
+            appliedTracker, appliedCustomCols, appliedSkipHapax,
         )
         if (applied.any) {
             withContext(Dispatchers.Main) { settingsVersion++ }
@@ -2116,7 +2173,11 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
                     endedSecs = (it.endedMs / 1000L).coerceAtLeast(0L),
                     readSecs = it.seconds.coerceAtLeast(0),
                     readChars = it.chars.toLong().coerceAtLeast(0L),
+                    listenSecs = it.listenSeconds.coerceAtLeast(0),
+                    listenChars = it.listenChars.toLong().coerceAtLeast(0L),
                     pageTurns = it.pageTurns.coerceAtLeast(0),
+                    audioSecsMs = (it.audioSeconds * 1000.0).toLong().coerceAtLeast(0L),
+                    audioChars = it.audioChars.toLong().coerceAtLeast(0L),
                 )
             }
     }
@@ -2131,14 +2192,22 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
                 dayEpoch = it.dayEpoch,
                 startedMs = it.startedSecs * 1000L,
                 endedMs = it.endedSecs * 1000L,
-                seconds = it.readSecs + it.listenSecs,
-                chars = (it.readChars + it.listenChars).coerceAtMost(Int.MAX_VALUE.toLong()).toInt(),
-                pageTurns = it.pageTurns,
+                seconds = it.readSecs.coerceAtLeast(0),
+                chars = it.readChars.coerceAtMost(Int.MAX_VALUE.toLong()).toInt().coerceAtLeast(0),
+                pageTurns = it.pageTurns.coerceAtLeast(0),
+                listenSeconds = it.listenSecs.coerceAtLeast(0),
+                listenChars = it.listenChars.coerceAtMost(Int.MAX_VALUE.toLong()).toInt().coerceAtLeast(0),
+                audioSeconds = (it.audioSecsMs / 1000.0).coerceAtLeast(0.0),
+                audioChars = it.audioChars.coerceAtMost(Int.MAX_VALUE.toLong()).toInt().coerceAtLeast(0),
             )
         }
         val count = stats.mergeSessions(records)
         if (count > 0) {
-            val today = stats.todaySummary()
+            val ts = trackerSettings
+            val today = stats.todaySummary(
+                todayEpoch = localReadingDayEpoch(ts.dayStartHour),
+                goalListening = ts.goalListening,
+            )
             val secs = stats.allBookSeconds()
             withContext(Dispatchers.Main) {
                 todayStats = today
@@ -2253,7 +2322,7 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
                 incoming.position, progress, current?.openedAt ?: System.currentTimeMillis(),
                 incoming.revision, incoming.revision,
             )
-            rememberPlace(book, place)
+            rememberPlace(book, place, triggerLanSync = false)
             true
         }
     }
@@ -2261,13 +2330,22 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
     fun acknowledge(offer: LanOffer) {
         val book = books.firstOrNull { it.id == offer.id } ?: return
         val current = places[offer.id] ?: return
-        if (current.revision == offer.place?.revision) rememberPlace(book, current.copy(base = current.revision))
+        if (current.revision == offer.place?.revision) {
+            rememberPlace(book, current.copy(base = current.revision), triggerLanSync = false)
+        }
     }
 
-    private fun rememberPlace(book: ImportedBook, place: ImportedPlace) {
+    fun adoptBaseRevision(bookId: String, baseRevision: String) {
+        val book = books.firstOrNull { it.id == bookId } ?: return
+        val current = places[bookId] ?: return
+        rememberPlace(book, current.copy(base = baseRevision), triggerLanSync = false)
+    }
+
+    private fun rememberPlace(book: ImportedBook, place: ImportedPlace, triggerLanSync: Boolean = true) {
         if (places[book.id] == place) return
         places = places + (book.id to place)
         storage.savePlace(book, place)
+        if (triggerLanSync) lan.notifyLocalChange()
     }
 
     private fun runLibraryTask(label: String?, work: suspend () -> Unit) {
@@ -2287,6 +2365,7 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
     }
 
     override fun onCleared() {
+        lan.onAppBackground()
         lan.reset()
         closeCachedSession()
         dictStore.close()
