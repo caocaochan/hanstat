@@ -231,6 +231,13 @@ internal fun AnkiSourcesAndDestination(anki: AnkiDroidState, offlineLibrary: Off
     ) { on ->
         offlineLibrary.updateAnkiConfig { c -> c.withProfile(editingKorean) { it.copy(checkAllModels = on) } }
     }
+    AnalysisCheckRow(
+        "One-tap add from popup",
+        "Tapping + adds the card immediately in the background (when deck & note type are ready)",
+        profile.quickAdd,
+    ) { on ->
+        offlineLibrary.updateAnkiConfig { c -> c.withProfile(editingKorean) { it.copy(quickAdd = on) } }
+    }
 
     markerTargetField?.let { targetField ->
         val selectedModel = anki.models.firstOrNull { it.id == profile.modelId }

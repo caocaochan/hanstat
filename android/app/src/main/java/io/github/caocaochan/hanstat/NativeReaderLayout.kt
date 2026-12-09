@@ -111,49 +111,105 @@ internal object PunctuationSqueeze {
     }
 
     /**
-     * Shortens [widths] (per UTF-16 unit, from `getTextWidths`) where adjacent marks squeeze and returns
-     * the draw pieces (starts, shifts) for [NativeTextLine], or null when nothing squeezed.
+     * Adjusts [widths] (per UTF-16 unit, from `getTextWidths`) for CLREQ/KLREQ punctuation squeeze
+     * and CLREQ 6.3.3 quarter-em Latin/digit spacing, returning the draw pieces `(starts, shifts)`
+     * for [NativeTextLine], or null when nothing changed.
      */
-    fun apply(text: String, widths: FloatArray, paint: Paint): Pair<IntArray, FloatArray>? {
+    fun apply(
+        text: String,
+        widths: FloatArray,
+        paint: Paint,
+        korean: Boolean = false,
+        squeezePunct: Boolean = true,
+        latinGap: Boolean = false,
+    ): Pair<IntArray, FloatArray>? {
         if (text.length < 2) return null
         var left: FloatArray? = null
         var right: FloatArray? = null
-        for (i in 1 until text.length) {
-            val a = text[i - 1]
-            val b = text[i]
-            val aClose = a in SQUEEZE_CLOSE
-            val aOpen = !aClose && a in SQUEEZE_OPEN
-            val bClose = b in SQUEEZE_CLOSE
-            val bOpen = !bClose && b in SQUEEZE_OPEN
-            if (!(aClose || aOpen) || !(bClose || bOpen)) continue
-            val roomA = room(paint, a, aOpen)
-            val roomB = room(paint, b, bOpen)
-            if (roomA <= 0f || roomB <= 0f) continue
-            // Android 15+ already compresses such pairs when shaping (seen on the Pixel, Android 17:
-            // 。」 measure half a cell each): leave those as the system draws them.
-            if (widths[i - 1] < paint.measureText(a.toString()) * 0.95f || widths[i] < paint.measureText(b.toString()) * 0.95f) continue
-            val l = left ?: FloatArray(text.length).also { left = it }
-            val r = right ?: FloatArray(text.length).also { right = it }
-            if (aClose && r[i - 1] == 0f) {
-                r[i - 1] = roomA
-            } else if (bOpen && l[i] == 0f) {
-                l[i] = roomB
+        var extraGap: FloatArray? = null
+        if (squeezePunct) {
+            if (korean) {
+                for (i in 1 until text.length) {
+                    val a = text[i - 1]
+                    val b = text[i]
+                    val aBracket = a in SQUEEZE_OPEN || a in SQUEEZE_CLOSE
+                    val bBracket = b in SQUEEZE_OPEN || b in SQUEEZE_CLOSE
+                    if (!(aBracket && bBracket) && a != '·' && b != '·') continue
+                    val aOpen = a in SQUEEZE_OPEN
+                    val aClose = a in SQUEEZE_CLOSE
+                    val bOpen = b in SQUEEZE_OPEN
+                    val roomA = if (aClose || aOpen) room(paint, a, aOpen) else 0f
+                    val roomB = if (bOpen) room(paint, b, true) else 0f
+                    if (roomA > 0f && aClose && widths[i - 1] >= paint.measureText(a.toString()) * 0.95f) {
+                        val r = right ?: FloatArray(text.length).also { right = it }
+                        if (r[i - 1] == 0f) r[i - 1] = roomA
+                    } else if (roomB > 0f && bOpen && widths[i] >= paint.measureText(b.toString()) * 0.95f) {
+                        val l = left ?: FloatArray(text.length).also { left = it }
+                        if (l[i] == 0f) l[i] = roomB
+                    }
+                }
+            } else {
+                for (i in 1 until text.length) {
+                    val a = text[i - 1]
+                    val b = text[i]
+                    val aClose = a in SQUEEZE_CLOSE
+                    val aOpen = !aClose && a in SQUEEZE_OPEN
+                    val bClose = b in SQUEEZE_CLOSE
+                    val bOpen = !bClose && b in SQUEEZE_OPEN
+                    if (!(aClose || aOpen) || !(bClose || bOpen)) continue
+                    val roomA = room(paint, a, aOpen)
+                    val roomB = room(paint, b, bOpen)
+                    if (roomA <= 0f || roomB <= 0f) continue
+                    // Android 15+ already compresses such pairs when shaping (seen on the Pixel, Android 17:
+                    // 。」 measure half a cell each): leave those as the system draws them.
+                    if (widths[i - 1] < paint.measureText(a.toString()) * 0.95f || widths[i] < paint.measureText(b.toString()) * 0.95f) continue
+                    val l = left ?: FloatArray(text.length).also { left = it }
+                    val r = right ?: FloatArray(text.length).also { right = it }
+                    if (aClose && r[i - 1] == 0f) {
+                        r[i - 1] = roomA
+                    } else if (bOpen && l[i] == 0f) {
+                        l[i] = roomB
+                    }
+                }
             }
         }
-        val l = left ?: return null
-        val r = right!!
+        if (latinGap) {
+            val gap = paint.textSize * 0.25f
+            for (i in 1 until text.length) {
+                val a = text[i - 1]
+                val b = text[i]
+                if ((isCjkIdeographOrHangul(a) && isAsciiLatinOrDigit(b)) ||
+                    (isAsciiLatinOrDigit(a) && isCjkIdeographOrHangul(b))
+                ) {
+                    val g = extraGap ?: FloatArray(text.length).also { extraGap = it }
+                    g[i - 1] += gap
+                }
+            }
+        }
+        if (left == null && right == null && extraGap == null) return null
+        val l = left ?: FloatArray(text.length)
+        val r = right ?: FloatArray(text.length)
+        val g = extraGap ?: FloatArray(text.length)
         val starts = ArrayList<Int>()
         val shifts = ArrayList<Float>()
         starts += 0; shifts += 0f
         for (i in text.indices) {
-            widths[i] = (widths[i] - l[i] - r[i]).coerceAtLeast(0f)
-            if (i > 0 && (l[i] > 0f || r[i - 1] > 0f)) {
+            widths[i] = (widths[i] - l[i] - r[i] + g[i]).coerceAtLeast(0f)
+            if (i > 0 && (l[i] > 0f || r[i - 1] > 0f || g[i - 1] > 0f)) {
                 if (starts.last() == i) shifts[shifts.lastIndex] = l[i] else { starts += i; shifts += l[i] }
             }
         }
         if (l[0] > 0f) shifts[0] = l[0]
         return starts.toIntArray() to shifts.toFloatArray()
     }
+
+    private fun isCjkIdeographOrHangul(c: Char): Boolean {
+        val code = c.code
+        return code in 0x4E00..0x9FFF || code in 0x3400..0x4DBF || code in 0xAC00..0xD7A3
+    }
+
+    private fun isAsciiLatinOrDigit(c: Char): Boolean =
+        c in 'A'..'Z' || c in 'a'..'z' || c in '0'..'9'
 }
 
 internal data class NativeDecoration(
@@ -384,6 +440,10 @@ internal object NativeReaderLayoutEngine {
         val spacing: ReaderSpacing,
         val margins: ReaderMargins,
         val fontScale: Float,
+        val squeezePunct: Boolean,
+        val latinGap: Boolean,
+        val koBreaks: KoreanLineBreaks,
+        val koIndent: KoreanParagraphIndent,
     )
 
     private val cache = LinkedHashMap<CacheKey, LaidOutChapter>(8, 0.75f, true)
@@ -428,6 +488,10 @@ internal object NativeReaderLayoutEngine {
         spacing = layout.spacing,
         margins = layout.margins,
         fontScale = fontScale,
+        squeezePunct = layout.squeezePunct,
+        latinGap = layout.latinGap,
+        koBreaks = layout.koBreaks,
+        koIndent = layout.koIndent,
     )
 
     fun cachedLayout(
@@ -575,6 +639,8 @@ internal object NativeReaderLayoutEngine {
         var marginsAtTop = true
         // The book's space that collapsed onto a folded blank paragraph, owed to the next block.
         var carriedBook = 0f
+        var koParagraphSeen = false
+        var koAfterHeading = true
 
         fun flushPage(forceNextOffset: Int? = null) {
             if (lines.isEmpty() && decorations.isEmpty() && images.isEmpty()) return
@@ -744,7 +810,22 @@ internal object NativeReaderLayoutEngine {
             val quoteLeft = if (isQuote) bodyPx * 1.6f else 0f
             val leftEdge = insetL + quoteLeft
             val availLineW = (pageWidth - leftEdge - insetR).coerceAtLeast(fontSize * 2f)
-            val firstIndent = if (indent && !isHeading && !isQuote && align == TextAlign.START) bodyPx * 2f else 0f
+            val firstIndent = when {
+                isHeading || isQuote || align != TextAlign.START -> 0f
+                language == BookLanguage.Korean && style?.indent == false -> when (layout.koIndent) {
+                    KoreanParagraphIndent.None -> 0f
+                    KoreanParagraphIndent.EveryParagraph -> fontSize
+                    KoreanParagraphIndent.AfterHeading -> if (koParagraphSeen && !koAfterHeading) fontSize else 0f
+                }
+                indent -> if (language == BookLanguage.Korean) fontSize else bodyPx * 2f
+                else -> 0f
+            }
+            if (isHeading) {
+                koAfterHeading = true
+            } else if (!isQuote && readerGap) {
+                koParagraphSeen = true
+                koAfterHeading = false
+            }
             // CSS letter spacing also follows the last character; centring goes by the ink.
             val trailing = (look.letterSpacing * fontSize).coerceAtLeast(0f)
 
@@ -814,7 +895,7 @@ internal object NativeReaderLayoutEngine {
                     i - cursor
                 }
                 if (count <= 0) count = Character.charCount(paragraph.codePointAt(cursor))
-                count = refineBreak(paragraph, cursor, count)
+                count = refineBreak(paragraph, cursor, count, language == BookLanguage.Korean, layout.koBreaks)
                 val lineEnd = (cursor + count).coerceAtMost(paragraph.length)
                 val lineText = paragraph.substring(cursor, lineEnd)
                 val widths = FloatArray(lineText.length)
@@ -841,7 +922,14 @@ internal object NativeReaderLayoutEngine {
                     null
                 } else {
                     paint.getTextWidths(lineText, widths)
-                    if (language != BookLanguage.Korean) PunctuationSqueeze.apply(lineText, widths, paint) else null
+                    PunctuationSqueeze.apply(
+                        lineText,
+                        widths,
+                        paint,
+                        korean = language == BookLanguage.Korean,
+                        squeezePunct = layout.squeezePunct,
+                        latinGap = layout.latinGap,
+                    )
                 }
                 val offsets = cumulativeOffsets(widths)
                 val lineW = offsets.last()
@@ -1207,7 +1295,13 @@ internal object NativeReaderLayoutEngine {
         return out
     }
 
-    private fun refineBreak(text: String, start: Int, rawCount: Int): Int {
+    private fun refineBreak(
+        text: String,
+        start: Int,
+        rawCount: Int,
+        korean: Boolean = false,
+        koBreaks: KoreanLineBreaks = KoreanLineBreaks.Auto,
+    ): Int {
         var count = rawCount
         val end = start + count
         if (end >= text.length) return count
@@ -1222,6 +1316,17 @@ internal object NativeReaderLayoutEngine {
             val backLimit = (adjEnd - 24).coerceAtLeast(start + 1)
             for (i in adjEnd - 1 downTo backLimit) {
                 if (text[i] == ' ' || text[i] == '-') return i - start + 1
+            }
+        }
+        // Korean 어절 (word) breaking when requested or in Auto mode when a recent space exists.
+        if (korean && koBreaks != KoreanLineBreaks.Syllables && text[adjEnd - 1] != ' ' && text[adjEnd] != ' ') {
+            val minKeep = if (koBreaks == KoreanLineBreaks.Words) {
+                start + 1
+            } else {
+                start + ((adjEnd - start) * 0.65f).toInt().coerceAtLeast(1)
+            }
+            for (i in adjEnd - 1 downTo minKeep) {
+                if (text[i] == ' ') return i - start + 1
             }
         }
         return cjkBreak(text, start, adjEnd) - start

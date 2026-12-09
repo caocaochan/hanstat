@@ -1,17 +1,25 @@
 package io.github.caocaochan.hanstat
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.widget.Toast
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -23,23 +31,38 @@ import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import java.text.NumberFormat
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 
 private const val SearchBatch = 60
 
-private data class SearchHit(val position: ReaderPosition, val length: Int, val excerpt: String)
-private data class SearchResults(val bookId: String, val term: String, val requested: Int, val hits: List<SearchHit>, val error: String? = null)
+internal data class ReaderSearchHit(val position: ReaderPosition, val length: Int, val excerpt: String)
+private data class SearchResults(
+    val bookId: String,
+    val term: String,
+    val requested: Int,
+    val hits: List<ReaderSearchHit>,
+    val error: String? = null,
+)
 
 @Composable
 internal fun ReaderContents(
@@ -50,6 +73,8 @@ internal fun ReaderContents(
     onOpen: (Int, String?) -> Unit,
 ) {
     val p = LocalYedu.current
+    val context = LocalContext.current
+    val nf = remember { NumberFormat.getIntegerInstance() }
     val contents = native?.contents.orEmpty()
     val currentChapter = position.chapter
     val previousEntry = remember(contents, currentChapter) {
@@ -62,32 +87,75 @@ internal fun ReaderContents(
             withContext(Dispatchers.IO) { native.contentsIndex(position) }
         }
     }
+    val charCounts by produceState<List<Int>>(emptyList(), book.id, native) {
+        value = withContext(Dispatchers.IO) {
+            if (native != null) {
+                runCatching { native.chapterCharCounts() }.getOrDefault(emptyList())
+            } else {
+                book.chapters.map { ch -> ch.paragraphs.sumOf { it.length } }
+            }
+        }
+    }
+    val unitLabel = if (book.language == BookLanguage.Korean) "syl" else "chars"
     // Account for the heading row and show two rows of context.
     val targetRow = ((if (contents.isEmpty()) currentChapter else currentEntry) - 1).coerceAtLeast(0)
     val listState = rememberLazyListState(initialFirstVisibleItemIndex = targetRow)
     LaunchedEffect(targetRow) { listState.scrollToItem(targetRow) }
+
+    fun copyToc() {
+        val text = buildString {
+            appendLine(book.title)
+            if (contents.isEmpty()) {
+                book.chapters.forEachIndexed { idx, ch ->
+                    val chars = charCounts.getOrNull(idx)?.takeIf { it > 0 }?.let { " (${nf.format(it)} $unitLabel)" }.orEmpty()
+                    appendLine("${ch.title}$chars")
+                }
+            } else {
+                contents.forEach { entry ->
+                    val indent = "  ".repeat(entry.depth.toInt().coerceIn(0, 4))
+                    val chars = charCounts.getOrNull(entry.spine.toInt())?.takeIf { it > 0 }
+                        ?.let { " (${nf.format(it)} $unitLabel)" }.orEmpty()
+                    appendLine("$indent${entry.label}$chars")
+                }
+            }
+        }.trimEnd()
+        val cb = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+        cb?.setPrimaryClip(ClipData.newPlainText("Table of contents", text))
+        Toast.makeText(context, "Table of contents copied", Toast.LENGTH_SHORT).show()
+    }
+
     LazyColumn(
         modifier = Modifier.fillMaxWidth(),
         state = listState,
         contentPadding = PaddingValues(start = 22.dp, end = 22.dp, bottom = 22.dp),
         verticalArrangement = Arrangement.spacedBy(9.dp),
     ) {
-        item { SectionHeading("Contents") }
+        item { SectionHeading("Contents", "Copy", ::copyToc) }
         if (error != null) item { Text(error, color = p.red) }
         if (contents.isEmpty()) {
             items(book.chapters.size) { index ->
                 val isCurrent = index == currentChapter
+                val count = charCounts.getOrNull(index)?.takeIf { it > 0 }
+                val detail = listOfNotNull(
+                    if (isCurrent) "Current chapter" else null,
+                    count?.let { "${nf.format(it)} $unitLabel" },
+                ).joinToString(" · ").ifEmpty { null }
                 Box(
                     if (isCurrent) Modifier.fillMaxWidth().background(p.accent.copy(alpha = 0.12f), RoundedCornerShape(12.dp))
                     else Modifier.fillMaxWidth(),
                 ) {
-                    ActionRow(book.chapters[index].title, if (isCurrent) "Current chapter" else null) { onOpen(index, null) }
+                    ActionRow(book.chapters[index].title, detail) { onOpen(index, null) }
                 }
             }
         } else {
             itemsIndexed(contents) { entryIndex, entry ->
                 val index = entry.spine.toInt()
                 val isCurrent = entryIndex == currentEntry
+                val count = charCounts.getOrNull(index)?.takeIf { it > 0 }
+                val detail = listOfNotNull(
+                    if (isCurrent) "Current chapter" else null,
+                    count?.let { "${nf.format(it)} $unitLabel" },
+                ).joinToString(" · ").ifEmpty { null }
                 Box(
                     Modifier
                         .fillMaxWidth()
@@ -96,7 +164,7 @@ internal fun ReaderContents(
                             if (isCurrent) it.background(p.accent.copy(alpha = 0.12f), RoundedCornerShape(12.dp)) else it
                         },
                 ) {
-                    ActionRow(entry.label, if (isCurrent) "Current chapter" else null) {
+                    ActionRow(entry.label, detail) {
                         onOpen(index, entry.fragment)
                     }
                 }
@@ -110,8 +178,10 @@ internal fun ReaderFind(
     book: LibraryBook,
     native: NativeBookSession?,
     query: String,
+    keepOpen: Boolean,
+    onKeepOpen: (Boolean) -> Unit,
     onQuery: (String) -> Unit,
-    onResult: (ReaderPosition, Int) -> Unit,
+    onResult: (List<ReaderSearchHit>, Int, Boolean) -> Unit,
 ) {
     val p = LocalYedu.current
     val performance = remember { ReaderPerformance() }
@@ -128,7 +198,7 @@ internal fun ReaderFind(
                         delay(160)
                         native.find(term, requested + 1).map { found ->
                             val start = found.utf16Start.toInt()
-                            SearchHit(ReaderPosition(found.spine.toInt(), start), found.utf16End.toInt() - start, found.excerpt)
+                            ReaderSearchHit(ReaderPosition(found.spine.toInt(), start), found.utf16End.toInt() - start, found.excerpt)
                         }
                     }
                     SearchResults(book.id, term, requested, hits)
@@ -168,18 +238,67 @@ internal fun ReaderFind(
                 } else null,
             )
         }
+        item {
+            Row(
+                Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text("Keep open when jumping to a match", style = MaterialTheme.typography.bodySmall, color = p.muted)
+                Switch(checked = keepOpen, onCheckedChange = onKeepOpen)
+            }
+        }
         if (term.isNotEmpty()) {
             if (current == null) item { Text("Searching…", statusModifier, color = p.muted) }
             else if (current.error != null) item { Text(current.error, statusModifier, color = p.red) }
             else if (current.hits.isEmpty()) item { Text("No matches", statusModifier, color = p.muted) }
             else {
-                items(
-                    current.hits.take(current.requested),
-                    key = { hit -> "${hit.position.chapter}/${hit.position.offset}" },
-                ) { hit ->
-                    ActionRow(book.chapters[hit.position.chapter].title, hit.excerpt) { onResult(hit.position, hit.length) }
+                val visibleHits = current.hits.take(current.requested)
+                val hasMore = current.hits.size > current.requested
+                val chapterCount = visibleHits.mapTo(hashSetOf()) { it.position.chapter }.size
+                val plus = if (hasMore) "+" else ""
+                item {
+                    Text(
+                        "${visibleHits.size}$plus match${if (visibleHits.size == 1 && !hasMore) "" else "es"} in $chapterCount$plus chapter${if (chapterCount == 1 && !hasMore) "" else "s"}",
+                        statusModifier,
+                        style = MaterialTheme.typography.labelLarge,
+                        color = p.muted,
+                    )
                 }
-                if (current.hits.size > current.requested) item {
+                itemsIndexed(
+                    visibleHits,
+                    key = { idx, hit -> "${hit.position.chapter}/${hit.position.offset}/$idx" },
+                ) { idx, hit ->
+                    val highlighted = remember(hit.excerpt, term, p.accentText, p.accent) {
+                        highlightExcerpt(hit.excerpt, term, p)
+                    }
+                    val shape = RoundedCornerShape(12.dp)
+                    Column(
+                        Modifier
+                            .fillMaxWidth()
+                            .clip(shape)
+                            .background(p.mantle)
+                            .clickable { onResult(visibleHits, idx, keepOpen) }
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(3.dp),
+                    ) {
+                        Text(
+                            book.chapters.getOrNull(hit.position.chapter)?.title ?: "Chapter ${hit.position.chapter + 1}",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = p.muted,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            highlighted,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = p.text,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+                if (hasMore) item {
                     if (current.requested < requested) Text("Finding more matches…", statusModifier, color = p.muted)
                     else TextButton(onClick = { requested += SearchBatch }) { Text("Show more matches") }
                 }
@@ -188,7 +307,28 @@ internal fun ReaderFind(
     }
 }
 
-private suspend fun LibraryBook.find(term: String, limit: Int): List<SearchHit> {
+private fun highlightExcerpt(excerpt: String, term: String, p: YeduPalette): AnnotatedString {
+    if (term.isEmpty()) return AnnotatedString(excerpt)
+    return buildAnnotatedString {
+        append(excerpt)
+        var start = excerpt.indexOf(term, ignoreCase = true)
+        while (start >= 0) {
+            val end = (start + term.length).coerceAtMost(excerpt.length)
+            addStyle(
+                SpanStyle(
+                    color = p.accentText,
+                    fontWeight = FontWeight.SemiBold,
+                    background = p.accent.copy(alpha = 0.16f),
+                ),
+                start,
+                end,
+            )
+            start = excerpt.indexOf(term, startIndex = end, ignoreCase = true)
+        }
+    }
+}
+
+private suspend fun LibraryBook.find(term: String, limit: Int): List<ReaderSearchHit> {
     val job = currentCoroutineContext()
     return buildList {
         for ((chapter, entry) in chapters.withIndex()) {
@@ -200,7 +340,7 @@ private suspend fun LibraryBook.find(term: String, limit: Int): List<SearchHit> 
                     while (found >= 0 && size < limit) {
                         val excerptStart = (found - 18).coerceAtLeast(0)
                         val excerptEnd = (found + term.length + 36).coerceAtMost(paragraph.length)
-                        add(SearchHit(ReaderPosition(chapter, start + found), term.length, paragraph.substring(excerptStart, excerptEnd)))
+                        add(ReaderSearchHit(ReaderPosition(chapter, start + found), term.length, paragraph.substring(excerptStart, excerptEnd)))
                         found = paragraph.indexOf(term, startIndex = found + term.length, ignoreCase = true)
                     }
                 }

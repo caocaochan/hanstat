@@ -21,8 +21,8 @@ internal val ANKI_STANDARD_MARKERS: List<AnkiMarkerInfo> = listOf(
     AnkiMarkerInfo("{document-title}", "The book's title"),
     AnkiMarkerInfo("{frequencies}", "The frequency lists' ranks, as a list"),
     AnkiMarkerInfo("{frequency-harmonic-rank}", "Combined frequency rank for sorting (harmonic mean; 9999999 if none)"),
-    AnkiMarkerInfo("{audio}", "Word audio placeholder"),
-    AnkiMarkerInfo("{sentence-audio}", "Sentence audio placeholder"),
+    AnkiMarkerInfo("{audio}", "Word audio clip (Azure TTS when configured)"),
+    AnkiMarkerInfo("{sentence-audio}", "Sentence audio clip (book audio or Azure TTS)"),
 )
 
 private val DEFAULT_FIELD_TEMPLATES: Map<String, String> = mapOf(
@@ -113,6 +113,8 @@ internal data class AnkiCardContext(
     val typedDefinition: String = "",
     val plainMeaningFallback: String = "",
     val frequencyDictTitles: List<String> = emptyList(),
+    val wordAudioTag: String = "",
+    val sentenceAudioTag: String = "",
 )
 
 private fun escapeHtml(text: String): String = buildString(text.length) {
@@ -227,7 +229,9 @@ internal fun fillAnkiTemplate(template: String, ctx: AnkiCardContext): String {
         "cloze-body" -> escapeHtml(ctx.cloze.body)
         "cloze-suffix" -> escapeHtml(ctx.cloze.suffix)
         "document-title" -> escapeHtml(ctx.bookTitle)
-        "audio", "sentence-audio", "screenshot", "popup-selection-text" -> ""
+        "audio" -> ctx.wordAudioTag
+        "sentence-audio" -> ctx.sentenceAudioTag
+        "screenshot", "popup-selection-text" -> ""
         "frequencies" -> {
             val freqs = group?.freqs.orEmpty()
             if (freqs.isEmpty()) ""
@@ -286,6 +290,19 @@ internal fun fillAnkiTemplate(template: String, ctx: AnkiCardContext): String {
         }
     }
     return out.toString()
+}
+
+/** Returns `(needsWordAudio, needsSentenceAudio)` for [profile]'s active templates. */
+internal fun profileNeedsAnkiAudio(profile: AnkiCardProfile, model: AnkiModelInfo): Pair<Boolean, Boolean> {
+    val templateByName = profile.fields.toMap()
+    var word = false
+    var sentence = false
+    model.fields.forEachIndexed { idx, fieldName ->
+        val tmpl = templateByName[fieldName] ?: if (profile.fields.isEmpty()) defaultAnkiTemplate(fieldName, idx == 0) else ""
+        if ("{audio}" in tmpl) word = true
+        if ("{sentence-audio}" in tmpl) sentence = true
+    }
+    return word to sentence
 }
 
 /** Expand all fields of [model] according to [profile]'s per-field templates. */

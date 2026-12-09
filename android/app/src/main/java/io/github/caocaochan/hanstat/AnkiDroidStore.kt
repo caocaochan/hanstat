@@ -2,9 +2,11 @@ package io.github.caocaochan.hanstat
 
 import android.content.ContentValues
 import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
 import androidx.core.content.edit
 import java.io.File
 import org.json.JSONArray
@@ -38,6 +40,8 @@ internal data class AnkiCardProfile(
     val tags: String = "yedu",
     /** Check duplicates across all note types rather than only [modelId]. */
     val checkAllModels: Boolean = false,
+    /** Add directly from the popup + icon without opening the field editor sheet. */
+    val quickAdd: Boolean = false,
 ) {
     val isEmpty: Boolean get() = deckId <= 0L && deckName.isBlank() && modelId <= 0L && modelName.isBlank() && fields.isEmpty()
 
@@ -117,6 +121,7 @@ internal class AnkiDroidStore(private val context: Context) {
     private val decksUri: Uri = Uri.parse("content://$ANKI_AUTHORITY/decks")
     private val modelsUri: Uri = Uri.parse("content://$ANKI_AUTHORITY/models")
     private val notesUri: Uri = Uri.parse("content://$ANKI_AUTHORITY/notes")
+    private val mediaUri: Uri = Uri.parse("content://$ANKI_AUTHORITY/media")
 
     fun connectionState(): AnkiConnectionState {
         val provider = runCatching {
@@ -178,6 +183,7 @@ internal class AnkiDroidStore(private val context: Context) {
             fields = fields,
             tags = obj.optString("tags", "yedu"),
             checkAllModels = obj.optBoolean("check_all_models", false),
+            quickAdd = obj.optBoolean("quick_add", false),
         )
     }
 
@@ -189,6 +195,7 @@ internal class AnkiDroidStore(private val context: Context) {
         put("fields", JSONArray(profile.fields.map { (name, tmpl) -> JSONObject().put("name", name).put("template", tmpl) }))
         put("tags", profile.tags)
         put("check_all_models", profile.checkAllModels)
+        put("quick_add", profile.quickAdd)
     }
 
     private fun loadCardConfig(): AnkiDroidConfig {
@@ -474,6 +481,26 @@ internal class AnkiDroidStore(private val context: Context) {
             }
             found
         }.getOrDefault(false)
+    }
+
+    /**
+     * Copy [file] (must live under `cacheDir/anki-audio/`) into AnkiDroid's collection.media via
+     * ContentProvider (`addMediaFromUri` protocol) and return `[sound:<filename>]` on success.
+     */
+    fun addMediaFile(file: File, preferredBaseName: String): String? {
+        if (!file.isFile || file.length() <= 0L || connectionState() != AnkiConnectionState.Ready) return null
+        return runCatching {
+            val uri = FileProvider.getUriForFile(context, "${context.packageName}.updates", file)
+            context.grantUriPermission("com.ichi2.anki", uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            val safeName = preferredBaseName.replace(Regex("[^A-Za-z0-9._-]"), "_").take(64).ifBlank { "yedu_audio" }
+            val values = ContentValues().apply {
+                put("file_uri", uri.toString())
+                put("preferred_name", safeName)
+            }
+            val inserted = context.contentResolver.insert(mediaUri, values)
+            val storedName = inserted?.lastPathSegment?.takeIf { it.isNotBlank() } ?: return@runCatching null
+            "[sound:$storedName]"
+        }.getOrNull()
     }
 
     fun addNoteFields(

@@ -107,6 +107,9 @@ internal fun ReaderViewport(
     savedHighlights: List<IntRange>,
     spokenHighlight: IntRange?,
     vocabulary: VocabularyOverlay,
+    spoilerRanges: List<IntRange> = emptyList(),
+    revealedSpoilers: Set<Int> = emptySet(),
+    onToggleSpoiler: ((Int) -> Unit)? = null,
     layout: ReaderLayout,
     palette: YeduPalette,
     performance: ReaderPerformance,
@@ -222,6 +225,7 @@ internal fun ReaderViewport(
                     view.onChapterAdvance = onChapterAdvance
                     view.onScrollInteraction = onScrollInteraction
                     view.onWordTap = onWordTap
+                    view.onToggleSpoiler = onToggleSpoiler
                     view.lookupPerformance = lookupPerformance
                     view.onSelection = onSelection
                     view.onBlankTap = onBlankTap
@@ -241,6 +245,8 @@ internal fun ReaderViewport(
                             saved = savedHighlights,
                             spoken = spokenHighlight,
                             vocabulary = vocabulary,
+                            spoilerRanges = spoilerRanges,
+                            revealedSpoilers = revealedSpoilers,
                         )
                     } else {
                         view.pausePage(palette.base.toArgb())
@@ -260,6 +266,7 @@ internal class NativePageView(context: Context) : View(context) {
     var onChapterAdvance: (Boolean) -> Unit = {}
     var onScrollInteraction: () -> Unit = {}
     var onWordTap: ((ViewportSelection, Int?) -> Unit)? = null
+    var onToggleSpoiler: ((Int) -> Unit)? = null
     var lookupPerformance: ReaderPerformance? = null
     var onSelection: (ViewportSelection) -> Unit = {}
     var onBlankTap: (() -> Unit)? = null
@@ -295,6 +302,8 @@ internal class NativePageView(context: Context) : View(context) {
     private var savedHighlights: List<IntRange> = emptyList()
     private var spokenHighlight: IntRange? = null
     private var vocabulary: VocabularyOverlay = VocabularyOverlay()
+    private var spoilerRanges: List<IntRange> = emptyList()
+    private var revealedSpoilers: Set<Int> = emptySet()
 
     // Continuous scroll state (only active when laidOut?.continuous == true).
     private val scroller = OverScroller(context)
@@ -353,6 +362,16 @@ internal class NativePageView(context: Context) : View(context) {
     }
     private val scrollbarWidthPx = 3.5f * density
     private val scrollbarMinThumbPx = 28f * density
+
+    private fun unrevealedSpoilerFor(line: NativeTextLine): IntRange? {
+        if (spoilerRanges.isEmpty()) return null
+        for (idx in spoilerRanges.indices) {
+            if (idx in revealedSpoilers) continue
+            val sp = spoilerRanges[idx]
+            if (sp.last >= line.utf16Start && sp.first < line.utf16End) return sp
+        }
+        return null
+    }
 
     private fun isContinuous(): Boolean = laidOut?.continuous == true
 
@@ -483,6 +502,16 @@ internal class NativePageView(context: Context) : View(context) {
                     return true
                 }
             }
+            if (spoilerRanges.isNotEmpty()) {
+                val tappedOffset = hitTestOffset(e.x, e.y)
+                if (tappedOffset != null) {
+                    val spoilerIdx = spoilerRanges.indexOfFirst { tappedOffset in it }
+                    if (spoilerIdx >= 0) {
+                        onToggleSpoiler?.invoke(spoilerIdx)
+                        return true
+                    }
+                }
+            }
             val wordHandler = onWordTap
             if (wordHandler != null) {
                 val perf = lookupPerformance
@@ -571,6 +600,8 @@ internal class NativePageView(context: Context) : View(context) {
         spoken: IntRange?,
         vocabulary: VocabularyOverlay,
         lookupHighlight: IntRange? = null,
+        spoilerRanges: List<IntRange> = emptyList(),
+        revealedSpoilers: Set<Int> = emptySet(),
     ) {
         val resumed = !presenting
         presenting = true
@@ -579,7 +610,8 @@ internal class NativePageView(context: Context) : View(context) {
         val moved = offset != sourceOffset
         val styleChanged = this.language != language || this.font != font || this.palette != palette
         val highlightsChanged = matchRange != match || lookupHighlightRange != lookupHighlight ||
-            savedHighlights != saved || spokenHighlight != spoken || this.vocabulary != vocabulary
+            savedHighlights != saved || spokenHighlight != spoken || this.vocabulary != vocabulary ||
+            this.spoilerRanges != spoilerRanges || this.revealedSpoilers != revealedSpoilers
 
         // The screen forgets its page when the chapter changes, so a one-page chapter
         // after another one-page chapter (cover, then title page) must still report.
@@ -610,6 +642,8 @@ internal class NativePageView(context: Context) : View(context) {
         savedHighlights = saved
         spokenHighlight = spoken
         this.vocabulary = vocabulary
+        this.spoilerRanges = spoilerRanges
+        this.revealedSpoilers = revealedSpoilers
         if (appliedLocaleTag != language.tag) {
             appliedLocaleTag = language.tag
             val loc = Locale.forLanguageTag(language.tag)
@@ -697,6 +731,7 @@ internal class NativePageView(context: Context) : View(context) {
         onChapterAdvance = {}
         onScrollInteraction = {}
         onWordTap = null
+        onToggleSpoiler = null
         onSelection = {}
         onBlankTap = null
         onPageSwipe = {}
@@ -818,8 +853,22 @@ internal class NativePageView(context: Context) : View(context) {
                 }
             }
 
-            // 3. Text & Ruby.
+            // 3. Text & Ruby (mask unrevealed DuChinese translation spoilers with a frosted pill).
             for (line in page.lines) {
+                val hiddenSpoiler = unrevealedSpoilerFor(line)
+                if (hiddenSpoiler != null) {
+                    applyLineLook(line)
+                    textPaint.color = withAlpha(mutedArgb, 0.10f)
+                    if (!line.vertical) {
+                        textPaint.textAlign = Paint.Align.LEFT
+                        line.drawHorizontal(canvas, textPaint)
+                    } else {
+                        drawVerticalLine(canvas, line)
+                    }
+                    fillPaint.color = withAlpha(mutedArgb, 0.24f)
+                    drawRangeHighlight(canvas, line, hiddenSpoiler.first, hiddenSpoiler.last + 1, fillPaint, false)
+                    continue
+                }
                 applyLineLook(line)
                 if (!line.vertical) {
                     textPaint.textAlign = Paint.Align.LEFT
@@ -951,6 +1000,19 @@ internal class NativePageView(context: Context) : View(context) {
             var lastRubySize = -1f
             for (i in firstLine..lastLine) {
                 val line = page.lines[i]
+                val hiddenSpoiler = unrevealedSpoilerFor(line)
+                if (hiddenSpoiler != null) {
+                    applyLineLook(line)
+                    textPaint.color = withAlpha(mutedArgb, 0.10f)
+                    line.drawHorizontal(canvas, textPaint)
+                    fillPaint.color = withAlpha(mutedArgb, 0.24f)
+                    drawRangeHighlight(canvas, line, hiddenSpoiler.first, hiddenSpoiler.last + 1, fillPaint, false)
+                    textPaint.letterSpacing = 0f
+                    lastSize = -1f
+                    lastBold = -1
+                    lastMuted = -1
+                    continue
+                }
                 if (line.runs != null || line.italic || line.alpha < 1f || line.letterSpacing != 0f) {
                     // The book's own look: set everything, and make the next plain line set it back.
                     applyLineLook(line)

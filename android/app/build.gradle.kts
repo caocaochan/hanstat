@@ -13,7 +13,10 @@ plugins {
 val desktopAssets = rootProject.layout.projectDirectory.dir("../assets")
 val releaseTag = providers.environmentVariable("YEDU_RELEASE_TAG").orNull
 // No 32-bit x86: only old emulators run it on Android 10+.
-val readerAbis = providers.gradleProperty("yedu.androidAbis").orElse("arm64-v8a,armeabi-v7a,x86_64")
+// Local dev defaults to arm64-v8a (3x faster); CI and tagged releases build all 3 ABIs.
+val isCiOrRelease = releaseTag != null || providers.environmentVariable("CI").isPresent
+val defaultAbis = if (isCiOrRelease) "arm64-v8a,armeabi-v7a,x86_64" else "arm64-v8a"
+val readerAbis = providers.gradleProperty("yedu.androidAbis").orElse(defaultAbis)
 // Release builds in CI (YEDU_RELEASE_TAG set) make one APK per ABI; other builds stay one APK.
 val abiSplits = providers.gradleProperty("yedu.abiSplits").map { it.toBoolean() }.orElse(releaseTag != null)
 val ndkRevision = "30.0.16248370"
@@ -129,7 +132,7 @@ val nativeReader = tasks.register<BuildNativeReader>("buildNativeReader") {
     val localNdk = rootProject.layout.projectDirectory.dir(".tooling/android-ndk-r30").asFile
     script.set(rootProject.layout.projectDirectory.file("build-native-reader.ps1"))
     sources.from(
-        repo.file("Cargo.toml"), repo.file("Cargo.lock"),
+        repo.file("Cargo.lock"),
         repo.dir("crates/android-reader"), repo.dir("crates/reading-core"), repo.dir("crates/analysis"),
         repo.file("data/CEDICT-words.txt"), repo.file("data/chengyu.txt"), repo.file("data/extra-words.txt"),
         repo.file("data/normative-words.txt"), repo.file("data/Korean-curriculum-grammar.tsv"),

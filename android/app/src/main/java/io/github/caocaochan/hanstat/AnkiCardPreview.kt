@@ -33,7 +33,7 @@ internal fun AnkiDroidCardSheet(
     anki: AnkiDroidState,
     onRefreshAnki: () -> Unit,
     onCheckDuplicate: suspend (String, Boolean) -> Boolean,
-    onAddNoteFields: suspend (korean: Boolean, fields: List<String>, headword: String) -> AnkiAddResult,
+    onAddNoteFields: suspend (korean: Boolean, fields: List<String>, headword: String, ctx: AnkiCardContext?) -> AnkiAddResult,
     onBack: () -> Unit,
 ) {
     val p = LocalYedu.current
@@ -153,7 +153,7 @@ internal fun AnkiDroidCardSheet(
                         resultText = null
                         scope.launch {
                             val fieldsToSave = fieldValues.toList()
-                            when (val res = onAddNoteFields(korean, fieldsToSave, cardContext.word)) {
+                            when (val res = onAddNoteFields(korean, fieldsToSave, cardContext.word, cardContext)) {
                                 AnkiAddResult.Added -> {
                                     duplicate = true
                                     resultFailed = false

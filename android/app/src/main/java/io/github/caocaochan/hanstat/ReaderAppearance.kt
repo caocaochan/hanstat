@@ -63,6 +63,18 @@ internal enum class ReaderMargins(val title: String, val horizontal: Int, val ve
     Narrow("Narrow", 12, 12), Standard("Standard", 20, 18), Wide("Wide", 32, 24),
 }
 
+internal enum class KoreanLineBreaks(val title: String, val shortTitle: String) {
+    Auto("Auto", "Auto"),
+    Syllables("Between syllables (음절)", "음절"),
+    Words("Between words (어절)", "어절"),
+}
+
+internal enum class KoreanParagraphIndent(val title: String, val shortTitle: String) {
+    None("None", "None"),
+    AfterHeading("After first paragraph", "After first"),
+    EveryParagraph("Every paragraph", "Every"),
+}
+
 internal data class ReaderLayout(
     val fontSize: Float = 22f,
     val vertical: Boolean = false,
@@ -72,6 +84,10 @@ internal data class ReaderLayout(
     val spacing: ReaderSpacing = ReaderSpacing.Standard,
     val margins: ReaderMargins = ReaderMargins.Standard,
     val continuousScroll: Boolean = false,
+    val squeezePunct: Boolean = true,
+    val latinGap: Boolean = true,
+    val koBreaks: KoreanLineBreaks = KoreanLineBreaks.Auto,
+    val koIndent: KoreanParagraphIndent = KoreanParagraphIndent.None,
 )
 
 internal val ReaderLayoutSaver = listSaver<ReaderLayout, Any>(
@@ -79,6 +95,7 @@ internal val ReaderLayoutSaver = listSaver<ReaderLayout, Any>(
         listOf(
             it.fontSize, it.vertical, it.spread, it.showRuby,
             it.font.name, it.spacing.name, it.margins.name, it.continuousScroll,
+            it.squeezePunct, it.latinGap, it.koBreaks.name, it.koIndent.name,
         )
     },
     restore = {
@@ -86,6 +103,10 @@ internal val ReaderLayoutSaver = listSaver<ReaderLayout, Any>(
             it[0] as Float, it[1] as Boolean, it[2] as Boolean, it[3] as Boolean,
             ReaderFont.valueOf(it[4] as String), ReaderSpacing.valueOf(it[5] as String), ReaderMargins.valueOf(it[6] as String),
             continuousScroll = it.getOrNull(7) as? Boolean ?: false,
+            squeezePunct = it.getOrNull(8) as? Boolean ?: true,
+            latinGap = it.getOrNull(9) as? Boolean ?: true,
+            koBreaks = (it.getOrNull(10) as? String)?.let { n -> KoreanLineBreaks.entries.firstOrNull { e -> e.name == n } } ?: KoreanLineBreaks.Auto,
+            koIndent = (it.getOrNull(11) as? String)?.let { n -> KoreanParagraphIndent.entries.firstOrNull { e -> e.name == n } } ?: KoreanParagraphIndent.None,
         )
     },
 )
@@ -219,6 +240,10 @@ internal class ReaderDefaultsStore(context: Context) {
                 spacing = enumValue("default_spacing", ReaderSpacing.entries, defaults.layout.spacing),
                 margins = enumValue("default_margins", ReaderMargins.entries, defaults.layout.margins),
                 continuousScroll = preferences.getBoolean("default_continuous_scroll", defaults.layout.continuousScroll),
+                squeezePunct = preferences.getBoolean("default_squeeze_punct", defaults.layout.squeezePunct),
+                latinGap = preferences.getBoolean("default_latin_gap", defaults.layout.latinGap),
+                koBreaks = enumValue("default_ko_breaks", KoreanLineBreaks.entries, defaults.layout.koBreaks),
+                koIndent = enumValue("default_ko_indent", KoreanParagraphIndent.entries, defaults.layout.koIndent),
             ),
             enumValue("default_theme", ReaderTheme.entries, defaults.theme),
             preferences.getString("default_paper", defaults.paper) ?: defaults.paper,
@@ -248,7 +273,13 @@ internal class ReaderDefaultsStore(context: Context) {
     fun saveLayout(layout: ReaderLayout) {
         saveDirection(layout.vertical, layout.spread, layout.continuousScroll)
         saveTypography(layout.font, layout.fontSize, layout.spacing, layout.margins)
-        preferences.edit { putBoolean("default_ruby", layout.showRuby) }
+        preferences.edit {
+            putBoolean("default_ruby", layout.showRuby)
+            putBoolean("default_squeeze_punct", layout.squeezePunct)
+            putBoolean("default_latin_gap", layout.latinGap)
+            putString("default_ko_breaks", layout.koBreaks.name)
+            putString("default_ko_indent", layout.koIndent.name)
+        }
     }
 
     fun saveTheme(display: ReaderDisplay) {
@@ -293,6 +324,10 @@ internal class ReaderDisplayStore(context: Context, id: String) {
                 spacing = enumValue("spacing", ReaderSpacing.entries, defaults.layout.spacing),
                 margins = enumValue("margins", ReaderMargins.entries, defaults.layout.margins),
                 continuousScroll = preferences.getBoolean("continuous_scroll", defaults.layout.continuousScroll),
+                squeezePunct = preferences.getBoolean("squeeze_punct", defaults.layout.squeezePunct),
+                latinGap = preferences.getBoolean("latin_gap", defaults.layout.latinGap),
+                koBreaks = enumValue("ko_breaks", KoreanLineBreaks.entries, defaults.layout.koBreaks),
+                koIndent = enumValue("ko_indent", KoreanParagraphIndent.entries, defaults.layout.koIndent),
             ),
             enumValue("theme", ReaderTheme.entries, defaults.theme),
             preferences.getString("paper", defaults.paper) ?: defaults.paper,
@@ -335,12 +370,15 @@ internal class ReaderDisplayStore(context: Context, id: String) {
             putString("font", display.layout.font.name)
             putString("spacing", display.layout.spacing.name)
             putString("margins", display.layout.margins.name)
+            putBoolean("squeeze_punct", display.layout.squeezePunct)
+            putBoolean("latin_gap", display.layout.latinGap)
+            putString("ko_breaks", display.layout.koBreaks.name)
+            putString("ko_indent", display.layout.koIndent.name)
             putString("theme", display.theme.name)
             putString("paper", display.paper)
             putString("ink", display.ink)
         }
-        globalDefaults.saveDirection(display.layout.vertical, display.layout.spread, display.layout.continuousScroll)
-        globalDefaults.saveTypography(display.layout.font, display.layout.fontSize, display.layout.spacing, display.layout.margins)
+        globalDefaults.saveLayout(display.layout)
         globalDefaults.saveTheme(display)
     }
 }
@@ -485,6 +523,38 @@ internal fun ReadingAppearancePanel(
         enabled = !layout.vertical && !layout.continuousScroll,
     )
     ReaderSwitch("Show pronunciation guides", layout.showRuby, { onLayout(layout.copy(showRuby = it)) })
+    ReaderSwitch(
+        if (language == BookLanguage.Korean) "Bracket and middle-dot spacing" else "Squeeze marks side by side",
+        layout.squeezePunct,
+        { onLayout(layout.copy(squeezePunct = it)) },
+    )
+    ReaderSwitch(
+        "Space around Latin and digits",
+        layout.latinGap,
+        { onLayout(layout.copy(latinGap = it)) },
+    )
+    if (language == BookLanguage.Korean || language == null) {
+        Text("Korean line breaks", style = MaterialTheme.typography.labelLarge, color = LocalYedu.current.muted)
+        FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            KoreanLineBreaks.entries.forEach { opt ->
+                FilterChip(
+                    selected = layout.koBreaks == opt,
+                    onClick = { onLayout(layout.copy(koBreaks = opt)) },
+                    label = { Text(opt.shortTitle) },
+                )
+            }
+        }
+        Text("Korean paragraph indent", style = MaterialTheme.typography.labelLarge, color = LocalYedu.current.muted)
+        FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            KoreanParagraphIndent.entries.forEach { opt ->
+                FilterChip(
+                    selected = layout.koIndent == opt,
+                    onClick = { onLayout(layout.copy(koIndent = opt)) },
+                    label = { Text(opt.shortTitle) },
+                )
+            }
+        }
+    }
     ReaderSwitch("Tap blank space to show or hide controls", tapToToggle, onTapToToggle)
     ActionRow("Page colours", theme.title, Glyph.Layout, onClick = onTheme)
 }

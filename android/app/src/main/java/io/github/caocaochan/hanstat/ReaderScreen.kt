@@ -134,7 +134,8 @@ internal fun ReaderScreen(
     ankiState: AnkiDroidState = AnkiDroidState(),
     onRefreshAnki: () -> Unit = {},
     onCheckAnkiDuplicate: suspend (String, Boolean) -> Boolean = { _, _ -> false },
-    onAddAnkiNoteFields: suspend (Boolean, List<String>, String) -> AnkiAddResult = { _, _, _ -> AnkiAddResult.Failed("Not connected") },
+    onAddAnkiNoteFields: suspend (Boolean, List<String>, String, AnkiCardContext?, BookLanguage) -> AnkiAddResult = { _, _, _, _, _ -> AnkiAddResult.Failed("Not connected") },
+    onQuickAddAnkiCard: suspend (AnkiCardContext, BookLanguage) -> AnkiAddResult = { _, _ -> AnkiAddResult.Failed("Not connected") },
     wordKnowledgeStatus: (String, Boolean) -> WordKnowledgeStatus = { _, _ -> WordKnowledgeStatus.UNKNOWN },
     onSetWordKnown: (String, Boolean, Boolean) -> Unit = { _, _, _ -> },
     isName: (String, Boolean) -> Boolean = { _, _ -> false },
@@ -178,6 +179,10 @@ internal fun ReaderScreen(
     var layout by rememberSaveable(stateSaver = ReaderLayoutSaver) { mutableStateOf(initialDisplay?.layout ?: ReaderLayout(vertical = defaultVertical)) }
     val readerPrefs = remember(context) { context.getSharedPreferences("reader", Context.MODE_PRIVATE) }
     var vocabMode by rememberSaveable { mutableStateOf(loadVocabHighlightMode(readerPrefs)) }
+    var vocabAnkiMarks by remember { mutableStateOf(loadVocabAnkiMarks(readerPrefs)) }
+    var keepFindOpen by rememberSaveable { mutableStateOf(false) }
+    var searchHits by remember { mutableStateOf<List<ReaderSearchHit>>(emptyList()) }
+    var searchHitIndex by rememberSaveable { mutableIntStateOf(-1) }
     val goalSound = remember(context) { GoalSound(context) }
     DisposableEffect(goalSound) { onDispose { goalSound.stop() } }
     // Daily goal met while reading (once per day and goal; supports time and/or character goals + listening).
@@ -477,6 +482,12 @@ internal fun ReaderScreen(
         LiveScrollState(topOffset = visible.offset, bottomOffset = visible.offset)
     }
     var scrollSaveSeq by remember { mutableIntStateOf(0) }
+    val spoilerRanges = entry.source?.spoilerRanges.orEmpty()
+    var revealedSpoilers by remember(visible.chapter) { mutableStateOf<Set<Int>>(emptySet()) }
+    val unrevealedSpoilers = remember(spoilerRanges, revealedSpoilers) {
+        if (spoilerRanges.isEmpty()) emptyList()
+        else spoilerRanges.filterIndexed { idx, _ -> idx !in revealedSpoilers }
+    }
     val wordMarks = vocabularyOverlay(
         chapter = entry,
         language = book.language,
@@ -488,6 +499,8 @@ internal fun ReaderScreen(
         cards = cards,
         page = page,
         continuous = isContinuous,
+        ankiMarks = vocabAnkiMarks,
+        unrevealedSpoilers = unrevealedSpoilers,
     )
     val startOfPage = visible.copy(
         offset = if (isContinuous) (viewportController.currentScrollOffset() ?: liveScroll.topOffset) else (page?.start ?: visible.offset),
@@ -601,6 +614,8 @@ internal fun ReaderScreen(
         stopPlayback()
         peek = null
         searchHit = null
+        searchHits = emptyList()
+        searchHitIndex = -1
         savedPreviewLabel = null
         query = ""
         pendingContents = null
@@ -931,10 +946,39 @@ internal fun ReaderScreen(
                     HorizontalDivider(color = p.border.copy(alpha = 0.6f))
                     if (peek != null) {
                         Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                            val peekTitle = if (searchHit != null && searchHits.isNotEmpty() && searchHitIndex in searchHits.indices) {
+                                "Match ${searchHitIndex + 1} / ${searchHits.size}"
+                            } else if (searchHit != null) {
+                                "Search result"
+                            } else {
+                                savedPreviewLabel ?: "Chapter preview"
+                            }
                             Text(
-                                if (searchHit != null) "Search result" else savedPreviewLabel ?: "Chapter preview",
+                                peekTitle,
                                 Modifier.weight(1f), color = p.muted, style = MaterialTheme.typography.bodySmall,
                             )
+                            if (searchHit != null && searchHits.size > 1 && searchHitIndex in searchHits.indices) {
+                                TextButton(
+                                    onClick = {
+                                        val prev = (searchHitIndex - 1 + searchHits.size) % searchHits.size
+                                        val hit = searchHits[prev]
+                                        searchHitIndex = prev
+                                        peek = hit.position
+                                        searchHit = hit.position
+                                        matchLength = hit.length
+                                    },
+                                ) { Text("‹ Prev") }
+                                TextButton(
+                                    onClick = {
+                                        val next = (searchHitIndex + 1) % searchHits.size
+                                        val hit = searchHits[next]
+                                        searchHitIndex = next
+                                        peek = hit.position
+                                        searchHit = hit.position
+                                        matchLength = hit.length
+                                    },
+                                ) { Text("Next ›") }
+                            }
                             TextButton(onClick = clearPeek) { Text("Back to place") }
                             TextButton(
                                 enabled = page != null,
@@ -984,6 +1028,11 @@ internal fun ReaderScreen(
                     savedHighlights = highlights,
                     spokenHighlight = spokenHighlightRange,
                     vocabulary = wordMarks,
+                    spoilerRanges = spoilerRanges,
+                    revealedSpoilers = revealedSpoilers,
+                    onToggleSpoiler = { idx ->
+                        revealedSpoilers = if (idx in revealedSpoilers) revealedSpoilers - idx else revealedSpoilers + idx
+                    },
                     layout = layout,
                     palette = pagePalette,
                     performance = performance,
@@ -1339,6 +1388,23 @@ internal fun ReaderScreen(
                 onSampleMarkKnown = onKnownWord,
                 onAnki = { word, meaning -> openAnkiCard(word, meaning, ReaderPanel.Lookup) },
                 onAnkiGroup = { grp, typedR, typedD -> openAnkiGroupCard(grp, typedR, typedD, ReaderPanel.Lookup) },
+                quickAddAnki = ankiState.config.profile(book.language == BookLanguage.Korean).let { it.quickAdd && it.ready() },
+                onQuickAddAnki = { grp, typedR, typedD ->
+                    val matchLen = grp.matchedLength.takeIf { it > 0 } ?: grp.term.length
+                    val cloze = selectionPosition?.let { extractSurroundingCloze(entry, it.offset, matchLen, grp.term) }
+                        ?: AnkiSentenceCloze(body = grp.term)
+                    val ctx = AnkiCardContext(
+                        word = grp.term,
+                        korean = book.language == BookLanguage.Korean,
+                        bookTitle = book.title,
+                        cloze = cloze,
+                        group = grp,
+                        typedReading = typedR,
+                        typedDefinition = typedD,
+                        frequencyDictTitles = dictionaries.filter { it.freqCount > 0 }.map { it.title },
+                    )
+                    onQuickAddAnkiCard(ctx, book.language)
+                },
                 checkAnkiDuplicate = onCheckAnkiDuplicate,
                 ankiReady = ankiState.connection == AnkiConnectionState.Ready,
                 onTools = tools,
@@ -1378,13 +1444,23 @@ internal fun ReaderScreen(
                 return@ModalBottomSheet
             }
             ReaderPanel.Find -> {
-                ReaderFind(book, native, query, { query = it }) { found, length ->
+                ReaderFind(
+                    book = book,
+                    native = native,
+                    query = query,
+                    keepOpen = keepFindOpen,
+                    onKeepOpen = { keepFindOpen = it },
+                    onQuery = { query = it },
+                ) { hits, idx, stayOpen ->
+                    val hit = hits.getOrNull(idx) ?: return@ReaderFind
                     stopPlayback()
                     savedPreviewLabel = null
-                    peek = found
-                    searchHit = found
-                    matchLength = length
-                    panel = null
+                    searchHits = hits
+                    searchHitIndex = idx
+                    peek = hit.position
+                    searchHit = hit.position
+                    matchLength = hit.length
+                    if (!stayOpen) panel = null
                 }
                 return@ModalBottomSheet
             }
@@ -1417,8 +1493,9 @@ internal fun ReaderScreen(
                     ActionRow("Vocabulary highlighting", vocabMode.label) { panel = ReaderPanel.VocabularyHighlights }
                 }
                 ReaderPanel.VocabularyHighlights -> VocabularyHighlightPanel(
-                    vocabMode,
-                    vocabDecoration,
+                    mode = vocabMode,
+                    decoration = vocabDecoration,
+                    ankiMarks = vocabAnkiMarks,
                     onMode = {
                         vocabMode = it
                         saveVocabHighlightPrefs(readerPrefs, it, vocabDecoration)
@@ -1426,6 +1503,10 @@ internal fun ReaderScreen(
                     onDecoration = {
                         vocabDecoration = it
                         saveVocabHighlightPrefs(readerPrefs, vocabMode, it)
+                    },
+                    onAnkiMarks = {
+                        vocabAnkiMarks = it
+                        saveVocabAnkiMarks(readerPrefs, it)
                     },
                 ) { panel = ReaderPanel.Appearance }
                 ReaderPanel.Fonts -> ReaderFontPanel(
@@ -1641,7 +1722,7 @@ internal fun ReaderScreen(
                     anki = ankiState,
                     onRefreshAnki = onRefreshAnki,
                     onCheckDuplicate = onCheckAnkiDuplicate,
-                    onAddNoteFields = onAddAnkiNoteFields,
+                    onAddNoteFields = { k, f, h, ctx -> onAddAnkiNoteFields(k, f, h, ctx, book.language) },
                     onBack = { panel = cardReturn },
                 )
                 ReaderPanel.Novel -> sentences.getOrNull(novelIndex)?.let { sentence ->

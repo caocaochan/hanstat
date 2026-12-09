@@ -413,6 +413,7 @@ private fun YeduApp(
                     onRefreshAnki = offlineLibrary::refreshAnkiConnection,
                     onCheckAnkiDuplicate = offlineLibrary::hasAnkiDuplicate,
                     onAddAnkiNoteFields = offlineLibrary::addAnkiNoteFields,
+                    onQuickAddAnkiCard = offlineLibrary::quickAddAnkiCard,
                     wordKnowledgeStatus = offlineLibrary::wordStatus,
                     onSetWordKnown = offlineLibrary::setWordKnown,
                     isName = offlineLibrary::isName,

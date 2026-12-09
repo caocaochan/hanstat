@@ -351,6 +351,7 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
     fun addCustomColumn(name: String, type: CustomColumnType) {
         viewModelScope.launch {
             customColumns = withContext(Dispatchers.IO) { libraryMetaStore.addColumn(name, type) }
+            lan.notifyLocalChange()
         }
     }
 
@@ -369,6 +370,7 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
     fun setBookCustomValue(bookId: String, columnId: String, value: String) {
         viewModelScope.launch {
             customColumns = withContext(Dispatchers.IO) { libraryMetaStore.setBookValue(bookId, columnId, value) }
+            lan.notifyLocalChange()
         }
     }
 
@@ -1538,7 +1540,13 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
         ankiStore.hasDuplicate(word, anki.config, korean)
     }
 
-    suspend fun addAnkiNoteFields(korean: Boolean, fields: List<String>, headword: String): AnkiAddResult {
+    suspend fun addAnkiNoteFields(
+        korean: Boolean,
+        fields: List<String>,
+        headword: String,
+        cardContext: AnkiCardContext? = null,
+        language: BookLanguage = if (korean) BookLanguage.Korean else BookLanguage.Simplified,
+    ): AnkiAddResult {
         val state = anki
         val profile = state.config.profile(korean)
         val model = (state.models.firstOrNull { it.id == profile.modelId }
@@ -1548,11 +1556,14 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
                 "Select a ${if (korean) "Korean" else "Chinese"} note type in Vocabulary → Anki first.",
             )
         val resolvedProfile = if (profile.modelId <= 0L) profile.copy(modelId = model.id, modelName = model.name) else profile
+        val finalFields = withContext(Dispatchers.IO) {
+            attachAnkiAudioIfNeeded(resolvedProfile, model, fields, cardContext, language)
+        }
         val result = withContext(Dispatchers.IO) {
-            ankiStore.addNoteFields(resolvedProfile, model, fields)
+            ankiStore.addNoteFields(resolvedProfile, model, finalFields)
         }
         if (result is AnkiAddResult.Added) {
-            val clean = headword.trim().ifEmpty { fields.firstOrNull()?.trim().orEmpty() }
+            val clean = headword.trim().ifEmpty { finalFields.firstOrNull()?.trim().orEmpty() }
             if (clean.isNotEmpty()) {
                 val updatedSnap = anki.snapshot.copy(newWords = (anki.snapshot.newWords + clean).distinct())
                 withContext(Dispatchers.IO) {
@@ -1565,6 +1576,69 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
             }
         }
         return result
+    }
+
+    suspend fun quickAddAnkiCard(
+        cardContext: AnkiCardContext,
+        language: BookLanguage,
+    ): AnkiAddResult {
+        val state = anki
+        val profile = state.config.profile(cardContext.korean)
+        val model = (state.models.firstOrNull { it.id == profile.modelId }
+            ?: state.models.firstOrNull { it.name == profile.modelName }
+            ?: if (!cardContext.korean) state.models.firstOrNull() else null)
+            ?: return AnkiAddResult.Failed(
+                "Select a ${if (cardContext.korean) "Korean" else "Chinese"} note type in Vocabulary → Anki first.",
+            )
+        val fields = buildAnkiFields(profile, model, cardContext)
+        return addAnkiNoteFields(cardContext.korean, fields, cardContext.word, cardContext, language)
+    }
+
+    private fun attachAnkiAudioIfNeeded(
+        profile: AnkiCardProfile,
+        model: AnkiModelInfo,
+        fields: List<String>,
+        ctx: AnkiCardContext?,
+        language: BookLanguage,
+    ): List<String> {
+        if (ctx == null) return fields
+        val (needsWord, needsSentence) = profileNeedsAnkiAudio(profile, model)
+        if (!needsWord && !needsSentence) return fields
+        val cfg = readAloudConfig
+        if (!cfg.hasAzure) return fields
+        val voice = cfg.voiceFor(language)
+        val dir = File(appContext.cacheDir, "anki-audio").apply { mkdirs() }
+        var wordTag = ""
+        var sentenceTag = ""
+        if (needsWord && ctx.word.isNotBlank()) {
+            val dest = File(dir, "yedu_word_${ctx.word.hashCode().toUInt().toString(16)}.mp3")
+            runCatching {
+                audioStore.synthesizeAzureSentence(cfg.azureRegion, cfg.azureKey, voice, cfg.azureRate, ctx.word, dest)
+                ankiStore.addMediaFile(dest, "yedu_${ctx.word.take(24)}.mp3")?.let { wordTag = it }
+            }
+            dest.delete()
+        }
+        val sentenceText = ctx.cloze.full.trim()
+        if (needsSentence && sentenceText.isNotBlank()) {
+            val dest = File(dir, "yedu_sent_${sentenceText.hashCode().toUInt().toString(16)}.mp3")
+            runCatching {
+                audioStore.synthesizeAzureSentence(cfg.azureRegion, cfg.azureKey, voice, cfg.azureRate, sentenceText, dest)
+                ankiStore.addMediaFile(dest, "yedu_sentence_${sentenceText.hashCode().toUInt().toString(16)}.mp3")?.let { sentenceTag = it }
+            }
+            dest.delete()
+        }
+        if (wordTag.isEmpty() && sentenceTag.isEmpty()) return fields
+        val templateByName = profile.fields.toMap()
+        return model.fields.mapIndexed { idx, fieldName ->
+            val current = fields.getOrElse(idx) { "" }
+            val tmpl = templateByName[fieldName] ?: if (profile.fields.isEmpty()) defaultAnkiTemplate(fieldName, idx == 0) else ""
+            when {
+                current.isNotBlank() -> current
+                "{audio}" in tmpl && wordTag.isNotEmpty() -> wordTag
+                "{sentence-audio}" in tmpl && sentenceTag.isNotEmpty() -> sentenceTag
+                else -> current
+            }
+        }
     }
 
     suspend fun addAnkiNote(frontWord: String, meaning: String, sentence: String): AnkiAddResult {

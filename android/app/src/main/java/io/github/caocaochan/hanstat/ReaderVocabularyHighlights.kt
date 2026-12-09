@@ -1,10 +1,23 @@
 package io.github.caocaochan.hanstat
 
 import android.content.SharedPreferences
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
 import androidx.core.content.edit
 import io.github.caocaochan.hanstat.readerbridge.HighlightSpan
 import kotlinx.coroutines.Dispatchers
@@ -20,13 +33,20 @@ internal enum class VocabularyDecoration(val label: String, val wireName: String
     Underline("Underline", "underline"), Background("Background", "background"),
 }
 
-internal enum class VocabularyMark(val wireName: String) {
-    Unseen("yedu-vocab-unseen"),
-    New("yedu-vocab-new"),
-    Learning("yedu-vocab-learning"),
-    Young("yedu-vocab-young"),
-    Mature("yedu-vocab-mature"),
+internal enum class VocabularyMark(val wireName: String, val label: String) {
+    Unseen("yedu-vocab-unseen", "Not in Anki"),
+    New("yedu-vocab-new", "New"),
+    Learning("yedu-vocab-learning", "Learning"),
+    Young("yedu-vocab-young", "Young"),
+    Mature("yedu-vocab-mature", "Mature"),
 }
+
+internal val DEFAULT_ANKI_HIGHLIGHT_MARKS: Set<VocabularyMark> = setOf(
+    VocabularyMark.Unseen,
+    VocabularyMark.New,
+    VocabularyMark.Learning,
+    VocabularyMark.Young,
+)
 
 internal data class VocabularyOverlay(
     val decoration: VocabularyDecoration = VocabularyDecoration.Underline,
@@ -49,6 +69,18 @@ internal fun loadVocabHighlightDecoration(prefs: SharedPreferences): VocabularyD
     return VocabularyDecoration.entries.firstOrNull { it.name == name } ?: VocabularyDecoration.Underline
 }
 
+internal fun loadVocabAnkiMarks(prefs: SharedPreferences): Set<VocabularyMark> {
+    val raw = prefs.getString("vocab_anki_marks", null) ?: return DEFAULT_ANKI_HIGHLIGHT_MARKS
+    if (raw.isBlank()) return emptySet()
+    return raw.split(',')
+        .mapNotNull { token -> VocabularyMark.entries.firstOrNull { it.name == token } }
+        .toSet()
+}
+
+internal fun saveVocabAnkiMarks(prefs: SharedPreferences, marks: Set<VocabularyMark>) {
+    prefs.edit { putString("vocab_anki_marks", marks.joinToString(",") { it.name }) }
+}
+
 internal fun saveVocabHighlightPrefs(
     prefs: SharedPreferences,
     mode: VocabularyHighlightMode,
@@ -64,13 +96,45 @@ internal fun saveVocabHighlightPrefs(
 internal fun VocabularyHighlightPanel(
     mode: VocabularyHighlightMode,
     decoration: VocabularyDecoration,
+    ankiMarks: Set<VocabularyMark> = DEFAULT_ANKI_HIGHLIGHT_MARKS,
     onMode: (VocabularyHighlightMode) -> Unit,
     onDecoration: (VocabularyDecoration) -> Unit,
+    onAnkiMarks: (Set<VocabularyMark>) -> Unit = {},
     onBack: () -> Unit,
 ) {
+    val p = LocalYedu.current
     SectionHeading("Vocabulary highlighting", "Back", onBack)
     AnalysisChoices("Words to highlight", VocabularyHighlightMode.entries.map { it.label }, mode.label) { label ->
         onMode(VocabularyHighlightMode.entries.first { it.label == label })
+    }
+    if (mode == VocabularyHighlightMode.Anki) {
+        Text("Statuses to mark", style = MaterialTheme.typography.labelLarge, color = p.muted)
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            val colors = p.wordColors
+            VocabularyMark.entries.forEachIndexed { idx, mark ->
+                val selected = mark in ankiMarks
+                val dot = colors.getOrElse(idx) { p.accent }
+                FilterChip(
+                    selected = selected,
+                    onClick = {
+                        val next = if (selected) ankiMarks - mark else ankiMarks + mark
+                        onAnkiMarks(next)
+                    },
+                    label = {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Box(Modifier.size(8.dp).background(dot, CircleShape))
+                            Text(mark.label)
+                        }
+                    },
+                )
+            }
+        }
     }
     if (mode != VocabularyHighlightMode.Off) {
         AnalysisChoices("Highlight style", VocabularyDecoration.entries.map { it.label }, decoration.label) { label ->
@@ -91,6 +155,8 @@ internal fun vocabularyOverlay(
     cards: List<PreviewAnkiCard>,
     page: ReaderPage?,
     continuous: Boolean = false,
+    ankiMarks: Set<VocabularyMark> = DEFAULT_ANKI_HIGHLIGHT_MARKS,
+    unrevealedSpoilers: List<IntRange> = emptyList(),
 ): VocabularyOverlay {
     val useRust = chapter.source != null && highlightChapter != null
     val fallbackWords = remember(useRust, language, mode, known, cards) {
@@ -134,26 +200,44 @@ internal fun vocabularyOverlay(
             }
         }
     }
-    return remember(key, marks, page, decoration, continuous) {
-        val ranges = marks?.takeIf { it.key == key }?.ranges
-        if (ranges == null || ranges.isEmpty()) {
+    return remember(key, marks, page, decoration, continuous, ankiMarks, unrevealedSpoilers) {
+        val raw = marks?.takeIf { it.key == key }?.ranges
+        if (raw == null || raw.isEmpty()) {
             VocabularyOverlay(decoration)
-        } else if (continuous || page == null) {
-            // In continuous scroll mode, NativePageView binary-searches the chapter's
-            // sorted spans directly per visible line so scroll doesn't re-filter.
-            VocabularyOverlay(decoration, ranges)
         } else {
-            val after = page.next ?: Int.MAX_VALUE
-            VocabularyOverlay(decoration, ranges.mapValues { (_, spans) ->
-                spans.filter { it.first < after && it.last >= page.start }
-            }.filterValues { it.isNotEmpty() })
+            val statusFiltered = if (mode == VocabularyHighlightMode.Anki) {
+                raw.filterKeys { it in ankiMarks }
+            } else {
+                raw
+            }
+            val spoilerFiltered = if (unrevealedSpoilers.isEmpty()) {
+                statusFiltered
+            } else {
+                statusFiltered.mapValues { (_, spans) ->
+                    spans.filter { span ->
+                        unrevealedSpoilers.none { sp -> span.first <= sp.last && span.last >= sp.first }
+                    }
+                }.filterValues { it.isNotEmpty() }
+            }
+            if (spoilerFiltered.isEmpty()) {
+                VocabularyOverlay(decoration)
+            } else if (continuous || page == null) {
+                // In continuous scroll mode, NativePageView binary-searches the chapter's
+                // sorted spans directly per visible line so scroll doesn't re-filter.
+                VocabularyOverlay(decoration, spoilerFiltered)
+            } else {
+                val after = page.next ?: Int.MAX_VALUE
+                VocabularyOverlay(decoration, spoilerFiltered.mapValues { (_, spans) ->
+                    spans.filter { it.first < after && it.last >= page.start }
+                }.filterValues { it.isNotEmpty() })
+            }
         }
     }
 }
 
 private fun groupHighlightSpans(spans: List<HighlightSpan>): Map<VocabularyMark, List<IntRange>> {
     if (spans.isEmpty()) return emptyMap()
-    val grouped = HashMap<VocabularyMark, MutableList<IntRange>>(4)
+    val grouped = HashMap<VocabularyMark, MutableList<IntRange>>(5)
     for (span in spans) {
         val start = span.start.toInt()
         val endExclusive = span.end.toInt()
@@ -163,7 +247,7 @@ private fun groupHighlightSpans(spans: List<HighlightSpan>): Map<VocabularyMark,
             1 -> VocabularyMark.New
             2 -> VocabularyMark.Learning
             3 -> VocabularyMark.Young
-            // Mature cards stay unhighlighted by default (matches desktop MarkSettings default).
+            4 -> VocabularyMark.Mature
             else -> continue
         }
         grouped.getOrPut(mark, ::ArrayList).add(start until endExclusive)

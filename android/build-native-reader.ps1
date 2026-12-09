@@ -24,6 +24,11 @@ $requestedAbis = $Abis.Split(',')
 
 Push-Location -LiteralPath $repo
 try {
+    # Isolate Android Cargo artifacts under target/android so desktop cargo builds never
+    # block buildNativeReader on target/'s lock, while CI rust-cache still caches target/.
+    if (-not $env:CARGO_TARGET_DIR) {
+        $env:CARGO_TARGET_DIR = Join-Path $repo 'target/android'
+    }
     $targetDir = (& cargo metadata --format-version 1 --no-deps --locked | ConvertFrom-Json).target_directory
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
     $bindingInput = $null

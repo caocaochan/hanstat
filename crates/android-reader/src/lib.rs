@@ -283,6 +283,13 @@ pub struct ReaderRule {
     pub inset_end: f32,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct SpoilerRange {
+    /// UTF-16 offsets in `ChapterSource::text`.
+    pub start: u32,
+    pub end: u32,
+}
+
 #[derive(uniffi::Record)]
 pub struct ChapterSource {
     pub path: String,
@@ -295,6 +302,8 @@ pub struct ChapterSource {
     pub rules: Vec<ReaderRule>,
     /// Per-paragraph layout conventions mapped by UTF-16 start offset.
     pub paragraphs: Vec<ParagraphStyle>,
+    /// Spoiler/translation ranges (UTF-16 offsets, e.g. DuChinese English translations).
+    pub spoiler_ranges: Vec<SpoilerRange>,
 }
 
 #[derive(uniffi::Record)]
@@ -419,13 +428,30 @@ impl ReaderBook {
                 &chapter.offsets,
                 BlockContext::default(),
             );
+            let text: String = chapter.tree.chars.iter().collect();
+            let text_utf16_len = text.encode_utf16().count() as u32;
+            let spoiler_ranges = chapter
+                .tree
+                .spoiler_ranges
+                .iter()
+                .filter_map(|r| {
+                    let start = chapter.offsets.to_utf16(r.start)?;
+                    let end = chapter
+                        .offsets
+                        .to_utf16(r.end)
+                        .unwrap_or(text_utf16_len)
+                        .min(text_utf16_len);
+                    (end > start).then_some(SpoilerRange { start, end })
+                })
+                .collect();
             ChapterSource {
                 path: path.to_owned(),
-                text: chapter.tree.chars.iter().collect(),
+                text,
                 ruby: annotations.ruby,
                 images: annotations.images,
                 rules: annotations.rules,
                 paragraphs: annotations.paragraphs,
+                spoiler_ranges,
             }
         })
     }
@@ -490,6 +516,24 @@ impl ReaderBook {
             }
         }
         results
+    }
+
+    /// Counted characters (Han or Hangul, excluding uncounted author notes) per spine chapter.
+    pub fn chapter_char_counts(&self) -> Vec<u32> {
+        let mut sheets = SheetCache::default();
+        self.epub
+            .spine
+            .iter()
+            .map(|path| {
+                let chapter = tree::build(&self.epub, path, &mut sheets);
+                chapter
+                    .chars
+                    .iter()
+                    .enumerate()
+                    .filter(|&(idx, &c)| chapter.counts_at(idx as u32, c))
+                    .count() as u32
+            })
+            .collect()
     }
 }
 

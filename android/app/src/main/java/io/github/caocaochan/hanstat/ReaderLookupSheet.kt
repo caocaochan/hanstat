@@ -38,8 +38,10 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -84,6 +86,8 @@ internal fun ReaderLookupSheet(
     onSampleMarkKnown: (PreviewWord, Boolean) -> Unit,
     onAnki: (String, String) -> Unit,
     onAnkiGroup: ((DictionaryLookupGroup, String, String) -> Unit)? = null,
+    onQuickAddAnki: (suspend (DictionaryLookupGroup, String, String) -> AnkiAddResult)? = null,
+    quickAddAnki: Boolean = false,
     checkAnkiDuplicate: (suspend (String, Boolean) -> Boolean)? = null,
     ankiReady: Boolean = false,
     onTools: (() -> Unit)?,
@@ -117,6 +121,8 @@ internal fun ReaderLookupSheet(
     val openFolds = remember(orderedGroups) { androidx.compose.runtime.mutableStateMapOf<String, Boolean>() }
     val openDictBars = remember(orderedGroups) { androidx.compose.runtime.mutableStateMapOf<String, Boolean>() }
     val ankiDuplicates = remember(orderedGroups, ankiReady) { androidx.compose.runtime.mutableStateMapOf<String, Boolean>() }
+    val sheetScope = rememberCoroutineScope()
+    val sheetContext = androidx.compose.ui.platform.LocalContext.current
     if (visible && ankiReady && checkAnkiDuplicate != null && !orderedGroups.isNullOrEmpty()) {
         LaunchedEffect(orderedGroups, korean, ankiReady) {
             val terms = orderedGroups.map { it.term }.distinct().take(6)
@@ -201,7 +207,23 @@ internal fun ReaderLookupSheet(
                                 onToggleName = { onToggleName(term, korean) },
                                 onAnki = {
                                     val typed = typedUnlisted[term]
-                                    if (onAnkiGroup != null) {
+                                    if (quickAddAnki && ankiReady && !group.unlisted && onQuickAddAnki != null) {
+                                        sheetScope.launch {
+                                            when (val res = onQuickAddAnki(group, typed?.first.orEmpty(), typed?.second.orEmpty())) {
+                                                AnkiAddResult.Added -> {
+                                                    ankiDuplicates[term] = true
+                                                    android.widget.Toast.makeText(sheetContext, "Added \"$term\" to AnkiDroid", android.widget.Toast.LENGTH_SHORT).show()
+                                                }
+                                                AnkiAddResult.Duplicate -> {
+                                                    ankiDuplicates[term] = true
+                                                    android.widget.Toast.makeText(sheetContext, "\"$term\" is already in AnkiDroid", android.widget.Toast.LENGTH_SHORT).show()
+                                                }
+                                                is AnkiAddResult.Failed -> {
+                                                    android.widget.Toast.makeText(sheetContext, res.message, android.widget.Toast.LENGTH_LONG).show()
+                                                }
+                                            }
+                                        }
+                                    } else if (onAnkiGroup != null) {
                                         onAnkiGroup(group, typed?.first.orEmpty(), typed?.second.orEmpty())
                                     } else {
                                         onAnki(term, if (group.unlisted) typed.ankiMeaning() else group.ankiMeaning())

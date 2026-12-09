@@ -88,6 +88,7 @@ internal class ImportedChapter(
     val illustrations: List<ChapterIllustration> = emptyList(),
     val rules: List<RuleLayout> = emptyList(),
     val paragraphStyles: Map<Int, ParagraphLayout> = emptyMap(),
+    val spoilerRanges: List<IntRange> = emptyList(),
 ) {
     private val sourceLength = raw.length
     // At and beyond each low surrogate, the UTF-16 offset exceeds the Rust offset by one.
@@ -107,6 +108,12 @@ internal class NativeBookSession(val reader: ReaderBook, private val cachePrefix
     private val chapterLock = Any()
     @Volatile
     private var lastResumed: Pair<SourcePosition, ReaderPosition>? = null
+    @Volatile
+    private var cachedCharCounts: List<Int>? = null
+
+    fun chapterCharCounts(): List<Int> = cachedCharCounts ?: synchronized(chapterLock) {
+        cachedCharCounts ?: reader.chapterCharCounts().map { it.toInt() }.also { cachedCharCounts = it }
+    }
 
     suspend fun find(term: String, limit: Int) = searchLock.withLock { reader.find(term, limit.toUInt()) }
 
@@ -262,9 +269,10 @@ internal class NativeBookSession(val reader: ReaderBook, private val cachePrefix
                 insetEnd = it.insetEnd,
             )
         }
+        val spoilers = chapter.spoilerRanges.map { it.start.toInt() until it.end.toInt() }
         return ReaderChapter(
             title, paragraphs, readings,
-            source = ImportedChapter(starts, chapter.text, image, mixedImages, rules, paragraphStyles),
+            source = ImportedChapter(starts, chapter.text, image, mixedImages, rules, paragraphStyles, spoilers),
         )
     }
 

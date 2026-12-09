@@ -2451,6 +2451,128 @@ class ReaderNativeTest {
         }
     }
 
+    @Test
+    fun stage2ReaderParityAnkiMarksTypographySpoilersTocAndCardAudio() {
+        val baseContext = InstrumentationRegistry.getInstrumentation().targetContext
+        val suffix = UUID.randomUUID().toString().replace("-", "").take(10)
+        val tempRoot = File(cacheDir, "stage2_reader_test_$suffix").apply { mkdirs() }
+        val readerPrefsName = "reader_s2_$suffix"
+        val ankiPrefsName = "anki_s2_$suffix"
+        val isolated = object : android.content.ContextWrapper(baseContext) {
+            override fun getApplicationContext(): android.content.Context = this
+            override fun getFilesDir(): File = tempRoot
+            override fun getSharedPreferences(name: String?, mode: Int): android.content.SharedPreferences = when (name) {
+                "reader" -> baseContext.getSharedPreferences(readerPrefsName, mode)
+                "ankidroid" -> baseContext.getSharedPreferences(ankiPrefsName, mode)
+                else -> super.getSharedPreferences(name, mode)
+            }
+        }
+        val epubFile = File(tempRoot, "duchinese_spoiler.epub")
+        try {
+            // 1. Per-status Anki highlight filter defaults & round-trip
+            val prefs = isolated.getSharedPreferences("reader", android.content.Context.MODE_PRIVATE)
+            val defaultMarks = loadVocabAnkiMarks(prefs)
+            assertTrue(VocabularyMark.Unseen in defaultMarks)
+            assertTrue(VocabularyMark.Young in defaultMarks)
+            assertFalse(VocabularyMark.Mature in defaultMarks)
+            val customMarks = setOf(VocabularyMark.New, VocabularyMark.Mature)
+            saveVocabAnkiMarks(prefs, customMarks)
+            assertEquals(customMarks, loadVocabAnkiMarks(prefs))
+
+            // 2. CLREQ / KLREQ typography: latinGap quarter-em spacing & squeezePunct toggle + persistence
+            val paint = android.graphics.Paint().apply { textSize = 40f }
+            val mixed = "中文123测试"
+            val widthsNoGap = FloatArray(mixed.length)
+            paint.getTextWidths(mixed, widthsNoGap)
+            val origW1 = widthsNoGap[1]
+            val origW4 = widthsNoGap[4]
+            val widthsWithGap = widthsNoGap.copyOf()
+            val gapPieces = PunctuationSqueeze.apply(
+                mixed, widthsWithGap, paint, korean = false, squeezePunct = false, latinGap = true,
+            )
+            assertNotNull("Expected quarter-em Latin gap draw pieces", gapPieces)
+            assertEquals(origW1 + 10f, widthsWithGap[1], 0.05f)
+            assertEquals(origW4 + 10f, widthsWithGap[4], 0.05f)
+
+            val defaultsStore = ReaderDefaultsStore(isolated)
+            defaultsStore.saveLayout(
+                ReaderLayout(
+                    squeezePunct = false,
+                    latinGap = false,
+                    koBreaks = KoreanLineBreaks.Words,
+                    koIndent = KoreanParagraphIndent.AfterHeading,
+                ),
+            )
+            val reloadedLayout = defaultsStore.get().layout
+            assertFalse(reloadedLayout.squeezePunct)
+            assertFalse(reloadedLayout.latinGap)
+            assertEquals(KoreanLineBreaks.Words, reloadedLayout.koBreaks)
+            assertEquals(KoreanParagraphIndent.AfterHeading, reloadedLayout.koIndent)
+
+            // 3. Chapter character counts & DuChinese spoiler ranges from Rust ReaderBook
+            ZipOutputStream(epubFile.outputStream()).use { zip ->
+                val entries = mapOf(
+                    "META-INF/container.xml" to """<container xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
+                      <rootfiles><rootfile full-path="package.opf" media-type="application/oebps-package+xml"/></rootfiles></container>""",
+                    "package.opf" to """<package xmlns="http://www.idpf.org/2007/opf" version="3.0">
+                      <metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:identifier>urn:hanstat:duchinese:test</dc:identifier><dc:title>DuChinese Test</dc:title><dc:language>zh-Hans</dc:language></metadata>
+                      <manifest><item id="c1" href="c1.xhtml" media-type="application/xhtml+xml"/></manifest>
+                      <spine><itemref idref="c1"/></spine></package>""",
+                    "c1.xhtml" to """<html xmlns="http://www.w3.org/1999/xhtml"><body>
+                      <p>今天天气很好。</p>
+                      <p class="tr" lang="en">The weather is nice today.</p>
+                      </body></html>""",
+                )
+                entries.forEach { (name, content) ->
+                    zip.putNextEntry(ZipEntry(name))
+                    zip.write(content.toByteArray(Charsets.UTF_8))
+                    zip.closeEntry()
+                }
+            }
+            ReaderBook.open(epubFile.absolutePath, TextEncoding.AUTO, TextLanguage.AUTO).use { rb ->
+                val counts = rb.chapterCharCounts()
+                assertEquals(1, counts.size)
+                assertEquals(6u, counts[0])
+                val ch = rb.chapter(0u)
+                assertTrue("Expected DuChinese translation spoiler range", ch.spoilerRanges.isNotEmpty())
+                val sp = ch.spoilerRanges.first()
+                assertTrue(ch.text.substring(sp.start.toInt(), sp.end.toInt()).contains("weather"))
+            }
+
+            // 4. Anki card audio markers + quickAdd persistence
+            val model = AnkiModelInfo(1L, "Lapis", listOf("Expression", "ExpressionAudio", "SentenceAudio"))
+            val profile = AnkiCardProfile(
+                deckId = 10L,
+                deckName = "Chinese",
+                modelId = 1L,
+                modelName = "Lapis",
+                fields = listOf("Expression" to "{expression}", "ExpressionAudio" to "{audio}", "SentenceAudio" to "{sentence-audio}"),
+                quickAdd = true,
+            )
+            assertEquals(true to true, profileNeedsAnkiAudio(profile, model))
+            val filled = buildAnkiFields(
+                profile,
+                model,
+                AnkiCardContext(
+                    word = "渡口",
+                    korean = false,
+                    bookTitle = "雾渡",
+                    wordAudioTag = "[sound:yedu_word.mp3]",
+                    sentenceAudioTag = "[sound:yedu_sent.mp3]",
+                ),
+            )
+            assertEquals("[sound:yedu_word.mp3]", filled[1])
+            assertEquals("[sound:yedu_sent.mp3]", filled[2])
+            val ankiStore = AnkiDroidStore(isolated)
+            ankiStore.saveConfig(AnkiDroidConfig(chinese = profile))
+            assertTrue(ankiStore.loadConfig().chinese.quickAdd)
+        } finally {
+            baseContext.deleteSharedPreferences(readerPrefsName)
+            baseContext.deleteSharedPreferences(ankiPrefsName)
+            tempRoot.deleteRecursively()
+        }
+    }
+
     private fun writeEpub(file: File) {
         val entries = mapOf(
             "META-INF/container.xml" to """<container xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
