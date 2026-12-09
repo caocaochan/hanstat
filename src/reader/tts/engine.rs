@@ -592,7 +592,23 @@ impl Clock {
 pub struct Engine {
     tx: Sender<Cmd>,
     now: Arc<Mutex<Now>>,
+    played: Played,
 }
+
+/// A sentence heard from its start to its end: its chapter, its characters
+/// and how long its audio lasted at the playback speed (seconds).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Heard {
+    pub spine: usize,
+    pub range: Range<u32>,
+    pub secs: f32,
+}
+
+/// Sentences heard to the end, until the reader takes them.
+type Played = Arc<Mutex<Vec<Heard>>>;
+
+/// Sentences kept for the reader at most (it takes them every frame).
+const PLAYED_KEPT: usize = 256;
 
 impl Engine {
     /// `dir`: the book's folder of saved audio.
@@ -606,16 +622,24 @@ impl Engine {
     ) -> Engine {
         let (tx, rx) = channel();
         let now = Arc::new(Mutex::new(Now::default()));
+        let played = Played::default();
         {
             let now = now.clone();
+            let played = played.clone();
             let _ = std::thread::Builder::new()
                 .name("tts-player".into())
                 .spawn(move || {
                     let mut p = Player::new(chapters, dir, speech, du, narration, now, repaint);
+                    p.played = played;
                     p.run(rx);
                 });
         }
-        Engine { tx, now }
+        Engine { tx, now, played }
+    }
+
+    /// The sentences heard to the end since the last call.
+    pub fn take_played(&self) -> Vec<Heard> {
+        std::mem::take(&mut *self.played.lock().unwrap())
     }
 
     pub fn send(&self, c: Cmd) {
@@ -664,10 +688,12 @@ fn step_across(
     }
 }
 
-/// A clip on the device: its sentence.
+/// A clip on the device: its sentence, and its length in seconds when it
+/// plays from the sentence's start (not after a speed change part way).
 struct Queued {
     spine: usize,
     idx: usize,
+    whole: Option<f32>,
 }
 
 struct Player {
@@ -718,6 +744,8 @@ struct Player {
     resume_at: Option<((usize, usize), f32)>,
     /// Optional end boundary (`spine, end_src`) for single-slide VN playback.
     stop_at: Option<(usize, u32)>,
+    /// Sentences heard to the end, for reading speed.
+    played: Played,
 }
 
 /// The clock of the clip heard: `old` while it is still right to within a
@@ -741,6 +769,28 @@ fn clip_clock(out: &Output, old: Option<(u64, Clock)>) -> Option<(u64, Clock)> {
 }
 
 impl Player {
+    /// `q` was heard to its end: kept for reading speed when it played whole.
+    fn note_played(&mut self, q: &Queued) {
+        let Some(secs) = q.whole.filter(|s| *s > 0.0) else {
+            return;
+        };
+        let Some(range) = self
+            .sentences
+            .get(&q.spine)
+            .and_then(|s| s.get(q.idx).cloned())
+        else {
+            return;
+        };
+        let mut p = self.played.lock().unwrap();
+        if p.len() < PLAYED_KEPT {
+            p.push(Heard {
+                spine: q.spine,
+                range,
+                secs,
+            });
+        }
+    }
+
     fn new(
         chapters: Chapters,
         dir: PathBuf,
@@ -778,6 +828,7 @@ impl Player {
             closing: None,
             clock: None,
             playback: 1.0,
+            played: Played::default(),
             resume_at: None,
             stop_at: None,
         }
@@ -1319,6 +1370,7 @@ impl Player {
         for id in out.take_finished() {
             if let Some(q) = self.queued.remove(&id) {
                 self.heard = Some((q.spine, q.idx));
+                self.note_played(&q);
             }
         }
         if let Some(q) = out.current().and_then(|id| self.queued.get(&id)) {
@@ -1404,12 +1456,14 @@ impl Player {
                             Some((a, frac)) if a == at => (samples.len() as f32 * frac) as usize,
                             _ => 0,
                         };
+                        let whole = (start == 0).then(|| samples.len() as f32 / out.rate as f32);
                         out.push_at(id, samples, start);
                         self.queued.insert(
                             id,
                             Queued {
                                 spine: at.0,
                                 idx: at.1,
+                                whole,
                             },
                         );
                         self.cursor = Some((at.0, at.1 + 1));
@@ -1465,12 +1519,14 @@ impl Player {
                             Some((a, frac)) if a == at => (samples.len() as f32 * frac) as usize,
                             _ => 0,
                         };
+                        let whole = (start == 0).then(|| samples.len() as f32 / out.rate as f32);
                         out.push_at(id, samples, start);
                         self.queued.insert(
                             id,
                             Queued {
                                 spine: at.0,
                                 idx: at.1,
+                                whole,
                             },
                         );
                     }
@@ -1751,6 +1807,73 @@ mod tests {
         );
         player.command(Cmd::Narration(Narration::RecordedOnly));
         assert_eq!(player.normalise((0, 0)), Some(None));
+    }
+
+    #[test]
+    fn whole_sentences_heard_are_kept_for_speed() {
+        use crate::reader::{epub::Epub, tree};
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("book.txt");
+        std::fs::write(&path, "第一句话。Second 句！三。").unwrap();
+        let epub = Epub::open(&path).unwrap();
+        let ch = Arc::new(tree::build(
+            &epub,
+            &epub.spine[0],
+            &mut tree::SheetCache::default(),
+        ));
+        let mut player = Player::new(
+            Arc::new(Mutex::new(vec![Some(ch.clone())])),
+            dir.path().to_owned(),
+            Speech {
+                voice: String::new(),
+                rate: 0,
+                local: Some(local::LocalSettings::default()),
+            },
+            None,
+            Narration::PreferRecorded,
+            Arc::default(),
+            Arc::new(|| {}),
+        );
+        let ranges = player.sentences(0).unwrap();
+        assert_eq!(ranges.len(), 3);
+        let q = |idx, whole| Queued {
+            spine: 0,
+            idx,
+            whole,
+        };
+        player.note_played(&q(0, Some(2.5)));
+        // Queued again part way after a speed change: not whole.
+        player.note_played(&q(1, None));
+        player.note_played(&q(2, Some(0.75)));
+        // Gone from the chapter: nothing.
+        player.note_played(&q(9, Some(1.0)));
+        let heard = std::mem::take(&mut *player.played.lock().unwrap());
+        assert_eq!(
+            heard,
+            vec![
+                Heard {
+                    spine: 0,
+                    range: ranges[0].clone(),
+                    secs: 2.5
+                },
+                Heard {
+                    spine: 0,
+                    range: ranges[2].clone(),
+                    secs: 0.75
+                },
+            ]
+        );
+        // The characters the page counts: Han only, not Latin or punctuation.
+        assert_eq!(super::super::heard_chars(&ch, ranges[0].clone()), 4);
+        assert_eq!(super::super::heard_chars(&ch, ranges[1].clone()), 1);
+        assert_eq!(super::super::heard_chars(&ch, ranges[2].clone()), 1);
+        assert_eq!(super::super::heard_chars(&ch, 0..u32::MAX), 6);
+        // Kept for the reader to a limit.
+        for _ in 0..PLAYED_KEPT + 10 {
+            player.note_played(&q(0, Some(1.0)));
+        }
+        assert_eq!(player.played.lock().unwrap().len(), PLAYED_KEPT);
     }
 
     #[test]

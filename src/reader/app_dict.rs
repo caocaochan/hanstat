@@ -94,7 +94,8 @@ impl AppDict {
         }
         fonts::prefetch();
         let mut popup = Popup::new(ctx, self.settings.freq_sort.clone(), &mut self.session);
-        if self.settings.anki.add_sentence_audio() {
+        // Both run: `|`, not `||`.
+        if self.settings.anki.split_korean() | self.settings.anki.add_sentence_audio() {
             self.dirty = true;
         }
         popup.sync_cards(&self.settings.anki);

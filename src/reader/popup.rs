@@ -694,7 +694,8 @@ fn book_word(l: &Lookup, g: &hanstat::dict::lookup::Group) -> String {
 enum CardClick {
     Add(usize),
     Browse(i64),
-    Setup,
+    /// Set up cards for Korean words (else Chinese).
+    Setup(bool),
 }
 
 impl Popup {
@@ -2023,7 +2024,7 @@ impl Popup {
                 });
             }
             Some(CardClick::Browse(id)) => self.cards.browse(id),
-            Some(CardClick::Setup) => self.cards.open_setup(),
+            Some(CardClick::Setup(korean)) => self.cards.open_setup_for(korean),
             None => {}
         }
         if let Some((w, korean)) = known_click.filter(|(w, _)| !w.is_empty()) {
@@ -2825,12 +2826,12 @@ fn card_button(
             None,
             true,
             if korean {
-                "Choose a Korean deck and check the note type and fields"
+                "Add to Anki: choose a deck, note type and fields for Korean words first"
             } else {
                 "Add to Anki: choose a deck, note type and fields first"
             }
             .into(),
-            Some(CardClick::Setup),
+            Some(CardClick::Setup(korean)),
         ),
         CardButton::Status(None | Some(Status::Checking)) => (
             Glyph::Plus,

@@ -1611,9 +1611,12 @@ fn popup_themes() {
     // Anki buttons, against nothing (a closed port): every check fails.
     d.dict.settings.anki = anki::CardSettings {
         url: "http://127.0.0.1:9".into(),
-        deck: "Test".into(),
-        model: "Basic".into(),
-        fields: vec![("Front".into(), "{expression}".into())],
+        chinese: anki::CardProfile {
+            deck: "Test".into(),
+            model: "Basic".into(),
+            fields: vec![("Front".into(), "{expression}".into())],
+            ..Default::default()
+        },
         ..Default::default()
     };
     let anki_cfg = d.dict.settings.anki.clone();
@@ -2109,17 +2112,20 @@ fn unlisted_words() {
     // Anki against nothing (a closed port): nothing is written anywhere.
     d.dict.settings.anki = anki::CardSettings {
         url: "http://127.0.0.1:9".into(),
-        deck: "Test".into(),
-        model: "Basic".into(),
-        fields: vec![
-            ("Front".into(), "{expression}".into()),
-            ("Reading".into(), "{reading}".into()),
-            ("Back".into(), "{main-definition}".into()),
-            (
-                "Sentence".into(),
-                "{cloze-prefix}<b>{cloze-body}</b>{cloze-suffix}".into(),
-            ),
-        ],
+        chinese: anki::CardProfile {
+            deck: "Test".into(),
+            model: "Basic".into(),
+            fields: vec![
+                ("Front".into(), "{expression}".into()),
+                ("Reading".into(), "{reading}".into()),
+                ("Back".into(), "{main-definition}".into()),
+                (
+                    "Sentence".into(),
+                    "{cloze-prefix}<b>{cloze-body}</b>{cloze-suffix}".into(),
+                ),
+            ],
+            ..Default::default()
+        },
         ..Default::default()
     };
     let anki_cfg = d.dict.settings.anki.clone();
@@ -2332,15 +2338,18 @@ fn split_words() {
     // Anki against nothing (a closed port): nothing is written anywhere.
     d.dict.settings.anki = anki::CardSettings {
         url: "http://127.0.0.1:9".into(),
-        deck: "Test".into(),
-        model: "Basic".into(),
-        fields: vec![
-            ("Front".into(), "{expression}".into()),
-            (
-                "Sentence".into(),
-                "{cloze-prefix}<b>{cloze-body}</b>{cloze-suffix}".into(),
-            ),
-        ],
+        chinese: anki::CardProfile {
+            deck: "Test".into(),
+            model: "Basic".into(),
+            fields: vec![
+                ("Front".into(), "{expression}".into()),
+                (
+                    "Sentence".into(),
+                    "{cloze-prefix}<b>{cloze-body}</b>{cloze-suffix}".into(),
+                ),
+            ],
+            ..Default::default()
+        },
         ..Default::default()
     };
     let anki_cfg = d.dict.settings.anki.clone();
@@ -2899,7 +2908,7 @@ fn anki_buttons() {
     d.idle(&mut r, 3);
     eprintln!(
         "setup: {} fields, ready {}",
-        d.dict.settings.anki.fields.len(),
+        d.dict.settings.anki.chinese.fields.len(),
         d.dict.settings.anki.ready(false)
     );
     d.snap("anki-setup");
@@ -3498,6 +3507,143 @@ fn read_aloud_turns_within_sentence() {
     assert_eq!(r.page, page + step, "the page stays");
     r.tts.stop();
     d.idle(&mut r, 20);
+    r.close(&d.ctx);
+}
+
+/// Read aloud counts toward reading speed by sentence: each sentence heard
+/// to its end adds the characters the page counts and its audio length,
+/// which follows the voice in real time; the sentence cut by Stop doesn't
+/// count. Local voice, set up as for `read_aloud_turns_within_sentence`
+/// (`READER_SPINE` defaults to the middle of the book), and `READER_OUT`
+/// to save what was heard.
+#[test]
+#[ignore]
+fn read_aloud_counts_toward_speed() {
+    use crate::reading_stats as rs;
+    use std::sync::atomic::Ordering::Relaxed;
+    use tts::PlayState;
+    let book = env("READER_EPUB").expect("set READER_EPUB");
+    tts::audio::MUTE.store(true, Relaxed);
+    assert!(tts::local::downloaded(), "CustomVoice in HANSTAT_MODEL_DIR");
+    rs::set_test_clock(None);
+    let mut start = rs::ReadingStats::default();
+    start.settings.speed_audio = true;
+    rs::reset_for_test(start);
+    let mut d = Driver::new();
+    let mut r = d.open(&book);
+    r.tts_settings.source = tts::Source::Local;
+    // The middle of the book: prose, not front matter.
+    r.spine = env("READER_SPINE")
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(r.epub.spine.len() / 2);
+    r.target = Some(Target::Offset(0));
+    d.ready(&mut r);
+    let spine = r.spine;
+    let ch = r.chapter(spine).unwrap();
+    let sents = tts::sentences(&ch.chars, ch.korean);
+    let counted = |s: &std::ops::Range<u32>| {
+        (s.start..s.end)
+            .filter(|&i| ch.counts_at(i, ch.chars[i as usize]))
+            .count() as u64
+    };
+    let first = sents
+        .iter()
+        .position(|s| counted(s) >= 4)
+        .expect("a sentence");
+    r.tts.play_from(spine, sents[first].start, &r.tts_settings);
+    // Until four sentences have started after the first.
+    let mut seen: Vec<std::ops::Range<u32>> = Vec::new();
+    let mut voice_from = None;
+    let t = Instant::now();
+    while seen.len() < 5 {
+        d.frame(&mut r, vec![]);
+        assert!(t.elapsed().as_secs() < 300, "state {:?}", r.tts.state());
+        assert!(r.tts.error().is_none(), "{:?}", r.tts.error());
+        if r.tts.state() == PlayState::Playing
+            && let Some((_, s)) = r.tts.at()
+        {
+            if voice_from.is_none() {
+                voice_from = r.tts.clock().map(|c| c.start);
+            }
+            if seen.last() != Some(&s) {
+                seen.push(s);
+            }
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    let voiced_for = voice_from.expect("voice heard").elapsed().as_secs_f64();
+    r.tts.stop();
+    d.idle(&mut r, 20);
+    let totals = r.tracker.totals;
+    let whole: u64 = seen[..seen.len() - 1].iter().map(counted).sum();
+    let with_last = whole + counted(&seen[seen.len() - 1]);
+    eprintln!(
+        "heard {} chars in {:.1} s of audio ({:.0}/min); voice for {voiced_for:.1} s; sentences {:?}",
+        totals.audio_chars,
+        totals.audio_secs,
+        totals.audio_chars as f64 / (totals.audio_secs / 60.0),
+        seen.iter()
+            .map(|s| (
+                counted(s),
+                ch.chars[s.start as usize..s.end as usize]
+                    .iter()
+                    .collect::<String>()
+            ))
+            .collect::<Vec<_>>()
+    );
+    assert!(
+        totals.audio_chars == whole || totals.audio_chars == with_last,
+        "{} chars, sentences before the cut one {whole}",
+        totals.audio_chars
+    );
+    // The clips play in real time: their lengths are at most the time from
+    // the first voice to now (with the lead silence before it), and the
+    // four whole ones fill most of it unless generation stalled.
+    assert!(totals.audio_secs > 1.0);
+    assert!(
+        totals.audio_secs <= voiced_for + 1.0,
+        "{:.1} s of audio in {voiced_for:.1} s",
+        totals.audio_secs
+    );
+    // Listening is kept apart; reading has none.
+    assert_eq!(totals.read_chars, 0);
+    let today = rs::local_day(rs::now(), rs::with(|s| s.settings.day_start_hour));
+    let day = rs::with(|s| s.days()[&today]);
+    assert_eq!(
+        (day.audio_chars, day.audio_secs),
+        (totals.audio_chars, totals.audio_secs)
+    );
+    // `READER_OUT`: the sentences heard, each saved clip in order, and all
+    // of them in one file, to listen to.
+    if let Some(out) = env("READER_OUT") {
+        let out = std::path::PathBuf::from(out);
+        std::fs::create_dir_all(&out).unwrap();
+        let voice = r.tts.card_voice(&r.tts_settings).expect("voice");
+        let (mut all, mut rate) = (Vec::new(), 0);
+        for (i, s) in seen.iter().enumerate() {
+            let text: String = ch.chars[s.start as usize..s.end as usize].iter().collect();
+            let clip = voice.clip(&text).unwrap();
+            let name: String = text
+                .chars()
+                .filter(|c| !"\\/:*?\"<>|\n".contains(*c))
+                .take(20)
+                .collect();
+            std::fs::copy(
+                &clip,
+                out.join(format!("{}-{spine}-{i:02} {name}.opus", seen.len())),
+            )
+            .unwrap();
+            let (pcm, r) = tts::opus::decode(std::fs::read(&clip).unwrap()).unwrap();
+            rate = r;
+            all.extend(pcm.iter().map(|v| (v.clamp(-1.0, 1.0) * 32767.0) as i16));
+        }
+        assert_eq!(rate, 24_000, "opus::encode writes 24 kHz");
+        std::fs::write(
+            out.join(format!("spine {spine} all.opus")),
+            tts::opus::encode(&all).unwrap(),
+        )
+        .unwrap();
+    }
     r.close(&d.ctx);
 }
 

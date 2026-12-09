@@ -167,7 +167,7 @@ impl ColumnsState {
                         ReadInfo {
                             letters: b.han_total,
                             secs: t.read_secs,
-                            speed: b.speed(),
+                            speed: b.speed(s.settings.speed_audio),
                             first: b.first_read,
                             last_day: b.days.keys().next_back().copied(),
                             finished: b.finished,

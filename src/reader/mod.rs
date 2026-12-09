@@ -2102,10 +2102,10 @@ impl Reader {
         if let Some(dict) = app_dict.popup_mut()
             && dict.cards.shown()
             && dict.cards.cfg.ready(self.epub.korean)
-            && dict.cards.wants_audio()
+            && dict.cards.wants_audio(self.epub.korean)
         {
             if self.tts_settings.source == tts::Source::Azure
-                && (dict.cards.wants_word_audio()
+                && (dict.cards.wants_word_audio(self.epub.korean)
                     || !self.tts.card_du_active_at(self.spine, &self.tts_settings))
             {
                 self.tts.prepare_key();

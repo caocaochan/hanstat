@@ -19,18 +19,11 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
 
-/// How cards are made: kept in the reader's settings.
+/// One language's notes: where they go and how they are filled.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
-pub struct CardSettings {
-    /// Show the **+** button in the popup.
-    pub enabled: bool,
-    /// AnkiConnect's address and API key (empty: none).
-    pub url: String,
-    pub key: String,
+pub struct CardProfile {
     pub deck: String,
-    /// The Korean profile shares the note type and templates with Chinese.
-    pub korean_deck: String,
     /// The note type.
     pub model: String,
     /// Its fields in order, each with its template.
@@ -40,6 +33,60 @@ pub struct CardSettings {
     /// A duplicate is a note of any type with the same first field, not only
     /// of this type.
     pub check_all_models: bool,
+}
+
+impl Default for CardProfile {
+    fn default() -> Self {
+        CardProfile {
+            deck: String::new(),
+            model: String::new(),
+            fields: Vec::new(),
+            tags: "hanstat".to_owned(),
+            check_all_models: false,
+        }
+    }
+}
+
+impl CardProfile {
+    /// A deck and note type are chosen, and the first field has a template.
+    pub fn ready(&self) -> bool {
+        !self.deck.is_empty()
+            && !self.model.is_empty()
+            && self
+                .fields
+                .first()
+                .is_some_and(|(_, t)| !t.trim().is_empty())
+    }
+
+    /// Empty sentence-audio fields get `{sentence-audio}`.
+    fn add_sentence_audio(&mut self) {
+        for (i, (name, t)) in self.fields.iter_mut().enumerate() {
+            if t.trim().is_empty() && default_template(name, i == 0) == "{sentence-audio}" {
+                *t = "{sentence-audio}".to_owned();
+            }
+        }
+    }
+}
+
+/// How cards are made: kept in the reader's settings.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CardSettings {
+    /// Show the **+** button in the popup.
+    pub enabled: bool,
+    /// AnkiConnect's address and API key (empty: none).
+    pub url: String,
+    pub key: String,
+    /// Chinese notes. Their keys stay at the top level, where every note's
+    /// were before Korean had a profile of its own.
+    #[serde(flatten)]
+    pub chinese: CardProfile,
+    /// Korean notes.
+    pub korean: CardProfile,
+    /// Settings from before [`Self::korean`]: the Korean deck, with Chinese's
+    /// note type and fields. Moved there by [`Self::split_korean`].
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub korean_deck: String,
     /// Empty sentence-audio fields (Lapis' SentenceAudio) were given
     /// `{sentence-audio}` once, when hanstat learnt to make audio.
     pub sentence_audio_set: bool,
@@ -51,12 +98,9 @@ impl Default for CardSettings {
             enabled: true,
             url: anki_connect::DEFAULT_URL.to_owned(),
             key: String::new(),
-            deck: String::new(),
+            chinese: CardProfile::default(),
+            korean: CardProfile::default(),
             korean_deck: String::new(),
-            model: String::new(),
-            fields: Vec::new(),
-            tags: "hanstat".to_owned(),
-            check_all_models: false,
             sentence_audio_set: false,
         }
     }
@@ -70,31 +114,51 @@ impl CardSettings {
             return false;
         }
         self.sentence_audio_set = true;
-        for (i, (name, t)) in self.fields.iter_mut().enumerate() {
-            if t.trim().is_empty() && default_template(name, i == 0) == "{sentence-audio}" {
-                *t = "{sentence-audio}".to_owned();
-            }
+        self.chinese.add_sentence_audio();
+        self.korean.add_sentence_audio();
+        true
+    }
+
+    /// Settings saved when Korean shared Chinese's note type: the Korean
+    /// profile becomes a copy of the Chinese one with the Korean deck, so
+    /// cards come out as before (once). True if anything changed.
+    pub fn split_korean(&mut self) -> bool {
+        if self.korean_deck.is_empty() {
+            return false;
+        }
+        if self.korean == CardProfile::default() {
+            let deck = std::mem::take(&mut self.korean_deck);
+            self.korean = CardProfile {
+                // The same deck as Chinese wasn't allowed: Korean wasn't set up.
+                deck: if deck == self.chinese.deck {
+                    String::new()
+                } else {
+                    deck
+                },
+                ..self.chinese.clone()
+            };
+        } else {
+            self.korean_deck.clear();
         }
         true
     }
 
-    fn deck(&self, korean: bool) -> &str {
+    pub fn profile(&self, korean: bool) -> &CardProfile {
+        if korean { &self.korean } else { &self.chinese }
+    }
+
+    pub fn profile_mut(&mut self, korean: bool) -> &mut CardProfile {
         if korean {
-            &self.korean_deck
+            &mut self.korean
         } else {
-            &self.deck
+            &mut self.chinese
         }
     }
 
-    /// A deck and note type are chosen, and the first field has a template.
+    /// The language's deck and note type are chosen, and its first field has
+    /// a template.
     pub fn ready(&self, korean: bool) -> bool {
-        !self.deck(korean).is_empty()
-            && (!korean || self.korean_deck != self.deck)
-            && !self.model.is_empty()
-            && self
-                .fields
-                .first()
-                .is_some_and(|(_, t)| !t.trim().is_empty())
+        self.profile(korean).ready()
     }
 }
 
@@ -412,8 +476,8 @@ pub struct Audio {
 }
 
 /// Templates (in field order) use the word's audio, the sentence's.
-fn wants_audio(cfg: &CardSettings) -> (bool, bool) {
-    let has = |m: &str| cfg.fields.iter().any(|(_, t)| t.contains(m));
+fn wants_audio(p: &CardProfile) -> (bool, bool) {
+    let has = |m: &str| p.fields.iter().any(|(_, t)| t.contains(m));
     (has("{audio}"), has("{sentence-audio}"))
 }
 
@@ -688,18 +752,19 @@ fn note(
         book,
         audio,
     };
-    let n = if first_only { 1 } else { cfg.fields.len() };
+    let p = cfg.profile(g.is_korean());
+    let n = if first_only { 1 } else { p.fields.len() };
     Some(Note {
-        deck: cfg.deck(g.is_korean()).to_owned(),
-        model: cfg.model.clone(),
-        fields: cfg
+        deck: p.deck.clone(),
+        model: p.model.clone(),
+        fields: p
             .fields
             .iter()
             .take(n)
             .map(|(name, t)| (name.clone(), f.apply(t)))
             .collect(),
-        tags: cfg.tags.split_whitespace().map(str::to_owned).collect(),
-        check_all_models: cfg.check_all_models,
+        tags: p.tags.split_whitespace().map(str::to_owned).collect(),
+        check_all_models: p.check_all_models,
     })
 }
 
@@ -928,7 +993,7 @@ fn add_note(
 ) -> Option<(Key, Status)> {
     let g = src.lookup.groups.get(src.group)?;
     let k = key_of(g);
-    let (want_word, want_sentence) = wants_audio(cfg);
+    let (want_word, want_sentence) = wants_audio(cfg.profile(g.is_korean()));
     let mut audio = Audio::default();
     let mut missing: Vec<String> = Vec::new();
     let sentence: String = src
@@ -1019,6 +1084,8 @@ pub struct Cards {
     pub book: Arc<str>,
     /// The setup window.
     pub setup_open: bool,
+    /// It shows the Korean profile, not the Chinese one.
+    pub setup_korean: bool,
     /// Answers for the setup window.
     pub lists: Option<Result<Lists, String>>,
     pub fields_of: Option<(String, Result<Vec<String>, String>)>,
@@ -1053,6 +1120,7 @@ impl Cards {
             freq_markers: Vec::new(),
             book: Arc::from(""),
             setup_open: false,
+            setup_korean: false,
             lists: None,
             fields_of: None,
             browse_error: None,
@@ -1175,15 +1243,15 @@ impl Cards {
         });
     }
 
-    /// The fields' templates ask for audio.
-    pub fn wants_audio(&self) -> bool {
-        let (w, s) = wants_audio(&self.cfg);
+    /// The language's fields' templates ask for audio.
+    pub fn wants_audio(&self, korean: bool) -> bool {
+        let (w, s) = wants_audio(self.cfg.profile(korean));
         w || s
     }
 
-    /// The fields' templates ask for word audio (`{audio}`).
-    pub fn wants_word_audio(&self) -> bool {
-        wants_audio(&self.cfg).0
+    /// The language's fields' templates ask for word audio (`{audio}`).
+    pub fn wants_word_audio(&self, korean: bool) -> bool {
+        wants_audio(self.cfg.profile(korean)).0
     }
 
     pub fn browse(&mut self, id: i64) {
@@ -1194,21 +1262,23 @@ impl Cards {
         });
     }
 
-    /// Ask for the decks and note types (and the chosen type's fields).
+    /// Ask for the decks and note types (and the shown profile's type's
+    /// fields).
     pub fn refresh_lists(&mut self, s: &CardSettings) {
         let cfg = Arc::new(s.clone());
         self.lists = None;
         let _ = self.jobs.send(Job::Lists { cfg: cfg.clone() });
-        if !s.model.is_empty() {
-            self.ask_fields(s);
+        let model = &s.profile(self.setup_korean).model;
+        if !model.is_empty() {
+            self.ask_fields(s, model.clone());
         }
     }
 
-    pub fn ask_fields(&mut self, s: &CardSettings) {
+    pub fn ask_fields(&mut self, s: &CardSettings, model: String) {
         self.fields_of = None;
         let _ = self.jobs.send(Job::Fields {
             cfg: Arc::new(s.clone()),
-            model: s.model.clone(),
+            model,
         });
     }
 
@@ -1255,30 +1325,22 @@ impl Cards {
         }
         let before = s.clone();
         let markers = self.markers();
-        // Fields arrived for the chosen note type: its list, templates kept
-        // for fields of the same name, guessed for the others.
-        if let Some((m, Ok(names))) = &self.fields_of
-            && *m == s.model
-        {
-            let names_now: Vec<&String> = s.fields.iter().map(|(n, _)| n).collect();
-            if names_now != names.iter().collect::<Vec<_>>() {
-                s.fields = names
-                    .iter()
-                    .enumerate()
-                    .map(|(i, n)| {
-                        let t = s
-                            .fields
-                            .iter()
-                            .find(|(f, _)| f == n)
-                            .map_or_else(|| default_template(n, i == 0), |(_, t)| t.clone());
-                        (n.clone(), t)
-                    })
-                    .collect();
+        // Fields arrived for a note type: each profile of that type gets its
+        // list, templates kept for fields of the same name, guessed for the
+        // others.
+        if let Some((m, Ok(names))) = &self.fields_of {
+            for korean in [false, true] {
+                let p = s.profile_mut(korean);
+                if p.model == *m {
+                    sync_fields(p, names);
+                }
             }
         }
         let mut open = self.setup_open;
         let mut refresh = false;
         let mut model_changed = false;
+        let mut copy = false;
+        let mut tab = self.setup_korean;
         let bounds = crate::palette::popup_bounds(ctx);
         let max_inner = crate::palette::popup_max_inner(ctx, bounds);
         crate::palette::popup_window(ctx, "Anki cards")
@@ -1319,53 +1381,65 @@ impl Cards {
                     ui.label(RichText::new(format!("Anki browser: {e}")).color(red));
                 }
                 ui.checkbox(&mut s.enabled, "Show the + button in the popup");
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    for (korean, name) in [(false, "Chinese"), (true, "Korean")] {
+                        let mark = if s.ready(korean) { "" } else { " (not set up)" };
+                        ui.selectable_value(&mut tab, korean, format!("{name}{mark}"))
+                            .on_hover_text(format!("The deck, note type and fields of {name} words' notes"));
+                    }
+                });
                 ui.add_space(4.0);
+                let (this, other) = if tab { ("Korean", "Chinese") } else { ("Chinese", "Korean") };
+                let other_set = !s.profile(!tab).model.is_empty();
+                let p = s.profile_mut(tab);
                 let lists = self.lists.as_ref().and_then(|l| l.as_ref().ok());
                 egui::Grid::new("anki-cards").num_columns(2).spacing([12.0, 6.0]).show(ui, |ui| {
-                    ui.label("Chinese deck");
-                    choose(ui, "anki-deck", &mut s.deck, lists.map(|l| &l.decks[..]));
-                    ui.end_row();
-                    ui.label("Korean deck");
-                    choose(ui, "anki-korean-deck", &mut s.korean_deck, lists.map(|l| &l.decks[..]));
+                    ui.label("Deck");
+                    choose(ui, &format!("anki-deck-{this}"), &mut p.deck, lists.map(|l| &l.decks[..]));
                     ui.end_row();
                     ui.label("Note type");
-                    let m = s.model.clone();
-                    choose(ui, "anki-model", &mut s.model, lists.map(|l| &l.models[..]));
-                    if s.model != m {
+                    let m = p.model.clone();
+                    choose(ui, &format!("anki-model-{this}"), &mut p.model, lists.map(|l| &l.models[..]));
+                    if p.model != m {
                         model_changed = true;
                     }
                     ui.end_row();
                     ui.label("Tags");
-                    ui.add(egui::TextEdit::singleline(&mut s.tags).desired_width(300.0))
+                    ui.add(egui::TextEdit::singleline(&mut p.tags).desired_width(300.0))
                         .on_hover_text("Separated by spaces");
                     ui.end_row();
                     ui.label("Duplicates");
-                    ui.checkbox(&mut s.check_all_models, "Notes of every type count")
+                    ui.checkbox(&mut p.check_all_models, "Notes of every type count")
                         .on_hover_text(
                             "A word is already in Anki when a note's first field is the same. Off: only notes of this \
                              type count, as in Yomitan.",
                         );
                     ui.end_row();
                 });
-                if !s.korean_deck.is_empty() && s.korean_deck == s.deck {
-                    ui.label(RichText::new("Choose a separate deck for Korean cards.").color(red));
+                if p.model.is_empty() && other_set
+                    && ui.button(format!("Copy from {other}"))
+                        .on_hover_text(format!("The {other} note type, fields and tags (not the deck)"))
+                        .clicked()
+                {
+                    copy = true;
                 }
                 ui.add_space(6.0);
                 ui.label(RichText::new("Fields").strong());
                 match &self.fields_of {
-                    Some((m, Err(e))) if *m == s.model => {
+                    Some((m, Err(e))) if *m == p.model => {
                         ui.label(RichText::new(e).color(red));
                     }
-                    None if !s.model.is_empty() && s.fields.is_empty() => {
+                    None if !p.model.is_empty() && p.fields.is_empty() => {
                         crate::palette::spinner(ui);
                     }
                     _ => {}
                 }
-                if s.model.is_empty() {
+                if p.model.is_empty() {
                     ui.label(RichText::new("Choose a note type.").color(faint));
                 }
-                egui::Grid::new("anki-fields").num_columns(3).spacing([10.0, 4.0]).striped(true).show(ui, |ui| {
-                    for (i, (name, t)) in s.fields.iter_mut().enumerate() {
+                egui::Grid::new(format!("anki-fields-{this}")).num_columns(3).spacing([10.0, 4.0]).striped(true).show(ui, |ui| {
+                    for (i, (name, t)) in p.fields.iter_mut().enumerate() {
                         let l = ui.label(name.as_str());
                         if i == 0 {
                             l.on_hover_text("The first field: what Anki compares to find duplicates");
@@ -1385,7 +1459,7 @@ impl Cards {
                         ui.end_row();
                     }
                 });
-                if !s.fields.is_empty() && s.fields[0].1.trim().is_empty() {
+                if !p.fields.is_empty() && p.fields[0].1.trim().is_empty() {
                     ui.label(RichText::new("The first field needs a template: Anki won't add a note with it empty.").color(red));
                 }
                 egui::CollapsingHeader::new("Markers").show(ui, |ui| {
@@ -1409,47 +1483,113 @@ impl Cards {
                 });
             });
         self.setup_open = open;
-        if model_changed && !s.model.is_empty() {
-            s.fields.clear();
-            self.ask_fields(s);
+        let tab_changed = tab != self.setup_korean;
+        self.setup_korean = tab;
+        if copy {
+            let from = s.profile(!tab).clone();
+            let p = s.profile_mut(tab);
+            *p = CardProfile {
+                deck: std::mem::take(&mut p.deck),
+                ..from
+            };
+        }
+        let model = s.profile(tab).model.clone();
+        if model_changed && !model.is_empty() {
+            s.profile_mut(tab).fields.clear();
+            self.ask_fields(s, model);
+        } else if tab_changed
+            && !model.is_empty()
+            && self.fields_of.as_ref().is_none_or(|(m, _)| *m != model)
+        {
+            self.ask_fields(s, model);
         }
         // Asked again on Refresh only: not on every key typed in the address.
         if refresh {
             self.refresh_lists(s);
         }
-        // First time: a likely deck and note type.
-        let mut picked_model = false;
+        // First time: a likely deck and note type. A Korean deck is left to
+        // the user to choose.
+        let mut picked = None;
         if let Some(Ok(l)) = &self.lists {
-            if s.model.is_empty()
+            let (c, k) = (&mut s.chinese, &mut s.korean);
+            if c.model.is_empty()
                 && let Some(m) = l.models.iter().find(|m| *m == "Lapis Chinese")
             {
-                s.model = m.clone();
-                picked_model = true;
+                c.model = m.clone();
+                picked = Some(false);
             }
-            if s.deck.is_empty()
+            if c.deck.is_empty()
                 && let Some(deck) = l
                     .decks
                     .iter()
-                    .filter(|d| **d != s.korean_deck)
+                    .filter(|d| **d != k.deck)
                     .min_by_key(|d| *d == "Default")
             {
-                s.deck.clone_from(deck);
+                c.deck.clone_from(deck);
+            }
+            if k.model.is_empty()
+                && let Some(m) = l
+                    .models
+                    .iter()
+                    .find(|m| m.to_lowercase().contains("korean"))
+            {
+                k.model = m.clone();
+                picked = Some(true);
             }
         }
-        if picked_model {
-            self.ask_fields(s);
+        // Only the shown profile's fields are asked for: the other's are on
+        // switching to it.
+        if picked.is_some() {
+            let model = s.profile(tab).model.clone();
+            if self.fields_of.as_ref().is_none_or(|(m, _)| *m != model) {
+                self.ask_fields(s, model);
+            }
         }
         *s != before
     }
 
     /// Open the setup window (and ask Anki for its lists).
     pub fn open_setup(&mut self) {
-        if !self.setup_open {
-            self.setup_open = true;
-            let cfg = self.cfg.clone();
+        let korean = self.setup_korean;
+        self.open_setup_for(korean);
+    }
+
+    /// Open the setup window on the language's profile.
+    pub fn open_setup_for(&mut self, korean: bool) {
+        let was_open = self.setup_open;
+        self.setup_open = true;
+        self.setup_korean = korean;
+        let cfg = self.cfg.clone();
+        if !was_open {
             self.refresh_lists(&cfg);
+        } else {
+            let model = cfg.profile(korean).model.clone();
+            if !model.is_empty() && self.fields_of.as_ref().is_none_or(|(m, _)| *m != model) {
+                self.ask_fields(&cfg, model);
+            }
         }
     }
+}
+
+/// `p`'s fields as note type's `names`: templates kept for fields of the
+/// same name, guessed for the others.
+fn sync_fields(p: &mut CardProfile, names: &[String]) {
+    let names_now: Vec<&String> = p.fields.iter().map(|(n, _)| n).collect();
+    if names_now == names.iter().collect::<Vec<_>>() {
+        return;
+    }
+    p.fields = names
+        .iter()
+        .enumerate()
+        .map(|(i, n)| {
+            let t = p
+                .fields
+                .iter()
+                .find(|(f, _)| f == n)
+                .map_or_else(|| default_template(n, i == 0), |(_, t)| t.clone());
+            (n.clone(), t)
+        })
+        .collect();
 }
 
 /// A combo box of `names` (or a text box while they aren't known).
@@ -1880,25 +2020,32 @@ mod tests {
     }
 
     #[test]
-    fn korean_card_sends_ipa_and_book_context_to_the_configured_deck() {
+    fn korean_card_uses_its_own_deck_note_type_and_fields() {
         let (url, server) = mock_anki_server(1);
         let mut cfg = CardSettings {
             url,
-            deck: "Chinese".into(),
-            model: "Shared".into(),
-            fields: vec![
-                ("Expression".into(), "{expression}".into()),
-                ("Reading".into(), "{reading}".into()),
-                ("Sentence".into(), "{sentence}".into()),
-                ("Source".into(), "{document-title}".into()),
-            ],
+            chinese: CardProfile {
+                deck: "Chinese".into(),
+                model: "Lapis Chinese".into(),
+                fields: vec![("Expression".into(), "{expression}".into())],
+                ..CardProfile::default()
+            },
             ..Default::default()
         };
         assert!(cfg.ready(false));
         assert!(!cfg.ready(true));
-        cfg.korean_deck.clone_from(&cfg.deck);
-        assert!(!cfg.ready(true));
-        cfg.korean_deck = "Korean".into();
+        cfg.korean = CardProfile {
+            deck: "Korean".into(),
+            model: "Korean Vocab".into(),
+            fields: vec![
+                ("Word".into(), "{expression}".into()),
+                ("IPA".into(), "{reading}".into()),
+                ("Sentence".into(), "{sentence}".into()),
+                ("Source".into(), "{document-title}".into()),
+            ],
+            tags: "korean".into(),
+            check_all_models: true,
+        };
         assert!(cfg.ready(true));
         let mut g = group();
         g.headword = "국물".into();
@@ -1923,10 +2070,59 @@ mod tests {
         let requests = server.join().unwrap();
         let note = &requests[0].0["params"]["note"];
         assert_eq!(note["deckName"], "Korean");
-        assert_eq!(note["modelName"], "Shared");
-        assert_eq!(note["fields"]["Reading"], "[궁물]");
+        assert_eq!(note["modelName"], "Korean Vocab");
+        assert_eq!(note["fields"]["Word"], "국물");
+        assert_eq!(note["fields"]["IPA"], "[궁물]");
         assert_eq!(note["fields"]["Sentence"], "<b>국물</b>부터 마셔.");
         assert_eq!(note["fields"]["Source"], "소설");
+        assert_eq!(note["fields"].as_object().unwrap().len(), 4);
+        assert_eq!(note["tags"], serde_json::json!(["korean"]));
+        assert_eq!(
+            requests[0].0["params"]["note"]["options"]["duplicateScopeOptions"]["checkAllModels"],
+            true
+        );
+    }
+
+    /// Settings saved when Korean shared Chinese's note type: Korean gets a
+    /// copy of it with its own deck, and Chinese's keys stay where they were.
+    #[test]
+    fn old_settings_split_into_profiles() {
+        let old = r#"{"enabled":true,"url":"http://127.0.0.1:8765","key":"","deck":"中文",
+            "korean_deck":"한국어","model":"Lapis Chinese",
+            "fields":[["Expression","{expression}"],["SentenceAudio",""]],
+            "tags":"mined","check_all_models":true,"sentence_audio_set":false}"#;
+        let mut s: CardSettings = serde_json::from_str(old).unwrap();
+        assert_eq!(s.chinese.deck, "中文");
+        assert_eq!(s.chinese.tags, "mined");
+        assert!(!s.ready(true));
+        assert!(s.split_korean() | s.add_sentence_audio());
+        assert!(!s.split_korean());
+        assert_eq!(s.korean.deck, "한국어");
+        assert_eq!(s.korean.model, "Lapis Chinese");
+        assert_eq!(s.korean.fields, s.chinese.fields);
+        assert_eq!(s.korean.fields[1].1, "{sentence-audio}");
+        assert!(s.korean.check_all_models);
+        assert!(s.ready(true));
+
+        let json = serde_json::to_value(&s).unwrap();
+        assert_eq!(json["deck"], "中文");
+        assert_eq!(json["model"], "Lapis Chinese");
+        assert_eq!(json["korean"]["deck"], "한국어");
+        assert!(json.get("korean_deck").is_none());
+        assert_eq!(serde_json::from_value::<CardSettings>(json).unwrap(), s);
+
+        // Korean on Chinese's deck wasn't allowed: it stays to be chosen.
+        let mut s: CardSettings = serde_json::from_str(&old.replace("한국어", "中文")).unwrap();
+        assert!(s.split_korean());
+        assert_eq!(s.korean.deck, "");
+        assert_eq!(s.korean.model, "Lapis Chinese");
+        assert!(!s.ready(true));
+
+        // Never set up for Korean: nothing to move.
+        let mut s: CardSettings =
+            serde_json::from_str(&old.replace(r#""korean_deck":"한국어","#, "")).unwrap();
+        assert!(!s.split_korean());
+        assert_eq!(s.korean, CardProfile::default());
     }
 
     #[test]
@@ -1937,12 +2133,15 @@ mod tests {
         let client = Client::new(&url, None);
         let cfg = CardSettings {
             url,
-            deck: "中文".into(),
-            model: "Lapis Chinese".into(),
-            fields: vec![
-                ("Expression".into(), "{expression}".into()),
-                ("SentenceAudio".into(), "{sentence-audio}".into()),
-            ],
+            chinese: CardProfile {
+                deck: "中文".into(),
+                model: "Lapis Chinese".into(),
+                fields: vec![
+                    ("Expression".into(), "{expression}".into()),
+                    ("SentenceAudio".into(), "{sentence-audio}".into()),
+                ],
+                ..CardProfile::default()
+            },
             ..CardSettings::default()
         };
         let src = test_source(0, 5);
@@ -1971,13 +2170,16 @@ mod tests {
         let client = Client::new(&url, None);
         let cfg = CardSettings {
             url,
-            deck: "中文".into(),
-            model: "Lapis Chinese".into(),
-            fields: vec![
-                ("Expression".into(), "{expression}".into()),
-                ("ExpressionAudio".into(), "{audio}".into()),
-                ("SentenceAudio".into(), "{sentence-audio}".into()),
-            ],
+            chinese: CardProfile {
+                deck: "中文".into(),
+                model: "Lapis Chinese".into(),
+                fields: vec![
+                    ("Expression".into(), "{expression}".into()),
+                    ("ExpressionAudio".into(), "{audio}".into()),
+                    ("SentenceAudio".into(), "{sentence-audio}".into()),
+                ],
+                ..CardProfile::default()
+            },
             ..CardSettings::default()
         };
         let src = test_source(0, 5);
@@ -2007,12 +2209,15 @@ mod tests {
         let client = Client::new(&url, None);
         let cfg = CardSettings {
             url,
-            deck: "中文".into(),
-            model: "Lapis Chinese".into(),
-            fields: vec![
-                ("Expression".into(), "{expression}".into()),
-                ("SentenceAudio".into(), "{sentence-audio}".into()),
-            ],
+            chinese: CardProfile {
+                deck: "中文".into(),
+                model: "Lapis Chinese".into(),
+                fields: vec![
+                    ("Expression".into(), "{expression}".into()),
+                    ("SentenceAudio".into(), "{sentence-audio}".into()),
+                ],
+                ..CardProfile::default()
+            },
             ..CardSettings::default()
         };
         // Spine 1 has no downloaded DuChinese audio; with no TTS voice, note
@@ -2045,13 +2250,16 @@ mod tests {
         let client = Client::new(&url, None);
         let cfg = CardSettings {
             url,
-            deck: "中文".into(),
-            model: "Lapis Chinese".into(),
-            fields: vec![
-                ("Expression".into(), "{expression}".into()),
-                ("ExpressionAudio".into(), "{audio}".into()),
-                ("SentenceAudio".into(), "{sentence-audio}".into()),
-            ],
+            chinese: CardProfile {
+                deck: "中文".into(),
+                model: "Lapis Chinese".into(),
+                fields: vec![
+                    ("Expression".into(), "{expression}".into()),
+                    ("ExpressionAudio".into(), "{audio}".into()),
+                    ("SentenceAudio".into(), "{sentence-audio}".into()),
+                ],
+                ..CardProfile::default()
+            },
             ..CardSettings::default()
         };
         let src0 = test_source(0, 5);

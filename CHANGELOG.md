@@ -1,5 +1,15 @@
 # Changelog
 
+## [2026.12.09.01] - 2026-12-09
+
+### Changed
+
+- **Separate Anki settings for Chinese and Korean.** The **Anki cards** window has a **Chinese** / **Korean** switch, and each language has its own deck, note type, fields, tags and duplicate setting, so Korean words can go to a Korean note type with fields of its own. If you already had a Korean deck set up, the Korean settings start as a copy of the Chinese ones with that deck, so your cards come out as before until you change them. An empty Korean setup has **Copy from Chinese** to start from the Chinese note type and fields. Korean and Chinese can now also share a deck. Clicking **+** on a word whose language isn't set up opens the window on that language.
+
+### Added
+
+- **Read aloud can count toward reading speed.** Settings (⚙) › **Reading speed** has a new option, **Include read aloud in reading speed**; it is also in the reader's Stats › Settings. With it on, each sentence read aloud to its end adds its characters and the length of its audio, at the playback speed you chose, so pauses, the dictionary popup and page timing don't change it, and a sentence cut short by Stop doesn't count. Every speed uses it: your measured speed and the reading times built on it, each book's speed, the reader's line and Stats panel, and Library Stats. Hovering a speed shows reading and read aloud apart. Sentences are kept from now on whether or not the option is on, so turning it on later uses them. Off by default, and separate from **Count listening (read aloud) as reading time**.
+
 ## [2026.12.09.00] - 2026-12-09
 
 ### Added

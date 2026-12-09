@@ -738,6 +738,18 @@ enum Voices {
     Failed(String),
 }
 
+/// The characters of `ch` in `range` (source positions) that reading stats
+/// count: those the page counts, author's notes and the like left out.
+fn heard_chars(ch: &Chapter, range: Range<u32>) -> u64 {
+    let end = (range.end as usize).min(ch.chars.len());
+    let start = (range.start as usize).min(end);
+    ch.chars[start..end]
+        .iter()
+        .enumerate()
+        .filter(|&(i, &c)| ch.counts_at((start + i) as u32, c))
+        .count() as u64
+}
+
 /// The read-aloud state in the reader.
 pub struct Tts {
     chapters: Chapters,
@@ -1115,6 +1127,27 @@ impl Tts {
 
     pub fn state(&self) -> State {
         self.now.state
+    }
+
+    /// Sentences heard to their end since the last call, for reading speed:
+    /// each one's characters (as the reader counts them) and the seconds its
+    /// audio lasted at the playback speed.
+    pub fn take_heard(&mut self) -> Vec<(u64, f64)> {
+        let Some(engine) = &self.engine else {
+            return Vec::new();
+        };
+        let heard = engine.take_played();
+        if heard.is_empty() {
+            return Vec::new();
+        }
+        let chapters = self.chapters.lock().unwrap();
+        heard
+            .into_iter()
+            .filter_map(|h| {
+                let ch = chapters.get(h.spine)?.as_ref()?;
+                Some((heard_chars(ch, h.range), f64::from(h.secs)))
+            })
+            .collect()
     }
 
     #[cfg(test)]

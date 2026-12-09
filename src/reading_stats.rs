@@ -37,8 +37,13 @@ pub struct TrackerSettings {
     /// Show the stats line in the reader's bottom margin.
     pub live_line: bool,
     /// Listening (read aloud playing) counts as reading everywhere: its time
-    /// and characters, days read, goals and streaks. Only speed keeps it out.
+    /// and characters, days read, goals and streaks. Speed has its own
+    /// switch ([`TrackerSettings::speed_audio`]).
     pub goal_listening: bool,
+    /// Read aloud counts toward reading speed: each sentence heard to the
+    /// end adds its characters and the length of its audio
+    /// ([`Day::audio_secs`]), so pauses and page timing don't change it.
+    pub speed_audio: bool,
     /// A rainbow glow around the window when the reader sees today's goal met.
     pub goal_glow: bool,
     /// A voice says so when the reader sees today's goal met.
@@ -61,6 +66,7 @@ impl Default for TrackerSettings {
             day_start_hour: 4,
             live_line: true,
             goal_listening: false,
+            speed_audio: false,
             goal_glow: true,
             goal_sound: true,
             goal_sound_voice: None,
@@ -72,7 +78,7 @@ impl Default for TrackerSettings {
 
 impl TrackerSettings {
     /// `d` as reading stats measure it: listening folded into reading when
-    /// it counts. Speed uses the stored, unfolded figures instead.
+    /// it counts. Speed uses [`Day::speed_parts`] instead.
     pub fn goal_day(&self, d: &Day) -> Day {
         goal_day(d, self.goal_listening)
     }
@@ -96,8 +102,14 @@ pub fn goal_day(d: &Day, listening: bool) -> Day {
 pub struct Day {
     pub read_secs: f64,
     pub read_chars: u64,
+    /// While read aloud played (wall time), and the characters it paged past.
     pub listen_secs: f64,
     pub listen_chars: u64,
+    /// Read aloud measured by sentence: each sentence heard to the end adds
+    /// the length of its audio (at the playback speed) and its characters.
+    /// Only speed uses it ([`TrackerSettings::speed_audio`]).
+    pub audio_secs: f64,
+    pub audio_chars: u64,
 }
 
 impl Day {
@@ -106,6 +118,8 @@ impl Day {
         self.read_chars += o.read_chars;
         self.listen_secs += o.listen_secs;
         self.listen_chars += o.listen_chars;
+        self.audio_secs += o.audio_secs;
+        self.audio_chars += o.audio_chars;
     }
 
     pub fn is_empty(&self) -> bool {
@@ -113,6 +127,28 @@ impl Day {
             && self.read_chars == 0
             && self.listen_secs < 1.0
             && self.listen_chars == 0
+            && self.audio_secs < 1.0
+            && self.audio_chars == 0
+    }
+
+    /// The characters and seconds speed is measured from: reading, and the
+    /// read-aloud audio when it counts (`audio`).
+    pub fn speed_parts(&self, audio: bool) -> (u64, f64) {
+        if audio {
+            (
+                self.read_chars + self.audio_chars,
+                self.read_secs + self.audio_secs,
+            )
+        } else {
+            (self.read_chars, self.read_secs)
+        }
+    }
+
+    /// Characters per minute once there is `min_secs` of it (reading, and
+    /// read-aloud audio when `audio`).
+    pub fn speed_over(&self, audio: bool, min_secs: f64) -> Option<f64> {
+        let (chars, secs) = self.speed_parts(audio);
+        (secs >= min_secs && chars > 0).then(|| chars as f64 / (secs / 60.0))
     }
 }
 
@@ -160,10 +196,10 @@ impl BookStats {
         t
     }
 
-    /// Characters per minute of reading, once there is enough of it.
-    pub fn speed(&self) -> Option<f64> {
-        let t = self.totals();
-        speed_of(t.read_chars, t.read_secs)
+    /// Characters per minute of reading (and read-aloud audio when
+    /// `audio`), once there is enough of it.
+    pub fn speed(&self, audio: bool) -> Option<f64> {
+        self.totals().speed_over(audio, MIN_SPEED_SECS)
     }
 }
 
@@ -283,7 +319,8 @@ impl ReadingStats {
     }
 
     /// Chinese characters per minute over the last [`SPEED_DAYS`] days up
-    /// to `today` (listening left out), once there is enough reading.
+    /// to `today` (read aloud included only with
+    /// [`TrackerSettings::speed_audio`]), once there is enough reading.
     pub fn measured_speed(&self, today: i32) -> Option<f64> {
         self.measured_speed_of(today, false)
     }
@@ -294,8 +331,9 @@ impl ReadingStats {
         let (mut chars, mut secs) = (0u64, 0.0);
         for b in self.books.values().filter(|b| b.korean == korean) {
             for (_, d) in b.days.range(today - SPEED_DAYS + 1..=today) {
-                chars += d.read_chars;
-                secs += d.read_secs;
+                let (c, t) = d.speed_parts(self.settings.speed_audio);
+                chars += c;
+                secs += t;
             }
         }
         speed_of(chars, secs)
@@ -379,6 +417,8 @@ pub struct Summary {
     pub goal_days: std::collections::HashSet<i32>,
     /// Listening counts as reading ([`TrackerSettings::goal_listening`]).
     pub goal_listening: bool,
+    /// Read aloud counts toward speed ([`TrackerSettings::speed_audio`]).
+    pub speed_audio: bool,
     pub speed: Option<f64>,
     /// Per book, Chinese and Korean: id, stats without the session lists.
     pub books: Vec<(String, BookRow)>,
@@ -501,6 +541,7 @@ impl ReadingStats {
             goals: self.goals.clone(),
             goal_days,
             goal_listening: self.settings.goal_listening,
+            speed_audio: self.settings.speed_audio,
             speed: self.measured_speed_of(today, korean),
             days,
             books,
@@ -757,6 +798,7 @@ pub(crate) fn merge_sessions_into(
             read_chars: s.read_chars,
             listen_secs: f64::from(s.listen_secs),
             listen_chars: s.listen_chars,
+            ..Day::default()
         };
         if next_day.is_empty() {
             continue;
@@ -1249,6 +1291,27 @@ mod db {
             c.execute("ALTER TABLE places ADD COLUMN source INTEGER", [])
                 .map_err(|e| e.to_string())?;
         }
+        // Read aloud measured by sentence (speed only). Like `korean`, the
+        // format stays 1: builds before them keep reading and writing the
+        // columns they name, and a book they write again loses its audio
+        // figures (0 by default), which only speed uses.
+        for table in ["days", "sessions"] {
+            let has_audio = c
+                .prepare(&format!(
+                    "SELECT 1 FROM pragma_table_info('{table}') WHERE name = 'audio_secs'"
+                ))
+                .and_then(|mut q| q.exists([]))
+                .map_err(|e| e.to_string())?;
+            if !has_audio {
+                c.execute_batch(&format!(
+                    "BEGIN;
+                     ALTER TABLE {table} ADD COLUMN audio_secs REAL NOT NULL DEFAULT 0;
+                     ALTER TABLE {table} ADD COLUMN audio_chars INTEGER NOT NULL DEFAULT 0;
+                     COMMIT;"
+                ))
+                .map_err(|e| e.to_string())?;
+            }
+        }
         let has_sync_id = c
             .prepare("SELECT 1 FROM pragma_table_info('sessions') WHERE name = 'sync_id'")
             .and_then(|mut q| q.exists([]))
@@ -1332,14 +1395,18 @@ mod db {
             .map_err(e)?;
         s.books = books.into_iter().collect();
         let mut q = c
-            .prepare("SELECT book, day, read_secs, read_chars, listen_secs, listen_chars FROM days")
+            .prepare("SELECT book, day, read_secs, read_chars, listen_secs, listen_chars, audio_secs, audio_chars FROM days")
             .map_err(e)?;
         let rows = q
             .query_map([], |r| {
                 Ok((
                     r.get::<_, String>(0)?,
                     r.get::<_, i32>(1)?,
-                    day_of_row(r, 2)?,
+                    Day {
+                        audio_secs: r.get(6)?,
+                        audio_chars: r.get::<_, i64>(7)? as u64,
+                        ..day_of_row(r, 2)?
+                    },
                 ))
             })
             .map_err(e)?;
@@ -1349,7 +1416,8 @@ mod db {
         }
         let mut q = c
             .prepare(
-                "SELECT book, start, end, read_secs, read_chars, listen_secs, listen_chars, sync_id
+                "SELECT book, start, end, read_secs, read_chars, listen_secs, listen_chars, sync_id,
+                        audio_secs, audio_chars
                  FROM sessions ORDER BY book, seq",
             )
             .map_err(e)?;
@@ -1361,7 +1429,11 @@ mod db {
                         id: r.get::<_, Option<String>>(7)?,
                         start: r.get::<_, i64>(1)? as u64,
                         end: r.get::<_, i64>(2)? as u64,
-                        totals: day_of_row(r, 3)?,
+                        totals: Day {
+                            audio_secs: r.get(8)?,
+                            audio_chars: r.get::<_, i64>(9)? as u64,
+                            ..day_of_row(r, 3)?
+                        },
                     },
                 ))
             })
@@ -1416,6 +1488,7 @@ mod db {
             read_chars: r.get::<_, i64>(i + 1)? as u64,
             listen_secs: r.get(i + 2)?,
             listen_chars: r.get::<_, i64>(i + 3)? as u64,
+            ..Day::default()
         })
     }
 
@@ -1448,8 +1521,9 @@ mod db {
             t.execute("DELETE FROM days WHERE book = ?1", [id])?;
             t.execute("DELETE FROM sessions WHERE book = ?1", [id])?;
             let mut q = t.prepare(
-                "INSERT INTO days (book, day, read_secs, read_chars, listen_secs, listen_chars)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                "INSERT INTO days (book, day, read_secs, read_chars, listen_secs, listen_chars,
+                                   audio_secs, audio_chars)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
             )?;
             for (d, v) in &book.days {
                 q.execute(params![
@@ -1458,12 +1532,15 @@ mod db {
                     v.read_secs,
                     v.read_chars as i64,
                     v.listen_secs,
-                    v.listen_chars as i64
+                    v.listen_chars as i64,
+                    v.audio_secs,
+                    v.audio_chars as i64
                 ])?;
             }
             let mut q = t.prepare(
-                "INSERT INTO sessions (book, seq, start, end, read_secs, read_chars, listen_secs, listen_chars, sync_id)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                "INSERT INTO sessions (book, seq, start, end, read_secs, read_chars, listen_secs, listen_chars, sync_id,
+                                       audio_secs, audio_chars)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
             )?;
             for (i, s) in book.sessions.iter().enumerate() {
                 let v = &s.totals;
@@ -1476,7 +1553,9 @@ mod db {
                     v.read_chars as i64,
                     v.listen_secs,
                     v.listen_chars as i64,
-                    s.id.as_deref()
+                    s.id.as_deref(),
+                    v.audio_secs,
+                    v.audio_chars as i64
                 ])?;
             }
         }
@@ -2060,6 +2139,106 @@ mod tests {
     }
 
     #[test]
+    fn speed_counts_read_aloud_audio_only_when_set() {
+        let mut s = ReadingStats::default();
+        let b = s.books.entry("a".into()).or_default();
+        b.days.insert(100, day(20.0, 6000)); // 300/min reading
+        let d = b.days.get_mut(&100).unwrap();
+        // Read aloud: wall time and paged characters (never in speed), and
+        // 10 min of sentence audio for 2000 characters (200/min).
+        d.listen_secs = 3600.0;
+        d.listen_chars = 50;
+        d.audio_secs = 600.0;
+        d.audio_chars = 2000;
+        assert_eq!(s.measured_speed(100), Some(300.0));
+        assert_eq!(s.books["a"].speed(false), Some(300.0));
+        assert_eq!(s.summary(100).speed, Some(300.0));
+        s.settings.speed_audio = true;
+        // Weighted by time: 8000 characters in 30 minutes.
+        assert_eq!(s.measured_speed(100), Some(8000.0 / 30.0));
+        assert_eq!(s.books["a"].speed(true), Some(8000.0 / 30.0));
+        let sum = s.summary(100);
+        assert!(sum.speed_audio);
+        assert_eq!(sum.speed, Some(8000.0 / 30.0));
+        // Goals and time read are unchanged by it.
+        assert_eq!(
+            s.settings.goal_day(&s.books["a"].days[&100]).read_secs,
+            1200.0
+        );
+        // Ten minutes of audio alone is enough for a speed.
+        let mut heard = ReadingStats::default();
+        heard.settings.speed_audio = true;
+        heard.books.entry("b".into()).or_default().days.insert(
+            7,
+            Day {
+                audio_secs: 600.0,
+                audio_chars: 2500,
+                ..Day::default()
+            },
+        );
+        assert_eq!(heard.measured_speed(7), Some(250.0));
+        heard.settings.speed_audio = false;
+        assert_eq!(heard.measured_speed(7), None);
+        // Audio alone keeps a day from being empty (a session can be kept).
+        assert!(!heard.books["b"].days[&7].is_empty());
+    }
+
+    #[test]
+    fn old_databases_get_the_audio_columns() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("stats.sqlite");
+        // A database of a build before sentence audio.
+        {
+            let c = rusqlite::Connection::open(&p).unwrap();
+            c.execute_batch(
+                "CREATE TABLE books (
+                     id TEXT PRIMARY KEY, title TEXT NOT NULL, han_total INTEGER NOT NULL,
+                     first_read INTEGER, finished INTEGER, debt INTEGER NOT NULL);
+                 CREATE TABLE days (
+                     book TEXT NOT NULL, day INTEGER NOT NULL,
+                     read_secs REAL NOT NULL, read_chars INTEGER NOT NULL,
+                     listen_secs REAL NOT NULL, listen_chars INTEGER NOT NULL,
+                     PRIMARY KEY (book, day)) WITHOUT ROWID;
+                 CREATE TABLE sessions (
+                     book TEXT NOT NULL, seq INTEGER NOT NULL, start INTEGER NOT NULL, end INTEGER NOT NULL,
+                     read_secs REAL NOT NULL, read_chars INTEGER NOT NULL,
+                     listen_secs REAL NOT NULL, listen_chars INTEGER NOT NULL,
+                     PRIMARY KEY (book, seq)) WITHOUT ROWID;
+                 INSERT INTO books VALUES ('old', '书', 5, NULL, NULL, 0);
+                 INSERT INTO days VALUES ('old', 9, 60.0, 30, 5.0, 2);
+                 INSERT INTO sessions VALUES ('old', 0, 1, 2, 60.0, 30, 5.0, 2);
+                 PRAGMA user_version = 1;",
+            )
+            .unwrap();
+        }
+        let mut c = db::open(&p).unwrap();
+        let mut read = db::read(&c).unwrap();
+        let old = &read.books["old"];
+        assert_eq!(
+            old.days[&9],
+            Day {
+                listen_secs: 5.0,
+                listen_chars: 2,
+                ..day(1.0, 30)
+            }
+        );
+        assert_eq!(old.sessions[0].totals, old.days[&9]);
+        let b = read.books.get_mut("old").unwrap();
+        b.days.get_mut(&9).unwrap().audio_secs = 12.5;
+        b.days.get_mut(&9).unwrap().audio_chars = 40;
+        b.sessions[0].totals.audio_secs = 12.5;
+        b.sessions[0].totals.audio_chars = 40;
+        db::write(&mut c, &batch_all(&read)).unwrap();
+        let back = db::read(&db::open(&p).unwrap()).unwrap();
+        assert_eq!(back.books["old"], read.books["old"]);
+        // Still format 1, like the `korean` column.
+        let v: i32 = c
+            .pragma_query_value(None, "user_version", |r| r.get(0))
+            .unwrap();
+        assert_eq!(v, 1);
+    }
+
+    #[test]
     fn korean_reading_is_kept_apart() {
         let mut s = ReadingStats::default();
         let zh = s.books.entry("zh".into()).or_default();
@@ -2152,6 +2331,8 @@ mod tests {
                 Day {
                     listen_secs: 61.25,
                     listen_chars: 9,
+                    audio_secs: 48.5,
+                    audio_chars: 211,
                     ..day(0.0, 0)
                 },
             );
@@ -2159,7 +2340,11 @@ mod tests {
                 id: Some("sess-a".into()),
                 start: 1,
                 end: 2,
-                totals: day(1.0, 2),
+                totals: Day {
+                    audio_secs: 3.25,
+                    audio_chars: 14,
+                    ..day(1.0, 2)
+                },
             });
             b.sessions.push(Session {
                 id: None,

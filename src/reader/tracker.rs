@@ -77,6 +77,10 @@ pub struct Place {
     pub layout: usize,
 }
 
+/// What a session added to a day: reading secs and chars, listening secs
+/// and chars, read-aloud audio secs and chars.
+type Added = (f64, i64, f64, i64, f64, u64);
+
 pub struct Tracker {
     book: String,
     title: String,
@@ -95,7 +99,7 @@ pub struct Tracker {
     /// what it added per day (to discard it), and the debt before it.
     session: Option<usize>,
     start: f64,
-    added: BTreeMap<i32, (f64, i64, f64, i64)>,
+    added: BTreeMap<i32, Added>,
     debt_before: u64,
     /// The session's totals, for the reader's line.
     pub totals: Day,
@@ -338,12 +342,14 @@ impl Tracker {
         let debt = self.debt_before;
         let session = self.session.take();
         let book = self.book_mut(s);
-        for (d, (rs, rc, ls, lc)) in added {
+        for (d, (rs, rc, ls, lc, a_s, ac)) in added {
             if let Some(day) = book.days.get_mut(&d) {
                 day.read_secs = (day.read_secs - rs).max(0.0);
                 day.read_chars = (day.read_chars as i64 - rc).max(0) as u64;
                 day.listen_secs = (day.listen_secs - ls).max(0.0);
                 day.listen_chars = (day.listen_chars as i64 - lc).max(0) as u64;
+                day.audio_secs = (day.audio_secs - a_s).max(0.0);
+                day.audio_chars = day.audio_chars.saturating_sub(ac);
                 if day.is_empty() {
                     book.days.remove(&d);
                 }
@@ -395,6 +401,24 @@ impl Tracker {
             self.totals.read_secs += secs;
         }
         self.touch(s, end);
+    }
+
+    /// Read aloud played a sentence of `chars` characters to its end, its
+    /// audio `secs` long: kept for reading speed while the tracker runs.
+    pub fn heard(&mut self, s: &mut ReadingStats, chars: u64, secs: f64, now: f64) {
+        if !self.running() || secs.is_nan() || secs <= 0.0 {
+            return;
+        }
+        let d = reading_stats::local_day(now, self.day_start);
+        let day = self.book_mut(s).days.entry(d).or_default();
+        day.audio_secs += secs;
+        day.audio_chars += chars;
+        let a = self.added.entry(d).or_default();
+        a.4 += secs;
+        a.5 += chars;
+        self.totals.audio_secs += secs;
+        self.totals.audio_chars += chars;
+        self.touch(s, now);
     }
 
     /// Characters paged past: forward pays the debt first, back takes from
@@ -773,6 +797,35 @@ mod tests {
         );
         assert_eq!(b.debt, 50);
         assert!(b.sessions.is_empty());
+        assert_eq!(f.t.totals, Day::default());
+    }
+
+    #[test]
+    fn sentences_heard_count_while_running_and_discard_with_the_session() {
+        let mut f = Fx::new();
+        f.frame(Frame {
+            listening: true,
+            ..frame(1.0)
+        });
+        f.t.heard(&mut f.s, 40, 9.5, T0 + 10.0);
+        f.t.heard(&mut f.s, 12, 3.0, T0 + 13.0);
+        // Nothing for audio of no length.
+        f.t.heard(&mut f.s, 5, 0.0, T0 + 14.0);
+        f.t.heard(&mut f.s, 5, f64::NAN, T0 + 14.0);
+        let d = f.day();
+        assert_eq!((d.audio_chars, d.audio_secs), (52, 12.5));
+        assert_eq!((f.t.totals.audio_chars, f.t.totals.audio_secs), (52, 12.5));
+        // Read and listening figures are left alone.
+        assert_eq!((d.read_chars, d.listen_chars), (0, 0));
+        assert_eq!(f.s.books["b"].sessions.len(), 1);
+        assert_eq!(f.s.books["b"].sessions[0].totals.audio_chars, 52);
+        // Paused by hand: not counted.
+        f.t.toggle(&mut f.s, T0 + 20.0);
+        f.t.heard(&mut f.s, 30, 6.0, T0 + 21.0);
+        assert_eq!(f.day().audio_chars, 52);
+        // Discarded with the session.
+        f.t.discard(&mut f.s, T0 + 30.0);
+        assert!(f.s.books["b"].days.is_empty());
         assert_eq!(f.t.totals, Day::default());
     }
 

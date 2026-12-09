@@ -1776,7 +1776,7 @@ fn year(ui: &mut Ui, sum: &Summary, act: &mut Option<Act>) {
                     level: day_level(&sum.goal_day(&v)),
                     ring: goal,
                     hover: if want_hover {
-                        day_hover_split(d, zh, k, goal, sum.goal_listening)
+                        day_hover_split(d, zh, k, goal, sum.goal_listening, sum.speed_audio)
                     } else {
                         String::new()
                     },

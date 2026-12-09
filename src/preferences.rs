@@ -379,6 +379,26 @@ impl App {
                 .weak()
                 .small(),
             );
+        let mut speed_audio = reading_stats::with(|s| s.settings.speed_audio);
+        if ui
+            .checkbox(&mut speed_audio, "Include read aloud in reading speed")
+            .changed()
+        {
+            reading_stats::update_meta(|s| s.settings.speed_audio = speed_audio);
+            if let Err(e) = reading_stats::save() {
+                self.set_error("reading stats", e);
+            }
+        }
+        ui.label(
+                RichText::new(
+                    "Each sentence read aloud to its end adds its characters and the length of its audio, \
+                     at the playback speed you chose; pauses and stopping part way don't count. \
+                     Every speed figure uses it: the measured speed above, the speed in each book, \
+                     the reader's stats and Library Stats. Sentences are kept whether or not this is on.",
+                )
+                .weak()
+                .small(),
+            );
         ui.separator();
         ui.strong("Reading stats");
         let mut listening = reading_stats::with(|s| s.settings.goal_listening);
@@ -398,7 +418,7 @@ impl App {
                 RichText::new(
                     "Time and characters while read aloud plays count as reading everywhere: totals, charts, \
                      days read, the daily goal and both streaks, in the reader, on Home and in the Library. \
-                     Reading speed leaves them out either way.",
+                     Reading speed has its own switch, under Reading speed.",
                 )
                 .weak()
                 .small(),

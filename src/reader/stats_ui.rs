@@ -451,6 +451,14 @@ impl Reader {
             search: self.peek.is_some(),
         };
         rs::edit(|s| self.tracker.frame(s, f));
+        let heard = self.tts.take_heard();
+        if !heard.is_empty() {
+            rs::edit(|s| {
+                for (chars, secs) in heard {
+                    self.tracker.heard(s, chars, secs, now);
+                }
+            });
+        }
         self.stats_after(now);
         // Frames for the line's minutes and its idle pause.
         let bb = self.settings.bottom_bar;
@@ -754,7 +762,10 @@ impl Reader {
                 }
             }
             c.goal = if korean { None } else { s.goal_on(today) };
-            c.book_speed = s.books.get(&book).and_then(BookStats::speed);
+            c.book_speed = s
+                .books
+                .get(&book)
+                .and_then(|b| b.speed(s.settings.speed_audio));
             c.speed = s.measured_speed_of(today, korean);
         });
         c.rev = rev;
@@ -791,8 +802,16 @@ impl Reader {
         };
         let read_mins = (read.max(0.0) / 60.0).floor() as u64;
         let time_mins = (time.max(0.0) / 60.0).floor() as u64;
-        let speed_rounded =
-            (read >= 60.0 && chars > 0).then(|| (chars as f64 / (read / 60.0)).round() as u64);
+        // The session's speed: reading, plus the sentences read aloud to
+        // their end when they count.
+        let speed_audio = self.stats.settings.speed_audio;
+        let (speed_chars, speed_secs) = if speed_audio {
+            (chars + t.totals.audio_chars, read + t.totals.audio_secs)
+        } else {
+            (chars, read)
+        };
+        let speed_rounded = (speed_secs >= 60.0 && speed_chars > 0)
+            .then(|| (speed_chars as f64 / (speed_secs / 60.0)).round() as u64);
         let (right_speed, right_source, right_source_tag) =
             speed_source(&self.stats, self.cpm, self.cpm_by_hand);
         let base_place = t.base();
@@ -863,8 +882,8 @@ impl Reader {
                 compact.push(count);
             }
             if bb.session_speed
-                && !listening
-                && let Some(sp) = speed_text(chars, read)
+                && (!listening || speed_audio)
+                && let Some(sp) = speed_text(speed_chars, speed_secs)
             {
                 compact.push(format!("{} cpm", sp.trim_end_matches("/min")));
                 parts.push(sp);
@@ -912,8 +931,16 @@ impl Reader {
                 "A search result is shown: nothing counts until you go back or keep reading there."
                     .to_owned()
             }
+            State::Running if listening && self.stats.settings.goal_listening && speed_audio => {
+                "Read aloud is playing: this counts as reading, and each sentence heard to its end counts toward speed."
+                    .to_owned()
+            }
             State::Running if listening && self.stats.settings.goal_listening => {
                 "Read aloud is playing: this counts as reading; only reading speed leaves it out."
+                    .to_owned()
+            }
+            State::Running if listening && speed_audio => {
+                "Read aloud is playing: this counts as listening, apart from reading; each sentence heard to its end counts toward speed."
                     .to_owned()
             }
             State::Running if listening => {
@@ -1322,6 +1349,7 @@ impl Reader {
         let mut all = totals;
         all.add(&open);
         let listened = all.listen_secs >= 1.0;
+        let speed_audio = self.stats.settings.speed_audio;
         egui::Grid::new("reader-stats-grid")
             .num_columns(if listened { 5 } else { 4 })
             .spacing([18.0, 4.0])
@@ -1346,17 +1374,25 @@ impl Reader {
                     ),
                     (
                         "Speed",
-                        format!("{} a minute of reading (after a minute of it)", letters.title),
+                        if speed_audio {
+                            format!(
+                                "{} a minute of reading and of sentences read aloud to their end, at the length of their audio (after a minute of it)",
+                                letters.title
+                            )
+                        } else {
+                            format!("{} a minute of reading (after a minute of it)", letters.title)
+                        },
                     ),
                 ] {
                     ui.label(RichText::new(h).color(muted)).on_hover_text(tip);
                 }
                 if listened {
                     let hover =
-                        if self.stats.settings.goal_listening {
-                            "Time and characters while read aloud played: included in reading stats, kept out of speed (Settings, \u{e270})"
-                        } else {
-                            "Time and characters while read aloud played: kept out of reading stats and speed"
+                        match (self.stats.settings.goal_listening, speed_audio) {
+                            (true, true) => "Time and characters while read aloud played: included in reading stats; speed counts each sentence heard to its end (Settings, \u{e270})",
+                            (true, false) => "Time and characters while read aloud played: included in reading stats, kept out of speed (Settings, \u{e270})",
+                            (false, true) => "Time and characters while read aloud played: kept out of reading stats; speed counts each sentence heard to its end (Settings, \u{e270})",
+                            (false, false) => "Time and characters while read aloud played: kept out of reading stats and speed",
                         };
                     ui.label(RichText::new("Listening").color(muted)).on_hover_text(crate::icons::rich(ui, hover));
                 }
@@ -1371,7 +1407,11 @@ impl Reader {
                     ui.label(name);
                     ui.label(mins(counted.read_secs));
                     ui.label(fmt_int(counted.read_chars));
-                    ui.label(speed_text(d.read_chars, d.read_secs).unwrap_or_else(|| "–".into()));
+                    let (n, secs) = d.speed_parts(speed_audio);
+                    let sp = ui.label(speed_text(n, secs).unwrap_or_else(|| "–".into()));
+                    if let Some(split) = crate::library_reading::speed_split(&d, speed_audio) {
+                        sp.on_hover_text(split);
+                    }
                     if listened {
                         ui.label(if d.listen_secs >= 1.0 {
                             format!("{} · {}", mins(d.listen_secs), fmt_int(d.listen_chars))
@@ -1482,15 +1522,28 @@ impl Reader {
         match speed {
             Some(v) => {
                 ui.label(format!("Your speed: {v:.0} {}/min", letters.short))
-                    .on_hover_text(format!(
-                        "{} read ÷ minutes read over the last 30 days, listening left out{}",
-                        letters.title,
-                        if korean { ", Korean books only" } else { "" }
-                    ));
+                    .on_hover_text(if speed_audio {
+                        format!(
+                            "{} ÷ minutes over the last 30 days: your reading, plus each sentence read aloud to its end at the length of its audio{}",
+                            letters.title,
+                            if korean { ", Korean books only" } else { "" }
+                        )
+                    } else {
+                        format!(
+                            "{} read ÷ minutes read over the last 30 days, listening left out{}",
+                            letters.title,
+                            if korean { ", Korean books only" } else { "" }
+                        )
+                    });
             }
             None => {
                 ui.label(
-                    RichText::new("Your speed shows after 10 minutes of reading.").color(muted),
+                    RichText::new(if speed_audio {
+                        "Your speed shows after 10 minutes of reading or read aloud."
+                    } else {
+                        "Your speed shows after 10 minutes of reading."
+                    })
+                    .color(muted),
                 );
             }
         }
@@ -1580,6 +1633,12 @@ impl Reader {
                         .on_hover_text(
                             "Reading after midnight and before this counts toward the day before",
                         );
+                        ui.end_row();
+                        ui.label("Speed");
+                        ui.checkbox(&mut set.speed_audio, "Include read aloud")
+                            .on_hover_text(
+                                "Each sentence read aloud to its end adds its characters and the length of its audio, at the playback speed; pauses don't count",
+                            );
                         ui.end_row();
                         ui.label("Under the pages");
                         ui.vertical(|ui| {

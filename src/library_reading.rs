@@ -194,8 +194,35 @@ impl ReadingView {
     }
 }
 
-fn speed(d: &Day) -> Option<f64> {
-    (d.read_secs >= 60.0 && d.read_chars > 0).then(|| d.read_chars as f64 / (d.read_secs / 60.0))
+/// `d`'s speed once it has a minute (read aloud included when `audio`).
+fn speed(d: &Day, audio: bool) -> Option<f64> {
+    d.speed_over(audio, 60.0)
+}
+
+/// How speed was measured, for hovers: `audio` is
+/// [`rs::TrackerSettings::speed_audio`].
+pub(crate) fn speed_note(audio: bool) -> &'static str {
+    if audio {
+        "Characters ÷ minutes: your reading, plus each sentence read aloud to its end at the length of its audio"
+    } else {
+        "Characters read ÷ minutes read, read aloud left out"
+    }
+}
+
+/// Reading and read-aloud speeds apart, when read aloud counts and both
+/// have a minute: "reading 410/min · read aloud 265/min".
+pub(crate) fn speed_split(d: &Day, audio: bool) -> Option<String> {
+    if !audio {
+        return None;
+    }
+    let read = speed(d, false)?;
+    let heard = Day {
+        read_secs: d.audio_secs,
+        read_chars: d.audio_chars,
+        ..Day::default()
+    };
+    let heard = speed(&heard, false)?;
+    Some(format!("reading {read:.0}/min · read aloud {heard:.0}/min"))
 }
 
 fn plural(n: impl Into<u64>, one: &str) -> String {
@@ -240,8 +267,10 @@ pub(crate) fn day_level(v: &Day) -> u8 {
     }
 }
 
-pub(crate) fn day_hover(day: i32, d: &Day, goal: bool, listening: bool) -> String {
-    span_hover(rs::long_date(day), d, goal, "characters", listening)
+/// `listening`: listening counts as reading; `audio`: read aloud counts
+/// toward speed.
+pub(crate) fn day_hover(day: i32, d: &Day, goal: bool, listening: bool, audio: bool) -> String {
+    span_hover(rs::long_date(day), d, goal, "characters", listening, audio)
 }
 
 /// A day of Chinese reading `zh` and Korean reading `ko`, added up for
@@ -266,9 +295,16 @@ pub(crate) fn day_hover_split(
     ko: Option<&Day>,
     goal: bool,
     listening: bool,
+    audio: bool,
 ) -> String {
     let Some(ko) = ko.filter(|k| !k.is_empty()) else {
-        return day_hover(day, &zh.copied().unwrap_or_default(), goal, listening);
+        return day_hover(
+            day,
+            &zh.copied().unwrap_or_default(),
+            goal,
+            listening,
+            audio,
+        );
     };
     let mut t = rs::long_date(day);
     let line = |t: &mut String, lang: &str, unit: &str, d: &Day| {
@@ -279,7 +315,7 @@ pub(crate) fn day_hover_split(
                 mins(counted.read_secs),
                 fmt_int(counted.read_chars)
             ));
-            if let Some(v) = speed(d) {
+            if let Some(v) = speed(d, audio) {
                 t.push_str(&format!(" ({v:.0}/min)"));
             }
         }
@@ -301,7 +337,14 @@ pub(crate) fn day_hover_split(
     t
 }
 
-fn span_hover(mut t: String, d: &Day, goal: bool, unit: &str, listening: bool) -> String {
+fn span_hover(
+    mut t: String,
+    d: &Day,
+    goal: bool,
+    unit: &str,
+    listening: bool,
+    audio: bool,
+) -> String {
     let counted = rs::goal_day(d, listening);
     if counted.read_secs >= 1.0 || counted.read_chars > 0 {
         t.push_str(&format!(
@@ -309,7 +352,7 @@ fn span_hover(mut t: String, d: &Day, goal: bool, unit: &str, listening: bool) -
             mins(counted.read_secs),
             fmt_int(counted.read_chars)
         ));
-        if let Some(v) = speed(d) {
+        if let Some(v) = speed(d, audio) {
             t.push_str(&format!(" ({v:.0}/min)"));
         }
     } else {
@@ -532,9 +575,16 @@ impl App {
                     ring: goal,
                     hover: if want_hover {
                         if self.settings.library_korean {
-                            day_hover_split(d, None, Some(v), goal, set.goal_listening)
+                            day_hover_split(
+                                d,
+                                None,
+                                Some(v),
+                                goal,
+                                set.goal_listening,
+                                set.speed_audio,
+                            )
                         } else {
-                            day_hover(d, v, goal, set.goal_listening)
+                            day_hover(d, v, goal, set.goal_listening, set.speed_audio)
                         }
                     } else {
                         String::new()
@@ -659,7 +709,14 @@ impl App {
                         Measure::Chars => counted.read_chars as f64,
                     },
                     color,
-                    hover: span_hover(title.clone(), &day, goal, unit, set.goal_listening),
+                    hover: span_hover(
+                        title.clone(),
+                        &day,
+                        goal,
+                        unit,
+                        set.goal_listening,
+                        set.speed_audio,
+                    ),
                 }
             })
             .collect();
@@ -819,7 +876,7 @@ impl App {
                                     ui.label(dash());
                                 }
                                 ui.label(fmt_int(counted.read_chars));
-                                match speed(t) {
+                                match speed(t, set.speed_audio) {
                                     Some(v) => ui.label(format!("{v:.0}/min")),
                                     None => ui.label(dash()),
                                 };
@@ -975,8 +1032,8 @@ fn reading_tiles(
     ];
     // Speed: a day needs a minute of reading, longer spans ten.
     let v = match period {
-        Some(p) if p.unit == Unit::Day => speed(&t),
-        _ => rs::speed_of(t.read_chars, t.read_secs),
+        Some(p) if p.unit == Unit::Day => speed(&t, set.speed_audio),
+        _ => t.speed_over(set.speed_audio, rs::MIN_SPEED_SECS),
     };
     let (value, sub) = match (v, period) {
         (Some(v), None) => (
@@ -989,10 +1046,17 @@ fn reading_tiles(
         (Some(v), Some(p)) => (format!("{v:.0}/min"), p.label()),
         (None, _) => ("–".to_owned(), "not enough reading".to_owned()),
     };
-    tiles.push(
-        Tile::new("Speed", RichText::new(value), sub)
-            .hover("Characters read ÷ minutes read, listening left out. Reading times use your speed over the last 30 days."),
-    );
+    let speed_hover = match speed_split(&t, set.speed_audio) {
+        Some(split) => format!(
+            "{}. Reading times use your speed over the last 30 days.\n{split}",
+            speed_note(true)
+        ),
+        None => format!(
+            "{}. Reading times use your speed over the last 30 days.",
+            speed_note(set.speed_audio)
+        ),
+    };
+    tiles.push(Tile::new("Speed", RichText::new(value), sub).hover(&speed_hover));
     match period {
         None => tiles.push(
             Tile::new(
@@ -1629,17 +1693,22 @@ fn reading_speeds(ui: &mut egui::Ui, sum: &Summary, period: Option<Period>, kore
         .iter()
         .map(|(a, b, _, title)| {
             let d = rs::sum_range(&sum.days, *a, *b);
-            let v = (d.read_secs >= min_secs && d.read_chars > 0)
-                .then(|| d.read_chars as f64 / (d.read_secs / 60.0));
+            let v = d.speed_over(sum.speed_audio, min_secs);
+            let (n, secs) = d.speed_parts(sum.speed_audio);
             any |= v.is_some();
             Bar {
                 value: v.unwrap_or(0.0),
                 color,
                 hover: match v {
                     Some(v) => format!(
-                        "{title}\n{v:.0} chars/min: {} characters in {}",
-                        fmt_int(d.read_chars),
-                        mins(d.read_secs)
+                        "{title}\n{v:.0} chars/min: {} characters in {}{}",
+                        fmt_int(n),
+                        mins(secs),
+                        if sum.speed_audio && d.audio_secs > 0.0 {
+                            ", read aloud included"
+                        } else {
+                            ""
+                        }
                     ),
                     None => format!(
                         "{title}\nUnder {} min of reading: no speed",
@@ -1693,7 +1762,7 @@ pub(crate) fn book_rows(ui: &mut egui::Ui, id: &str, han_total: u64, cpm: f32, b
             b.first_read,
             b.finished,
             b.han_total,
-            b.speed(),
+            b.speed(s.settings.speed_audio),
             s.measured_speed(today),
             s.settings.clone(),
         ))
@@ -1721,14 +1790,23 @@ pub(crate) fn book_rows(ui: &mut egui::Ui, id: &str, han_total: u64, cpm: f32, b
             (counted.read_chars as f64 * 100.0 / total as f64).min(100.0)
         ));
     }
-    if let Some(v) = speed(&t) {
+    if let Some(v) = speed(&t, set.speed_audio) {
         s.push_str(&format!(", {v:.0} chars/min"));
     }
-    ui.label(s).on_hover_text(if set.goal_listening {
-        "Timed in the reader, including listening: paging back takes characters off, jumps don't count, and speed leaves listening out"
+    let mut hover = if set.goal_listening {
+        "Timed in the reader, including listening: paging back takes characters off and jumps don't count"
     } else {
         "Timed in the reader: paging back takes characters off, jumps don't count, listening is left out"
-    });
+    }
+    .to_owned();
+    hover.push_str(&format!(
+        ".\nSpeed: {}",
+        speed_note(set.speed_audio).to_lowercase()
+    ));
+    if let Some(split) = speed_split(&t, set.speed_audio) {
+        hover.push_str(&format!(" ({split})"));
+    }
+    ui.label(s).on_hover_text(hover);
     ui.end_row();
     let mut dates = Vec::new();
     if let Some(f) = first {
@@ -1788,7 +1866,7 @@ mod tests {
         let both = both_days(Some(&zh), Some(&ko)).unwrap();
         assert_eq!((both.read_secs, both.read_chars), (1500.0, 7500));
         assert_eq!(day_level(&both), 2, "25 minutes in all");
-        let split = day_hover_split(d, Some(&zh), Some(&ko), false, false);
+        let split = day_hover_split(d, Some(&zh), Some(&ko), false, false, false);
         assert!(
             split.contains("Chinese: 10 min reading, 3,000 characters"),
             "{split}"
@@ -1798,10 +1876,10 @@ mod tests {
             "{split}"
         );
         assert_eq!(
-            day_hover_split(d, Some(&zh), None, true, false),
-            day_hover(d, &zh, true, false)
+            day_hover_split(d, Some(&zh), None, true, false, false),
+            day_hover(d, &zh, true, false, false)
         );
-        let ko_only = day_hover_split(d, None, Some(&ko), false, false);
+        let ko_only = day_hover_split(d, None, Some(&ko), false, false, false);
         assert!(
             !ko_only.contains("Chinese") && ko_only.contains("Korean"),
             "{ko_only}"
@@ -1811,7 +1889,7 @@ mod tests {
             listen_chars: 500,
             ..Day::default()
         };
-        let hover = day_hover(d, &listened, false, true);
+        let hover = day_hover(d, &listened, false, true, false);
         assert!(hover.contains("1 min reading, 500 characters"), "{hover}");
         assert!(!hover.contains("No reading"), "{hover}");
     }

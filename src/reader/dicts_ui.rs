@@ -1058,14 +1058,18 @@ impl Manager {
                     ui.label(
                         RichText::new(if !c.enabled {
                             "Off".to_owned()
-                        } else if c.ready(false) && c.ready(true) {
-                            format!("{} → {} / {}", c.model, c.deck, c.korean_deck)
-                        } else if c.ready(false) {
-                            format!("{} → {}", c.model, c.deck)
-                        } else if c.ready(true) {
-                            format!("{} → {} (Korean)", c.model, c.korean_deck)
-                        } else {
+                        } else if !c.ready(false) && !c.ready(true) {
                             "Not set up".to_owned()
+                        } else {
+                            [(false, "Chinese"), (true, "Korean")]
+                                .into_iter()
+                                .filter(|&(korean, _)| c.ready(korean))
+                                .map(|(korean, name)| {
+                                    let p = c.profile(korean);
+                                    format!("{name}: {} → {}", p.model, p.deck)
+                                })
+                                .collect::<Vec<_>>()
+                                .join(" · ")
                         })
                         .color(weak),
                     );
