@@ -1,5 +1,11 @@
 # Changelog
 
+## [2026.12.09.00] - 2026-12-09
+
+### Added
+
+- **Early-version notice on Android.** The first time the app starts, including the first start after updating to this version, a screen explains that 夜读 for Android is still early: things might break, change from one update to the next, or not be implemented yet. Tap **Got it** and it doesn't show again.
+
 ## [2026.12.08.09] - 2026-12-08
 
 ### Fixed

@@ -81,7 +81,9 @@ internal class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         val readerPreferences = getSharedPreferences("reader", MODE_PRIVATE)
         val insets = WindowCompat.getInsetsController(window, window.decorView)
+        val noticeSeen = earlyVersionNoticeSeen(readerPreferences)
         setContent {
+            var showEarlyNotice by rememberSaveable { mutableStateOf(!noticeSeen) }
             var appearance by rememberSaveable { mutableStateOf(Appearance.System) }
             var tapToToggle by remember { mutableStateOf(false) }
             var defaultVertical by remember { mutableStateOf(false) }
@@ -112,7 +114,14 @@ internal class MainActivity : ComponentActivity() {
                         isAppearanceLightNavigationBars = !dark
                     }
                 }
-                YeduApp(
+                // Shown once on fresh installs and on updates from versions before the notice existed
+                // (the key is new). The app and its startup update prompt wait until it is dismissed.
+                if (showEarlyNotice) {
+                    EarlyVersionScreen(onContinue = {
+                        markEarlyVersionNoticeSeen(readerPreferences)
+                        showEarlyNotice = false
+                    })
+                } else YeduApp(
                     library = PreviewLibrary,
                     offlineLibrary = offlineLibrary,
                     appearance = appearance,
