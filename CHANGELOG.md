@@ -1,5 +1,16 @@
 # Changelog
 
+## [2026.12.09.04] - 2026-12-09
+
+### Added
+
+- **Dropbox Cloud Sync on desktop and Android.** **Settings › System › Dropbox Cloud Sync** (desktop) and **Settings › Sync with Dropbox** (Android) connect to a private Dropbox App Folder via browser OAuth 2.0 PKCE (refresh tokens are stored in Windows DPAPI / macOS Keychain / Linux Secret Service on desktop and Android Keystore AES-GCM on Android). Each device writes its own snapshot under `/devices/` and merges reading positions, sessions, saved passages and notes, shelf metadata, vocabulary, custom library columns, reading goals and portable reader settings even when your PC is off. Book file uploads and downloads under `/books/` are opt-in and SHA-256 verified. Dropbox shares the same device ID, revision history and idempotent stores as LAN sync, so both can stay on together safely.
+- **Reader typography, highlights, spoilers, search and Anki audio parity on Android.** The Android reader now adds per-status Anki highlight toggles (Not in Anki, New, Learning, Young, Mature), CLREQ/KLREQ typography controls (punctuation squeeze, CJK–Latin spacing, Korean line-break mode and paragraph indentation), blurred DuChinese translation spoilers (tap to reveal or hide), TOC chapter character counts with **Copy TOC**, in-book **Find** hit and chapter counts with **Keep open** and a **‹ Prev / Next ›** stepping bar, plus Anki `{audio}` / `{sentence-audio}` card audio attachment and **One-tap add** from the dictionary popup.
+
+### Fixed
+
+- **LAN sync conflict resolution for desktop positions and custom columns.** Resolving a reading-position conflict on desktop now clears the conflict cleanly and advances the base revision so the next sync converges across devices; custom library column cells now carry per-cell edit timestamps so newer edits on either desktop or Android win consistently instead of overwriting each other.
+
 ## [2026.12.09.03] - 2026-12-09
 
 ### Added
