@@ -68,6 +68,9 @@ fn popup_theme_before() -> String {
     "catppuccin-mocha".to_owned()
 }
 
+/// RGB colours for tones 1–4.
+pub type ToneColors = [[u8; 3]; 4];
+
 /// Settings for the popup dictionary (everywhere in the app and reader),
 /// saved in `popup_dictionary.json` in [`hanstat::models::app_dir`] (migrated
 /// from `reader.json` on first load if needed).
@@ -92,6 +95,8 @@ pub struct PopupSettings {
     pub tone_colors: bool,
     /// Colour the headword's characters by tone (either, both or neither).
     pub tone_colors_word: bool,
+    /// Custom RGB colours for tones 1–4; `None`: the popup theme's colours.
+    pub custom_tone_colors: Option<ToneColors>,
     /// Show how many times you looked the word up in the popup header.
     pub show_lookups: bool,
     /// Show how often the word occurs in this book and the Library.
@@ -125,6 +130,7 @@ impl Default for PopupSettings {
             show_freq: true,
             tone_colors: true,
             tone_colors_word: false,
+            custom_tone_colors: None,
             show_lookups: true,
             show_counts: true,
             check_updates: true,
@@ -410,6 +416,8 @@ pub struct Popup {
     /// settings).
     pub tone_colors: bool,
     pub tone_colors_word: bool,
+    /// Custom colours for tones 1–4; `None`: the popup theme's colours.
+    pub custom_tone_colors: Option<ToneColors>,
     /// Show the lookup count and the book/Library counts (the settings).
     pub show_lookups: bool,
     pub show_counts: bool,
@@ -588,6 +596,14 @@ impl Look {
             orange: t.orange,
             tones: [t.words[0], t.orange, t.words[4], t.words[1], t.subtle],
         }
+    }
+
+    /// Replace the theme's tone colours with the user's, if they chose any.
+    pub fn with_custom_tones(mut self, custom: Option<ToneColors>) -> Self {
+        if let Some(colors) = custom {
+            self.tones[..4].copy_from_slice(&colors.map(|[r, g, b]| Color32::from_rgb(r, g, b)));
+        }
+        self
     }
 
     /// egui's widgets in the popup (scroll bars, the bars that open and close).
@@ -777,6 +793,7 @@ impl Popup {
             typed_rects: Vec::new(),
             tone_colors: true,
             tone_colors_word: false,
+            custom_tone_colors: None,
             show_lookups: true,
             show_counts: true,
             level_lists: vec![hanstat::known::LevelList::Hsk],
@@ -1409,7 +1426,7 @@ impl Popup {
             Some(keys) if self.screen_origin().is_none() => PopupKeys::Reader(keys),
             _ => PopupKeys::App,
         };
-        let look = Look::of(&popup_th);
+        let look = Look::of(&popup_th).with_custom_tones(self.custom_tone_colors);
         self.renderer.set_look(&look);
         self.renderer.images.next_frame();
         self.renderer.images.poll(ctx);
@@ -3164,6 +3181,29 @@ mod tests {
             look.tones[..4],
             [t.words[0], t.orange, t.words[4], t.words[1]]
         );
+    }
+
+    #[test]
+    fn custom_tones_replace_the_theme_colours_and_roundtrip() {
+        let look = Look::of(&theme::THEMES[theme::index("catppuccin-mocha")]);
+        let custom = [[1, 2, 3], [4, 5, 6], [7, 8, 9], [10, 11, 12]];
+        let customised = look.with_custom_tones(Some(custom));
+        assert_eq!(
+            customised.tones[..4],
+            custom.map(|[r, g, b]| Color32::from_rgb(r, g, b))
+        );
+        assert_eq!(customised.tones[4], look.tones[4]);
+        assert!(look.with_custom_tones(None) == look);
+
+        let old: PopupSettings = serde_json::from_str("{}").unwrap();
+        assert_eq!(old.custom_tone_colors, None);
+        let settings = PopupSettings {
+            custom_tone_colors: Some(custom),
+            ..PopupSettings::default()
+        };
+        let json = serde_json::to_string(&settings).unwrap();
+        let back: PopupSettings = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.custom_tone_colors, Some(custom));
     }
 
     #[test]

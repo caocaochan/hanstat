@@ -504,6 +504,7 @@ impl Manager {
             (
                 settings.tone_colors,
                 settings.tone_colors_word,
+                settings.custom_tone_colors,
                 settings.show_lookups,
                 settings.show_counts,
             ),
@@ -902,13 +903,46 @@ impl Manager {
                 ui.end_row();
                 ui.label("");
                 ui.checkbox(&mut settings.tone_colors, "Colour pinyin by tone")
-                    .on_hover_text(
-                        "The headword's reading in the popup theme's red, orange, green and blue for tones 1–4.",
-                    );
+                    .on_hover_text("The headword's reading in the colours for tones 1–4 below.");
                 ui.end_row();
                 ui.label("");
                 ui.checkbox(&mut settings.tone_colors_word, "Colour the word by tone")
                     .on_hover_text("Each character of the headword in its syllable's tone colour, with or without the pinyin's.");
+                ui.end_row();
+                ui.label("Tone colours")
+                    .on_hover_text("Colours for tones 1–4 in the popup. The neutral tone keeps the usual text colour.");
+                ui.horizontal_wrapped(|ui| {
+                    let theme = popup::popup_theme_for(ui.ctx(), &settings.popup_theme, in_reader);
+                    let theme_tones = popup::Look::of(&theme).tones;
+                    let defaults: popup::ToneColors = std::array::from_fn(|i| {
+                        let c = theme_tones[i];
+                        [c.r(), c.g(), c.b()]
+                    });
+                    let mut colors = settings.custom_tone_colors.unwrap_or(defaults);
+                    let mut edited = false;
+                    for (i, color) in colors.iter_mut().enumerate() {
+                        ui.horizontal(|ui| {
+                            ui.label((i + 1).to_string());
+                            edited |= ui
+                                .color_edit_button_srgb(color)
+                                .on_hover_text(format!("Tone {}", i + 1))
+                                .changed();
+                        });
+                    }
+                    if edited {
+                        settings.custom_tone_colors = Some(colors);
+                    }
+                    if ui
+                        .add_enabled(
+                            settings.custom_tone_colors.is_some(),
+                            egui::Button::new("Reset to default"),
+                        )
+                        .on_hover_text("Use the active popup theme's tone colours")
+                        .clicked()
+                    {
+                        settings.custom_tone_colors = None;
+                    }
+                });
                 ui.end_row();
                 ui.label("");
                 ui.checkbox(&mut settings.show_counts, "Show how often the word occurs")
@@ -1147,6 +1181,7 @@ impl Manager {
             (
                 settings.tone_colors,
                 settings.tone_colors_word,
+                settings.custom_tone_colors,
                 settings.show_lookups,
                 settings.show_counts,
             ),

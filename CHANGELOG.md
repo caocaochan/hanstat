@@ -1,5 +1,11 @@
 # Changelog
 
+## [2026.12.09.02] - 2026-12-09
+
+### Added
+
+- **Custom tone colours in the dictionary popup.** Settings (⚙) › **Popup dictionary** › **Tone colours** has a colour picker for each of tones 1–4, used for both the pinyin and the headword when their tone colouring is on. **Reset to default** restores the active popup theme's colours. The neutral tone keeps the usual text colour.
+
 ## [2026.12.09.01] - 2026-12-09
 
 ### Changed

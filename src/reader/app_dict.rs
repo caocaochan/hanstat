@@ -133,6 +133,7 @@ impl AppDict {
         popup.theme.clone_from(&self.settings.popup_theme);
         popup.tone_colors = self.settings.tone_colors;
         popup.tone_colors_word = self.settings.tone_colors_word;
+        popup.custom_tone_colors = self.settings.custom_tone_colors;
         popup.show_lookups = self.settings.show_lookups;
         popup.show_counts = self.settings.show_counts;
         popup.poll();
