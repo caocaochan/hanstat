@@ -1,5 +1,18 @@
 # Changelog
 
+## [2026.12.09.03] - 2026-12-09
+
+### Added
+
+- **Persistent LAN sync between desktop and Android.** Pair once with a QR code ("Remember this phone" / "Remember this computer") and both apps keep your reading positions, reading sessions, saved passages and notes, shelf metadata, vocabulary, custom library columns, reading goals and timer settings, and portable reader settings in sync automatically whenever both are open on the same Wi-Fi network — across restarts and IP changes, with no new QR code. Desktop advertises on the local network over mDNS (`_yedu._tcp`) on TCP port `41835` and verifies paired phones with pinned TLS 1.3 and HMAC-SHA256 replay-protected handshakes; Android stores pairing secrets in the Android Keystore and discovers/syncs only while the app is open. Both devices list paired peers with **Forget** (which revokes trust on both sides) and show explicit **Keep phone** / **Use desktop** choices when both devices moved in the same book.
+- **Custom popup tone colours and dictionary popup settings on Android.** Settings › **Dictionaries** now matches the desktop's popup dictionary options: separate toggles for colouring pinyin and headword characters by tone, RGB/hex/swatch pickers for tones 1–4 with **Reset to default**, frequency sort dictionary and badge visibility, independent popup theme and text size, and collapsible dictionary sections.
+- **Per-language Anki cards and full Yomitan templates on Android.** Vocabulary › **Anki** now keeps separate **Chinese** and **Korean** card setups (with **Copy from Chinese**), supports arbitrary per-field Yomitan templates with a **+ Marker** picker (`{expression-simplified}`, `{expression-traditional}`, `{single-frequency-NAME}`, `{cloze-*}`, and all standard markers), shows a live duplicate badge on the lookup sheet's **+** icon, and adds **Include suspended cards** and FSRS stability maturity rules.
+- **Read aloud in reading speed, listening stats, daily character goal and in-reader statistics on Android.** Read aloud now records completed sentence characters and audio length at playback speed (**Include read aloud in reading speed**) alongside separate listening time/characters (**Count listening as reading time**), configurable idle timeout, day-start hour, manual or auto-start timer, daily character goal and best streak on Home, a customizable 11-item reader bottom bar with a daily goal hairline, and an expanded in-reader Statistics sheet.
+
+### Changed
+
+- **Cleaner LAN Sync UI on desktop and Android.** Desktop **Settings › System** now shows a dedicated **Android LAN Sync** panel with listener status, paired phone cards, grouped sync-category toggles and a streamlined pairing dialog. Android's **Sync** screen now opens to a **Paired computers** dashboard with live **On Wi-Fi / Offline** badges, one-tap **Sync now**, an **Auto-sync** switch, collapsible grouped **Sync options**, and a clean QR review screen replacing per-book checkbox walls with summary cards, category chips and a collapsible book file picker.
+
 ## [2026.12.09.02] - 2026-12-09
 
 ### Added
