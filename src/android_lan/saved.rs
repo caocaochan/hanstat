@@ -10,7 +10,7 @@ fn book_path(book_id: &str) -> PathBuf {
         .join(format!("{book_id}.json"))
 }
 
-pub(super) fn load_book(book_id: &str) -> Vec<SavedItem> {
+pub(crate) fn load_book(book_id: &str) -> Vec<SavedItem> {
     if !lan::is_book_id(book_id) {
         return Vec::new();
     }
@@ -41,7 +41,7 @@ pub(super) fn merge_into(existing: &mut Vec<SavedItem>, incoming: &[SavedItem]) 
     changed
 }
 
-pub(super) fn merge_book(book_id: &str, incoming: &[SavedItem]) -> Result<bool, String> {
+pub(crate) fn merge_book(book_id: &str, incoming: &[SavedItem]) -> Result<bool, String> {
     if !lan::is_book_id(book_id) {
         return Err("Invalid book identifier for saved items.".into());
     }

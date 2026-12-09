@@ -128,6 +128,7 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
     var addedBook by mutableStateOf<String?>(null)
         private set
     internal val lan = LanSyncModel(this, appContext, viewModelScope)
+    internal val dropbox = DropboxSyncModel(this, appContext, viewModelScope)
 
     init {
         if (ltpStore.isDownloaded()) {
@@ -352,6 +353,7 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
         viewModelScope.launch {
             customColumns = withContext(Dispatchers.IO) { libraryMetaStore.addColumn(name, type) }
             lan.notifyLocalChange()
+            dropbox.notifyLocalChange()
         }
     }
 
@@ -371,6 +373,7 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
         viewModelScope.launch {
             customColumns = withContext(Dispatchers.IO) { libraryMetaStore.setBookValue(bookId, columnId, value) }
             lan.notifyLocalChange()
+            dropbox.notifyLocalChange()
         }
     }
 
@@ -1839,6 +1842,7 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
             bookSeconds = stats.allBookSeconds()
             statsVersion++
             lan.notifyLocalChange()
+            dropbox.notifyLocalChange()
         } else {
             viewModelScope.launch {
                 val (updated, secs) = withContext(Dispatchers.IO) {
@@ -1849,6 +1853,7 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
                 bookSeconds = secs
                 statsVersion++
                 lan.notifyLocalChange()
+                dropbox.notifyLocalChange()
             }
         }
     }
@@ -2419,7 +2424,10 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
         if (places[book.id] == place) return
         places = places + (book.id to place)
         storage.savePlace(book, place)
-        if (triggerLanSync) lan.notifyLocalChange()
+        if (triggerLanSync) {
+            lan.notifyLocalChange()
+            dropbox.notifyLocalChange()
+        }
     }
 
     private fun runLibraryTask(label: String?, work: suspend () -> Unit) {
@@ -2441,6 +2449,7 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
     override fun onCleared() {
         lan.onAppBackground()
         lan.reset()
+        dropbox.onAppBackground()
         closeCachedSession()
         dictStore.close()
         synchronized(vocabLock) {

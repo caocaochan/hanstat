@@ -37,6 +37,7 @@ mod book_series;
 mod book_transfer;
 mod chapter_lengths;
 mod charts;
+mod dropbox;
 mod duchinese;
 mod duru;
 mod home;
@@ -1001,6 +1002,7 @@ struct App {
     pending_open: Option<PendingOpen>,
     android_lan: Option<android_lan::Dialog>,
     android_lan_manager: Option<android_lan::Manager>,
+    dropbox_manager: Option<dropbox::Manager>,
     /// Files being opened, sorted on a thread into Korean books (added to
     /// the Library at once, not analysed) and the rest.
     /// Sort column and direction (descending) of the Characters, Words,
@@ -1943,6 +1945,7 @@ impl Default for App {
             pending_open: None,
             android_lan: None,
             android_lan_manager: Some(android_lan::Manager::default()),
+            dropbox_manager: Some(dropbox::Manager::default()),
             char_sort: (CharCol::Rank, false),
             word_sort: (WordCol::Rank, false),
             section_sort: (SectionCol::Index, false),
@@ -3648,6 +3651,10 @@ impl eframe::App for App {
         if let Some(mut lan_mgr) = self.android_lan_manager.take() {
             lan_mgr.poll(self, &ctx);
             self.android_lan_manager = Some(lan_mgr);
+        }
+        if let Some(mut dropbox_mgr) = self.dropbox_manager.take() {
+            dropbox_mgr.poll(self, &ctx);
+            self.dropbox_manager = Some(dropbox_mgr);
         }
         self.start_discovery(&ctx);
         self.poll_anki(&ctx);

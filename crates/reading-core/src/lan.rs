@@ -1215,7 +1215,10 @@ mod tests {
                     kind: "rating".into(),
                 }],
                 values,
-                updated: BTreeMap::from([(id('a'), BTreeMap::from([("col1".to_owned(), 1_700_000_000_000)]))]),
+                updated: BTreeMap::from([(
+                    id('a'),
+                    BTreeMap::from([("col1".to_owned(), 1_700_000_000_000)]),
+                )]),
             }),
             skip_hapax: Some(true),
             ..Default::default()

@@ -74,15 +74,24 @@ internal class MainActivity : ComponentActivity() {
         super.onStart()
         val night = (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
         offlineLibrary.lan.onAppForeground(night)
+        offlineLibrary.dropbox.onAppForeground(night)
     }
 
     override fun onStop() {
         offlineLibrary.lan.onAppBackground()
+        offlineLibrary.dropbox.onAppBackground()
         super.onStop()
+    }
+
+    override fun onNewIntent(intent: android.content.Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        intent.data?.let { offlineLibrary.dropbox.handleAuthCallback(it) }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        intent?.data?.let { offlineLibrary.dropbox.handleAuthCallback(it) }
         ReaderTypefaces.init(this)
         val activityCallback = window.callback
         // Let reader commands reach both the Compose controls and the focused WebView.
@@ -235,6 +244,9 @@ private fun YeduApp(
     val readerPerformance = remember { ReaderPerformance() }
     var tab by rememberSaveable { mutableStateOf(Destination.Home) }
     var detail by rememberSaveable { mutableStateOf<DetailScreen?>(null) }
+    LaunchedEffect(offlineLibrary.dropbox.openScreenTick) {
+        if (offlineLibrary.dropbox.openScreenTick > 0) detail = DetailScreen.Dropbox
+    }
     // Release builds look for a newer GitHub release once per start and ask.
     var startupUpdate by remember { mutableStateOf<AndroidRelease?>(null) }
     var updateToInstall by remember { mutableStateOf<AndroidRelease?>(null) }
@@ -570,7 +582,9 @@ private fun YeduApp(
                                 DetailScreen.Sync -> LanSyncScreen(
                                     offlineLibrary.lan, offlineLibrary.books, offlineLibrary.places, fixtureLibrary,
                                 )
-                                DetailScreen.Dropbox -> screenState.SaveableStateProvider("dropbox") { DropboxPreview(if (BuildConfig.SAMPLE_BOOKS) fixtureLibrary else visibleLibrary.books) }
+                                DetailScreen.Dropbox -> screenState.SaveableStateProvider("dropbox") {
+                                    DropboxSyncScreen(offlineLibrary.dropbox, offlineLibrary.books)
+                                }
                                 DetailScreen.ShelfTools -> screenState.SaveableStateProvider("shelf/${shelfTool.name}") {
                                     when (shelfTool) {
                                         LibraryTool.Tools -> ShelfToolsPreview(

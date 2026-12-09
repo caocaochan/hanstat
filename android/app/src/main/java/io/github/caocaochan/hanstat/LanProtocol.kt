@@ -621,23 +621,7 @@ internal fun JSONObject.offers(): List<LanOffer> {
         val options = row.optJSONObject("options")?.readOptions()
         val shelf = row.optJSONObject("shelf")?.readShelfMeta()
         val savedItems = row.optJSONArray("saved_items")?.readSavedItems()
-        val place = row.optJSONObject("place")?.let { record ->
-            val locator = record.getJSONObject("locator")
-            LanPlace(
-                SourcePosition(locator.uint("spine"), locator.uint("source")),
-                record.digest("revision"),
-                if (record.isNull("base")) null else record.digest("base"),
-                record.optJSONObject("passage")?.let {
-                    val encoding = if (it.isNull("encoding")) null else it.getString("encoding")
-                    val chapter = it.getString("chapter")
-                    val excerpt = it.getString("excerpt")
-                    if ((encoding?.length ?: 0) > 64 || chapter.encodeToByteArray().size > 1024 || excerpt.encodeToByteArray().size > 512) {
-                        throw IOException("The desktop sent an invalid reading passage.")
-                    }
-                    LanPassage(encoding, chapter, excerpt)
-                },
-            )
-        }
+        val place = row.optJSONObject("place")?.readLanPlace()
         if (!seen.add(id) || title.encodeToByteArray().size > 1024 || filename.encodeToByteArray().size > 255 ||
             filename.isBlank() || filename.any { it.isISOControl() || it in "/\\:" } ||
             bytes?.let { it !in 1..format.maxMiB.toLong() * 1024 * 1024 } == true ||
@@ -735,7 +719,25 @@ internal fun JSONObject.receipt(
     )
 }
 
-private fun JSONObject.readShelfMeta(): LanShelfMeta {
+internal fun JSONObject.readLanPlace(): LanPlace {
+    val locator = getJSONObject("locator")
+    return LanPlace(
+        SourcePosition(locator.uint("spine"), locator.uint("source")),
+        digest("revision"),
+        if (isNull("base")) null else digest("base"),
+        optJSONObject("passage")?.let {
+            val encoding = if (it.isNull("encoding")) null else it.getString("encoding")
+            val chapter = it.getString("chapter")
+            val excerpt = it.getString("excerpt")
+            if ((encoding?.length ?: 0) > 64 || chapter.encodeToByteArray().size > 1024 || excerpt.encodeToByteArray().size > 512) {
+                throw IOException("Invalid reading passage.")
+            }
+            LanPassage(encoding, chapter, excerpt)
+        },
+    )
+}
+
+internal fun JSONObject.readShelfMeta(): LanShelfMeta {
     val title = if (isNull("title")) null else optString("title", "").takeIf { it.isNotEmpty() }
     val series = if (isNull("series")) null else optString("series", "")
     val seriesIndex = if (isNull("series_index_tenths")) null else optInt("series_index_tenths", -1).takeIf { it >= 0 }
@@ -760,7 +762,7 @@ private fun JSONObject.readSettingsChoice(): LanSettingsChoice = LanSettingsChoi
     skipHapax = optBoolean("skip_hapax"),
 )
 
-private fun JSONObject.readPortableSettings(): LanPortableSettings {
+internal fun JSONObject.readPortableSettings(): LanPortableSettings {
     val direction = optJSONObject("direction")?.let {
         LanDirectionSettings(
             it.getBoolean("vertical"),
@@ -960,7 +962,7 @@ private fun JSONObject.readPortableSettings(): LanPortableSettings {
     )
 }
 
-private fun JSONArray.readSavedItems(): List<LanSavedItem> {
+internal fun JSONArray.readSavedItems(): List<LanSavedItem> {
     if (length() > MaxLanSavedItemsPerBook) throw IOException("Too many saved items for one book.")
     return List(length()) { i ->
         val row = getJSONObject(i)
@@ -979,7 +981,7 @@ private fun JSONArray.readSavedItems(): List<LanSavedItem> {
     }
 }
 
-private fun JSONArray.readSyncSessions(): List<LanSyncSession> {
+internal fun JSONArray.readSyncSessions(): List<LanSyncSession> {
     if (length() > MaxLanSessions) throw IOException("Too many reading sessions in this transfer.")
     val seen = hashSetOf<String>()
     return List(length()) { i ->
@@ -1012,7 +1014,7 @@ private fun JSONArray.readSyncSessions(): List<LanSyncSession> {
     }
 }
 
-private fun ImportOptions.lanJson(): JSONObject = JSONObject()
+internal fun ImportOptions.lanJson(): JSONObject = JSONObject()
     .put("encoding", encoding.wire)
     .put("language", language.native.name.lowercase())
     .put("traditional", when (language) {
@@ -1021,7 +1023,7 @@ private fun ImportOptions.lanJson(): JSONObject = JSONObject()
         else -> JSONObject.NULL
     })
 
-private fun JSONObject.readOptions(): ImportOptions {
+internal fun JSONObject.readOptions(): ImportOptions {
     val encoding = ImportEncoding.entries.firstOrNull { it.wire == getString("encoding") }
         ?: throw IOException("The desktop offered an unsupported TXT encoding.")
     val language = when (getString("language")) {
@@ -1033,10 +1035,10 @@ private fun JSONObject.readOptions(): ImportOptions {
     return ImportOptions(language, encoding)
 }
 
-private fun JSONObject.digest(name: String): String = getString(name).takeIf(Digest::matches)
+internal fun JSONObject.digest(name: String): String = getString(name).takeIf(Digest::matches)
     ?: throw IOException("An invalid sync record was received.")
 
-private fun JSONObject.uint(name: String): UInt {
+internal fun JSONObject.uint(name: String): UInt {
     val value = getLong(name)
     if (value < 0 || value > UInt.MAX_VALUE.toLong()) throw IOException("The chapter position is invalid.")
     return value.toUInt()

@@ -2573,6 +2573,92 @@ class ReaderNativeTest {
         }
     }
 
+    @Test
+    fun stage1dDropboxSyncPkceStoreAndStateRoundTrip() {
+        val target = InstrumentationRegistry.getInstrumentation().targetContext
+        val tempFile = File(cacheDir, "dropbox_test_${UUID.randomUUID()}.json")
+        try {
+            // 1. RFC 7636 PKCE verifier + S256 challenge & authorize URL.
+            val (verifier, challenge) = DropboxSyncClient.generatePkcePair()
+            assertEquals(43, verifier.length)
+            assertEquals(43, challenge.length)
+            assertFalse(verifier.contains("="))
+            assertFalse(challenge.contains("="))
+            assertEquals(challenge, DropboxSyncClient.pkceChallenge(verifier))
+            val authUrl = DropboxSyncClient.authorizeUrl(challenge, "st-42")
+            assertTrue(authUrl.contains("client_id=$DropboxAppKey"))
+            assertTrue(authUrl.contains("token_access_type=offline"))
+            assertTrue(authUrl.contains("code_challenge_method=S256"))
+            assertTrue(authUrl.contains("code_challenge=$challenge"))
+            assertTrue(authUrl.contains("state=st-42"))
+            assertTrue(authUrl.contains("yedu%3A%2F%2Fdropbox%2Fcallback"))
+
+            // 2. Dropbox-API-Arg header escapes non-ASCII safely as \uXXXX.
+            val argHeader = DropboxSyncClient.apiArgHeader(JSONObject().put("path", "/books/雾渡.epub"))
+            assertTrue(argHeader.all { it.code < 0x80 })
+            assertTrue(argHeader.contains("\\u96fe\\u6e21"))
+
+            // 3. DropboxSyncStore Keystore AES-GCM encrypted refresh token round-trip.
+            val store = DropboxSyncStore(target, tempFile)
+            val savedConfig = DropboxSyncConfig(
+                connected = true,
+                accountLabel = "Test Reader (reader@example.com)",
+                refreshToken = "sl.refresh_secret_token_value_12345",
+                lastSyncMs = 1_770_000_000_000L,
+                autoSync = true,
+                prefs = LanPeerSyncPrefs(places = true, sessions = true, vocabulary = true, customColumns = false),
+                uploadedBookIds = setOf("a".repeat(64)),
+            )
+            store.save(savedConfig)
+            val rawOnDisk = tempFile.readText(Charsets.UTF_8)
+            assertFalse("Refresh token must not be written in plaintext", rawOnDisk.contains("sl.refresh_secret_token_value_12345"))
+            val reloaded = store.load()
+            assertTrue(reloaded.connected)
+            assertEquals(savedConfig.accountLabel, reloaded.accountLabel)
+            assertEquals(savedConfig.refreshToken, reloaded.refreshToken)
+            assertEquals(savedConfig.uploadedBookIds, reloaded.uploadedBookIds)
+            assertFalse(reloaded.prefs.customColumns)
+
+            // 4. DeviceCloudState JSON round-trip compatible with desktop schema.
+            val bookId = "c".repeat(64)
+            val rev = "d".repeat(64)
+            val state = DeviceCloudState(
+                version = DropboxStateVersion,
+                deviceId = "pixel_8_pro",
+                deviceName = "Pixel 8 Pro",
+                platform = "android",
+                updatedAt = 1_770_000_123L,
+                books = mapOf(
+                    bookId to CloudBookState(
+                        id = bookId,
+                        title = "雾渡",
+                        filename = "wudu.epub",
+                        format = ImportFormat.EPUB,
+                        bytes = 12_345L,
+                        hasCloudFile = true,
+                        place = LanPlace(SourcePosition(2u, 14u), rev, null, LanPassage("UTF-8", "第二章", "江面起雾")),
+                        shelf = LanShelfMeta(title = "雾渡", series = "雾", seriesIndexTenths = 10, read = false),
+                        savedItems = listOf(LanSavedItem("s1", 2, 10, 14, "江面起雾", "opening")),
+                    ),
+                ),
+                settings = LanPortableSettings(skipHapax = true),
+                sessions = listOf(
+                    LanSyncSession("sess-1", bookId, "雾渡", false, 20_500L, 1_770_000_000L, 1_770_000_120L, 120, 420L, 4),
+                ),
+            )
+            val parsed = DeviceCloudState.fromJson(state.json())
+            assertEquals("pixel_8_pro", parsed.deviceId)
+            assertEquals("android", parsed.platform)
+            assertEquals(true, parsed.books[bookId]?.hasCloudFile)
+            assertEquals(SourcePosition(2u, 14u), parsed.books[bookId]?.place?.position)
+            assertEquals("opening", parsed.books[bookId]?.savedItems?.single()?.note)
+            assertEquals(true, parsed.settings.skipHapax)
+            assertEquals("sess-1", parsed.sessions.single().id)
+        } finally {
+            tempFile.delete()
+        }
+    }
+
     private fun writeEpub(file: File) {
         val entries = mapOf(
             "META-INF/container.xml" to """<container xmlns="urn:oasis:names:tc:opendocument:xmlns:container">

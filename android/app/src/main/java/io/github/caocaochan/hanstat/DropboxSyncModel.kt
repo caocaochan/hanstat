@@ -1,0 +1,599 @@
+package io.github.caocaochan.hanstat
+
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import java.io.ByteArrayInputStream
+import java.io.IOException
+import java.nio.file.Files
+import java.security.MessageDigest
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import org.json.JSONObject
+
+internal data class DropboxPositionConflict(
+    val deviceName: String,
+    val bookId: String,
+    val bookTitle: String,
+    val phoneChapter: Int,
+    val cloudChapter: Int,
+    val cloudExcerpt: String,
+    val cloudOffer: LanOffer,
+)
+
+internal data class RemoteCloudBook(
+    val id: String,
+    val title: String,
+    val filename: String,
+    val format: ImportFormat,
+    val bytes: Long?,
+    val deviceName: String,
+    val offer: LanOffer,
+)
+
+internal class DropboxSyncModel(
+    private val library: OfflineLibraryModel,
+    context: Context,
+    private val scope: CoroutineScope,
+) {
+    private val appContext = context.applicationContext
+    private val store = DropboxSyncStore(appContext)
+    private val identityStore = LanPeerStore(appContext)
+
+    var config by mutableStateOf(DropboxSyncConfig())
+        private set
+    var busyMessage by mutableStateOf<String?>(null)
+        private set
+    var authExpired by mutableStateOf(false)
+        private set
+    var statusMessage by mutableStateOf<String?>(null)
+        private set
+    var errorMessage by mutableStateOf<String?>(null)
+        private set
+    var pendingConflicts by mutableStateOf<List<DropboxPositionConflict>>(emptyList())
+        private set
+    var remoteBooks by mutableStateOf<List<RemoteCloudBook>>(emptyList())
+        private set
+    var cloudFileIds by mutableStateOf<Set<String>>(emptySet())
+        private set
+    var openScreenTick by mutableIntStateOf(0)
+        private set
+
+    private var foregrounded = false
+    private var lastAppDark = false
+    private var debounceJob: Job? = null
+    private var periodicJob: Job? = null
+    private var activeJob: Job? = null
+    private var lastAutoSyncMs = 0L
+
+    init {
+        scope.launch {
+            config = withContext(Dispatchers.IO) { store.load() }
+        }
+    }
+
+    fun onAppForeground(appDark: Boolean) {
+        lastAppDark = appDark
+        if (foregrounded) return
+        foregrounded = true
+        scope.launch {
+            val loaded = withContext(Dispatchers.IO) { store.load() }
+            config = loaded
+            if (loaded.connected && loaded.autoSync && !authExpired) {
+                delay(900L)
+                if (foregrounded) maybeAutoSync(force = true)
+            }
+        }
+        periodicJob?.cancel()
+        periodicJob = scope.launch {
+            while (isActive && foregrounded) {
+                delay(180_000L)
+                if (foregrounded) maybeAutoSync(force = false)
+            }
+        }
+    }
+
+    fun onAppBackground() {
+        foregrounded = false
+        debounceJob?.cancel()
+        debounceJob = null
+        periodicJob?.cancel()
+        periodicJob = null
+    }
+
+    fun notifyLocalChange() {
+        if (!foregrounded || !config.connected || !config.autoSync || authExpired) return
+        debounceJob?.cancel()
+        debounceJob = scope.launch {
+            delay(8_000L)
+            if (foregrounded) maybeAutoSync(force = true)
+        }
+    }
+
+    fun beginSignIn(activityContext: Context) {
+        if (busyMessage != null) return
+        val (verifier, challenge) = DropboxSyncClient.generatePkcePair()
+        val state = DropboxSyncClient.generateState()
+        store.savePendingOAuth(verifier, state)
+        val url = DropboxSyncClient.authorizeUrl(challenge, state)
+        errorMessage = null
+        statusMessage = "Continue sign-in in your browser…"
+        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        runCatching {
+            activityContext.startActivity(intent)
+        }.onFailure { failure ->
+            store.clearPendingOAuth()
+            errorMessage = "Could not open browser for Dropbox sign-in: ${failure.message ?: "No browser available"}"
+        }
+    }
+
+    fun handleAuthCallback(uri: Uri) {
+        if (uri.scheme != "yedu" || uri.host != "dropbox") return
+        openScreenTick++
+        val oauthError = uri.getQueryParameter("error")
+        if (!oauthError.isNullOrBlank()) {
+            store.clearPendingOAuth()
+            errorMessage = "Dropbox sign-in was cancelled ($oauthError)."
+            statusMessage = null
+            return
+        }
+        val code = uri.getQueryParameter("code")?.trim().orEmpty()
+        val state = uri.getQueryParameter("state")?.trim().orEmpty()
+        val pending = store.consumePendingOAuth()
+        if (pending == null || state != pending.state || code.isEmpty()) {
+            errorMessage = "Dropbox sign-in expired or did not match. Please try again."
+            statusMessage = null
+            return
+        }
+        activeJob?.cancel()
+        busyMessage = "Completing Dropbox sign-in…"
+        errorMessage = null
+        activeJob = scope.launch {
+            try {
+                val (tokens, label) = withContext(Dispatchers.IO) {
+                    val pair = DropboxSyncClient.exchangeCode(code, pending.codeVerifier)
+                    val account = runCatching {
+                        DropboxSyncClient.fetchAccountLabel(pair.accessToken)
+                    }.getOrDefault("Dropbox account")
+                    pair to account
+                }
+                val updated = config.copy(
+                    connected = true,
+                    accountLabel = label,
+                    refreshToken = tokens.refreshToken,
+                )
+                withContext(Dispatchers.IO) { store.save(updated) }
+                config = updated
+                authExpired = false
+                busyMessage = null
+                statusMessage = "Signed in to Dropbox. Starting first sync…"
+                syncNow(manual = true, appDark = lastAppDark)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                busyMessage = null
+                errorMessage = bookError(failure)
+            }
+        }
+    }
+
+    fun setAutoSync(enabled: Boolean) {
+        val updated = config.copy(autoSync = enabled)
+        config = updated
+        scope.launch(Dispatchers.IO) { store.save(updated) }
+    }
+
+    fun updatePrefs(transform: (LanPeerSyncPrefs) -> LanPeerSyncPrefs) {
+        val updated = config.copy(prefs = transform(config.prefs))
+        config = updated
+        scope.launch(Dispatchers.IO) { store.save(updated) }
+    }
+
+    fun signOut() {
+        activeJob?.cancel()
+        activeJob = null
+        debounceJob?.cancel()
+        debounceJob = null
+        scope.launch {
+            withContext(Dispatchers.IO) { store.clear() }
+            config = DropboxSyncConfig()
+            busyMessage = null
+            authExpired = false
+            pendingConflicts = emptyList()
+            remoteBooks = emptyList()
+            cloudFileIds = emptySet()
+            errorMessage = null
+            statusMessage = "Signed out of Dropbox. Local books stay untouched."
+        }
+    }
+
+    fun resolveConflict(bookId: String, useCloud: Boolean) {
+        val conflict = pendingConflicts.firstOrNull { it.bookId == bookId } ?: return
+        pendingConflicts = pendingConflicts.filterNot { it.bookId == bookId }
+        scope.launch {
+            if (useCloud) {
+                val expected = library.places[bookId]
+                val ok = withContext(Dispatchers.IO) {
+                    runCatching { library.receivePlace(conflict.cloudOffer, expected) }.getOrDefault(false)
+                }
+                if (ok) {
+                    statusMessage = "Applied cloud position for ${conflict.bookTitle}."
+                }
+            } else {
+                conflict.cloudOffer.place?.revision?.let { rev ->
+                    library.adoptBaseRevision(bookId, rev)
+                }
+                statusMessage = "Kept phone position for ${conflict.bookTitle}."
+                syncNow(manual = false, appDark = lastAppDark)
+            }
+        }
+    }
+
+    fun syncNow(manual: Boolean, appDark: Boolean) {
+        lastAppDark = appDark
+        if (!config.connected || config.refreshToken.isEmpty() || busyMessage != null) return
+        if (manual) {
+            errorMessage = null
+            busyMessage = "Syncing with Dropbox…"
+        }
+        val currentConfig = config
+        activeJob = scope.launch {
+            try {
+                val outcome = withContext(Dispatchers.IO) {
+                    runSyncExchange(currentConfig, appDark)
+                }
+                val updated = config.copy(lastSyncMs = System.currentTimeMillis())
+                withContext(Dispatchers.IO) { store.save(updated) }
+                config = updated
+                authExpired = false
+                cloudFileIds = outcome.cloudFiles
+                remoteBooks = outcome.remoteBooks
+                pendingConflicts = outcome.conflicts
+                statusMessage = outcome.summary
+                errorMessage = null
+                lastAutoSyncMs = System.currentTimeMillis()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (expired: DropboxAuthExpiredException) {
+                authExpired = true
+                errorMessage = expired.message ?: "Dropbox authorization expired. Tap Reconnect."
+            } catch (failure: Exception) {
+                if (manual) {
+                    errorMessage = bookError(failure)
+                }
+            } finally {
+                if (manual) busyMessage = null
+            }
+        }
+    }
+
+    fun uploadBook(book: ImportedBook) {
+        if (!config.connected || config.refreshToken.isEmpty() || busyMessage != null) return
+        val refreshToken = config.refreshToken
+        busyMessage = "Uploading ${book.title} to Dropbox…"
+        errorMessage = null
+        activeJob = scope.launch {
+            try {
+                withContext(Dispatchers.IO) {
+                    val data = Files.readAllBytes(book.document.toPath())
+                    val maxBytes = book.format.maxMiB.toLong() * 1024 * 1024
+                    if (data.isEmpty() || data.size.toLong() > maxBytes) {
+                        throw IOException("${book.title} exceeds the cloud upload limit.")
+                    }
+                    val digest = MessageDigest.getInstance("SHA-256").digest(data).toHexString()
+                    if (digest != book.id) {
+                        throw IOException("${book.title} changed on disk; re-import before uploading.")
+                    }
+                    val access = DropboxSyncClient.refreshAccessToken(refreshToken)
+                    DropboxSyncClient.uploadBytes(
+                        access,
+                        DropboxSyncClient.cloudBookPath(book.id, book.format),
+                        data,
+                    )
+                }
+                val updated = config.copy(uploadedBookIds = config.uploadedBookIds + book.id)
+                withContext(Dispatchers.IO) { store.save(updated) }
+                config = updated
+                cloudFileIds = cloudFileIds + book.id
+                statusMessage = "Uploaded ${book.title} to Dropbox."
+                busyMessage = null
+                // Push updated state file so other devices see has_cloud_file = true.
+                syncNow(manual = false, appDark = lastAppDark)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (expired: DropboxAuthExpiredException) {
+                authExpired = true
+                busyMessage = null
+                errorMessage = expired.message ?: "Dropbox authorization expired. Tap Reconnect."
+            } catch (failure: Exception) {
+                busyMessage = null
+                errorMessage = bookError(failure)
+            }
+        }
+    }
+
+    fun downloadCloudBook(entry: RemoteCloudBook) {
+        if (!config.connected || config.refreshToken.isEmpty() || busyMessage != null) return
+        val refreshToken = config.refreshToken
+        busyMessage = "Downloading ${entry.title} from Dropbox…"
+        errorMessage = null
+        activeJob = scope.launch {
+            try {
+                withContext(Dispatchers.IO) {
+                    val access = DropboxSyncClient.refreshAccessToken(refreshToken)
+                    val maxBytes = entry.format.maxMiB.toLong() * 1024 * 1024
+                    val bytes = DropboxSyncClient.downloadBytes(
+                        access,
+                        DropboxSyncClient.cloudBookPath(entry.id, entry.format),
+                        maxBytes,
+                    )
+                    val digest = MessageDigest.getInstance("SHA-256").digest(bytes).toHexString()
+                    if (digest != entry.id) {
+                        throw IOException("Downloaded book failed SHA-256 verification.")
+                    }
+                    val offer = entry.offer.copy(bytes = bytes.size.toLong())
+                    library.receive(offer, IncomingBook(ByteArrayInputStream(bytes), bytes.size.toLong()), entry.offer.options)
+                    if (entry.offer.shelf != null) {
+                        runCatching { library.applyShelf(entry.id, entry.offer.shelf) }
+                    }
+                    if (!entry.offer.savedItems.isNullOrEmpty()) {
+                        runCatching { library.mergeSavedItems(entry.id, entry.offer.savedItems) }
+                    }
+                    if (entry.offer.place != null) {
+                        val expected = withContext(Dispatchers.Main) { library.places[entry.id] }
+                        runCatching { library.receivePlace(offer, expected) }
+                    }
+                }
+                statusMessage = "Downloaded ${entry.title} from Dropbox."
+                busyMessage = null
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (expired: DropboxAuthExpiredException) {
+                authExpired = true
+                busyMessage = null
+                errorMessage = expired.message ?: "Dropbox authorization expired. Tap Reconnect."
+            } catch (failure: Exception) {
+                busyMessage = null
+                errorMessage = bookError(failure)
+            }
+        }
+    }
+
+    private fun maybeAutoSync(force: Boolean) {
+        if (!config.connected || !config.autoSync || authExpired || busyMessage != null) return
+        val now = System.currentTimeMillis()
+        val minInterval = if (force) 6_000L else 120_000L
+        if (now - lastAutoSyncMs < minInterval) return
+        lastAutoSyncMs = now
+        syncNow(manual = false, appDark = lastAppDark)
+    }
+
+    private suspend fun runSyncExchange(
+        currentConfig: DropboxSyncConfig,
+        appDark: Boolean,
+    ): SyncOutcome {
+        val access = DropboxSyncClient.refreshAccessToken(currentConfig.refreshToken)
+        val deviceId = identityStore.deviceId()
+        val deviceName = identityStore.deviceName()
+        val ownPath = DropboxSyncClient.deviceStatePath(deviceId)
+
+        val devicePaths = DropboxSyncClient.listFolderPaths(access, DropboxDevicesFolder)
+        val remotes = mutableListOf<DeviceCloudState>()
+        for (path in devicePaths) {
+            if (path.equals(ownPath, ignoreCase = true) || !path.endsWith(".json", ignoreCase = true)) continue
+            val parsed = runCatching {
+                val bytes = DropboxSyncClient.downloadBytes(access, path, DropboxMaxStateBytes)
+                val state = DeviceCloudState.fromJson(JSONObject(String(bytes, Charsets.UTF_8)))
+                if (state.deviceId != deviceId) state else null
+            }.getOrNull()
+            if (parsed != null) remotes.add(parsed)
+        }
+        remotes.sortBy { it.updatedAt }
+
+        val bookPaths = DropboxSyncClient.listFolderPaths(access, DropboxBooksFolder)
+        val cloudFiles = buildSet {
+            for (path in bookPaths) {
+                val fileName = path.substringAfterLast('/')
+                val stem = fileName.substringBeforeLast('.', "")
+                if (stem.length == 64 && stem.all { it in '0'..'9' || it in 'a'..'f' }) {
+                    add(stem)
+                }
+            }
+        }
+
+        val (localBooks, placesSnapshot) = withContext(Dispatchers.Main) {
+            library.books.associateBy { it.id } to library.places
+        }
+        val prefs = currentConfig.prefs
+        var placesUpdated = 0
+        var sessionsMerged = 0
+        var savedMerged = 0
+        var settingsApplied = false
+        val newConflicts = mutableListOf<DropboxPositionConflict>()
+        val discoveredBooks = linkedMapOf<String, RemoteCloudBook>()
+
+        for (remote in remotes) {
+            for ((bookId, book) in remote.books) {
+                if (book.hasCloudFile || bookId in cloudFiles) {
+                    discoveredBooks[bookId] = RemoteCloudBook(
+                        id = book.id,
+                        title = book.title,
+                        filename = book.filename,
+                        format = book.format,
+                        bytes = book.bytes,
+                        deviceName = remote.deviceName,
+                        offer = book.toOffer(),
+                    )
+                }
+                val hasLocal = bookId in localBooks
+                if (!hasLocal) continue
+
+                if (prefs.places && book.place != null) {
+                    val localPlace = placesSnapshot[bookId]?.portable
+                    when (comparePlaces(localPlace, book.place)) {
+                        LanPlaceChange.Apply -> {
+                            val expected = withContext(Dispatchers.Main) { library.places[bookId] }
+                            if (runCatching { library.receivePlace(book.toOffer(), expected) }.getOrDefault(false)) {
+                                placesUpdated++
+                            }
+                        }
+                        LanPlaceChange.Conflict -> {
+                            if (localPlace != null) {
+                                newConflicts.add(
+                                    DropboxPositionConflict(
+                                        deviceName = remote.deviceName,
+                                        bookId = bookId,
+                                        bookTitle = localBooks.getValue(bookId).title,
+                                        phoneChapter = localPlace.position.spine.toInt() + 1,
+                                        cloudChapter = book.place.position.spine.toInt() + 1,
+                                        cloudExcerpt = book.place.passage?.excerpt.orEmpty(),
+                                        cloudOffer = book.toOffer(),
+                                    ),
+                                )
+                            } else {
+                                val expected = withContext(Dispatchers.Main) { library.places[bookId] }
+                                if (runCatching { library.receivePlace(book.toOffer(), expected) }.getOrDefault(false)) {
+                                    placesUpdated++
+                                }
+                            }
+                        }
+                        LanPlaceChange.Same, LanPlaceChange.Older -> Unit
+                    }
+                }
+
+                if (prefs.shelf && book.shelf != null) {
+                    runCatching { library.applyShelf(bookId, book.shelf) }
+                }
+
+                if (prefs.savedItems && book.savedItems.isNotEmpty()) {
+                    if (runCatching { library.mergeSavedItems(bookId, book.savedItems) }.getOrDefault(false)) {
+                        savedMerged++
+                    }
+                }
+            }
+
+            if (prefs.sessions && remote.sessions.isNotEmpty()) {
+                sessionsMerged += runCatching { library.mergeSyncSessions(remote.sessions) }.getOrDefault(0)
+            }
+
+            val desired = prefs.settingsChoice()
+            val choice = LanSettingsChoice(
+                direction = desired.direction && remote.settings.direction != null,
+                typography = desired.typography && remote.settings.typography != null,
+                theme = desired.theme && remote.settings.theme != null,
+                dictOrder = desired.dictOrder && remote.settings.dictionaries != null,
+                dictEnabled = desired.dictEnabled && remote.settings.dictionaries != null,
+                vocabulary = desired.vocabulary && remote.settings.vocabulary != null,
+                tracker = desired.tracker && remote.settings.tracker != null,
+                customColumns = desired.customColumns && remote.settings.customColumns != null,
+                skipHapax = desired.skipHapax && remote.settings.skipHapax != null,
+            )
+            if (choice.any) {
+                val applied = runCatching { library.applyPortableSettings(remote.settings, choice) }
+                    .getOrDefault(LanSettingsChoice())
+                if (applied.any) settingsApplied = true
+            }
+        }
+
+        // Export refreshed local state (after applying non-conflicting remote updates) and upload our own device file.
+        val (freshBooks, freshPlaces) = withContext(Dispatchers.Main) {
+            library.books to library.places
+        }
+        val exportedBooks = linkedMapOf<String, CloudBookState>()
+        for (book in freshBooks.take(MaxLanBooks)) {
+            val size = runCatching { Files.size(book.document.toPath()) }.getOrNull()
+            val place = freshPlaces[book.id]?.portable?.takeIf { prefs.places }?.let { saved ->
+                runCatching {
+                    book.open().use { reader ->
+                        val excerpt = reader.sourceExcerpt(saved.position)
+                        if (excerpt != null) {
+                            saved.copy(
+                                passage = LanPassage(
+                                    reader.info().textEncoding,
+                                    book.chapterTitle(saved.position.spine.toInt()).take(250),
+                                    excerpt,
+                                ),
+                            )
+                        } else saved
+                    }
+                }.getOrDefault(saved)
+            }
+            val shelf = if (prefs.shelf) {
+                LanShelfMeta(
+                    title = book.title.take(250),
+                    series = book.series.take(250),
+                    seriesIndexTenths = book.seriesIndexTenths,
+                    read = book.read,
+                )
+            } else null
+            val savedItems = if (prefs.savedItems) library.exportSavedItems(book) else emptyList()
+            val filename = book.filename.filterNot { it.isISOControl() || it in "/\\:" }.take(60).ifBlank { "Book" }
+            exportedBooks[book.id] = CloudBookState(
+                id = book.id,
+                title = book.title.take(250),
+                filename = filename,
+                format = book.format,
+                bytes = size,
+                hasCloudFile = book.id in cloudFiles || book.id in currentConfig.uploadedBookIds,
+                place = place,
+                options = book.options,
+                shelf = shelf,
+                savedItems = savedItems,
+            )
+        }
+        val exportedSettings = library.exportPortableSettings(prefs.settingsChoice(), appDark)
+        val exportedSessions = if (prefs.sessions) library.exportSyncSessions() else emptyList()
+        val localState = DeviceCloudState(
+            version = DropboxStateVersion,
+            deviceId = deviceId,
+            deviceName = deviceName,
+            platform = "android",
+            updatedAt = System.currentTimeMillis() / 1000L,
+            books = exportedBooks,
+            settings = exportedSettings,
+            sessions = exportedSessions,
+        )
+        DropboxSyncClient.uploadBytes(
+            access,
+            ownPath,
+            localState.json().toString().toByteArray(Charsets.UTF_8),
+        )
+
+        val parts = buildList {
+            if (placesUpdated > 0) add("$placesUpdated position(s)")
+            if (sessionsMerged > 0) add("$sessionsMerged session(s)")
+            if (savedMerged > 0) add("$savedMerged book(s) notes")
+            if (settingsApplied) add("settings")
+        }
+        val summary = when {
+            parts.isNotEmpty() -> "Synced ${parts.joinToString(" · ")}"
+            remotes.isEmpty() -> "Uploaded snapshot (no other devices yet)"
+            else -> "Up to date (${remotes.size} other device(s))"
+        }
+        return SyncOutcome(
+            summary = summary,
+            conflicts = newConflicts,
+            remoteBooks = discoveredBooks.values.toList(),
+            cloudFiles = cloudFiles,
+        )
+    }
+
+    private data class SyncOutcome(
+        val summary: String,
+        val conflicts: List<DropboxPositionConflict>,
+        val remoteBooks: List<RemoteCloudBook>,
+        val cloudFiles: Set<String>,
+    )
+}

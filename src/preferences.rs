@@ -737,6 +737,10 @@ impl App {
                 self.android_lan = Some(crate::android_lan::Dialog::new(self));
             }
         }
+        if let Some(mut dropbox_mgr) = self.dropbox_manager.take() {
+            dropbox_mgr.settings_ui(ui, self, ctx);
+            self.dropbox_manager = Some(dropbox_mgr);
+        }
         if ui
             .checkbox(&mut self.settings.duchinese.enabled, "Enable DuChinese")
             .on_hover_text("Browse and import DuChinese books and receive chapter updates")

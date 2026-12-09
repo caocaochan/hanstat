@@ -2,8 +2,8 @@
 
 mod mdns;
 mod peers;
-mod revisions;
-mod saved;
+pub(crate) mod revisions;
+pub(crate) mod saved;
 mod server;
 mod transport;
 
@@ -308,8 +308,7 @@ impl Manager {
                         &expected,
                     );
                     self.conflicts.retain(|c| {
-                        !receipt.places.contains(&c.book_id)
-                            && !phone_places.contains(&c.book_id)
+                        !receipt.places.contains(&c.book_id) && !phone_places.contains(&c.book_id)
                     });
                     let _ = self.peers.lock().unwrap().mark_synced(&peer_id, &peer_addr);
                     let _ = reply.send(receipt);
@@ -1722,7 +1721,7 @@ fn choice_row(
     });
 }
 
-fn export_custom_columns_sync(cols: &Columns) -> Option<CustomColumnsSync> {
+pub(crate) fn export_custom_columns_sync(cols: &Columns) -> Option<CustomColumnsSync> {
     if cols.fields.is_empty() {
         return None;
     }
@@ -1785,7 +1784,7 @@ fn export_custom_columns_sync(cols: &Columns) -> Option<CustomColumnsSync> {
     })
 }
 
-fn merge_custom_columns_sync(cols: &mut Columns, incoming: &CustomColumnsSync) -> bool {
+pub(crate) fn merge_custom_columns_sync(cols: &mut Columns, incoming: &CustomColumnsSync) -> bool {
     let mut changed = false;
     let mut id_map: HashMap<String, (u32, FieldType)> = HashMap::new();
     for def in &incoming.columns {
@@ -1885,7 +1884,7 @@ fn parse_iso_date_days(s: &str) -> Option<i32> {
     Some(epoch.until(date).ok()?.get_days())
 }
 
-fn export_dictionary_config() -> Option<DictionaryConfig> {
+pub(crate) fn export_dictionary_config() -> Option<DictionaryConfig> {
     let root = hanstat::dict::root();
     let rows = hanstat::dict::manage::list(&root);
     let mut ordered_titles = Vec::new();
@@ -1910,7 +1909,7 @@ fn export_dictionary_config() -> Option<DictionaryConfig> {
     })
 }
 
-fn apply_dictionary_config(
+pub(crate) fn apply_dictionary_config(
     cfg: &DictionaryConfig,
     apply_order: bool,
     apply_enabled: bool,
@@ -2000,7 +1999,9 @@ fn settings_row(
     });
 }
 
-fn export_vocabulary_config(known: &hanstat::known::Settings) -> Option<lan::VocabularyConfig> {
+pub(crate) fn export_vocabulary_config(
+    known: &hanstat::known::Settings,
+) -> Option<lan::VocabularyConfig> {
     let mut lists = Vec::new();
     for list in &known.lists {
         lists.push(lan::VocabularyListSync {
@@ -2065,7 +2066,10 @@ fn export_vocabulary_config(known: &hanstat::known::Settings) -> Option<lan::Voc
     cfg.any().then_some(cfg)
 }
 
-fn merge_vocabulary_config(known: &mut hanstat::known::Settings, incoming: &lan::VocabularyConfig) {
+pub(crate) fn merge_vocabulary_config(
+    known: &mut hanstat::known::Settings,
+    incoming: &lan::VocabularyConfig,
+) {
     fn union_u8(dst: &mut Vec<u8>, src: &[u8]) {
         for &v in src {
             if !dst.contains(&v) {
@@ -2271,8 +2275,14 @@ mod tests {
                 ),
             ]),
             updated: BTreeMap::from([
-                (book_a.clone(), BTreeMap::from([("phone-col".into(), 1_000)])),
-                (book_b.clone(), BTreeMap::from([("phone-col".into(), 3_000)])),
+                (
+                    book_a.clone(),
+                    BTreeMap::from([("phone-col".into(), 1_000)]),
+                ),
+                (
+                    book_b.clone(),
+                    BTreeMap::from([("phone-col".into(), 3_000)]),
+                ),
             ]),
         };
 

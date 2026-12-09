@@ -16,7 +16,7 @@ struct RecordedPlace {
 /// Revisions are created locally and retained when an incoming place is
 /// applied. Acknowledgements advance the base only if the local place is
 /// still the one the other device received.
-pub(super) struct Revisions {
+pub(crate) struct Revisions {
     path: PathBuf,
     records: BTreeMap<String, RecordedPlace>,
 }
