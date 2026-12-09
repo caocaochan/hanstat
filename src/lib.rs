@@ -44,14 +44,11 @@ pub mod style_scale;
 pub mod update;
 
 /// Pure-Rust DuChinese API, data model, EPUB builder, and record store.
+#[path = "duchinese"]
 pub mod duchinese_core {
-    #[path = "../duchinese/api.rs"]
     pub mod api;
-    #[path = "../duchinese/data.rs"]
     pub mod data;
-    #[path = "../duchinese/epub.rs"]
     pub mod epub;
-    #[path = "../duchinese/store.rs"]
     pub mod store;
 
     /// `2026-11-20…` as seconds since the Unix epoch (that day's UTC midnight).
@@ -81,19 +78,14 @@ pub mod duchinese_core {
 
 /// Pure-Rust JJWXC client, VIP font decoder, EPUB 3 builder, store, and WebView helper.
 #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+#[path = "jjwxc"]
 pub mod jjwxc_core {
-    #[path = "../jjwxc/client.rs"]
     pub mod client;
-    #[path = "../jjwxc/epub.rs"]
     pub mod epub;
-    #[path = "../jjwxc/font.rs"]
     pub mod font;
-    #[path = "../jjwxc/store.rs"]
     pub mod store;
-    #[path = "../jjwxc/web.rs"]
     pub mod web;
     #[cfg(target_os = "linux")]
-    #[path = "../jjwxc/web_gtk.rs"]
     pub mod web_gtk;
 }
 
@@ -106,32 +98,23 @@ pub mod duru_core;
 
 /// Pure-Rust Read Aloud core: Azure REST, encrypted key, local GPU Qwen3-TTS,
 /// Ogg Opus codec, and WSOLA pitch-preserving audio output.
+#[path = "reader/tts"]
 pub mod tts_core {
-    #[path = "../reader/tts/audio.rs"]
     pub mod audio;
-    #[path = "../reader/tts/azure.rs"]
     pub mod azure;
-    #[path = "../reader/tts/key.rs"]
     pub mod key;
-    #[path = "../reader/tts/local.rs"]
     pub mod local;
-    #[path = "../reader/tts/opus.rs"]
     pub mod opus;
 }
 
 /// Pure-Rust Android LAN sync protocol (TLS 1.3, mDNS, peers, revisions, saved items).
+#[path = "android_lan"]
 pub mod android_lan_core {
-    #[path = "../android_lan/mdns.rs"]
     pub mod mdns;
-    #[path = "../android_lan/peers.rs"]
     pub mod peers;
-    #[path = "../android_lan/revisions.rs"]
     pub mod revisions;
-    #[path = "../android_lan/saved.rs"]
     pub mod saved;
-    #[path = "../android_lan/server.rs"]
     pub mod server;
-    #[path = "../android_lan/transport.rs"]
     pub mod transport;
 }
 

@@ -82,7 +82,9 @@ zip = { version = "9.5.1", default-features = false, features = ["deflate-flate2
 windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Cryptography", "Win32_Storage_FileSystem", "Win32_System_JobObjects", "Win32_System_Threading"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
-libc = "0.2.191"
+# Keep libc < 0.2.190: libc 0.2.190+ removed ENOATTR on Linux, which breaks
+# xattr 0.2.3 (pulled transitively by gpui 0.2.2 -> zed-async-tar).
+libc = ">=0.2.155, <0.2.190"
 # src/reader/tts: the Azure key in the Secret Service keyring (zbus is
 # already here through eframe's accessibility; this adds its client API).
 futures-util = "0.3.34"
