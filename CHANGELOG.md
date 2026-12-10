@@ -1,5 +1,19 @@
 # Changelog
 
+## [2026.12.10.06] - 2026-12-10
+
+### Added
+
+- **Android Mascot polish, continuous voice sliders & selective chapter TTS pre-generation.** Added animated glowing night fireflies behind the mascot, drag-to-reposition on Home with **Reset Home position**, and a **Mascot in Reader** daily goal-met cheer overlay. Upgraded Chinese and Korean playback speed (`0.50×–2.00×`) and Azure synthesis rate (`-50% to +100%`) to continuous sliders with tappable direct numeric entry pills, and added expandable selective chapter checkboxes (`All` / `None` / `Generate (N)`) in **Library tools › Book audio**.
+- **Android Dictionary update checking, Library filters/sort direction, custom column management & `fvar` font weights.** **Settings › Dictionaries** now parses remote `indexUrl`/`downloadUrl` metadata on import, adds **Check for updates** with natural revision comparison, and supports one-tap streaming updates. **Library** adds an ascending/descending sort direction toggle (`↑`/`↓`), collapsible quick **Filters** (Status and Coverage), and **Move up ↑ / Move down ↓ / Rename** for custom columns in **Library tools**. **Reader › Aa › Fonts** extracts upright OpenType `fvar` named weight instances and shows a read-only `(only weight)` indicator for single-weight fonts.
+- **Android Book Analysis Overview & Catalogues upgrades.** **Book Analysis › Overview** adds a **Reading time & speed** card (**Read so far** summary plus an interactive reading-speed CPM slider with direct numeric entry), 6-band difficulty explanations with next-milestone word counts, projected coverage when excluding likely/ticked names, a **Composition & structure** card, a **Korean grammar** summary card, and **두루책방** attribution. **Catalogues** now persists filter/option preferences and adds DuChinese **multi-level filter chips** and cached **cover thumbnails**, Slow Chinese bundled **`Sentence sync`** badges and archive/licence links, and 두루책방 publisher links plus on-demand pre-import **Estimate coverage**.
+- **Android Pronunciation IPA, native Anki `{sentence-audio}`, day-boundary session splitting & Audiobook export.** Separated IPA pronunciation dictionaries from frequency badges, fixed Korean IPA lookup matching for dictionaries with empty readings (such as KRDICT EN + Korean Pronunciation), displayed `[IPA]` beside headwords, and wired Korean IPA into Anki `{reading}` and `{ipa}`. Added pure-Rust MP3 frame slicing so Anki `{sentence-audio}` extracts directly from cached `.hbook` clips or DuChinese / Slow Chinese / 두루책방 native chapter MP3s before falling back to Azure TTS. Live reading sessions now split cleanly across `day_start_hour`, and **Library tools › Book audio** adds chaptered **Audiobook (.mp3)** export (ID3v2.3 chapters + cover art) alongside synchronized **`.srt`** and **`.vtt`** subtitle exports.
+- **Desktop full-width Library table with resizable, persistent columns.** Expanded the desktop Library Books table to full window width (and Reading Path to `1600px`), added drag-to-resize column dividers with per-column bounds persisted across restarts, and added a **Reset widths** action.
+
+### Changed
+
+- **Faster local Android builds.** Enabled Gradle configuration cache, VFS watch, and a fast no-LTO `[profile.android-dev]` Cargo profile for local debug builds while keeping full `--release` ThinLTO and all three ABIs for release, benchmark, and CI builds.
+
 ## [2026.12.10.05] - 2026-12-10
 
 ### Added

@@ -354,6 +354,17 @@ internal class ReadingStatsStore(context: Context, name: String = "reading_stats
         writableDatabase.insertWithOnConflict("sessions", null, values, SQLiteDatabase.CONFLICT_REPLACE)
     }
 
+    /** Upsert a live reading session, splitting across [dayStartHour] boundaries when a session spans multiple logical days. */
+    fun upsertSessionSplit(
+        session: ReadingSessionRecord,
+        dayStartHour: Int,
+        zone: java.time.ZoneId = java.time.ZoneId.systemDefault(),
+    ): List<ReadingSessionRecord> {
+        val parts = splitSessionAcrossDayBoundary(session, dayStartHour, zone)
+        for (part in parts) upsertSession(part)
+        return parts
+    }
+
     fun deleteSession(sessionId: String) {
         writableDatabase.delete("sessions", "id = ?", arrayOf(sessionId))
     }
@@ -685,4 +696,74 @@ internal fun computeStreaks(daySeconds: Map<Long, Int>, todayEpoch: Long): Pair<
         cursor--
     }
     return current to longest
+}
+
+internal fun splitSessionAcrossDayBoundary(
+    session: ReadingSessionRecord,
+    dayStartHour: Int,
+    zone: java.time.ZoneId = java.time.ZoneId.systemDefault(),
+): List<ReadingSessionRecord> {
+    val startMs = session.startedMs
+    val endMs = session.endedMs
+    val hour = dayStartHour.coerceIn(0, 23).toLong()
+    fun dayFor(ms: Long): Long =
+        java.time.Instant.ofEpochMilli(ms).atZone(zone).minusHours(hour).toLocalDate().toEpochDay()
+    fun boundaryMs(dayEpoch: Long): Long =
+        java.time.LocalDate.ofEpochDay(dayEpoch).atTime(hour.toInt(), 0).atZone(zone).toInstant().toEpochMilli()
+
+    if (startMs <= 0L || endMs <= startMs) return listOf(session)
+    val startDay = dayFor(startMs)
+    val endDay = dayFor(endMs)
+    if (endDay <= startDay) return listOf(session.copy(dayEpoch = startDay))
+
+    // Cap to 7 days in case of huge clock jump so we never generate runaway slices.
+    val lastDay = minOf(endDay, startDay + 6L)
+    val slices = mutableListOf<Triple<Long, Long, Long>>() // (dayEpoch, sliceStart, sliceEnd)
+    var curStart = startMs
+    for (day in startDay..lastDay) {
+        val nextBoundary = if (day == lastDay) endMs else boundaryMs(day + 1L).coerceAtMost(endMs)
+        if (nextBoundary > curStart) {
+            slices += Triple(day, curStart, nextBoundary)
+            curStart = nextBoundary
+        }
+    }
+    if (slices.size <= 1) return listOf(session.copy(dayEpoch = startDay))
+
+    val totalSpan = slices.sumOf { (it.third - it.second).coerceAtLeast(1L) }.toDouble()
+    fun splitInt(total: Int): List<Int> {
+        if (total <= 0) return List(slices.size) { 0 }
+        val out = IntArray(slices.size)
+        var assigned = 0
+        for (i in 0 until slices.lastIndex) {
+            val frac = (slices[i].third - slices[i].second).coerceAtLeast(1L).toDouble() / totalSpan
+            val v = (total * frac).toInt().coerceAtMost(total - assigned)
+            out[i] = v
+            assigned += v
+        }
+        out[slices.lastIndex] = (total - assigned).coerceAtLeast(0)
+        return out.toList()
+    }
+    val secsList = splitInt(session.seconds)
+    val charsList = splitInt(session.chars)
+    val turnsList = splitInt(session.pageTurns)
+    val listenSecsList = splitInt(session.listenSeconds)
+    val listenCharsList = splitInt(session.listenChars)
+    val audioCharsList = splitInt(session.audioChars)
+
+    return slices.mapIndexed { idx, (day, sStart, sEnd) ->
+        val frac = (sEnd - sStart).coerceAtLeast(1L).toDouble() / totalSpan
+        session.copy(
+            id = if (idx == 0) session.id else "${session.id}_d$day",
+            dayEpoch = day,
+            startedMs = sStart,
+            endedMs = sEnd,
+            seconds = secsList[idx],
+            chars = charsList[idx],
+            pageTurns = turnsList[idx],
+            listenSeconds = listenSecsList[idx],
+            listenChars = listenCharsList[idx],
+            audioSeconds = session.audioSeconds * frac,
+            audioChars = audioCharsList[idx],
+        )
+    }
 }

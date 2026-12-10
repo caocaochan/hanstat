@@ -423,9 +423,19 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
     }
 
     fun updateShelfSort(sort: ShelfSort) {
-        if (shelfPrefs.sort == sort) return
-        shelfPrefs = shelfPrefs.copy(sort = sort)
-        viewModelScope.launch(Dispatchers.IO) { libraryMetaStore.saveSort(sort) }
+        val ascending = if (shelfPrefs.sort == sort) {
+            !shelfPrefs.sortAscending
+        } else {
+            sort == ShelfSort.Title || sort == ShelfSort.UnknownWords
+        }
+        shelfPrefs = shelfPrefs.copy(sort = sort, sortAscending = ascending)
+        viewModelScope.launch(Dispatchers.IO) { libraryMetaStore.saveSort(sort, ascending) }
+    }
+
+    fun toggleShelfSortDirection() {
+        val next = !shelfPrefs.sortAscending
+        shelfPrefs = shelfPrefs.copy(sortAscending = next)
+        viewModelScope.launch(Dispatchers.IO) { libraryMetaStore.saveSortAscending(next) }
     }
 
     fun toggleShelfColumn(column: ShelfColumn, enabled: Boolean) {
@@ -445,6 +455,22 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
     fun setCustomColumnVisible(columnId: String, visible: Boolean) {
         viewModelScope.launch {
             customColumns = withContext(Dispatchers.IO) { libraryMetaStore.setColumnVisible(columnId, visible) }
+        }
+    }
+
+    fun renameCustomColumn(columnId: String, newName: String) {
+        viewModelScope.launch {
+            customColumns = withContext(Dispatchers.IO) { libraryMetaStore.renameColumn(columnId, newName) }
+            lan.notifyLocalChange()
+            dropbox.notifyLocalChange()
+        }
+    }
+
+    fun moveCustomColumn(columnId: String, delta: Int) {
+        viewModelScope.launch {
+            customColumns = withContext(Dispatchers.IO) { libraryMetaStore.moveColumn(columnId, delta) }
+            lan.notifyLocalChange()
+            dropbox.notifyLocalChange()
         }
     }
 
@@ -830,6 +856,42 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
         duChineseAccount = cataloguesStore.accountState()
     }
 
+    fun loadCataloguePrefs(): CataloguePrefs = cataloguesStore.loadPrefs()
+
+    fun saveCataloguePrefs(prefs: CataloguePrefs) {
+        viewModelScope.launch(Dispatchers.IO) { cataloguesStore.savePrefs(prefs) }
+    }
+
+    fun slowChineseSyncedPaths(): Set<String> = cataloguesStore.loadSlowChineseSyncedPaths()
+
+    suspend fun loadDuCoverBitmap(url: String): android.graphics.Bitmap? = withContext(Dispatchers.IO) {
+        cataloguesStore.loadDuCoverBitmap(url)
+    }
+
+    suspend fun estimateDuruCoverage(entry: DuruEditionEntry): DuruCoverageEstimate = withContext(Dispatchers.IO) {
+        val file = cataloguesStore.downloadDuruForEstimate(entry)
+        val matcher = currentVocabMatcher()
+            ?: io.github.caocaochan.hanstat.readerbridge.VocabMatcher(vocabulary.toSnapshotInput(anki.snapshot, skipHapax = skipHapax))
+        io.github.caocaochan.hanstat.readerbridge.ReaderBook.open(
+            file.absolutePath,
+            io.github.caocaochan.hanstat.readerbridge.TextEncoding.AUTO,
+            io.github.caocaochan.hanstat.readerbridge.TextLanguage.KOREAN,
+        ).use { reader ->
+            io.github.caocaochan.hanstat.readerbridge.BookAnalysisSession.build(reader, matcher, true).use { session ->
+                val rep = session.report(matcher, emptyList(), 0u)
+                val cov = if (rep.totalWords > 0u) {
+                    (rep.knownWordOccurrences.toFloat() / rep.totalWords.toFloat()) * 100f
+                } else 0f
+                DuruCoverageEstimate(
+                    coveragePercent = cov,
+                    totalCharacters = rep.totalCharacters.toLong(),
+                    uniqueWords = rep.uniqueWords.toInt(),
+                    unknownUniqueWords = (rep.uniqueWords - rep.knownUniqueWords).toInt().coerceAtLeast(0),
+                )
+            }
+        }
+    }
+
     suspend fun importDuruEdition(
         entry: DuruEditionEntry,
         onProgress: (String) -> Unit,
@@ -1107,9 +1169,40 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
             }
         }
 
+    suspend fun exportAudiobookUri(
+        book: ImportedBook,
+        uri: Uri,
+        format: String,
+    ): Result<io.github.caocaochan.hanstat.readerbridge.AudiobookExportResult> =
+        withContext(Dispatchers.IO) {
+            val ext = format.lowercase()
+            val tempFile = File(appContext.cacheDir, "audiobook_${System.nanoTime()}.$ext")
+            try {
+                val res = audioStore.exportAudiobook(
+                    book = book,
+                    destMp3 = if (ext == "mp3") tempFile else null,
+                    destSrt = if (ext == "srt") tempFile else null,
+                    destVtt = if (ext == "vtt") tempFile else null,
+                )
+                val out = resolver.openOutputStream(uri)
+                    ?: throw IOException("Could not write to the chosen destination.")
+                out.use { output ->
+                    tempFile.inputStream().use { input -> input.copyTo(output) }
+                }
+                Result.success(res)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Result.failure(IOException(bookError(e), e))
+            } finally {
+                tempFile.delete()
+            }
+        }
+
     suspend fun pregenerateAzureAudio(
         book: ImportedBook,
-        spineOnly: Int?,
+        spineOnly: Int? = null,
+        spinesOnly: Set<Int>? = null,
         onProgress: (done: Int, total: Int) -> Unit,
     ): Result<Int> = withContext(Dispatchers.IO) {
         val cfg = readAloudConfig
@@ -1119,18 +1212,23 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
             )
         }
         val voice = cfg.voiceFor(book.language)
+        val rate = cfg.rateFor(book.language)
         runCatching {
             val allSentences = book.open().use { reader ->
-                val spines = if (spineOnly != null) listOf(spineOnly) else (0 until book.chapterCount).toList()
+                val spines = when {
+                    spinesOnly != null -> spinesOnly.filter { it in 0 until book.chapterCount }.sorted()
+                    spineOnly != null -> listOf(spineOnly)
+                    else -> (0 until book.chapterCount).toList()
+                }
                 spines.flatMap { spine -> audioStore.chapterSentences(reader, spine, book.id, null) }
             }
-            audioStore.recordAzureVoiceProfile(book.id, voice, cfg.azureRate, setPreferred = true)
+            audioStore.recordAzureVoiceProfile(book.id, voice, rate, setPreferred = true)
             val total = allSentences.size
             var synthesized = 0
             allSentences.forEachIndexed { idx, sentence ->
-                val clipFile = audioStore.azureClipFile(book.id, voice, cfg.azureRate, sentence.text)
+                val clipFile = audioStore.azureClipFile(book.id, voice, rate, sentence.text)
                 if (!clipFile.isFile || clipFile.length() == 0L) {
-                    audioStore.synthesizeAzureSentence(cfg.azureRegion, cfg.azureKey, voice, cfg.azureRate, sentence.text, clipFile)
+                    audioStore.synthesizeAzureSentence(cfg.azureRegion, cfg.azureKey, voice, rate, sentence.text, clipFile)
                     synthesized++
                 }
                 withContext(Dispatchers.Main) { onProgress(idx + 1, total) }
@@ -1927,25 +2025,38 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
         val (needsWord, needsSentence) = profileNeedsAnkiAudio(profile, model)
         if (!needsWord && !needsSentence) return fields
         val cfg = readAloudConfig
-        if (!cfg.hasAzure) return fields
         val voice = cfg.voiceFor(language)
+        val rate = cfg.rateFor(language)
         val dir = File(appContext.cacheDir, "anki-audio").apply { mkdirs() }
         var wordTag = ""
         var sentenceTag = ""
-        if (needsWord && ctx.word.isNotBlank()) {
+        if (needsWord && cfg.hasAzure && ctx.word.isNotBlank()) {
             val dest = File(dir, "yedu_word_${ctx.word.hashCode().toUInt().toString(16)}.mp3")
             runCatching {
-                audioStore.synthesizeAzureSentence(cfg.azureRegion, cfg.azureKey, voice, cfg.azureRate, ctx.word, dest)
+                audioStore.synthesizeAzureSentence(cfg.azureRegion, cfg.azureKey, voice, rate, ctx.word, dest)
                 ankiStore.addMediaFile(dest, "yedu_${ctx.word.take(24)}.mp3")?.let { wordTag = it }
             }
             dest.delete()
         }
         val sentenceText = ctx.cloze.full.trim()
         if (needsSentence && sentenceText.isNotBlank()) {
-            val dest = File(dir, "yedu_sent_${sentenceText.hashCode().toUInt().toString(16)}.mp3")
+            val hashHex = sentenceText.hashCode().toUInt().toString(16)
+            val dest = File(dir, "yedu_sent_$hashHex.mp3")
             runCatching {
-                audioStore.synthesizeAzureSentence(cfg.azureRegion, cfg.azureKey, voice, cfg.azureRate, sentenceText, dest)
-                ankiStore.addMediaFile(dest, "yedu_sentence_${sentenceText.hashCode().toUInt().toString(16)}.mp3")?.let { sentenceTag = it }
+                val matchedBook = ctx.bookId?.let { id -> books.firstOrNull { it.id == id } }
+                val fromBook = matchedBook != null && audioStore.findOrExtractSentenceAudio(
+                    book = matchedBook,
+                    spine = ctx.chapterSpine,
+                    sentenceText = sentenceText,
+                    destFile = dest,
+                    config = cfg,
+                )
+                if (fromBook && dest.isFile && dest.length() > 64L) {
+                    ankiStore.addMediaFile(dest, "yedu_sentence_$hashHex.mp3")?.let { sentenceTag = it }
+                } else if (cfg.hasAzure) {
+                    audioStore.synthesizeAzureSentence(cfg.azureRegion, cfg.azureKey, voice, rate, sentenceText, dest)
+                    ankiStore.addMediaFile(dest, "yedu_sentence_$hashHex.mp3")?.let { sentenceTag = it }
+                }
             }
             dest.delete()
         }
@@ -2152,6 +2263,122 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
         private set
     var defaultDictError by mutableStateOf<String?>(null)
         private set
+    var dictUpdates by mutableStateOf<Map<String, DictionaryUpdateInfo>>(emptyMap())
+        private set
+    var checkingDictUpdates by mutableStateOf(false)
+        private set
+    var dictUpdateStatus by mutableStateOf<String?>(null)
+        private set
+
+    fun checkDictionaryUpdates() {
+        if (checkingDictUpdates) return
+        val targets = dictionaries.filter { it.isUpdatable }
+        if (targets.isEmpty()) {
+            dictUpdateStatus = "No installed dictionaries publish an update URL (re-import newer zips to enable)."
+            return
+        }
+        checkingDictUpdates = true
+        dictUpdateStatus = null
+        viewModelScope.launch {
+            val found = withContext(Dispatchers.IO) {
+                val map = LinkedHashMap<String, DictionaryUpdateInfo>()
+                for (dict in targets) {
+                    runCatching { checkDictionaryUpdate(dict) }.getOrNull()?.let { map[dict.id] = it }
+                }
+                map
+            }
+            dictUpdates = found
+            checkingDictUpdates = false
+            dictUpdateStatus = if (found.isEmpty()) {
+                "All ${targets.size} updatable ${if (targets.size == 1) "dictionary is" else "dictionaries are"} up to date."
+            } else {
+                "${found.size} dictionary ${if (found.size == 1) "update" else "updates"} available."
+            }
+        }
+    }
+
+    fun applyDictionaryUpdate(dict: InstalledDictionary, update: DictionaryUpdateInfo) {
+        if (installingDefaultDictId != null) return
+        installingDefaultDictId = dict.id
+        defaultDictProgress = 0f
+        defaultDictError = null
+        viewModelScope.launch {
+            try {
+                val updatedList = withContext(Dispatchers.IO) {
+                    val temp = File.createTempFile("yedu-dict-upd-", ".zip", appContext.cacheDir)
+                    try {
+                        var currentUrl = update.downloadUrl
+                        var redirects = 0
+                        var conn: java.net.HttpURLConnection
+                        while (true) {
+                            if (!currentUrl.startsWith("https://")) throw IOException("Refused non-HTTPS dictionary download URL.")
+                            conn = (java.net.URL(currentUrl).openConnection() as java.net.HttpURLConnection).apply {
+                                connectTimeout = 15_000
+                                readTimeout = 60_000
+                                instanceFollowRedirects = false
+                                setRequestProperty("User-Agent", "Hanstat-Android")
+                            }
+                            val code = conn.responseCode
+                            if (code in 301..308 && redirects < 6) {
+                                val next = conn.getHeaderField("Location") ?: throw IOException("Redirect without Location header.")
+                                conn.disconnect()
+                                currentUrl = java.net.URL(java.net.URL(currentUrl), next).toString()
+                                redirects++
+                                continue
+                            }
+                            if (code !in 200..299) {
+                                conn.disconnect()
+                                throw IOException("Download failed (HTTP $code).")
+                            }
+                            break
+                        }
+                        try {
+                            val total = conn.contentLengthLong
+                            var downloaded = 0L
+                            conn.inputStream.use { input ->
+                                temp.outputStream().buffered(64 * 1024).use { out ->
+                                    val buf = ByteArray(64 * 1024)
+                                    while (true) {
+                                        val read = input.read(buf)
+                                        if (read < 0) break
+                                        out.write(buf, 0, read)
+                                        downloaded += read
+                                        if (total > 0L) {
+                                            val p = (downloaded.toFloat() / total.toFloat()).coerceIn(0f, 1f)
+                                            withContext(Dispatchers.Main) { defaultDictProgress = p }
+                                        }
+                                    }
+                                }
+                            }
+                        } finally {
+                            conn.disconnect()
+                        }
+                        withContext(Dispatchers.Main) { defaultDictProgress = null }
+                        val imported = dictStore.importZipFile(temp)
+                        if (imported.id != dict.id) {
+                            dictStore.remove(dict.id)
+                        }
+                        if (!dict.enabled) {
+                            dictStore.setEnabled(imported.id, false)
+                        }
+                        dictStore.list()
+                    } finally {
+                        temp.delete()
+                    }
+                }
+                dictionaries = updatedList
+                dictUpdates = dictUpdates - dict.id
+                dictUpdateStatus = "Updated “${dict.title}” to ${update.remoteRevision}."
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (e: Exception) {
+                defaultDictError = "Couldn’t update ${dict.title}: ${e.localizedMessage ?: "download failed"}"
+            } finally {
+                installingDefaultDictId = null
+                defaultDictProgress = null
+            }
+        }
+    }
 
     fun installDefaultDictionary(spec: DefaultDictionarySpec) {
         if (installingDefaultDictId != null) return
@@ -2239,7 +2466,7 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
         val ts = trackerSettings
         val todayEpoch = localReadingDayEpoch(ts.dayStartHour)
         if (sync) {
-            stats.upsertSession(session)
+            stats.upsertSessionSplit(session, ts.dayStartHour)
             todayStats = stats.todaySummary(todayEpoch, ts.goalListening)
             allTimeTotals = stats.allTimeTotals()
             bookSeconds = stats.allBookSeconds()
@@ -2249,7 +2476,7 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
         } else {
             viewModelScope.launch {
                 val (updated, allTime, secs) = withContext(Dispatchers.IO) {
-                    stats.upsertSession(session)
+                    stats.upsertSessionSplit(session, ts.dayStartHour)
                     Triple(
                         stats.todaySummary(todayEpoch, ts.goalListening),
                         stats.allTimeTotals(),

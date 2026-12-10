@@ -1,15 +1,20 @@
 package io.github.caocaochan.hanstat
 
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -28,7 +33,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -36,6 +43,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import io.github.caocaochan.hanstat.readerbridge.DuruEditionEntry
@@ -58,33 +70,64 @@ internal fun CataloguesScreen(
 ) {
     val p = LocalYedu.current
     val scope = rememberCoroutineScope()
-    var source by rememberSaveable { mutableStateOf(LiveCatalogueSource.DuChinese) }
+    val uriHandler = LocalUriHandler.current
+    val initialPrefs = remember { offlineLibrary.loadCataloguePrefs() }
+    var source by rememberSaveable {
+        mutableStateOf(
+            LiveCatalogueSource.entries.firstOrNull { it.name == initialPrefs.source }
+                ?: LiveCatalogueSource.DuChinese,
+        )
+    }
     var query by rememberSaveable { mutableStateOf("") }
 
-    // DuChinese options & state
-    var duLevelFilter by rememberSaveable { mutableStateOf("All") }
-    var duKindFilter by rememberSaveable { mutableStateOf("All") }
-    var duSort by rememberSaveable { mutableStateOf("Level") }
-    var duHideImported by rememberSaveable { mutableStateOf(false) }
-    var duTraditional by rememberSaveable { mutableStateOf(false) }
-    var duTranslations by rememberSaveable { mutableStateOf(false) }
-    var duIncludeAudio by rememberSaveable { mutableStateOf(true) }
+    // DuChinese options & state (multi-level filter + persistent prefs)
+    var duSelectedLevels by rememberSaveable { mutableStateOf(initialPrefs.duLevels.toList()) }
+    var duKindFilter by rememberSaveable { mutableStateOf(initialPrefs.duKind) }
+    var duSort by rememberSaveable { mutableStateOf(initialPrefs.duSort) }
+    var duHideImported by rememberSaveable { mutableStateOf(initialPrefs.duHideImported) }
+    var duTraditional by rememberSaveable { mutableStateOf(initialPrefs.duTraditional) }
+    var duTranslations by rememberSaveable { mutableStateOf(initialPrefs.duTranslations) }
+    var duIncludeAudio by rememberSaveable { mutableStateOf(initialPrefs.duIncludeAudio) }
     var duCourses by remember { mutableStateOf(offlineLibrary.cachedDuChinese()?.second.orEmpty()) }
     var duLoading by remember { mutableStateOf(false) }
     var duError by remember { mutableStateOf<String?>(null) }
     var showDuSignIn by rememberSaveable { mutableStateOf(false) }
 
     // Slow Chinese options & state
-    var slowIncludeAudio by rememberSaveable { mutableStateOf(true) }
+    var slowIncludeAudio by rememberSaveable { mutableStateOf(initialPrefs.slowIncludeAudio) }
     var slowEpisodes by remember { mutableStateOf(offlineLibrary.cachedSlowChinese()) }
     var slowLoading by remember { mutableStateOf(false) }
     var slowError by remember { mutableStateOf<String?>(null) }
+    val slowSyncedPaths = remember { offlineLibrary.slowChineseSyncedPaths() }
 
     // 두루책방 state (bundled verified catalogue of 124 Korean editions)
-    var duruTierFilter by rememberSaveable { mutableIntStateOf(0) }
-    var duruHideImported by rememberSaveable { mutableStateOf(false) }
+    var duruTierFilter by rememberSaveable { mutableIntStateOf(initialPrefs.duruTier) }
+    var duruHideImported by rememberSaveable { mutableStateOf(initialPrefs.duruHideImported) }
     var selectedDuruIds by remember { mutableStateOf<Set<UInt>>(emptySet()) }
+    val duruEstimates = remember { mutableStateMapOf<UInt, DuruCoverageEstimate>() }
+    var estimatingDuruId by remember { mutableStateOf<UInt?>(null) }
     val duruEntries = remember { offlineLibrary.duruEntries() }
+
+    LaunchedEffect(
+        source, duSelectedLevels, duKindFilter, duSort, duHideImported, duTraditional,
+        duTranslations, duIncludeAudio, slowIncludeAudio, duruTierFilter, duruHideImported,
+    ) {
+        offlineLibrary.saveCataloguePrefs(
+            CataloguePrefs(
+                source = source.name,
+                duLevels = duSelectedLevels.toSet(),
+                duKind = duKindFilter,
+                duSort = duSort,
+                duHideImported = duHideImported,
+                duTraditional = duTraditional,
+                duTranslations = duTranslations,
+                duIncludeAudio = duIncludeAudio,
+                slowIncludeAudio = slowIncludeAudio,
+                duruTier = duruTierFilter,
+                duruHideImported = duruHideImported,
+            ),
+        )
+    }
 
     // Shared active download state
     var activeJob by remember { mutableStateOf<Job?>(null) }
@@ -177,9 +220,13 @@ internal fun CataloguesScreen(
 
     val cleanQuery = query.trim()
 
-    val filteredDu = remember(duCourses, cleanQuery, duLevelFilter, duKindFilter, duSort, duHideImported, duTraditional, editions, importedIds) {
+    val duLevelSet = remember(duSelectedLevels) { duSelectedLevels.toSet() }
+    val filteredDu = remember(duCourses, cleanQuery, duLevelSet, duKindFilter, duSort, duHideImported, duTraditional, editions, importedIds) {
         val base = duCourses.filter { c ->
-            val levelMatch = duLevelFilter == "All" || c.level.label.equals(duLevelFilter, ignoreCase = true)
+            val levelMatch = duLevelSet.isEmpty() || duLevelSet.any { sel ->
+                c.level.label.equals(sel, ignoreCase = true) ||
+                    c.levels.any { DuChineseLevel.parse(it).label.equals(sel, ignoreCase = true) }
+            }
             val kindMatch = when (duKindFilter) {
                 "Stories" -> c.groupLabel.contains("Story", ignoreCase = true) || c.groupLabel.contains("Stories", ignoreCase = true)
                 "Courses" -> c.groupLabel.contains("Course", ignoreCase = true)
@@ -312,11 +359,23 @@ internal fun CataloguesScreen(
                         }
 
                         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            listOf("All", "Newbie", "Elementary", "Intermediate", "Upper intermediate", "Advanced", "Master")
+                            FilterChip(
+                                selected = duLevelSet.isEmpty(),
+                                onClick = { duSelectedLevels = emptyList() },
+                                label = { Text("All levels") },
+                            )
+                            listOf("Newbie", "Elementary", "Intermediate", "Upper intermediate", "Advanced", "Master")
                                 .forEach { level ->
+                                    val chosen = level in duLevelSet
                                     FilterChip(
-                                        selected = duLevelFilter == level,
-                                        onClick = { duLevelFilter = level },
+                                        selected = chosen,
+                                        onClick = {
+                                            duSelectedLevels = if (chosen) {
+                                                duSelectedLevels - level
+                                            } else {
+                                                duSelectedLevels + level
+                                            }
+                                        },
                                         label = { Text(level) },
                                     )
                                 }
@@ -372,6 +431,23 @@ internal fun CataloguesScreen(
                             color = p.muted,
                             style = MaterialTheme.typography.bodySmall,
                         )
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            listOf(
+                                "Archive ↗" to "https://kitchenknif.github.io/SlowChinese/",
+                                "About ↗" to "https://kitchenknif.github.io/SlowChinese/menu/about.html",
+                                "CC BY-NC-ND 4.0 ↗" to "https://creativecommons.org/licenses/by-nc-nd/4.0/",
+                            ).forEach { (label, url) ->
+                                Text(
+                                    label,
+                                    color = p.accentText,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(6.dp))
+                                        .clickable(role = Role.Button) { runCatching { uriHandler.openUri(url) } }
+                                        .padding(vertical = 2.dp),
+                                )
+                            }
+                        }
                         AnalysisCheckRow(
                             "Include podcast audio (SMIL synced)",
                             "Embeds the episode MP3 from archive.org for read-aloud highlighting",
@@ -393,6 +469,17 @@ internal fun CataloguesScreen(
                             "124 verified Korean graded picture books (Enuma / 두루책방) with embedded Korean narration (EPUB 3 SMIL). Every download is SHA-256 verified.",
                             color = p.muted,
                             style = MaterialTheme.typography.bodySmall,
+                        )
+                        Text(
+                            "Publisher: 두루책방.com (CC BY-NC-SA) ↗",
+                            color = p.accentText,
+                            style = MaterialTheme.typography.labelMedium,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .clickable(role = Role.Button) {
+                                    runCatching { uriHandler.openUri("http://xn--hu1b40go5ck8x.com") }
+                                }
+                                .padding(vertical = 2.dp),
                         )
                         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             FilterChip(
@@ -481,6 +568,7 @@ internal fun CataloguesScreen(
                         importedRecord = record,
                         busy = isBusy,
                         anyBusy = activeJob != null,
+                        loadCover = offlineLibrary::loadDuCoverBitmap,
                         onOpen = { record?.let { openImportedById(it.bookId) } },
                         onImport = {
                             startImport(editionKey, "Fetching ${course.title}…") { onProgress ->
@@ -511,6 +599,7 @@ internal fun CataloguesScreen(
                     val isBusy = activeKey == editionKey
                     SlowChineseEpisodeRow(
                         episode = episode,
+                        hasSentenceSync = episode.path in slowSyncedPaths,
                         importedRecord = record,
                         busy = isBusy,
                         anyBusy = activeJob != null,
@@ -550,8 +639,28 @@ internal fun CataloguesScreen(
                         onToggleSelected = { checked ->
                             selectedDuruIds = if (checked) selectedDuruIds + entry.id else selectedDuruIds - entry.id
                         },
+                        estimate = duruEstimates[entry.id],
+                        estimating = estimatingDuruId == entry.id,
                         busy = isBusy,
-                        anyBusy = activeJob != null,
+                        anyBusy = activeJob != null || estimatingDuruId != null,
+                        onEstimate = {
+                            if (estimatingDuruId == null && activeJob == null) {
+                                estimatingDuruId = entry.id
+                                statusMessage = null
+                                scope.launch {
+                                    try {
+                                        duruEstimates[entry.id] = offlineLibrary.estimateDuruCoverage(entry)
+                                    } catch (cancelled: CancellationException) {
+                                        throw cancelled
+                                    } catch (err: Exception) {
+                                        statusMessage = err.localizedMessage ?: "Could not estimate coverage."
+                                        statusFailed = true
+                                    } finally {
+                                        estimatingDuruId = null
+                                    }
+                                }
+                            }
+                        },
                         onOpen = { importedBookId?.let(::openImportedById) },
                         onImport = {
                             startImport(editionKey, "Downloading ${entry.title}…") { onProgress ->
@@ -584,10 +693,15 @@ private fun DuChineseCourseRow(
     importedRecord: CatalogueEditionRecord?,
     busy: Boolean,
     anyBusy: Boolean,
+    loadCover: suspend (String) -> android.graphics.Bitmap?,
     onOpen: () -> Unit,
     onImport: () -> Unit,
 ) {
     val p = LocalYedu.current
+    val coverUrl = course.imageUrl?.takeIf { it.isNotBlank() }
+    val coverBitmap by produceState<ImageBitmap?>(null, coverUrl) {
+        value = if (coverUrl != null) loadCover(coverUrl)?.asImageBitmap() else null
+    }
     val meta = buildList {
         add(course.level.label)
         add(course.groupLabel)
@@ -602,12 +716,43 @@ private fun DuChineseCourseRow(
             .background(p.mantle)
             .border(1.dp, p.border.copy(alpha = 0.5f), RoundedCornerShape(12.dp))
             .padding(14.dp),
-        verticalArrangement = Arrangement.spacedBy(6.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        Text(course.title, style = MaterialTheme.typography.titleMedium)
-        Text(meta, color = p.muted, style = MaterialTheme.typography.bodySmall)
-        if (course.description.isNotBlank()) {
-            Text(course.description, color = p.muted, style = MaterialTheme.typography.bodySmall, maxLines = 3)
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.Top) {
+            if (coverUrl != null) {
+                Box(
+                    Modifier
+                        .width(56.dp)
+                        .height(74.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(p.surface)
+                        .border(1.dp, p.border.copy(alpha = 0.5f), RoundedCornerShape(8.dp)),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    val bmp = coverBitmap
+                    if (bmp != null) {
+                        Image(
+                            bitmap = bmp,
+                            contentDescription = course.title,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                    } else {
+                        Text(
+                            course.title.take(2),
+                            color = p.muted,
+                            style = MaterialTheme.typography.labelSmall,
+                        )
+                    }
+                }
+            }
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(course.title, style = MaterialTheme.typography.titleMedium)
+                Text(meta, color = p.muted, style = MaterialTheme.typography.bodySmall)
+                if (course.description.isNotBlank()) {
+                    Text(course.description, color = p.muted, style = MaterialTheme.typography.bodySmall, maxLines = 3)
+                }
+            }
         }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             if (importedRecord != null) {
@@ -627,6 +772,7 @@ private fun DuChineseCourseRow(
 @Composable
 private fun SlowChineseEpisodeRow(
     episode: SlowChineseEpisodeEntry,
+    hasSentenceSync: Boolean,
     importedRecord: CatalogueEditionRecord?,
     busy: Boolean,
     anyBusy: Boolean,
@@ -645,7 +791,24 @@ private fun SlowChineseEpisodeRow(
             .padding(14.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        Text(episode.title, style = MaterialTheme.typography.titleMedium)
+        Row(
+            Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Text(episode.title, style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
+            if (hasSentenceSync) {
+                Box(
+                    Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(p.teal.copy(alpha = 0.16f))
+                        .border(1.dp, p.teal.copy(alpha = 0.45f), RoundedCornerShape(8.dp))
+                        .padding(horizontal = 8.dp, vertical = 3.dp),
+                ) {
+                    Text("Sentence sync", color = p.tealText, style = MaterialTheme.typography.labelSmall)
+                }
+            }
+        }
         if (category.isNotBlank()) {
             Text(category, color = p.muted, style = MaterialTheme.typography.bodySmall)
         }
@@ -670,8 +833,11 @@ private fun DuruEditionRow(
     isImported: Boolean,
     selected: Boolean,
     onToggleSelected: (Boolean) -> Unit,
+    estimate: DuruCoverageEstimate?,
+    estimating: Boolean,
     busy: Boolean,
     anyBusy: Boolean,
+    onEstimate: () -> Unit,
     onOpen: () -> Unit,
     onImport: () -> Unit,
 ) {
@@ -707,12 +873,23 @@ private fun DuruEditionRow(
         if (entry.credits.isNotBlank()) {
             Text(entry.credits, color = p.muted, style = MaterialTheme.typography.bodySmall, maxLines = 2)
         }
+        if (estimate != null) {
+            val (bandLabel, _) = difficultyBandForCoverage(estimate.coveragePercent)
+            Text(
+                "${"%.1f%%".format(estimate.coveragePercent)} known · $bandLabel · ${formatCount(estimate.totalCharacters.toInt())} syllables · ${formatCount(estimate.unknownUniqueWords)} unknown words",
+                color = p.tealText,
+                style = MaterialTheme.typography.labelMedium,
+            )
+        }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             if (isImported) {
                 Button(enabled = !anyBusy, onClick = onOpen) { Text("Open book") }
             } else {
                 Button(enabled = !anyBusy, onClick = onImport) {
                     Text(if (busy) "Downloading…" else "Download")
+                }
+                OutlinedButton(enabled = !anyBusy, onClick = onEstimate) {
+                    Text(if (estimating) "Estimating…" else if (estimate != null) "Re-estimate" else "Estimate coverage")
                 }
             }
         }

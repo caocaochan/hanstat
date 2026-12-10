@@ -2154,7 +2154,18 @@ class ReaderNativeTest {
             assertEquals(nordPalette.text, headwordStyled.spanStyles[1].item.color)
 
             val freqDicts = listOf(
-                InstalledDictionary("subtlex", "SUBTLEX", "", "", "zh", true, 0, 0, 1000, 4),
+                InstalledDictionary(
+                    id = "subtlex",
+                    title = "SUBTLEX",
+                    revision = "",
+                    author = "",
+                    sourceLanguage = "zh",
+                    enabled = true,
+                    position = 0,
+                    termCount = 0,
+                    freqCount = 1000,
+                    maxLen = 4,
+                ),
             )
             val g1 = DictionaryLookupGroup("过", emptyList(), 1, listOf("guō"), listOf(DictionaryFreqBadge("SUBTLEX", "5000", 5000)), emptyList())
             val g2 = DictionaryLookupGroup("过", emptyList(), 1, listOf("guò"), listOf(DictionaryFreqBadge("SUBTLEX", "42", 42)), emptyList())
@@ -3445,6 +3456,346 @@ class ReaderNativeTest {
             assertFalse(jjwxcStore.lastIncludeNotes())
         } finally {
             baseContext.deleteSharedPreferences(jjwxcPrefsName)
+            tempRoot.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun batchHMascotFirefliesDragReaderCheerAndContinuousVoiceSliders() {
+        val baseContext = InstrumentationRegistry.getInstrumentation().targetContext
+        val suffix = UUID.randomUUID().toString().replace("-", "").take(10)
+        val readerPrefsName = "reader_batchh_$suffix"
+        val audioPrefsName = "audio_batchh_$suffix"
+        val isolated = object : android.content.ContextWrapper(baseContext) {
+            override fun getApplicationContext(): android.content.Context = this
+            override fun getSharedPreferences(name: String?, mode: Int): android.content.SharedPreferences = when (name) {
+                "reader" -> baseContext.getSharedPreferences(readerPrefsName, mode)
+                "read_aloud" -> baseContext.getSharedPreferences(audioPrefsName, mode)
+                else -> super.getSharedPreferences(name, mode)
+            }
+        }
+        try {
+            // 1. Night fireflies math stays bounded and animates over time
+            val f0a = computeFireflySample(0, 0.0)
+            val f0b = computeFireflySample(0, 2.5)
+            assertTrue(f0a.normX in 0f..1f && f0a.normY in 0f..1f && f0a.alpha in 0f..1f)
+            assertTrue(f0a.normX != f0b.normX || f0a.normY != f0b.normY)
+
+            // 2. Mascot custom Home drag position & inReader persistence
+            val initial = MascotPrefs.load(isolated)
+            assertTrue(initial.inReader)
+            assertFalse(initial.hasCustomPosition)
+            MascotPrefs.savePosition(isolated, -84.5f, -120f)
+            isolated.getSharedPreferences("reader", android.content.Context.MODE_PRIVATE)
+                .edit().putBoolean("mascot_in_reader", false).apply()
+            val moved = MascotPrefs.load(isolated)
+            assertTrue(moved.hasCustomPosition)
+            assertEquals(-84.5f, moved.offsetXDp, 0.01f)
+            assertEquals(-120f, moved.offsetYDp, 0.01f)
+            assertFalse(moved.inReader)
+
+            // 3. Continuous speed (0.50-2.00x) & wide Azure rate (-50%..+100%)
+            val audioStore = BookAudioStore(isolated)
+            audioStore.saveConfig(
+                ReadAloudConfig(
+                    playbackSpeed = 1.35f,
+                    playbackSpeedKo = 0.85f,
+                    azureRate = -45,
+                    azureRateKo = 75,
+                ),
+            )
+            val loaded = audioStore.loadConfig()
+            assertEquals(1.35f, loaded.playbackSpeed, 0.001f)
+            assertEquals(0.85f, loaded.playbackSpeedKo, 0.001f)
+            assertEquals(-45, loaded.rateFor(BookLanguage.Simplified))
+            assertEquals(75, loaded.rateFor(BookLanguage.Korean))
+        } finally {
+            baseContext.deleteSharedPreferences(readerPrefsName)
+            baseContext.deleteSharedPreferences(audioPrefsName)
+        }
+    }
+
+    @Test
+    fun batchIDictUpdatesLibraryFiltersAndFvarWeights() {
+        val baseContext = InstrumentationRegistry.getInstrumentation().targetContext
+        val suffix = UUID.randomUUID().toString().replace("-", "").take(10)
+        val tempRoot = File(baseContext.cacheDir, "batchi_test_$suffix").apply { mkdirs() }
+        val libPrefsName = "lib_batchi_$suffix"
+        val isolated = object : android.content.ContextWrapper(baseContext) {
+            override fun getFilesDir(): File = tempRoot
+            override fun getSharedPreferences(name: String?, mode: Int): android.content.SharedPreferences =
+                if (name == "library_prefs") baseContext.getSharedPreferences(libPrefsName, mode)
+                else super.getSharedPreferences(name, mode)
+        }
+        try {
+            // 1. Dictionary revision natural comparison
+            assertTrue(isDictionaryRevisionNewer("2026.04.09", "2026.04.10"))
+            assertTrue(isDictionaryRevisionNewer("v2.2", "v2.10"))
+            assertFalse(isDictionaryRevisionNewer("2026.04.10", "2026.04.10"))
+            assertFalse(isDictionaryRevisionNewer("2026.04.10", "2026.04.09"))
+            assertFalse(isDictionaryRevisionNewer("2026.04.10", ""))
+
+            // 2. Sort direction + custom column rename & reorder persistence
+            val meta = LibraryMetadataStore(isolated)
+            meta.saveSort(ShelfSort.Title, ascending = false)
+            assertEquals(ShelfSort.Title, meta.loadPreferences().sort)
+            assertFalse(meta.loadPreferences().sortAscending)
+            meta.saveSortAscending(true)
+            assertTrue(meta.loadPreferences().sortAscending)
+
+            var cols = meta.addColumn("Author", CustomColumnType.Text)
+            cols = meta.addColumn("Mood", CustomColumnType.Text)
+            cols = meta.addColumn("Score", CustomColumnType.Rating)
+            assertEquals(listOf("Author", "Mood", "Score"), cols.columns.map { it.name })
+            val moodId = cols.columns[1].id
+            cols = meta.renameColumn(moodId, "Vibe")
+            assertEquals(listOf("Author", "Vibe", "Score"), cols.columns.map { it.name })
+            // Duplicate rename rejected
+            cols = meta.renameColumn(moodId, "author")
+            assertEquals(listOf("Author", "Vibe", "Score"), cols.columns.map { it.name })
+            // Reorder up
+            cols = meta.moveColumn(moodId, -1)
+            assertEquals(listOf("Vibe", "Author", "Score"), meta.loadCustomColumns().columns.map { it.name })
+            // Reorder down twice
+            cols = meta.moveColumn(moodId, 1)
+            cols = meta.moveColumn(moodId, 1)
+            assertEquals(listOf("Author", "Score", "Vibe"), meta.loadCustomColumns().columns.map { it.name })
+
+            // 3. ShelfFilter status/coverage filters & asc/desc sort
+            val sampleBooks = listOf(
+                LibraryBook("b1", "Alpha", "", BookLanguage.Simplified, "EPUB", "a", Mocha.accent, "", 0, "97%", listOf(ReaderChapter("C1", listOf("一")))),
+                LibraryBook("b2", "Beta", "", BookLanguage.Simplified, "EPUB", "b", Mocha.accent, "", 45, "92%", listOf(ReaderChapter("C1", listOf("一")))),
+                LibraryBook("b3", "Gamma", "", BookLanguage.Simplified, "EPUB", "c", Mocha.accent, "", 100, "84%", listOf(ReaderChapter("C1", listOf("一")))),
+            )
+            val ascTitles = ShelfFilter(
+                sampleBooks, ShelfSort.Title, sortAscending = true, query = "", language = null,
+                statusFilter = ShelfStatusFilter.All, coverageFilter = ShelfCoverageFilter.All,
+                series = emptyMap(), summaries = emptyMap(), bookSeconds = emptyMap(), customColumns = CustomColumnsState(),
+            ).apply().map { it.title }
+            assertEquals(listOf("Alpha", "Beta", "Gamma"), ascTitles)
+            val descTitles = ShelfFilter(
+                sampleBooks, ShelfSort.Title, sortAscending = false, query = "", language = null,
+                statusFilter = ShelfStatusFilter.All, coverageFilter = ShelfCoverageFilter.All,
+                series = emptyMap(), summaries = emptyMap(), bookSeconds = emptyMap(), customColumns = CustomColumnsState(),
+            ).apply().map { it.title }
+            assertEquals(listOf("Gamma", "Beta", "Alpha"), descTitles)
+            val readingOnly = ShelfFilter(
+                sampleBooks, ShelfSort.Recent, sortAscending = false, query = "", language = null,
+                statusFilter = ShelfStatusFilter.Reading, coverageFilter = ShelfCoverageFilter.All,
+                series = emptyMap(), summaries = emptyMap(), bookSeconds = emptyMap(), customColumns = CustomColumnsState(),
+            ).apply().map { it.id }
+            assertEquals(listOf("b2"), readingOnly)
+            val highCov = ShelfFilter(
+                sampleBooks, ShelfSort.Recent, sortAscending = false, query = "", language = null,
+                statusFilter = ShelfStatusFilter.All, coverageFilter = ShelfCoverageFilter.High,
+                series = emptyMap(), summaries = emptyMap(), bookSeconds = emptyMap(), customColumns = CustomColumnsState(),
+            ).apply().map { it.id }
+            assertEquals(listOf("b1"), highCov)
+
+            // 4. ChosenFont namedWeights JSON round-trip + upright fvar weight selection
+            val varFont = ChosenFont(
+                family = "TestVar",
+                faces = listOf(
+                    io.github.caocaochan.hanstat.readerbridge.FontFaceInfo(
+                        path = "/tmp/var.ttf",
+                        index = 0u,
+                        weight = 400u,
+                        italic = false,
+                        axisMin = 200u,
+                        axisMax = 900u,
+                        namedWeights = listOf(300u, 400u, 500u, 700u),
+                    ),
+                ),
+            )
+            val roundTripped = ChosenFont.fromJson(varFont.toJson())!!
+            assertEquals(listOf(300, 400, 500, 700), availableBodyWeights(roundTripped.faces))
+            val singleWeight = listOf(
+                io.github.caocaochan.hanstat.readerbridge.FontFaceInfo(
+                    path = "/tmp/static.ttf",
+                    index = 0u,
+                    weight = 400u,
+                    italic = false,
+                    axisMin = 0u,
+                    axisMax = 0u,
+                    namedWeights = emptyList(),
+                ),
+            )
+            assertEquals(listOf(400), availableBodyWeights(singleWeight))
+        } finally {
+            tempRoot.deleteRecursively()
+            baseContext.deleteSharedPreferences(libPrefsName)
+        }
+    }
+
+    @Test
+    fun batchJBookAnalysisOverviewAndCataloguePolish() {
+        val baseContext = InstrumentationRegistry.getInstrumentation().targetContext
+        val suffix = UUID.randomUUID().toString().replace("-", "").take(10)
+        val catPrefsName = "cat_batchj_$suffix"
+        val isolated = object : android.content.ContextWrapper(baseContext) {
+            override fun getApplicationContext(): android.content.Context = this
+            override fun getSharedPreferences(name: String?, mode: Int): android.content.SharedPreferences =
+                if (name == "catalogue_prefs") baseContext.getSharedPreferences(catPrefsName, mode)
+                else super.getSharedPreferences(name, mode)
+        }
+        try {
+            // 1. Projected coverage when excluding likely names & difficulty explanations
+            val proj = projectedCoverageExcludingNames(totalWords = 1000L, knownOccurrences = 900L, excludedNameOccurrences = 50L)
+            assertEquals(94.7368f, proj, 0.05f)
+            val explain = difficultyExplanation(
+                bandIdx = 3,
+                milestones = listOf(
+                    io.github.caocaochan.hanstat.readerbridge.CoverageMilestone(80u, 0u, true),
+                    io.github.caocaochan.hanstat.readerbridge.CoverageMilestone(90u, 1u, false),
+                ),
+            )
+            assertTrue(explain.contains("Challenging"))
+            assertTrue(explain.contains("1 more frequent word to reach 90%"))
+
+            // 2. Slow Chinese synced paths bundled via Rust
+            val synced = io.github.caocaochan.hanstat.readerbridge.slowChineseSyncedPaths()
+            assertTrue("expected bundled Slow Chinese timing paths", synced.isNotEmpty())
+            assertTrue(synced.all { it.endsWith(".html") })
+
+            // 3. Persistent multi-level catalogue prefs round-trip
+            val store = CataloguesStore(isolated, accountPrefsName = "du_acc_batchj_$suffix")
+            val saved = CataloguePrefs(
+                source = "Duru",
+                duLevels = setOf("Intermediate", "Upper intermediate"),
+                duKind = "Stories",
+                duSort = "Newest",
+                duHideImported = true,
+                duTraditional = true,
+                duTranslations = true,
+                duIncludeAudio = false,
+                slowIncludeAudio = false,
+                duruTier = 3,
+                duruHideImported = true,
+            )
+            store.savePrefs(saved)
+            val reloaded = store.loadPrefs()
+            assertEquals(saved, reloaded)
+        } finally {
+            baseContext.deleteSharedPreferences(catPrefsName)
+            baseContext.deleteSharedPreferences("du_acc_batchj_$suffix")
+        }
+    }
+
+    @Test
+    fun batchKAudioIpaSessionSplitAndAudiobookExport() {
+        val baseContext = InstrumentationRegistry.getInstrumentation().targetContext
+        val suffix = UUID.randomUUID().toString().replace("-", "").take(10)
+        val tempRoot = File(baseContext.cacheDir, "batchk_test_$suffix").apply { mkdirs() }
+        val dbName = "stats_batchk_$suffix.db"
+        try {
+            // 1. Live reading session split across day_start_hour = 4
+            val utc = java.time.ZoneOffset.UTC
+            val startMs = java.time.ZonedDateTime.of(2026, 12, 10, 3, 40, 0, 0, utc).toInstant().toEpochMilli()
+            val endMs = java.time.ZonedDateTime.of(2026, 12, 10, 4, 20, 0, 0, utc).toInstant().toEpochMilli()
+            val rawSession = ReadingSessionRecord(
+                id = "sess-split-1",
+                bookId = "book-1",
+                bookTitle = "Night Ferry",
+                korean = false,
+                dayEpoch = java.time.LocalDate.of(2026, 12, 9).toEpochDay(),
+                startedMs = startMs,
+                endedMs = endMs,
+                seconds = 2400,
+                chars = 4000,
+                pageTurns = 20,
+                listenSeconds = 600,
+                listenChars = 1000,
+                audioSeconds = 600.0,
+                audioChars = 1000,
+            )
+            val slices = splitSessionAcrossDayBoundary(rawSession, dayStartHour = 4, zone = utc)
+            assertEquals(2, slices.size)
+            assertEquals(java.time.LocalDate.of(2026, 12, 9).toEpochDay(), slices[0].dayEpoch)
+            assertEquals(java.time.LocalDate.of(2026, 12, 10).toEpochDay(), slices[1].dayEpoch)
+            assertEquals(2400, slices.sumOf { it.seconds })
+            assertEquals(4000, slices.sumOf { it.chars })
+            assertEquals(20, slices.sumOf { it.pageTurns })
+            assertEquals(600, slices.sumOf { it.listenSeconds })
+            assertEquals(1000, slices.sumOf { it.audioChars })
+
+            val stats = ReadingStatsStore(baseContext, name = dbName)
+            try {
+                stats.upsertSessionSplit(rawSession, dayStartHour = 4, zone = utc)
+                assertEquals(2, stats.allSessions().size)
+                // Idempotent re-upsert updates the same 2 rows without duplicating
+                stats.upsertSessionSplit(rawSession.copy(chars = 4200), dayStartHour = 4, zone = utc)
+                val all = stats.allSessions()
+                assertEquals(2, all.size)
+                assertEquals(4200, all.sumOf { it.chars })
+            } finally {
+                stats.close()
+                baseContext.deleteDatabase(dbName)
+            }
+
+            // 2. Korean IPA pronunciation fallback in {reading} and {ipa} templates
+            val koGroup = DictionaryLookupGroup(
+                term = "국물",
+                matchedLength = 2,
+                readings = emptyList(),
+                freqs = emptyList(),
+                senses = listOf(DictionarySense("d1", "KRDICT", "", "", listOf("broth"), 100)),
+                pronunciations = listOf("kuŋmuɭ"),
+            )
+            val ctx = AnkiCardContext(word = "국물", korean = true, bookTitle = "Test", group = koGroup)
+            assertEquals("kuŋmuɭ", fillAnkiTemplate("{reading}", ctx))
+            assertEquals("kuŋmuɭ", fillAnkiTemplate("{ipa}", ctx))
+
+            // 3. Pure-Rust MP3 clip slicing & chaptered audiobook + SRT/VTT export via UniFFI
+            fun makeTestMp3(frames: Int): ByteArray {
+                val out = ByteArray(frames * 417)
+                for (i in 0 until frames) {
+                    val off = i * 417
+                    out[off] = 0xFF.toByte()
+                    out[off + 1] = 0xFB.toByte()
+                    out[off + 2] = 0x90.toByte()
+                    out[off + 3] = 0xC0.toByte()
+                }
+                return out
+            }
+            val srcMp3 = File(tempRoot, "chapter.mp3").apply { writeBytes(makeTestMp3(40)) }
+            val clipMp3 = File(tempRoot, "clip.mp3")
+            assertTrue(
+                io.github.caocaochan.hanstat.readerbridge.extractMp3Clip(
+                    srcMp3.absolutePath, 200uL, 700uL, clipMp3.absolutePath,
+                ),
+            )
+            assertTrue(clipMp3.isFile && clipMp3.length() > 417L * 10)
+
+            val txtBook = File(tempRoot, "ferry.txt").apply {
+                writeText("第一章 渡口\n江面起雾了。小船靠岸。\n", Charsets.UTF_8)
+            }
+            val audioDir = File(tempRoot, "audio").apply { mkdirs() }
+            recordAzureProfile(audioDir.absolutePath, "zh-CN-XiaoxiaoNeural", 0, true)
+            ReaderBook.open(txtBook.absolutePath, TextEncoding.UTF8, TextLanguage.CHINESE).use { reader ->
+                val sents = chapterSpokenSentences(reader, 0u, null, null)
+                assertEquals(3, sents.size)
+                for (s in sents) {
+                    File(audioDir, azureClipFilename("zh-CN-XiaoxiaoNeural", 0, s.text)).writeBytes(makeTestMp3(15))
+                }
+                val outMp3 = File(tempRoot, "out.mp3")
+                val outSrt = File(tempRoot, "out.srt")
+                val outVtt = File(tempRoot, "out.vtt")
+                val exp = io.github.caocaochan.hanstat.readerbridge.exportAudiobookMp3(
+                    book = reader,
+                    title = "渡口物语",
+                    audioDir = audioDir.absolutePath,
+                    preferredProfileId = null,
+                    destMp3Path = outMp3.absolutePath,
+                    destSrtPath = outSrt.absolutePath,
+                    destVttPath = outVtt.absolutePath,
+                )
+                assertEquals(1u, exp.chapters)
+                assertEquals(3u, exp.cues)
+                assertTrue(outMp3.isFile && outMp3.readBytes().copyOfRange(0, 3).contentEquals("ID3".toByteArray()))
+                assertTrue(outSrt.readText(Charsets.UTF_8).contains("江面起雾了。"))
+                assertTrue(outVtt.readText(Charsets.UTF_8).startsWith("WEBVTT\n\n"))
+            }
+        } finally {
             tempRoot.deleteRecursively()
         }
     }

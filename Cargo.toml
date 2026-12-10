@@ -1,6 +1,6 @@
 [package]
 name = "hanstat"
-version = "2026.1210.5"
+version = "2026.1210.6"
 edition = "2024"
 description = "Reading and vocabulary analysis for Chinese and Korean EPUB and TXT files"
 license = "MIT OR Apache-2.0"
@@ -128,5 +128,17 @@ debug = "line-tables-only"
 # The perceptron decoder is unusably slow unoptimised; keep deps fast in dev builds,
 # and strip dependency debuginfo to cut .rlib/.pdb size and link time.
 [profile.dev.package."*"]
+opt-level = 3
+debug = 0
+
+# Fast local Android debug native builds: skip ThinLTO and keep incremental codegen
+# while keeping dependencies at opt-level 3 so reader/dictionary performance stays snappy.
+[profile.android-dev]
+inherits = "dev"
+opt-level = 2
+debug = 0
+incremental = true
+
+[profile.android-dev.package."*"]
 opt-level = 3
 debug = 0

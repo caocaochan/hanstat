@@ -87,10 +87,17 @@ internal data class ChosenFont(val family: String, val faces: List<FontFaceInfo>
         "faces",
         JSONArray().apply {
             for (f in faces) {
-                put(
-                    JSONObject().put("path", f.path).put("index", f.index.toInt()).put("weight", f.weight.toInt())
-                        .put("italic", f.italic).put("axisMin", f.axisMin.toInt()).put("axisMax", f.axisMax.toInt()),
-                )
+                val obj = JSONObject()
+                    .put("path", f.path)
+                    .put("index", f.index.toInt())
+                    .put("weight", f.weight.toInt())
+                    .put("italic", f.italic)
+                    .put("axisMin", f.axisMin.toInt())
+                    .put("axisMax", f.axisMax.toInt())
+                if (f.namedWeights.isNotEmpty()) {
+                    obj.put("namedWeights", JSONArray(f.namedWeights.map { it.toInt() }))
+                }
+                put(obj)
             }
         },
     )
@@ -102,14 +109,57 @@ internal data class ChosenFont(val family: String, val faces: List<FontFaceInfo>
                 o.getString("family"),
                 (0 until faces.length()).map {
                     val f = faces.getJSONObject(it)
+                    val namedArr = f.optJSONArray("namedWeights")
+                    val namedWeights = buildList {
+                        if (namedArr != null) {
+                            for (i in 0 until namedArr.length()) {
+                                val w = namedArr.optInt(i, 0)
+                                if (w in 1..1000) add(w.toUShort())
+                            }
+                        }
+                    }
                     FontFaceInfo(
-                        f.getString("path"), f.getInt("index").toUInt(), f.getInt("weight").toUShort(),
-                        f.getBoolean("italic"), f.optInt("axisMin").toUShort(), f.optInt("axisMax").toUShort(),
+                        f.getString("path"),
+                        f.getInt("index").toUInt(),
+                        f.getInt("weight").toUShort(),
+                        f.getBoolean("italic"),
+                        f.optInt("axisMin").toUShort(),
+                        f.optInt("axisMax").toUShort(),
+                        namedWeights,
                     )
                 },
             )
         }.getOrNull()
     }
+}
+
+internal fun availableBodyWeights(faces: List<FontFaceInfo>): List<Int> {
+    if (faces.isEmpty()) return emptyList()
+    val upright = faces.filterNot { it.italic }.ifEmpty { faces }
+    val named = upright.flatMap { it.namedWeights }.map { it.toInt() }.distinct().sorted()
+    if (named.isNotEmpty()) return named
+    val varFace = upright.firstOrNull { it.axisMax > it.axisMin }
+    if (varFace != null) {
+        val steps = listOf(300, 350, 400, 450, 500, 600)
+            .filter { it in varFace.axisMin.toInt()..varFace.axisMax.toInt() }
+        if (steps.isNotEmpty()) return steps
+    }
+    return upright.map { it.weight.toInt() }.filter { it > 0 }.distinct().sorted()
+}
+
+internal fun weightDisplayName(weight: Int): String = when (weight) {
+    100 -> "Thin (100)"
+    200 -> "ExtraLight (200)"
+    300 -> "Light (300)"
+    350 -> "350"
+    400 -> "Regular (400)"
+    450 -> "450"
+    500 -> "Medium (500)"
+    600 -> "SemiBold (600)"
+    700 -> "Bold (700)"
+    800 -> "ExtraBold (800)"
+    900 -> "Black (900)"
+    else -> weight.toString()
 }
 
 /**
@@ -552,38 +602,37 @@ internal fun ReaderFontPanel(
     }
     Text(slotDesc, color = p.muted, style = MaterialTheme.typography.bodySmall)
 
-    // Per-family body weight selector when the chosen family has variable wght or multiple static weights.
+    // Per-family body weight selector driven by upright fvar named instances or static OS/2 weights.
     if (chosen != null) {
-        val upright = chosen.faces.filterNot { it.italic }.ifEmpty { chosen.faces }
-        val varFace = upright.firstOrNull { it.axisMax > it.axisMin }
-        val staticWeights = upright.map { it.weight.toInt() }.distinct().sorted()
-        val weightOptions = when {
-            varFace != null -> listOf(300, 350, 400, 450, 500, 600).filter { it in varFace.axisMin.toInt()..varFace.axisMax.toInt() }
-            staticWeights.size >= 2 -> staticWeights
-            else -> emptyList()
-        }
+        val liveFaces = families?.firstOrNull { it.name.equals(chosen.family, ignoreCase = true) }?.info?.faces
+            ?: chosen.faces
+        val weightOptions = availableBodyWeights(liveFaces)
         if (weightOptions.size >= 2) {
-            val currentWeight = ReaderTypefaces.bodyWeight(chosen.family).takeIf { it > 0 } ?: 400
-            Text("Body weight · ${chosen.family} ($currentWeight)", style = MaterialTheme.typography.labelLarge)
+            val savedWeight = ReaderTypefaces.bodyWeight(chosen.family).takeIf { it > 0 } ?: 400
+            val currentWeight = if (savedWeight in weightOptions) {
+                savedWeight
+            } else {
+                weightOptions.minByOrNull { kotlin.math.abs(it - savedWeight) } ?: savedWeight
+            }
+            Text(
+                "Body weight · ${chosen.family} (${weightDisplayName(currentWeight)})",
+                style = MaterialTheme.typography.labelLarge,
+            )
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 for (w in weightOptions) {
-                    val label = when (w) {
-                        300 -> "Light (300)"
-                        350 -> "350"
-                        400 -> "Regular (400)"
-                        450 -> "450"
-                        500 -> "Medium (500)"
-                        600 -> "SemiBold (600)"
-                        700 -> "Bold (700)"
-                        else -> w.toString()
-                    }
                     FilterChip(
                         selected = currentWeight == w,
                         onClick = { ReaderTypefaces.setBodyWeight(context, chosen.family, w) },
-                        label = { Text(label) },
+                        label = { Text(weightDisplayName(w)) },
                     )
                 }
             }
+        } else if (weightOptions.size == 1) {
+            Text(
+                "Body weight · ${chosen.family}: ${weightDisplayName(weightOptions.first())} (only weight)",
+                color = p.muted,
+                style = MaterialTheme.typography.bodySmall,
+            )
         }
     }
 

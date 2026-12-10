@@ -2,11 +2,18 @@ package io.github.caocaochan.hanstat
 
 import android.content.Context
 import android.graphics.BitmapFactory
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
@@ -16,6 +23,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -24,13 +32,18 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -40,6 +53,7 @@ import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import java.time.LocalTime
 import kotlin.math.PI
+import kotlin.math.cos
 import kotlin.math.roundToInt
 import kotlin.math.sin
 
@@ -141,7 +155,12 @@ internal data class MascotPrefs(
     val nightStart: Int,
     val nightEnd: Int,
     val scaleStep: Int = MASCOT_SCALE_DEFAULT,
+    val inReader: Boolean = true,
+    val offsetXDp: Float = 0f,
+    val offsetYDp: Float = 0f,
 ) {
+    val hasCustomPosition: Boolean get() = offsetXDp != 0f || offsetYDp != 0f
+
     companion object {
         fun load(context: Context): MascotPrefs {
             val p = context.getSharedPreferences("reader", Context.MODE_PRIVATE)
@@ -152,8 +171,52 @@ internal data class MascotPrefs(
                 nightStart = p.getInt("mascot_night", 18 * 60).coerceIn(0, DAY_MINUTES - 1),
                 nightEnd = p.getInt("mascot_night_end", 6 * 60).coerceIn(0, DAY_MINUTES - 1),
                 scaleStep = p.getInt("mascot_scale", MASCOT_SCALE_DEFAULT).coerceIn(MASCOT_SCALE_MIN, MASCOT_SCALE_MAX),
+                inReader = p.getBoolean("mascot_in_reader", true),
+                offsetXDp = p.getFloat("mascot_offset_x", 0f).coerceIn(-360f, 40f),
+                offsetYDp = p.getFloat("mascot_offset_y", 0f).coerceIn(-560f, 40f),
             )
         }
+
+        fun savePosition(context: Context, offsetXDp: Float, offsetYDp: Float) {
+            context.getSharedPreferences("reader", Context.MODE_PRIVATE).edit()
+                .putFloat("mascot_offset_x", offsetXDp.coerceIn(-360f, 40f))
+                .putFloat("mascot_offset_y", offsetYDp.coerceIn(-560f, 40f))
+                .apply()
+        }
+    }
+}
+
+internal data class FireflySample(val normX: Float, val normY: Float, val alpha: Float, val radiusFactor: Float)
+
+/** Computes deterministic organic night-firefly positions & glow alpha in 0..1 around the mascot. */
+internal fun computeFireflySample(index: Int, tSeconds: Double): FireflySample {
+    val phase = index * 1.37
+    val speedX = 0.42 + (index % 3) * 0.14
+    val speedY = 0.55 + (index % 2) * 0.19
+    val baseX = when (index % 6) {
+        0 -> 0.14f; 1 -> 0.86f; 2 -> 0.22f; 3 -> 0.78f; 4 -> 0.48f; else -> 0.62f
+    }
+    val baseY = when (index % 6) {
+        0 -> 0.24f; 1 -> 0.30f; 2 -> 0.68f; 3 -> 0.62f; 4 -> 0.14f; else -> 0.46f
+    }
+    val nx = (baseX + 0.11f * sin(tSeconds * speedX + phase).toFloat()).coerceIn(0.04f, 0.96f)
+    val ny = (baseY + 0.10f * cos(tSeconds * speedY + phase * 1.3).toFloat()).coerceIn(0.05f, 0.92f)
+    val pulse = (0.35f + 0.65f * ((sin(tSeconds * (1.7 + index * 0.31) + phase) + 1.0) * 0.5).toFloat()).coerceIn(0.15f, 1f)
+    val radius = 0.8f + (index % 3) * 0.25f
+    return FireflySample(nx, ny, pulse, radius)
+}
+
+private fun DrawScope.drawNightFireflies(tSeconds: Double) {
+    val glowColor = Color(0xFFF9E2AF)
+    val coreColor = Color(0xFFFFF8DC)
+    val baseR = (size.minDimension * 0.022f).coerceIn(1.8.dp.toPx(), 4.5.dp.toPx())
+    for (i in 0 until 6) {
+        val f = computeFireflySample(i, tSeconds)
+        val c = Offset(f.normX * size.width, f.normY * size.height)
+        val r = baseR * f.radiusFactor
+        drawCircle(glowColor.copy(alpha = f.alpha * 0.28f), radius = r * 2.6f, center = c)
+        drawCircle(glowColor.copy(alpha = f.alpha * 0.55f), radius = r * 1.4f, center = c)
+        drawCircle(coreColor.copy(alpha = f.alpha), radius = r * 0.65f, center = c)
     }
 }
 
@@ -327,7 +390,34 @@ internal fun MascotOnHome(modifier: Modifier = Modifier) {
         val t = (now - turned) / 1e9
         if (talking == null && turned != 0L && t < 0.8) Triple(r, f, (sin(t / 0.8 * PI) * 3).roundToInt()) else Triple(r, f, u)
     }
-    Column(modifier, horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(2.dp)) {
+    val density = LocalDensity.current
+    var dragOffsetX by remember { mutableFloatStateOf(prefs.offsetXDp) }
+    var dragOffsetY by remember { mutableFloatStateOf(prefs.offsetYDp) }
+    LaunchedEffect(prefs.offsetXDp, prefs.offsetYDp) {
+        dragOffsetX = prefs.offsetXDp
+        dragOffsetY = prefs.offsetYDp
+    }
+    Column(
+        modifier
+            .offset {
+                IntOffset(
+                    with(density) { dragOffsetX.dp.roundToPx() },
+                    with(density) { dragOffsetY.dp.roundToPx() },
+                )
+            }
+            .pointerInput(Unit) {
+                detectDragGestures(
+                    onDragEnd = { MascotPrefs.savePosition(context, dragOffsetX, dragOffsetY) },
+                    onDragCancel = { MascotPrefs.savePosition(context, dragOffsetX, dragOffsetY) },
+                ) { change, dragAmount ->
+                    change.consume()
+                    dragOffsetX = (dragOffsetX + with(density) { dragAmount.x.toDp().value }).coerceIn(-360f, 40f)
+                    dragOffsetY = (dragOffsetY + with(density) { dragAmount.y.toDp().value }).coerceIn(-560f, 40f)
+                }
+            },
+        horizontalAlignment = Alignment.End,
+        verticalArrangement = Arrangement.spacedBy(2.dp),
+    ) {
         if (talking != null) {
             MascotSpeechBubble(TEXTS[talking.first])
         }
@@ -350,6 +440,73 @@ internal fun MascotOnHome(modifier: Modifier = Modifier) {
                 dstSize = IntSize(size.width.roundToInt(), size.height.roundToInt()),
                 filterQuality = FilterQuality.None,
             )
+            if (night) {
+                drawNightFireflies(now / 1e9)
+            }
+        }
+    }
+}
+
+/**
+ * Slides the user's mascot into the bottom-right corner of the Reader to cheer when
+ * the daily reading goal is met, then slides back out (tappable to dismiss early).
+ */
+@Composable
+internal fun MascotGoalCheerOverlay(
+    visible: Boolean,
+    onDismiss: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val context = LocalContext.current
+    val prefs = remember(visible) { MascotPrefs.load(context) }
+    val night = remember(visible, prefs) { isNight(prefs.nightStart, prefs.nightEnd) }
+    val sheet = remember(prefs.design, night) {
+        loadMascotSheet(context, prefs.design, night)?.asImageBitmap()
+    }
+    var tick by remember { mutableLongStateOf(System.nanoTime()) }
+    LaunchedEffect(visible) {
+        if (!visible) return@LaunchedEffect
+        val start = System.nanoTime()
+        while ((System.nanoTime() - start) < 5_000_000_000L) {
+            tick = System.nanoTime()
+            kotlinx.coroutines.delay(90)
+        }
+        onDismiss()
+    }
+    AnimatedVisibility(
+        visible = visible && sheet != null,
+        enter = slideInHorizontally(initialOffsetX = { it }) + fadeIn(),
+        exit = slideOutHorizontally(targetOffsetX = { it }) + fadeOut(),
+        modifier = modifier,
+    ) {
+        val bmp = sheet ?: return@AnimatedVisibility
+        val t = (tick / 1e9)
+        val mouth = ((t * 6).toInt() % 3)
+        val frame = (t * FAST_FPS * 0.8).toInt() % FRAMES
+        val hop = (sin((t % 0.8) / 0.8 * PI) * 3).roundToInt()
+        val cheerLine = if (night) "今晚目标达成！萤火虫都为你喝彩！" else "今日目标达成！你真棒！"
+        Column(
+            Modifier
+                .clickable(interactionSource = null, indication = null, onClick = onDismiss)
+                .padding(end = 12.dp, bottom = 58.dp),
+            horizontalAlignment = Alignment.End,
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            MascotSpeechBubble(cheerLine)
+            val mascotW = mascotWidthDp(prefs.scaleStep.coerceAtMost(3))
+            val mascotH = mascotHeightDp(prefs.scaleStep.coerceAtMost(3))
+            Canvas(Modifier.size(mascotW, mascotH).semantics { contentDescription = "Mascot goal cheer" }) {
+                val scale = size.width / W
+                drawImage(
+                    bmp,
+                    srcOffset = IntOffset(frame * W, (ROW_TALK + mouth) * H),
+                    srcSize = IntSize(W, H),
+                    dstOffset = IntOffset(0, (-hop * scale).roundToInt()),
+                    dstSize = IntSize(size.width.roundToInt(), size.height.roundToInt()),
+                    filterQuality = FilterQuality.None,
+                )
+                if (night) drawNightFireflies(t)
+            }
         }
     }
 }
@@ -414,5 +571,6 @@ internal fun MascotLivePreview(design: Int, night: Boolean, scaleStep: Int, modi
             dstSize = IntSize(size.width.roundToInt(), size.height.roundToInt()),
             filterQuality = FilterQuality.None,
         )
+        if (night) drawNightFireflies(1.5)
     }
 }

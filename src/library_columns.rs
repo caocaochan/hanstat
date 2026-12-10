@@ -414,6 +414,9 @@ pub struct ColumnsFile {
     pub value_updated: BTreeMap<String, BTreeMap<u32, u64>>,
     /// Active filters, by [`HistCol::key`].
     pub filters: Vec<(String, Filter)>,
+    /// User-resized column widths in base pixels, by [`HistCol::key`].
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub widths: BTreeMap<String, f32>,
 }
 
 /// The columns in use, read from [`ColumnsFile`].
@@ -426,6 +429,7 @@ pub struct Columns {
     pub values: BTreeMap<String, BTreeMap<u32, Value>>,
     pub value_updated: BTreeMap<String, BTreeMap<u32, u64>>,
     pub filters: Vec<(HistCol, Filter)>,
+    pub widths: BTreeMap<HistCol, f32>,
 }
 
 impl Default for Columns {
@@ -488,6 +492,16 @@ impl Columns {
                 filters.push((c, fl));
             }
         }
+        let mut widths: BTreeMap<HistCol, f32> = BTreeMap::new();
+        for (k, w) in f.widths {
+            if let Some(c) = HistCol::from_key(&k)
+                && (known(c) || matches!(c, HistCol::Title | HistCol::Read))
+                && w.is_finite()
+                && w > 0.0
+            {
+                widths.insert(c, w);
+            }
+        }
         Columns {
             order,
             fields,
@@ -495,6 +509,7 @@ impl Columns {
             values: f.values,
             value_updated: f.value_updated,
             filters,
+            widths,
         }
     }
 
@@ -509,6 +524,12 @@ impl Columns {
                 .filters
                 .iter()
                 .map(|(c, f)| (c.key(), f.clone()))
+                .collect(),
+            widths: self
+                .widths
+                .iter()
+                .filter(|(_, w)| w.is_finite() && **w > 0.0)
+                .map(|(c, w)| (c.key(), *w))
                 .collect(),
         }
     }
@@ -554,6 +575,7 @@ impl Columns {
         order.extend(self.fields.iter().map(|f| (HistCol::Field(f.id), false)));
         self.order = order;
         self.filters.retain(|(c, _)| !c.is_stat());
+        self.widths.clear();
     }
 
     /// Add a stat column, shown, at the end.
@@ -626,6 +648,7 @@ impl Columns {
             .iter()
             .position(|(c, _)| *c == HistCol::Field(id))
             .map(|i| self.filters.remove(i).1);
+        self.widths.remove(&HistCol::Field(id));
         Some(Deleted {
             field,
             at,
@@ -960,6 +983,7 @@ mod tests {
                 ),
                 ("Chars".into(), Filter::default()),
             ],
+            widths: BTreeMap::new(),
         };
         let c = Columns::from_file(f);
         assert_eq!(c.next_id, 8);
@@ -1218,5 +1242,30 @@ mod tests {
         let leap = crate::reading_stats::days_from_civil(2024, 2, 29) as i32;
         assert_eq!(date_label(leap), "2024-02-29");
         assert_eq!(date_label(leap + 1), "2024-03-01");
+    }
+
+    #[test]
+    fn widths_round_trip_and_drop_invalid_or_deleted_fields() {
+        let mut c = Columns::default();
+        let fid = c.add_field("Notes", FieldType::Text);
+        c.widths.insert(HistCol::Title, 420.0);
+        c.widths.insert(HistCol::Known, 180.0);
+        c.widths.insert(HistCol::Field(fid), 240.0);
+
+        let mut f = c.to_file();
+        f.widths.insert("Field:999".into(), 150.0);
+        f.widths.insert("Chars".into(), -10.0);
+        f.widths.insert("Nope".into(), 100.0);
+
+        let loaded = Columns::from_file(f);
+        assert_eq!(loaded.widths.get(&HistCol::Title), Some(&420.0));
+        assert_eq!(loaded.widths.get(&HistCol::Known), Some(&180.0));
+        assert_eq!(loaded.widths.get(&HistCol::Field(fid)), Some(&240.0));
+        assert!(!loaded.widths.contains_key(&HistCol::Field(999)));
+        assert!(!loaded.widths.contains_key(&HistCol::Chars));
+
+        let mut del = loaded;
+        del.delete_field(fid);
+        assert!(!del.widths.contains_key(&HistCol::Field(fid)));
     }
 }

@@ -10,7 +10,8 @@ internal val ANKI_STANDARD_MARKERS: List<AnkiMarkerInfo> = listOf(
     AnkiMarkerInfo("{expression}", "The word, as the dictionary writes it"),
     AnkiMarkerInfo("{expression-simplified}", "The word in Simplified characters (dictionary form or OpenCC)"),
     AnkiMarkerInfo("{expression-traditional}", "The word in Traditional characters (dictionary form or OpenCC)"),
-    AnkiMarkerInfo("{reading}", "Pinyin for Chinese, reading for Korean"),
+    AnkiMarkerInfo("{reading}", "Pinyin for Chinese, reading or IPA for Korean"),
+    AnkiMarkerInfo("{ipa}", "IPA pronunciation from pronunciation dictionaries"),
     AnkiMarkerInfo("{main-definition}", "The first dictionary's definitions"),
     AnkiMarkerInfo("{glossary}", "Every dictionary's definitions"),
     AnkiMarkerInfo("{glossary-first}", "The first dictionary's definitions"),
@@ -115,6 +116,8 @@ internal data class AnkiCardContext(
     val frequencyDictTitles: List<String> = emptyList(),
     val wordAudioTag: String = "",
     val sentenceAudioTag: String = "",
+    val bookId: String? = null,
+    val chapterSpine: Int? = null,
 )
 
 private fun escapeHtml(text: String): String = buildString(text.length) {
@@ -211,10 +214,13 @@ internal fun fillAnkiTemplate(template: String, ctx: AnkiCardContext): String {
             unlisted -> plainToHtml(ctx.typedReading)
             group != null && group.readings.isNotEmpty() -> {
                 val r = group.readings.firstOrNull { it != word }.orEmpty()
-                escapeHtml(r)
+                if (r.isNotEmpty()) escapeHtml(r)
+                else escapeHtml(group.pronunciations.joinToString(" · "))
             }
+            group != null && group.pronunciations.isNotEmpty() -> escapeHtml(group.pronunciations.joinToString(" · "))
             else -> plainToHtml(ctx.typedReading)
         }
+        "ipa", "pronunciation" -> escapeHtml(group?.pronunciations.orEmpty().joinToString(" · "))
         "glossary" -> if (unlisted) plainToHtml(ctx.typedDefinition) else formatGlossaryHtml(group, false, ctx.plainMeaningFallback)
         "glossary-first", "main-definition" -> if (unlisted) plainToHtml(ctx.typedDefinition) else formatGlossaryHtml(group, true, ctx.plainMeaningFallback)
         "sentence" -> {

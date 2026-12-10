@@ -5,7 +5,8 @@
 //! year calendar, and cross-library Vocabulary stats + widespread unknown words).
 
 use crate::app::{
-    HomeCoverMenu, LibrarySort, LibraryStatsSub, LibraryTab, ReadingMeasure, ReadingUnit, YeduApp,
+    HomeCoverMenu, LibColResizeDrag, LibrarySort, LibraryStatsSub, LibraryTab, ReadingMeasure,
+    ReadingUnit, YeduApp,
 };
 use crate::charts::{
     BarItem, CoverageCurveProps, RunningTotalBook, RunningTotalData, ScatterDot,
@@ -225,6 +226,12 @@ pub fn render_library(app: &mut YeduApp, window: &mut Window, cx: &mut Context<Y
         LibraryTab::Stats => render_stats_tab(app, &books, &th, cx),
     };
 
+    let body_wrap = match app.library_tab {
+        LibraryTab::Books => div().w_full(),
+        LibraryTab::Path => div().w_full().max_w(th.sz(1600.0)).mx_auto(),
+        LibraryTab::Stats => div().w_full().max_w(th.sz(1280.0)).mx_auto(),
+    };
+
     div()
         .flex_1()
         .min_h_0()
@@ -241,8 +248,30 @@ pub fn render_library(app: &mut YeduApp, window: &mut Window, cx: &mut Context<Y
                 .overflow_y_scroll()
                 .px(px(28.0))
                 .py(px(22.0))
-                .child(div().w_full().max_w(th.sz(1280.0)).mx_auto().child(body)),
+                .child(body_wrap.child(body)),
         )
+}
+
+/// Default, minimum, and maximum unscaled widths (in base pixels) for resizable
+/// Library Books table columns.
+fn lib_col_width_bounds(col: HistCol, custom_ty: Option<FieldType>) -> (f32, f32, f32) {
+    match col {
+        HistCol::Title => (200.0, 160.0, 1600.0),
+        HistCol::Chars => (94.0, 64.0, 260.0),
+        HistCol::Unique => (80.0, 60.0, 260.0),
+        HistCol::Progress => (84.0, 64.0, 260.0),
+        HistCol::TimeRead => (88.0, 68.0, 260.0),
+        HistCol::Known => (136.0, 90.0, 360.0),
+        HistCol::Difficulty => (116.0, 80.0, 280.0),
+        HistCol::Style => (72.0, 54.0, 220.0),
+        HistCol::Field(_) => match custom_ty {
+            Some(FieldType::Text) => (156.0, 80.0, 600.0),
+            _ => (124.0, 76.0, 360.0),
+        },
+        HistCol::Time => (88.0, 68.0, 260.0),
+        HistCol::Read => (68.0, 48.0, 180.0),
+        _ => (116.0, 72.0, 360.0),
+    }
 }
 
 fn render_books_tab(
@@ -737,7 +766,29 @@ fn render_books_tab(
                             "Time read",
                             HistCol::TimeRead,
                             show_time_read,
-                        )),
+                        ))
+                        .when(!app.store.columns.widths.is_empty(), |d| {
+                            d.child(
+                                button(
+                                    "col-reset-widths",
+                                    "Reset widths",
+                                    Some(Icon::ArrowCounterClockwise),
+                                    ButtonVariant::Ghost,
+                                    false,
+                                    th,
+                                )
+                                .h(th.sz(26.0))
+                                .px(th.sz(9.0))
+                                .text_size(gpui::rems(11.5 / 16.0))
+                                .on_click(cx.listener(
+                                    |this, _, _, cx| {
+                                        this.store.columns.widths.clear();
+                                        let _ = this.store.columns.save();
+                                        this.push_toast("Reset column widths to default", cx);
+                                    },
+                                )),
+                            )
+                        }),
                 )
                 .when(!app.store.columns.fields.is_empty(), |d| {
                     d.child(custom_chips)
@@ -915,7 +966,7 @@ fn render_books_tab(
     };
 
     if filtered.is_empty() {
-        return div().flex().flex_col().child(controls).child(
+        return div().w_full().flex().flex_col().child(controls).child(
             card(th)
                 .p(px(36.0))
                 .flex()
@@ -940,6 +991,158 @@ fn render_books_tab(
         );
     }
 
+    let col_w = |col: HistCol, custom_ty: Option<FieldType>| -> f32 {
+        let (def, min_w, max_w) = lib_col_width_bounds(col, custom_ty);
+        app.store
+            .columns
+            .widths
+            .get(&col)
+            .copied()
+            .map(|w| w.clamp(min_w, max_w))
+            .unwrap_or(def)
+    };
+    let w_len = col_w(HistCol::Chars, None);
+    let w_uniq = col_w(HistCol::Unique, None);
+    let w_prog = col_w(HistCol::Progress, None);
+    let w_tread = col_w(HistCol::TimeRead, None);
+    let w_known = col_w(HistCol::Known, None);
+    let w_diff = col_w(HistCol::Difficulty, None);
+    let w_style = col_w(HistCol::Style, None);
+    let custom_ws: Vec<f32> = active_fields
+        .iter()
+        .map(|f| col_w(HistCol::Field(f.id), Some(f.ty)))
+        .collect();
+    let w_est = col_w(HistCol::Time, None);
+    let w_read = col_w(HistCol::Read, None);
+    let w_actions = 74.0_f32;
+
+    let other_cols_base = 28.0
+        + w_len
+        + if show_unique { w_uniq } else { 0.0 }
+        + if show_progress { w_prog } else { 0.0 }
+        + if show_time_read { w_tread } else { 0.0 }
+        + w_known
+        + w_diff
+        + if style_on { w_style } else { 0.0 }
+        + custom_ws.iter().sum::<f32>()
+        + w_est
+        + w_read
+        + w_actions;
+
+    let scale = th.ui_scale.max(0.5);
+    let viewport_w = f32::from(window.viewport_size().width);
+    let inner_row_base = ((viewport_w - 56.0 - 2.0 - 32.0 * scale).max(0.0)) / scale;
+    let auto_book_base = (inner_row_base - other_cols_base).max(200.0);
+    let explicit_book_base: Option<f32> = app
+        .store
+        .columns
+        .widths
+        .get(&HistCol::Title)
+        .copied()
+        .map(|w| {
+            let (_, min_w, max_w) = lib_col_width_bounds(HistCol::Title, None);
+            w.clamp(min_w, max_w)
+        })
+        .or_else(|| app.lib_col_resize_drag.and_then(|d| d.frozen_title_width));
+    let book_start_base = explicit_book_base.unwrap_or(auto_book_base);
+
+    let dragging_divider = app.lib_col_resize_drag.map(|d| d.col);
+    let active_divider = dragging_divider.or(app.lib_hovered_col_divider);
+    let title_has_explicit_w = app.store.columns.widths.contains_key(&HistCol::Title);
+
+    let header_divider = |id: gpui::ElementId,
+                          col: HistCol,
+                          start_w: f32,
+                          custom_ty: Option<FieldType>,
+                          cx: &mut Context<YeduApp>| {
+        let (_, min_w, max_w) = lib_col_width_bounds(col, custom_ty);
+        let is_dragging = dragging_divider == Some(col);
+        let is_active = active_divider == Some(col);
+        let freeze_title = if col == HistCol::Title || title_has_explicit_w {
+            None
+        } else {
+            Some(auto_book_base)
+        };
+        let mut handle = div()
+            .id(id)
+            .absolute()
+            .top_0()
+            .bottom_0()
+            .left(px(-6.0))
+            .w(px(12.0))
+            .cursor(CursorStyle::ResizeLeftRight)
+            .flex()
+            .items_center()
+            .justify_center()
+            .on_hover(cx.listener(move |this, is_hov: &bool, _, cx| {
+                if *is_hov {
+                    if this.lib_hovered_col_divider != Some(col) {
+                        this.lib_hovered_col_divider = Some(col);
+                        cx.notify();
+                    }
+                } else if this.lib_hovered_col_divider == Some(col) {
+                    this.lib_hovered_col_divider = None;
+                    cx.notify();
+                }
+            }))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, ev: &gpui::MouseDownEvent, window, cx| {
+                    cx.stop_propagation();
+                    window.prevent_default();
+                    if ev.click_count >= 2 {
+                        if this.store.columns.widths.remove(&col).is_some() {
+                            let _ = this.store.columns.save();
+                        }
+                        this.lib_col_resize_drag = None;
+                        cx.notify();
+                        return;
+                    }
+                    this.begin_lib_col_resize(
+                        LibColResizeDrag {
+                            col,
+                            start_mouse_x: f32::from(ev.position.x),
+                            start_width: start_w,
+                            min_width: min_w,
+                            max_width: max_w,
+                            frozen_title_width: freeze_title,
+                            moved: false,
+                        },
+                        cx,
+                    );
+                }),
+            )
+            .on_click(|_, _, cx| cx.stop_propagation());
+
+        if dragging_divider.is_none() {
+            handle = handle.tooltip(tip("Drag to resize · Double-click to reset", th.dark));
+        }
+
+        if is_active {
+            handle = handle.child(div().w(px(2.0)).h_full().bg(if is_dragging {
+                th.mauve
+            } else {
+                with_alpha(th.mauve, 0.80)
+            }));
+        }
+
+        handle
+    };
+
+    let header_cell_with_divider = |width: f32,
+                                    prev: (HistCol, f32, Option<FieldType>),
+                                    div_id: gpui::ElementId,
+                                    inner: gpui::AnyElement,
+                                    cx: &mut Context<YeduApp>| {
+        div()
+            .relative()
+            .w(th.sz(width))
+            .flex_shrink_0()
+            .flex()
+            .child(inner)
+            .child(header_divider(div_id, prev.0, prev.1, prev.2, cx))
+    };
+
     let sort_col_header = |id: gpui::ElementId,
                            label: String,
                            target: LibrarySort,
@@ -958,6 +1161,7 @@ fn render_books_tab(
             .id(id)
             .flex()
             .items_center()
+            .py(th.sz(10.0))
             .overflow_hidden()
             .cursor(CursorStyle::PointingHand)
             .text_color(fg)
@@ -978,11 +1182,25 @@ fn render_books_tab(
         h
     };
 
+    let mut book_header = sort_col_header(
+        "lib-sort-book".into(),
+        "BOOK".to_owned(),
+        LibrarySort::Title,
+        true,
+        false,
+        cx,
+    )
+    .pr(th.sz(12.0));
+    book_header = if let Some(bw) = explicit_book_base {
+        book_header.w(th.sz(bw)).flex_shrink_0()
+    } else {
+        book_header.flex_1().min_w(th.sz(200.0))
+    };
+
+    let mut prev_col: (HistCol, f32, Option<FieldType>) = (HistCol::Title, book_start_base, None);
     let mut header_row = div()
         .flex()
-        .items_center()
         .px(th.sz(16.0))
-        .py(th.sz(10.0))
         .bg(with_alpha(th.mantle, 0.72))
         .border_b_1()
         .border_color(th.hairline)
@@ -990,20 +1208,11 @@ fn render_books_tab(
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(th.muted)
         .child(div().w(th.sz(28.0)).flex_shrink_0())
-        .child(
-            sort_col_header(
-                "lib-sort-book".into(),
-                "BOOK".to_owned(),
-                LibrarySort::Title,
-                true,
-                false,
-                cx,
-            )
-            .flex_1()
-            .min_w(th.sz(200.0))
-            .pr(th.sz(12.0)),
-        )
-        .child(
+        .child(book_header)
+        .child(header_cell_with_divider(
+            w_len,
+            prev_col,
+            "lib-div-book".into(),
             sort_col_header(
                 "lib-sort-length".into(),
                 "LENGTH".to_owned(),
@@ -1012,11 +1221,17 @@ fn render_books_tab(
                 true,
                 cx,
             )
-            .w(th.sz(94.0))
-            .flex_shrink_0(),
-        );
+            .flex_1()
+            .min_w_0()
+            .into_any_element(),
+            cx,
+        ));
+    prev_col = (HistCol::Chars, w_len, None);
     if show_unique {
-        header_row = header_row.child(
+        header_row = header_row.child(header_cell_with_divider(
+            w_uniq,
+            prev_col,
+            "lib-div-unique-l".into(),
             sort_col_header(
                 "lib-sort-unique".into(),
                 "UNIQUE".to_owned(),
@@ -1025,12 +1240,18 @@ fn render_books_tab(
                 true,
                 cx,
             )
-            .w(th.sz(80.0))
-            .flex_shrink_0(),
-        );
+            .flex_1()
+            .min_w_0()
+            .into_any_element(),
+            cx,
+        ));
+        prev_col = (HistCol::Unique, w_uniq, None);
     }
     if show_progress {
-        header_row = header_row.child(
+        header_row = header_row.child(header_cell_with_divider(
+            w_prog,
+            prev_col,
+            "lib-div-prog-l".into(),
             sort_col_header(
                 "lib-sort-progress".into(),
                 "PROGRESS".to_owned(),
@@ -1039,12 +1260,18 @@ fn render_books_tab(
                 true,
                 cx,
             )
-            .w(th.sz(84.0))
-            .flex_shrink_0(),
-        );
+            .flex_1()
+            .min_w_0()
+            .into_any_element(),
+            cx,
+        ));
+        prev_col = (HistCol::Progress, w_prog, None);
     }
     if show_time_read {
-        header_row = header_row.child(
+        header_row = header_row.child(header_cell_with_divider(
+            w_tread,
+            prev_col,
+            "lib-div-tread-l".into(),
             sort_col_header(
                 "lib-sort-read".into(),
                 "TIME READ".to_owned(),
@@ -1053,39 +1280,56 @@ fn render_books_tab(
                 true,
                 cx,
             )
-            .w(th.sz(88.0))
-            .flex_shrink_0(),
-        );
+            .flex_1()
+            .min_w_0()
+            .into_any_element(),
+            cx,
+        ));
+        prev_col = (HistCol::TimeRead, w_tread, None);
     }
-    header_row = header_row
-        .child(
-            sort_col_header(
-                "lib-sort-known".into(),
-                "KNOWN".to_owned(),
-                LibrarySort::Known,
-                false,
-                false,
-                cx,
-            )
-            .w(th.sz(136.0))
-            .flex_shrink_0()
-            .pl(th.sz(14.0)),
+    header_row = header_row.child(header_cell_with_divider(
+        w_known,
+        prev_col,
+        "lib-div-known-l".into(),
+        sort_col_header(
+            "lib-sort-known".into(),
+            "KNOWN".to_owned(),
+            LibrarySort::Known,
+            false,
+            false,
+            cx,
         )
-        .child(
-            sort_col_header(
-                "lib-sort-diff".into(),
-                "DIFFICULTY".to_owned(),
-                LibrarySort::Difficulty,
-                true,
-                false,
-                cx,
-            )
-            .w(th.sz(116.0))
-            .flex_shrink_0()
-            .pl(th.sz(6.0)),
-        );
+        .flex_1()
+        .min_w_0()
+        .pl(th.sz(14.0))
+        .into_any_element(),
+        cx,
+    ));
+    prev_col = (HistCol::Known, w_known, None);
+    header_row = header_row.child(header_cell_with_divider(
+        w_diff,
+        prev_col,
+        "lib-div-diff-l".into(),
+        sort_col_header(
+            "lib-sort-diff".into(),
+            "DIFFICULTY".to_owned(),
+            LibrarySort::Difficulty,
+            true,
+            false,
+            cx,
+        )
+        .flex_1()
+        .min_w_0()
+        .pl(th.sz(6.0))
+        .into_any_element(),
+        cx,
+    ));
+    prev_col = (HistCol::Difficulty, w_diff, None);
     if style_on {
-        header_row = header_row.child(
+        header_row = header_row.child(header_cell_with_divider(
+            w_style,
+            prev_col,
+            "lib-div-style-l".into(),
             sort_col_header(
                 "lib-sort-style".into(),
                 "STYLE".to_owned(),
@@ -1094,13 +1338,20 @@ fn render_books_tab(
                 true,
                 cx,
             )
-            .w(th.sz(72.0))
-            .flex_shrink_0(),
-        );
+            .flex_1()
+            .min_w_0()
+            .into_any_element(),
+            cx,
+        ));
+        prev_col = (HistCol::Style, w_style, None);
     }
     for (fi, f) in active_fields.iter().enumerate() {
         let default_asc = matches!(f.ty, FieldType::Text | FieldType::Date);
-        header_row = header_row.child(
+        let cw = custom_ws[fi];
+        header_row = header_row.child(header_cell_with_divider(
+            cw,
+            prev_col,
+            ("lib-div-cf-l", fi).into(),
             sort_col_header(
                 ("lib-sort-cf", fi).into(),
                 f.name.to_uppercase(),
@@ -1109,47 +1360,96 @@ fn render_books_tab(
                 false,
                 cx,
             )
-            .w(th.sz(116.0))
-            .flex_shrink_0()
-            .px(th.sz(6.0)),
-        );
+            .flex_1()
+            .min_w_0()
+            .pl(th.sz(14.0))
+            .pr(th.sz(6.0))
+            .into_any_element(),
+            cx,
+        ));
+        prev_col = (HistCol::Field(f.id), cw, Some(f.ty));
     }
-    header_row = header_row
-        .child(
-            sort_col_header(
-                "lib-sort-est".into(),
-                "EST. TIME".to_owned(),
-                LibrarySort::EstTime,
-                true,
-                true,
-                cx,
-            )
-            .w(th.sz(88.0))
-            .flex_shrink_0(),
+    header_row = header_row.child(header_cell_with_divider(
+        w_est,
+        prev_col,
+        "lib-div-est-l".into(),
+        sort_col_header(
+            "lib-sort-est".into(),
+            "EST. TIME".to_owned(),
+            LibrarySort::EstTime,
+            true,
+            true,
+            cx,
         )
-        .child(
-            sort_col_header(
-                "lib-sort-marked-read".into(),
-                "MARKED READ".to_owned(),
-                LibrarySort::MarkedRead,
-                false,
-                false,
-                cx,
-            )
-            .w(th.sz(116.0))
-            .flex_shrink_0()
-            .pl(th.sz(10.0))
-            .justify_center()
-            .tooltip(tip("Sort by marked-as-read status", th.dark)),
+        .flex_1()
+        .min_w_0()
+        .into_any_element(),
+        cx,
+    ));
+    prev_col = (HistCol::Time, w_est, None);
+    header_row = header_row.child(header_cell_with_divider(
+        w_read,
+        prev_col,
+        "lib-div-read-l".into(),
+        sort_col_header(
+            "lib-sort-marked-read".into(),
+            "READ".to_owned(),
+            LibrarySort::MarkedRead,
+            false,
+            false,
+            cx,
         )
-        .child(
+        .flex_1()
+        .min_w_0()
+        .pl(th.sz(10.0))
+        .justify_center()
+        .tooltip(tip("Sort by marked-as-read status", th.dark))
+        .into_any_element(),
+        cx,
+    ));
+    prev_col = (HistCol::Read, w_read, None);
+    header_row = header_row.child(header_cell_with_divider(
+        w_actions,
+        prev_col,
+        "lib-div-actions-l".into(),
+        div()
+            .flex_1()
+            .min_w_0()
+            .overflow_hidden()
+            .py(th.sz(10.0))
+            .pl(th.sz(8.0))
+            .flex()
+            .items_center()
+            .justify_end()
+            .child(div().min_w_0().truncate().child("ACTIONS"))
+            .into_any_element(),
+        cx,
+    ));
+
+    let row_guide = |col: HistCol| -> Option<Div> {
+        if active_divider != Some(col) {
+            return None;
+        }
+        let is_dragging = dragging_divider == Some(col);
+        let pad_y = (10.0 * scale).round();
+        let cover_h = (48.0 * scale).round();
+        Some(
             div()
-                .w(th.sz(122.0))
+                .relative()
+                .w(px(0.0))
+                .h(px(cover_h))
                 .flex_shrink_0()
-                .pl(th.sz(8.0))
-                .text_right()
-                .child("ACTIONS"),
-        );
+                .child(
+                    div()
+                        .absolute()
+                        .top(px(-pad_y))
+                        .bottom(px(-(pad_y + 1.0)))
+                        .left(px(if is_dragging { -1.0 } else { -0.5 }))
+                        .w(px(if is_dragging { 2.0 } else { 1.0 }))
+                        .bg(with_alpha(th.mauve, if is_dragging { 0.45 } else { 0.24 })),
+                ),
+        )
+    };
 
     let mut table = div().min_w_full().flex().flex_col().child(header_row);
     let limit = app.lib_books_limit.max(200);
@@ -1171,7 +1471,7 @@ fn render_books_tab(
 
         let known_cell = if let Some(k) = known_p {
             div()
-                .w(th.sz(136.0))
+                .w(th.sz(w_known))
                 .flex_shrink_0()
                 .overflow_hidden()
                 .pl(th.sz(14.0))
@@ -1189,8 +1489,9 @@ fn render_books_tab(
                 .child(progress_bar((k / 100.0) as f32, 4.0, th.blue, th.mauve, th))
         } else {
             div()
-                .w(th.sz(136.0))
+                .w(th.sz(w_known))
                 .flex_shrink_0()
+                .overflow_hidden()
                 .pl(th.sz(14.0))
                 .text_size(gpui::rems(12.5 / 16.0))
                 .text_color(th.muted)
@@ -1204,23 +1505,14 @@ fn render_books_tab(
         };
         let read_pill = div()
             .id(("lib-mark-read", idx))
-            .flex()
+            .w(th.sz(28.0))
+            .h(th.sz(28.0))
             .flex_shrink_0()
+            .flex()
             .items_center()
             .justify_center()
-            .gap(th.sz(5.0))
-            .h(th.sz(28.0))
-            .px(th.sz(9.0))
             .rounded(px(7.0))
             .cursor(CursorStyle::PointingHand)
-            .text_size(gpui::rems(12.0 / 16.0))
-            .font_weight(FontWeight::MEDIUM)
-            .whitespace_nowrap()
-            .text_color(if book.marked_read {
-                th.green_ink
-            } else {
-                th.subtext1
-            })
             .bg(if book.marked_read {
                 with_alpha(th.green, 0.20)
             } else {
@@ -1257,19 +1549,14 @@ fn render_books_tab(
             }))
             .child(icon(
                 Icon::Check,
-                13.0,
+                14.0,
                 book.marked_read,
                 if book.marked_read {
                     th.green_ink
                 } else {
                     th.muted
                 },
-            ))
-            .child(if book.marked_read {
-                "Read"
-            } else {
-                "Mark read"
-            });
+            ));
 
         let sel_box = div()
             .id(("lib-sel", idx))
@@ -1317,6 +1604,57 @@ fn render_books_tab(
         }
         let meta_line = meta_parts.join(" · ");
 
+        let mut book_cell = div()
+            .id(("lib-book-open", idx))
+            .overflow_hidden()
+            .pr(th.sz(12.0))
+            .flex()
+            .items_center()
+            .gap(th.sz(12.0))
+            .cursor(CursorStyle::PointingHand)
+            .tooltip(tip(
+                "Click to view book details & vocabulary analysis",
+                th.dark,
+            ))
+            .child(book_cover(
+                &book.title,
+                cover_img,
+                accent,
+                (34.0 * th.ui_scale).round(),
+                (48.0 * th.ui_scale).round(),
+                false,
+                th,
+            ))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .flex()
+                    .flex_col()
+                    .gap(px(3.0))
+                    .child(
+                        div()
+                            .text_size(gpui::rems(13.5 / 16.0))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(th.text)
+                            .truncate()
+                            .child(book.title.clone()),
+                    )
+                    .child(
+                        div()
+                            .text_size(gpui::rems(11.5 / 16.0))
+                            .text_color(th.muted)
+                            .truncate()
+                            .child(meta_line),
+                    ),
+            );
+        book_cell = if let Some(bw) = explicit_book_base {
+            book_cell.w(th.sz(bw)).flex_shrink_0()
+        } else {
+            book_cell.flex_1().min_w(th.sz(200.0))
+        };
+
         let mut row = div()
             .id(("lib-book-row", idx))
             .flex()
@@ -1342,58 +1680,11 @@ fn render_books_tab(
                 this.open_book_in_analysis(&id_open, cx);
             }))
             .child(sel_box)
+            .child(book_cell)
+            .when_some(row_guide(HistCol::Title), |r, g| r.child(g))
             .child(
                 div()
-                    .id(("lib-book-open", idx))
-                    .flex_1()
-                    .min_w(th.sz(200.0))
-                    .overflow_hidden()
-                    .pr(th.sz(12.0))
-                    .flex()
-                    .items_center()
-                    .gap(th.sz(12.0))
-                    .cursor(CursorStyle::PointingHand)
-                    .tooltip(tip(
-                        "Click to view book details & vocabulary analysis",
-                        th.dark,
-                    ))
-                    .child(book_cover(
-                        &book.title,
-                        cover_img,
-                        accent,
-                        (34.0 * th.ui_scale).round(),
-                        (48.0 * th.ui_scale).round(),
-                        false,
-                        th,
-                    ))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .overflow_hidden()
-                            .flex()
-                            .flex_col()
-                            .gap(px(3.0))
-                            .child(
-                                div()
-                                    .text_size(gpui::rems(13.5 / 16.0))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(th.text)
-                                    .truncate()
-                                    .child(book.title.clone()),
-                            )
-                            .child(
-                                div()
-                                    .text_size(gpui::rems(11.5 / 16.0))
-                                    .text_color(th.muted)
-                                    .truncate()
-                                    .child(meta_line),
-                            ),
-                    ),
-            )
-            .child(
-                div()
-                    .w(th.sz(94.0))
+                    .w(th.sz(w_len))
                     .flex_shrink_0()
                     .overflow_hidden()
                     .text_right()
@@ -1401,96 +1692,110 @@ fn render_books_tab(
                     .text_color(th.subtext1)
                     .truncate()
                     .child(fmt_int(book.han_total)),
-            );
+            )
+            .when_some(row_guide(HistCol::Chars), |r, g| r.child(g));
         if show_unique {
-            row = row.child(
-                div()
-                    .w(th.sz(80.0))
-                    .flex_shrink_0()
-                    .overflow_hidden()
-                    .text_right()
-                    .text_size(gpui::rems(12.0 / 16.0))
-                    .text_color(th.subtext1)
-                    .truncate()
-                    .child(fmt_int(book.words_unique)),
-            );
+            row = row
+                .child(
+                    div()
+                        .w(th.sz(w_uniq))
+                        .flex_shrink_0()
+                        .overflow_hidden()
+                        .text_right()
+                        .text_size(gpui::rems(12.0 / 16.0))
+                        .text_color(th.subtext1)
+                        .truncate()
+                        .child(fmt_int(book.words_unique)),
+                )
+                .when_some(row_guide(HistCol::Unique), |r, g| r.child(g));
         }
         if show_progress {
             let completed = book.is_completed();
-            row = row.child(
-                div()
-                    .w(th.sz(84.0))
-                    .flex_shrink_0()
-                    .overflow_hidden()
-                    .text_right()
-                    .text_size(gpui::rems(12.0 / 16.0))
-                    .text_color(if completed { th.green_ink } else { th.subtext1 })
-                    .truncate()
-                    .child(if completed {
-                        "100%".to_owned()
-                    } else if book.progress > 0.0 && book.progress < 0.01 {
-                        "<1%".to_owned()
-                    } else if book.progress > 0.0 {
-                        format!("{:.0}%", book.progress * 100.0)
-                    } else {
-                        "—".to_owned()
-                    }),
-            );
+            row = row
+                .child(
+                    div()
+                        .w(th.sz(w_prog))
+                        .flex_shrink_0()
+                        .overflow_hidden()
+                        .text_right()
+                        .text_size(gpui::rems(12.0 / 16.0))
+                        .text_color(if completed { th.green_ink } else { th.subtext1 })
+                        .truncate()
+                        .child(if completed {
+                            "100%".to_owned()
+                        } else if book.progress > 0.0 && book.progress < 0.01 {
+                            "<1%".to_owned()
+                        } else if book.progress > 0.0 {
+                            format!("{:.0}%", book.progress * 100.0)
+                        } else {
+                            "—".to_owned()
+                        }),
+                )
+                .when_some(row_guide(HistCol::Progress), |r, g| r.child(g));
         }
         if show_time_read {
-            row = row.child(
+            row = row
+                .child(
+                    div()
+                        .w(th.sz(w_tread))
+                        .flex_shrink_0()
+                        .overflow_hidden()
+                        .text_right()
+                        .text_size(gpui::rems(12.0 / 16.0))
+                        .text_color(th.muted)
+                        .truncate()
+                        .child(if book.read_secs > 30.0 {
+                            fmt_duration(book.read_secs)
+                        } else {
+                            "—".to_owned()
+                        }),
+                )
+                .when_some(row_guide(HistCol::TimeRead), |r, g| r.child(g));
+        }
+        row = row
+            .child(known_cell)
+            .when_some(row_guide(HistCol::Known), |r, g| r.child(g))
+            .child(
                 div()
-                    .w(th.sz(88.0))
+                    .w(th.sz(w_diff))
                     .flex_shrink_0()
                     .overflow_hidden()
-                    .text_right()
-                    .text_size(gpui::rems(12.0 / 16.0))
-                    .text_color(th.muted)
-                    .truncate()
-                    .child(if book.read_secs > 30.0 {
-                        fmt_duration(book.read_secs)
-                    } else {
-                        "—".to_owned()
-                    }),
-            );
-        }
-        row = row.child(known_cell).child(
-            div()
-                .w(th.sz(116.0))
-                .flex_shrink_0()
-                .pl(th.sz(6.0))
-                .flex()
-                .items_center()
-                .when_some(diff, |d, dval| d.child(difficulty_pill(dval, th))),
-        );
+                    .pl(th.sz(6.0))
+                    .flex()
+                    .items_center()
+                    .when_some(diff, |d, dval| d.child(difficulty_pill(dval, th))),
+            )
+            .when_some(row_guide(HistCol::Difficulty), |r, g| r.child(g));
 
         if style_on {
-            row = row.child(
-                div()
-                    .id(("lib-style", idx))
-                    .w(th.sz(72.0))
-                    .flex_shrink_0()
-                    .overflow_hidden()
-                    .text_right()
-                    .text_size(gpui::rems(12.5 / 16.0))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(th.subtext1)
-                    .truncate()
-                    .tooltip(tip(
-                        match style_score {
-                            Some(s) => format!(
-                                "AI prose style rating: {s:.2} / 9 (1 = plain spoken, 9 = near classical; typical 5.95)"
-                            ),
-                            None => "Not yet rated — rate unrated books under Settings → Analysis".to_owned(),
-                        },
-                        th.dark,
-                    ))
-                    .child(
-                        style_score
-                            .map(|s| format!("{s:.1}"))
-                            .unwrap_or_else(|| "—".to_owned()),
-                    ),
-            );
+            row = row
+                .child(
+                    div()
+                        .id(("lib-style", idx))
+                        .w(th.sz(w_style))
+                        .flex_shrink_0()
+                        .overflow_hidden()
+                        .text_right()
+                        .text_size(gpui::rems(12.5 / 16.0))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(th.subtext1)
+                        .truncate()
+                        .tooltip(tip(
+                            match style_score {
+                                Some(s) => format!(
+                                    "AI prose style rating: {s:.2} / 9 (1 = plain spoken, 9 = near classical; typical 5.95)"
+                                ),
+                                None => "Not yet rated — rate unrated books under Settings → Analysis".to_owned(),
+                            },
+                            th.dark,
+                        ))
+                        .child(
+                            style_score
+                                .map(|s| format!("{s:.1}"))
+                                .unwrap_or_else(|| "—".to_owned()),
+                        ),
+                )
+                .when_some(row_guide(HistCol::Style), |r, g| r.child(g));
         }
 
         for (fi, f) in active_fields.iter().enumerate() {
@@ -1503,15 +1808,17 @@ fn render_books_tab(
                 .as_ref()
                 .is_some_and(|(b, id)| b == &book.id && *id == fid);
 
+            let col_w = th.sz(custom_ws[fi]);
             let cell: gpui::AnyElement = match f.ty {
                 FieldType::YesNo => {
                     let yes = matches!(val, Some(ColValue::Yes(true)));
                     div()
                         .id(("lib-cf-yn", cell_id))
-                        .w(th.sz(116.0))
+                        .w(col_w)
                         .flex_shrink_0()
                         .overflow_hidden()
-                        .px(th.sz(6.0))
+                        .pl(th.sz(14.0))
+                        .pr(th.sz(6.0))
                         .cursor(CursorStyle::PointingHand)
                         .on_click(cx.listener(move |this, _, _, cx| {
                             cx.stop_propagation();
@@ -1546,10 +1853,11 @@ fn render_books_tab(
                     };
                     div()
                         .id(("lib-cf-rat", cell_id))
-                        .w(th.sz(116.0))
+                        .w(col_w)
                         .flex_shrink_0()
                         .overflow_hidden()
-                        .px(th.sz(6.0))
+                        .pl(th.sz(14.0))
+                        .pr(th.sz(6.0))
                         .cursor(CursorStyle::PointingHand)
                         .text_size(gpui::rems(12.0 / 16.0))
                         .text_color(if stars > 0 { th.yellow_ink } else { th.muted })
@@ -1584,9 +1892,11 @@ fn render_books_tab(
                         });
                         div()
                             .id(("lib-cf-editing", cell_id))
-                            .w(th.sz(116.0))
+                            .w(col_w)
                             .flex_shrink_0()
-                            .px(th.sz(4.0))
+                            .overflow_hidden()
+                            .pl(th.sz(12.0))
+                            .pr(th.sz(4.0))
                             .flex()
                             .items_center()
                             .gap(px(3.0))
@@ -1638,9 +1948,11 @@ fn render_books_tab(
                         };
                         div()
                             .id(("lib-cf-edit", cell_id))
-                            .w(th.sz(116.0))
+                            .w(col_w)
                             .flex_shrink_0()
-                            .px(th.sz(6.0))
+                            .overflow_hidden()
+                            .pl(th.sz(14.0))
+                            .pr(th.sz(6.0))
                             .py(th.sz(3.0))
                             .rounded(px(5.0))
                             .cursor(CursorStyle::PointingHand)
@@ -1664,13 +1976,15 @@ fn render_books_tab(
                     }
                 }
             };
-            row = row.child(cell);
+            row = row
+                .child(cell)
+                .when_some(row_guide(HistCol::Field(fid)), |r, g| r.child(g));
         }
 
         row = row
             .child(
                 div()
-                    .w(th.sz(88.0))
+                    .w(th.sz(w_est))
                     .flex_shrink_0()
                     .overflow_hidden()
                     .text_right()
@@ -1679,11 +1993,13 @@ fn render_books_tab(
                     .truncate()
                     .child(fmt_duration(book.est_minutes_left * 60.0)),
             )
+            .when_some(row_guide(HistCol::Time), |r, g| r.child(g))
             .child(
                 div()
                     .id(("lib-marked-cell", idx))
-                    .w(th.sz(116.0))
+                    .w(th.sz(w_read))
                     .flex_shrink_0()
+                    .overflow_hidden()
                     .pl(th.sz(10.0))
                     .flex()
                     .items_center()
@@ -1692,10 +2008,11 @@ fn render_books_tab(
                     .on_click(|_, _, cx| cx.stop_propagation())
                     .child(read_pill),
             )
+            .when_some(row_guide(HistCol::Read), |r, g| r.child(g))
             .child(
                 div()
                     .id(("lib-actions", idx))
-                    .w(th.sz(122.0))
+                    .w(th.sz(w_actions))
                     .flex_shrink_0()
                     .pl(th.sz(8.0))
                     .flex()
@@ -1704,23 +2021,30 @@ fn render_books_tab(
                     .gap(th.sz(6.0))
                     .cursor(CursorStyle::Arrow)
                     .on_click(|_, _, cx| cx.stop_propagation())
-                    .child(
-                        button(
-                            ("lib-read-btn", idx),
-                            "Read",
-                            Some(Icon::Play),
-                            ButtonVariant::Secondary,
-                            false,
-                            th,
-                        )
-                        .h(th.sz(28.0))
-                        .px(th.sz(10.0))
-                        .text_size(gpui::rems(12.0 / 16.0))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            cx.stop_propagation();
-                            this.open_book_in_reader(&id_read, cx);
-                        })),
-                    )
+                    .child({
+                        let read_hover = with_alpha(th.mauve, 0.18);
+                        let read_border = with_alpha(th.mauve, 0.40);
+                        div()
+                            .id(("lib-read-btn", idx))
+                            .w(th.sz(28.0))
+                            .h(th.sz(28.0))
+                            .flex_shrink_0()
+                            .rounded(px(7.0))
+                            .bg(with_alpha(th.surface0, 0.55))
+                            .border_1()
+                            .border_color(th.hairline)
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .cursor(CursorStyle::PointingHand)
+                            .hover(move |s| s.bg(read_hover).border_color(read_border))
+                            .tooltip(tip("Open in Reader", th.dark))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.open_book_in_reader(&id_read, cx);
+                            }))
+                            .child(icon(Icon::Play, 13.5, false, th.text))
+                    })
                     .child({
                         let del_hover = with_alpha(th.red, 0.18);
                         let del_border = with_alpha(th.red, 0.35);
@@ -1772,6 +2096,7 @@ fn render_books_tab(
     }
 
     div()
+        .w_full()
         .flex()
         .flex_col()
         .child(controls)
@@ -1780,6 +2105,7 @@ fn render_books_tab(
         .child(
             card(th)
                 .id("lib-books-table-scroll")
+                .w_full()
                 .overflow_x_scroll()
                 .child(table),
         )

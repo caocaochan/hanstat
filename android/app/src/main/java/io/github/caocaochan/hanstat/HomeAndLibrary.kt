@@ -42,6 +42,8 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
 import androidx.compose.runtime.Composable
@@ -542,11 +544,26 @@ private fun TodayCard(
     }
 }
 
+internal enum class ShelfStatusFilter(val label: String) {
+    All("All"),
+    Unread("Unread"),
+    Reading("In progress"),
+    Read("Read"),
+}
+
+internal enum class ShelfCoverageFilter(val label: String) {
+    All("Any"),
+    High("95%+"),
+    Mid("90%+"),
+    Low("<90%"),
+}
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 internal fun LibraryScreen(
     library: LibraryReader,
     sort: ShelfSort,
+    sortAscending: Boolean = false,
     columns: Set<ShelfColumn>,
     series: Map<String, String>,
     summaries: Map<String, ShelfBookSummary>,
@@ -554,6 +571,7 @@ internal fun LibraryScreen(
     customColumns: CustomColumnsState,
     analysisProgress: String?,
     onSort: (ShelfSort) -> Unit,
+    onToggleSortDirection: (() -> Unit)? = null,
     onBook: (LibraryBook) -> Unit,
     onImport: (() -> Unit)? = null,
     onBulkMarkRead: ((List<ImportedBook>, Boolean) -> Unit)? = null,
@@ -563,6 +581,9 @@ internal fun LibraryScreen(
     val p = LocalYedu.current
     var query by rememberSaveable { mutableStateOf("") }
     var language by rememberSaveable { mutableStateOf<BookLanguage?>(null) }
+    var statusFilter by rememberSaveable { mutableStateOf(ShelfStatusFilter.All) }
+    var coverageFilter by rememberSaveable { mutableStateOf(ShelfCoverageFilter.All) }
+    var filtersOpen by rememberSaveable { mutableStateOf(false) }
     var selecting by rememberSaveable { mutableStateOf(false) }
     var selectedIds by rememberSaveable { mutableStateOf<List<String>>(emptyList()) }
     var confirmBulkReset by remember { mutableStateOf(false) }
@@ -570,9 +591,13 @@ internal fun LibraryScreen(
     val importedById = remember(library.books) { library.books.mapNotNull { b -> b.imported?.let { b.id to it } }.toMap() }
     val hasImported = importedById.isNotEmpty()
     val bulkCapable = hasImported && (onBulkMarkRead != null || onBulkResetStats != null || onBulkDelete != null)
+    val hasActiveQuickFilter = statusFilter != ShelfStatusFilter.All || coverageFilter != ShelfCoverageFilter.All
 
-    val filter = remember(library, sort, query, language, series, summaries, bookSeconds, customColumns) {
-        ShelfFilter(library.books, sort, query, language, series, summaries, bookSeconds, customColumns)
+    val filter = remember(library, sort, sortAscending, query, language, statusFilter, coverageFilter, series, summaries, bookSeconds, customColumns) {
+        ShelfFilter(
+            library.books, sort, sortAscending, query, language, statusFilter, coverageFilter,
+            series, summaries, bookSeconds, customColumns,
+        )
     }
     val matches by produceState<Pair<ShelfFilter, List<LibraryBook>>?>(null, filter) {
         value = filter to withContext(Dispatchers.Default) { filter.apply() }
@@ -618,6 +643,54 @@ internal fun LibraryScreen(
                     BookLanguage.entries.forEach { option ->
                         FilterChip(language == option, { language = option }, { Text(option.label.removeSuffix(" Chinese")) })
                     }
+                    FilterChip(
+                        selected = filtersOpen || hasActiveQuickFilter,
+                        onClick = { filtersOpen = !filtersOpen },
+                        label = { Text(if (hasActiveQuickFilter) "Filters •" else "Filters") },
+                    )
+                }
+                if (filtersOpen) {
+                    Column(
+                        Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(p.mantle)
+                            .border(1.dp, p.border.copy(alpha = 0.7f), RoundedCornerShape(12.dp))
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                            Text("Status", color = p.muted, style = MaterialTheme.typography.labelMedium, modifier = Modifier.weight(1f))
+                            if (hasActiveQuickFilter) {
+                                TextButton(
+                                    onClick = {
+                                        statusFilter = ShelfStatusFilter.All
+                                        coverageFilter = ShelfCoverageFilter.All
+                                    },
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                                ) { Text("Reset") }
+                            }
+                        }
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            ShelfStatusFilter.entries.forEach { option ->
+                                FilterChip(
+                                    selected = statusFilter == option,
+                                    onClick = { statusFilter = option },
+                                    label = { Text(option.label) },
+                                )
+                            }
+                        }
+                        Text("Coverage", color = p.muted, style = MaterialTheme.typography.labelMedium)
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            ShelfCoverageFilter.entries.forEach { option ->
+                                FilterChip(
+                                    selected = coverageFilter == option,
+                                    onClick = { coverageFilter = option },
+                                    label = { Text(option.label) },
+                                )
+                            }
+                        }
+                    }
                 }
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     val shown = visible?.size
@@ -632,14 +705,20 @@ internal fun LibraryScreen(
                     // shrinks only if it doesn't fit (large text sizes).
                     Spacer(Modifier.weight(1f))
                     if (bulkCapable) {
-                        TextButton(onClick = {
-                            selecting = !selecting
-                            if (!selecting) selectedIds = emptyList()
-                        }) { Text(if (selecting) "Done" else "Select") }
+                        TextButton(
+                            onClick = {
+                                selecting = !selecting
+                                if (!selecting) selectedIds = emptyList()
+                            },
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                        ) { Text(if (selecting) "Done" else "Select") }
                     }
                     var sortOpen by remember { mutableStateOf(false) }
                     Box {
-                        TextButton(onClick = { sortOpen = true }) {
+                        TextButton(
+                            onClick = { sortOpen = true },
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                        ) {
                             FitText("Sort: ${sort.label} ▾", MaterialTheme.typography.labelLarge)
                         }
                         DropdownMenu(sortOpen, { sortOpen = false }) {
@@ -649,6 +728,17 @@ internal fun LibraryScreen(
                                     onClick = { sortOpen = false; onSort(option) },
                                 )
                             }
+                        }
+                    }
+                    if (onToggleSortDirection != null) {
+                        TextButton(
+                            onClick = onToggleSortDirection,
+                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp),
+                            modifier = Modifier.semantics {
+                                contentDescription = if (sortAscending) "Sort ascending" else "Sort descending"
+                            },
+                        ) {
+                            Text(if (sortAscending) "↑" else "↓", style = MaterialTheme.typography.titleSmall)
                         }
                     }
                 }
@@ -812,11 +902,14 @@ internal fun LibraryScreen(
     }
 }
 
-private data class ShelfFilter(
+internal data class ShelfFilter(
     val books: List<LibraryBook>,
     val sort: ShelfSort,
+    val sortAscending: Boolean = false,
     val query: String,
     val language: BookLanguage?,
+    val statusFilter: ShelfStatusFilter = ShelfStatusFilter.All,
+    val coverageFilter: ShelfCoverageFilter = ShelfCoverageFilter.All,
     val series: Map<String, String>,
     val summaries: Map<String, ShelfBookSummary>,
     val bookSeconds: Map<String, Int>,
@@ -824,21 +917,61 @@ private data class ShelfFilter(
 ) {
     fun apply(): List<LibraryBook> {
         val filtered = books.filter { book ->
-            (language == null || book.language == language) &&
-                (query.isBlank() ||
-                    book.title.contains(query, true) ||
-                    book.subtitle.contains(query, true) ||
-                    series[book.id]?.contains(query, true) == true ||
-                    customColumns.matchesTextQuery(book.id, query))
+            val langOk = language == null || book.language == language
+            val queryOk = query.isBlank() ||
+                book.title.contains(query, true) ||
+                book.subtitle.contains(query, true) ||
+                series[book.id]?.contains(query, true) == true ||
+                customColumns.matchesTextQuery(book.id, query)
+            val isRead = book.imported?.read == true || book.progress >= 100
+            val statusOk = when (statusFilter) {
+                ShelfStatusFilter.All -> true
+                ShelfStatusFilter.Unread -> !isRead && book.progress <= 0
+                ShelfStatusFilter.Reading -> !isRead && book.progress in 1..99
+                ShelfStatusFilter.Read -> isRead
+            }
+            val cov: Float? = summaries[book.id]?.coveragePercent
+                ?: book.coverage.removeSuffix("%").toFloatOrNull()
+            val covOk = when (coverageFilter) {
+                ShelfCoverageFilter.All -> true
+                ShelfCoverageFilter.High -> cov != null && cov >= 95f
+                ShelfCoverageFilter.Mid -> cov != null && cov >= 90f
+                ShelfCoverageFilter.Low -> cov != null && cov < 90f
+            }
+            langOk && queryOk && statusOk && covOk
         }
         return when (sort) {
-            ShelfSort.Recent -> filtered
-            ShelfSort.Title -> filtered.sortedBy { it.title }
-            ShelfSort.Coverage -> filtered.sortedByDescending { summaries[it.id]?.coveragePercent ?: it.coverageValue() }
-            ShelfSort.Progress -> filtered.sortedByDescending { it.progress }
-            ShelfSort.Characters -> filtered.sortedByDescending { summaries[it.id]?.totalCharacters?.toLong() ?: -1L }
-            ShelfSort.UnknownWords -> filtered.sortedBy { summaries[it.id]?.unknownUniqueWords?.toLong() ?: Long.MAX_VALUE }
-            ShelfSort.TimeRead -> filtered.sortedByDescending { bookSeconds[it.id] ?: 0 }
+            ShelfSort.Recent -> if (sortAscending) filtered.reversed() else filtered
+            ShelfSort.Title -> if (sortAscending) {
+                filtered.sortedBy { it.title.lowercase() }
+            } else {
+                filtered.sortedByDescending { it.title.lowercase() }
+            }
+            ShelfSort.Coverage -> if (sortAscending) {
+                filtered.sortedBy { summaries[it.id]?.coveragePercent ?: it.coverageValue() }
+            } else {
+                filtered.sortedByDescending { summaries[it.id]?.coveragePercent ?: it.coverageValue() }
+            }
+            ShelfSort.Progress -> if (sortAscending) {
+                filtered.sortedBy { if (it.imported?.read == true) 100 else it.progress }
+            } else {
+                filtered.sortedByDescending { if (it.imported?.read == true) 100 else it.progress }
+            }
+            ShelfSort.Characters -> if (sortAscending) {
+                filtered.sortedBy { summaries[it.id]?.totalCharacters?.toLong() ?: Long.MAX_VALUE }
+            } else {
+                filtered.sortedByDescending { summaries[it.id]?.totalCharacters?.toLong() ?: -1L }
+            }
+            ShelfSort.UnknownWords -> if (sortAscending) {
+                filtered.sortedBy { summaries[it.id]?.unknownUniqueWords?.toLong() ?: Long.MAX_VALUE }
+            } else {
+                filtered.sortedByDescending { summaries[it.id]?.unknownUniqueWords?.toLong() ?: -1L }
+            }
+            ShelfSort.TimeRead -> if (sortAscending) {
+                filtered.sortedBy { bookSeconds[it.id] ?: 0 }
+            } else {
+                filtered.sortedByDescending { bookSeconds[it.id] ?: 0 }
+            }
         }
     }
 }

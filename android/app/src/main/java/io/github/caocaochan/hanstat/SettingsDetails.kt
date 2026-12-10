@@ -89,6 +89,11 @@ internal fun SettingsDetail(
     defaultDictProgress: Float? = null,
     defaultDictError: String? = null,
     onInstallDefaultDictionary: (DefaultDictionarySpec) -> Unit = {},
+    dictUpdates: Map<String, DictionaryUpdateInfo> = emptyMap(),
+    checkingDictUpdates: Boolean = false,
+    dictUpdateStatus: String? = null,
+    onCheckDictUpdates: () -> Unit = {},
+    onApplyDictUpdate: (InstalledDictionary, DictionaryUpdateInfo) -> Unit = { _, _ -> },
     popupSettings: PopupSettings,
     onUpdatePopupSettings: ((PopupSettings) -> PopupSettings) -> Unit,
     readAloudConfig: ReadAloudConfig,
@@ -144,6 +149,11 @@ internal fun SettingsDetail(
                     defaultDictProgress = defaultDictProgress,
                     defaultDictError = defaultDictError,
                     onInstallDefault = onInstallDefaultDictionary,
+                    dictUpdates = dictUpdates,
+                    checkingDictUpdates = checkingDictUpdates,
+                    dictUpdateStatus = dictUpdateStatus,
+                    onCheckUpdates = onCheckDictUpdates,
+                    onApplyUpdate = onApplyDictUpdate,
                 )
                 PopupDictionarySettingsSection(
                     settings = popupSettings,
@@ -551,6 +561,11 @@ private fun DictionarySettings(
     defaultDictProgress: Float? = null,
     defaultDictError: String? = null,
     onInstallDefault: (DefaultDictionarySpec) -> Unit = {},
+    dictUpdates: Map<String, DictionaryUpdateInfo> = emptyMap(),
+    checkingDictUpdates: Boolean = false,
+    dictUpdateStatus: String? = null,
+    onCheckUpdates: () -> Unit = {},
+    onApplyUpdate: (InstalledDictionary, DictionaryUpdateInfo) -> Unit = { _, _ -> },
 ) {
     val p = LocalYedu.current
     var confirmRemoveDict by remember { mutableStateOf<InstalledDictionary?>(null) }
@@ -586,7 +601,13 @@ private fun DictionarySettings(
                 val nextGlobal = group.items.getOrNull(localIdx + 1)?.globalIndex
                 val counts = buildList {
                     if (dict.termCount > 0) add("${formatCount(dict.termCount)} terms")
-                    if (dict.freqCount > 0) add("${formatCount(dict.freqCount)} freq")
+                    val pureFreq = (dict.freqCount - dict.ipaCount).coerceAtLeast(0)
+                    if (dict.ipaCount > 0) {
+                        add("${formatCount(dict.ipaCount)} IPA")
+                    } else if (dict.isPronunciationDict) {
+                        add("${formatCount(dict.freqCount)} IPA")
+                    }
+                    if (pureFreq > 0 && !dict.isPronunciationDict) add("${formatCount(pureFreq)} freq")
                     if (dict.bytes > 0L) add(formatStorageBytes(dict.bytes))
                 }.joinToString(" · ")
                 val collapsed = dict.id in collapsedDictIds
@@ -635,6 +656,34 @@ private fun DictionarySettings(
                             },
                             label = { Text(if (detailsOpen) "Hide details" else "Details") },
                         )
+                        val availUpdate = dictUpdates[dict.id]
+                        if (availUpdate != null) {
+                            val updatingThis = installingDefaultDictId == dict.id
+                            androidx.compose.material3.FilterChip(
+                                selected = true,
+                                enabled = installingDefaultDictId == null,
+                                onClick = { onApplyUpdate(dict, availUpdate) },
+                                label = {
+                                    Text(
+                                        if (updatingThis) "Updating…"
+                                        else "Update → ${availUpdate.remoteRevision}",
+                                    )
+                                },
+                            )
+                        }
+                    }
+                    if (installingDefaultDictId == dict.id) {
+                        val prog = defaultDictProgress
+                        if (prog != null) {
+                            LinearProgressIndicator(
+                                progress = { prog },
+                                modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 4.dp),
+                            )
+                        } else {
+                            LinearProgressIndicator(
+                                modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 4.dp),
+                            )
+                        }
                     }
                     if (detailsOpen) {
                         Column(
@@ -654,9 +703,16 @@ private fun DictionarySettings(
                             }
                             val langCode = dict.sourceLanguage.ifBlank { "unspecified" }
                             Text("Language: ${dict.languageLabel} ($langCode)", style = MaterialTheme.typography.bodySmall, color = p.muted)
+                            if (dict.isUpdatable) {
+                                Text("Updates: supported via remote indexUrl", style = MaterialTheme.typography.bodySmall, color = p.tealText)
+                            }
                             val statsParts = buildList {
                                 if (dict.termCount > 0) add("${formatCount(dict.termCount)} term entries")
-                                if (dict.freqCount > 0) add("${formatCount(dict.freqCount)} frequency entries")
+                                val pureFreq = (dict.freqCount - dict.ipaCount).coerceAtLeast(0)
+                                if (dict.ipaCount > 0 || dict.isPronunciationDict) {
+                                    add("${formatCount(if (dict.ipaCount > 0) dict.ipaCount else dict.freqCount)} pronunciation entries (IPA)")
+                                }
+                                if (pureFreq > 0 && !dict.isPronunciationDict) add("${formatCount(pureFreq)} frequency entries")
                                 if (dict.maxLen > 0) add("max ${dict.maxLen} chars")
                                 if (dict.bytes > 0L) add(formatStorageBytes(dict.bytes))
                             }
@@ -669,9 +725,20 @@ private fun DictionarySettings(
             }
         }
     }
-    Button(onClick = onImport) {
-        Text("Import Yomitan dictionary")
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Button(onClick = onImport) {
+            Text("Import Yomitan dictionary")
+        }
+        if (dictionaries.isNotEmpty()) {
+            androidx.compose.material3.OutlinedButton(
+                enabled = !checkingDictUpdates && installingDefaultDictId == null,
+                onClick = onCheckUpdates,
+            ) {
+                Text(if (checkingDictUpdates) "Checking updates…" else "Check for updates")
+            }
+        }
     }
+    dictUpdateStatus?.let { OperationStatus(it, failed = false) }
 
     SectionHeading("Starter dictionaries")
     Text(
@@ -864,23 +931,44 @@ private fun VoiceSettingsScreen(
     )
 
     SectionHeading("Playback")
-    val speeds = listOf(0.75f, 1.0f, 1.25f, 1.5f, 1.75f, 2.0f)
-    AnalysisChoices(
-        "Chinese playback speed",
-        speeds.map { "${it.toString().removeSuffix(".0")}×" },
-        "${config.playbackSpeed.toString().removeSuffix(".0")}×",
-    ) { label ->
-        val speed = label.removeSuffix("×").toFloatOrNull() ?: 1.0f
-        onUpdate { it.copy(playbackSpeed = speed) }
-    }
-    AnalysisChoices(
-        "Korean playback speed",
-        speeds.map { "${it.toString().removeSuffix(".0")}×" },
-        "${config.playbackSpeedKo.toString().removeSuffix(".0")}×",
-    ) { label ->
-        val speed = label.removeSuffix("×").toFloatOrNull() ?: 1.0f
-        onUpdate { it.copy(playbackSpeedKo = speed) }
-    }
+    NumericSliderHeader(
+        label = "Chinese playback speed",
+        displayValue = String.format(java.util.Locale.US, "%.2f×", config.playbackSpeed),
+        initialInput = String.format(java.util.Locale.US, "%.2f", config.playbackSpeed),
+        rangeHint = "0.50–2.00×",
+        min = 0.50f,
+        max = 2.00f,
+        step = 0.05f,
+        allowDecimal = true,
+        onCommit = { v -> onUpdate { it.copy(playbackSpeed = v.coerceIn(0.50f, 2.00f)) } },
+    )
+    androidx.compose.material3.Slider(
+        value = config.playbackSpeed.coerceIn(0.50f, 2.00f),
+        onValueChange = { v ->
+            val snapped = ((v * 20f).roundToInt() / 20f).coerceIn(0.50f, 2.00f)
+            onUpdate { it.copy(playbackSpeed = snapped) }
+        },
+        valueRange = 0.50f..2.00f,
+    )
+    NumericSliderHeader(
+        label = "Korean playback speed",
+        displayValue = String.format(java.util.Locale.US, "%.2f×", config.playbackSpeedKo),
+        initialInput = String.format(java.util.Locale.US, "%.2f", config.playbackSpeedKo),
+        rangeHint = "0.50–2.00×",
+        min = 0.50f,
+        max = 2.00f,
+        step = 0.05f,
+        allowDecimal = true,
+        onCommit = { v -> onUpdate { it.copy(playbackSpeedKo = v.coerceIn(0.50f, 2.00f)) } },
+    )
+    androidx.compose.material3.Slider(
+        value = config.playbackSpeedKo.coerceIn(0.50f, 2.00f),
+        onValueChange = { v ->
+            val snapped = ((v * 20f).roundToInt() / 20f).coerceIn(0.50f, 2.00f)
+            onUpdate { it.copy(playbackSpeedKo = snapped) }
+        },
+        valueRange = 0.50f..2.00f,
+    )
     AnalysisCheckRow(
         "Prefer DuChinese / EPUB chapter audio",
         "Use native synced recordings (DuChinese, Slow Chinese, SMIL) before TTS",
@@ -996,23 +1084,44 @@ private fun VoiceSettingsScreen(
             },
         )
     }
-    val rates = listOf(-20, -10, 0, 10, 20)
-    AnalysisChoices(
-        "Chinese Azure synthesis rate",
-        rates.map { if (it > 0) "+$it%" else "$it%" },
-        if (config.azureRate > 0) "+${config.azureRate}%" else "${config.azureRate}%",
-    ) { label ->
-        val parsed = label.removeSuffix("%").toIntOrNull() ?: 0
-        onUpdate { it.copy(azureRate = parsed) }
-    }
-    AnalysisChoices(
-        "Korean Azure synthesis rate",
-        rates.map { if (it > 0) "+$it%" else "$it%" },
-        if (config.azureRateKo > 0) "+${config.azureRateKo}%" else "${config.azureRateKo}%",
-    ) { label ->
-        val parsed = label.removeSuffix("%").toIntOrNull() ?: 0
-        onUpdate { it.copy(azureRateKo = parsed) }
-    }
+    NumericSliderHeader(
+        label = "Chinese Azure synthesis rate",
+        displayValue = if (config.azureRate > 0) "+${config.azureRate}%" else "${config.azureRate}%",
+        initialInput = config.azureRate.toString(),
+        rangeHint = "-50% to +100%",
+        min = -50f,
+        max = 100f,
+        step = 5f,
+        allowDecimal = false,
+        onCommit = { v -> onUpdate { it.copy(azureRate = v.roundToInt().coerceIn(-50, 100)) } },
+    )
+    androidx.compose.material3.Slider(
+        value = config.azureRate.toFloat().coerceIn(-50f, 100f),
+        onValueChange = { v ->
+            val snapped = ((v / 5f).roundToInt() * 5).coerceIn(-50, 100)
+            onUpdate { it.copy(azureRate = snapped) }
+        },
+        valueRange = -50f..100f,
+    )
+    NumericSliderHeader(
+        label = "Korean Azure synthesis rate",
+        displayValue = if (config.azureRateKo > 0) "+${config.azureRateKo}%" else "${config.azureRateKo}%",
+        initialInput = config.azureRateKo.toString(),
+        rangeHint = "-50% to +100%",
+        min = -50f,
+        max = 100f,
+        step = 5f,
+        allowDecimal = false,
+        onCommit = { v -> onUpdate { it.copy(azureRateKo = v.roundToInt().coerceIn(-50, 100)) } },
+    )
+    androidx.compose.material3.Slider(
+        value = config.azureRateKo.toFloat().coerceIn(-50f, 100f),
+        onValueChange = { v ->
+            val snapped = ((v / 5f).roundToInt() * 5).coerceIn(-50, 100)
+            onUpdate { it.copy(azureRateKo = snapped) }
+        },
+        valueRange = -50f..100f,
+    )
 }
 
 internal fun formatStorageBytes(bytes: Long): String {
@@ -1301,6 +1410,9 @@ private fun MascotSettings(prefs: android.content.SharedPreferences) {
             .putInt("mascot_night", next.nightStart)
             .putInt("mascot_night_end", next.nightEnd)
             .putInt("mascot_scale", next.scaleStep)
+            .putBoolean("mascot_in_reader", next.inReader)
+            .putFloat("mascot_offset_x", next.offsetXDp)
+            .putFloat("mascot_offset_y", next.offsetYDp)
             .apply()
     }
     val thumbs by androidx.compose.runtime.produceState<List<androidx.compose.ui.graphics.ImageBitmap?>?>(null) {
@@ -1379,6 +1491,21 @@ private fun MascotSettings(prefs: android.content.SharedPreferences) {
         }
         MinuteButton("From", m.nightStart) { save(m.copy(nightStart = it)) }
         MinuteButton("to", m.nightEnd) { save(m.copy(nightEnd = it)) }
+    }
+    AnalysisCheckRow(
+        "Cheer in reader on daily goal",
+        "Slides in briefly to celebrate when you reach your daily reading goal",
+        m.inReader,
+    ) { save(m.copy(inReader = it)) }
+    Text(
+        "Tip: drag the mascot on Home to move him to a custom corner.",
+        color = p.muted,
+        style = MaterialTheme.typography.bodySmall,
+    )
+    if (m.hasCustomPosition) {
+        androidx.compose.material3.OutlinedButton(onClick = {
+            save(m.copy(offsetXDp = 0f, offsetYDp = 0f))
+        }) { Text("Reset Home position") }
     }
 }
 

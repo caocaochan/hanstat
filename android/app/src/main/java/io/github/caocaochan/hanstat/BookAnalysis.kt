@@ -35,6 +35,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -50,6 +51,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import io.github.caocaochan.hanstat.readerbridge.AnkiBreakdown
@@ -251,6 +253,18 @@ private fun RealBookAnalysisScreen(
         val isKo = report?.korean ?: return@produceState
         value = offlineLibrary.loadLanguageTotals(isKo)
     }
+    val bookTotals by produceState(BookReadingTotals(), imported.id, offlineLibrary.statsVersion) {
+        value = offlineLibrary.loadBookTotals(imported.id)
+    }
+    val duruCredit = remember(imported.id, offlineLibrary.catalogueEditions) {
+        val entries = offlineLibrary.duruEntries()
+        entries.firstOrNull { it.sha256.equals(imported.id, ignoreCase = true) }
+            ?: offlineLibrary.catalogueEditions.entries
+                .firstOrNull { (k, v) -> v.bookId == imported.id && k.startsWith("duru:") }
+                ?.let { (k, _) -> entries.firstOrNull { "duru:${it.id}" == k } }
+    }
+    var customSimCpm by rememberSaveable(imported.id) { mutableStateOf<Int?>(null) }
+    val uriHandler = LocalUriHandler.current
 
     val exportLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.CreateDocument("*/*"),
@@ -414,13 +428,26 @@ private fun RealBookAnalysisScreen(
                         KiwiModelPanel(kiwiState, offlineLibrary.kiwiStore.sizeBytes, offlineLibrary.kiwiStore.unpackedBytes, offlineLibrary::downloadKiwiModel)
                     }
                 }
-                val bestGuesses = suggestions.orEmpty().count { it.recommended && it.word !in activeNames }
+                val bestGuessRows = suggestions.orEmpty().filter { it.recommended && it.word !in activeNames }
+                val bestGuesses = bestGuessRows.size
                 if (bestGuesses > 0) {
                     item {
                         val msg = if (bestGuesses == 1) "1 likely name is" else "${formatCount(bestGuesses)} likely names are"
+                        val guessOcc = bestGuessRows.sumOf { it.occurrences.toLong() }
+                        val projCov = projectedCoverageExcludingNames(
+                            current.totalWords.toLong(),
+                            current.knownWordOccurrences.toLong(),
+                            guessOcc,
+                        )
+                        val baseCov = if (current.totalWords > 0u) {
+                            (current.knownWordOccurrences.toFloat() / current.totalWords.toFloat()) * 100f
+                        } else 0f
+                        val liftNote = if (projCov > baseCov + 0.05f) {
+                            " (excluding them lifts coverage to ${"%.1f%%".format(projCov)})"
+                        } else ""
                         // Not a TextButton: its pill shape clips the ends of a two-line label.
                         Text(
-                            "$msg cut wrongly in this book. Review them in Names.",
+                            "$msg cut wrongly in this book$liftNote. Review them in Names.",
                             color = p.peach,
                             style = MaterialTheme.typography.labelLarge,
                             modifier = Modifier
@@ -470,7 +497,8 @@ private fun RealBookAnalysisScreen(
                     val ts = offlineLibrary.trackerSettings
                     val manualCpm = ts.manualCpm(isKorean)
                     val measuredCpm = languageTotals?.measuredCpm30d ?: languageTotals?.speedCpm(ts.speedAudio)
-                    val cpm = (manualCpm.takeIf { it > 0 } ?: measuredCpm ?: if (isKorean) 250 else 200).coerceAtLeast(30)
+                    val defaultCpm = (manualCpm.takeIf { it > 0 } ?: measuredCpm ?: if (isKorean) 250 else 200).coerceIn(50, 800)
+                    val cpm = (customSimCpm ?: defaultCpm).coerceIn(50, 800)
                     val estSeconds = ((current.totalCharacters.toDouble() / cpm.toDouble()) * 60.0).roundToInt()
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                         Metric(formatCount(current.totalCharacters.toInt()), "Characters", Modifier.weight(1f))
@@ -489,7 +517,9 @@ private fun RealBookAnalysisScreen(
                     val totalW = current.totalWords.toInt()
                     val knownOcc = current.knownWordOccurrences.toInt()
                     val fraction = if (totalW > 0) knownOcc.toFloat() / totalW else 0f
-                    val pctText = "%.1f%%".format(fraction * 100f)
+                    val covPct = fraction * 100f
+                    val pctText = "%.1f%%".format(covPct)
+                    val (_, bandIdx) = difficultyBandForCoverage(covPct)
                     Text("$pctText word coverage (${formatCount(knownOcc)} of ${formatCount(totalW)} occurrences known)", style = MaterialTheme.typography.titleSmall)
                     Text(
                         "${formatCount(current.knownUniqueWords.toInt())} of ${formatCount(current.uniqueWords.toInt())} unique words known",
@@ -497,9 +527,42 @@ private fun RealBookAnalysisScreen(
                         style = MaterialTheme.typography.bodySmall,
                     )
                     ProgressLine(fraction, p.teal, Modifier.fillMaxWidth().padding(top = 8.dp))
+                    Text(
+                        difficultyExplanation(bandIdx, current.coverageMilestones),
+                        color = p.muted,
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.padding(top = 6.dp),
+                    )
+                }
+                item {
+                    val ts = offlineLibrary.trackerSettings
+                    val manualCpm = ts.manualCpm(isKorean)
+                    val measuredCpm = languageTotals?.measuredCpm30d ?: languageTotals?.speedCpm(ts.speedAudio)
+                    val defaultCpm = (manualCpm.takeIf { it > 0 } ?: measuredCpm ?: if (isKorean) 250 else 200).coerceIn(50, 800)
+                    val activeCpm = (customSimCpm ?: defaultCpm).coerceIn(50, 800)
+                    ReadingSpeedAndProgressCard(
+                        totalCharacters = current.totalCharacters.toLong(),
+                        progressPct = if (imported.read) 100 else book.progress,
+                        bookTotals = bookTotals,
+                        goalListening = ts.goalListening,
+                        activeCpm = activeCpm,
+                        defaultCpm = defaultCpm,
+                        onCpmChange = { customSimCpm = it },
+                        onResetCpm = { customSimCpm = null },
+                    )
                 }
                 if (current.coverageMilestones.isNotEmpty()) {
                     item { CoverageMilestonesCard(current.coverageMilestones) }
+                }
+                item {
+                    BookCompositionCard(
+                        includedSections = current.includedSections.toInt(),
+                        totalSections = current.sections.size,
+                        totalCharacters = current.totalCharacters.toLong(),
+                        totalWords = current.totalWords.toLong(),
+                        uniqueWords = current.uniqueWords.toLong(),
+                        isKorean = isKorean,
+                    )
                 }
                 val ankiTotal = current.ankiBreakdown.matureUnique + current.ankiBreakdown.youngUnique +
                     current.ankiBreakdown.learningUnique + current.ankiBreakdown.newUnique
@@ -508,6 +571,43 @@ private fun RealBookAnalysisScreen(
                 }
                 if (current.wordLengthCounts.sum() > 0u) {
                     item { WordLengthCard(current.wordLengthCounts, current.uniqueWords) }
+                }
+                if (isKorean && current.grammar.isNotEmpty()) {
+                    item {
+                        KoreanGrammarSummaryCard(
+                            grammar = current.grammar,
+                            onViewAll = { tab = AnalysisTab.Grammar; query = "" },
+                        )
+                    }
+                }
+                if (duruCredit != null) {
+                    item {
+                        Column(
+                            Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(p.mantle)
+                                .border(1.dp, p.border.copy(alpha = 0.65f), RoundedCornerShape(14.dp))
+                                .padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Text("두루책방 · ${duruCredit.tier}단계", style = MaterialTheme.typography.titleSmall)
+                            if (duruCredit.credits.isNotBlank()) {
+                                Text(duruCredit.credits, color = p.muted, style = MaterialTheme.typography.bodySmall)
+                            }
+                            Text(
+                                "Published by Enuma / 두루책방 (CC BY-NC-SA) ↗",
+                                color = p.accentText,
+                                style = MaterialTheme.typography.labelMedium,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .clickable(role = Role.Button) {
+                                        runCatching { uriHandler.openUri("http://xn--hu1b40go5ck8x.com") }
+                                    }
+                                    .padding(vertical = 2.dp),
+                            )
+                        }
+                    }
                 }
                 item { ActionRow("Review words", "${formatCount(current.words.size)} unique words") { tab = AnalysisTab.Words } }
                 item {
@@ -655,13 +755,33 @@ private fun RealBookAnalysisScreen(
                         }
                     }
                     item {
-                        Text(
-                            "${formatCount(rows.size)} suggestion${if (rows.size == 1) "" else "s"}" +
-                                (if (isKorean) "" else " · ${formatCount(guesses)} best guess${if (guesses == 1) "" else "es"}") +
-                                (if (activeNames.isEmpty()) "" else " · ${formatCount(activeNames.size)} saved"),
-                            color = p.muted,
-                            style = MaterialTheme.typography.bodySmall,
+                        val selectedOcc = rows.filter { it.word in selected }.sumOf { it.occurrences.toLong() }
+                        val baseCov = if (current.totalWords > 0u) {
+                            (current.knownWordOccurrences.toFloat() / current.totalWords.toFloat()) * 100f
+                        } else 0f
+                        val projCov = projectedCoverageExcludingNames(
+                            current.totalWords.toLong(),
+                            current.knownWordOccurrences.toLong(),
+                            selectedOcc,
                         )
+                        val (projBand, _) = difficultyBandForCoverage(projCov)
+                        Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                            Text(
+                                "${formatCount(rows.size)} suggestion${if (rows.size == 1) "" else "s"}" +
+                                    (if (isKorean) "" else " · ${formatCount(guesses)} best guess${if (guesses == 1) "" else "es"}") +
+                                    (if (activeNames.isEmpty()) "" else " · ${formatCount(activeNames.size)} saved"),
+                                color = p.muted,
+                                style = MaterialTheme.typography.bodySmall,
+                            )
+                            if (selected.isNotEmpty() && selectedOcc > 0L) {
+                                Text(
+                                    "Excluding ${selected.size} ticked name${if (selected.size == 1) "" else "s"} (${formatCount(selectedOcc.toInt())}×): " +
+                                        "${"%.1f%%".format(baseCov)} → ${"%.1f%%".format(projCov)} ($projBand)",
+                                    color = p.tealText,
+                                    style = MaterialTheme.typography.labelMedium,
+                                )
+                            }
+                        }
                     }
                     if (rows.size > 8) item { AnalysisSearch("Search suggestions", query, { query = it }) }
                     if (rows.isEmpty()) {
@@ -892,6 +1012,197 @@ private fun RealBookAnalysisScreen(
 
 private data class QuadCharRow(val rank: Int, val char: String, val count: Int, val pct: Double, val cumPct: Double)
 private data class IndexedWordRow(val rank: Int, val row: io.github.caocaochan.hanstat.readerbridge.AnalyzedWordRow, val pct: Double, val cumPct: Double)
+
+internal fun projectedCoverageExcludingNames(
+    totalWords: Long,
+    knownOccurrences: Long,
+    excludedNameOccurrences: Long,
+): Float {
+    val denom = (totalWords - excludedNameOccurrences).coerceAtLeast(1L)
+    return ((knownOccurrences.coerceAtMost(denom).toFloat() / denom.toFloat()) * 100f).coerceIn(0f, 100f)
+}
+
+internal fun difficultyExplanation(bandIdx: Int, milestones: List<CoverageMilestone>): String {
+    val base = when (bandIdx) {
+        0 -> "Easy (98%+ known): smooth extensive reading with rare lookups."
+        1 -> "Comfortable (95–98% known): fluent reading with occasional lookups."
+        2 -> "Moderate (90–95% known): readable with a popup dictionary; great for growing vocabulary."
+        3 -> "Challenging (85–90% known): regular lookups; pre-studying top unknown words helps."
+        4 -> "Hard (80–85% known): frequent lookups; pre-study or audio support makes it smoother."
+        else -> "Very hard (<80% known): dense with new vocabulary; best tackled after more reading or pre-study."
+    }
+    val nextTarget = milestones.firstOrNull { !it.alreadyReached && it.wordsNeeded > 0u }
+    return if (nextTarget != null) {
+        val needed = nextTarget.wordsNeeded.toInt()
+        val noun = if (needed == 1) "word" else "words"
+        "$base Learn ${formatCount(needed)} more frequent $noun to reach ${nextTarget.targetPercent}%."
+    } else {
+        base
+    }
+}
+
+@Composable
+private fun ReadingSpeedAndProgressCard(
+    totalCharacters: Long,
+    progressPct: Int,
+    bookTotals: BookReadingTotals,
+    goalListening: Boolean,
+    activeCpm: Int,
+    defaultCpm: Int,
+    onCpmChange: (Int) -> Unit,
+    onResetCpm: () -> Unit,
+) {
+    val p = LocalYedu.current
+    val totalEstSecs = if (totalCharacters > 0L) {
+        ((totalCharacters.toDouble() / activeCpm.coerceAtLeast(30).toDouble()) * 60.0).roundToInt()
+    } else 0
+    val remainingChars = ((totalCharacters * (100 - progressPct.coerceIn(0, 100))) / 100.0).roundToInt()
+    val remainingSecs = if (remainingChars > 0) {
+        ((remainingChars.toDouble() / activeCpm.coerceAtLeast(30).toDouble()) * 60.0).roundToInt()
+    } else 0
+    val spentSecs = bookTotals.effectiveSeconds(goalListening)
+    val spentChars = bookTotals.effectiveChars(goalListening)
+    val hasProgress = spentSecs > 0 || progressPct > 0
+
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .background(p.mantle)
+            .border(1.dp, p.border.copy(alpha = 0.65f), RoundedCornerShape(14.dp))
+            .padding(14.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text("Reading time & speed", style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
+            if (activeCpm != defaultCpm) {
+                TextButton(
+                    onClick = onResetCpm,
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                ) { Text("Reset ($defaultCpm)") }
+            }
+        }
+        if (hasProgress) {
+            val readSoFarParts = buildList {
+                add("${progressPct.coerceIn(0, 100)}% read")
+                if (spentSecs > 0) add("${formatReadingDuration(spentSecs)} spent")
+                if (spentChars > 0) add("${formatCompactCount(spentChars.toLong())} chars")
+                if (progressPct < 100 && remainingSecs > 0) add("~${formatReadingDuration(remainingSecs)} left")
+            }.joinToString(" · ")
+            Text("Read so far: $readSoFarParts", color = p.tealText, style = MaterialTheme.typography.labelMedium)
+        } else if (totalEstSecs > 0) {
+            Text(
+                "Estimated full read: ${formatReadingDuration(totalEstSecs)} at $activeCpm chars/min",
+                color = p.muted,
+                style = MaterialTheme.typography.bodySmall,
+            )
+        }
+        NumericSliderHeader(
+            label = "Reading speed",
+            displayValue = "$activeCpm cpm",
+            initialInput = activeCpm.toString(),
+            rangeHint = "50–800 chars/min",
+            min = 50f,
+            max = 800f,
+            step = 10f,
+            allowDecimal = false,
+            small = true,
+            onCommit = { onCpmChange(it.roundToInt().coerceIn(50, 800)) },
+        )
+        Slider(
+            value = activeCpm.toFloat(),
+            onValueChange = { onCpmChange((it / 10f).roundToInt() * 10) },
+            valueRange = 50f..800f,
+        )
+    }
+}
+
+@Composable
+private fun BookCompositionCard(
+    includedSections: Int,
+    totalSections: Int,
+    totalCharacters: Long,
+    totalWords: Long,
+    uniqueWords: Long,
+    isKorean: Boolean,
+) {
+    val p = LocalYedu.current
+    val avgCharsPerSection = if (includedSections > 0) (totalCharacters / includedSections).toInt() else 0
+    val avgWordLen = if (totalWords > 0L) totalCharacters.toDouble() / totalWords.toDouble() else 0.0
+    val avgRepeats = if (uniqueWords > 0L) totalWords.toDouble() / uniqueWords.toDouble() else 0.0
+    val unitLabel = if (isKorean) "syllables" else "chars"
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .background(p.mantle)
+            .border(1.dp, p.border.copy(alpha = 0.65f), RoundedCornerShape(14.dp))
+            .padding(14.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Text("Composition & structure", style = MaterialTheme.typography.titleSmall)
+        Text(
+            "Sections: $includedSections of $totalSections · ~${formatCount(avgCharsPerSection)} $unitLabel / section",
+            color = p.muted,
+            style = MaterialTheme.typography.bodySmall,
+        )
+        Text(
+            "Avg word length: ${"%.2f".format(avgWordLen)} $unitLabel · Avg repetition: ${"%.1f".format(avgRepeats)}× per unique word",
+            color = p.muted,
+            style = MaterialTheme.typography.bodySmall,
+        )
+    }
+}
+
+@Composable
+private fun KoreanGrammarSummaryCard(
+    grammar: List<AnalyzedGrammarRow>,
+    onViewAll: () -> Unit,
+) {
+    val p = LocalYedu.current
+    val totalOccurrences = grammar.sumOf { it.count.toLong() }
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .background(p.mantle)
+            .border(1.dp, p.border.copy(alpha = 0.65f), RoundedCornerShape(14.dp))
+            .padding(14.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("Korean grammar", style = MaterialTheme.typography.titleSmall)
+                Text(
+                    "${formatCount(grammar.size)} unique patterns · ${formatCount(totalOccurrences.toInt())} occurrences",
+                    color = p.muted,
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            }
+            TextButton(
+                onClick = onViewAll,
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+            ) { Text("View all") }
+        }
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            grammar.take(6).forEach { row ->
+                val label = grammarForm(row.form, row.tag)
+                Box(
+                    Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(p.surface)
+                        .padding(horizontal = 9.dp, vertical = 4.dp),
+                ) {
+                    Text(
+                        "$label · ${formatCount(row.count.toInt())}×",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = p.text,
+                    )
+                }
+            }
+        }
+    }
+}
 
 @Composable
 private fun CoverageMilestonesCard(milestones: List<CoverageMilestone>) {

@@ -1214,6 +1214,463 @@ pub fn chapter_native_narration(
     None
 }
 
+// ---------------------------------------------------------------------------
+// Pure-Rust MP3 frame scanner, sentence clip slicer & audiobook/subtitle export
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Copy, Debug)]
+struct Mp3Frame {
+    offset: usize,
+    len: usize,
+    start_ms: f64,
+    duration_ms: f64,
+}
+
+fn id3v2_tag_size(bytes: &[u8]) -> usize {
+    if bytes.len() >= 10 && &bytes[0..3] == b"ID3" {
+        let flags = bytes[5];
+        let size = (((bytes[6] & 0x7f) as usize) << 21)
+            | (((bytes[7] & 0x7f) as usize) << 14)
+            | (((bytes[8] & 0x7f) as usize) << 7)
+            | ((bytes[9] & 0x7f) as usize);
+        let footer = if (flags & 0x10) != 0 { 10 } else { 0 };
+        return (10 + size + footer).min(bytes.len());
+    }
+    0
+}
+
+fn parse_mp3_frame_header(hdr: &[u8]) -> Option<(usize, f64)> {
+    if hdr.len() < 4 || hdr[0] != 0xFF || (hdr[1] & 0xE0) != 0xE0 {
+        return None;
+    }
+    let version_bits = (hdr[1] >> 3) & 0x03; // 0=2.5, 2=2, 3=1
+    let layer_bits = (hdr[1] >> 1) & 0x03; // 1=Layer III
+    if version_bits == 1 || layer_bits != 1 {
+        return None;
+    }
+    let bitrate_idx = ((hdr[2] >> 4) & 0x0F) as usize;
+    let sr_idx = ((hdr[2] >> 2) & 0x03) as usize;
+    let padding = ((hdr[2] >> 1) & 0x01) as usize;
+    if bitrate_idx == 0 || bitrate_idx == 15 || sr_idx == 3 {
+        return None;
+    }
+    const BITRATES_V1_L3: [usize; 16] = [
+        0, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320, 0,
+    ];
+    const BITRATES_V2_L3: [usize; 16] = [
+        0, 8, 16, 24, 32, 40, 48, 56, 64, 80, 96, 112, 128, 144, 160, 0,
+    ];
+    const SR_V1: [usize; 3] = [44100, 48000, 32000];
+    const SR_V2: [usize; 3] = [22050, 24000, 16000];
+    const SR_V25: [usize; 3] = [11025, 12000, 8000];
+
+    let (bitrate_kbps, sample_rate, samples_per_frame, coeff) = match version_bits {
+        3 => (
+            BITRATES_V1_L3[bitrate_idx],
+            SR_V1[sr_idx],
+            1152usize,
+            144usize,
+        ),
+        2 => (
+            BITRATES_V2_L3[bitrate_idx],
+            SR_V2[sr_idx],
+            576usize,
+            72usize,
+        ),
+        0 => (
+            BITRATES_V2_L3[bitrate_idx],
+            SR_V25[sr_idx],
+            576usize,
+            72usize,
+        ),
+        _ => return None,
+    };
+    if bitrate_kbps == 0 || sample_rate == 0 {
+        return None;
+    }
+    let frame_len = (coeff * bitrate_kbps * 1000) / sample_rate + padding;
+    if frame_len < 4 {
+        return None;
+    }
+    let duration_ms = (samples_per_frame as f64 * 1000.0) / sample_rate as f64;
+    Some((frame_len, duration_ms))
+}
+
+fn scan_mp3_frames(bytes: &[u8]) -> Vec<Mp3Frame> {
+    let end = if bytes.len() >= 128 && &bytes[bytes.len() - 128..bytes.len() - 125] == b"TAG" {
+        bytes.len() - 128
+    } else {
+        bytes.len()
+    };
+    let mut pos = id3v2_tag_size(bytes);
+    let mut frames = Vec::new();
+    let mut cur_ms = 0.0f64;
+    while pos + 4 <= end {
+        if let Some((len, dur_ms)) = parse_mp3_frame_header(&bytes[pos..])
+            && pos + len <= end
+        {
+            // Skip leading Xing/Info metadata frame if present (first frame only).
+            let is_xing = frames.is_empty()
+                && len >= 40
+                && (bytes[pos..pos + len]
+                    .windows(4)
+                    .any(|w| w == b"Xing" || w == b"Info"));
+            if !is_xing {
+                frames.push(Mp3Frame {
+                    offset: pos,
+                    len,
+                    start_ms: cur_ms,
+                    duration_ms: dur_ms,
+                });
+                cur_ms += dur_ms;
+            }
+            pos += len;
+        } else {
+            pos += 1;
+        }
+    }
+    frames
+}
+
+/// Extract an exact `[start_ms, end_ms]` MP3 frame slice (e.g. for Anki `{sentence-audio}`
+/// from DuChinese / Slow Chinese / 두루책방 native chapter narration).
+#[uniffi::export]
+pub fn extract_mp3_clip(
+    src_path: String,
+    start_ms: u64,
+    end_ms: u64,
+    dest_path: String,
+) -> Result<bool, ReaderError> {
+    if end_ms <= start_ms {
+        return Ok(false);
+    }
+    let bytes = fs::read(&src_path).map_err(|e| ReaderError::Open {
+        detail: format!("Could not read source MP3: {e}"),
+    })?;
+    let frames = scan_mp3_frames(&bytes);
+    if frames.is_empty() {
+        return Ok(false);
+    }
+    let start_f = start_ms as f64;
+    let end_f = end_ms as f64;
+    let mut out = Vec::new();
+    for f in &frames {
+        let f_end = f.start_ms + f.duration_ms;
+        if f_end > start_f && f.start_ms < end_f {
+            out.extend_from_slice(&bytes[f.offset..f.offset + f.len]);
+        }
+    }
+    if out.is_empty() {
+        return Ok(false);
+    }
+    if let Some(parent) = Path::new(&dest_path).parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    fs::write(&dest_path, &out).map_err(|e| ReaderError::Open {
+        detail: format!("Could not write MP3 clip: {e}"),
+    })?;
+    Ok(true)
+}
+
+#[derive(Clone, Debug, uniffi::Record)]
+pub struct AudiobookExportResult {
+    pub chapters: u32,
+    pub cues: u32,
+    pub duration_ms: u64,
+    pub bytes: u64,
+}
+
+fn id3_text_frame(id: &[u8; 4], text: &str) -> Vec<u8> {
+    // ID3v2.3 UTF-16 with BOM (encoding = 1) for full CJK/Korean support.
+    let mut payload = Vec::with_capacity(3 + text.len() * 2);
+    payload.push(0x01);
+    payload.extend_from_slice(&[0xFF, 0xFE]);
+    for u in text.encode_utf16() {
+        payload.extend_from_slice(&u.to_le_bytes());
+    }
+    id3_wrap_frame(id, &payload)
+}
+
+fn id3_wrap_frame(id: &[u8; 4], payload: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(10 + payload.len());
+    out.extend_from_slice(id);
+    out.extend_from_slice(&(payload.len() as u32).to_be_bytes());
+    out.extend_from_slice(&[0u8, 0u8]);
+    out.extend_from_slice(payload);
+    out
+}
+
+fn build_id3v23_header(
+    title: &str,
+    cover: Option<&[u8]>,
+    chapters: &[(String, u64, u64)],
+) -> Vec<u8> {
+    let mut body = Vec::new();
+    if !title.is_empty() {
+        body.extend_from_slice(&id3_text_frame(b"TIT2", title));
+    }
+    if let Some(img) = cover
+        && !img.is_empty()
+    {
+        let mime = if img.starts_with(b"\x89PNG") {
+            "image/png"
+        } else {
+            "image/jpeg"
+        };
+        let mut apic = Vec::with_capacity(mime.len() + 4 + img.len());
+        apic.push(0x00); // ISO-8859-1 description
+        apic.extend_from_slice(mime.as_bytes());
+        apic.push(0x00);
+        apic.push(0x03); // Front cover
+        apic.push(0x00); // Empty description
+        apic.extend_from_slice(img);
+        body.extend_from_slice(&id3_wrap_frame(b"APIC", &apic));
+    }
+    if !chapters.is_empty() {
+        // CTOC frame
+        let mut ctoc = Vec::new();
+        ctoc.extend_from_slice(b"toc\0");
+        ctoc.push(0x03); // top-level & ordered
+        let count = chapters.len().min(255) as u8;
+        ctoc.push(count);
+        for i in 0..count {
+            ctoc.extend_from_slice(format!("ch{i}").as_bytes());
+            ctoc.push(0x00);
+        }
+        body.extend_from_slice(&id3_wrap_frame(b"CTOC", &ctoc));
+        // CHAP frames
+        for (i, (ch_title, start_ms, end_ms)) in chapters.iter().take(255).enumerate() {
+            let mut chap = Vec::new();
+            chap.extend_from_slice(format!("ch{i}").as_bytes());
+            chap.push(0x00);
+            chap.extend_from_slice(&((*start_ms).min(u32::MAX as u64) as u32).to_be_bytes());
+            chap.extend_from_slice(&((*end_ms).min(u32::MAX as u64) as u32).to_be_bytes());
+            chap.extend_from_slice(&u32::MAX.to_be_bytes());
+            chap.extend_from_slice(&u32::MAX.to_be_bytes());
+            chap.extend_from_slice(&id3_text_frame(b"TIT2", ch_title));
+            body.extend_from_slice(&id3_wrap_frame(b"CHAP", &chap));
+        }
+    }
+    let size = body.len();
+    let syncsafe = [
+        ((size >> 21) & 0x7F) as u8,
+        ((size >> 14) & 0x7F) as u8,
+        ((size >> 7) & 0x7F) as u8,
+        (size & 0x7F) as u8,
+    ];
+    let mut header = Vec::with_capacity(10 + size);
+    header.extend_from_slice(b"ID3");
+    header.extend_from_slice(&[3, 0, 0]); // ID3v2.3.0
+    header.extend_from_slice(&syncsafe);
+    header.extend_from_slice(&body);
+    header
+}
+
+fn format_srt_time(ms: u64, comma: bool) -> String {
+    let hours = ms / 3_600_000;
+    let mins = (ms % 3_600_000) / 60_000;
+    let secs = (ms % 60_000) / 1_000;
+    let millis = ms % 1_000;
+    let sep = if comma { ',' } else { '.' };
+    format!("{hours:02}:{mins:02}:{secs:02}{sep}{millis:03}")
+}
+
+/// Export cached MP3 or native chapter narration as a chaptered MP3 audiobook (ID3v2.3 `CHAP`/`CTOC`
+/// + embedded cover art) and/or synchronized `.srt` / `.vtt` subtitle tracks.
+#[uniffi::export]
+pub fn export_audiobook_mp3(
+    book: Arc<ReaderBook>,
+    title: String,
+    audio_dir: String,
+    preferred_profile_id: Option<String>,
+    dest_mp3_path: Option<String>,
+    dest_srt_path: Option<String>,
+    dest_vtt_path: Option<String>,
+) -> Result<AudiobookExportResult, ReaderError> {
+    let dir = Path::new(&audio_dir);
+    let chapter_count = book.info().chapter_count;
+    let toc = book.info().contents;
+    let chapter_title = |spine: u32| -> String {
+        toc.iter()
+            .find(|c| c.spine == spine)
+            .map(|c| c.label.clone())
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| format!("Chapter {}", spine + 1))
+    };
+
+    let temp_extract = std::env::temp_dir().join(format!(
+        "yedu-audiobook-smil-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0)
+    ));
+    let mut audio_frames: Vec<u8> = Vec::new();
+    let mut chapters_meta: Vec<(String, u64, u64)> = Vec::new();
+    let mut cues: Vec<(u64, u64, String)> = Vec::new();
+    let mut cur_ms: f64 = 0.0;
+
+    for spine in 0..chapter_count {
+        let ch_start = cur_ms.round() as u64;
+        let mut ch_added = false;
+
+        // 1. Prefer native chapter narration (EPUB SMIL or DuChinese MP3) when available.
+        if let Some(native) = chapter_native_narration(
+            book.clone(),
+            spine,
+            Some(audio_dir.clone()),
+            temp_extract.to_string_lossy().into_owned(),
+        ) && let Some(first_clip) = native.clips.first()
+            && first_clip.audio_path.to_lowercase().ends_with(".mp3")
+            && let Ok(bytes) = fs::read(&first_clip.audio_path)
+        {
+            let frames = scan_mp3_frames(&bytes);
+            if !frames.is_empty() {
+                let dur_ms: f64 = frames.iter().map(|f| f.duration_ms).sum();
+                if dest_mp3_path.is_some() {
+                    for f in &frames {
+                        audio_frames.extend_from_slice(&bytes[f.offset..f.offset + f.len]);
+                    }
+                }
+                for clip in &native.clips {
+                    let text = clip.text.trim();
+                    let end = clip.end_ms.unwrap_or(dur_ms.round() as u64);
+                    if !text.is_empty() && end > clip.begin_ms {
+                        cues.push((ch_start + clip.begin_ms, ch_start + end, text.to_owned()));
+                    }
+                }
+                cur_ms += dur_ms;
+                ch_added = true;
+            }
+        }
+
+        // 2. Otherwise stitch cached per-sentence MP3 clips for this chapter.
+        if !ch_added
+            && let Ok(sentences) = chapter_spoken_sentences(
+                book.clone(),
+                spine,
+                Some(audio_dir.clone()),
+                preferred_profile_id.clone(),
+            )
+        {
+            for sent in sentences {
+                let Some(path) = sent.clip_path else {
+                    continue;
+                };
+                if !path.to_lowercase().ends_with(".mp3") {
+                    continue;
+                }
+                let Ok(bytes) = fs::read(&path) else {
+                    continue;
+                };
+                let frames = scan_mp3_frames(&bytes);
+                if frames.is_empty() {
+                    continue;
+                }
+                let clip_start = cur_ms.round() as u64;
+                let dur_ms: f64 = frames.iter().map(|f| f.duration_ms).sum();
+                if dest_mp3_path.is_some() {
+                    for f in &frames {
+                        audio_frames.extend_from_slice(&bytes[f.offset..f.offset + f.len]);
+                    }
+                }
+                cur_ms += dur_ms;
+                let clip_end = cur_ms.round() as u64;
+                let text = sent.text.trim();
+                if !text.is_empty() && clip_end > clip_start {
+                    cues.push((clip_start, clip_end, text.to_owned()));
+                }
+                ch_added = true;
+            }
+        }
+
+        if ch_added {
+            let ch_end = cur_ms.round() as u64;
+            if ch_end > ch_start {
+                chapters_meta.push((chapter_title(spine), ch_start, ch_end));
+            }
+        }
+    }
+    let _ = fs::remove_dir_all(&temp_extract);
+    let _ = dir;
+
+    if chapters_meta.is_empty() {
+        return Err(ReaderError::Open {
+            detail: "No cached MP3 or native chapter audio found to export.".to_owned(),
+        });
+    }
+
+    let mut written_bytes = 0u64;
+    if let Some(mp3_path) = dest_mp3_path {
+        if let Some(parent) = Path::new(&mp3_path).parent() {
+            let _ = fs::create_dir_all(parent);
+        }
+        let cover = book.cover();
+        let header = build_id3v23_header(&title, cover.as_deref(), &chapters_meta);
+        let file = File::create(&mp3_path).map_err(|e| ReaderError::Open {
+            detail: format!("Could not create audiobook MP3: {e}"),
+        })?;
+        let mut writer = BufWriter::new(file);
+        writer.write_all(&header).map_err(|e| ReaderError::Open {
+            detail: format!("Could not write ID3 header: {e}"),
+        })?;
+        writer
+            .write_all(&audio_frames)
+            .map_err(|e| ReaderError::Open {
+                detail: format!("Could not write MP3 audio frames: {e}"),
+            })?;
+        writer.flush().map_err(|e| ReaderError::Open {
+            detail: format!("Could not flush audiobook MP3: {e}"),
+        })?;
+        written_bytes = (header.len() + audio_frames.len()) as u64;
+    }
+
+    if let Some(srt_path) = dest_srt_path {
+        let mut srt = String::new();
+        for (i, (start, end, text)) in cues.iter().enumerate() {
+            srt.push_str(&format!(
+                "{}\n{} --> {}\n{}\n\n",
+                i + 1,
+                format_srt_time(*start, true),
+                format_srt_time(*end, true),
+                text
+            ));
+        }
+        fs::write(&srt_path, srt.as_bytes()).map_err(|e| ReaderError::Open {
+            detail: format!("Could not write .srt subtitles: {e}"),
+        })?;
+        if written_bytes == 0 {
+            written_bytes = srt.len() as u64;
+        }
+    }
+
+    if let Some(vtt_path) = dest_vtt_path {
+        let mut vtt = String::from("WEBVTT\n\n");
+        for (start, end, text) in &cues {
+            vtt.push_str(&format!(
+                "{} --> {}\n{}\n\n",
+                format_srt_time(*start, false),
+                format_srt_time(*end, false),
+                text
+            ));
+        }
+        fs::write(&vtt_path, vtt.as_bytes()).map_err(|e| ReaderError::Open {
+            detail: format!("Could not write .vtt subtitles: {e}"),
+        })?;
+        if written_bytes == 0 {
+            written_bytes = vtt.len() as u64;
+        }
+    }
+
+    Ok(AudiobookExportResult {
+        chapters: chapters_meta.len() as u32,
+        cues: cues.len() as u32,
+        duration_ms: cur_ms.round() as u64,
+        bytes: written_bytes,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1545,6 +2002,96 @@ mod tests {
         let ko_sents = chapter_spoken_sentences(ko_book, 0, None, None).unwrap();
         let ko_texts: Vec<&str> = ko_sents.iter().map(|s| s.text.as_str()).collect();
         assert_eq!(ko_texts, vec!["등대 불빛이 새벽 바다를 비추었다."]);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    fn make_test_mp3(frame_count: usize) -> Vec<u8> {
+        // MPEG-1 Layer III, 128 kbps, 44100 Hz, mono, no padding -> 417 bytes/frame (~26.122 ms/frame).
+        let mut out = Vec::with_capacity(frame_count * 417);
+        for _ in 0..frame_count {
+            let mut frame = vec![0u8; 417];
+            frame[0] = 0xFF;
+            frame[1] = 0xFB; // MPEG1, Layer III, no CRC
+            frame[2] = 0x90; // 128 kbps (idx 9), 44100 Hz (idx 0), padding 0
+            frame[3] = 0xC0; // Mono
+            out.extend_from_slice(&frame);
+        }
+        out
+    }
+
+    #[test]
+    fn mp3_clip_extraction_and_audiobook_export_with_subtitles() {
+        let dir = std::env::temp_dir().join(format!("yedu-audiobook-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+
+        // 1. Test exact MP3 frame slicing (40 frames ~ 1045 ms -> slice 250..750 ms).
+        let full_mp3 = dir.join("chapter.mp3");
+        fs::write(&full_mp3, make_test_mp3(40)).unwrap();
+        let sliced = dir.join("clip.mp3");
+        let ok = extract_mp3_clip(
+            full_mp3.to_string_lossy().into_owned(),
+            250,
+            750,
+            sliced.to_string_lossy().into_owned(),
+        )
+        .unwrap();
+        assert!(ok);
+        let sliced_frames = scan_mp3_frames(&fs::read(&sliced).unwrap());
+        assert!(sliced_frames.len() >= 18 && sliced_frames.len() <= 22);
+
+        // 2. Test chaptered MP3 audiobook + SRT + VTT export from cached sentence clips.
+        let txt_path = dir.join("novel.txt");
+        fs::write(&txt_path, "第一章 渡口\n江面起雾了。小船靠岸。\n").unwrap();
+        let book = ReaderBook::open(
+            txt_path.to_string_lossy().into_owned(),
+            TextEncoding::Utf8,
+            TextLanguage::Chinese,
+        )
+        .unwrap();
+        let audio_dir = dir.join("audio");
+        record_azure_profile(
+            audio_dir.to_string_lossy().into_owned(),
+            "zh-CN-XiaoxiaoNeural".into(),
+            0,
+            true,
+        )
+        .unwrap();
+        let sents = chapter_spoken_sentences(book.clone(), 0, None, None).unwrap();
+        assert_eq!(sents.len(), 3);
+        for s in &sents {
+            let name = azure_clip_filename("zh-CN-XiaoxiaoNeural".into(), 0, s.text.clone());
+            fs::write(audio_dir.join(name), make_test_mp3(20)).unwrap();
+        }
+
+        let mp3_out = dir.join("novel.mp3");
+        let srt_out = dir.join("novel.srt");
+        let vtt_out = dir.join("novel.vtt");
+        let res = export_audiobook_mp3(
+            book,
+            "渡口物语".into(),
+            audio_dir.to_string_lossy().into_owned(),
+            None,
+            Some(mp3_out.to_string_lossy().into_owned()),
+            Some(srt_out.to_string_lossy().into_owned()),
+            Some(vtt_out.to_string_lossy().into_owned()),
+        )
+        .unwrap();
+        assert_eq!(res.chapters, 1);
+        assert_eq!(res.cues, 3);
+        assert!(res.duration_ms >= 1400);
+        let mp3_bytes = fs::read(&mp3_out).unwrap();
+        assert!(mp3_bytes.starts_with(b"ID3"));
+        assert!(mp3_bytes.windows(4).any(|w| w == b"CHAP"));
+        assert!(mp3_bytes.windows(4).any(|w| w == b"CTOC"));
+        assert_eq!(scan_mp3_frames(&mp3_bytes).len(), 60);
+        let srt = fs::read_to_string(&srt_out).unwrap();
+        assert!(srt.contains("1\n00:00:00,000 --> "));
+        assert!(srt.contains("江面起雾了。"));
+        let vtt = fs::read_to_string(&vtt_out).unwrap();
+        assert!(vtt.starts_with("WEBVTT\n\n"));
+        assert!(vtt.contains("小船靠岸。"));
 
         let _ = fs::remove_dir_all(&dir);
     }

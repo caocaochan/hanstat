@@ -1,6 +1,9 @@
 package io.github.caocaochan.hanstat
 
 import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.util.LruCache
 import androidx.core.content.edit
 import io.github.caocaochan.hanstat.readerbridge.DuChineseChapterInput
 import io.github.caocaochan.hanstat.readerbridge.DuruEditionEntry
@@ -10,6 +13,7 @@ import io.github.caocaochan.hanstat.readerbridge.buildSlowChineseEpub
 import io.github.caocaochan.hanstat.readerbridge.duruCatalogueEntries
 import io.github.caocaochan.hanstat.readerbridge.parseSlowChineseArchive
 import io.github.caocaochan.hanstat.readerbridge.parseSlowChineseTranscript
+import io.github.caocaochan.hanstat.readerbridge.slowChineseSyncedPaths
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.IOException
@@ -123,14 +127,121 @@ internal data class DuChineseDownloadResult(
     val nativeChapters: Map<Int, Pair<File, ByteArray>>,
 )
 
+internal data class CataloguePrefs(
+    val source: String = "DuChinese",
+    val duLevels: Set<String> = emptySet(),
+    val duKind: String = "All",
+    val duSort: String = "Level",
+    val duHideImported: Boolean = false,
+    val duTraditional: Boolean = false,
+    val duTranslations: Boolean = false,
+    val duIncludeAudio: Boolean = true,
+    val slowIncludeAudio: Boolean = true,
+    val duruTier: Int = 0,
+    val duruHideImported: Boolean = false,
+)
+
+internal data class DuruCoverageEstimate(
+    val coveragePercent: Float,
+    val totalCharacters: Long,
+    val uniqueWords: Int,
+    val unknownUniqueWords: Int,
+)
+
 internal class CataloguesStore(context: Context, accountPrefsName: String = "duchinese_account") {
     private val appContext = context.applicationContext
     private val dir = File(appContext.filesDir, "catalogues").apply { mkdirs() }
     private val stagingDir = File(appContext.cacheDir, "catalogue_downloads").apply { mkdirs() }
+    private val duruPreviewDir = File(appContext.cacheDir, "duru_preview").apply { mkdirs() }
+    private val coverCacheDir = File(appContext.cacheDir, "du_covers").apply { mkdirs() }
+    private val coverMemCache = LruCache<String, Bitmap>(48)
     private val accountPrefs = appContext.getSharedPreferences(accountPrefsName, Context.MODE_PRIVATE)
+    private val cataloguePrefs = appContext.getSharedPreferences("catalogue_prefs", Context.MODE_PRIVATE)
     private val editionsFile = File(dir, "editions.json")
     private val slowArchiveCache = File(dir, "slow_chinese_archive.html")
     private val duCatalogueCache = File(dir, "duchinese_catalogue.json")
+
+    fun loadPrefs(): CataloguePrefs = CataloguePrefs(
+        source = cataloguePrefs.getString("source", "DuChinese") ?: "DuChinese",
+        duLevels = cataloguePrefs.getStringSet("du_levels", emptySet()).orEmpty().toSet(),
+        duKind = cataloguePrefs.getString("du_kind", "All") ?: "All",
+        duSort = cataloguePrefs.getString("du_sort", "Level") ?: "Level",
+        duHideImported = cataloguePrefs.getBoolean("du_hide_imported", false),
+        duTraditional = cataloguePrefs.getBoolean("du_traditional", false),
+        duTranslations = cataloguePrefs.getBoolean("du_translations", false),
+        duIncludeAudio = cataloguePrefs.getBoolean("du_include_audio", true),
+        slowIncludeAudio = cataloguePrefs.getBoolean("slow_include_audio", true),
+        duruTier = cataloguePrefs.getInt("duru_tier", 0).coerceIn(0, 6),
+        duruHideImported = cataloguePrefs.getBoolean("duru_hide_imported", false),
+    )
+
+    fun savePrefs(prefs: CataloguePrefs) {
+        cataloguePrefs.edit {
+            putString("source", prefs.source)
+            putStringSet("du_levels", prefs.duLevels)
+            putString("du_kind", prefs.duKind)
+            putString("du_sort", prefs.duSort)
+            putBoolean("du_hide_imported", prefs.duHideImported)
+            putBoolean("du_traditional", prefs.duTraditional)
+            putBoolean("du_translations", prefs.duTranslations)
+            putBoolean("du_include_audio", prefs.duIncludeAudio)
+            putBoolean("slow_include_audio", prefs.slowIncludeAudio)
+            putInt("duru_tier", prefs.duruTier.coerceIn(0, 6))
+            putBoolean("duru_hide_imported", prefs.duruHideImported)
+        }
+    }
+
+    fun loadSlowChineseSyncedPaths(): Set<String> = slowChineseSyncedPaths().toSet()
+
+    fun loadDuCoverBitmap(url: String): Bitmap? {
+        val clean = url.trim()
+        if (!clean.startsWith("https://") && !clean.startsWith("http://")) return null
+        coverMemCache.get(clean)?.let { return it }
+        val key = sha256HexString(clean).take(24)
+        val cached = File(coverCacheDir, "$key.img")
+        val bytes = if (cached.isFile && cached.length() in 64L..(2L * 1024 * 1024)) {
+            runCatching { cached.readBytes() }.getOrNull()
+        } else {
+            runCatching {
+                val conn = openConnection(clean, accept = "image/*", includeDuCookies = false)
+                try {
+                    if (conn.responseCode !in 200..299) return@runCatching null
+                    val out = ByteArrayOutputStream()
+                    val buf = ByteArray(16 * 1024)
+                    conn.inputStream.use { input ->
+                        while (true) {
+                            val n = input.read(buf)
+                            if (n < 0) break
+                            if (out.size() + n > 2 * 1024 * 1024) return@runCatching null
+                            out.write(buf, 0, n)
+                        }
+                    }
+                    val data = out.toByteArray()
+                    coverCacheDir.mkdirs()
+                    runCatching { cached.writeBytes(data) }
+                    data
+                } finally {
+                    conn.disconnect()
+                }
+            }.getOrNull()
+        } ?: return null
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+        val maxDim = maxOf(bounds.outWidth, bounds.outHeight)
+        var sample = 1
+        while (maxDim / sample > 240) sample *= 2
+        val decoded = BitmapFactory.decodeByteArray(
+            bytes, 0, bytes.size,
+            BitmapFactory.Options().apply { inSampleSize = sample },
+        ) ?: return null
+        coverMemCache.put(clean, decoded)
+        return decoded
+    }
+
+    private fun sha256HexString(text: String): String =
+        MessageDigest.getInstance("SHA-256")
+            .digest(text.toByteArray(Charsets.UTF_8))
+            .joinToString("") { "%02x".format(it) }
 
     // -----------------------------------------------------------------------
     // Edition tracking (for Open / Update edition & reading position carry-over)
@@ -188,12 +299,50 @@ internal class CataloguesStore(context: Context, accountPrefsName: String = "duc
 
     fun loadDuruEntries(): List<DuruEditionEntry> = duruCatalogueEntries()
 
+    private fun duruPreviewFile(entry: DuruEditionEntry): File =
+        File(duruPreviewDir, "duru_${entry.id}_${entry.sha256.take(12)}.epub")
+
+    private fun verifyDuruFile(file: File, entry: DuruEditionEntry): Boolean {
+        if (!file.isFile || file.length() != entry.bytes.toLong()) return false
+        val digest = MessageDigest.getInstance("SHA-256")
+        val buf = ByteArray(32 * 1024)
+        file.inputStream().use { input ->
+            while (true) {
+                val n = input.read(buf)
+                if (n < 0) break
+                digest.update(buf, 0, n)
+            }
+        }
+        val sha = digest.digest().joinToString("") { "%02x".format(it) }
+        return sha.equals(entry.sha256, ignoreCase = true)
+    }
+
+    suspend fun downloadDuruForEstimate(
+        entry: DuruEditionEntry,
+        onProgress: (String) -> Unit = {},
+    ): File {
+        val cached = duruPreviewFile(entry)
+        if (verifyDuruFile(cached, entry)) return cached
+        val downloaded = downloadDuruEdition(entry, onProgress)
+        duruPreviewDir.mkdirs()
+        if (!downloaded.renameTo(cached)) {
+            downloaded.copyTo(cached, overwrite = true)
+            downloaded.delete()
+        }
+        return cached
+    }
+
     suspend fun downloadDuruEdition(
         entry: DuruEditionEntry,
         onProgress: (String) -> Unit = {},
     ): File {
         stagingDir.mkdirs()
         val dest = File(stagingDir, "duru_${entry.id}_${System.nanoTime()}.epub")
+        val cached = duruPreviewFile(entry)
+        if (verifyDuruFile(cached, entry)) {
+            cached.copyTo(dest, overwrite = true)
+            return dest
+        }
         onProgress("Downloading ${entry.title}…")
         val digest = MessageDigest.getInstance("SHA-256")
         var total = 0L

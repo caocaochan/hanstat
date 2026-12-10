@@ -80,6 +80,7 @@ internal data class BookAnalysisOverrides(
 
 internal data class ShelfPreferences(
     val sort: ShelfSort = ShelfSort.Recent,
+    val sortAscending: Boolean = false,
     val columns: Set<ShelfColumn> = setOf(ShelfColumn.Language, ShelfColumn.Progress, ShelfColumn.Coverage),
     val readMinCount: Int = 10,
     val readPercent: Int = 90,
@@ -94,6 +95,12 @@ internal class LibraryMetadataStore(context: Context) {
     fun loadPreferences(): ShelfPreferences {
         val sortName = prefs.getString("shelf_sort", null)
         val sort = ShelfSort.entries.firstOrNull { it.name == sortName } ?: ShelfSort.Recent
+        val defaultAsc = sort == ShelfSort.Title || sort == ShelfSort.UnknownWords
+        val sortAscending = if (prefs.contains("shelf_sort_asc")) {
+            prefs.getBoolean("shelf_sort_asc", defaultAsc)
+        } else {
+            defaultAsc
+        }
         val colRaw = prefs.getString("shelf_columns", null)
         val cols = if (colRaw == null) {
             setOf(ShelfColumn.Language, ShelfColumn.Progress, ShelfColumn.Coverage)
@@ -104,11 +111,18 @@ internal class LibraryMetadataStore(context: Context) {
         }
         val minCount = prefs.getInt("read_min_count", 10).coerceIn(1, 50)
         val percent = prefs.getInt("read_percent", 90).coerceIn(10, 100)
-        return ShelfPreferences(sort, cols, minCount, percent)
+        return ShelfPreferences(sort, sortAscending, cols, minCount, percent)
     }
 
-    fun saveSort(sort: ShelfSort) {
-        prefs.edit { putString("shelf_sort", sort.name) }
+    fun saveSort(sort: ShelfSort, ascending: Boolean) {
+        prefs.edit {
+            putString("shelf_sort", sort.name)
+            putBoolean("shelf_sort_asc", ascending)
+        }
+    }
+
+    fun saveSortAscending(ascending: Boolean) {
+        prefs.edit { putBoolean("shelf_sort_asc", ascending) }
     }
 
     fun saveColumns(columns: Set<ShelfColumn>) {
@@ -260,6 +274,32 @@ internal class LibraryMetadataStore(context: Context) {
         val next = cur.copy(
             columns = cur.columns.map { if (it.id == columnId) it.copy(showOnShelf = visible) else it },
         )
+        saveCustomColumns(next)
+        next
+    }
+
+    fun renameColumn(columnId: String, newName: String): CustomColumnsState = synchronized(lock) {
+        val clean = newName.trim()
+        val cur = loadCustomColumns()
+        if (clean.isEmpty()) return cur
+        if (cur.columns.any { it.id != columnId && it.name.equals(clean, ignoreCase = true) }) return cur
+        val next = cur.copy(
+            columns = cur.columns.map { if (it.id == columnId) it.copy(name = clean) else it },
+        )
+        saveCustomColumns(next)
+        next
+    }
+
+    fun moveColumn(columnId: String, delta: Int): CustomColumnsState = synchronized(lock) {
+        val cur = loadCustomColumns()
+        val idx = cur.columns.indexOfFirst { it.id == columnId }
+        if (idx < 0) return cur
+        val target = (idx + delta).coerceIn(0, cur.columns.lastIndex)
+        if (target == idx) return cur
+        val reordered = cur.columns.toMutableList()
+        val moved = reordered.removeAt(idx)
+        reordered.add(target, moved)
+        val next = cur.copy(columns = reordered)
         saveCustomColumns(next)
         next
     }

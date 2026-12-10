@@ -2,7 +2,8 @@ param(
     [Parameter(Mandatory)] [string] $Ndk,
     [Parameter(Mandatory)] [string] $Abis,
     [Parameter(Mandatory)] [string] $JniOutput,
-    [Parameter(Mandatory)] [string] $KotlinOutput
+    [Parameter(Mandatory)] [string] $KotlinOutput,
+    [string] $Profile = 'release'
 )
 
 $ErrorActionPreference = 'Stop'
@@ -42,9 +43,13 @@ try {
         [Environment]::SetEnvironmentVariable("CC_${ccTarget}", $clang)
         [Environment]::SetEnvironmentVariable("AR_${ccTarget}", $llvmAr)
         [Environment]::SetEnvironmentVariable("CFLAGS_${ccTarget}", "--target=${clangTarget}29")
-        & cargo build --locked --release --target $rustTarget -p hanstat-android-reader --lib
+        if ($Profile -eq 'release') {
+            & cargo build --locked --release --target $rustTarget -p hanstat-android-reader --lib
+        } else {
+            & cargo build --locked --profile $Profile --target $rustTarget -p hanstat-android-reader --lib
+        }
         if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-        $artifact = Join-Path $targetDir "$rustTarget/release/$library"
+        $artifact = Join-Path $targetDir "$rustTarget/$Profile/$library"
         $runtimePath = Join-Path $JniOutput $abi
         New-Item -ItemType Directory -Force $runtimePath | Out-Null
         Copy-Item -LiteralPath $artifact -Destination $runtimePath

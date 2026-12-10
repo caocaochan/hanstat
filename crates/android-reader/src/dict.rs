@@ -39,6 +39,7 @@ const KO_EXTRA: usize = 6;
 const KO_MAX_SCAN: usize = 24;
 const GLOSS_BLOCK_CACHE_CAP: usize = 128;
 const ZSTD_COMPRESS_LEVEL: i32 = 1;
+const IPA_VALUE_SENTINEL: i32 = i32::MIN;
 
 const BLOOM_SALT: [u32; 8] = [
     0x47b6137b, 0x44974d91, 0x8824ad5b, 0xa2b7289d, 0x705495c7, 0x2df1424b, 0x9efc4947, 0x5c6bfb31,
@@ -68,10 +69,13 @@ pub struct DictInfo {
     pub revision: String,
     pub author: String,
     pub source_language: String,
+    pub index_url: String,
+    pub download_url: String,
     pub enabled: bool,
     pub position: u32,
     pub term_count: u32,
     pub freq_count: u32,
+    pub ipa_count: u32,
     pub max_len: u32,
     pub bytes: u64,
 }
@@ -124,6 +128,7 @@ pub struct DictLookupGroup {
     pub trace: Vec<String>,
     pub matched_length: u32,
     pub readings: Vec<String>,
+    pub pronunciations: Vec<String>,
     pub freqs: Vec<DictFreqBadge>,
     pub senses: Vec<DictSense>,
     /// The headword's other written forms (Traditional / Simplified) its
@@ -280,8 +285,14 @@ struct DictMeta {
     revision: String,
     author: String,
     source_language: String,
+    #[serde(default)]
+    index_url: String,
+    #[serde(default)]
+    download_url: String,
     term_count: u32,
     freq_count: u32,
+    #[serde(default)]
+    ipa_count: u32,
     max_len: u32,
     bytes: u64,
 }
@@ -393,10 +404,13 @@ impl LoadedDict {
             revision: self.meta.revision.clone(),
             author: self.meta.author.clone(),
             source_language: self.meta.source_language.clone(),
+            index_url: self.meta.index_url.clone(),
+            download_url: self.meta.download_url.clone(),
             enabled: self.enabled,
             position: position as u32,
             term_count: self.meta.term_count,
             freq_count: self.meta.freq_count,
+            ipa_count: self.meta.ipa_count,
             max_len: self.meta.max_len,
             bytes: self.meta.bytes,
         }
@@ -492,7 +506,10 @@ impl LoadedDict {
             let Some(rec_reading) = read_str(bin, &mut p) else {
                 continue;
             };
-            if !rec_reading.is_empty() && rec_reading != reading {
+            let reading_matches = rec_reading.is_empty()
+                || (!reading.is_empty() && reading_key(rec_reading) == reading_key(reading))
+                || (reading.is_empty() && rec_reading == expr);
+            if !reading_matches {
                 continue;
             }
             let Some(display) = read_str(bin, &mut p) else {
@@ -1124,11 +1141,25 @@ impl DictionaryEngine {
                 }
             }
 
-            // Collect frequency / pronunciation badges across enabled frequency dictionaries.
-            let mut freqs = Vec::new();
+            // Collect frequency badges and pronunciation (IPA) entries across enabled meta dictionaries.
+            let mut raw_meta = Vec::new();
             for dict in guard.iter() {
-                if dict.enabled && dict.meta.freq_count > 0 {
-                    dict.lookup_freqs(expr, expr_hash, reading, &mut freqs);
+                if dict.enabled && (dict.meta.freq_count > 0 || dict.meta.ipa_count > 0) {
+                    dict.lookup_freqs(expr, expr_hash, reading, &mut raw_meta);
+                }
+            }
+            let mut freqs = Vec::new();
+            let mut pronunciations = Vec::new();
+            let mut seen_ipa = HashSet::new();
+            for item in raw_meta {
+                let is_ipa = item.value == IPA_VALUE_SENTINEL
+                    || (item.value == 0 && !item.display.chars().any(|c| c.is_ascii_digit()));
+                if is_ipa {
+                    if !item.display.is_empty() && seen_ipa.insert(item.display.clone()) {
+                        pronunciations.push(item.display);
+                    }
+                } else {
+                    freqs.push(item);
                 }
             }
             freqs.sort_by_key(|f| f.value);
@@ -1232,6 +1263,7 @@ impl DictionaryEngine {
                     trace: trace.iter().map(|t| t.to_string()).collect(),
                     matched_length,
                     readings,
+                    pronunciations,
                     freqs,
                     senses,
                     forms: {
@@ -1356,6 +1388,7 @@ struct BankOut {
     freq: Vec<u8>,
     freq_keys: Vec<KeyEntry>,
     freq_count: u32,
+    ipa_count: u32,
     max_len: u32,
 }
 
@@ -1567,6 +1600,20 @@ fn build_dictionary_dir(zip_bytes: &[u8], dir: &Path, id: &str) -> Result<DictMe
         .unwrap_or("")
         .trim()
         .to_string();
+    let index_url = idx_val
+        .get("indexUrl")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| s.starts_with("https://"))
+        .unwrap_or("")
+        .to_string();
+    let download_url = idx_val
+        .get("downloadUrl")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| s.starts_with("https://"))
+        .unwrap_or("")
+        .to_string();
 
     if banks.is_empty() {
         return Err(DictError::msg(
@@ -1620,6 +1667,7 @@ fn build_dictionary_dir(zip_bytes: &[u8], dir: &Path, id: &str) -> Result<DictMe
     let mut freq_off: u64 = 0;
     let mut term_count: u32 = 0;
     let mut freq_count: u32 = 0;
+    let mut ipa_count: u32 = 0;
     let mut max_len: u32 = 0;
     let mut failed: Option<DictError> = None;
 
@@ -1710,6 +1758,7 @@ fn build_dictionary_dir(zip_bytes: &[u8], dir: &Path, id: &str) -> Result<DictMe
                 }
                 freq_off += bank.freq.len() as u64;
                 freq_count = freq_count.saturating_add(bank.freq_count);
+                ipa_count = ipa_count.saturating_add(bank.ipa_count);
             }
             if bank.max_len > max_len {
                 max_len = bank.max_len;
@@ -1787,8 +1836,11 @@ fn build_dictionary_dir(zip_bytes: &[u8], dir: &Path, id: &str) -> Result<DictMe
         revision,
         author,
         source_language,
+        index_url,
+        download_url,
         term_count,
         freq_count,
+        ipa_count,
         max_len: max_len.clamp(1, 128),
         bytes,
     };
@@ -2719,12 +2771,14 @@ fn parse_meta_bank_fast(raw: &[u8]) -> BankOut {
                     put_str_vec(&mut out.freq, expr);
                     put_str_vec(&mut out.freq, &reading);
                     put_str_vec(&mut out.freq, &display);
-                    out.freq.extend_from_slice(&0i32.to_le_bytes());
+                    out.freq
+                        .extend_from_slice(&IPA_VALUE_SENTINEL.to_le_bytes());
                     out.freq_keys.push(KeyEntry {
                         hash: key_hash(expr),
                         off: rec_off,
                     });
                     out.freq_count = out.freq_count.saturating_add(1);
+                    out.ipa_count = out.ipa_count.saturating_add(1);
                     let cp_len = expr.chars().count() as u32;
                     if cp_len > out.max_len {
                         out.max_len = cp_len;
@@ -3542,8 +3596,11 @@ mod tests {
             revision: "1".to_string(),
             author: String::new(),
             source_language: "zh".to_string(),
+            index_url: String::new(),
+            download_url: String::new(),
             term_count: 1,
             freq_count: 0,
+            ipa_count: 0,
             max_len: 2,
             bytes: dir_size(&dir),
         };
@@ -3718,5 +3775,60 @@ mod tests {
         );
         drop(engine);
         let _ = fs::remove_dir_all(&out_root);
+    }
+
+    #[test]
+    fn ipa_pronunciation_dict_populates_group_pronunciations_separately_from_freqs() {
+        let dir = std::env::temp_dir().join(format!("yedu-ipa-dict-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+
+        let term_zip = dir.join("krdict.zip");
+        {
+            let mut z = zip::ZipWriter::new(File::create(&term_zip).unwrap());
+            let opts = zip::write::SimpleFileOptions::default();
+            z.start_file("index.json", opts).unwrap();
+            z.write_all(
+                br#"{"title":"Mini KRDICT","revision":"1","format":3,"sourceLanguage":"ko"}"#,
+            )
+            .unwrap();
+            z.start_file("term_bank_1.json", opts).unwrap();
+            z.write_all(r#"[["국물","","n","",100,["broth; soup"],1,""]]"#.as_bytes())
+                .unwrap();
+            z.finish().unwrap();
+        }
+        let ipa_zip = dir.join("ko-ipa.zip");
+        {
+            let mut z = zip::ZipWriter::new(File::create(&ipa_zip).unwrap());
+            let opts = zip::write::SimpleFileOptions::default();
+            z.start_file("index.json", opts).unwrap();
+            z.write_all(br#"{"title":"Korean Pronunciation","revision":"2","format":3,"sourceLanguage":"ko"}"#)
+                .unwrap();
+            z.start_file("term_meta_bank_1.json", opts).unwrap();
+            z.write_all(
+                r#"[["국물","ipa",{"reading":"국물","transcriptions":[{"ipa":"kuŋmuɭ"}]}]]"#
+                    .as_bytes(),
+            )
+            .unwrap();
+            z.finish().unwrap();
+        }
+
+        let store = dir.join("store");
+        let engine = DictionaryEngine::open(store.to_string_lossy().into_owned()).unwrap();
+        engine
+            .import_zip(term_zip.to_string_lossy().into_owned())
+            .unwrap();
+        let ipa_info = engine
+            .import_zip(ipa_zip.to_string_lossy().into_owned())
+            .unwrap();
+        assert_eq!(ipa_info.ipa_count, 1);
+
+        let groups = engine.lookup("국물".to_string());
+        assert_eq!(groups.len(), 1);
+        assert_eq!(groups[0].pronunciations, vec!["kuŋmuɭ".to_string()]);
+        assert!(groups[0].freqs.is_empty());
+
+        drop(engine);
+        let _ = fs::remove_dir_all(&dir);
     }
 }

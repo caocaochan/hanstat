@@ -135,6 +135,13 @@ pub fn duru_catalogue_entries() -> Vec<DuruEditionEntry> {
 // ---------------------------------------------------------------------------
 
 #[uniffi::export]
+pub fn slow_chinese_synced_paths() -> Vec<String> {
+    let mut paths: Vec<String> = SLOW_TIMINGS.keys().cloned().collect();
+    paths.sort();
+    paths
+}
+
+#[uniffi::export]
 pub fn parse_slow_chinese_archive(html_text: String) -> Vec<SlowChineseEpisodeEntry> {
     let doc = Html::parse_document(&html_text);
     let Ok(links) = Selector::parse(".post-container ul.posts > li > a[href]") else {
@@ -958,5 +965,12 @@ mod tests {
             let text = parse_du_crd(&bytes, false).unwrap();
             assert!(!text.paragraphs.is_empty());
         }
+    }
+
+    #[test]
+    fn slow_chinese_synced_paths_is_non_empty() {
+        let paths = slow_chinese_synced_paths();
+        assert!(!paths.is_empty());
+        assert!(paths.iter().all(|p| p.ends_with(".html")));
     }
 }

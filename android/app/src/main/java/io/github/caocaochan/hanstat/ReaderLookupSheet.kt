@@ -543,6 +543,18 @@ private fun LookupTerm(
                         Text(colored, style = MaterialTheme.typography.bodyMedium)
                     }
                 }
+                if (group.pronunciations.isNotEmpty()) {
+                    val ipaLine = group.pronunciations
+                        .filterNot { it in group.readings }
+                        .joinToString(" · ") { if (it.startsWith("[") || it.startsWith("/")) it else "[$it]" }
+                    if (ipaLine.isNotEmpty()) {
+                        Text(
+                            ipaLine,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = palette.accentText,
+                        )
+                    }
+                }
             }
             LookupActions(status, named, onMarkKnown, onToggleName, onAnki, ankiDuplicate)
         }

@@ -50,7 +50,7 @@ use gpui::{
     WindowControlArea, div, prelude::*, px,
 };
 use hanstat::anki::Difficulty;
-use hanstat::library_columns::FieldType;
+use hanstat::library_columns::{FieldType, HistCol};
 use hanstat::plan as plan_core;
 use hanstat::reading_stats as rs;
 use hanstat::settings::Theme as SavedTheme;
@@ -245,6 +245,17 @@ pub struct PopupResizeDrag {
     pub resize_w: bool,
     pub resize_h: bool,
     pub invert_h: bool,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct LibColResizeDrag {
+    pub col: HistCol,
+    pub start_mouse_x: f32,
+    pub start_width: f32,
+    pub min_width: f32,
+    pub max_width: f32,
+    pub frozen_title_width: Option<f32>,
+    pub moved: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -488,6 +499,8 @@ pub struct YeduApp {
     pub library_sort_asc: bool,
     pub lib_books_limit: usize,
     pub lib_columns_open: bool,
+    pub lib_hovered_col_divider: Option<HistCol>,
+    pub lib_col_resize_drag: Option<LibColResizeDrag>,
     pub lib_new_col_input: Entity<TextInput>,
     pub lib_new_col_type: FieldType,
     pub lib_editing_cell: Option<(String, u32)>,
@@ -1387,6 +1400,8 @@ impl YeduApp {
             library_sort_asc: false,
             lib_books_limit: 200,
             lib_columns_open: false,
+            lib_hovered_col_divider: None,
+            lib_col_resize_drag: None,
             lib_new_col_input,
             lib_new_col_type: FieldType::Text,
             lib_editing_cell: None,
@@ -7971,6 +7986,40 @@ impl YeduApp {
         }
     }
 
+    pub fn begin_lib_col_resize(&mut self, drag: LibColResizeDrag, cx: &mut Context<Self>) {
+        self.lib_col_resize_drag = Some(drag);
+        cx.notify();
+    }
+
+    pub fn update_lib_col_resize(&mut self, ev: &MouseMoveEvent, cx: &mut Context<Self>) {
+        if self.lib_col_resize_drag.is_some() && ev.pressed_button != Some(MouseButton::Left) {
+            self.finish_lib_col_resize(cx);
+            return;
+        }
+        if let Some(drag) = &mut self.lib_col_resize_drag {
+            let scale = self.store.settings.text_scale().max(0.5);
+            let dx_base = (f32::from(ev.position.x) - drag.start_mouse_x) / scale;
+            let next_w = (drag.start_width + dx_base)
+                .clamp(drag.min_width, drag.max_width)
+                .round();
+            let cur_w = self.store.columns.widths.get(&drag.col).copied();
+            if cur_w != Some(next_w) {
+                self.store.columns.widths.insert(drag.col, next_w);
+                drag.moved = true;
+                cx.notify();
+            }
+        }
+    }
+
+    pub fn finish_lib_col_resize(&mut self, cx: &mut Context<Self>) {
+        if let Some(drag) = self.lib_col_resize_drag.take() {
+            if drag.moved {
+                let _ = self.store.columns.save();
+            }
+            cx.notify();
+        }
+    }
+
     pub fn close_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         crate::store::persist_window_bounds(window);
         self.tts.stop();
@@ -8943,19 +8992,25 @@ impl Render for YeduApp {
             )
             .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, win, cx| {
                 this.update_mascot_drag(ev, win, cx);
+                this.update_lib_col_resize(ev, cx);
             }))
             .on_mouse_up(
                 MouseButton::Left,
                 cx.listener(|this, _: &MouseUpEvent, _, cx| {
                     this.finish_mascot_drag(cx);
+                    this.finish_lib_col_resize(cx);
                 }),
             )
             .on_mouse_up_out(
                 MouseButton::Left,
                 cx.listener(|this, _: &MouseUpEvent, _, cx| {
                     this.finish_mascot_drag(cx);
+                    this.finish_lib_col_resize(cx);
                 }),
             )
+            .when(self.lib_col_resize_drag.is_some(), |d| {
+                d.cursor(CursorStyle::ResizeLeftRight)
+            })
             .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| {
                 this.handle_dropped_paths(paths, cx);
             }))

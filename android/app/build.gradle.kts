@@ -51,6 +51,7 @@ abstract class BuildNativeReader @Inject constructor(private val commands: ExecO
     abstract val sources: ConfigurableFileCollection
     @get:Input abstract val ndkPath: Property<String>
     @get:Input abstract val abis: Property<String>
+    @get:Input abstract val profile: Property<String>
     @get:OutputDirectory abstract val jniOutput: DirectoryProperty
     @get:OutputDirectory abstract val kotlinOutput: DirectoryProperty
 
@@ -63,6 +64,7 @@ abstract class BuildNativeReader @Inject constructor(private val commands: ExecO
                 "-Abis", abis.get(),
                 "-JniOutput", jniOutput.get().asFile.path,
                 "-KotlinOutput", kotlinOutput.get().asFile.path,
+                "-Profile", profile.get(),
             )
         }
     }
@@ -128,28 +130,32 @@ android {
     }
 }
 
-val nativeReader = tasks.register<BuildNativeReader>("buildNativeReader") {
-    val repo = rootProject.layout.projectDirectory.dir("..")
-    val localNdk = rootProject.layout.projectDirectory.dir(".tooling/android-ndk-r30").asFile
-    script.set(rootProject.layout.projectDirectory.file("build-native-reader.ps1"))
-    sources.from(
-        repo.file("Cargo.lock"),
-        repo.dir("crates/android-reader"), repo.dir("crates/reading-core"), repo.dir("crates/analysis"),
-        repo.file("data/CEDICT-words.txt"), repo.file("data/chengyu.txt"), repo.file("data/extra-words.txt"),
-        repo.file("data/normative-words.txt"), repo.file("data/Korean-curriculum-grammar.tsv"),
-        repo.file("data/TSCharacters.txt"), repo.file("data/STCharacters.txt"), repo.file("data/STPhrases.txt"),
-        repo.file("data/HSK30-2025.tsv"), repo.file("data/HSK30-2021.tsv"), repo.file("data/HSK20-2012.tsv"),
-        repo.file("data/TOCFL-2024.tsv"), repo.file("data/Korean-curriculum-words.tsv"),
-        repo.file("data/Duru-catalogue.tsv"), repo.file("data/Slow-Chinese-timings.json"),
-    )
-    ndkPath.set(providers.environmentVariable("YEDU_ANDROID_NDK").orElse(
-        if (localNdk.isDirectory) providers.provider { localNdk.path }
-        else androidComponents.sdkComponents.sdkDirectory.map { it.dir("ndk/$ndkRevision").asFile.path },
-    ))
-    abis.set(readerAbis)
-    jniOutput.set(layout.buildDirectory.dir("generated/nativeReader/jni"))
-    kotlinOutput.set(layout.buildDirectory.dir("generated/nativeReader/kotlin"))
-}
+val repoDir = rootProject.layout.projectDirectory.dir("..")
+val localNdkDir = rootProject.layout.projectDirectory.dir(".tooling/android-ndk-r30").asFile
+val resolvedNdkPath = providers.environmentVariable("YEDU_ANDROID_NDK").orElse(
+    if (localNdkDir.isDirectory) providers.provider { localNdkDir.path }
+    else androidComponents.sdkComponents.sdkDirectory.map { it.dir("ndk/$ndkRevision").asFile.path },
+)
+
+fun registerNativeReaderTask(variantName: String, cargoProfile: String) =
+    tasks.register<BuildNativeReader>("buildNativeReader${variantName.replaceFirstChar { it.uppercase() }}") {
+        script.set(rootProject.layout.projectDirectory.file("build-native-reader.ps1"))
+        sources.from(
+            repoDir.file("Cargo.lock"),
+            repoDir.dir("crates/android-reader"), repoDir.dir("crates/reading-core"), repoDir.dir("crates/analysis"),
+            repoDir.file("data/CEDICT-words.txt"), repoDir.file("data/chengyu.txt"), repoDir.file("data/extra-words.txt"),
+            repoDir.file("data/normative-words.txt"), repoDir.file("data/Korean-curriculum-grammar.tsv"),
+            repoDir.file("data/TSCharacters.txt"), repoDir.file("data/STCharacters.txt"), repoDir.file("data/STPhrases.txt"),
+            repoDir.file("data/HSK30-2025.tsv"), repoDir.file("data/HSK30-2021.tsv"), repoDir.file("data/HSK20-2012.tsv"),
+            repoDir.file("data/TOCFL-2024.tsv"), repoDir.file("data/Korean-curriculum-words.tsv"),
+            repoDir.file("data/Duru-catalogue.tsv"), repoDir.file("data/Slow-Chinese-timings.json"),
+        )
+        ndkPath.set(resolvedNdkPath)
+        abis.set(readerAbis)
+        profile.set(cargoProfile)
+        jniOutput.set(layout.buildDirectory.dir("generated/nativeReader/$variantName/jni"))
+        kotlinOutput.set(layout.buildDirectory.dir("generated/nativeReader/$variantName/kotlin"))
+    }
 
 /**
  * Kiwi's Android binding (Java API + `libKiwiJava.so` for arm64-v8a and
@@ -212,8 +218,10 @@ androidComponents.onVariants { variant ->
     variant.sources.res?.addGeneratedSourceDirectory(brand, GenerateBrandAssets::resOutput)
     variant.sources.assets?.addGeneratedSourceDirectory(brand, GenerateBrandAssets::assetOutput)
 
-    variant.sources.jniLibs?.addGeneratedSourceDirectory(nativeReader, BuildNativeReader::jniOutput)
-    variant.sources.kotlin?.addGeneratedSourceDirectory(nativeReader, BuildNativeReader::kotlinOutput)
+    val nativeProfile = if (variant.name == "debug" && !isCiOrRelease) "android-dev" else "release"
+    val nativeTask = registerNativeReaderTask(variant.name, nativeProfile)
+    variant.sources.jniLibs?.addGeneratedSourceDirectory(nativeTask, BuildNativeReader::jniOutput)
+    variant.sources.kotlin?.addGeneratedSourceDirectory(nativeTask, BuildNativeReader::kotlinOutput)
 }
 
 dependencies {

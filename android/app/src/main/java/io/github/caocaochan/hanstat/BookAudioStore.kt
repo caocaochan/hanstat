@@ -10,6 +10,7 @@ import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
+import io.github.caocaochan.hanstat.readerbridge.AudiobookExportResult
 import io.github.caocaochan.hanstat.readerbridge.BookAudioSummary
 import io.github.caocaochan.hanstat.readerbridge.HbookImportResult
 import io.github.caocaochan.hanstat.readerbridge.HbookInspectInfo
@@ -19,7 +20,9 @@ import io.github.caocaochan.hanstat.readerbridge.SpokenSentence
 import io.github.caocaochan.hanstat.readerbridge.azureClipFilename
 import io.github.caocaochan.hanstat.readerbridge.chapterNativeNarration
 import io.github.caocaochan.hanstat.readerbridge.chapterSpokenSentences
+import io.github.caocaochan.hanstat.readerbridge.exportAudiobookMp3
 import io.github.caocaochan.hanstat.readerbridge.exportHbook
+import io.github.caocaochan.hanstat.readerbridge.extractMp3Clip
 import io.github.caocaochan.hanstat.readerbridge.importHbook
 import io.github.caocaochan.hanstat.readerbridge.inspectHbook
 import io.github.caocaochan.hanstat.readerbridge.recordAzureProfile
@@ -73,7 +76,7 @@ internal data class ReadAloudConfig(
     }
 
     fun rateFor(language: BookLanguage): Int =
-        if (language == BookLanguage.Korean) azureRateKo.coerceIn(-30, 50) else azureRate.coerceIn(-30, 50)
+        if (language == BookLanguage.Korean) azureRateKo.coerceIn(-50, 100) else azureRate.coerceIn(-50, 100)
 
     fun speedFor(language: BookLanguage): Float =
         if (language == BookLanguage.Korean) playbackSpeedKo.coerceIn(0.5f, 2.5f) else playbackSpeed.coerceIn(0.5f, 2.5f)
@@ -110,8 +113,8 @@ internal class BookAudioStore(context: Context, prefsName: String = "read_aloud"
             }
             legacy
         }
-        val baseRate = prefs.getInt("azure_rate", 0).coerceIn(-30, 50)
-        val koRate = if (prefs.contains("azure_rate_ko")) prefs.getInt("azure_rate_ko", baseRate).coerceIn(-30, 50) else baseRate
+        val baseRate = prefs.getInt("azure_rate", 0).coerceIn(-50, 100)
+        val koRate = if (prefs.contains("azure_rate_ko")) prefs.getInt("azure_rate_ko", baseRate).coerceIn(-50, 100) else baseRate
         val baseSpeed = prefs.getFloat("playback_speed", 1.0f).coerceIn(0.5f, 2.5f)
         val koSpeed = if (prefs.contains("playback_speed_ko")) prefs.getFloat("playback_speed_ko", baseSpeed).coerceIn(0.5f, 2.5f) else baseSpeed
         return ReadAloudConfig(
@@ -144,8 +147,8 @@ internal class BookAudioStore(context: Context, prefsName: String = "read_aloud"
             putString("voice_zh_simp", config.voiceZhSimp.trim())
             putString("voice_zh_trad", config.voiceZhTrad.trim())
             putString("voice_ko", config.voiceKo.trim())
-            putInt("azure_rate", config.azureRate.coerceIn(-30, 50))
-            putInt("azure_rate_ko", config.azureRateKo.coerceIn(-30, 50))
+            putInt("azure_rate", config.azureRate.coerceIn(-50, 100))
+            putInt("azure_rate_ko", config.azureRateKo.coerceIn(-50, 100))
             putFloat("playback_speed", config.playbackSpeed.coerceIn(0.5f, 2.5f))
             putFloat("playback_speed_ko", config.playbackSpeedKo.coerceIn(0.5f, 2.5f))
             putBoolean("pause_on_lookup", config.pauseOnLookup)
@@ -276,6 +279,93 @@ internal class BookAudioStore(context: Context, prefsName: String = "read_aloud"
     fun recordAzureVoiceProfile(bookId: String, voice: String, rate: Int, setPreferred: Boolean = true): String {
         val dir = bookAudioDir(bookId).apply { mkdirs() }
         return recordAzureProfile(dir.absolutePath, voice, rate, setPreferred)
+    }
+
+    /**
+     * Try to satisfy Anki `{sentence-audio}` from offline book audio before Azure fallback:
+     * 1) Cached `.hbook` / Azure MP3 clip matching [sentenceText]
+     * 2) Sliced MP3 clip from native chapter narration (DuChinese / Slow Chinese / 두루책방 SMIL)
+     */
+    fun findOrExtractSentenceAudio(
+        book: ImportedBook,
+        spine: Int?,
+        sentenceText: String,
+        destFile: File,
+        config: ReadAloudConfig,
+    ): Boolean {
+        val clean = sentenceText.trim()
+        if (clean.isEmpty()) return false
+        val dir = bookAudioDir(book.id)
+
+        // 1. Direct lookup against active Azure voice/rate cache.
+        val activeClip = azureClipFile(book.id, config.voiceFor(book.language), config.rateFor(book.language), clean)
+        if (activeClip.isFile && activeClip.length() > 64L) {
+            activeClip.copyTo(destFile, overwrite = true)
+            return true
+        }
+
+        // 2. Scan book chapter sentences & native narration when spine is known.
+        if (spine != null && spine >= 0) {
+            val extracted = runCatching {
+                book.open().use { reader ->
+                    val preferred = preferredVoiceProfile(book.id)
+                    val sents = chapterSentences(reader, spine, book.id, preferred)
+                    val matchedSent = sents.firstOrNull { s ->
+                        val t = s.text.trim()
+                        t == clean || (t.isNotEmpty() && (t.contains(clean) || clean.contains(t)))
+                    }
+                    val cachedPath = matchedSent?.clipPath
+                    if (!cachedPath.isNullOrBlank()) {
+                        val f = File(cachedPath)
+                        if (f.isFile && f.length() > 64L) {
+                            f.copyTo(destFile, overwrite = true)
+                            return@use true
+                        }
+                    }
+
+                    val native = nativeChapterNarration(reader, spine, book.id)
+                    val clip = native?.clips?.firstOrNull { c ->
+                        val t = c.text.trim()
+                        t == clean || (t.isNotEmpty() && (t.contains(clean) || clean.contains(t)))
+                    }
+                    if (clip != null && clip.audioPath.lowercase().endsWith(".mp3")) {
+                        val endMs = clip.endMs ?: (clip.beginMs + 8_000uL)
+                        if (endMs > clip.beginMs) {
+                            return@use extractMp3Clip(
+                                srcPath = clip.audioPath,
+                                startMs = clip.beginMs,
+                                endMs = endMs,
+                                destPath = destFile.absolutePath,
+                            )
+                        }
+                    }
+                    false
+                }
+            }.getOrDefault(false)
+            if (extracted) return true
+        }
+        return false
+    }
+
+    fun exportAudiobook(
+        book: ImportedBook,
+        destMp3: File?,
+        destSrt: File?,
+        destVtt: File?,
+    ): AudiobookExportResult {
+        val dir = bookAudioDir(book.id)
+        val preferred = preferredVoiceProfile(book.id)
+        return book.open().use { reader ->
+            exportAudiobookMp3(
+                book = reader,
+                title = book.title,
+                audioDir = dir.absolutePath,
+                preferredProfileId = preferred,
+                destMp3Path = destMp3?.absolutePath,
+                destSrtPath = destSrt?.absolutePath,
+                destVttPath = destVtt?.absolutePath,
+            )
+        }
     }
 
     fun clearBookAudio(bookId: String) {

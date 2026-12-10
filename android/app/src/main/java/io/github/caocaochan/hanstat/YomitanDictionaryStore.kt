@@ -23,7 +23,19 @@ internal data class InstalledDictionary(
     val freqCount: Int,
     val maxLen: Int,
     val bytes: Long = 0L,
+    val indexUrl: String = "",
+    val downloadUrl: String = "",
+    val ipaCount: Int = 0,
 ) {
+    val isUpdatable: Boolean
+        get() = indexUrl.startsWith("https://")
+
+    val isPronunciationDict: Boolean
+        get() = ipaCount > 0 || (termCount == 0 && freqCount > 0 &&
+            (title.contains("pronunciation", ignoreCase = true) ||
+                title.contains("ipa", ignoreCase = true) ||
+                title.contains("발음")))
+
     val languageLabel: String
         get() = when {
             sourceLanguage.equals("ko", ignoreCase = true) -> "Korean"
@@ -32,6 +44,90 @@ internal data class InstalledDictionary(
             sourceLanguage.isNotBlank() -> sourceLanguage
             else -> inferDictionaryLanguageFromTitle(title)
         }
+}
+
+internal data class DictionaryUpdateInfo(
+    val dictId: String,
+    val remoteRevision: String,
+    val downloadUrl: String,
+)
+
+/**
+ * Compares two Yomitan dictionary revision strings naturally (matching desktop `dict::revision`):
+ * splits into numeric vs non-numeric chunks so `"2026-11-01" > "2026-10-30"` and `"2.10" > "2.2"`.
+ */
+internal fun isDictionaryRevisionNewer(installedRev: String, remoteRev: String): Boolean {
+    val a = installedRev.trim()
+    val b = remoteRev.trim()
+    if (b.isEmpty() || a == b) return false
+    if (a.isEmpty()) return true
+    val tokenRe = Regex("\\d+|\\D+")
+    val ta = tokenRe.findAll(a).map { it.value }.toList()
+    val tb = tokenRe.findAll(b).map { it.value }.toList()
+    val n = minOf(ta.size, tb.size)
+    for (i in 0 until n) {
+        val pa = ta[i]
+        val pb = tb[i]
+        if (pa == pb) continue
+        val da = pa.all { it.isDigit() }
+        val db = pb.all { it.isDigit() }
+        if (da && db) {
+            val na = pa.trimStart('0').ifEmpty { "0" }
+            val nb = pb.trimStart('0').ifEmpty { "0" }
+            if (na.length != nb.length) return nb.length > na.length
+            if (na != nb) return nb > na
+        } else {
+            return pb > pa
+        }
+    }
+    return tb.size > ta.size
+}
+
+/** Fetches a dictionary's remote `index.json` over HTTPS and returns update info if a newer revision exists. */
+internal fun checkDictionaryUpdate(dict: InstalledDictionary): DictionaryUpdateInfo? {
+    if (!dict.isUpdatable) return null
+    var url = dict.indexUrl
+    var redirects = 0
+    while (true) {
+        if (!url.startsWith("https://")) return null
+        val conn = (java.net.URL(url).openConnection() as java.net.HttpURLConnection).apply {
+            connectTimeout = 10_000
+            readTimeout = 15_000
+            instanceFollowRedirects = false
+            setRequestProperty("User-Agent", "Hanstat-Android")
+        }
+        try {
+            val code = conn.responseCode
+            if (code in 301..308 && redirects < 4) {
+                val loc = conn.getHeaderField("Location") ?: return null
+                url = java.net.URL(java.net.URL(url), loc).toString()
+                redirects++
+                continue
+            }
+            if (code !in 200..299) return null
+            val bytes = conn.inputStream.use { input ->
+                val out = java.io.ByteArrayOutputStream()
+                val buf = ByteArray(8192)
+                var total = 0
+                while (true) {
+                    val r = input.read(buf)
+                    if (r < 0) break
+                    total += r
+                    if (total > 256 * 1024) return null
+                    out.write(buf, 0, r)
+                }
+                out.toByteArray()
+            }
+            val json = org.json.JSONObject(bytes.toString(Charsets.UTF_8).removePrefix("\uFEFF"))
+            val remoteRev = json.optString("revision", "").trim()
+            val dlUrl = json.optString("downloadUrl", "").trim().ifEmpty { dict.downloadUrl }
+            if (!dlUrl.startsWith("https://")) return null
+            if (!isDictionaryRevisionNewer(dict.revision, remoteRev)) return null
+            return DictionaryUpdateInfo(dict.id, remoteRev, dlUrl)
+        } finally {
+            conn.disconnect()
+        }
+    }
 }
 
 private fun inferDictionaryLanguageFromTitle(title: String): String {
@@ -126,6 +222,8 @@ internal data class DictionaryLookupGroup(
     val unlisted: Boolean = false,
     /** Its other written forms (Traditional / Simplified) the dictionaries name. */
     val forms: List<String> = emptyList(),
+    /** IPA / pronunciation transcriptions from enabled pronunciation dictionaries. */
+    val pronunciations: List<String> = emptyList(),
 )
 
 internal class YomitanDictionaryStore(
@@ -241,12 +339,15 @@ internal class YomitanDictionaryStore(
         revision = revision,
         author = author,
         sourceLanguage = sourceLanguage,
+        indexUrl = indexUrl,
+        downloadUrl = downloadUrl,
         enabled = enabled,
         position = position.toInt(),
         termCount = termCount.toInt(),
         freqCount = freqCount.toInt(),
         maxLen = maxLen.toInt(),
         bytes = bytes.toLong(),
+        ipaCount = ipaCount.toInt(),
     )
 
     private fun DictLookupGroup.toModel() = DictionaryLookupGroup(
@@ -262,5 +363,6 @@ internal class YomitanDictionaryStore(
             )
         },
         forms = forms,
+        pronunciations = pronunciations,
     )
 }

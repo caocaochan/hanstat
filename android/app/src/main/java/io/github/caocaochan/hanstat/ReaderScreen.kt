@@ -194,6 +194,7 @@ internal fun ReaderScreen(
     // Daily goal met while reading (once per day and goal; supports time and/or character goals + listening).
     var goalSeen by remember { mutableStateOf<Pair<String, Boolean>?>(null) }
     var glowStart by remember { mutableStateOf<Long?>(null) }
+    var mascotCheerVisible by remember { mutableStateOf(false) }
     val effTodaySecs = todaySummary.effectiveSeconds(trackerSettings.goalListening)
     val effTodayChars = todaySummary.effectiveChars(trackerSettings.goalListening)
     LaunchedEffect(effTodaySecs, effTodayChars, trackerSettings.dailyGoalMinutes, trackerSettings.dailyGoalChars, trackerSettings.dayStartHour) {
@@ -213,6 +214,7 @@ internal fun ReaderScreen(
                 goalSound.play(onComplete = { ReadAloudEngine.resumeAfterGoalSound() })
             }
             if (readerPrefs.getBoolean("goal_glow", true)) glowStart = System.nanoTime()
+            if (mascotEnabled(context) && MascotPrefs.load(context).inReader) mascotCheerVisible = true
         }
         goalSeen = key to (met || was == true)
     }
@@ -1543,7 +1545,9 @@ internal fun ReaderScreen(
                         group = grp,
                         typedReading = typedR,
                         typedDefinition = typedD,
-                        frequencyDictTitles = dictionaries.filter { it.freqCount > 0 }.map { it.title },
+                        frequencyDictTitles = dictionaries.filter { it.freqCount > 0 && !it.isPronunciationDict }.map { it.title },
+                        bookId = book.id,
+                        chapterSpine = visible.chapter,
                     )
                     onQuickAddAnkiCard(ctx, book.language)
                 },
@@ -1565,6 +1569,11 @@ internal fun ReaderScreen(
             )
         }
         glowStart?.let { start -> GoalGlow(start) { if (glowStart == start) glowStart = null } }
+        MascotGoalCheerOverlay(
+            visible = mascotCheerVisible,
+            onDismiss = { mascotCheerVisible = false },
+            modifier = Modifier.align(Alignment.BottomEnd),
+        )
     }
 
     val activePanel = panel ?: return@ReaderChrome
@@ -1923,7 +1932,9 @@ internal fun ReaderScreen(
                         typedReading = cardTypedReading,
                         typedDefinition = cardTypedDef,
                         plainMeaningFallback = cardMeaning,
-                        frequencyDictTitles = dictionaries.filter { it.freqCount > 0 }.map { it.title },
+                        frequencyDictTitles = dictionaries.filter { it.freqCount > 0 && !it.isPronunciationDict }.map { it.title },
+                        bookId = book.id,
+                        chapterSpine = visible.chapter,
                     ),
                     anki = ankiState,
                     onRefreshAnki = onRefreshAnki,

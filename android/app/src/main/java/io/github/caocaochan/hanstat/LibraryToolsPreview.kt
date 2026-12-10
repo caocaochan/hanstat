@@ -29,11 +29,13 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -92,12 +94,16 @@ internal enum class LibraryTool(val title: String) {
 @Composable
 internal fun ShelfToolsPreview(
     sort: ShelfSort,
+    sortAscending: Boolean = false,
     columns: Set<ShelfColumn>,
     customColumns: CustomColumnsState,
     onSort: (ShelfSort) -> Unit,
+    onToggleSortDirection: (() -> Unit)? = null,
     onColumns: (ShelfColumn, Boolean) -> Unit,
     onAddCustomColumn: (String, CustomColumnType) -> Unit,
     onToggleCustomColumn: (String, Boolean) -> Unit,
+    onRenameCustomColumn: ((String, String) -> Unit)? = null,
+    onMoveCustomColumn: ((String, Int) -> Unit)? = null,
     onDeleteCustomColumn: (String) -> Unit,
     showSampleBooks: Boolean,
     hasImportedBooks: Boolean,
@@ -113,6 +119,8 @@ internal fun ShelfToolsPreview(
     var seriesStatus by rememberSaveable { mutableStateOf<String?>(null) }
     var newColumnName by rememberSaveable { mutableStateOf("") }
     var newColumnType by rememberSaveable { mutableStateOf(CustomColumnType.Text) }
+    var renamingColumnId by rememberSaveable { mutableStateOf<String?>(null) }
+    var renameDraft by rememberSaveable { mutableStateOf("") }
     PreviewPanel {
         ActionRow("Reading path", "Plan books and vocabulary study", Glyph.Open) { onOpen(LibraryTool.Path) }
         ActionRow("Catalogues", "DuChinese, Slow Chinese and 두루책방", Glyph.Search) { onOpen(LibraryTool.Catalogues) }
@@ -157,6 +165,25 @@ internal fun ShelfToolsPreview(
             selected = sort.label,
             onSelect = { label -> onSort(ShelfSort.entries.first { it.label == label }) },
         )
+        if (onToggleSortDirection != null) {
+            Row(
+                Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text("Direction", color = p.muted, style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
+                FilterChip(
+                    selected = sortAscending,
+                    onClick = { if (!sortAscending) onToggleSortDirection() },
+                    label = { Text("Ascending ↑") },
+                )
+                FilterChip(
+                    selected = !sortAscending,
+                    onClick = { if (sortAscending) onToggleSortDirection() },
+                    label = { Text("Descending ↓") },
+                )
+            }
+        }
         SectionHeading("Shelf columns")
         ShelfColumn.entries.forEach { column ->
             AnalysisCheckRow(column.label, null, column in columns) { enabled -> onColumns(column, enabled) }
@@ -166,24 +193,89 @@ internal fun ShelfToolsPreview(
         if (customColumns.columns.isEmpty()) {
             Text("Add your own fields (Text, Number, Yes/No, Rating, or Date) to track notes, authors, or genres per book.", color = p.muted)
         } else {
-            customColumns.columns.forEach { col ->
-                Row(
+            customColumns.columns.forEachIndexed { idx, col ->
+                Column(
                     Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(12.dp))
                         .background(p.mantle)
                         .border(1.dp, p.border.copy(alpha = 0.6f), RoundedCornerShape(12.dp))
-                        .padding(start = 8.dp, end = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
+                        .padding(start = 8.dp, end = 4.dp, bottom = 4.dp),
                 ) {
-                    Column(Modifier.weight(1f)) {
-                        AnalysisCheckRow(col.name, col.type.label, col.showOnShelf) { enabled ->
-                            onToggleCustomColumn(col.id, enabled)
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            AnalysisCheckRow(col.name, col.type.label, col.showOnShelf) { enabled ->
+                                onToggleCustomColumn(col.id, enabled)
+                            }
+                        }
+                        GlyphButton(Glyph.Close, "Delete ${col.name}") { onDeleteCustomColumn(col.id) }
+                    }
+                    if (onMoveCustomColumn != null || onRenameCustomColumn != null) {
+                        Row(
+                            Modifier.fillMaxWidth().padding(start = 6.dp, end = 6.dp),
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            if (onMoveCustomColumn != null) {
+                                TextButton(
+                                    enabled = idx > 0,
+                                    onClick = { onMoveCustomColumn(col.id, -1) },
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                                ) { Text("Move up ↑") }
+                                TextButton(
+                                    enabled = idx < customColumns.columns.lastIndex,
+                                    onClick = { onMoveCustomColumn(col.id, 1) },
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                                ) { Text("Move down ↓") }
+                            }
+                            if (onRenameCustomColumn != null) {
+                                TextButton(
+                                    onClick = {
+                                        renamingColumnId = col.id
+                                        renameDraft = col.name
+                                    },
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                                ) { Text("Rename") }
+                            }
                         }
                     }
-                    GlyphButton(Glyph.Close, "Delete ${col.name}") { onDeleteCustomColumn(col.id) }
                 }
             }
+        }
+        val renameTarget = customColumns.columns.firstOrNull { it.id == renamingColumnId }
+        if (renameTarget != null && onRenameCustomColumn != null) {
+            val trimmed = renameDraft.trim()
+            val nameTaken = customColumns.columns.any { it.id != renameTarget.id && it.name.equals(trimmed, ignoreCase = true) }
+            AlertDialog(
+                onDismissRequest = { renamingColumnId = null },
+                title = { Text("Rename custom column") },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        OutlinedTextField(
+                            value = renameDraft,
+                            onValueChange = { renameDraft = it },
+                            label = { Text("Column name") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        if (nameTaken) {
+                            Text("A column with that name already exists.", color = p.red, style = MaterialTheme.typography.bodySmall)
+                        }
+                    }
+                },
+                confirmButton = {
+                    TextButton(
+                        enabled = trimmed.isNotEmpty() && !nameTaken,
+                        onClick = {
+                            onRenameCustomColumn(renameTarget.id, trimmed)
+                            renamingColumnId = null
+                        },
+                    ) { Text("Save") }
+                },
+                dismissButton = {
+                    TextButton(onClick = { renamingColumnId = null }) { Text("Cancel") }
+                },
+            )
         }
         AnalysisSearch("New column name", newColumnName, { newColumnName = it })
         YeduDropdown(
@@ -1011,6 +1103,32 @@ internal fun BookAudioScreen(
         }
     }
 
+    var pendingAudiobookExt by rememberSaveable { mutableStateOf("mp3") }
+    val audiobookPicker = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("*/*"),
+    ) { uri: Uri? ->
+        val book = selectedBook ?: return@rememberLauncherForActivityResult
+        if (uri == null) return@rememberLauncherForActivityResult
+        val ext = pendingAudiobookExt
+        busyLabel = "Exporting .$ext…"
+        status = null
+        scope.launch {
+            val res = offlineLibrary.exportAudiobookUri(book, uri, ext)
+            busyLabel = null
+            res.fold(
+                onSuccess = { info ->
+                    statusFailed = false
+                    val dur = formatReadingDuration((info.durationMs / 1000uL).toInt())
+                    status = "Exported .$ext (${info.chapters} ch, ${formatCount(info.cues.toInt())} cues, $dur)."
+                },
+                onFailure = { err ->
+                    statusFailed = true
+                    status = err.localizedMessage ?: "Failed to export .$ext."
+                },
+            )
+        }
+    }
+
     val exportPicker = rememberLauncherForActivityResult(
         ActivityResultContracts.CreateDocument("application/octet-stream"),
     ) { uri: Uri? ->
@@ -1126,16 +1244,20 @@ internal fun BookAudioScreen(
                         }) { Text("Cancel generation") }
                     } else {
                         if (offlineLibrary.readAloudConfig.hasAzure) {
-                            ActionRow(
-                                "Pre-generate book with Azure",
-                                offlineLibrary.readAloudConfig.voiceFor(selectedBook.language),
-                                Glyph.Import,
-                            ) {
+                            var showChapterPicker by rememberSaveable(selectedBook.id) { mutableStateOf(false) }
+                            var selectedSpines by remember(selectedBook.id) {
+                                mutableStateOf((0 until selectedBook.chapterCount).toSet())
+                            }
+                            fun startPregen(spines: Set<Int>?) {
                                 status = null
                                 genDone = 0
                                 genTotal = cur.totalSentences.toInt()
                                 genJob = scope.launch {
-                                    val res = offlineLibrary.pregenerateAzureAudio(selectedBook, null) { done, total ->
+                                    val res = offlineLibrary.pregenerateAzureAudio(
+                                        book = selectedBook,
+                                        spineOnly = null,
+                                        spinesOnly = spines,
+                                    ) { done, total ->
                                         genDone = done
                                         genTotal = total
                                     }
@@ -1150,6 +1272,44 @@ internal fun BookAudioScreen(
                                             status = err.localizedMessage ?: "Azure pre-generation failed."
                                         },
                                     )
+                                }
+                            }
+                            ActionRow(
+                                "Pre-generate full book with Azure",
+                                offlineLibrary.readAloudConfig.voiceFor(selectedBook.language),
+                                Glyph.Import,
+                            ) { startPregen(null) }
+                            TextButton(onClick = { showChapterPicker = !showChapterPicker }) {
+                                Text(
+                                    if (showChapterPicker) "Hide chapter selection"
+                                    else "Select specific chapters (${selectedSpines.size} of ${selectedBook.chapterCount})",
+                                )
+                            }
+                            if (showChapterPicker) {
+                                Column(
+                                    Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .background(p.mantle)
+                                        .border(1.dp, p.border.copy(alpha = 0.6f), RoundedCornerShape(12.dp))
+                                        .padding(12.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        TextButton(onClick = { selectedSpines = (0 until selectedBook.chapterCount).toSet() }) { Text("All") }
+                                        TextButton(onClick = { selectedSpines = emptySet() }) { Text("None") }
+                                        androidx.compose.foundation.layout.Spacer(Modifier.weight(1f))
+                                        Button(
+                                            enabled = selectedSpines.isNotEmpty(),
+                                            onClick = { startPregen(selectedSpines) },
+                                        ) { Text("Generate (${selectedSpines.size})") }
+                                    }
+                                    (0 until selectedBook.chapterCount).forEach { spine ->
+                                        val title = selectedBook.chapterTitle(spine)
+                                        AnalysisCheckRow(title, null, spine in selectedSpines) { checked ->
+                                            selectedSpines = if (checked) selectedSpines + spine else selectedSpines - spine
+                                        }
+                                    }
                                 }
                             }
                         } else {
@@ -1191,6 +1351,39 @@ internal fun BookAudioScreen(
                                 },
                             ) { Text("Clear audio", color = p.red) }
                         }
+                    }
+
+                    HorizontalDivider(color = p.border.copy(alpha = 0.6f))
+                    SectionHeading("Audiobook & subtitles export")
+                    Text(
+                        "Combine offline MP3 or native chapter narration into a chaptered MP3 audiobook (ID3v2 chapters + cover) or synchronized subtitles.",
+                        color = p.muted,
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        val safeStem = selectedBook.title.replace(Regex("""[\\/:*?"<>|]"""), "_").take(36).ifBlank { "audiobook" }
+                        fun launchAudiobook(ext: String) {
+                            status = null
+                            pendingAudiobookExt = ext
+                            try {
+                                audiobookPicker.launch("$safeStem.$ext")
+                            } catch (_: ActivityNotFoundException) {
+                                statusFailed = true
+                                status = "No Android file picker is available."
+                            }
+                        }
+                        androidx.compose.material3.OutlinedButton(
+                            enabled = busyLabel == null && genJob == null,
+                            onClick = { launchAudiobook("mp3") },
+                        ) { Text("Export .mp3") }
+                        androidx.compose.material3.OutlinedButton(
+                            enabled = busyLabel == null && genJob == null,
+                            onClick = { launchAudiobook("srt") },
+                        ) { Text("Subtitles .srt") }
+                        androidx.compose.material3.OutlinedButton(
+                            enabled = busyLabel == null && genJob == null,
+                            onClick = { launchAudiobook("vtt") },
+                        ) { Text("Subtitles .vtt") }
                     }
                 }
             }

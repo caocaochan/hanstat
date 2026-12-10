@@ -20,6 +20,8 @@ pub struct FontFaceInfo {
     /// The weight axis' range of a variable face; both 0 without one.
     pub axis_min: u16,
     pub axis_max: u16,
+    /// Upright named weight instances from OpenType `fvar` (sorted, distinct).
+    pub named_weights: Vec<u16>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
@@ -399,8 +401,11 @@ fn read_faces(path: &str) -> Option<Vec<(Names, Scripts, FontFaceInfo)>> {
     };
     let mut out = Vec::new();
     for (index, off) in offsets.into_iter().enumerate() {
-        if let Some((names, weight, italic, axis, scripts)) = read_face(&mut f, off as u64) {
-            let (axis_min, axis_max) = axis.unwrap_or((0, 0));
+        if let Some((names, weight, italic, fvar, scripts)) = read_face(&mut f, off as u64) {
+            let (axis_min, axis_max, named_weights) = match fvar {
+                Some((lo, hi, named)) => (lo, hi, named),
+                None => (0, 0, Vec::new()),
+            };
             out.push((
                 names,
                 scripts,
@@ -411,6 +416,7 @@ fn read_faces(path: &str) -> Option<Vec<(Names, Scripts, FontFaceInfo)>> {
                     italic,
                     axis_min,
                     axis_max,
+                    named_weights,
                 },
             ));
         }
@@ -418,25 +424,66 @@ fn read_faces(path: &str) -> Option<Vec<(Names, Scripts, FontFaceInfo)>> {
     Some(out)
 }
 
-// OpenType fvar: axis records contain signed 16.16 design coordinates.
-fn weight_axis(t: &[u8]) -> Option<(u16, u16)> {
+// OpenType fvar: axis records and named upright weight instances (signed 16.16 design coordinates).
+fn fvar_weight_info(t: &[u8]) -> Option<(u16, u16, Vec<u16>)> {
     let start = be16(t, 4)? as usize;
-    let stride = be16(t, 10)? as usize;
-    if stride < 20 {
+    let axis_count = be16(t, 8)? as usize;
+    let axis_size = be16(t, 10)? as usize;
+    let inst_count = be16(t, 12).unwrap_or(0) as usize;
+    let inst_size = be16(t, 14).unwrap_or(0) as usize;
+    if axis_size < 20 || axis_count == 0 {
         return None;
     }
-    for i in 0..be16(t, 8)? as usize {
-        let at = start + i * stride;
-        if t.get(at..at + 4)? == b"wght" {
+    let mut wght_idx: Option<usize> = None;
+    let mut wght_range: Option<(u16, u16)> = None;
+    let mut slant_axes: Vec<usize> = Vec::new();
+    for i in 0..axis_count {
+        let at = start + i * axis_size;
+        let tag = t.get(at..at + 4)?;
+        if tag == b"wght" {
             let lo = be16(t, at + 4)?;
             let hi = be16(t, at + 12)?;
-            return (lo < hi && hi <= 1000).then_some((lo.max(1), hi));
+            if lo < hi && hi <= 1000 {
+                wght_idx = Some(i);
+                wght_range = Some((lo.max(1), hi));
+            }
+        } else if tag == b"ital" || tag == b"slnt" {
+            slant_axes.push(i);
         }
     }
-    None
+    let (w_idx, (lo, hi)) = (wght_idx?, wght_range?);
+    let mut named = Vec::new();
+    let inst_start = start + axis_count * axis_size;
+    let min_inst = 4 + axis_count * 4;
+    if inst_count > 0 && inst_size >= min_inst {
+        for i in 0..inst_count {
+            let at = inst_start + i * inst_size;
+            if at + min_inst > t.len() {
+                break;
+            }
+            let is_slanted = slant_axes.iter().any(|&ax| {
+                let off = at + 4 + ax * 4;
+                be32(t, off).is_some_and(|raw| (raw as i32) != 0)
+            });
+            if is_slanted {
+                continue;
+            }
+            if let Some(raw) = be32(t, at + 4 + w_idx * 4) {
+                let w = ((raw as i32) as f32 / 65536.0).round();
+                if (1.0..=1000.0).contains(&w) {
+                    let w16 = (w as u16).clamp(lo, hi);
+                    if !named.contains(&w16) {
+                        named.push(w16);
+                    }
+                }
+            }
+        }
+    }
+    named.sort_unstable();
+    Some((lo, hi, named))
 }
 
-type FaceInfo = (Names, u16, bool, Option<(u16, u16)>, Scripts);
+type FaceInfo = (Names, u16, bool, Option<(u16, u16, Vec<u16>)>, Scripts);
 fn read_face(f: &mut File, off: u64) -> Option<FaceInfo> {
     let dir = read_at(f, off, 12)?;
     let n = be16(&dir, 4)? as usize;
@@ -478,10 +525,10 @@ fn read_face(f: &mut File, off: u64) -> Option<FaceInfo> {
     if names.0.starts_with('@') || names.0.starts_with('.') {
         return None;
     }
-    let axis = tables
+    let fvar = tables
         .get(&b"fvar"[..])
-        .and_then(|&(o, l)| weight_axis(&read_at(f, o, l.min(65536))?));
-    Some((names, weight, italic, axis, scripts))
+        .and_then(|&(o, l)| fvar_weight_info(&read_at(f, o, l.min(65536))?));
+    Some((names, weight, italic, fvar, scripts))
 }
 
 fn cmap_has(cmap: &[u8], c: u32) -> bool {
@@ -669,6 +716,56 @@ mod tests {
     #[test]
     fn unreadable_files_are_skipped() {
         assert!(scan_font_files(vec!["/no/such/font.ttf".into()]).is_empty());
+    }
+
+    #[test]
+    fn fvar_extracts_only_upright_named_weights() {
+        // Minimal synthetic OpenType fvar table with 2 axes (wght 100..900, ital 0..1)
+        // and 3 named instances: Light 300 upright, Regular 400 italic (skipped), Bold 700 upright.
+        let mut t = Vec::new();
+        // header (16 bytes): major=1, minor=0, offsetToAxes=16, reserved=2,
+        // axisCount=2, axisSize=20, instanceCount=3, instanceSize=12 (4 + 2*4)
+        t.extend_from_slice(&1u16.to_be_bytes());
+        t.extend_from_slice(&0u16.to_be_bytes());
+        t.extend_from_slice(&16u16.to_be_bytes());
+        t.extend_from_slice(&2u16.to_be_bytes());
+        t.extend_from_slice(&2u16.to_be_bytes());
+        t.extend_from_slice(&20u16.to_be_bytes());
+        t.extend_from_slice(&3u16.to_be_bytes());
+        t.extend_from_slice(&12u16.to_be_bytes());
+        // axis 0: wght [100, 400, 900]
+        t.extend_from_slice(b"wght");
+        t.extend_from_slice(&(100i32 << 16).to_be_bytes());
+        t.extend_from_slice(&(400i32 << 16).to_be_bytes());
+        t.extend_from_slice(&(900i32 << 16).to_be_bytes());
+        t.extend_from_slice(&0u16.to_be_bytes());
+        t.extend_from_slice(&256u16.to_be_bytes());
+        // axis 1: ital [0, 0, 1]
+        t.extend_from_slice(b"ital");
+        t.extend_from_slice(&0i32.to_be_bytes());
+        t.extend_from_slice(&0i32.to_be_bytes());
+        t.extend_from_slice(&(1i32 << 16).to_be_bytes());
+        t.extend_from_slice(&0u16.to_be_bytes());
+        t.extend_from_slice(&257u16.to_be_bytes());
+        // instance 0: wght=300, ital=0
+        t.extend_from_slice(&258u16.to_be_bytes());
+        t.extend_from_slice(&0u16.to_be_bytes());
+        t.extend_from_slice(&(300i32 << 16).to_be_bytes());
+        t.extend_from_slice(&0i32.to_be_bytes());
+        // instance 1: wght=400, ital=1 (italic -> excluded)
+        t.extend_from_slice(&259u16.to_be_bytes());
+        t.extend_from_slice(&0u16.to_be_bytes());
+        t.extend_from_slice(&(400i32 << 16).to_be_bytes());
+        t.extend_from_slice(&(1i32 << 16).to_be_bytes());
+        // instance 2: wght=700, ital=0
+        t.extend_from_slice(&260u16.to_be_bytes());
+        t.extend_from_slice(&0u16.to_be_bytes());
+        t.extend_from_slice(&(700i32 << 16).to_be_bytes());
+        t.extend_from_slice(&0i32.to_be_bytes());
+
+        let (lo, hi, named) = fvar_weight_info(&t).expect("fvar parsed");
+        assert_eq!((lo, hi), (100, 900));
+        assert_eq!(named, vec![300, 700]);
     }
 }
 
