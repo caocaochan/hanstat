@@ -56,7 +56,9 @@ pub fn render_modal_overlay(
         }
         ActiveModal::ResetBookConfirm => render_reset_book_confirm_modal(app, &th, cx),
         #[cfg(feature = "lastingtales")]
-        ActiveModal::LastingTales => crate::lastingtales::render_lastingtales_modal(app, &th, cx),
+        ActiveModal::LastingTales => {
+            crate::lastingtales::render_lastingtales_modal(app, &th, window, cx)
+        }
     };
 
     Some(

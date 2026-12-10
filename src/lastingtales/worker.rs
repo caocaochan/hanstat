@@ -3,8 +3,8 @@
 //! thumbnail downloads — all off the UI thread.
 
 use super::api::{
-    ApiError, ApiErrorCode, Client, FinishJourneyRequest, Journey, JourneyDetail,
-    PatchJourneyRequest, ProgressResponse, SearchResponse, SuggestionRequest, SuggestionResponse,
+    ApiError, ApiErrorCode, Client, FinishJourneyRequest, Journey, PatchJourneyRequest,
+    ProgressResponse, SearchResponse, SuggestionRequest, SuggestionResponse,
 };
 use super::auth::{
     AuthFailure, CallbackOutcome, PkcePair, SIGN_IN_TIMEOUT, TokenManager, bind_loopback,
@@ -93,7 +93,7 @@ pub enum Event {
     JourneyPatched {
         book_id: Option<String>,
         journey_id: String,
-        result: Result<JourneyDetail, ApiError>,
+        result: Result<Journey, ApiError>,
     },
     ProgressPosted {
         book_id: String,

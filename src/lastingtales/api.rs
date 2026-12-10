@@ -110,38 +110,12 @@ pub struct Journey {
     pub started_on: String,
     pub progress: Option<u32>,
     pub total: Option<u32>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct JourneyDetail {
-    pub journey_id: String,
-    pub media_id: String,
-    pub title: String,
-    pub media_type: MediaType,
-    pub status: JourneyStatus,
-    pub started_on: String,
-    pub progress: Option<u32>,
-    pub total: Option<u32>,
+    #[serde(default)]
     pub character_count: Option<u32>,
+    #[serde(default)]
     pub main_chapter_count: Option<u32>,
+    #[serde(default)]
     pub extra_chapter_count: Option<u32>,
-    pub include_extras: bool,
-}
-
-impl JourneyDetail {
-    pub fn into_journey(self) -> Journey {
-        Journey {
-            journey_id: self.journey_id,
-            media_id: self.media_id,
-            title: self.title,
-            media_type: self.media_type,
-            status: self.status,
-            started_on: self.started_on,
-            progress: self.progress,
-            total: self.total,
-        }
-    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
@@ -153,8 +127,6 @@ pub struct PatchJourneyRequest {
     pub main_chapter_count: Option<Option<u32>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub extra_chapter_count: Option<Option<u32>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub include_extras: Option<bool>,
 }
 
 impl PatchJourneyRequest {
@@ -162,7 +134,6 @@ impl PatchJourneyRequest {
         self.character_count.is_none()
             && self.main_chapter_count.is_none()
             && self.extra_chapter_count.is_none()
-            && self.include_extras.is_none()
     }
 }
 
@@ -217,8 +188,6 @@ pub enum ApiErrorCode {
     JourneyNotOpen,
     ProgressAboveTotal { total: Option<u32> },
     CountBelowProgress { progress: Option<u32> },
-    ExtraCountUnknown { progress: Option<u32> },
-    ExtrasRequired { progress: Option<u32> },
     JourneyAlreadyOpen { journey_id: String },
     PendingLimitReached,
     InvalidRequest,
@@ -358,11 +327,6 @@ struct JourneyEnvelope {
     journey: Journey,
 }
 
-#[derive(Deserialize)]
-struct JourneyDetailEnvelope {
-    journey: JourneyDetail,
-}
-
 pub struct Client {
     tokens: Arc<TokenManager>,
     transport: Arc<dyn HttpTransport>,
@@ -419,12 +383,6 @@ impl Client {
                 "journey_not_open" => ApiErrorCode::JourneyNotOpen,
                 "progress_above_total" => ApiErrorCode::ProgressAboveTotal { total: e.total },
                 "count_below_progress" => ApiErrorCode::CountBelowProgress {
-                    progress: e.progress,
-                },
-                "extra_count_unknown" => ApiErrorCode::ExtraCountUnknown {
-                    progress: e.progress,
-                },
-                "extras_required" => ApiErrorCode::ExtrasRequired {
                     progress: e.progress,
                 },
                 "journey_already_open" => ApiErrorCode::JourneyAlreadyOpen {
@@ -545,7 +503,7 @@ impl Client {
         &self,
         journey_id: &str,
         patch: &PatchJourneyRequest,
-    ) -> Result<JourneyDetail, ApiError> {
+    ) -> Result<Journey, ApiError> {
         if patch.is_empty() {
             return Err(ApiError::Validation(
                 "Change at least one field before saving.".to_owned(),
@@ -568,7 +526,7 @@ impl Client {
         let body = serde_json::to_vec(patch).map_err(|e| ApiError::Validation(e.to_string()))?;
         let path = format!("/journeys/{}", encode_query_component(journey_id.trim()));
         let resp = self.call_with_auth("PATCH", &path, Some("application/json"), &body)?;
-        let env: JourneyDetailEnvelope = serde_json::from_str(&resp.body).map_err(|_| {
+        let env: JourneyEnvelope = serde_json::from_str(&resp.body).map_err(|_| {
             ApiError::Network("Unexpected update-journey response from LastingTales.".to_owned())
         })?;
         Ok(env.journey)
@@ -1040,18 +998,6 @@ mod tests {
             ),
             (
                 409,
-                r#"{"error":{"code":"extra_count_unknown","message":"Set extras","progress":null}}"#,
-                ApiErrorCode::ExtraCountUnknown { progress: None },
-            ),
-            (
-                409,
-                r#"{"error":{"code":"extras_required","message":"Need extras","progress":110}}"#,
-                ApiErrorCode::ExtrasRequired {
-                    progress: Some(110),
-                },
-            ),
-            (
-                409,
                 r#"{"error":{"code":"pending_limit_reached","message":"10 pending"}}"#,
                 ApiErrorCode::PendingLimitReached,
             ),
@@ -1085,17 +1031,72 @@ mod tests {
             character_count: Some(None),
             main_chapter_count: Some(Some(1400)),
             extra_chapter_count: None,
-            include_extras: Some(true),
         };
         let v: serde_json::Value = serde_json::to_value(&patch).unwrap();
         assert_eq!(
             v,
             serde_json::json!({
                 "characterCount": null,
-                "mainChapterCount": 1400,
-                "includeExtras": true
+                "mainChapterCount": 1400
             })
         );
+    }
+
+    #[test]
+    fn journey_endpoints_parse_unified_counts_without_include_extras() {
+        let journey_json = r#"{
+            "journeyId": "0b1f6d3e-8f3a-4c1e-9d0a-2f6b1c7e5a40",
+            "mediaId": "6c0e7a52-1b8d-4f5e-8a37-9f1d2c4b3e10",
+            "title": "Lord of the Mysteries",
+            "mediaType": "web_novel",
+            "status": "in_progress",
+            "startedOn": "2026-11-21",
+            "progress": 87,
+            "total": 1394,
+            "characterCount": 4460000,
+            "mainChapterCount": 1394,
+            "extraChapterCount": 38
+        }"#;
+        let (client, _, _, _) = make_client(
+            vec![
+                HttpResponse {
+                    status: 200,
+                    body: format!(r#"{{"journeys":[{journey_json}]}}"#),
+                },
+                HttpResponse {
+                    status: 201,
+                    body: format!(r#"{{"journey":{journey_json}}}"#),
+                },
+                HttpResponse {
+                    status: 200,
+                    body: format!(r#"{{"journey":{journey_json}}}"#),
+                },
+            ],
+            false,
+        );
+
+        let listed = client.list_journeys().unwrap();
+        assert_eq!(listed.len(), 1);
+        let started = client
+            .start_journey("6c0e7a52-1b8d-4f5e-8a37-9f1d2c4b3e10")
+            .unwrap();
+        let patched = client
+            .patch_journey(
+                "0b1f6d3e-8f3a-4c1e-9d0a-2f6b1c7e5a40",
+                &PatchJourneyRequest {
+                    character_count: Some(None),
+                    main_chapter_count: Some(Some(1394)),
+                    extra_chapter_count: Some(Some(38)),
+                },
+            )
+            .unwrap();
+
+        for j in [&listed[0], &started, &patched] {
+            assert_eq!(j.character_count, Some(4_460_000));
+            assert_eq!(j.main_chapter_count, Some(1394));
+            assert_eq!(j.extra_chapter_count, Some(38));
+            assert_eq!(j.total, Some(1394));
+        }
     }
 
     #[test]

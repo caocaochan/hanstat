@@ -4,7 +4,7 @@
 //! Kept in `lastingtales.json` in [`crate::models::app_dir`]. Never stores
 //! access tokens, refresh tokens, authorization codes, or PKCE verifiers.
 
-use super::api::{Journey, JourneyDetail, MAX_PROGRESS, MediaType};
+use super::api::{Journey, MAX_PROGRESS, MediaType};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
@@ -25,7 +25,6 @@ pub struct BookLink {
     pub character_count: Option<u32>,
     pub main_chapter_count: Option<u32>,
     pub extra_chapter_count: Option<u32>,
-    pub include_extras: Option<bool>,
     /// Added to Yedu's 0-based reader spine index to compute LastingTales's
     /// chapter number (`chapter = spine + chapter_offset`). Defaults to `1`
     /// (or less when leading cover/TOC/frontmatter items are skipped).
@@ -47,7 +46,6 @@ impl Default for BookLink {
             character_count: None,
             main_chapter_count: None,
             extra_chapter_count: None,
-            include_extras: None,
             chapter_offset: 1,
             pending_suggestion_id: None,
         }
@@ -63,10 +61,9 @@ impl BookLink {
             media_type: j.media_type,
             last_posted_progress: j.progress,
             cached_total: j.total,
-            character_count: None,
-            main_chapter_count: None,
-            extra_chapter_count: None,
-            include_extras: None,
+            character_count: j.character_count,
+            main_chapter_count: j.main_chapter_count,
+            extra_chapter_count: j.extra_chapter_count,
             chapter_offset,
             pending_suggestion_id: None,
         }
@@ -81,22 +78,9 @@ impl BookLink {
             self.last_posted_progress = j.progress;
         }
         self.cached_total = j.total;
-        self.pending_suggestion_id = None;
-    }
-
-    pub fn apply_detail(&mut self, d: &JourneyDetail) {
-        self.media_id = d.media_id.clone();
-        self.journey_id = Some(d.journey_id.clone());
-        self.title = d.title.clone();
-        self.media_type = d.media_type;
-        if d.progress.is_some() {
-            self.last_posted_progress = d.progress;
-        }
-        self.cached_total = d.total;
-        self.character_count = d.character_count;
-        self.main_chapter_count = d.main_chapter_count;
-        self.extra_chapter_count = d.extra_chapter_count;
-        self.include_extras = Some(d.include_extras);
+        self.character_count = j.character_count;
+        self.main_chapter_count = j.main_chapter_count;
+        self.extra_chapter_count = j.extra_chapter_count;
         self.pending_suggestion_id = None;
     }
 
@@ -677,8 +661,14 @@ mod tests {
             started_on: "2026-12-09".to_owned(),
             progress: Some(12),
             total: Some(100),
+            character_count: Some(250_000),
+            main_chapter_count: Some(95),
+            extra_chapter_count: Some(5),
         };
         store.set_link("old-id".to_owned(), BookLink::from_journey(&j, 1));
+        assert_eq!(store.link("old-id").unwrap().character_count, Some(250_000));
+        assert_eq!(store.link("old-id").unwrap().main_chapter_count, Some(95));
+        assert_eq!(store.link("old-id").unwrap().extra_chapter_count, Some(5));
         store.update_journeys(vec![j]);
         assert!(store.rekey("old-id", "new-id"));
         assert!(store.link("old-id").is_none());

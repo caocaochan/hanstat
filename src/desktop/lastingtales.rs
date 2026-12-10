@@ -17,8 +17,8 @@ mod imp {
     use crate::text_input::TextInput;
     use crate::theme::{YeduTheme, mix, with_alpha};
     use gpui::{
-        Context, CursorStyle, Div, Entity, FontWeight, Hsla, ObjectFit, RenderImage, Rgba,
-        SharedString, div, img, linear_color_stop, linear_gradient, prelude::*, px,
+        AnyElement, Context, CursorStyle, Div, Entity, FontWeight, Hsla, ObjectFit, RenderImage,
+        Rgba, SharedString, Window, div, img, linear_color_stop, linear_gradient, prelude::*, px,
     };
     use hanstat::lastingtales::INTEGRATION_URL;
     use hanstat::lastingtales::api::{
@@ -128,39 +128,89 @@ mod imp {
 
     impl LtInputs {
         pub fn new(cx: &mut Context<YeduApp>) -> Self {
-            let mk = |ph: &'static str, leading: Option<Icon>, cx: &mut Context<YeduApp>| {
-                cx.new(|cx| TextInput::new(ph, leading, cx))
+            let mk = |key: &'static str,
+                      ph: &'static str,
+                      leading: Option<Icon>,
+                      cx: &mut Context<YeduApp>| {
+                let parent = cx.entity().downgrade();
+                cx.new(|cx| {
+                    TextInput::new(ph, leading, cx).on_change(move |_, _, cx| {
+                        let _ = parent.update(cx, |app, cx| {
+                            if let Some(m) = &mut app.lt.modal {
+                                m.edited_inputs.insert(key);
+                            }
+                            cx.notify();
+                        });
+                    })
+                })
             };
             Self {
                 search_title: mk(
+                    "search_title",
                     "Title or pinyin (e.g. tianguan)…",
                     Some(Icon::MagnifyingGlass),
                     cx,
                 ),
-                search_author: mk("Author (optional)…", Some(Icon::User), cx),
-                progress_num: mk("Chapter number (0–100000)", None, cx),
+                search_author: mk("search_author", "Author (optional)…", Some(Icon::User), cx),
+                progress_num: mk("progress_num", "Chapter number (0–100000)", None, cx),
                 progress_comment: mk(
+                    "progress_comment",
                     "Optional note for your reading log…",
                     Some(Icon::Pencil),
                     cx,
                 ),
-                finish_progress: mk("Leave blank for server default", None, cx),
+                finish_progress: mk(
+                    "finish_progress",
+                    "Leave blank for server default",
+                    None,
+                    cx,
+                ),
                 finish_comment: mk(
+                    "finish_comment",
                     "Optional note on your Finished event…",
                     Some(Icon::Pencil),
                     cx,
                 ),
-                finish_review: mk("Optional review saved on this journey…", None, cx),
-                edit_chars: mk("Catalog default (null)", None, cx),
-                edit_main: mk("Catalog default (null)", None, cx),
-                edit_extra: mk("Catalog default (null)", None, cx),
-                suggest_name: mk("Book or web novel title (required)", None, cx),
-                suggest_author: mk("Author name (optional)", None, cx),
-                suggest_chars: mk("Optional", None, cx),
-                suggest_main: mk("Optional", None, cx),
-                suggest_extra: mk("Optional", None, cx),
+                finish_review: mk(
+                    "finish_review",
+                    "Optional review saved on this journey…",
+                    None,
+                    cx,
+                ),
+                edit_chars: mk("edit_chars", "Catalog default", None, cx),
+                edit_main: mk("edit_main", "Catalog default", None, cx),
+                edit_extra: mk("edit_extra", "Catalog default", None, cx),
+                suggest_name: mk(
+                    "suggest_name",
+                    "Book or web novel title (required)",
+                    None,
+                    cx,
+                ),
+                suggest_author: mk("suggest_author", "Author name (optional)", None, cx),
+                suggest_chars: mk("suggest_chars", "Optional", None, cx),
+                suggest_main: mk("suggest_main", "Optional", None, cx),
+                suggest_extra: mk("suggest_extra", "Optional", None, cx),
             }
         }
+    }
+
+    fn set_input(input: &Entity<TextInput>, value: impl Into<String>, cx: &mut Context<YeduApp>) {
+        let value = value.into();
+        input.update(cx, |i, cx| {
+            i.set_value(value);
+            cx.notify();
+        });
+    }
+
+    fn render_lt_input(
+        input: &Entity<TextInput>,
+        th: &YeduTheme,
+        window: &Window,
+        cx: &mut Context<YeduApp>,
+    ) -> AnyElement {
+        input.update(cx, |inp, cx| {
+            inp.render_with_theme(th, window, cx).into_any_element()
+        })
     }
 
     pub struct BookModalState {
@@ -174,6 +224,9 @@ mod imp {
         pub tab: ModalTab,
         pub preparing: bool,
         pub metadata: BookMetadata,
+        /// Input fields edited or cleared by the user since this modal opened,
+        /// so background metadata/journey refreshes never overwrite user edits.
+        pub edited_inputs: HashSet<&'static str>,
 
         // Search
         pub search_page: u32,
@@ -200,7 +253,6 @@ mod imp {
         pub finish_done: Option<String>,
 
         // Edit counts
-        pub edit_include_extras: bool,
         pub edit_busy: bool,
         pub edit_error: Option<String>,
         pub edit_conflict_progress: Option<u32>,
@@ -356,47 +408,20 @@ mod imp {
                 (None, None) => 0,
             };
 
-            self.lt
-                .inputs
-                .search_title
-                .update(cx, |i, _| i.set_value(book_title.clone()));
-            self.lt
-                .inputs
-                .search_author
-                .update(cx, |i, _| i.set_value(""));
-            self.lt
-                .inputs
-                .progress_num
-                .update(cx, |i, _| i.set_value(initial_progress.to_string()));
-            self.lt
-                .inputs
-                .progress_comment
-                .update(cx, |i, _| i.set_value(""));
-            self.lt
-                .inputs
-                .suggest_name
-                .update(cx, |i, _| i.set_value(book_title.clone()));
-            self.lt
-                .inputs
-                .suggest_author
-                .update(cx, |i, _| i.set_value(""));
-            self.lt
-                .inputs
-                .suggest_chars
-                .update(cx, |i, _| i.set_value(""));
-            self.lt
-                .inputs
-                .suggest_main
-                .update(cx, |i, _| i.set_value(""));
-            self.lt
-                .inputs
-                .suggest_extra
-                .update(cx, |i, _| i.set_value(""));
+            set_input(&self.lt.inputs.search_title, book_title.clone(), cx);
+            set_input(&self.lt.inputs.search_author, "", cx);
+            set_input(
+                &self.lt.inputs.progress_num,
+                initial_progress.to_string(),
+                cx,
+            );
+            set_input(&self.lt.inputs.progress_comment, "", cx);
+            set_input(&self.lt.inputs.suggest_name, book_title.clone(), cx);
+            set_input(&self.lt.inputs.suggest_author, "", cx);
+            set_input(&self.lt.inputs.suggest_chars, "", cx);
+            set_input(&self.lt.inputs.suggest_main, "", cx);
+            set_input(&self.lt.inputs.suggest_extra, "", cx);
 
-            let edit_include_extras = existing
-                .as_ref()
-                .and_then(|l| l.include_extras)
-                .unwrap_or(false);
             self.lt_populate_edit_inputs(existing.as_ref(), cx);
             let finish_initial =
                 finish_prefill_for_link(existing.as_ref(), &self.lt.store.journeys);
@@ -415,6 +440,7 @@ mod imp {
                     language: "zh-Hans",
                     ..Default::default()
                 },
+                edited_inputs: HashSet::new(),
                 search_page: 1,
                 search_busy: false,
                 search_result: None,
@@ -430,7 +456,6 @@ mod imp {
                 finish_error: None,
                 finish_cap_total: None,
                 finish_done: None,
-                edit_include_extras,
                 edit_busy: false,
                 edit_error: None,
                 edit_conflict_progress: None,
@@ -490,7 +515,12 @@ mod imp {
             self.lt_ensure_ready();
             let finish_initial = finish_prefill_for_journey(&journey);
             self.lt_reset_finish_inputs(&finish_initial, cx);
-            self.lt_populate_edit_inputs(None, cx);
+            self.lt_populate_edit_inputs_from_counts(
+                journey.character_count,
+                journey.main_chapter_count,
+                journey.extra_chapter_count,
+                cx,
+            );
 
             self.lt.modal = Some(BookModalState {
                 book_id: String::new(),
@@ -501,6 +531,7 @@ mod imp {
                 tab: ModalTab::Finish,
                 preparing: false,
                 metadata: BookMetadata::default(),
+                edited_inputs: HashSet::new(),
                 search_page: 1,
                 search_busy: false,
                 search_result: None,
@@ -516,7 +547,6 @@ mod imp {
                 finish_error: None,
                 finish_cap_total: None,
                 finish_done: None,
-                edit_include_extras: false,
                 edit_busy: false,
                 edit_error: None,
                 edit_conflict_progress: None,
@@ -544,18 +574,13 @@ mod imp {
         }
 
         fn lt_reset_finish_inputs(&mut self, initial_progress: &str, cx: &mut Context<Self>) {
-            self.lt
-                .inputs
-                .finish_progress
-                .update(cx, |i, _| i.set_value(initial_progress.to_owned()));
-            self.lt
-                .inputs
-                .finish_comment
-                .update(cx, |i, _| i.set_value(""));
-            self.lt
-                .inputs
-                .finish_review
-                .update(cx, |i, _| i.set_value(""));
+            set_input(
+                &self.lt.inputs.finish_progress,
+                initial_progress.to_owned(),
+                cx,
+            );
+            set_input(&self.lt.inputs.finish_comment, "", cx);
+            set_input(&self.lt.inputs.finish_review, "", cx);
         }
 
         fn lt_switch_to_finish_tab(&mut self, cx: &mut Context<Self>) {
@@ -584,18 +609,47 @@ mod imp {
         }
 
         fn lt_switch_to_edit_counts_tab(&mut self, return_tab: ModalTab, cx: &mut Context<Self>) {
-            let link = self
-                .lt
-                .modal
-                .as_ref()
-                .filter(|m| !m.book_id.is_empty())
-                .and_then(|m| self.lt.store.link(&m.book_id).cloned());
-            self.lt_populate_edit_inputs(link.as_ref(), cx);
+            let counts = self.lt.modal.as_ref().and_then(|m| {
+                if let Some(sj) = &m.standalone_journey {
+                    let live = self
+                        .lt
+                        .store
+                        .journeys
+                        .iter()
+                        .find(|j| j.journey_id == sj.journey_id)
+                        .unwrap_or(sj);
+                    Some((
+                        live.character_count,
+                        live.main_chapter_count,
+                        live.extra_chapter_count,
+                    ))
+                } else if !m.book_id.is_empty() {
+                    self.lt.store.link(&m.book_id).map(|l| {
+                        let live = l.journey_id.as_deref().and_then(|jid| {
+                            self.lt.store.journeys.iter().find(|j| j.journey_id == jid)
+                        });
+                        (
+                            l.character_count
+                                .or_else(|| live.and_then(|j| j.character_count)),
+                            l.main_chapter_count
+                                .or_else(|| live.and_then(|j| j.main_chapter_count)),
+                            l.extra_chapter_count
+                                .or_else(|| live.and_then(|j| j.extra_chapter_count)),
+                        )
+                    })
+                } else {
+                    None
+                }
+            });
+            if let Some((chars, main, extra)) = counts {
+                self.lt_populate_edit_inputs_from_counts(chars, main, extra, cx);
+            } else {
+                self.lt_populate_edit_inputs(None, cx);
+            }
             if let Some(m) = &mut self.lt.modal {
-                m.edit_include_extras = link
-                    .as_ref()
-                    .and_then(|l| l.include_extras)
-                    .unwrap_or(false);
+                m.edited_inputs.remove("edit_chars");
+                m.edited_inputs.remove("edit_main");
+                m.edited_inputs.remove("edit_extra");
                 m.edit_error = None;
                 m.edit_conflict_progress = None;
                 m.edit_return_tab = return_tab;
@@ -605,27 +659,35 @@ mod imp {
         }
 
         fn lt_populate_edit_inputs(&mut self, link: Option<&BookLink>, cx: &mut Context<Self>) {
-            let chars = link
-                .and_then(|l| l.character_count)
-                .map_or_else(String::new, |n| n.to_string());
-            let main = link
-                .and_then(|l| l.main_chapter_count)
-                .map_or_else(String::new, |n| n.to_string());
-            let extra = link
-                .and_then(|l| l.extra_chapter_count)
-                .map_or_else(String::new, |n| n.to_string());
-            self.lt
-                .inputs
-                .edit_chars
-                .update(cx, |i, _| i.set_value(chars));
-            self.lt
-                .inputs
-                .edit_main
-                .update(cx, |i, _| i.set_value(main));
-            self.lt
-                .inputs
-                .edit_extra
-                .update(cx, |i, _| i.set_value(extra));
+            let live = link.and_then(|l| {
+                l.journey_id
+                    .as_deref()
+                    .and_then(|jid| self.lt.store.journeys.iter().find(|j| j.journey_id == jid))
+            });
+            self.lt_populate_edit_inputs_from_counts(
+                link.and_then(|l| l.character_count)
+                    .or_else(|| live.and_then(|j| j.character_count)),
+                link.and_then(|l| l.main_chapter_count)
+                    .or_else(|| live.and_then(|j| j.main_chapter_count)),
+                link.and_then(|l| l.extra_chapter_count)
+                    .or_else(|| live.and_then(|j| j.extra_chapter_count)),
+                cx,
+            );
+        }
+
+        fn lt_populate_edit_inputs_from_counts(
+            &mut self,
+            character_count: Option<u32>,
+            main_chapter_count: Option<u32>,
+            extra_chapter_count: Option<u32>,
+            cx: &mut Context<Self>,
+        ) {
+            let chars = character_count.map_or_else(String::new, |n| n.to_string());
+            let main = main_chapter_count.map_or_else(String::new, |n| n.to_string());
+            let extra = extra_chapter_count.map_or_else(String::new, |n| n.to_string());
+            set_input(&self.lt.inputs.edit_chars, chars, cx);
+            set_input(&self.lt.inputs.edit_main, main, cx);
+            set_input(&self.lt.inputs.edit_extra, extra, cx);
         }
 
         pub fn lt_on_reader_close(&mut self, book_id: &str, spine: u32) {
@@ -750,12 +812,33 @@ mod imp {
                             self.lt.store.update_journeys(journeys);
                             let _ = self.lt.store.save();
                             self.lt.error = None;
-                            if let Some(m) = &self.lt.modal
-                                && let Some(link) = self.lt.store.link(&m.book_id).cloned()
+                            if let Some(m) = &mut self.lt.modal
+                                && let Some(sj) = &m.standalone_journey
+                                && let Some(updated) = self
+                                    .lt
+                                    .store
+                                    .journeys
+                                    .iter()
+                                    .find(|j| j.journey_id == sj.journey_id)
+                                    .cloned()
                             {
-                                self.lt_populate_edit_inputs(Some(&link), cx);
-                                if let Some(m) = &mut self.lt.modal {
-                                    m.edit_include_extras = link.include_extras.unwrap_or(false);
+                                m.standalone_journey = Some(updated);
+                            }
+                            if let Some(m) = &self.lt.modal
+                                && m.tab != ModalTab::EditCounts
+                                && !m.edited_inputs.contains("edit_chars")
+                                && !m.edited_inputs.contains("edit_main")
+                                && !m.edited_inputs.contains("edit_extra")
+                            {
+                                if let Some(sj) = m.standalone_journey.clone() {
+                                    self.lt_populate_edit_inputs_from_counts(
+                                        sj.character_count,
+                                        sj.main_chapter_count,
+                                        sj.extra_chapter_count,
+                                        cx,
+                                    );
+                                } else if let Some(link) = self.lt.store.link(&m.book_id).cloned() {
+                                    self.lt_populate_edit_inputs(Some(&link), cx);
                                 }
                             }
                         }
@@ -829,13 +912,9 @@ mod imp {
                                         .unwrap_or(0);
                                     m.tab = ModalTab::Overview;
                                     m.start_error = None;
-                                    m.edit_include_extras = link.include_extras.unwrap_or(false);
                                     m.progress_feedback =
                                         Some(Ok("Journey started on LastingTales.".to_owned()));
-                                    self.lt
-                                        .inputs
-                                        .progress_num
-                                        .update(cx, |i, _| i.set_value(chap.to_string()));
+                                    set_input(&self.lt.inputs.progress_num, chap.to_string(), cx);
                                 }
                             }
                             if !self
@@ -909,10 +988,7 @@ mod imp {
                                         "Connected to your existing open journey on LastingTales."
                                             .to_owned(),
                                     ));
-                                    self.lt
-                                        .inputs
-                                        .progress_num
-                                        .update(cx, |i, _| i.set_value(chap.to_string()));
+                                    set_input(&self.lt.inputs.progress_num, chap.to_string(), cx);
                                 }
                             }
                             if !self.lt.busy_journeys
@@ -940,24 +1016,48 @@ mod imp {
                         m.edit_busy = false;
                     }
                     match result {
-                        Ok(detail) => {
+                        Ok(j) => {
                             let updated_link = if let Some(bid) = book_id.as_deref()
                                 && let Some(link) = self.lt.store.link_mut(bid)
                             {
-                                link.apply_detail(&detail);
+                                link.apply_journey(&j);
                                 Some((bid.to_owned(), link.clone()))
                             } else {
                                 None
                             };
-                            let j = detail.into_journey();
+                            if let Some(slot) = self
+                                .lt
+                                .store
+                                .journeys
+                                .iter_mut()
+                                .find(|x| x.journey_id == journey_id)
+                            {
+                                *slot = j.clone();
+                            }
+                            let cur_finish_str = self
+                                .lt
+                                .inputs
+                                .finish_progress
+                                .read(cx)
+                                .value
+                                .trim()
+                                .to_owned();
                             if let Some((bid, link)) = updated_link {
                                 self.lt_populate_edit_inputs(Some(&link), cx);
+                                let new_finish_prefill =
+                                    finish_prefill_for_link(Some(&link), &self.lt.store.journeys);
+                                let mut refresh_finish_input = false;
                                 if let Some(m) = &mut self.lt.modal
                                     && m.book_id == bid
                                 {
                                     let target_tab = m.edit_return_tab;
+                                    if cur_finish_str.is_empty()
+                                        || cur_finish_str == m.finish_initial_progress.trim()
+                                    {
+                                        m.finish_initial_progress = new_finish_prefill.clone();
+                                        refresh_finish_input = true;
+                                    }
                                     m.tab = target_tab;
-                                    m.edit_include_extras = link.include_extras.unwrap_or(false);
                                     m.edit_error = None;
                                     m.edit_conflict_progress = None;
                                     m.progress_cap_total = None;
@@ -967,26 +1067,47 @@ mod imp {
                                         "Updated edition counts on LastingTales.".to_owned(),
                                     ));
                                 }
-                            } else if let Some(m) = &mut self.lt.modal
-                                && m.standalone_journey
+                                if refresh_finish_input {
+                                    set_input(
+                                        &self.lt.inputs.finish_progress,
+                                        new_finish_prefill,
+                                        cx,
+                                    );
+                                }
+                            } else if self.lt.modal.as_ref().is_some_and(|m| {
+                                m.standalone_journey
                                     .as_ref()
                                     .is_some_and(|sj| sj.journey_id == journey_id)
-                            {
-                                m.standalone_journey = Some(j.clone());
-                                m.tab = ModalTab::Finish;
-                                m.edit_error = None;
-                                m.edit_conflict_progress = None;
-                                m.finish_cap_total = None;
-                                m.finish_error = None;
-                            }
-                            if let Some(slot) = self
-                                .lt
-                                .store
-                                .journeys
-                                .iter_mut()
-                                .find(|x| x.journey_id == journey_id)
-                            {
-                                *slot = j;
+                            }) {
+                                self.lt_populate_edit_inputs_from_counts(
+                                    j.character_count,
+                                    j.main_chapter_count,
+                                    j.extra_chapter_count,
+                                    cx,
+                                );
+                                let new_finish_prefill = finish_prefill_for_journey(&j);
+                                let mut refresh_finish_input = false;
+                                if let Some(m) = &mut self.lt.modal {
+                                    if cur_finish_str.is_empty()
+                                        || cur_finish_str == m.finish_initial_progress.trim()
+                                    {
+                                        m.finish_initial_progress = new_finish_prefill.clone();
+                                        refresh_finish_input = true;
+                                    }
+                                    m.standalone_journey = Some(j);
+                                    m.tab = ModalTab::Finish;
+                                    m.edit_error = None;
+                                    m.edit_conflict_progress = None;
+                                    m.finish_cap_total = None;
+                                    m.finish_error = None;
+                                }
+                                if refresh_finish_input {
+                                    set_input(
+                                        &self.lt.inputs.finish_progress,
+                                        new_finish_prefill,
+                                        cx,
+                                    );
+                                }
                             }
                             let _ = self.lt.store.save();
                             self.push_toast("Updated LastingTales chapter counts", cx);
@@ -995,10 +1116,7 @@ mod imp {
                             self.lt_handle_api_error(&err);
                             let conflict_progress = match &err {
                                 ApiError::Remote {
-                                    code:
-                                        ApiErrorCode::CountBelowProgress { progress }
-                                        | ApiErrorCode::ExtraCountUnknown { progress }
-                                        | ApiErrorCode::ExtrasRequired { progress },
+                                    code: ApiErrorCode::CountBelowProgress { progress },
                                     ..
                                 } => *progress,
                                 _ => None,
@@ -1045,10 +1163,7 @@ mod imp {
                             {
                                 m.progress_cap_total = None;
                                 m.progress_feedback = Some(Ok(msg));
-                                self.lt
-                                    .inputs
-                                    .progress_comment
-                                    .update(cx, |i, _| i.set_value(""));
+                                set_input(&self.lt.inputs.progress_comment, "", cx);
                             }
                         }
                         Err(ApiError::Remote {
@@ -1226,87 +1341,80 @@ mod imp {
                     metadata,
                     cover,
                 } => {
-                    let is_same = self.lt.modal.as_ref().is_some_and(|m| m.book_id == book_id);
-                    if !is_same {
-                        return;
-                    }
-                    if self.lt.inputs.search_title.read(cx).value.trim().is_empty() {
-                        self.lt
-                            .inputs
-                            .search_title
-                            .update(cx, |i, _| i.set_value(metadata.title.clone()));
-                    }
-                    if self
+                    let Some(edited) = self
                         .lt
-                        .inputs
-                        .search_author
-                        .read(cx)
-                        .value
-                        .trim()
-                        .is_empty()
+                        .modal
+                        .as_ref()
+                        .filter(|m| m.book_id == book_id)
+                        .map(|m| m.edited_inputs.clone())
+                    else {
+                        return;
+                    };
+                    if !edited.contains("search_title")
+                        && self.lt.inputs.search_title.read(cx).value.trim().is_empty()
                     {
-                        self.lt
+                        set_input(&self.lt.inputs.search_title, metadata.title.clone(), cx);
+                    }
+                    if !edited.contains("search_author")
+                        && self
+                            .lt
                             .inputs
                             .search_author
-                            .update(cx, |i, _| i.set_value(metadata.author.clone()));
-                    }
-                    if self.lt.inputs.suggest_name.read(cx).value.trim().is_empty() {
-                        self.lt
-                            .inputs
-                            .suggest_name
-                            .update(cx, |i, _| i.set_value(metadata.title.clone()));
-                    }
-                    if self
-                        .lt
-                        .inputs
-                        .suggest_author
-                        .read(cx)
-                        .value
-                        .trim()
-                        .is_empty()
+                            .read(cx)
+                            .value
+                            .trim()
+                            .is_empty()
                     {
-                        self.lt
+                        set_input(&self.lt.inputs.search_author, metadata.author.clone(), cx);
+                    }
+                    if !edited.contains("suggest_name")
+                        && self.lt.inputs.suggest_name.read(cx).value.trim().is_empty()
+                    {
+                        set_input(&self.lt.inputs.suggest_name, metadata.title.clone(), cx);
+                    }
+                    if !edited.contains("suggest_author")
+                        && self
+                            .lt
                             .inputs
                             .suggest_author
-                            .update(cx, |i, _| i.set_value(metadata.author.clone()));
-                    }
-                    if self
-                        .lt
-                        .inputs
-                        .suggest_chars
-                        .read(cx)
-                        .value
-                        .trim()
-                        .is_empty()
-                        && let Some(c) = metadata.character_count
+                            .read(cx)
+                            .value
+                            .trim()
+                            .is_empty()
                     {
-                        self.lt
+                        set_input(&self.lt.inputs.suggest_author, metadata.author.clone(), cx);
+                    }
+                    if !edited.contains("suggest_chars")
+                        && self
+                            .lt
                             .inputs
                             .suggest_chars
-                            .update(cx, |i, _| i.set_value(c.to_string()));
+                            .read(cx)
+                            .value
+                            .trim()
+                            .is_empty()
+                        && let Some(c) = metadata.character_count
+                    {
+                        set_input(&self.lt.inputs.suggest_chars, c.to_string(), cx);
                     }
-                    if self.lt.inputs.suggest_main.read(cx).value.trim().is_empty()
+                    if !edited.contains("suggest_main")
+                        && self.lt.inputs.suggest_main.read(cx).value.trim().is_empty()
                         && let Some(ch) = metadata.chapter_count
                     {
-                        self.lt
-                            .inputs
-                            .suggest_main
-                            .update(cx, |i, _| i.set_value(ch.to_string()));
+                        set_input(&self.lt.inputs.suggest_main, ch.to_string(), cx);
                     }
-                    if self
-                        .lt
-                        .inputs
-                        .suggest_extra
-                        .read(cx)
-                        .value
-                        .trim()
-                        .is_empty()
-                        && let Some(ex) = metadata.extra_chapter_count
-                    {
-                        self.lt
+                    if !edited.contains("suggest_extra")
+                        && self
+                            .lt
                             .inputs
                             .suggest_extra
-                            .update(cx, |i, _| i.set_value(ex.to_string()));
+                            .read(cx)
+                            .value
+                            .trim()
+                            .is_empty()
+                        && let Some(ex) = metadata.extra_chapter_count
+                    {
+                        set_input(&self.lt.inputs.suggest_extra, ex.to_string(), cx);
                     }
                     if let Some(m) = &mut self.lt.modal {
                         m.preparing = false;
@@ -1460,12 +1568,8 @@ mod imp {
                     .or(link.last_posted_progress)
                     .unwrap_or(0);
                 m.tab = ModalTab::Overview;
-                m.edit_include_extras = link.include_extras.unwrap_or(false);
                 m.progress_feedback = Some(Ok("Linked to open LastingTales journey.".to_owned()));
-                self.lt
-                    .inputs
-                    .progress_num
-                    .update(cx, |i, _| i.set_value(chap.to_string()));
+                set_input(&self.lt.inputs.progress_num, chap.to_string(), cx);
             }
             cx.notify();
         }
@@ -1666,23 +1770,21 @@ mod imp {
             let chars = self.lt.inputs.edit_chars.read(cx).value.clone();
             let main = self.lt.inputs.edit_main.read(cx).value.clone();
             let extra = self.lt.inputs.edit_extra.read(cx).value.clone();
-            let Some((book_id, journey_id, include_extras)) =
-                self.lt.modal.as_ref().and_then(|m| {
-                    let jid = if let Some(sj) = &m.standalone_journey {
-                        Some(sj.journey_id.clone())
-                    } else {
-                        self.lt
-                            .store
-                            .link(&m.book_id)
-                            .and_then(|l| l.journey_id.clone())
-                    }?;
-                    let bid = (!m.book_id.is_empty()).then(|| m.book_id.clone());
-                    Some((bid, jid, m.edit_include_extras))
-                })
-            else {
+            let Some((book_id, journey_id)) = self.lt.modal.as_ref().and_then(|m| {
+                let jid = if let Some(sj) = &m.standalone_journey {
+                    Some(sj.journey_id.clone())
+                } else {
+                    self.lt
+                        .store
+                        .link(&m.book_id)
+                        .and_then(|l| l.journey_id.clone())
+                }?;
+                let bid = (!m.book_id.is_empty()).then(|| m.book_id.clone());
+                Some((bid, jid))
+            }) else {
                 return;
             };
-            let patch = match parse_patch_form(&chars, &main, &extra, include_extras) {
+            let patch = match parse_patch_form(&chars, &main, &extra) {
                 Ok(p) => p,
                 Err(msg) => {
                     if let Some(m) = &mut self.lt.modal {
@@ -1830,13 +1932,11 @@ mod imp {
         chars: &str,
         main_ch: &str,
         extra_ch: &str,
-        include_extras: bool,
     ) -> Result<PatchJourneyRequest, String> {
         Ok(PatchJourneyRequest {
             character_count: Some(parse_optional_count("Character count", chars)?),
             main_chapter_count: Some(parse_optional_count("Main chapters", main_ch)?),
             extra_chapter_count: Some(parse_optional_count("Extra chapters", extra_ch)?),
-            include_extras: Some(include_extras),
         })
     }
 
@@ -2413,6 +2513,7 @@ mod imp {
     pub fn render_lastingtales_modal(
         app: &YeduApp,
         th: &YeduTheme,
+        window: &Window,
         cx: &mut Context<YeduApp>,
     ) -> Div {
         let Some(m) = &app.lt.modal else {
@@ -2663,11 +2764,24 @@ mod imp {
             }
             match m.tab {
                 ModalTab::Overview => {
-                    inner =
-                        inner.child(render_overview_tab(app, m, existing_link.as_ref(), th, cx));
+                    inner = inner.child(render_overview_tab(
+                        app,
+                        m,
+                        existing_link.as_ref(),
+                        th,
+                        window,
+                        cx,
+                    ));
                 }
                 ModalTab::Finish => {
-                    inner = inner.child(render_finish_tab(app, m, existing_link.as_ref(), th, cx));
+                    inner = inner.child(render_finish_tab(
+                        app,
+                        m,
+                        existing_link.as_ref(),
+                        th,
+                        window,
+                        cx,
+                    ));
                 }
                 ModalTab::EditCounts => {
                     inner = inner.child(render_edit_counts_tab(
@@ -2675,14 +2789,15 @@ mod imp {
                         m,
                         existing_link.as_ref(),
                         th,
+                        window,
                         cx,
                     ));
                 }
                 ModalTab::Link => {
-                    inner = inner.child(render_link_tab(app, m, th, cx));
+                    inner = inner.child(render_link_tab(app, m, th, window, cx));
                 }
                 ModalTab::Suggest => {
-                    inner = inner.child(render_suggest_tab(app, m, th, cx));
+                    inner = inner.child(render_suggest_tab(app, m, th, window, cx));
                 }
             }
             inner
@@ -2769,6 +2884,7 @@ mod imp {
         m: &BookModalState,
         link: Option<&BookLink>,
         th: &YeduTheme,
+        window: &Window,
         cx: &mut Context<YeduApp>,
     ) -> Div {
         let Some(link) = link else {
@@ -2866,7 +2982,12 @@ mod imp {
                     th,
                     cx,
                 ))
-                .child(div().w(px(110.0)).child(app.lt.inputs.progress_num.clone()))
+                .child(div().w(px(110.0)).child(render_lt_input(
+                    &app.lt.inputs.progress_num,
+                    th,
+                    window,
+                    cx,
+                )))
                 .child(step_btn(
                     "lt-step-p1",
                     "+1",
@@ -2898,10 +3019,7 @@ mod imp {
                         .px(px(10.0))
                         .text_size(gpui::rems(11.5 / 16.0))
                         .on_click(cx.listener(move |this, _, _, cx| {
-                            this.lt
-                                .inputs
-                                .progress_num
-                                .update(cx, |i, _| i.set_value(mapped.to_string()));
+                            set_input(&this.lt.inputs.progress_num, mapped.to_string(), cx);
                             cx.notify();
                         })),
                     );
@@ -2923,7 +3041,7 @@ mod imp {
                             div()
                                 .text_size(gpui::rems(12.0 / 16.0))
                                 .text_color(th.subtext1)
-                                .child("Chapter or page number"),
+                                .child("Chapter number"),
                         )
                         .child(step_row),
                 )
@@ -2950,7 +3068,12 @@ mod imp {
                                         .child(format!("{comment_chars} / {MAX_COMMENT_CHARS}")),
                                 ),
                         )
-                        .child(app.lt.inputs.progress_comment.clone()),
+                        .child(render_lt_input(
+                            &app.lt.inputs.progress_comment,
+                            th,
+                            window,
+                            cx,
+                        )),
                 )
                 .child(
                     div()
@@ -3152,10 +3275,7 @@ mod imp {
                                             l.calibrate(spine, next);
                                             let _ = this.lt.store.save();
                                         }
-                                        this.lt
-                                            .inputs
-                                            .progress_num
-                                            .update(cx, |i, _| i.set_value(next.to_string()));
+                                        set_input(&this.lt.inputs.progress_num, next.to_string(), cx);
                                         cx.notify();
                                     })),
                             )
@@ -3170,10 +3290,7 @@ mod imp {
                                             l.calibrate(spine, next);
                                             let _ = this.lt.store.save();
                                         }
-                                        this.lt
-                                            .inputs
-                                            .progress_num
-                                            .update(cx, |i, _| i.set_value(next.to_string()));
+                                        set_input(&this.lt.inputs.progress_num, next.to_string(), cx);
                                         cx.notify();
                                     })),
                             )
@@ -3187,10 +3304,11 @@ mod imp {
                                             l.chapter_offset = default_off;
                                             let next = l.chapter_for_spine(spine);
                                             let _ = this.lt.store.save();
-                                            this.lt
-                                                .inputs
-                                                .progress_num
-                                                .update(cx, |i, _| i.set_value(next.to_string()));
+                                            set_input(
+                                                &this.lt.inputs.progress_num,
+                                                next.to_string(),
+                                                cx,
+                                            );
                                         }
                                         cx.notify();
                                     })),
@@ -3270,6 +3388,7 @@ mod imp {
         m: &BookModalState,
         link: Option<&BookLink>,
         th: &YeduTheme,
+        window: &Window,
         cx: &mut Context<YeduApp>,
     ) -> Div {
         let rate_limited = app.lt.store.is_rate_limited_now();
@@ -3455,11 +3574,12 @@ mod imp {
                 th,
                 cx,
             ))
-            .child(
-                div()
-                    .w(px(118.0))
-                    .child(app.lt.inputs.finish_progress.clone()),
-            )
+            .child(div().w(px(118.0)).child(render_lt_input(
+                &app.lt.inputs.finish_progress,
+                th,
+                window,
+                cx,
+            )))
             .child(finish_step_btn(
                 "lt-fin-p1",
                 "+1",
@@ -3497,10 +3617,7 @@ mod imp {
                 .px(px(10.0))
                 .text_size(gpui::rems(11.5 / 16.0))
                 .on_click(cx.listener(move |this, _, _, cx| {
-                    this.lt
-                        .inputs
-                        .finish_progress
-                        .update(cx, |i, _| i.set_value(initial.clone()));
+                    set_input(&this.lt.inputs.finish_progress, initial.clone(), cx);
                     if let Some(m) = &mut this.lt.modal {
                         m.finish_cap_total = None;
                     }
@@ -3703,7 +3820,12 @@ mod imp {
                                     .child(format!("{comment_chars} / {MAX_COMMENT_CHARS}")),
                             ),
                     )
-                    .child(app.lt.inputs.finish_comment.clone()),
+                    .child(render_lt_input(
+                        &app.lt.inputs.finish_comment,
+                        th,
+                        window,
+                        cx,
+                    )),
             )
             .child(
                 div()
@@ -3729,7 +3851,12 @@ mod imp {
                                     .child(format!("{review_chars} / {MAX_REVIEW_CHARS}")),
                             ),
                     )
-                    .child(app.lt.inputs.finish_review.clone()),
+                    .child(render_lt_input(
+                        &app.lt.inputs.finish_review,
+                        th,
+                        window,
+                        cx,
+                    )),
             );
 
         if let Some(err) = &m.finish_error {
@@ -3825,6 +3952,7 @@ mod imp {
         m: &BookModalState,
         link: Option<&BookLink>,
         th: &YeduTheme,
+        window: &Window,
         cx: &mut Context<YeduApp>,
     ) -> Div {
         let Some(title) = link
@@ -3866,7 +3994,7 @@ mod imp {
                                 div()
                                     .text_size(gpui::rems(11.5 / 16.0))
                                     .text_color(th.muted)
-                                    .child("Leave any field blank to follow the catalogue default (sends null)."),
+                                    .child("Leave any field blank to clear your override and use the catalogue default."),
                             ),
                     )
                     .when(has_detected, |d| {
@@ -3886,22 +4014,13 @@ mod imp {
                                 let meta = this.lt.modal.as_ref().map(|m| m.metadata.clone());
                                 if let Some(meta) = meta {
                                     if let Some(c) = meta.character_count {
-                                        this.lt
-                                            .inputs
-                                            .edit_chars
-                                            .update(cx, |i, _| i.set_value(c.to_string()));
+                                        set_input(&this.lt.inputs.edit_chars, c.to_string(), cx);
                                     }
                                     if let Some(ch) = meta.chapter_count {
-                                        this.lt
-                                            .inputs
-                                            .edit_main
-                                            .update(cx, |i, _| i.set_value(ch.to_string()));
+                                        set_input(&this.lt.inputs.edit_main, ch.to_string(), cx);
                                     }
                                     if let Some(ex) = meta.extra_chapter_count {
-                                        this.lt
-                                            .inputs
-                                            .edit_extra
-                                            .update(cx, |i, _| i.set_value(ex.to_string()));
+                                        set_input(&this.lt.inputs.edit_extra, ex.to_string(), cx);
                                     }
                                 }
                                 cx.notify();
@@ -3913,46 +4032,21 @@ mod imp {
                 div()
                     .flex()
                     .gap(px(12.0))
-                    .child(field_box("Character count", app.lt.inputs.edit_chars.clone(), th))
-                    .child(field_box("Main chapters", app.lt.inputs.edit_main.clone(), th))
-                    .child(field_box("Extra chapters", app.lt.inputs.edit_extra.clone(), th)),
-            )
-            .child(
-                div()
-                    .pt(px(6.0))
-                    .border_t_1()
-                    .border_color(th.hairline)
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap(px(2.0))
-                            .child(
-                                div()
-                                    .text_size(gpui::rems(13.0 / 16.0))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(th.text)
-                                    .child("Count extra chapters in progress"),
-                            )
-                            .child(
-                                div()
-                                    .text_size(gpui::rems(11.5 / 16.0))
-                                    .text_color(th.muted)
-                                    .child("Includes extra chapters in your journey's progress total."),
-                            ),
-                    )
-                    .child(
-                        toggle_switch("lt-edit-include-extras", m.edit_include_extras, th)
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                if let Some(m) = &mut this.lt.modal {
-                                    m.edit_include_extras = !m.edit_include_extras;
-                                }
-                                cx.notify();
-                            })),
-                    ),
+                    .child(field_box(
+                        "Character count",
+                        render_lt_input(&app.lt.inputs.edit_chars, th, window, cx),
+                        th,
+                    ))
+                    .child(field_box(
+                        "Main chapters",
+                        render_lt_input(&app.lt.inputs.edit_main, th, window, cx),
+                        th,
+                    ))
+                    .child(field_box(
+                        "Extra chapters",
+                        render_lt_input(&app.lt.inputs.edit_extra, th, window, cx),
+                        th,
+                    )),
             );
 
         if let Some(err) = &m.edit_error {
@@ -4011,6 +4105,7 @@ mod imp {
         app: &YeduApp,
         m: &BookModalState,
         th: &YeduTheme,
+        window: &Window,
         cx: &mut Context<YeduApp>,
     ) -> Div {
         let rate_limited = app.lt.store.is_rate_limited_now();
@@ -4139,8 +4234,16 @@ mod imp {
                 div()
                     .flex()
                     .gap(px(10.0))
-                    .child(field_box("Title", app.lt.inputs.search_title.clone(), th))
-                    .child(field_box("Author", app.lt.inputs.search_author.clone(), th)),
+                    .child(field_box(
+                        "Title",
+                        render_lt_input(&app.lt.inputs.search_title, th, window, cx),
+                        th,
+                    ))
+                    .child(field_box(
+                        "Author",
+                        render_lt_input(&app.lt.inputs.search_author, th, window, cx),
+                        th,
+                    )),
             )
             .child(
                 div()
@@ -4435,6 +4538,7 @@ mod imp {
         app: &YeduApp,
         m: &BookModalState,
         th: &YeduTheme,
+        window: &Window,
         cx: &mut Context<YeduApp>,
     ) -> Div {
         let rate_limited = app.lt.store.is_rate_limited_now();
@@ -4708,8 +4812,16 @@ mod imp {
                 div()
                     .flex()
                     .gap(px(10.0))
-                    .child(field_box("Title *", app.lt.inputs.suggest_name.clone(), th))
-                    .child(field_box("Author", app.lt.inputs.suggest_author.clone(), th)),
+                    .child(field_box(
+                        "Title *",
+                        render_lt_input(&app.lt.inputs.suggest_name, th, window, cx),
+                        th,
+                    ))
+                    .child(field_box(
+                        "Author",
+                        render_lt_input(&app.lt.inputs.suggest_author, th, window, cx),
+                        th,
+                    )),
             )
             .child(
                 div()
@@ -4741,9 +4853,21 @@ mod imp {
                 div()
                     .flex()
                     .gap(px(10.0))
-                    .child(field_box("Character count", app.lt.inputs.suggest_chars.clone(), th))
-                    .child(field_box("Main chapters", app.lt.inputs.suggest_main.clone(), th))
-                    .child(field_box("Extra chapters", app.lt.inputs.suggest_extra.clone(), th)),
+                    .child(field_box(
+                        "Character count",
+                        render_lt_input(&app.lt.inputs.suggest_chars, th, window, cx),
+                        th,
+                    ))
+                    .child(field_box(
+                        "Main chapters",
+                        render_lt_input(&app.lt.inputs.suggest_main, th, window, cx),
+                        th,
+                    ))
+                    .child(field_box(
+                        "Extra chapters",
+                        render_lt_input(&app.lt.inputs.suggest_extra, th, window, cx),
+                        th,
+                    )),
             )
             .child(cover_row);
 
@@ -4793,7 +4917,7 @@ mod imp {
         )
     }
 
-    fn field_box(label: &'static str, input: Entity<TextInput>, th: &YeduTheme) -> Div {
+    fn field_box(label: &'static str, input: AnyElement, th: &YeduTheme) -> Div {
         div()
             .flex_1()
             .min_w_0()
@@ -4821,10 +4945,7 @@ mod imp {
             .px(px(10.0))
             .text_size(gpui::rems(12.0 / 16.0))
             .on_click(cx.listener(move |this, _, _, cx| {
-                this.lt
-                    .inputs
-                    .progress_num
-                    .update(cx, |i, _| i.set_value(target.to_string()));
+                set_input(&this.lt.inputs.progress_num, target.to_string(), cx);
                 cx.notify();
             }))
     }
@@ -4870,7 +4991,8 @@ mod imp {
     }
 
     fn finish_prefill_for_journey(j: &Journey) -> String {
-        match (j.progress, j.total) {
+        let count = j.main_chapter_count.or(j.total);
+        match (j.progress, count) {
             (Some(p), Some(t)) => p.max(t).to_string(),
             (Some(p), None) => p.to_string(),
             (None, Some(t)) => t.to_string(),
@@ -4889,8 +5011,9 @@ mod imp {
         let prog = live_journey
             .and_then(|j| j.progress)
             .or(link.last_posted_progress);
-        let count = link
-            .main_chapter_count
+        let count = live_journey
+            .and_then(|j| j.main_chapter_count)
+            .or(link.main_chapter_count)
             .or_else(|| live_journey.and_then(|j| j.total))
             .or(link.cached_total);
         match (prog, count) {
@@ -4921,10 +5044,7 @@ mod imp {
             .px(px(10.0))
             .text_size(gpui::rems(12.0 / 16.0))
             .on_click(cx.listener(move |this, _, _, cx| {
-                this.lt
-                    .inputs
-                    .finish_progress
-                    .update(cx, |i, _| i.set_value(target.to_string()));
+                set_input(&this.lt.inputs.finish_progress, target.to_string(), cx);
                 if let Some(m) = &mut this.lt.modal {
                     m.finish_cap_total = None;
                 }
@@ -4955,19 +5075,13 @@ mod imp {
             .text_size(gpui::rems(11.5 / 16.0))
             .on_click(cx.listener(move |this, _, _, cx| {
                 if for_finish {
-                    this.lt
-                        .inputs
-                        .finish_progress
-                        .update(cx, |i, _| i.set_value(cap_total.to_string()));
+                    set_input(&this.lt.inputs.finish_progress, cap_total.to_string(), cx);
                     if let Some(m) = &mut this.lt.modal {
                         m.finish_error = None;
                         m.finish_cap_total = None;
                     }
                 } else {
-                    this.lt
-                        .inputs
-                        .progress_num
-                        .update(cx, |i, _| i.set_value(cap_total.to_string()));
+                    set_input(&this.lt.inputs.progress_num, cap_total.to_string(), cx);
                     if let Some(m) = &mut this.lt.modal {
                         m.progress_feedback = None;
                         m.progress_cap_total = None;
@@ -4997,10 +5111,7 @@ mod imp {
                         .as_ref()
                         .map(|m| m.finish_initial_progress.clone())
                         .unwrap_or_default();
-                    this.lt
-                        .inputs
-                        .finish_progress
-                        .update(cx, |i, _| i.set_value(initial));
+                    set_input(&this.lt.inputs.finish_progress, initial, cx);
                     if let Some(m) = &mut this.lt.modal {
                         m.finish_error = None;
                         m.finish_cap_total = None;
