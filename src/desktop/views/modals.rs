@@ -55,6 +55,8 @@ pub fn render_modal_overlay(
             crate::views::extra_modals::render_voice_designer_modal(app, &th, window, cx)
         }
         ActiveModal::ResetBookConfirm => render_reset_book_confirm_modal(app, &th, cx),
+        #[cfg(feature = "lastingtales")]
+        ActiveModal::LastingTales => crate::lastingtales::render_lastingtales_modal(app, &th, cx),
     };
 
     Some(
@@ -312,35 +314,48 @@ fn fmt_hhmm(mins: u16) -> String {
     format!("{h:02}:{m:02}")
 }
 
+const SETTINGS_PAGES: &[(SettingsPage, &str, Icon)] = &[
+    (SettingsPage::Appearance, "Appearance", Icon::Sun),
+    (SettingsPage::Reading, "Reading", Icon::BookOpen),
+    (SettingsPage::Reader, "Reader", Icon::Columns),
+    (
+        SettingsPage::Dictionary,
+        "Dictionary",
+        Icon::MagnifyingGlass,
+    ),
+    (SettingsPage::Anki, "Anki", Icon::BookBookmark),
+    (SettingsPage::Audio, "Read aloud", Icon::Play),
+    (SettingsPage::Analysis, "Analysis", Icon::Lightbulb),
+    (SettingsPage::Path, "Reading path", Icon::ListChecks),
+    (SettingsPage::Shortcuts, "Shortcuts", Icon::Star),
+    #[cfg(feature = "lastingtales")]
+    (
+        SettingsPage::LastingTales,
+        "LastingTales",
+        Icon::BookBookmark,
+    ),
+    (SettingsPage::Storage, "Storage & models", Icon::FloppyDisk),
+    (SettingsPage::System, "System", Icon::Gear),
+    (SettingsPage::About, "About & updates", Icon::Info),
+    (
+        SettingsPage::Method,
+        "How analysis works",
+        Icon::BookBookmark,
+    ),
+];
+
+#[cfg(all(test, not(feature = "lastingtales")))]
+pub fn settings_page_labels() -> Vec<&'static str> {
+    SETTINGS_PAGES.iter().map(|&(_, label, _)| label).collect()
+}
+
 fn render_settings_modal(
     app: &YeduApp,
     th: &YeduTheme,
     window: &Window,
     cx: &mut Context<YeduApp>,
 ) -> Div {
-    let pages: &[(SettingsPage, &'static str, Icon)] = &[
-        (SettingsPage::Appearance, "Appearance", Icon::Sun),
-        (SettingsPage::Reading, "Reading", Icon::BookOpen),
-        (SettingsPage::Reader, "Reader", Icon::Columns),
-        (
-            SettingsPage::Dictionary,
-            "Dictionary",
-            Icon::MagnifyingGlass,
-        ),
-        (SettingsPage::Anki, "Anki", Icon::BookBookmark),
-        (SettingsPage::Audio, "Read aloud", Icon::Play),
-        (SettingsPage::Analysis, "Analysis", Icon::Lightbulb),
-        (SettingsPage::Path, "Reading path", Icon::ListChecks),
-        (SettingsPage::Shortcuts, "Shortcuts", Icon::Star),
-        (SettingsPage::Storage, "Storage & models", Icon::FloppyDisk),
-        (SettingsPage::System, "System", Icon::Gear),
-        (SettingsPage::About, "About & updates", Icon::Info),
-        (
-            SettingsPage::Method,
-            "How analysis works",
-            Icon::BookBookmark,
-        ),
-    ];
+    let pages = SETTINGS_PAGES;
 
     let page_title = pages
         .iter()
@@ -398,7 +413,24 @@ fn render_settings_modal(
                     this.sync_numeric_inputs(cx);
                     cx.notify();
                 }))
-                .child(icon(ic, 14.5, active, fg))
+                .child({
+                    #[cfg(feature = "lastingtales")]
+                    let is_lt = page == SettingsPage::LastingTales;
+                    #[cfg(not(feature = "lastingtales"))]
+                    let is_lt = false;
+                    if is_lt {
+                        #[cfg(feature = "lastingtales")]
+                        {
+                            crate::lastingtales::lt_icon(14.5, fg)
+                        }
+                        #[cfg(not(feature = "lastingtales"))]
+                        {
+                            icon(ic, 14.5, active, fg)
+                        }
+                    } else {
+                        icon(ic, 14.5, active, fg)
+                    }
+                })
                 .child(
                     div()
                         .flex_1()
@@ -426,6 +458,10 @@ fn render_settings_modal(
         SettingsPage::Analysis => render_settings_analysis(app, th, cx),
         SettingsPage::Path => render_settings_path(app, th, window, cx),
         SettingsPage::Shortcuts => render_settings_shortcuts(app, th, cx),
+        #[cfg(feature = "lastingtales")]
+        SettingsPage::LastingTales => {
+            crate::lastingtales::render_settings_lastingtales(app, th, cx)
+        }
         SettingsPage::Storage => render_settings_storage(app, th, cx),
         SettingsPage::System => render_settings_system(app, th, cx),
         SettingsPage::About => render_settings_about(app, th, cx),

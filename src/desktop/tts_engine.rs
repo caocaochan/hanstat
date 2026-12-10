@@ -19,6 +19,7 @@ use std::time::Duration;
 
 const AZURE_SLOT: Slot = Slot {
     what: "key",
+    target: "Yedu/AzureSpeech",
     file: "azure-speech.key",
     entropy: b"hanstat azure speech key",
     service: "hanstat: Azure Speech",

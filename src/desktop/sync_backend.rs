@@ -38,6 +38,7 @@ use std::time::{Duration, Instant};
 
 const DROPBOX_SLOT: Slot = Slot {
     what: "Dropbox sync token",
+    target: "Yedu/Dropbox",
     file: "dropbox-token.dpapi",
     entropy: b"yedu-dropbox-refresh-v1",
     service: "io.github.caocaochan.hanstat",

@@ -20,6 +20,7 @@ use std::time::Duration;
 /// Canonical DuChinese encrypted session slot (`duchinese.session`, identical to legacy).
 pub const DU_SESSION_SLOT: Slot = Slot {
     what: "DuChinese session",
+    target: "Yedu/DuChinese",
     file: "duchinese.session",
     entropy: b"hanstat duchinese session",
     service: "hanstat: DuChinese",

@@ -22,6 +22,10 @@ path = "src/main.rs"
 name = "hanstat-cli"
 path = "src/bin/hanstat-cli.rs"
 
+[features]
+default = []
+lastingtales = []
+
 [dependencies]
 aho-corasick = "1.1.5"
 chardetng = "1.0.0"
@@ -77,9 +81,9 @@ zstd-sys = { version = "2.1.3", features = ["experimental", "zstdmt"] }
 zip = { version = "9.5.1", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 
 # child_guard.rs: llama.cpp dies with hanstat; src/dict: free disk space;
-# src/reader/tts: the Azure key, encrypted for the user (DPAPI).
+# src/secret.rs: Windows Credential Manager (plus DPAPI for legacy file migration).
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Cryptography", "Win32_Storage_FileSystem", "Win32_System_JobObjects", "Win32_System_Threading"] }
+windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Credentials", "Win32_Security_Cryptography", "Win32_Storage_FileSystem", "Win32_System_JobObjects", "Win32_System_Threading"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 # Keep libc < 0.2.190: libc 0.2.190+ removed ENOATTR on Linux, which breaks

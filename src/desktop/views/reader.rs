@@ -918,6 +918,71 @@ fn render_reader_bar(
                         cx.notify();
                     })),
                 )
+                .when(cfg!(feature = "lastingtales"), |d| {
+                    #[cfg(feature = "lastingtales")]
+                    if let Some(book) = &app.store.open_book {
+                        let lt_book_id = book.id.clone();
+                        let lt_book_path = book.path.clone();
+                        let lt_spine = book.current_chapter as u32;
+                        let linked = app.lt_book_has_active_journey(&lt_book_id);
+                        let summary = app.lt_book_summary(&lt_book_id);
+                        let fg = if linked { rth.accent() } else { rth.subtle() };
+                        let bg = if linked {
+                            with_alpha(rth.accent(), 0.14)
+                        } else {
+                            with_alpha(rth.bar(), 0.0)
+                        };
+                        let hover_bg = with_alpha(rth.accent(), 0.12);
+                        let hover_fg = rth.text();
+                        let tooltip_text = match summary {
+                            Some(s) => format!("LastingTales ({s}) — post progress or edit counts"),
+                            None => "LastingTales — link book or post reading progress".to_owned(),
+                        };
+                        d.child(
+                            div()
+                                .id("reader-lastingtales-btn")
+                                .relative()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .h(app_th.sz(26.0))
+                                .px(app_th.sz(7.0))
+                                .rounded(px(6.0))
+                                .bg(bg)
+                                .cursor(CursorStyle::PointingHand)
+                                .hover(move |s| s.bg(hover_bg).text_color(hover_fg))
+                                .tooltip(tip(tooltip_text, app_th.dark))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.close_reader_overlays();
+                                    this.lt_open_book(
+                                        &lt_book_id,
+                                        &lt_book_path,
+                                        Some(lt_spine),
+                                        cx,
+                                    );
+                                }))
+                                .child(crate::lastingtales::lt_icon(15.0, fg))
+                                .when(linked, |btn| {
+                                    btn.child(
+                                        div()
+                                            .absolute()
+                                            .top(px(4.0))
+                                            .right(px(4.0))
+                                            .w(px(5.0))
+                                            .h(px(5.0))
+                                            .rounded_full()
+                                            .bg(app_th.green),
+                                    )
+                                }),
+                        )
+                    } else {
+                        d
+                    }
+                    #[cfg(not(feature = "lastingtales"))]
+                    {
+                        d
+                    }
+                })
                 .child(
                     r_btn("reader-aa-btn", Some("Aa"), None, app.reader_aa_open)
                         .tooltip(tip(
