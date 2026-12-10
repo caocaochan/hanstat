@@ -117,9 +117,10 @@ pub fn render_quote_modal(app: &mut YeduApp, th: &YeduTheme, cx: &mut Context<Ye
     }
 
     div()
-        .w(px(860.0))
-        .max_w(px(920.0))
-        .h(px(560.0))
+        .w(th.sz(880.0))
+        .max_w_full()
+        .h(th.sz(580.0))
+        .max_h_full()
         .rounded(px(16.0))
         .bg(th.base)
         .border_1()
@@ -137,7 +138,7 @@ pub fn render_quote_modal(app: &mut YeduApp, th: &YeduTheme, cx: &mut Context<Ye
                 .child(
                     // Left: live rendered card preview
                     div()
-                        .w(px(430.0))
+                        .w(px(400.0))
                         .flex_none()
                         .h_full()
                         .bg(th.mantle)
@@ -219,11 +220,13 @@ pub fn render_quote_modal(app: &mut YeduApp, th: &YeduTheme, cx: &mut Context<Ye
                                 .child(
                                     div()
                                         .flex()
+                                        .flex_wrap()
                                         .items_center()
                                         .gap(px(10.0))
                                         .child(
                                             div()
                                                 .flex_1()
+                                                .min_w(th.sz(170.0))
                                                 .flex()
                                                 .flex_col()
                                                 .gap(px(5.0))
@@ -265,6 +268,7 @@ pub fn render_quote_modal(app: &mut YeduApp, th: &YeduTheme, cx: &mut Context<Ye
                                         .child(
                                             div()
                                                 .flex_1()
+                                                .min_w(th.sz(140.0))
                                                 .flex()
                                                 .flex_col()
                                                 .gap(px(5.0))
@@ -312,7 +316,7 @@ pub fn render_quote_modal(app: &mut YeduApp, th: &YeduTheme, cx: &mut Context<Ye
                                         .child(kicker("BOOK TITLE · AUTHOR · DATE", th.muted))
                                         .child(
                                             div()
-                                                .h(px(28.0))
+                                                .h(th.sz(28.0))
                                                 .px(px(9.0))
                                                 .rounded(px(7.0))
                                                 .bg(th.mantle)
@@ -330,7 +334,8 @@ pub fn render_quote_modal(app: &mut YeduApp, th: &YeduTheme, cx: &mut Context<Ye
                                                 .child(
                                                     div()
                                                         .flex_1()
-                                                        .h(px(28.0))
+                                                        .min_w_0()
+                                                        .h(th.sz(28.0))
                                                         .px(px(9.0))
                                                         .rounded(px(7.0))
                                                         .bg(th.mantle)
@@ -343,7 +348,8 @@ pub fn render_quote_modal(app: &mut YeduApp, th: &YeduTheme, cx: &mut Context<Ye
                                                 .child(
                                                     div()
                                                         .flex_1()
-                                                        .h(px(28.0))
+                                                        .min_w_0()
+                                                        .h(th.sz(28.0))
                                                         .px(px(9.0))
                                                         .rounded(px(7.0))
                                                         .bg(th.mantle)
@@ -373,7 +379,7 @@ pub fn render_quote_modal(app: &mut YeduApp, th: &YeduTheme, cx: &mut Context<Ye
                                         .child(
                                             div()
                                                 .text_size(gpui::rems(12.5 / 16.0))
-                                                .line_height(px(19.0))
+                                                .line_height(th.sz(19.0))
                                                 .text_color(th.subtext1)
                                                 .child(quote_text),
                                         ),
@@ -481,7 +487,7 @@ pub fn render_sync_modal(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduApp
                             false,
                             th,
                         )
-                        .h(px(28.0))
+                        .h(th.sz(28.0))
                         .px(px(10.0))
                         .text_size(gpui::rems(11.5 / 16.0))
                         .on_click(cx.listener(|this, _, _, cx| {
@@ -514,7 +520,7 @@ pub fn render_sync_modal(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduApp
                                 false,
                                 th,
                             )
-                            .h(px(24.0))
+                            .h(th.sz(24.0))
                             .px(px(9.0))
                             .text_size(gpui::rems(11.0 / 16.0))
                             .on_click(cx.listener(|this, _, _, cx| {
@@ -610,7 +616,7 @@ pub fn render_sync_modal(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduApp
                                             false,
                                             th,
                                         )
-                                        .h(px(24.0))
+                                        .h(th.sz(24.0))
                                         .px(px(8.0))
                                         .text_size(gpui::rems(11.0 / 16.0))
                                         .on_click(
@@ -793,7 +799,7 @@ pub fn render_sync_modal(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduApp
                                 .child(
                                     div()
                                         .text_size(gpui::rems(12.5 / 16.0))
-                                        .line_height(px(19.0))
+                                        .line_height(th.sz(19.0))
                                         .text_color(th.subtext1)
                                         .child("Syncs reading positions, reading time & streak sessions, bookmarks, looked-up words, and books directly over your LAN with zero cloud middleman."),
                                 )
@@ -846,7 +852,7 @@ pub fn render_sync_modal(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduApp
                     .child(
                         div()
                             .text_size(gpui::rems(13.0 / 16.0))
-                            .line_height(px(20.0))
+                            .line_height(th.sz(20.0))
                             .text_color(th.subtext1)
                             .child(format!(
                                 "Device name: {device_name}. Dropbox sync writes your device state JSON to its own App Folder (/devices/) using OAuth 2.0 PKCE with refresh tokens stored in OS credential storage (DPAPI / Keychain / Secret Service)."
@@ -867,6 +873,7 @@ pub fn render_sync_modal(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduApp
                     .child(
                         div()
                             .flex()
+                            .flex_wrap()
                             .items_center()
                             .gap(px(10.0))
                             .child(
@@ -966,7 +973,7 @@ pub fn render_sync_modal(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduApp
                                     .gap(px(6.0))
                                     .child(
                                         button(("cf-desk", ci), "Keep desktop", None, ButtonVariant::Secondary, false, th)
-                                            .h(px(24.0))
+                                            .h(th.sz(24.0))
                                             .px(px(8.0))
                                             .text_size(gpui::rems(11.0 / 16.0))
                                             .on_click(cx.listener(move |this, _, _, cx| {
@@ -975,7 +982,7 @@ pub fn render_sync_modal(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduApp
                                     )
                                     .child(
                                         button(("cf-rem", ci), "Use remote", None, ButtonVariant::Primary, false, th)
-                                            .h(px(24.0))
+                                            .h(th.sz(24.0))
                                             .px(px(8.0))
                                             .text_size(gpui::rems(11.0 / 16.0))
                                             .on_click(cx.listener(move |this, _, _, cx| {
@@ -991,9 +998,10 @@ pub fn render_sync_modal(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduApp
     };
 
     div()
-        .w(px(740.0))
-        .max_w(px(820.0))
-        .h(px(540.0))
+        .w(th.sz(760.0))
+        .max_w_full()
+        .h(th.sz(560.0))
+        .max_h_full()
         .rounded(px(16.0))
         .bg(th.base)
         .border_1()
@@ -1089,7 +1097,7 @@ pub fn render_catalogues_modal(
                     false,
                     th,
                 )
-                .h(px(23.0))
+                .h(th.sz(23.0))
                 .px(px(8.0))
                 .text_size(gpui::rems(11.0 / 16.0))
                 .on_click(cx.listener(|this, _, _, cx| {
@@ -1113,7 +1121,7 @@ pub fn render_catalogues_modal(
                         false,
                         th,
                     )
-                    .h(px(23.0))
+                    .h(th.sz(23.0))
                     .px(px(8.0))
                     .text_size(gpui::rems(11.0 / 16.0))
                     .on_click(cx.listener(move |this, _, _, cx| {
@@ -1167,7 +1175,7 @@ pub fn render_catalogues_modal(
                                             false,
                                             th,
                                         )
-                                        .h(px(25.0))
+                                        .h(th.sz(25.0))
                                         .px(px(9.0))
                                         .text_size(gpui::rems(11.0 / 16.0))
                                         .on_click(cx.listener(|this, _, _, cx| {
@@ -1186,7 +1194,7 @@ pub fn render_catalogues_modal(
                                             false,
                                             th,
                                         )
-                                        .h(px(25.0))
+                                        .h(th.sz(25.0))
                                         .px(px(9.0))
                                         .text_size(gpui::rems(11.0 / 16.0))
                                         .on_click(cx.listener(|this, _, _, cx| {
@@ -1203,7 +1211,7 @@ pub fn render_catalogues_modal(
                                         app.du_loading,
                                         th,
                                     )
-                                    .h(px(25.0))
+                                    .h(th.sz(25.0))
                                     .px(px(9.0))
                                     .text_size(gpui::rems(11.0 / 16.0))
                                     .on_click(cx.listener(|this, _, _, cx| {
@@ -1243,7 +1251,7 @@ pub fn render_catalogues_modal(
                                 .child(div().flex_1().child(pass_el))
                                 .child(
                                     button("du-do-signin", "Sign in", None, ButtonVariant::Primary, false, th)
-                                        .h(px(30.0))
+                                        .h(th.sz(30.0))
                                         .px(px(12.0))
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             this.sign_in_duchinese_email(cx);
@@ -1258,7 +1266,7 @@ pub fn render_catalogues_modal(
                                 .child(div().flex_1().child(cookie_el))
                                 .child(
                                     button("du-do-cookie", "Use cookie", None, ButtonVariant::Secondary, false, th)
-                                        .h(px(30.0))
+                                        .h(th.sz(30.0))
                                         .px(px(10.0))
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             this.sign_in_duchinese_cookie(cx);
@@ -1410,7 +1418,7 @@ pub fn render_catalogues_modal(
                                             false,
                                             th,
                                         )
-                                        .h(px(24.0))
+                                        .h(th.sz(24.0))
                                         .px(px(9.0))
                                         .text_size(gpui::rems(11.0 / 16.0))
                                         .on_click(cx.listener(move |this, _, _, cx| {
@@ -1431,7 +1439,7 @@ pub fn render_catalogues_modal(
                                 false,
                                 th,
                             )
-                            .h(px(28.0))
+                            .h(th.sz(28.0))
                             .px(px(12.0))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.du_limit += 60;
@@ -1489,7 +1497,7 @@ pub fn render_catalogues_modal(
                                         false,
                                         th,
                                     )
-                                    .h(px(25.0))
+                                    .h(th.sz(25.0))
                                     .px(px(9.0))
                                     .text_size(gpui::rems(11.0 / 16.0))
                                     .on_click(cx.listener(|this, _, _, cx| {
@@ -1533,7 +1541,7 @@ pub fn render_catalogues_modal(
                             false,
                             th,
                         )
-                        .h(px(22.0))
+                        .h(th.sz(22.0))
                         .px(px(7.0))
                         .text_size(gpui::rems(10.5 / 16.0))
                         .on_click(cx.listener(move |this, _, _, cx| {
@@ -1587,7 +1595,7 @@ pub fn render_catalogues_modal(
                                         false,
                                         th,
                                     )
-                                    .h(px(28.0))
+                                    .h(th.sz(28.0))
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         this.jj_selected_chapters = all_free.iter().copied().collect();
                                         cx.notify();
@@ -1673,7 +1681,7 @@ pub fn render_catalogues_modal(
                                     !p_open.is_file(),
                                     th,
                                 )
-                                .h(px(24.0))
+                                .h(th.sz(24.0))
                                 .px(px(9.0))
                                 .text_size(gpui::rems(11.0 / 16.0))
                                 .on_click(cx.listener(move |this, _, _, cx| {
@@ -1737,7 +1745,7 @@ pub fn render_catalogues_modal(
                                         app.slow_loading,
                                         th,
                                     )
-                                    .h(px(26.0))
+                                    .h(th.sz(26.0))
                                     .px(px(10.0))
                                     .text_size(gpui::rems(11.5 / 16.0))
                                     .on_click(cx.listener(|this, _, _, cx| {
@@ -1798,7 +1806,7 @@ pub fn render_catalogues_modal(
                                             false,
                                             th,
                                         )
-                                        .h(px(24.0))
+                                        .h(th.sz(24.0))
                                         .px(px(9.0))
                                         .text_size(gpui::rems(11.0 / 16.0))
                                         .on_click(cx.listener(move |this, _, _, cx| {
@@ -1819,7 +1827,7 @@ pub fn render_catalogues_modal(
                                 false,
                                 th,
                             )
-                            .h(px(28.0))
+                            .h(th.sz(28.0))
                             .px(px(12.0))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.slow_limit += 60;
@@ -1848,7 +1856,7 @@ pub fn render_catalogues_modal(
                     false,
                     th,
                 )
-                .h(px(24.0))
+                .h(th.sz(24.0))
                 .px(px(8.0))
                 .text_size(gpui::rems(11.0 / 16.0))
                 .on_click(cx.listener(|this, _, _, cx| {
@@ -1870,7 +1878,7 @@ pub fn render_catalogues_modal(
                         false,
                         th,
                     )
-                    .h(px(24.0))
+                    .h(th.sz(24.0))
                     .px(px(8.0))
                     .text_size(gpui::rems(11.0 / 16.0))
                     .on_click(cx.listener(move |this, _, _, cx| {
@@ -1905,7 +1913,7 @@ pub fn render_catalogues_modal(
                                     false,
                                     th,
                                 )
-                                .h(px(25.0))
+                                .h(th.sz(25.0))
                                 .px(px(10.0))
                                 .text_size(gpui::rems(11.0 / 16.0))
                                 .on_click(cx.listener(|this, _, _, cx| {
@@ -1939,8 +1947,9 @@ pub fn render_catalogues_modal(
                         .child(
                             div()
                                 .id(("duru-chk", i))
-                                .w(px(18.0))
-                                .h(px(18.0))
+                                .w(th.sz(18.0))
+                                .h(th.sz(18.0))
+                                .flex_none()
                                 .rounded(px(4.5))
                                 .bg(if checked { th.mauve } else { th.base })
                                 .border_1()
@@ -1996,7 +2005,7 @@ pub fn render_catalogues_modal(
                                         false,
                                         th,
                                     )
-                                    .h(px(24.0))
+                                    .h(th.sz(24.0))
                                     .px(px(9.0))
                                     .text_size(gpui::rems(11.0 / 16.0))
                                     .on_click(cx.listener(move |this, _, _, cx| {
@@ -2017,7 +2026,7 @@ pub fn render_catalogues_modal(
             .child(
                 div()
                     .text_size(gpui::rems(13.0 / 16.0))
-                    .line_height(px(20.0))
+                    .line_height(th.sz(20.0))
                     .text_color(th.subtext1)
                     .child("Import bundled .hbook audiobook archives (EPUB + synchronized Opus audio clips) shared between Desktop and Android."),
             )
@@ -2039,9 +2048,10 @@ pub fn render_catalogues_modal(
     };
 
     div()
-        .w(px(800.0))
-        .max_w(px(880.0))
-        .h(px(580.0))
+        .w(th.sz(820.0))
+        .max_w_full()
+        .h(th.sz(600.0))
+        .max_h_full()
         .rounded(px(16.0))
         .bg(th.base)
         .border_1()
@@ -2262,7 +2272,7 @@ pub fn render_whats_new_modal(app: &YeduApp, th: &YeduTheme, cx: &mut Context<Ye
                         false,
                         th,
                     )
-                    .h(px(26.0))
+                    .h(th.sz(26.0))
                     .px(px(8.0))
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.whats_new_since = None;
@@ -2299,7 +2309,7 @@ pub fn render_whats_new_modal(app: &YeduApp, th: &YeduTheme, cx: &mut Context<Ye
                             .flex_1()
                             .min_w_0()
                             .text_size(gpui::rems(12.2 / 16.0))
-                            .line_height(px(18.5))
+                            .line_height(th.sz(18.5))
                             .text_color(th.subtext1)
                             .child(text.clone()),
                     ),
@@ -2309,9 +2319,10 @@ pub fn render_whats_new_modal(app: &YeduApp, th: &YeduTheme, cx: &mut Context<Ye
     }
 
     div()
-        .w(px(720.0))
-        .max_w(px(820.0))
-        .h(px(600.0))
+        .w(th.sz(740.0))
+        .max_w_full()
+        .h(th.sz(620.0))
+        .max_h_full()
         .rounded(px(16.0))
         .bg(th.base)
         .border_1()
@@ -2380,7 +2391,8 @@ pub fn render_custom_theme_modal(
         slot_grid = slot_grid.child(
             div()
                 .id(("ct-slot", idx))
-                .w(px(148.0))
+                .w(th.sz(148.0))
+                .overflow_hidden()
                 .px(px(8.0))
                 .py(px(6.0))
                 .rounded(px(8.0))
@@ -2432,6 +2444,7 @@ pub fn render_custom_theme_modal(
                             div()
                                 .text_size(gpui::rems(10.0 / 16.0))
                                 .text_color(th.muted)
+                                .truncate()
                                 .child(hex_str),
                         ),
                 ),
@@ -2453,8 +2466,8 @@ pub fn render_custom_theme_modal(
         quick_row = quick_row.child(
             div()
                 .id(("ct-qsw", qi))
-                .w(px(22.0))
-                .h(px(22.0))
+                .w(th.sz(22.0))
+                .h(th.sz(22.0))
                 .rounded(px(5.0))
                 .bg(col)
                 .border_1()
@@ -2484,7 +2497,7 @@ pub fn render_custom_theme_modal(
                 false,
                 th,
             )
-            .h(px(22.0))
+            .h(th.sz(22.0))
             .px(px(7.0))
             .text_size(gpui::rems(10.5 / 16.0))
             .on_click(cx.listener(move |this, _, _, cx| {
@@ -2505,9 +2518,10 @@ pub fn render_custom_theme_modal(
     }
 
     div()
-        .w(px(860.0))
-        .max_w(px(920.0))
-        .h(px(620.0))
+        .w(th.sz(880.0))
+        .max_w_full()
+        .h(th.sz(640.0))
+        .max_h_full()
         .rounded(px(16.0))
         .bg(th.base)
         .border_1()
@@ -2581,7 +2595,7 @@ pub fn render_custom_theme_modal(
                                 .child(
                                     div()
                                         .text_size(gpui::rems(14.5 / 16.0))
-                                        .line_height(px(24.0))
+                                        .line_height(th.sz(24.0))
                                         .text_color(preview_rth.ink())
                                         .child(
                                             "　　夏夜的风轻轻吹过窗台，远处的灯火如同散落的星辰。",
@@ -2649,7 +2663,7 @@ pub fn render_custom_theme_modal(
                                 .items_center()
                                 .gap(px(10.0))
                                 .child(div().flex_1().child(name_el))
-                                .child(div().w(px(130.0)).child(hex_el)),
+                                .child(div().w(th.sz(130.0)).child(hex_el)),
                         )
                         .child(
                             div()
@@ -2809,7 +2823,7 @@ pub fn render_voice_designer_modal(
                         false,
                         th,
                     )
-                    .h(px(24.0))
+                    .h(th.sz(24.0))
                     .px(px(8.0))
                     .text_size(gpui::rems(11.0 / 16.0))
                     .on_click(cx.listener(move |this, _, _, cx| {
@@ -2820,9 +2834,9 @@ pub fn render_voice_designer_modal(
     }
 
     div()
-        .w(px(680.0))
-        .max_w(px(760.0))
-        .max_h(px(600.0))
+        .w(th.sz(700.0))
+        .max_w_full()
+        .max_h_full()
         .rounded(px(16.0))
         .bg(th.base)
         .border_1()
@@ -2869,6 +2883,7 @@ pub fn render_voice_designer_modal(
                             div()
                                 .pt(px(4.0))
                                 .flex()
+                                .flex_wrap()
                                 .items_center()
                                 .gap(px(8.0))
                                 .child(
@@ -2918,7 +2933,7 @@ fn modal_header(title: &'static str, th: &YeduTheme, cx: &mut Context<YeduApp>) 
     let hover = th.hover_fill;
     div()
         .w_full()
-        .h(px(52.0))
+        .h(th.sz(52.0))
         .px(px(22.0))
         .border_b_1()
         .border_color(th.hairline)
@@ -2935,8 +2950,8 @@ fn modal_header(title: &'static str, th: &YeduTheme, cx: &mut Context<YeduApp>) 
         .child(
             div()
                 .id("extra-modal-close")
-                .w(px(30.0))
-                .h(px(30.0))
+                .w(th.sz(30.0))
+                .h(th.sz(30.0))
                 .rounded(px(8.0))
                 .flex()
                 .items_center()

@@ -36,6 +36,7 @@ abstract class GenerateBrandAssets : DefaultTask() {
             val target = when (file.extension) {
                 "ttf" -> resOutput.file("font/$name")
                 "png" -> resOutput.file("drawable-nodpi/yedu_icon.png")
+                "md" -> assetOutput.file(file.name)
                 else -> assetOutput.file("licenses/${file.name}")
             }
             file.copyTo(target.get().asFile, overwrite = true)
@@ -198,9 +199,13 @@ val fetchKiwi = tasks.register<FetchPinned>("fetchKiwiAndroid") {
 
 androidComponents.onVariants { variant ->
     val brand = tasks.register<GenerateBrandAssets>("generate${variant.name.replaceFirstChar { it.uppercase() }}BrandAssets") {
-        inputsToBundle.from(desktopAssets.file("icon.png"), desktopAssets.dir("fonts").asFileTree.matching {
-            include("Inter-Regular.ttf", "Inter-SemiBold.ttf", "Phosphor.ttf", "Phosphor-Fill.ttf", "Inter-LICENSE.txt", "Phosphor-LICENSE.txt")
-        })
+        inputsToBundle.from(
+            rootProject.layout.projectDirectory.file("../CHANGELOG.md"),
+            desktopAssets.file("icon.png"),
+            desktopAssets.dir("fonts").asFileTree.matching {
+                include("Inter-Regular.ttf", "Inter-SemiBold.ttf", "Phosphor.ttf", "Phosphor-Fill.ttf", "Inter-LICENSE.txt", "Phosphor-LICENSE.txt")
+            },
+        )
         resOutput.set(layout.buildDirectory.dir("generated/yedu/${variant.name}/res"))
         assetOutput.set(layout.buildDirectory.dir("generated/yedu/${variant.name}/assets"))
     }

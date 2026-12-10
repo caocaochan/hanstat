@@ -634,9 +634,10 @@ pub fn compute_library_stats_and_plan(
                     .unwrap_or(0),
             );
 
-            // 1. Reading stats progress (`read_chars / han_total`)
+            // 1. Reading stats progress (`(read_chars + listen_chars) / han_total`)
             let rw_stats = bs.and_then(|s| {
-                let read_chars = s.totals().read_chars;
+                let t = s.totals();
+                let read_chars = t.read_chars.saturating_add(t.listen_chars);
                 let total = if s.han_total > 0 {
                     s.han_total
                 } else {
@@ -650,8 +651,11 @@ pub fn compute_library_stats_and_plan(
                 }
             });
 
-            // 2. Saved reader place (`LeftAt` spine + offset)
+            // 2. Saved reader place (`LeftAt` spine + offset / cached progress)
             let rw_place = place.and_then(|p| {
+                if let Some(frac) = p.progress.filter(|v| v.is_finite() && *v > 0.0) {
+                    return Some(b.running_word_at_progress(frac.clamp(0.0, 0.99)));
+                }
                 let path =
                     hanstat::books::stored(&books_dir, &b.id).unwrap_or_else(|| entry.path.clone());
                 if let Ok(epub) = hanstat_reading_core::epub::Epub::open(
@@ -673,7 +677,7 @@ pub fn compute_library_stats_and_plan(
                 None
             });
 
-            let rw = rw_place.into_iter().chain(rw_stats).max()?;
+            let rw = rw_place.or(rw_stats)?;
             Some((rw, saved_ts))
         });
 

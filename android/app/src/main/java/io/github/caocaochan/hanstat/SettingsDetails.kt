@@ -59,7 +59,7 @@ internal enum class SettingsGroup(val title: String, val detail: String) {
     Mascot("Mascot", "Design, switching at random and night look"),
     Analysis("Analysis options", "Chinese segmenter (LTP), Korean morphology (Kiwi)"),
     Voices("Read-aloud voices", "Azure Speech, offline .hbook, and device TTS"),
-    Storage("Storage & models", "Download and remove sample models"),
+    Storage("Storage & models", "Manage models, disk usage and caches"),
     Shortcuts("Shortcuts", "Reader keyboard controls"),
 }
 
@@ -96,6 +96,11 @@ internal fun SettingsDetail(
     kiwiSizeBytes: Long,
     kiwiUnpackedBytes: Long,
     onDownloadKiwi: () -> Unit,
+    onRemoveLtp: () -> Unit = {},
+    onRemoveKiwi: () -> Unit = {},
+    loadStorageUsage: suspend () -> StorageUsageSnapshot = { StorageUsageSnapshot() },
+    onClearAnalysisCache: suspend () -> Int = { 0 },
+    onClearAudioCache: suspend () -> Int = { 0 },
 ) {
     PreviewPanel {
         when (group) {
@@ -149,7 +154,20 @@ internal fun SettingsDetail(
                 onUpdate = onUpdateReadAloud,
                 onFetchVoices = onFetchAzureVoices,
             )
-            SettingsGroup.Storage -> ModelSettingsPreview()
+            SettingsGroup.Storage -> StorageAndModelsSettings(
+                ltpState = ltpState,
+                ltpSizeBytes = ltpSizeBytes,
+                onDownloadLtp = onDownloadLtp,
+                onRemoveLtp = onRemoveLtp,
+                kiwiState = kiwiState,
+                kiwiSizeBytes = kiwiSizeBytes,
+                kiwiUnpackedBytes = kiwiUnpackedBytes,
+                onDownloadKiwi = onDownloadKiwi,
+                onRemoveKiwi = onRemoveKiwi,
+                loadStorageUsage = loadStorageUsage,
+                onClearAnalysisCache = onClearAnalysisCache,
+                onClearAudioCache = onClearAudioCache,
+            )
             SettingsGroup.Shortcuts -> ReaderShortcutSettings(shortcuts, onShortcuts)
         }
     }
@@ -468,6 +486,30 @@ private fun GoalClipSettings() {
     error?.let { Text(it, color = LocalYedu.current.red) }
 }
 
+internal data class DictionaryLanguageItem(
+    val dictionary: InstalledDictionary,
+    val globalIndex: Int,
+)
+
+internal data class DictionaryLanguageGroup(
+    val languageLabel: String,
+    val items: List<DictionaryLanguageItem>,
+) {
+    val totalBytes: Long get() = items.sumOf { it.dictionary.bytes }
+}
+
+internal fun groupDictionariesByLanguage(dictionaries: List<InstalledDictionary>): List<DictionaryLanguageGroup> {
+    if (dictionaries.isEmpty()) return emptyList()
+    val priority = mapOf("Chinese" to 0, "Korean" to 1, "Japanese" to 2)
+    val grouped = linkedMapOf<String, MutableList<DictionaryLanguageItem>>()
+    dictionaries.forEachIndexed { idx, dict ->
+        grouped.getOrPut(dict.languageLabel) { mutableListOf() }.add(DictionaryLanguageItem(dict, idx))
+    }
+    return grouped.entries
+        .sortedWith(compareBy<Map.Entry<String, *>> { priority[it.key] ?: 10 }.thenBy { it.key.lowercase() })
+        .map { (label, items) -> DictionaryLanguageGroup(label, items) }
+}
+
 @Composable
 private fun DictionarySettings(
     dictionaries: List<InstalledDictionary>,
@@ -479,7 +521,15 @@ private fun DictionarySettings(
     onRemove: (String) -> Unit,
 ) {
     val p = LocalYedu.current
-    SectionHeading("Lookup order")
+    var confirmRemoveDict by remember { mutableStateOf<InstalledDictionary?>(null) }
+    var expandedDetailsIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    val groups = remember(dictionaries) { groupDictionariesByLanguage(dictionaries) }
+    val totalBytes = remember(dictionaries) { dictionaries.sumOf { it.bytes } }
+
+    SectionHeading(
+        if (dictionaries.isEmpty()) "Lookup order"
+        else "Lookup order · ${dictionaries.size} (${formatStorageBytes(totalBytes)})",
+    )
     if (dictionaries.isEmpty()) {
         Text(
             "No Yomitan dictionaries installed yet. Import any Yomitan .zip dictionary (such as CC-CEDICT, MoeDict, or KRDict) to look up words offline in the reader.",
@@ -487,47 +537,101 @@ private fun DictionarySettings(
         )
     } else {
         val cardShape = RoundedCornerShape(14.dp)
-        dictionaries.forEachIndexed { index, dict ->
-            val counts = buildList {
-                add(dict.languageLabel)
-                if (dict.termCount > 0) add("${formatCount(dict.termCount)} terms")
-                if (dict.freqCount > 0) add("${formatCount(dict.freqCount)} freq")
-                if (dict.revision.isNotBlank()) add(dict.revision)
-            }.joinToString(" · ")
-            val collapsed = dict.id in collapsedDictIds
-            Column(
-                Modifier
-                    .fillMaxWidth()
-                    .clip(cardShape)
-                    .background(p.mantle)
-                    .border(1.dp, p.border.copy(alpha = 0.6f), cardShape)
-                    .padding(start = 8.dp, end = 4.dp, top = 2.dp, bottom = 4.dp),
+        groups.forEach { group ->
+            val groupCount = if (group.items.size == 1) "1 dictionary" else "${group.items.size} dictionaries"
+            val groupDetail = if (group.totalBytes > 0L) "$groupCount · ${formatStorageBytes(group.totalBytes)}" else groupCount
+            Row(
+                Modifier.fillMaxWidth().padding(top = 6.dp, bottom = 2.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f)) {
-                        AnalysisCheckRow(dict.title, counts, dict.enabled) { enabled ->
-                            onToggle(dict.id, enabled)
+                Text(group.languageLabel, style = MaterialTheme.typography.titleSmall, color = p.accentText)
+                Text(groupDetail, style = MaterialTheme.typography.labelMedium, color = p.muted)
+            }
+            group.items.forEachIndexed { localIdx, entry ->
+                val dict = entry.dictionary
+                val prevGlobal = group.items.getOrNull(localIdx - 1)?.globalIndex
+                val nextGlobal = group.items.getOrNull(localIdx + 1)?.globalIndex
+                val counts = buildList {
+                    if (dict.termCount > 0) add("${formatCount(dict.termCount)} terms")
+                    if (dict.freqCount > 0) add("${formatCount(dict.freqCount)} freq")
+                    if (dict.bytes > 0L) add(formatStorageBytes(dict.bytes))
+                }.joinToString(" · ")
+                val collapsed = dict.id in collapsedDictIds
+                val detailsOpen = dict.id in expandedDetailsIds
+                Column(
+                    Modifier
+                        .fillMaxWidth()
+                        .clip(cardShape)
+                        .background(p.mantle)
+                        .border(1.dp, p.border.copy(alpha = 0.6f), cardShape)
+                        .padding(start = 8.dp, end = 4.dp, top = 2.dp, bottom = 6.dp),
+                ) {
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            AnalysisCheckRow(dict.title, counts.ifEmpty { dict.languageLabel }, dict.enabled) { enabled ->
+                                onToggle(dict.id, enabled)
+                            }
                         }
+                        TextButton(
+                            enabled = prevGlobal != null,
+                            onClick = { if (prevGlobal != null) onMove(dict.id, prevGlobal - entry.globalIndex) },
+                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp),
+                        ) { Text("↑") }
+                        TextButton(
+                            enabled = nextGlobal != null,
+                            onClick = { if (nextGlobal != null) onMove(dict.id, nextGlobal - entry.globalIndex) },
+                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp),
+                        ) { Text("↓") }
+                        GlyphButton(Glyph.Close, "Remove ${dict.title}") { confirmRemoveDict = dict }
                     }
-                    TextButton(
-                        enabled = index > 0,
-                        onClick = { onMove(dict.id, -1) },
-                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp),
-                    ) { Text("↑") }
-                    TextButton(
-                        enabled = index < dictionaries.lastIndex,
-                        onClick = { onMove(dict.id, 1) },
-                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp),
-                    ) { Text("↓") }
-                    GlyphButton(Glyph.Close, "Remove ${dict.title}") { onRemove(dict.id) }
-                }
-                if (dict.enabled && dict.termCount > 0) {
-                    Row(Modifier.padding(start = 8.dp, bottom = 2.dp)) {
+                    FlowRow(
+                        Modifier.padding(start = 8.dp, end = 8.dp, bottom = 2.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        if (dict.enabled && dict.termCount > 0) {
+                            androidx.compose.material3.FilterChip(
+                                selected = collapsed,
+                                onClick = { onToggleCollapsed(dict.id, !collapsed) },
+                                label = { Text(if (collapsed) "Starts collapsed" else "Start collapsed") },
+                            )
+                        }
                         androidx.compose.material3.FilterChip(
-                            selected = collapsed,
-                            onClick = { onToggleCollapsed(dict.id, !collapsed) },
-                            label = { Text(if (collapsed) "Starts collapsed" else "Start collapsed") },
+                            selected = detailsOpen,
+                            onClick = {
+                                expandedDetailsIds = if (detailsOpen) expandedDetailsIds - dict.id else expandedDetailsIds + dict.id
+                            },
+                            label = { Text(if (detailsOpen) "Hide details" else "Details") },
                         )
+                    }
+                    if (detailsOpen) {
+                        Column(
+                            Modifier
+                                .fillMaxWidth()
+                                .padding(start = 10.dp, end = 10.dp, top = 4.dp, bottom = 2.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(p.crust)
+                                .padding(horizontal = 10.dp, vertical = 8.dp),
+                            verticalArrangement = Arrangement.spacedBy(3.dp),
+                        ) {
+                            if (dict.author.isNotBlank()) {
+                                Text("Author: ${dict.author}", style = MaterialTheme.typography.bodySmall, color = p.text)
+                            }
+                            if (dict.revision.isNotBlank()) {
+                                Text("Revision: ${dict.revision}", style = MaterialTheme.typography.bodySmall, color = p.muted)
+                            }
+                            val langCode = dict.sourceLanguage.ifBlank { "unspecified" }
+                            Text("Language: ${dict.languageLabel} ($langCode)", style = MaterialTheme.typography.bodySmall, color = p.muted)
+                            val statsParts = buildList {
+                                if (dict.termCount > 0) add("${formatCount(dict.termCount)} term entries")
+                                if (dict.freqCount > 0) add("${formatCount(dict.freqCount)} frequency entries")
+                                if (dict.maxLen > 0) add("max ${dict.maxLen} chars")
+                                if (dict.bytes > 0L) add(formatStorageBytes(dict.bytes))
+                            }
+                            if (statsParts.isNotEmpty()) {
+                                Text(statsParts.joinToString(" · "), style = MaterialTheme.typography.bodySmall, color = p.muted)
+                            }
+                        }
                     }
                 }
             }
@@ -535,6 +639,26 @@ private fun DictionarySettings(
     }
     Button(onClick = onImport) {
         Text("Import Yomitan dictionary")
+    }
+
+    confirmRemoveDict?.let { target ->
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { confirmRemoveDict = null },
+            title = { Text("Remove dictionary?") },
+            text = {
+                val sizeSuffix = if (target.bytes > 0L) " (${formatStorageBytes(target.bytes)})" else ""
+                Text("Remove \"${target.title}\"$sizeSuffix from Hanstat? You can import the Yomitan .zip file again later.")
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmRemoveDict = null
+                    onRemove(target.id)
+                }) { Text("Remove", color = p.red) }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmRemoveDict = null }) { Text("Cancel") }
+            },
+        )
     }
 }
 
@@ -547,6 +671,11 @@ private fun AnalysisSettings(
     kiwiSizeBytes: Long,
     kiwiUnpackedBytes: Long,
     onDownloadKiwi: () -> Unit,
+    onRemoveLtp: () -> Unit = {},
+    onRemoveKiwi: () -> Unit = {},
+    loadStorageUsage: suspend () -> StorageUsageSnapshot = { StorageUsageSnapshot() },
+    onClearAnalysisCache: suspend () -> Int = { 0 },
+    onClearAudioCache: suspend () -> Int = { 0 },
 ) {
     SectionHeading("Chinese segmenter")
     LtpModelPanel(state, sizeBytes, onDownload)
@@ -767,73 +896,274 @@ private fun VoiceSettingsScreen(
     }
 }
 
-private val SampleModels = listOf(
-    "Chinese segmenter" to "LTP · segmentation",
-    "Korean segmenter" to "Kiwi · segmentation",
-    "Reader translator" to "Hy-MT · translation",
-    "Writing style" to "Qwen · style analysis",
-    "Local read-aloud" to "Qwen-TTS · speech",
-)
+internal fun formatStorageBytes(bytes: Long): String {
+    if (bytes <= 0L) return "0 B"
+    val kb = 1024.0
+    val mb = kb * 1024.0
+    val gb = mb * 1024.0
+    return when {
+        bytes >= gb -> "%.2f GB".format(bytes / gb)
+        bytes >= mb -> "%.1f MB".format(bytes / mb)
+        bytes >= kb -> "%.0f KB".format(bytes / kb)
+        else -> "$bytes B"
+    }
+}
 
 @Composable
-private fun ModelSettingsPreview() {
+private fun StorageAndModelsSettings(
+    ltpState: LtpModelState,
+    ltpSizeBytes: Long,
+    onDownloadLtp: () -> Unit,
+    onRemoveLtp: () -> Unit,
+    kiwiState: LtpModelState,
+    kiwiSizeBytes: Long,
+    kiwiUnpackedBytes: Long,
+    onDownloadKiwi: () -> Unit,
+    onRemoveKiwi: () -> Unit,
+    loadStorageUsage: suspend () -> StorageUsageSnapshot,
+    onClearAnalysisCache: suspend () -> Int,
+    onClearAudioCache: suspend () -> Int,
+) {
     val p = LocalYedu.current
-    var installed by rememberSaveable { mutableStateOf<List<String>>(arrayListOf("Chinese segmenter")) }
-    var pending by rememberSaveable { mutableStateOf<String?>(null) }
-    var failed by rememberSaveable { mutableStateOf<String?>(null) }
-    var interrupt by rememberSaveable { mutableStateOf(false) }
-    var progress by rememberSaveable { mutableFloatStateOf(0f) }
-    LaunchedEffect(pending) {
-        pending?.let { model ->
-            while (progress < 1f) {
-                delay(110)
-                progress = (progress + .1f).coerceAtMost(1f)
-                if (interrupt && progress >= .5f) {
-                    interrupt = false
-                    failed = model
-                    pending = null
-                    return@LaunchedEffect
-                }
+    val scope = rememberCoroutineScope()
+    var refreshKey by remember { mutableStateOf(0) }
+    var usage by remember { mutableStateOf<StorageUsageSnapshot?>(null) }
+    var statusMessage by remember { mutableStateOf<String?>(null) }
+    var confirmAction by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(refreshKey, ltpState, kiwiState) {
+        usage = loadStorageUsage()
+    }
+
+    SectionHeading("Analysis models")
+    Text(
+        "Download only the language models you read. Models stay on this device and are verified by SHA-256.",
+        color = p.muted,
+        style = MaterialTheme.typography.bodySmall,
+    )
+
+    // Chinese segmenter (LTP)
+    StorageModelCard(
+        title = "Chinese segmenter (LTP)",
+        description = "Splits Chinese books into accurate words and discovers character names so your coverage, vocabulary counts, and highlights match desktop 夜读. Download if you read Chinese books.",
+        state = ltpState,
+        diskBytes = usage?.ltpBytes ?: 0L,
+        downloadLabel = "Download (${formatStorageBytes(ltpSizeBytes)})",
+        onDownload = onDownloadLtp,
+        onRemove = { confirmAction = "remove_ltp" },
+    )
+
+    // Korean segmenter (Kiwi)
+    StorageModelCard(
+        title = "Korean segmenter (Kiwi)",
+        description = "Analyses Korean morphology, stems, particles, and grammar constructions so coverage and highlights match desktop 夜读. Download if you read Korean books.",
+        state = kiwiState,
+        diskBytes = usage?.kiwiBytes ?: 0L,
+        downloadLabel = "Download (${formatStorageBytes(kiwiSizeBytes)} → ${formatStorageBytes(kiwiUnpackedBytes)})",
+        onDownload = onDownloadKiwi,
+        onRemove = { confirmAction = "remove_kiwi" },
+    )
+
+    Text(
+        "On-device AI models (Hy-MT3 translation, Qwen writing-style, Qwen3-TTS local speech) are planned for Stage 5.",
+        color = p.muted,
+        style = MaterialTheme.typography.bodySmall,
+    )
+
+    HorizontalDivider(color = p.border)
+
+    SectionHeading("App storage")
+    val snap = usage
+    if (snap == null) {
+        Text("Calculating storage…", color = p.muted)
+    } else {
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            StorageRow(
+                "Books library",
+                "${snap.booksCount} book${if (snap.booksCount == 1) "" else "s"}",
+                formatStorageBytes(snap.booksBytes),
+            )
+            StorageRow(
+                "Dictionaries",
+                "${snap.dictsCount} dictionar${if (snap.dictsCount == 1) "y" else "ies"}",
+                formatStorageBytes(snap.dictsBytes),
+            )
+            StorageRow(
+                "Downloaded models",
+                "LTP and Kiwi",
+                formatStorageBytes(snap.modelsBytes),
+            )
+            StorageRow(
+                "Reader fonts",
+                "Downloaded and custom font files",
+                formatStorageBytes(snap.fontsBytes),
+            )
+            StorageRow(
+                title = "Analysis cache",
+                detail = "Cached book word profiles (rebuilds automatically)",
+                sizeText = formatStorageBytes(snap.analysisCacheBytes),
+                actionLabel = if (snap.analysisCacheBytes > 0L) "Clear" else null,
+                onAction = {
+                    scope.launch {
+                        val n = onClearAnalysisCache()
+                        statusMessage = if (n > 0) "Cleared $n cached analysis profile${if (n == 1) "" else "s"}." else "Analysis cache is already empty."
+                        refreshKey++
+                    }
+                },
+            )
+            StorageRow(
+                title = "Book audio cache",
+                detail = "Offline .hbook, DuChinese, and Azure TTS clips",
+                sizeText = formatStorageBytes(snap.audioCacheBytes),
+                actionLabel = if (snap.audioCacheBytes > 0L) "Clear" else null,
+                onAction = { confirmAction = "clear_audio" },
+            )
+            HorizontalDivider(color = p.border.copy(alpha = 0.6f))
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text("Total app data", Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
+                Text(formatStorageBytes(snap.totalBytes), style = MaterialTheme.typography.titleSmall, color = p.accentText)
             }
-            interrupt = false
-            installed = ArrayList(installed + model)
-            pending = null
         }
     }
-    val start: (String) -> Unit = {
-        progress = 0f
-        failed = null
-        pending = it
+
+    statusMessage?.let { msg ->
+        Text(msg, color = p.green, style = MaterialTheme.typography.bodySmall)
     }
-    SectionHeading("Sample models")
-    Text("${installed.size} sample models available", color = p.muted)
-    SampleModels.forEach { (model, detail) ->
-        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Text(model, style = MaterialTheme.typography.titleMedium)
-            Text(detail, color = p.muted)
-            when {
-                pending == model -> {
-                    LinearProgressIndicator(progress = { progress }, modifier = Modifier.fillMaxWidth())
-                    TextButton(onClick = { pending = null }) { Text("Cancel download") }
+
+    when (confirmAction) {
+        "remove_ltp" -> androidx.compose.material3.AlertDialog(
+            onDismissRequest = { confirmAction = null },
+            title = { Text("Remove LTP model?") },
+            text = { Text("Frees ${formatStorageBytes(usage?.ltpBytes ?: ltpSizeBytes)}. Chinese analysis will fall back to Jieba after restarting the app until you download it again.") },
+            confirmButton = {
+                Button(onClick = {
+                    confirmAction = null
+                    onRemoveLtp()
+                    statusMessage = "Removed LTP model."
+                    refreshKey++
+                }) { Text("Remove") }
+            },
+            dismissButton = { TextButton(onClick = { confirmAction = null }) { Text("Cancel") } },
+        )
+        "remove_kiwi" -> androidx.compose.material3.AlertDialog(
+            onDismissRequest = { confirmAction = null },
+            title = { Text("Remove Kiwi model?") },
+            text = { Text("Frees ${formatStorageBytes(usage?.kiwiBytes ?: kiwiUnpackedBytes)}. Korean analysis will fall back to word-unit counts after restarting the app until you download it again.") },
+            confirmButton = {
+                Button(onClick = {
+                    confirmAction = null
+                    onRemoveKiwi()
+                    statusMessage = "Removed Kiwi model."
+                    refreshKey++
+                }) { Text("Remove") }
+            },
+            dismissButton = { TextButton(onClick = { confirmAction = null }) { Text("Cancel") } },
+        )
+        "clear_audio" -> androidx.compose.material3.AlertDialog(
+            onDismissRequest = { confirmAction = null },
+            title = { Text("Clear all book audio?") },
+            text = { Text("Removes ${formatStorageBytes(usage?.audioCacheBytes ?: 0L)} of cached TTS, DuChinese, and imported .hbook clips. Your books and reading progress stay untouched.") },
+            confirmButton = {
+                Button(onClick = {
+                    confirmAction = null
+                    scope.launch {
+                        val n = onClearAudioCache()
+                        statusMessage = if (n > 0) "Cleared audio cache for $n book${if (n == 1) "" else "s"}." else "Cleared audio cache."
+                        refreshKey++
+                    }
+                }) { Text("Clear audio") }
+            },
+            dismissButton = { TextButton(onClick = { confirmAction = null }) { Text("Cancel") } },
+        )
+    }
+}
+
+@Composable
+private fun StorageModelCard(
+    title: String,
+    description: String,
+    state: LtpModelState,
+    diskBytes: Long,
+    downloadLabel: String,
+    onDownload: () -> Unit,
+    onRemove: () -> Unit,
+) {
+    val p = LocalYedu.current
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(p.surface)
+            .border(1.dp, p.border, RoundedCornerShape(12.dp))
+            .padding(14.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text(title, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
+            if (diskBytes > 0L) {
+                Text(formatStorageBytes(diskBytes), style = MaterialTheme.typography.labelMedium, color = p.muted)
+            }
+        }
+        Text(description, color = p.muted, style = MaterialTheme.typography.bodySmall)
+        when (state) {
+            LtpModelState.Missing -> {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(onClick = onDownload) { Text(downloadLabel) }
                 }
-                failed == model -> {
-                    OperationStatus("Sample download interrupted. Retry to finish downloading.", failed = true)
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        TextButton(onClick = { start(model) }) { Text("Retry download") }
-                        TextButton(onClick = { failed = null }) { Text("Dismiss") }
+            }
+            is LtpModelState.Downloading -> {
+                LinearProgressIndicator(progress = { state.fraction.coerceIn(0f, 1f) }, modifier = Modifier.fillMaxWidth())
+                Text("Downloading… ${(state.fraction * 100).roundToInt()}%", color = p.muted, style = MaterialTheme.typography.bodySmall)
+            }
+            LtpModelState.Loading -> {
+                LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                Text("Loading model…", color = p.muted, style = MaterialTheme.typography.bodySmall)
+            }
+            LtpModelState.Ready -> {
+                Row(
+                    Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text("Installed & ready", color = p.green, style = MaterialTheme.typography.labelMedium)
+                    TextButton(onClick = onRemove) { Text("Remove", color = p.red) }
+                }
+            }
+            is LtpModelState.Failed -> {
+                OperationStatus(state.message, failed = true)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(onClick = onDownload) { Text("Retry download") }
+                    if (diskBytes > 0L) {
+                        TextButton(onClick = onRemove) { Text("Remove", color = p.red) }
                     }
                 }
-                model in installed -> TextButton(onClick = { installed = ArrayList(installed - model) }) { Text("Remove sample model") }
-                else -> TextButton(
-                    enabled = pending == null,
-                    onClick = { start(model) },
-                ) { Text("Download sample model") }
             }
         }
-        HorizontalDivider(color = p.border)
     }
-    if (pending == null) {
-        AnalysisCheckRow("Interrupt the next sample download", null, interrupt) { interrupt = it }
+}
+
+@Composable
+private fun StorageRow(
+    title: String,
+    detail: String,
+    sizeText: String,
+    actionLabel: String? = null,
+    onAction: (() -> Unit)? = null,
+) {
+    val p = LocalYedu.current
+    Row(
+        Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text(title, style = MaterialTheme.typography.bodyMedium)
+            Text(detail, color = p.muted, style = MaterialTheme.typography.bodySmall)
+        }
+        Text(sizeText, style = MaterialTheme.typography.bodySmall, color = p.muted)
+        if (actionLabel != null && onAction != null) {
+            TextButton(onClick = onAction) { Text(actionLabel) }
+        }
     }
 }
 
@@ -851,11 +1181,36 @@ private fun MascotSettings(prefs: android.content.SharedPreferences) {
             .putInt("mascot_shuffle_every", next.every)
             .putInt("mascot_night", next.nightStart)
             .putInt("mascot_night_end", next.nightEnd)
+            .putInt("mascot_scale", next.scaleStep)
             .apply()
     }
     val thumbs by androidx.compose.runtime.produceState<List<androidx.compose.ui.graphics.ImageBitmap?>?>(null) {
         value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { mascotThumbnails(context) }
     }
+    // Live pixel-crisp preview card so users can judge design & size without closing Settings.
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(p.mantle)
+            .border(1.dp, p.border, RoundedCornerShape(12.dp))
+            .padding(14.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        MascotSpeechBubble("我们一起读书吧！")
+        MascotLivePreview(m.design, isNight(m.nightStart, m.nightEnd), m.scaleStep)
+    }
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Text("Size", Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
+        Text("${m.scaleStep}×", color = p.accentText, style = MaterialTheme.typography.labelLarge)
+    }
+    androidx.compose.material3.Slider(
+        value = m.scaleStep.toFloat(),
+        onValueChange = { save(m.copy(scaleStep = it.roundToInt().coerceIn(MASCOT_SCALE_MIN, MASCOT_SCALE_MAX))) },
+        valueRange = MASCOT_SCALE_MIN.toFloat()..MASCOT_SCALE_MAX.toFloat(),
+        steps = MASCOT_SCALE_MAX - MASCOT_SCALE_MIN - 1,
+    )
     Text("Design", style = MaterialTheme.typography.titleSmall)
     androidx.compose.foundation.layout.FlowRow(
         Modifier.fillMaxWidth().padding(vertical = 6.dp),

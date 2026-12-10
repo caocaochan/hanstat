@@ -151,6 +151,34 @@ internal class VocabularyStore(context: Context) {
         updated
     }
 
+    fun restoreMarkedUnknown(word: String, korean: Boolean): VocabularyState = synchronized(lock) {
+        val clean = word.trim()
+        if (clean.isEmpty()) return load()
+        val cur = load()
+        val key = if (!korean && cur.matchScriptVariants) foldChineseT2s(clean) else clean
+        val matches: (String) -> Boolean = { candidate ->
+            if (!korean && cur.matchScriptVariants) foldChineseT2s(candidate) == key else candidate == clean
+        }
+        val updated = if (korean) {
+            cur.copy(markedUnknownKo = cur.markedUnknownKo.filterNot(matches))
+        } else {
+            cur.copy(markedUnknownZh = cur.markedUnknownZh.filterNot(matches))
+        }
+        save(updated)
+        updated
+    }
+
+    fun clearManualMarks(korean: Boolean): VocabularyState = synchronized(lock) {
+        val cur = load()
+        val updated = if (korean) {
+            cur.copy(markedKnownKo = emptyList(), markedUnknownKo = emptyList())
+        } else {
+            cur.copy(markedKnownZh = emptyList(), markedUnknownZh = emptyList())
+        }
+        save(updated)
+        updated
+    }
+
     fun toggleLevel(kind: CurriculumKind, level: Int, enabled: Boolean): VocabularyState = synchronized(lock) {
         val cur = load()
         fun Set<Int>.applyToggle() = if (enabled) this + level else this - level
@@ -227,6 +255,17 @@ internal class VocabularyStore(context: Context) {
             cur.copy(namesKo = cur.namesKo.filterNot { it == name })
         } else {
             cur.copy(namesZh = cur.namesZh.filterNot { it == name })
+        }
+        save(updated)
+        updated
+    }
+
+    fun clearAllNames(korean: Boolean): VocabularyState = synchronized(lock) {
+        val cur = load()
+        val updated = if (korean) {
+            cur.copy(namesKo = emptyList())
+        } else {
+            cur.copy(namesZh = emptyList())
         }
         save(updated)
         updated

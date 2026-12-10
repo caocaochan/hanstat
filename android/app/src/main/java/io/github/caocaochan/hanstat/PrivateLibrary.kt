@@ -154,6 +154,10 @@ internal class PrivateLibrary(context: Context) {
         }
     }
 
+    fun clearPlace(book: ImportedBook, commit: Boolean = false) {
+        places.edit(commit = commit) { remove(book.positionKey) }
+    }
+
     suspend fun add(pick: PendingImport, options: ImportOptions): ImportedBook =
         importBook(pick.filename, pick.format, options, null) {
             resolver.openInputStream(pick.uri) ?: throw IOException("Android could not open this document.")

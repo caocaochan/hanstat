@@ -4,15 +4,17 @@
 //! (Collection, Reading Activity with All/Year/Month/Week/Day stepper + full
 //! year calendar, and cross-library Vocabulary stats + widespread unknown words).
 
-use crate::app::{LibrarySort, LibraryStatsSub, LibraryTab, ReadingMeasure, ReadingUnit, YeduApp};
+use crate::app::{
+    HomeCoverMenu, LibrarySort, LibraryStatsSub, LibraryTab, ReadingMeasure, ReadingUnit, YeduApp,
+};
 use crate::charts::{
     BarItem, RunningTotalBook, RunningTotalData, ScatterDot, activity_heatmap_interactive,
     bar_chart_interactive, coverage_curve, running_total_chart, scatter_plot_interactive,
     speed_trend_chart, stacked_bar,
 };
 use crate::components::{
-    ButtonVariant, book_cover, button, card, difficulty_pill, kicker, pill_badge, progress_bar,
-    segmented_item, segmented_track, sub_tab, tip,
+    ButtonVariant, bind_nested_uniform_list_scroll, book_cover, button, card, difficulty_pill,
+    kicker, pill_badge, progress_bar, segmented_item, segmented_track, sub_tab, tip,
 };
 use crate::icons::{Icon, icon};
 use crate::store::{BookRow, book_fallback_accent, fmt_duration, fmt_int};
@@ -64,8 +66,10 @@ pub fn render_library(app: &mut YeduApp, window: &mut Window, cx: &mut Context<Y
         .border_b_1()
         .border_color(th.hairline)
         .flex()
+        .flex_wrap()
         .items_center()
         .justify_between()
+        .gap(th.sz(10.0))
         .child(
             div()
                 .flex()
@@ -114,8 +118,9 @@ pub fn render_library(app: &mut YeduApp, window: &mut Window, cx: &mut Context<Y
         .child(
             div()
                 .flex()
+                .flex_wrap()
                 .items_center()
-                .gap(px(12.0))
+                .gap(th.sz(12.0))
                 .child(
                     segmented_track(&th)
                         .child(segmented_item("lang-zh", "Chinese", !korean, &th).on_click(
@@ -152,8 +157,8 @@ pub fn render_library(app: &mut YeduApp, window: &mut Window, cx: &mut Context<Y
                                 false,
                                 &th,
                             )
-                            .h(px(30.0))
-                            .px(px(11.0))
+                            .h(th.sz(30.0))
+                            .px(th.sz(11.0))
                             .text_size(gpui::rems(12.5 / 16.0))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.stop_batch_analysis(cx);
@@ -174,8 +179,8 @@ pub fn render_library(app: &mut YeduApp, window: &mut Window, cx: &mut Context<Y
                                 false,
                                 &th,
                             )
-                            .h(px(30.0))
-                            .px(px(11.0))
+                            .h(th.sz(30.0))
+                            .px(th.sz(11.0))
                             .text_size(gpui::rems(12.5 / 16.0))
                             .tooltip(tip(
                                 if sel_n > 0 {
@@ -205,8 +210,8 @@ pub fn render_library(app: &mut YeduApp, window: &mut Window, cx: &mut Context<Y
                         false,
                         &th,
                     )
-                    .h(px(30.0))
-                    .px(px(11.0))
+                    .h(th.sz(30.0))
+                    .px(th.sz(11.0))
                     .text_size(gpui::rems(12.5 / 16.0))
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.pick_and_open_book(cx);
@@ -236,7 +241,7 @@ pub fn render_library(app: &mut YeduApp, window: &mut Window, cx: &mut Context<Y
                 .overflow_y_scroll()
                 .px(px(28.0))
                 .py(px(22.0))
-                .child(div().w_full().max_w(px(1220.0)).mx_auto().child(body)),
+                .child(div().w_full().max_w(th.sz(1280.0)).mx_auto().child(body)),
         )
 }
 
@@ -377,12 +382,12 @@ fn render_books_tab(
             }
             LibrarySort::Progress => {
                 idxs.sort_by(|&ai, &bi| {
-                    let pa = if books[ai].finished {
+                    let pa = if books[ai].is_completed() {
                         1.0
                     } else {
                         books[ai].progress
                     };
-                    let pb = if books[bi].finished {
+                    let pb = if books[bi].is_completed() {
                         1.0
                     } else {
                         books[bi].progress
@@ -430,6 +435,9 @@ fn render_books_tab(
                     )
                 });
             }
+            LibrarySort::MarkedRead => {
+                idxs.sort_by(|&ai, &bi| cmp_marked_read(&books[ai], &books[bi], asc));
+            }
             LibrarySort::Custom(fid) => {
                 idxs.sort_by(|&ai, &bi| apply_dir(custom_cmp(&books[ai], &books[bi], fid)));
             }
@@ -469,8 +477,8 @@ fn render_books_tab(
         };
         div()
             .id(id)
-            .px(px(10.0))
-            .py(px(5.0))
+            .px(th.sz(10.0))
+            .py(th.sz(5.0))
             .rounded_full()
             .bg(bg)
             .border_1()
@@ -478,6 +486,7 @@ fn render_books_tab(
             .cursor(CursorStyle::PointingHand)
             .tooltip(tip(desc, th.dark))
             .text_size(gpui::rems(12.0 / 16.0))
+            .whitespace_nowrap()
             .font_weight(if active {
                 FontWeight::SEMIBOLD
             } else {
@@ -504,7 +513,7 @@ fn render_books_tab(
                 .items_center()
                 .flex_wrap()
                 .gap(px(8.0))
-                .child(div().w(px(240.0)).child(search_bar))
+                .child(div().w(th.sz(240.0)).child(search_bar))
                 .child(filter_chip("flt-all", "All", None))
                 .child(filter_chip("flt-easy", "Easy", Some(Difficulty::Easy)))
                 .child(filter_chip(
@@ -538,8 +547,8 @@ fn render_books_tab(
                     false,
                     th,
                 )
-                .h(px(28.0))
-                .px(px(10.0))
+                .h(th.sz(28.0))
+                .px(th.sz(10.0))
                 .text_size(gpui::rems(12.0 / 16.0))
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.lib_columns_open = !this.lib_columns_open;
@@ -577,8 +586,8 @@ fn render_books_tab(
                 false,
                 th,
             )
-            .h(px(26.0))
-            .px(px(9.0))
+            .h(th.sz(26.0))
+            .px(th.sz(9.0))
             .text_size(gpui::rems(11.5 / 16.0))
             .on_click(cx.listener(move |this, _, _, cx| {
                 if this.store.columns.is_shown(col) {
@@ -742,7 +751,12 @@ fn render_books_tab(
                         .items_center()
                         .flex_wrap()
                         .gap(px(8.0))
-                        .child(div().w(px(260.0)).min_w(px(220.0)).child(new_col_input))
+                        .child(
+                            div()
+                                .w(th.sz(260.0))
+                                .min_w(th.sz(220.0))
+                                .child(new_col_input),
+                        )
                         .child(type_seg)
                         .child(
                             button(
@@ -753,8 +767,8 @@ fn render_books_tab(
                                 false,
                                 th,
                             )
-                            .h(px(28.0))
-                            .px(px(10.0))
+                            .h(th.sz(28.0))
+                            .px(th.sz(10.0))
                             .text_size(gpui::rems(11.5 / 16.0))
                             .on_click(cx.listener(
                                 |this, _, win, cx| {
@@ -792,8 +806,10 @@ fn render_books_tab(
                 .px(px(14.0))
                 .py(px(9.0))
                 .flex()
+                .flex_wrap()
                 .items_center()
                 .justify_between()
+                .gap(th.sz(8.0))
                 .child(
                     div()
                         .text_size(gpui::rems(12.5 / 16.0))
@@ -804,6 +820,7 @@ fn render_books_tab(
                 .child(
                     div()
                         .flex()
+                        .flex_wrap()
                         .items_center()
                         .gap(px(8.0))
                         .child(
@@ -815,8 +832,8 @@ fn render_books_tab(
                                 false,
                                 th,
                             )
-                            .h(px(26.0))
-                            .px(px(10.0))
+                            .h(th.sz(26.0))
+                            .px(th.sz(10.0))
                             .text_size(gpui::rems(11.5 / 16.0))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 let ids: Vec<String> =
@@ -844,8 +861,8 @@ fn render_books_tab(
                                 false,
                                 th,
                             )
-                            .h(px(26.0))
-                            .px(px(10.0))
+                            .h(th.sz(26.0))
+                            .px(th.sz(10.0))
                             .text_size(gpui::rems(11.5 / 16.0))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 let ids: Vec<String> =
@@ -865,9 +882,26 @@ fn render_books_tab(
                             })),
                         )
                         .child(
+                            button(
+                                "bulk-delete",
+                                "Delete",
+                                Some(Icon::Trash),
+                                ButtonVariant::Danger,
+                                false,
+                                th,
+                            )
+                            .h(th.sz(26.0))
+                            .px(th.sz(10.0))
+                            .text_size(gpui::rems(11.5 / 16.0))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                let ids = this.lib_selected_ids.clone();
+                                this.remove_books_from_library(&ids, cx);
+                            })),
+                        )
+                        .child(
                             button("bulk-clear", "Clear", None, ButtonVariant::Ghost, false, th)
-                                .h(px(26.0))
-                                .px(px(8.0))
+                                .h(th.sz(26.0))
+                                .px(th.sz(8.0))
                                 .text_size(gpui::rems(11.5 / 16.0))
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.lib_selected_ids.clear();
@@ -924,6 +958,7 @@ fn render_books_tab(
             .id(id)
             .flex()
             .items_center()
+            .overflow_hidden()
             .cursor(CursorStyle::PointingHand)
             .text_color(fg)
             .hover(move |s| s.text_color(hover_fg))
@@ -936,7 +971,7 @@ fn render_books_tab(
                 }
                 cx.notify();
             }))
-            .child(div().truncate().child(text));
+            .child(div().min_w_0().truncate().child(text));
         if right_align {
             h = h.justify_end();
         }
@@ -946,15 +981,15 @@ fn render_books_tab(
     let mut header_row = div()
         .flex()
         .items_center()
-        .px(px(16.0))
-        .py(px(10.0))
+        .px(th.sz(16.0))
+        .py(th.sz(10.0))
         .bg(with_alpha(th.mantle, 0.72))
         .border_b_1()
         .border_color(th.hairline)
         .text_size(gpui::rems(11.0 / 16.0))
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(th.muted)
-        .child(div().w(px(28.0)).flex_shrink_0())
+        .child(div().w(th.sz(28.0)).flex_shrink_0())
         .child(
             sort_col_header(
                 "lib-sort-book".into(),
@@ -965,7 +1000,8 @@ fn render_books_tab(
                 cx,
             )
             .flex_1()
-            .min_w(px(180.0)),
+            .min_w(th.sz(200.0))
+            .pr(th.sz(12.0)),
         )
         .child(
             sort_col_header(
@@ -976,7 +1012,7 @@ fn render_books_tab(
                 true,
                 cx,
             )
-            .w(px(94.0))
+            .w(th.sz(94.0))
             .flex_shrink_0(),
         );
     if show_unique {
@@ -989,7 +1025,7 @@ fn render_books_tab(
                 true,
                 cx,
             )
-            .w(px(76.0))
+            .w(th.sz(80.0))
             .flex_shrink_0(),
         );
     }
@@ -1003,7 +1039,7 @@ fn render_books_tab(
                 true,
                 cx,
             )
-            .w(px(72.0))
+            .w(th.sz(84.0))
             .flex_shrink_0(),
         );
     }
@@ -1011,13 +1047,13 @@ fn render_books_tab(
         header_row = header_row.child(
             sort_col_header(
                 "lib-sort-read".into(),
-                "READ".to_owned(),
+                "TIME READ".to_owned(),
                 LibrarySort::TimeRead,
                 false,
                 true,
                 cx,
             )
-            .w(px(76.0))
+            .w(th.sz(88.0))
             .flex_shrink_0(),
         );
     }
@@ -1031,9 +1067,9 @@ fn render_books_tab(
                 false,
                 cx,
             )
-            .w(px(136.0))
+            .w(th.sz(136.0))
             .flex_shrink_0()
-            .pl(px(14.0)),
+            .pl(th.sz(14.0)),
         )
         .child(
             sort_col_header(
@@ -1044,8 +1080,9 @@ fn render_books_tab(
                 false,
                 cx,
             )
-            .w(px(110.0))
-            .flex_shrink_0(),
+            .w(th.sz(116.0))
+            .flex_shrink_0()
+            .pl(th.sz(6.0)),
         );
     if style_on {
         header_row = header_row.child(
@@ -1057,7 +1094,7 @@ fn render_books_tab(
                 true,
                 cx,
             )
-            .w(px(68.0))
+            .w(th.sz(72.0))
             .flex_shrink_0(),
         );
     }
@@ -1072,9 +1109,9 @@ fn render_books_tab(
                 false,
                 cx,
             )
-            .w(px(108.0))
+            .w(th.sz(116.0))
             .flex_shrink_0()
-            .px(px(6.0)),
+            .px(th.sz(6.0)),
         );
     }
     header_row = header_row
@@ -1087,13 +1124,29 @@ fn render_books_tab(
                 true,
                 cx,
             )
-            .w(px(88.0))
+            .w(th.sz(88.0))
             .flex_shrink_0(),
         )
         .child(
+            sort_col_header(
+                "lib-sort-marked-read".into(),
+                "MARKED READ".to_owned(),
+                LibrarySort::MarkedRead,
+                false,
+                false,
+                cx,
+            )
+            .w(th.sz(116.0))
+            .flex_shrink_0()
+            .pl(th.sz(10.0))
+            .justify_center()
+            .tooltip(tip("Sort by marked-as-read status", th.dark)),
+        )
+        .child(
             div()
-                .w(px(192.0))
+                .w(th.sz(122.0))
                 .flex_shrink_0()
+                .pl(th.sz(8.0))
                 .text_right()
                 .child("ACTIONS"),
         );
@@ -1106,6 +1159,8 @@ fn render_books_tab(
         let id_read = book.id.clone();
         let id_mark = book.id.clone();
         let id_sel = book.id.clone();
+        let id_del = book.id.clone();
+        let id_ctx = book.id.clone();
         let is_selected = app.lib_selected_ids.contains(&book.id);
         let cover_img = app.store.cover_for(&book.id).map(|c| c.image.clone());
         let accent = book_fallback_accent(&book.id, th);
@@ -1116,9 +1171,10 @@ fn render_books_tab(
 
         let known_cell = if let Some(k) = known_p {
             div()
-                .w(px(136.0))
+                .w(th.sz(136.0))
                 .flex_shrink_0()
-                .pl(px(14.0))
+                .overflow_hidden()
+                .pl(th.sz(14.0))
                 .flex()
                 .flex_col()
                 .gap(px(4.0))
@@ -1127,14 +1183,15 @@ fn render_books_tab(
                         .text_size(gpui::rems(12.5 / 16.0))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(th.text)
+                        .truncate()
                         .child(format!("{k:.1}%")),
                 )
                 .child(progress_bar((k / 100.0) as f32, 4.0, th.blue, th.mauve, th))
         } else {
             div()
-                .w(px(136.0))
+                .w(th.sz(136.0))
                 .flex_shrink_0()
-                .pl(px(14.0))
+                .pl(th.sz(14.0))
                 .text_size(gpui::rems(12.5 / 16.0))
                 .text_color(th.muted)
                 .child("—")
@@ -1151,13 +1208,14 @@ fn render_books_tab(
             .flex_shrink_0()
             .items_center()
             .justify_center()
-            .gap(px(5.0))
-            .h(px(28.0))
-            .px(px(9.0))
+            .gap(th.sz(5.0))
+            .h(th.sz(28.0))
+            .px(th.sz(9.0))
             .rounded(px(7.0))
             .cursor(CursorStyle::PointingHand)
             .text_size(gpui::rems(12.0 / 16.0))
             .font_weight(FontWeight::MEDIUM)
+            .whitespace_nowrap()
             .text_color(if book.marked_read {
                 th.green_ink
             } else {
@@ -1215,7 +1273,7 @@ fn render_books_tab(
 
         let sel_box = div()
             .id(("lib-sel", idx))
-            .w(px(28.0))
+            .w(th.sz(28.0))
             .flex_shrink_0()
             .flex()
             .items_center()
@@ -1229,8 +1287,8 @@ fn render_books_tab(
             }))
             .child(
                 div()
-                    .w(px(16.0))
-                    .h(px(16.0))
+                    .w(th.sz(16.0))
+                    .h(th.sz(16.0))
                     .rounded(px(4.0))
                     .bg(if is_selected {
                         th.mauve
@@ -1247,16 +1305,39 @@ fn render_books_tab(
                     }),
             );
 
+        let mut meta_parts = Vec::with_capacity(3);
+        if !book.format.is_empty() {
+            meta_parts.push(book.format.clone());
+        }
+        if !book.variant.is_empty() {
+            meta_parts.push(book.variant.clone());
+        }
+        if book.words_unique > 0 {
+            meta_parts.push(format!("{} unique words", fmt_int(book.words_unique)));
+        }
+        let meta_line = meta_parts.join(" · ");
+
         let mut row = div()
             .id(("lib-book-row", idx))
             .flex()
             .items_center()
-            .px(px(16.0))
-            .py(px(10.0))
+            .px(th.sz(16.0))
+            .py(th.sz(10.0))
             .border_b_1()
             .border_color(with_alpha(th.hairline, 0.55))
             .cursor(CursorStyle::PointingHand)
             .hover(move |s| s.bg(hover_bg))
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, ev: &gpui::MouseDownEvent, _, cx| {
+                    cx.stop_propagation();
+                    this.home_cover_menu = Some(HomeCoverMenu {
+                        book_id: id_ctx.clone(),
+                        position: ev.position,
+                    });
+                    cx.notify();
+                }),
+            )
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.open_book_in_analysis(&id_open, cx);
             }))
@@ -1265,10 +1346,12 @@ fn render_books_tab(
                 div()
                     .id(("lib-book-open", idx))
                     .flex_1()
-                    .min_w(px(180.0))
+                    .min_w(th.sz(200.0))
+                    .overflow_hidden()
+                    .pr(th.sz(12.0))
                     .flex()
                     .items_center()
-                    .gap(px(12.0))
+                    .gap(th.sz(12.0))
                     .cursor(CursorStyle::PointingHand)
                     .tooltip(tip(
                         "Click to view book details & vocabulary analysis",
@@ -1278,8 +1361,8 @@ fn render_books_tab(
                         &book.title,
                         cover_img,
                         accent,
-                        34.0,
-                        48.0,
+                        (34.0 * th.ui_scale).round(),
+                        (48.0 * th.ui_scale).round(),
                         false,
                         th,
                     ))
@@ -1287,6 +1370,7 @@ fn render_books_tab(
                         div()
                             .flex_1()
                             .min_w_0()
+                            .overflow_hidden()
                             .flex()
                             .flex_col()
                             .gap(px(3.0))
@@ -1300,58 +1384,52 @@ fn render_books_tab(
                             )
                             .child(
                                 div()
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(6.0))
                                     .text_size(gpui::rems(11.5 / 16.0))
                                     .text_color(th.muted)
-                                    .child(book.format.clone())
-                                    .when(!book.variant.is_empty(), |d| {
-                                        d.child("·").child(book.variant.clone())
-                                    })
-                                    .when(book.words_unique > 0, |d| {
-                                        d.child("·").child(format!(
-                                            "{} unique words",
-                                            fmt_int(book.words_unique)
-                                        ))
-                                    }),
+                                    .truncate()
+                                    .child(meta_line),
                             ),
                     ),
             )
             .child(
                 div()
-                    .w(px(94.0))
+                    .w(th.sz(94.0))
                     .flex_shrink_0()
+                    .overflow_hidden()
                     .text_right()
                     .text_size(gpui::rems(12.5 / 16.0))
                     .text_color(th.subtext1)
+                    .truncate()
                     .child(fmt_int(book.han_total)),
             );
         if show_unique {
             row = row.child(
                 div()
-                    .w(px(76.0))
+                    .w(th.sz(80.0))
                     .flex_shrink_0()
+                    .overflow_hidden()
                     .text_right()
                     .text_size(gpui::rems(12.0 / 16.0))
                     .text_color(th.subtext1)
+                    .truncate()
                     .child(fmt_int(book.words_unique)),
             );
         }
         if show_progress {
+            let completed = book.is_completed();
             row = row.child(
                 div()
-                    .w(px(72.0))
+                    .w(th.sz(84.0))
                     .flex_shrink_0()
+                    .overflow_hidden()
                     .text_right()
                     .text_size(gpui::rems(12.0 / 16.0))
-                    .text_color(if book.finished {
-                        th.green_ink
-                    } else {
-                        th.subtext1
-                    })
-                    .child(if book.finished {
+                    .text_color(if completed { th.green_ink } else { th.subtext1 })
+                    .truncate()
+                    .child(if completed {
                         "100%".to_owned()
+                    } else if book.progress > 0.0 && book.progress < 0.01 {
+                        "<1%".to_owned()
                     } else if book.progress > 0.0 {
                         format!("{:.0}%", book.progress * 100.0)
                     } else {
@@ -1362,11 +1440,13 @@ fn render_books_tab(
         if show_time_read {
             row = row.child(
                 div()
-                    .w(px(76.0))
+                    .w(th.sz(88.0))
                     .flex_shrink_0()
+                    .overflow_hidden()
                     .text_right()
                     .text_size(gpui::rems(12.0 / 16.0))
                     .text_color(th.muted)
+                    .truncate()
                     .child(if book.read_secs > 30.0 {
                         fmt_duration(book.read_secs)
                     } else {
@@ -1376,8 +1456,11 @@ fn render_books_tab(
         }
         row = row.child(known_cell).child(
             div()
-                .w(px(110.0))
+                .w(th.sz(116.0))
                 .flex_shrink_0()
+                .pl(th.sz(6.0))
+                .flex()
+                .items_center()
                 .when_some(diff, |d, dval| d.child(difficulty_pill(dval, th))),
         );
 
@@ -1385,12 +1468,14 @@ fn render_books_tab(
             row = row.child(
                 div()
                     .id(("lib-style", idx))
-                    .w(px(68.0))
+                    .w(th.sz(72.0))
                     .flex_shrink_0()
+                    .overflow_hidden()
                     .text_right()
                     .text_size(gpui::rems(12.5 / 16.0))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(th.subtext1)
+                    .truncate()
                     .tooltip(tip(
                         match style_score {
                             Some(s) => format!(
@@ -1423,9 +1508,10 @@ fn render_books_tab(
                     let yes = matches!(val, Some(ColValue::Yes(true)));
                     div()
                         .id(("lib-cf-yn", cell_id))
-                        .w(px(108.0))
+                        .w(th.sz(116.0))
                         .flex_shrink_0()
-                        .px(px(6.0))
+                        .overflow_hidden()
+                        .px(th.sz(6.0))
                         .cursor(CursorStyle::PointingHand)
                         .on_click(cx.listener(move |this, _, _, cx| {
                             cx.stop_propagation();
@@ -1460,9 +1546,10 @@ fn render_books_tab(
                     };
                     div()
                         .id(("lib-cf-rat", cell_id))
-                        .w(px(108.0))
+                        .w(th.sz(116.0))
                         .flex_shrink_0()
-                        .px(px(6.0))
+                        .overflow_hidden()
+                        .px(th.sz(6.0))
                         .cursor(CursorStyle::PointingHand)
                         .text_size(gpui::rems(12.0 / 16.0))
                         .text_color(if stars > 0 { th.yellow_ink } else { th.muted })
@@ -1497,9 +1584,9 @@ fn render_books_tab(
                         });
                         div()
                             .id(("lib-cf-editing", cell_id))
-                            .w(px(108.0))
+                            .w(th.sz(116.0))
                             .flex_shrink_0()
-                            .px(px(4.0))
+                            .px(th.sz(4.0))
                             .flex()
                             .items_center()
                             .gap(px(3.0))
@@ -1551,10 +1638,10 @@ fn render_books_tab(
                         };
                         div()
                             .id(("lib-cf-edit", cell_id))
-                            .w(px(108.0))
+                            .w(th.sz(116.0))
                             .flex_shrink_0()
-                            .px(px(6.0))
-                            .py(px(3.0))
+                            .px(th.sz(6.0))
+                            .py(th.sz(3.0))
                             .rounded(px(5.0))
                             .cursor(CursorStyle::PointingHand)
                             .hover(|s| s.bg(th.hover_fill))
@@ -1583,25 +1670,40 @@ fn render_books_tab(
         row = row
             .child(
                 div()
-                    .w(px(88.0))
+                    .w(th.sz(88.0))
                     .flex_shrink_0()
+                    .overflow_hidden()
                     .text_right()
                     .text_size(gpui::rems(12.5 / 16.0))
                     .text_color(th.muted)
+                    .truncate()
                     .child(fmt_duration(book.est_minutes_left * 60.0)),
             )
             .child(
                 div()
-                    .id(("lib-actions", idx))
-                    .w(px(192.0))
+                    .id(("lib-marked-cell", idx))
+                    .w(th.sz(116.0))
                     .flex_shrink_0()
+                    .pl(th.sz(10.0))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .cursor(CursorStyle::Arrow)
+                    .on_click(|_, _, cx| cx.stop_propagation())
+                    .child(read_pill),
+            )
+            .child(
+                div()
+                    .id(("lib-actions", idx))
+                    .w(th.sz(122.0))
+                    .flex_shrink_0()
+                    .pl(th.sz(8.0))
                     .flex()
                     .items_center()
                     .justify_end()
-                    .gap(px(6.0))
+                    .gap(th.sz(6.0))
                     .cursor(CursorStyle::Arrow)
                     .on_click(|_, _, cx| cx.stop_propagation())
-                    .child(read_pill)
                     .child(
                         button(
                             ("lib-read-btn", idx),
@@ -1611,14 +1713,38 @@ fn render_books_tab(
                             false,
                             th,
                         )
-                        .h(px(28.0))
-                        .px(px(10.0))
+                        .h(th.sz(28.0))
+                        .px(th.sz(10.0))
                         .text_size(gpui::rems(12.0 / 16.0))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             cx.stop_propagation();
                             this.open_book_in_reader(&id_read, cx);
                         })),
-                    ),
+                    )
+                    .child({
+                        let del_hover = with_alpha(th.red, 0.18);
+                        let del_border = with_alpha(th.red, 0.35);
+                        div()
+                            .id(("lib-del-btn", idx))
+                            .w(th.sz(28.0))
+                            .h(th.sz(28.0))
+                            .flex_shrink_0()
+                            .rounded(px(7.0))
+                            .bg(with_alpha(th.surface0, 0.55))
+                            .border_1()
+                            .border_color(th.hairline)
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .cursor(CursorStyle::PointingHand)
+                            .hover(move |s| s.bg(del_hover).border_color(del_border))
+                            .tooltip(tip("Delete from Library", th.dark))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.remove_book_from_library(&id_del, cx);
+                            }))
+                            .child(icon(Icon::Trash, 13.5, false, th.red_ink))
+                    }),
             );
 
         table = table.child(row);
@@ -1636,7 +1762,7 @@ fn render_books_tab(
                     false,
                     th,
                 )
-                .h(px(30.0))
+                .h(th.sz(30.0))
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.lib_books_limit += 200;
                     cx.notify();
@@ -1727,8 +1853,9 @@ fn render_path_tab(
             .child(
                 div()
                     .flex()
+                    .flex_wrap()
                     .items_center()
-                    .gap(px(10.0))
+                    .gap(th.sz(10.0))
                     .child(
                         segmented_track(th)
                             .child(
@@ -1771,8 +1898,8 @@ fn render_path_tab(
                             false,
                             th,
                         )
-                        .h(px(30.0))
-                        .px(px(10.0))
+                        .h(th.sz(30.0))
+                        .px(th.sz(10.0))
                         .text_size(gpui::rems(12.0 / 16.0))
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.plan_options_open = !this.plan_options_open;
@@ -1872,8 +1999,8 @@ fn render_path_tab(
                     false,
                     th,
                 )
-                .h(px(26.0))
-                .px(px(9.0))
+                .h(th.sz(26.0))
+                .px(th.sz(9.0))
                 .text_size(gpui::rems(12.0 / 16.0))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.plan_settings.fixed = false;
@@ -1964,8 +2091,8 @@ fn render_path_tab(
                                 false,
                                 th,
                             )
-                            .h(px(26.0))
-                            .px(px(9.0))
+                            .h(th.sz(26.0))
+                            .px(th.sz(9.0))
                             .text_size(gpui::rems(11.5 / 16.0))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.plan_settings.keep_series = !this.plan_settings.keep_series;
@@ -1983,8 +2110,8 @@ fn render_path_tab(
                                     false,
                                     th,
                                 )
-                                .h(px(26.0))
-                                .px(px(9.0))
+                                .h(th.sz(26.0))
+                                .px(th.sz(9.0))
                                 .text_size(gpui::rems(11.5 / 16.0))
                                 .on_click(cx.listener(
                                     |this, _, _, cx| {
@@ -2028,8 +2155,8 @@ fn render_path_tab(
                                 false,
                                 th,
                             )
-                            .h(px(26.0))
-                            .px(px(9.0))
+                            .h(th.sz(26.0))
+                            .px(th.sz(9.0))
                             .text_size(gpui::rems(11.5 / 16.0))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 if !this.plan_settings.fixed {
@@ -2063,8 +2190,8 @@ fn render_path_tab(
                                 false,
                                 th,
                             )
-                            .h(px(26.0))
-                            .px(px(9.0))
+                            .h(th.sz(26.0))
+                            .px(th.sz(9.0))
                             .text_size(gpui::rems(11.5 / 16.0))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.plan_settings.incidental_on =
@@ -2115,17 +2242,19 @@ fn render_path_tab(
                     .px(px(14.0))
                     .py(px(11.0))
                     .flex()
+                    .flex_wrap()
                     .items_center()
-                    .gap(px(12.0))
+                    .gap(th.sz(12.0))
                     .child(
                         div()
                             .flex()
+                            .flex_none()
                             .flex_col()
                             .gap(px(2.0))
                             .child(
                                 button(("path-up", i), "▲", None, ButtonVariant::Ghost, i == 0, th)
-                                    .h(px(18.0))
-                                    .px(px(5.0))
+                                    .h(th.sz(18.0))
+                                    .px(th.sz(5.0))
                                     .text_size(gpui::rems(9.5 / 16.0))
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         if i > 0
@@ -2154,8 +2283,8 @@ fn render_path_tab(
                                     i + 1 >= total_steps,
                                     th,
                                 )
-                                .h(px(18.0))
-                                .px(px(5.0))
+                                .h(th.sz(18.0))
+                                .px(th.sz(5.0))
                                 .text_size(gpui::rems(9.5 / 16.0))
                                 .on_click(cx.listener(
                                     move |this, _, _, cx| {
@@ -2179,8 +2308,10 @@ fn render_path_tab(
                     )
                     .child(
                         div()
-                            .w(px(26.0))
-                            .h(px(26.0))
+                            .min_w(th.sz(26.0))
+                            .h(th.sz(26.0))
+                            .px(th.sz(4.0))
+                            .flex_none()
                             .rounded_full()
                             .bg(with_alpha(th.mauve, 0.16))
                             .flex()
@@ -2195,10 +2326,10 @@ fn render_path_tab(
                         div()
                             .id(("path-open", i))
                             .flex_1()
-                            .min_w_0()
+                            .min_w(th.sz(220.0))
                             .flex()
                             .items_center()
-                            .gap(px(12.0))
+                            .gap(th.sz(12.0))
                             .cursor(CursorStyle::PointingHand)
                             .tooltip(tip(
                                 "Click to view book details & vocabulary analysis",
@@ -2211,8 +2342,8 @@ fn render_path_tab(
                                 &step.title,
                                 cover_img,
                                 accent,
-                                34.0,
-                                48.0,
+                                (34.0 * th.ui_scale).round(),
+                                (48.0 * th.ui_scale).round(),
                                 false,
                                 th,
                             ))
@@ -2231,6 +2362,8 @@ fn render_path_tab(
                                     .min_w_0()
                                     .child(
                                         div()
+                                            .flex_1()
+                                            .min_w_0()
                                             .text_size(gpui::rems(14.0 / 16.0))
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .text_color(th.text)
@@ -2274,91 +2407,98 @@ fn render_path_tab(
                             ),
                             ),
                     )
-                    .child(difficulty_pill(diff, th))
-                    .when(!learn_mode && has_study_words, |row| {
-                        row.child(
-                            button(
-                                ("path-save-study", i),
-                                "Study list",
-                                Some(Icon::FloppyDisk),
-                                ButtonVariant::Secondary,
-                                false,
-                                th,
-                            )
-                            .h(px(28.0))
-                            .px(px(9.0))
-                            .text_size(gpui::rems(11.5 / 16.0))
-                            .on_click(cx.listener(
-                                move |this, _, _, cx| {
-                                    if let Some(step) = this
-                                        .computed_plan
-                                        .as_ref()
-                                        .and_then(|p| p.steps.get(i))
-                                    {
-                                        let title = step.title.clone();
-                                        let words = step.study_words.clone();
-                                        this.export_study_list_txt(&title, &words, cx);
+                    .child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .items_center()
+                            .gap(th.sz(8.0))
+                            .child(difficulty_pill(diff, th))
+                            .when(!learn_mode && has_study_words, |row| {
+                                row.child(
+                                    button(
+                                        ("path-save-study", i),
+                                        "Study list",
+                                        Some(Icon::FloppyDisk),
+                                        ButtonVariant::Secondary,
+                                        false,
+                                        th,
+                                    )
+                                    .h(th.sz(28.0))
+                                    .px(th.sz(9.0))
+                                    .text_size(gpui::rems(11.5 / 16.0))
+                                    .on_click(cx.listener(
+                                        move |this, _, _, cx| {
+                                            if let Some(step) = this
+                                                .computed_plan
+                                                .as_ref()
+                                                .and_then(|p| p.steps.get(i))
+                                            {
+                                                let title = step.title.clone();
+                                                let words = step.study_words.clone();
+                                                this.export_study_list_txt(&title, &words, cx);
+                                            }
+                                        },
+                                    )),
+                                )
+                            })
+                            .child(
+                                button(
+                                    ("path-mark", i),
+                                    "Mark read",
+                                    Some(Icon::Check),
+                                    ButtonVariant::Secondary,
+                                    false,
+                                    th,
+                                )
+                                .h(th.sz(28.0))
+                                .px(th.sz(9.0))
+                                .text_size(gpui::rems(11.5 / 16.0))
+                                .tooltip(tip(
+                                    "Mark as read — adds this book's frequent words to known vocabulary",
+                                    th.dark,
+                                ))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    if let Some((t, _)) = this.store.toggle_book_read(&id_mark) {
+                                        this.trigger_library_recompute(cx);
+                                        this.push_toast(format!("Marked “{t}” read"), cx);
                                     }
-                                },
-                            )),
-                        )
-                    })
-                    .child(
-                        button(
-                            ("path-mark", i),
-                            "Mark read",
-                            Some(Icon::Check),
-                            ButtonVariant::Secondary,
-                            false,
-                            th,
-                        )
-                        .h(px(28.0))
-                        .px(px(9.0))
-                        .text_size(gpui::rems(11.5 / 16.0))
-                        .tooltip(tip(
-                            "Mark as read — adds this book's frequent words to known vocabulary",
-                            th.dark,
-                        ))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            if let Some((t, _)) = this.store.toggle_book_read(&id_mark) {
-                                this.trigger_library_recompute(cx);
-                                this.push_toast(format!("Marked “{t}” read"), cx);
-                            }
-                        })),
-                    )
-                    .child(
-                        button(
-                            ("path-read", i),
-                            "Read",
-                            Some(Icon::Play),
-                            ButtonVariant::Primary,
-                            false,
-                            th,
-                        )
-                        .h(px(28.0))
-                        .px(px(11.0))
-                        .text_size(gpui::rems(12.0 / 16.0))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.open_book_in_reader(&id_read, cx);
-                        })),
-                    )
-                    .child(
-                        button(
-                            ("path-leave-out", i),
-                            "Leave out",
-                            Some(Icon::EyeSlash),
-                            ButtonVariant::Ghost,
-                            false,
-                            th,
-                        )
-                        .h(px(28.0))
-                        .px(px(8.0))
-                        .text_size(gpui::rems(11.5 / 16.0))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.store.left_out.insert(id_out.clone());
-                            this.store.save_left_out();
-                            this.trigger_library_recompute(cx);
-                        })),
+                                })),
+                            )
+                            .child(
+                                button(
+                                    ("path-read", i),
+                                    "Read",
+                                    Some(Icon::Play),
+                                    ButtonVariant::Primary,
+                                    false,
+                                    th,
+                                )
+                                .h(th.sz(28.0))
+                                .px(th.sz(11.0))
+                                .text_size(gpui::rems(12.0 / 16.0))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.open_book_in_reader(&id_read, cx);
+                                })),
+                            )
+                            .child(
+                                button(
+                                    ("path-leave-out", i),
+                                    "Leave out",
+                                    Some(Icon::EyeSlash),
+                                    ButtonVariant::Ghost,
+                                    false,
+                                    th,
+                                )
+                                .h(th.sz(28.0))
+                                .px(th.sz(8.0))
+                                .text_size(gpui::rems(11.5 / 16.0))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.store.left_out.insert(id_out.clone());
+                                    this.store.save_left_out();
+                                    this.trigger_library_recompute(cx);
+                                })),
+                            ),
                     ),
             );
         }
@@ -2404,8 +2544,8 @@ fn render_path_tab(
                     false,
                     th,
                 )
-                .h(px(28.0))
-                .px(px(10.0))
+                .h(th.sz(28.0))
+                .px(th.sz(10.0))
                 .text_size(gpui::rems(12.0 / 16.0))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.store.left_out.remove(&restore_id);
@@ -2512,7 +2652,7 @@ fn kpi_tile(
 ) -> Div {
     card(th)
         .flex_1()
-        .min_w(px(165.0))
+        .min_w(th.sz(165.0))
         .p(px(16.0))
         .flex()
         .flex_col()
@@ -2753,8 +2893,10 @@ fn render_collection_stats(
                 .child(
                     div()
                         .flex()
+                        .flex_wrap()
                         .items_center()
                         .justify_between()
+                        .gap(px(8.0))
                         .child(kicker(
                             if style_on && !korean {
                                 "DIFFICULTY NOW (WITH WRITING STYLE)"
@@ -2784,6 +2926,7 @@ fn render_collection_stats(
                 .child(
                     card(th)
                         .flex_1()
+                        .min_w_0()
                         .p(px(20.0))
                         .flex()
                         .flex_col()
@@ -3229,6 +3372,7 @@ fn render_reading_activity_stats(
         .child(
             div()
                 .flex()
+                .flex_wrap()
                 .items_center()
                 .gap(px(10.0))
                 .child(
@@ -3285,8 +3429,8 @@ fn render_reading_activity_stats(
                                     false,
                                     th,
                                 )
-                                .w(px(28.0))
-                                .h(px(28.0))
+                                .w(th.sz(28.0))
+                                .h(th.sz(28.0))
                                 .px(px(0.0))
                                 .on_click(cx.listener(
                                     |this, _, _, cx| {
@@ -3296,7 +3440,7 @@ fn render_reading_activity_stats(
                             )
                             .child(
                                 div()
-                                    .min_w(px(120.0))
+                                    .min_w(th.sz(120.0))
                                     .text_center()
                                     .text_size(gpui::rems(13.0 / 16.0))
                                     .font_weight(FontWeight::SEMIBOLD)
@@ -3312,8 +3456,8 @@ fn render_reading_activity_stats(
                                     false,
                                     th,
                                 )
-                                .w(px(28.0))
-                                .h(px(28.0))
+                                .w(th.sz(28.0))
+                                .h(th.sz(28.0))
                                 .px(px(0.0))
                                 .on_click(cx.listener(
                                     |this, _, _, cx| {
@@ -3331,8 +3475,8 @@ fn render_reading_activity_stats(
                                         false,
                                         th,
                                     )
-                                    .h(px(28.0))
-                                    .px(px(9.0))
+                                    .h(th.sz(28.0))
+                                    .px(th.sz(9.0))
                                     .text_size(gpui::rems(12.0 / 16.0))
                                     .on_click(cx.listener(
                                         |this, _, _, cx| {
@@ -3965,7 +4109,7 @@ fn render_reading_activity_stats(
                             .truncate()
                             .child(btitle),
                     )
-                    .child(div().w(px(140.0)).child(progress_bar(
+                    .child(div().w(th.sz(140.0)).flex_shrink_0().child(progress_bar(
                         (bsecs / max_s) as f32,
                         5.0,
                         th.mauve,
@@ -3974,18 +4118,24 @@ fn render_reading_activity_stats(
                     )))
                     .child(
                         div()
-                            .w(px(88.0))
+                            .w(th.sz(88.0))
+                            .flex_shrink_0()
+                            .overflow_hidden()
                             .text_right()
                             .text_size(gpui::rems(12.0 / 16.0))
                             .text_color(th.subtext1)
+                            .truncate()
                             .child(fmt_duration(bsecs)),
                     )
                     .child(
                         div()
-                            .w(px(94.0))
+                            .w(th.sz(112.0))
+                            .flex_shrink_0()
+                            .overflow_hidden()
                             .text_right()
                             .text_size(gpui::rems(12.0 / 16.0))
                             .text_color(th.muted)
+                            .truncate()
                             .child(format!("{} chars", fmt_int(bchars))),
                     );
                 if let Some(bid) = maybe_id {
@@ -4033,59 +4183,76 @@ fn render_reading_activity_stats(
             let (y, m, d) = rs::civil(dn as i64);
             format!("{y:04}-{m:02}-{d:02}")
         };
-        let mut rows = div().flex().flex_col().gap(px(4.0)).child(
+        let mut rows = div().min_w_full().flex().flex_col().gap(px(4.0)).child(
             div()
                 .flex()
                 .items_center()
-                .gap(px(10.0))
-                .px(px(10.0))
-                .py(px(6.0))
+                .gap(th.sz(10.0))
+                .px(th.sz(10.0))
+                .py(th.sz(6.0))
                 .border_b_1()
                 .border_color(th.hairline)
                 .text_size(gpui::rems(11.0 / 16.0))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(th.muted)
-                .child(div().flex_1().min_w_0().child("BOOK"))
-                .child(div().w(px(76.0)).flex_shrink_0().text_right().child("TIME"))
+                .child(div().flex_1().min_w(th.sz(160.0)).child("BOOK"))
                 .child(
                     div()
-                        .w(px(92.0))
+                        .w(th.sz(82.0))
+                        .flex_shrink_0()
+                        .text_right()
+                        .child("TIME"),
+                )
+                .child(
+                    div()
+                        .w(th.sz(96.0))
                         .flex_shrink_0()
                         .text_right()
                         .child(if korean { "SYLLABLES" } else { "CHARS" }),
                 )
                 .child(
                     div()
-                        .w(px(76.0))
+                        .w(th.sz(76.0))
                         .flex_shrink_0()
                         .text_right()
                         .child("SPEED"),
                 )
                 .child(
                     div()
-                        .w(px(88.0))
+                        .w(th.sz(96.0))
                         .flex_shrink_0()
                         .text_right()
                         .child("STARTED"),
                 )
                 .child(
                     div()
-                        .w(px(88.0))
+                        .w(th.sz(96.0))
                         .flex_shrink_0()
                         .text_right()
                         .child("FINISHED"),
                 )
-                .child(div().w(px(58.0)).flex_shrink_0().text_right().child("READ")),
+                .child(
+                    div()
+                        .w(th.sz(62.0))
+                        .flex_shrink_0()
+                        .text_right()
+                        .child("READ"),
+                ),
         );
         for (i, (id, br, counted, spd)) in reader_rows.iter().take(40).enumerate() {
             let lib_book = book_map.get(id.as_str()).copied();
             let id_open = id.clone();
-            let pct_text = if br.finished.is_some() {
+            let completed = br.finished.is_some() || lib_book.is_some_and(|lb| lb.marked_read);
+            let pct_text = if completed {
                 "100%".to_owned()
             } else if let Some(lb) = lib_book
                 && lb.progress > 0.0
             {
-                format!("{:.0}%", lb.progress * 100.0)
+                if lb.progress < 0.01 {
+                    "<1%".to_owned()
+                } else {
+                    format!("{:.0}%", lb.progress * 100.0)
+                }
             } else {
                 "—".to_owned()
             };
@@ -4107,15 +4274,15 @@ fn render_reading_activity_stats(
                 .id(("top-read-book", i))
                 .flex()
                 .items_center()
-                .gap(px(10.0))
-                .px(px(10.0))
-                .py(px(7.0))
+                .gap(th.sz(10.0))
+                .px(th.sz(10.0))
+                .py(th.sz(7.0))
                 .rounded(px(8.0))
                 .hover(|s| s.bg(th.hover_fill))
                 .child(
                     div()
                         .flex_1()
-                        .min_w_0()
+                        .min_w(th.sz(160.0))
                         .text_size(gpui::rems(13.0 / 16.0))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(th.text)
@@ -4124,11 +4291,13 @@ fn render_reading_activity_stats(
                 )
                 .child(
                     div()
-                        .w(px(76.0))
+                        .w(th.sz(82.0))
                         .flex_shrink_0()
+                        .overflow_hidden()
                         .text_right()
                         .text_size(gpui::rems(12.0 / 16.0))
                         .text_color(th.subtext1)
+                        .truncate()
                         .child(if counted.read_secs >= 1.0 {
                             fmt_duration(counted.read_secs)
                         } else {
@@ -4137,11 +4306,13 @@ fn render_reading_activity_stats(
                 )
                 .child(
                     div()
-                        .w(px(92.0))
+                        .w(th.sz(96.0))
                         .flex_shrink_0()
+                        .overflow_hidden()
                         .text_right()
                         .text_size(gpui::rems(12.0 / 16.0))
                         .text_color(th.subtext1)
+                        .truncate()
                         .child(if counted.read_chars > 0 {
                             fmt_int(counted.read_chars)
                         } else {
@@ -4150,26 +4321,31 @@ fn render_reading_activity_stats(
                 )
                 .child(
                     div()
-                        .w(px(76.0))
+                        .w(th.sz(76.0))
                         .flex_shrink_0()
+                        .overflow_hidden()
                         .text_right()
                         .text_size(gpui::rems(12.0 / 16.0))
                         .text_color(th.blue_ink)
+                        .truncate()
                         .child(speed_cell),
                 )
                 .child(
                     div()
-                        .w(px(88.0))
+                        .w(th.sz(96.0))
                         .flex_shrink_0()
+                        .overflow_hidden()
                         .text_right()
                         .text_size(gpui::rems(11.5 / 16.0))
                         .text_color(th.muted)
+                        .truncate()
                         .child(started_str),
                 )
                 .child(
                     div()
-                        .w(px(88.0))
+                        .w(th.sz(96.0))
                         .flex_shrink_0()
+                        .overflow_hidden()
                         .text_right()
                         .text_size(gpui::rems(11.5 / 16.0))
                         .text_color(if br.finished.is_some() {
@@ -4177,20 +4353,19 @@ fn render_reading_activity_stats(
                         } else {
                             th.muted
                         })
+                        .truncate()
                         .child(finished_str),
                 )
                 .child(
                     div()
-                        .w(px(58.0))
+                        .w(th.sz(62.0))
                         .flex_shrink_0()
+                        .overflow_hidden()
                         .text_right()
                         .text_size(gpui::rems(12.0 / 16.0))
                         .font_weight(FontWeight::MEDIUM)
-                        .text_color(if br.finished.is_some() {
-                            th.green_ink
-                        } else {
-                            th.subtext1
-                        })
+                        .text_color(if completed { th.green_ink } else { th.subtext1 })
+                        .truncate()
                         .child(pct_text),
                 );
             if lib_book.is_some() {
@@ -4213,7 +4388,12 @@ fn render_reading_activity_stats(
                     format!("BOOKS READ IN THE READER · {}", period_label.to_uppercase()),
                     th.subtext1,
                 ))
-                .child(rows),
+                .child(
+                    div()
+                        .id("stats-reader-books-scroll")
+                        .overflow_x_scroll()
+                        .child(rows),
+                ),
         );
     }
 
@@ -4370,6 +4550,7 @@ fn render_vocabulary_stats(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduA
                 .child(
                     card(th)
                         .flex_1()
+                        .min_w_0()
                         .p(px(20.0))
                         .flex()
                         .flex_col()
@@ -4385,6 +4566,7 @@ fn render_vocabulary_stats(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduA
                 .child(
                     card(th)
                         .flex_1()
+                        .min_w_0()
                         .p(px(20.0))
                         .flex()
                         .flex_col()
@@ -4406,10 +4588,11 @@ fn render_vocabulary_stats(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduA
     if !stats.widespread_unknown.is_empty() {
         let shown = stats.widespread_unknown.len().min(100);
         let rows_arc = std::sync::Arc::new(stats.widespread_unknown[..shown].to_vec());
-        let list_h = ((shown as f32) * 38.0).min(520.0);
+        let row_h = (38.0 * th.ui_scale).round();
+        let list_h = ((shown as f32) * row_h).min(520.0 * th.ui_scale);
         let th_c = *th;
         let ent = cx.entity().clone();
-        let list_el =
+        let list_el = bind_nested_uniform_list_scroll(
             gpui::uniform_list("widespread-unknown-list", shown, move |range, _win, _cx| {
                 let mut out = Vec::with_capacity(range.len());
                 for i in range {
@@ -4421,15 +4604,16 @@ fn render_vocabulary_stats(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduA
                     out.push(
                         div()
                             .w_full()
-                            .h(px(38.0))
+                            .h(px(row_h))
                             .flex()
                             .items_center()
-                            .px(px(16.0))
+                            .px(th_c.sz(16.0))
                             .border_b_1()
                             .border_color(with_alpha(th_c.hairline, 0.45))
                             .child(
                                 div()
-                                    .w(px(40.0))
+                                    .w(th_c.sz(40.0))
+                                    .flex_shrink_0()
                                     .text_size(gpui::rems(12.0 / 16.0))
                                     .text_color(th_c.muted)
                                     .child(format!("{}", i + 1)),
@@ -4437,48 +4621,61 @@ fn render_vocabulary_stats(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduA
                             .child(
                                 div()
                                     .flex_1()
+                                    .min_w_0()
                                     .text_size(gpui::rems(15.0 / 16.0))
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(th_c.text)
+                                    .truncate()
                                     .child(word.clone()),
                             )
                             .child(
                                 div()
-                                    .w(px(110.0))
+                                    .w(th_c.sz(110.0))
+                                    .flex_shrink_0()
+                                    .overflow_hidden()
                                     .text_right()
                                     .text_size(gpui::rems(12.5 / 16.0))
                                     .text_color(th_c.subtext1)
+                                    .truncate()
                                     .child(format!("{bcount} books")),
                             )
                             .child(
                                 div()
-                                    .w(px(110.0))
+                                    .w(th_c.sz(110.0))
+                                    .flex_shrink_0()
+                                    .overflow_hidden()
                                     .text_right()
                                     .text_size(gpui::rems(12.5 / 16.0))
                                     .text_color(th_c.muted)
+                                    .truncate()
                                     .child(format!("{}×", fmt_int(*occ))),
                             )
                             .child(
-                                div().w(px(90.0)).flex().justify_end().child(
-                                    button(
-                                        ("widespread-mark", i),
-                                        "+ Known",
-                                        None,
-                                        ButtonVariant::Secondary,
-                                        false,
-                                        &th_c,
-                                    )
-                                    .h(px(24.0))
-                                    .px(px(9.0))
-                                    .text_size(gpui::rems(11.5 / 16.0))
-                                    .on_click(
-                                        move |_, _, cx| {
-                                            ent_c.update(cx, |this, cx| {
-                                                this.mark_word_known(&word_mark, cx);
-                                            });
-                                        },
+                                div()
+                                    .w(th_c.sz(96.0))
+                                    .flex_shrink_0()
+                                    .flex()
+                                    .justify_end()
+                                    .child(
+                                        button(
+                                            ("widespread-mark", i),
+                                            "+ Known",
+                                            None,
+                                            ButtonVariant::Secondary,
+                                            false,
+                                            &th_c,
+                                        )
+                                        .h(th_c.sz(26.0))
+                                        .px(th_c.sz(9.0))
+                                        .text_size(gpui::rems(11.5 / 16.0))
+                                        .on_click(
+                                            move |_, _, cx| {
+                                                ent_c.update(cx, |this, cx| {
+                                                    this.mark_word_known(&word_mark, cx);
+                                                });
+                                            },
+                                        ),
                                     ),
-                                ),
                             )
                             .into_any_element(),
                     );
@@ -4486,7 +4683,9 @@ fn render_vocabulary_stats(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduA
                 out
             })
             .w_full()
-            .h(px(list_h));
+            .h(px(list_h)),
+            app.nested_list_scroll("widespread-unknown-list"),
+        );
 
         let tbl = card(th)
             .flex()
@@ -4498,8 +4697,10 @@ fn render_vocabulary_stats(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduA
                     .border_b_1()
                     .border_color(th.hairline)
                     .flex()
+                    .flex_wrap()
                     .items_center()
                     .justify_between()
+                    .gap(px(8.0))
                     .child(kicker(
                         format!("MOST WIDESPREAD UNKNOWN WORDS (TOP {shown})"),
                         th.subtext1,
@@ -4533,4 +4734,77 @@ fn parse_ymd_days(s: &str) -> Option<i32> {
     let doy = (153 * m_adj + 2) / 5 + d - 1;
     let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
     Some(era * 146_097 + doe as i32 - 719_468)
+}
+
+fn cmp_marked_read(a: &BookRow, b: &BookRow, asc: bool) -> std::cmp::Ordering {
+    let primary = a
+        .marked_read
+        .cmp(&b.marked_read)
+        .then_with(|| a.marked_read_at.cmp(&b.marked_read_at));
+    let directed = if asc { primary } else { primary.reverse() };
+    directed.then_with(|| a.title.to_lowercase().cmp(&b.title.to_lowercase()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::cmp_marked_read;
+    use crate::store::BookRow;
+    use std::path::PathBuf;
+
+    fn sample_book(title: &str, marked_read: bool, marked_read_at: Option<u64>) -> BookRow {
+        BookRow {
+            id: title.to_owned(),
+            title: title.to_owned(),
+            path: PathBuf::new(),
+            korean: false,
+            variant: String::new(),
+            format: "EPUB".to_owned(),
+            segmenter: String::new(),
+            han_total: 1000,
+            han_unique: 100,
+            words_total: 500,
+            words_unique: 100,
+            words_for_98: 90,
+            known_pct: None,
+            unique_known_pct: None,
+            unknown_words: None,
+            difficulty: None,
+            analysed: 0,
+            last_read: None,
+            read_secs: 0.0,
+            read_chars: 0,
+            finished: false,
+            marked_read,
+            marked_read_at,
+            progress: 0.0,
+            est_minutes_left: 0.0,
+        }
+    }
+
+    #[test]
+    fn marked_read_sort_groups_read_status_and_orders_timestamps() {
+        let mut books = [
+            sample_book("Unread B", false, None),
+            sample_book("Read Older", true, Some(100)),
+            sample_book("Unread A", false, None),
+            sample_book("Read Newer", true, Some(200)),
+        ];
+
+        // Descending (default first click): marked-read books first, newest marked first,
+        // then unread books A–Z.
+        books.sort_by(|a, b| cmp_marked_read(a, b, false));
+        let desc_titles: Vec<&str> = books.iter().map(|b| b.title.as_str()).collect();
+        assert_eq!(
+            desc_titles,
+            vec!["Read Newer", "Read Older", "Unread A", "Unread B"]
+        );
+
+        // Ascending (second click): unread books first A–Z, then marked-read oldest to newest.
+        books.sort_by(|a, b| cmp_marked_read(a, b, true));
+        let asc_titles: Vec<&str> = books.iter().map(|b| b.title.as_str()).collect();
+        assert_eq!(
+            asc_titles,
+            vec!["Unread A", "Unread B", "Read Older", "Read Newer"]
+        );
+    }
 }

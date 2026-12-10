@@ -2851,6 +2851,251 @@ class ReaderNativeTest {
         }
     }
 
+    @Test
+    fun zeroGoalActivityProgressDoesNotProduceNaN() {
+        // Regression test: desktop LAN sync can set daily_goal_minutes = 0, which previously caused
+        // 0f / 0f = Float.NaN in ActivityPreview -> ProgressLine -> ProgressBarRangeInfo crash.
+        assertEquals(0f, clampProgress(Float.NaN), 0f)
+        assertEquals(0f, clampProgress(Float.NEGATIVE_INFINITY), 0f)
+        assertEquals(1f, clampProgress(Float.POSITIVE_INFINITY), 0f)
+        assertEquals(0.4f, clampProgress(0.4f), 0.0001f)
+
+        val noGoalZero = dailyGoalProgress(seconds = 0, chars = 0, goalMinutes = 0, goalChars = 0)
+        assertFalse(noGoalZero.isNaN())
+        assertEquals(0f, noGoalZero, 0f)
+        assertEquals(0f, dailyGoalProgress(seconds = 600, chars = 1500, goalMinutes = 0, goalChars = 0), 0f)
+        assertEquals(0.5f, dailyGoalProgress(seconds = 0, chars = 2500, goalMinutes = 0, goalChars = 5000), 0.0001f)
+        assertEquals(0.5f, dailyGoalProgress(seconds = 750, chars = 0, goalMinutes = 25, goalChars = 0), 0.0001f)
+
+        assertFalse(dailyGoalMet(DailyReading(dayEpoch = 20_000L, seconds = 0, chars = 0), goalMinutes = 0, goalChars = 0))
+        assertFalse(dailyGoalMet(DailyReading(dayEpoch = 20_000L, seconds = 3600, chars = 10_000), goalMinutes = 0, goalChars = 0))
+        assertTrue(dailyGoalMet(DailyReading(dayEpoch = 20_000L, seconds = 0, chars = 5000), goalMinutes = 0, goalChars = 5000))
+        assertTrue(dailyGoalMet(DailyReading(dayEpoch = 20_000L, seconds = 1500, chars = 0), goalMinutes = 25, goalChars = 0))
+    }
+
+    @Test
+    fun desktopParity20261210SpokenFilterAnkiStorageStatsMascotAndChangelog() {
+        val ctx = InstrumentationRegistry.getInstrumentation().targetContext
+        val tempRoot = File(ctx.cacheDir, "parity_1210_${System.nanoTime()}").apply { mkdirs() }
+        try {
+            // 1. Target-language Read Aloud sentence filtering (skips English-only & numbers).
+            val mixedZh = File(tempRoot, "mixed_zh.txt").apply {
+                writeText("Chapter 1\n爸爸笑了，说：“一块钱。”\nWhen I was small.\n42\n小船驶进雾里。\n")
+            }
+            val zhSents = ReaderBook.open(mixedZh.absolutePath, TextEncoding.UTF8, TextLanguage.CHINESE).use { reader ->
+                chapterSpokenSentences(reader, 0u, null, null)
+            }
+            assertEquals(listOf("爸爸笑了，说：“一块钱。”", "小船驶进雾里。"), zhSents.map { it.text })
+
+            // 2. Popup Anki status & duplicate helpers.
+            assertTrue(isWordAnkiStudied(WordKnowledgeStatus.ANKI_MATURE))
+            assertTrue(isWordAnkiStudied(WordKnowledgeStatus.ANKI_YOUNG))
+            assertFalse(isWordAnkiStudied(WordKnowledgeStatus.ANKI_LEARNING))
+            assertFalse(isWordAnkiStudied(WordKnowledgeStatus.KNOWN_LISTED))
+            assertTrue(isWordInAnki(WordKnowledgeStatus.ANKI_NEW, ankiDuplicate = false))
+            assertTrue(isWordInAnki(WordKnowledgeStatus.UNKNOWN, ankiDuplicate = true))
+            assertFalse(isWordInAnki(WordKnowledgeStatus.UNKNOWN, ankiDuplicate = false))
+
+            // 3. Per-book reset stats + all-time totals in ReadingStatsStore.
+            val dbName = "parity_stats_${System.nanoTime()}.db"
+            val store = ReadingStatsStore(ctx, dbName)
+            try {
+                store.upsertSession(
+                    ReadingSessionRecord(
+                        id = "s1", bookId = "bookA", bookTitle = "A", korean = false,
+                        dayEpoch = 20_500L, seconds = 300, chars = 1200, pageTurns = 5,
+                        startedMs = 1_750_000_000_000L, endedMs = 1_750_000_300_000L,
+                    ),
+                )
+                store.upsertSession(
+                    ReadingSessionRecord(
+                        id = "s2", bookId = "bookB", bookTitle = "B", korean = false,
+                        dayEpoch = 20_501L, seconds = 600, chars = 2400, pageTurns = 9,
+                        startedMs = 1_750_086_400_000L, endedMs = 1_750_087_000_000L,
+                    ),
+                )
+                val before = store.allTimeTotals()
+                assertEquals(900, before.seconds)
+                assertEquals(3600, before.chars)
+                assertEquals(2, before.readingDays)
+
+                store.resetBookStats("bookA")
+                val after = store.allTimeTotals()
+                assertEquals(600, after.seconds)
+                assertEquals(2400, after.chars)
+                assertEquals(1, after.readingDays)
+            } finally {
+                store.close()
+                ctx.deleteDatabase(dbName)
+            }
+
+            // 4. Storage formatter, relative read age, and mascot scale steps.
+            assertEquals("0 B", formatStorageBytes(0L))
+            assertEquals("512 B", formatStorageBytes(512L))
+            assertEquals("2 KB", formatStorageBytes(2048L))
+            assertEquals("1.5 MB", formatStorageBytes((1.5 * 1024 * 1024).toLong()))
+
+            val now = 1_750_000_000_000L
+            assertEquals("today", formatRelativeReadAge(now - 3_600_000L, now))
+            assertEquals("yesterday", formatRelativeReadAge(now - 30 * 3_600_000L, now))
+            assertEquals("5d ago", formatRelativeReadAge(now - 5 * 24 * 3_600_000L, now))
+
+            assertEquals(1.0f, mascotDpPerPixel(1), 0.001f)
+            assertEquals(1.5f, mascotDpPerPixel(2), 0.001f)
+            assertEquals(3.0f, mascotDpPerPixel(5), 0.001f)
+
+            // 5. Bundled CHANGELOG.md parsing & releasesSince filtering.
+            val bundled = loadBundledChangelog(ctx)
+            assertTrue("Bundled CHANGELOG.md should parse releases", bundled.isNotEmpty())
+            assertTrue(bundled.first().sections.isNotEmpty())
+            val synthetic = parseChangelogMarkdown(
+                """
+                # Changelog
+                ## [2026.12.10.03] - 2026-12-10
+                ### Added
+                - **Feature A.** Details.
+                ## [2026.12.10.02] - 2026-12-10
+                ### Fixed
+                - Bug B.
+                ## [2026.12.10.01] - 2026-12-10
+                ### Fixed
+                - Bug C.
+                """.trimIndent(),
+            )
+            assertEquals(3, synthetic.size)
+            val delta = releasesSince(synthetic, previousVersion = "2026.12.10.01", currentVersion = "2026.12.10.03-preview")
+            assertEquals(listOf("2026.12.10.03", "2026.12.10.02"), delta.map { it.version })
+            assertTrue(releasesSince(synthetic, previousVersion = "2026.12.10.03", currentVersion = "2026.12.10.03").isEmpty())
+        } finally {
+            tempRoot.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun batchBBookAnalysisExportsVocabAndActivityParity() {
+        val ctx = InstrumentationRegistry.getInstrumentation().targetContext
+        val tempRoot = File(ctx.cacheDir, "batch_b_${System.nanoTime()}").apply { mkdirs() }
+        val isolated = object : ContextWrapper(ctx) {
+            override fun getFilesDir(): File = tempRoot
+            override fun getCacheDir(): File = File(tempRoot, "cache").apply { mkdirs() }
+        }
+        try {
+            // 1. Uncapped BookAnalysisReport, milestones, Anki breakdown, word lengths & all exports.
+            val txt = File(tempRoot, "story.txt").apply {
+                writeText("渡口起雾了。渡口亮着灯笼。渡口的小船驶进雾里。灯笼照亮河堤。\n")
+            }
+            val vocabStore = VocabularyStore(isolated)
+            var state = vocabStore.setWordKnown("渡口", korean = false, known = true)
+            state = vocabStore.setWordKnown("雾里", korean = false, known = false)
+            assertTrue("雾里" in state.markedUnknownZh)
+            state = vocabStore.restoreMarkedUnknown("雾里", korean = false)
+            assertFalse("雾里" in state.markedUnknownZh)
+
+            val snap = AnkiCardSnapshot(youngWords = listOf("灯笼"))
+            val matcher = VocabMatcher(state.toSnapshotInput(snap))
+            ReaderBook.open(txt.absolutePath, TextEncoding.UTF8, TextLanguage.CHINESE).use { reader ->
+                val session = BookAnalysisSession.build(reader, matcher, false)
+                val rep = session.report(matcher, emptyList(), 0u)
+                assertEquals(rep.uniqueWords.toInt(), rep.words.size)
+                assertEquals(rep.uniqueCharacters.toInt(), rep.characters.size)
+                assertEquals(5, rep.coverageMilestones.size)
+                assertEquals(4, rep.wordLengthCounts.size)
+                assertTrue(rep.ankiBreakdown.youngUnique >= 1u)
+
+                val wcsv = session.wordsCsv(matcher, emptyList())
+                assertTrue(wcsv.startsWith("rank,word,count,percent,cumulative_percent,status,levels\n"))
+                assertTrue(wcsv.contains("渡口"))
+                val ccsv = session.charactersCsv(matcher, emptyList())
+                assertTrue(ccsv.contains("U+"))
+                val unk = session.unknownWordsTxt(matcher, emptyList())
+                assertFalse(unk.lines().any { it == "渡口" })
+                val json = session.fullReportJson("雾渡", matcher, emptyList())
+                assertTrue(json.contains("\"coverage_milestones\""))
+                assertTrue(session.uniqueWordsText(emptyList()).contains("渡口"))
+                assertTrue(session.uniqueCharsText(matcher, emptyList()).contains("渡"))
+            }
+
+            // 2. Difficulty bands, batch names parsing, clear manual marks & clear all names.
+            assertEquals("Easy", difficultyBandForCoverage(98.5f).first)
+            assertEquals("Moderate", difficultyBandForCoverage(92.0f).first)
+            assertEquals("Very hard", difficultyBandForCoverage(72.0f).first)
+
+            val parsedNames = parseBatchNamesInput("林黛玉，贾宝玉\n薛宝钗、王熙凤,林黛玉")
+            assertEquals(listOf("林黛玉", "贾宝玉", "薛宝钗", "王熙凤"), parsedNames)
+            state = vocabStore.addNames(parsedNames, korean = false)
+            assertEquals(4, state.namesZh.size)
+            state = vocabStore.clearAllNames(korean = false)
+            assertTrue(state.namesZh.isEmpty())
+            state = vocabStore.clearManualMarks(korean = false)
+            assertTrue(state.markedKnownZh.isEmpty() && state.markedUnknownZh.isEmpty())
+
+            // 3. Activity aggregateBooksReadInReader sorting & totals.
+            val allTime = mapOf(
+                20_500L to DailyReading(
+                    dayEpoch = 20_500L, seconds = 600, chars = 2000,
+                    books = listOf(
+                        BookDayReading("b1", "Book One", 400, 1400),
+                        BookDayReading("b2", "Book Two", 200, 600),
+                    ),
+                ),
+                20_501L to DailyReading(
+                    dayEpoch = 20_501L, seconds = 500, chars = 1800,
+                    books = listOf(BookDayReading("b2", "Book Two", 500, 1800)),
+                ),
+            )
+            val agg = aggregateBooksReadInReader(allTime)
+            assertEquals(listOf("b2", "b1"), agg.map { it.bookId })
+            assertEquals(700, agg[0].seconds)
+            assertEquals(2400, agg[0].chars)
+        } finally {
+            tempRoot.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun batchCVnPolishAaNumericAndDictionaryManagerParity() {
+        // 1. Visual Novel Gaussian cloud spoiler blob layout
+        val (blobs, lines) = computeVnSpoilerBlobs(
+            text = "Fog rose softly over the ferry dock as the wooden boat returned at dusk.",
+            maxWidthPx = 420f,
+            fontSizePx = 28f,
+            lineHeightPx = 42f,
+            darkTheme = false,
+            maxLines = 3,
+        )
+        assertTrue("Expected non-empty spoiler blobs", blobs.isNotEmpty())
+        assertTrue("Expected multi-line wrapping within maxLines", lines in 2..3)
+        assertTrue("All blob alphas must be softly translucent", blobs.all { it.alpha in 0.14f..0.72f })
+        assertTrue("All blob widths must be positive", blobs.all { it.right > it.left && it.bottom > it.top })
+        assertTrue("Blank spoiler produces no blobs", computeVnSpoilerBlobs("   ", 400f, 28f, 42f, true).first.isEmpty())
+
+        // 2. Reader Aa direct numeric slider entry parsing, step snapping & clamping
+        assertEquals(22f, parseNumericSliderValue("22", 16f, 35f, 1f)!!, 0.001f)
+        assertEquals(16f, parseNumericSliderValue("8", 16f, 35f, 1f)!!, 0.001f)
+        assertEquals(35f, parseNumericSliderValue("99", 16f, 35f, 1f)!!, 0.001f)
+        assertEquals(1.85f, parseNumericSliderValue("1,84", 1.2f, 2.6f, 0.05f)!!, 0.001f)
+        assertEquals(0.50f, parseNumericSliderValue("0.51", 0f, 2.0f, 0.05f)!!, 0.001f)
+        assertEquals(600f, parseNumericSliderValue("595", 0f, 960f, 20f)!!, 0.001f)
+        assertNull(parseNumericSliderValue("abc", 16f, 35f, 1f))
+        assertNull(parseNumericSliderValue("", 16f, 35f, 1f))
+
+        // 3. Dictionary manager language grouping, global-index preservation & byte totals
+        val dicts = listOf(
+            InstalledDictionary("ko1", "KRDICT", "2026", "NIKL", "ko", true, 0, 50_000, 0, 8, bytes = 8_000_000L),
+            InstalledDictionary("zh1", "CC-CEDICT [2026-10-30]", "2026", "MDBG", "", true, 1, 120_000, 0, 12, bytes = 12_000_000L),
+            InstalledDictionary("ja1", "JMdict", "2026", "EDRDG", "ja", true, 2, 200_000, 0, 10, bytes = 25_000_000L),
+            InstalledDictionary("zh2", "MoeDict", "2025", "g0v", "zh-TW", true, 3, 160_000, 10_000, 14, bytes = 18_000_000L),
+        )
+        val grouped = groupDictionariesByLanguage(dicts)
+        assertEquals(listOf("Chinese", "Korean", "Japanese"), grouped.map { it.languageLabel })
+        val zhGroup = grouped[0]
+        assertEquals(listOf("zh1", "zh2"), zhGroup.items.map { it.dictionary.id })
+        assertEquals(listOf(1, 3), zhGroup.items.map { it.globalIndex })
+        assertEquals(30_000_000L, zhGroup.totalBytes)
+        // Moving zh2 up past zh1 uses global delta = 1 - 3 = -2
+        assertEquals(-2, zhGroup.items[0].globalIndex - zhGroup.items[1].globalIndex)
+    }
+
     private fun writeEpub(file: File) {
         val entries = mapOf(
             "META-INF/container.xml" to """<container xmlns="urn:oasis:names:tc:opendocument:xmlns:container">

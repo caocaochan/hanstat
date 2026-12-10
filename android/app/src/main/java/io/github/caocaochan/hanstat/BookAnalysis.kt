@@ -1,25 +1,30 @@
 package io.github.caocaochan.hanstat
 
 import android.content.ActivityNotFoundException
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.ui.draw.clip
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
@@ -34,6 +39,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -42,12 +48,15 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
+import io.github.caocaochan.hanstat.readerbridge.AnkiBreakdown
 import io.github.caocaochan.hanstat.readerbridge.AnalyzedGrammarRow
 import io.github.caocaochan.hanstat.readerbridge.BookAnalysisReport
 import io.github.caocaochan.hanstat.readerbridge.BookAnalysisSession
+import io.github.caocaochan.hanstat.readerbridge.CoverageMilestone
 import io.github.caocaochan.hanstat.readerbridge.ReadingWordRow
 import io.github.caocaochan.hanstat.readerbridge.SuggestedWord
 import io.github.caocaochan.hanstat.readerbridge.WordKnowledgeStatus
@@ -83,6 +92,34 @@ internal val PreviewWords = listOf(
 
 private enum class AnalysisTab(val title: String) {
     Overview("Overview"), Characters("Characters"), Words("Words"), Sections("Sections"), Names("Names"), Grammar("Grammar"), FromReading("From reading"), Notes("Notes"),
+}
+
+private enum class AnalysisWordFilter(val label: String) {
+    All("All"),
+    Unknown("Unknown"),
+    Known("Known"),
+    AnkiMature("Mature"),
+    AnkiYoung("Young"),
+    AnkiLearning("Learning"),
+    AnkiNew("New"),
+}
+
+private enum class AnalysisExportKind(val label: String, val mime: String, val ext: String) {
+    StudyTsv("Study list (.tsv)", "text/tab-separated-values", "study.tsv"),
+    WordsCsv("Words (.csv)", "text/csv", "words.csv"),
+    CharsCsv("Characters (.csv)", "text/csv", "characters.csv"),
+    UnknownTxt("Unknown words (.txt)", "text/plain", "unknown.txt"),
+    ReportJson("Full report (.json)", "application/json", "report.json"),
+    EpubCopy("EPUB copy (.epub)", "application/epub+zip", "epub"),
+}
+
+internal fun difficultyBandForCoverage(coveragePercent: Float): Pair<String, Int> = when {
+    coveragePercent >= 98f -> "Easy" to 0
+    coveragePercent >= 95f -> "Comfortable" to 1
+    coveragePercent >= 90f -> "Moderate" to 2
+    coveragePercent >= 85f -> "Challenging" to 3
+    coveragePercent >= 80f -> "Hard" to 4
+    else -> "Very hard" to 5
 }
 
 private data class SectionCount(val index: Int, val title: String, val characters: Int)
@@ -128,9 +165,13 @@ private fun RealBookAnalysisScreen(
 
     var tab by rememberSaveable { mutableStateOf(AnalysisTab.Overview) }
     var query by rememberSaveable { mutableStateOf("") }
+    var wordFilter by rememberSaveable { mutableStateOf(AnalysisWordFilter.All) }
     var excluded by rememberSaveable { mutableStateOf(intArrayOf()) }
     var optionsOpen by rememberSaveable { mutableStateOf(false) }
+    var exportOpen by rememberSaveable { mutableStateOf(false) }
+    var pendingExport by remember { mutableStateOf<AnalysisExportKind?>(null) }
     var override by rememberSaveable { mutableStateOf<BookLanguage?>(null) }
+    var reanalyzeNonce by remember { mutableIntStateOf(0) }
     var exportStatus by rememberSaveable { mutableStateOf<String?>(null) }
     var exportFailed by rememberSaveable { mutableStateOf(false) }
 
@@ -141,7 +182,7 @@ private fun RealBookAnalysisScreen(
     val kiwiReady = kiwiState == LtpModelState.Ready
     // Names and word lists change the cut; known marks don't.
     val segmentationDigest = remember(vocabVersion) { offlineLibrary.currentVocabMatcher()?.segmentationDigest() }
-    val session by produceState<BookAnalysisSession?>(null, imported.positionKey, koreanOverride, ltpReady, kiwiReady, segmentationDigest) {
+    val session by produceState<BookAnalysisSession?>(null, imported.positionKey, koreanOverride, ltpReady, kiwiReady, segmentationDigest, reanalyzeNonce) {
         value = offlineLibrary.openBookAnalysis(imported, koreanOverride)
     }
     // Word discovery: seconds on a novel, so separate from the report.
@@ -172,31 +213,54 @@ private fun RealBookAnalysisScreen(
             null
         } else {
             withContext(Dispatchers.Default) {
-                activeSession.report(matcher, excluded.map(Int::toUInt), 600u)
+                activeSession.report(matcher, excluded.map(Int::toUInt), 0u)
             }
         }
     }
+    val languageTotals by produceState<LanguageReadingTotals?>(null, report?.korean, offlineLibrary.statsVersion) {
+        val isKo = report?.korean ?: return@produceState
+        value = offlineLibrary.loadLanguageTotals(isKo)
+    }
 
     val exportLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.CreateDocument("text/tab-separated-values"),
+        ActivityResultContracts.CreateDocument("*/*"),
     ) { uri: Uri? ->
+        val kind = pendingExport
+        pendingExport = null
         val activeSession = session ?: return@rememberLauncherForActivityResult
         val matcher = offlineLibrary.currentVocabMatcher() ?: return@rememberLauncherForActivityResult
-        if (uri == null) return@rememberLauncherForActivityResult
+        if (uri == null || kind == null) return@rememberLauncherForActivityResult
         scope.launch {
             val result = withContext(Dispatchers.IO) {
                 runCatching {
-                    val tsv = activeSession.studyListTsv(matcher, excluded.map(Int::toUInt))
-                    context.contentResolver.openOutputStream(uri)?.use { out ->
-                        out.write(tsv.toByteArray(Charsets.UTF_8))
-                    } ?: throw IOException("Could not write to the selected file.")
-                    tsv.lineSequence().count() - 1
+                    val excl = excluded.map(Int::toUInt)
+                    if (kind == AnalysisExportKind.EpubCopy) {
+                        imported.document.inputStream().use { input ->
+                            context.contentResolver.openOutputStream(uri)?.use { out ->
+                                input.copyTo(out)
+                            } ?: throw IOException("Could not write to the selected file.")
+                        }
+                        "Exported EPUB copy."
+                    } else {
+                        val content = when (kind) {
+                            AnalysisExportKind.StudyTsv -> activeSession.studyListTsv(matcher, excl)
+                            AnalysisExportKind.WordsCsv -> activeSession.wordsCsv(matcher, excl)
+                            AnalysisExportKind.CharsCsv -> activeSession.charactersCsv(matcher, excl)
+                            AnalysisExportKind.UnknownTxt -> activeSession.unknownWordsTxt(matcher, excl)
+                            AnalysisExportKind.ReportJson -> activeSession.fullReportJson(book.title, matcher, excl)
+                            AnalysisExportKind.EpubCopy -> ""
+                        }
+                        context.contentResolver.openOutputStream(uri)?.use { out ->
+                            out.write(content.toByteArray(Charsets.UTF_8))
+                        } ?: throw IOException("Could not write to the selected file.")
+                        "Exported ${kind.label}."
+                    }
                 }
             }
             result.fold(
-                onSuccess = { count ->
+                onSuccess = { msg ->
                     exportFailed = false
-                    exportStatus = "Exported ${count.coerceAtLeast(0)} unknown words."
+                    exportStatus = msg
                 },
                 onFailure = { err ->
                     exportFailed = true
@@ -206,8 +270,72 @@ private fun RealBookAnalysisScreen(
         }
     }
 
+    fun launchExport(kind: AnalysisExportKind) {
+        exportOpen = false
+        exportStatus = null
+        pendingExport = kind
+        val stem = book.title.replace(Regex("""[\\/:*?"<>|]"""), "_").take(36).ifBlank { "book" }
+        val fileName = if (kind == AnalysisExportKind.EpubCopy) "$stem.epub" else "$stem-${kind.ext}"
+        try {
+            exportLauncher.launch(fileName)
+        } catch (_: ActivityNotFoundException) {
+            pendingExport = null
+            exportFailed = true
+            exportStatus = "No Android file picker is available."
+        }
+    }
+
     val term = query.trim()
     val current = report
+    val indexedChars = remember(current?.characters, current?.totalCharacters) {
+        val rep = current ?: return@remember emptyList<QuadCharRow>()
+        val totalChars = rep.totalCharacters.toDouble().coerceAtLeast(1.0)
+        var cum = 0L
+        rep.characters.mapIndexed { idx, row ->
+            cum += row.count.toLong()
+            QuadCharRow(
+                rank = idx + 1,
+                char = row.character,
+                count = row.count.toInt(),
+                pct = (row.count.toDouble() / totalChars) * 100.0,
+                cumPct = (cum.toDouble() / totalChars) * 100.0,
+            )
+        }
+    }
+    val filteredChars = remember(indexedChars, term) {
+        if (term.isEmpty()) indexedChars else indexedChars.filter { it.char.contains(term) }
+    }
+    val indexedWords = remember(current?.words, current?.totalWords) {
+        val rep = current ?: return@remember emptyList<IndexedWordRow>()
+        val totalW = rep.totalWords.toDouble().coerceAtLeast(1.0)
+        var cum = 0L
+        rep.words.mapIndexed { idx, row ->
+            cum += row.count.toLong()
+            IndexedWordRow(
+                rank = idx + 1,
+                row = row,
+                pct = (row.count.toDouble() / totalW) * 100.0,
+                cumPct = (cum.toDouble() / totalW) * 100.0,
+            )
+        }
+    }
+    val filteredWords = remember(indexedWords, term, wordFilter) {
+        indexedWords.filter { entry ->
+            val st = entry.row.status
+            val statusOk = when (wordFilter) {
+                AnalysisWordFilter.All -> true
+                AnalysisWordFilter.Unknown -> st == WordKnowledgeStatus.UNKNOWN || st == WordKnowledgeStatus.ANKI_NEW || st == WordKnowledgeStatus.ANKI_LEARNING
+                AnalysisWordFilter.Known -> st == WordKnowledgeStatus.KNOWN_LISTED || st == WordKnowledgeStatus.ANKI_YOUNG || st == WordKnowledgeStatus.ANKI_MATURE
+                AnalysisWordFilter.AnkiMature -> st == WordKnowledgeStatus.ANKI_MATURE
+                AnalysisWordFilter.AnkiYoung -> st == WordKnowledgeStatus.ANKI_YOUNG
+                AnalysisWordFilter.AnkiLearning -> st == WordKnowledgeStatus.ANKI_LEARNING
+                AnalysisWordFilter.AnkiNew -> st == WordKnowledgeStatus.ANKI_NEW
+            }
+            statusOk && (term.isEmpty() ||
+                entry.row.word.contains(term) ||
+                entry.row.badges.any { b -> b.contains(term, ignoreCase = true) })
+        }
+    }
 
     LazyColumn(
         Modifier.fillMaxSize(),
@@ -258,27 +386,66 @@ private fun RealBookAnalysisScreen(
                     }
                 }
                 item {
+                    val totalW = current.totalWords.toInt()
+                    val knownOcc = current.knownWordOccurrences.toInt()
+                    val covPct = if (totalW > 0) (knownOcc.toFloat() / totalW) * 100f else 0f
+                    val (bandLabel, bandIdx) = difficultyBandForCoverage(covPct)
+                    val bandColor = when (bandIdx) {
+                        0 -> p.green
+                        1 -> p.teal
+                        2 -> p.accent
+                        3 -> p.yellow
+                        4 -> p.peach
+                        else -> p.red
+                    }
                     val langLabel = if (isKorean) "Korean" else book.language.label
-                    Text("${book.format} · $langLabel · ${current.includedSections} of ${current.sections.size} sections", color = p.muted)
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(
+                            "${book.format} · $langLabel · ${current.includedSections} of ${current.sections.size} sections",
+                            Modifier.weight(1f),
+                            color = p.muted,
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                        Box(
+                            Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(bandColor.copy(alpha = 0.16f))
+                                .border(1.dp, bandColor.copy(alpha = 0.4f), RoundedCornerShape(8.dp))
+                                .padding(horizontal = 8.dp, vertical = 3.dp),
+                        ) {
+                            Text(bandLabel, style = MaterialTheme.typography.labelSmall, color = bandColor)
+                        }
+                    }
                 }
                 item {
+                    val ts = offlineLibrary.trackerSettings
+                    val manualCpm = ts.manualCpm(isKorean)
+                    val measuredCpm = languageTotals?.measuredCpm30d ?: languageTotals?.speedCpm(ts.speedAudio)
+                    val cpm = (manualCpm.takeIf { it > 0 } ?: measuredCpm ?: if (isKorean) 250 else 200).coerceAtLeast(30)
+                    val estSeconds = ((current.totalCharacters.toDouble() / cpm.toDouble()) * 60.0).roundToInt()
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                         Metric(formatCount(current.totalCharacters.toInt()), "Characters", Modifier.weight(1f))
                         Metric(formatCount(current.uniqueCharacters.toInt()), "Unique chars", Modifier.weight(1f))
+                        Metric(formatReadingDuration(estSeconds), "~at $cpm/m", Modifier.weight(1f))
                     }
                 }
                 item {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                         Metric(formatCount(current.totalWords.toInt()), "Total words", Modifier.weight(1f))
                         Metric(formatCount(current.uniqueWords.toInt()), "Unique words", Modifier.weight(1f))
+                        Metric(formatCount(current.knownUniqueWords.toInt()), "Known unique", Modifier.weight(1f), p.tealText)
                     }
                 }
                 item {
                     val totalW = current.totalWords.toInt()
                     val knownOcc = current.knownWordOccurrences.toInt()
                     val fraction = if (totalW > 0) knownOcc.toFloat() / totalW else 0f
-                    val pct = (fraction * 100f).roundToInt()
-                    Text("$pct% word coverage (${formatCount(knownOcc)} of ${formatCount(totalW)} occurrences known)", style = MaterialTheme.typography.titleSmall)
+                    val pctText = "%.1f%%".format(fraction * 100f)
+                    Text("$pctText word coverage (${formatCount(knownOcc)} of ${formatCount(totalW)} occurrences known)", style = MaterialTheme.typography.titleSmall)
                     Text(
                         "${formatCount(current.knownUniqueWords.toInt())} of ${formatCount(current.uniqueWords.toInt())} unique words known",
                         color = p.muted,
@@ -286,16 +453,21 @@ private fun RealBookAnalysisScreen(
                     )
                     ProgressLine(fraction, p.teal, Modifier.fillMaxWidth().padding(top = 8.dp))
                 }
-                item { ActionRow("Review words") { tab = AnalysisTab.Words } }
+                if (current.coverageMilestones.isNotEmpty()) {
+                    item { CoverageMilestonesCard(current.coverageMilestones) }
+                }
+                val ankiTotal = current.ankiBreakdown.matureUnique + current.ankiBreakdown.youngUnique +
+                    current.ankiBreakdown.learningUnique + current.ankiBreakdown.newUnique
+                if (ankiTotal > 0u) {
+                    item { AnkiBreakdownCard(current.ankiBreakdown) }
+                }
+                if (current.wordLengthCounts.sum() > 0u) {
+                    item { WordLengthCard(current.wordLengthCounts, current.uniqueWords) }
+                }
+                item { ActionRow("Review words", "${formatCount(current.words.size)} unique words") { tab = AnalysisTab.Words } }
                 item {
-                    ActionRow("Export unknown study list (.tsv)", glyph = Glyph.Export) {
-                        exportStatus = null
-                        try {
-                            exportLauncher.launch("${book.title.take(32).ifBlank { "book" }}-study.tsv")
-                        } catch (_: ActivityNotFoundException) {
-                            exportFailed = true
-                            exportStatus = "No Android file picker is available."
-                        }
+                    ActionRow("Export…", "CSV, TSV, TXT, JSON, EPUB copy & clipboard", Glyph.Export) {
+                        exportOpen = true
                     }
                 }
                 exportStatus?.let { msg ->
@@ -304,28 +476,62 @@ private fun RealBookAnalysisScreen(
             }
 
             AnalysisTab.Characters -> {
-                item { AnalysisSearch("Search characters", query, { query = it }) }
-                val matches = if (term.isEmpty()) current.characters else current.characters.filter { it.character.contains(term) }
+                val matches = filteredChars
+                item { AnalysisSearch("Search ${formatCount(indexedChars.size)} characters", query, { query = it }) }
+                item {
+                    Text(
+                        "${formatCount(matches.size)} character${if (matches.size == 1) "" else "s"}",
+                        color = p.muted,
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
                 if (matches.isEmpty()) item { Text("No matching characters", color = p.muted) }
-                items(matches, key = { it.character }) { row ->
-                    AnalysisCountRow(row.character, formatCount(row.count.toInt()))
+                items(matches, key = { it.char }) { row ->
+                    val cp = row.char.codePointAt(0)
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Text(row.char, style = MaterialTheme.typography.titleMedium)
+                                Text("U+%04X".format(cp), color = p.muted, style = MaterialTheme.typography.labelSmall)
+                            }
+                            Text(
+                                "#${row.rank} · ${"%.2f%%".format(row.pct)} · cum ${"%.1f%%".format(row.cumPct)}",
+                                color = p.muted,
+                                style = MaterialTheme.typography.bodySmall,
+                            )
+                        }
+                        Text("${formatCount(row.count)}×", style = MaterialTheme.typography.labelLarge, color = p.accentText)
+                    }
+                    HorizontalDivider(color = p.border)
                 }
             }
 
             AnalysisTab.Words -> {
-                item { AnalysisSearch("Search words", query, { query = it }) }
-                val matches = if (term.isEmpty()) {
-                    current.words
-                } else {
-                    current.words.filter { it.word.contains(term) || it.badges.any { b -> b.contains(term, ignoreCase = true) } }
+                val matches = filteredWords
+                item { AnalysisSearch("Search ${formatCount(indexedWords.size)} words", query, { query = it }) }
+                item {
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        AnalysisWordFilter.entries.forEach { option ->
+                            FilterChip(wordFilter == option, { wordFilter = option }, { Text(option.label, maxLines = 1) })
+                        }
+                    }
+                }
+                item {
+                    Text(
+                        "${formatCount(matches.size)} word${if (matches.size == 1) "" else "s"}",
+                        color = p.muted,
+                        style = MaterialTheme.typography.bodySmall,
+                    )
                 }
                 if (matches.isEmpty()) item { Text("No matching words", color = p.muted) }
-                items(matches, key = { it.word }) { row ->
+                items(matches, key = { it.row.word }) { entry ->
+                    val row = entry.row
                     val isKnown = row.status == WordKnowledgeStatus.KNOWN_LISTED ||
                         row.status == WordKnowledgeStatus.ANKI_YOUNG ||
                         row.status == WordKnowledgeStatus.ANKI_MATURE
                     val subtitle = buildList {
-                        add("${formatCount(row.count.toInt())}×")
+                        add("#${entry.rank}")
+                        add("${formatCount(row.count.toInt())}× (${"%.2f%%".format(entry.pct)} · cum ${"%.1f%%".format(entry.cumPct)})")
                         addAll(row.badges)
                         when (row.status) {
                             WordKnowledgeStatus.ANKI_MATURE -> add("Anki Mature")
@@ -339,6 +545,11 @@ private fun RealBookAnalysisScreen(
                         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                             Text(row.word, style = MaterialTheme.typography.titleMedium)
                             Text(subtitle, color = p.muted, style = MaterialTheme.typography.bodySmall)
+                        }
+                        if (!isKnown && row.word !in activeNames) {
+                            TextButton(onClick = { offlineLibrary.addNames(listOf(row.word), isKorean) }) {
+                                Text("+ Name")
+                            }
                         }
                         TextButton(onClick = { offlineLibrary.setWordKnown(row.word, isKorean, !isKnown) }) {
                             Text(if (isKnown) "✓ Known" else "Mark known")
@@ -525,6 +736,179 @@ private fun RealBookAnalysisScreen(
                     color = p.muted,
                     style = MaterialTheme.typography.bodySmall,
                 )
+                HorizontalDivider(color = p.border.copy(alpha = 0.6f))
+                OutlinedButton(
+                    onClick = {
+                        optionsOpen = false
+                        scope.launch {
+                            offlineLibrary.reanalyzeBook(imported)
+                            reanalyzeNonce++
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                ) { Text("Re-analyse this book") }
+            }
+        }
+    }
+
+    if (exportOpen) {
+        ModalBottomSheet(onDismissRequest = { exportOpen = false }) {
+            Column(
+                Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(start = 22.dp, end = 22.dp, bottom = 26.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                SectionHeading("Export book analysis", "Close") { exportOpen = false }
+                ActionRow("Unknown study list (.tsv)", "Frequency-ranked unknown words for Anki or study", Glyph.Export) {
+                    launchExport(AnalysisExportKind.StudyTsv)
+                }
+                ActionRow("Words (.csv)", "All words with rank, count, %, cumulative %, status, levels", Glyph.Export) {
+                    launchExport(AnalysisExportKind.WordsCsv)
+                }
+                ActionRow("Characters (.csv)", "All characters with Unicode codepoint, count, %, cumulative %", Glyph.Export) {
+                    launchExport(AnalysisExportKind.CharsCsv)
+                }
+                ActionRow("Unknown words (.txt)", "One unknown word per line in frequency order", Glyph.Export) {
+                    launchExport(AnalysisExportKind.UnknownTxt)
+                }
+                ActionRow("Full report (.json)", "Complete structured analysis report", Glyph.Export) {
+                    launchExport(AnalysisExportKind.ReportJson)
+                }
+                if (imported.format == ImportFormat.EPUB) {
+                    ActionRow("EPUB file (.epub)", "Save a clean copy of the book's EPUB", Glyph.Export) {
+                        launchExport(AnalysisExportKind.EpubCopy)
+                    }
+                }
+                HorizontalDivider(color = p.border.copy(alpha = 0.6f))
+                ActionRow("Copy unique words", "Copy all unique words in frequency order", Glyph.Copy) {
+                    exportOpen = false
+                    val activeSession = session ?: return@ActionRow
+                    scope.launch {
+                        val text = withContext(Dispatchers.Default) {
+                            activeSession.uniqueWordsText(excluded.map(Int::toUInt))
+                        }
+                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                        cm?.setPrimaryClip(ClipData.newPlainText("Unique words", text))
+                        exportFailed = false
+                        exportStatus = "Copied ${formatCount(text.lineSequence().count { it.isNotEmpty() })} unique words."
+                    }
+                }
+                ActionRow("Copy unique characters", "Copy all unique characters in frequency order", Glyph.Copy) {
+                    exportOpen = false
+                    val activeSession = session ?: return@ActionRow
+                    val matcher = offlineLibrary.currentVocabMatcher() ?: return@ActionRow
+                    scope.launch {
+                        val text = withContext(Dispatchers.Default) {
+                            activeSession.uniqueCharsText(matcher, excluded.map(Int::toUInt))
+                        }
+                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                        cm?.setPrimaryClip(ClipData.newPlainText("Unique characters", text))
+                        exportFailed = false
+                        exportStatus = "Copied ${formatCount(text.length)} unique characters."
+                    }
+                }
+            }
+        }
+    }
+}
+
+private data class QuadCharRow(val rank: Int, val char: String, val count: Int, val pct: Double, val cumPct: Double)
+private data class IndexedWordRow(val rank: Int, val row: io.github.caocaochan.hanstat.readerbridge.AnalyzedWordRow, val pct: Double, val cumPct: Double)
+
+@Composable
+private fun CoverageMilestonesCard(milestones: List<CoverageMilestone>) {
+    val p = LocalYedu.current
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .background(p.mantle)
+            .border(1.dp, p.border.copy(alpha = 0.65f), RoundedCornerShape(14.dp))
+            .padding(14.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Text("Coverage milestones", style = MaterialTheme.typography.titleSmall)
+        Text("Most frequent unknown words needed to reach each target", color = p.muted, style = MaterialTheme.typography.bodySmall)
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            milestones.forEach { m ->
+                Column(
+                    Modifier
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(p.surface)
+                        .padding(horizontal = 10.dp, vertical = 7.dp),
+                ) {
+                    Text("${m.targetPercent}%", style = MaterialTheme.typography.labelLarge, color = p.accentText)
+                    Text(
+                        if (m.alreadyReached) "✓ Reached" else "+${formatCount(m.wordsNeeded.toInt())}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (m.alreadyReached) p.green else p.text,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AnkiBreakdownCard(anki: AnkiBreakdown) {
+    val p = LocalYedu.current
+    val total = (anki.matureUnique + anki.youngUnique + anki.learningUnique + anki.newUnique + anki.unseenUnique).toFloat().coerceAtLeast(1f)
+    val segments = listOf(
+        Triple("Mature", anki.matureUnique.toInt(), p.green),
+        Triple("Young", anki.youngUnique.toInt(), p.teal),
+        Triple("Learning", anki.learningUnique.toInt(), p.yellow),
+        Triple("New", anki.newUnique.toInt(), p.accent),
+        Triple("Other", anki.unseenUnique.toInt(), p.border),
+    )
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .background(p.mantle)
+            .border(1.dp, p.border.copy(alpha = 0.65f), RoundedCornerShape(14.dp))
+            .padding(14.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Text("Anki status breakdown", style = MaterialTheme.typography.titleSmall)
+        Row(Modifier.fillMaxWidth().height(8.dp).clip(RoundedCornerShape(4.dp))) {
+            segments.forEach { (_, count, color) ->
+                if (count > 0) {
+                    Box(Modifier.weight(count / total).height(8.dp).background(color))
+                }
+            }
+        }
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            segments.filter { it.second > 0 }.forEach { (label, count, color) ->
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                    Box(Modifier.clip(RoundedCornerShape(3.dp)).background(color).height(8.dp).padding(horizontal = 4.dp))
+                    Text("$label ${formatCount(count)}", style = MaterialTheme.typography.labelSmall, color = p.muted)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun WordLengthCard(counts: List<UInt>, uniqueWords: UInt) {
+    val p = LocalYedu.current
+    val labels = listOf("1-char", "2-char", "3-char", "4+ chars")
+    val total = uniqueWords.toFloat().coerceAtLeast(1f)
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .background(p.mantle)
+            .border(1.dp, p.border.copy(alpha = 0.65f), RoundedCornerShape(14.dp))
+            .padding(14.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Text("Word length distribution", style = MaterialTheme.typography.titleSmall)
+        labels.forEachIndexed { idx, label ->
+            val n = counts.getOrNull(idx)?.toInt() ?: 0
+            val frac = (n / total).coerceIn(0f, 1f)
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(label, Modifier.padding(end = 2.dp), style = MaterialTheme.typography.labelSmall, color = p.muted)
+                ProgressLine(frac, p.accent, Modifier.weight(1f))
+                Text("${formatCount(n)} (${(frac * 100f).roundToInt()}%)", style = MaterialTheme.typography.labelSmall, color = p.muted)
             }
         }
     }

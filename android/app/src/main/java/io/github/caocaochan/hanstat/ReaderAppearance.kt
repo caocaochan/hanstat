@@ -3,6 +3,7 @@ package io.github.caocaochan.hanstat
 import android.content.Context
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -17,10 +18,13 @@ import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderState
 import androidx.compose.material3.Switch
@@ -36,6 +40,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.lerp
@@ -858,7 +863,17 @@ internal fun ReadingAppearancePanel(
     SectionHeading(title)
     var showFineLayout by rememberSaveable { mutableStateOf(false) }
     val size = remember(layout.fontSize) { SliderState(layout.fontSize, steps = 18, trackRange = 16f..35f) }
-    Text("Text size · ${size.value.toInt()}", style = MaterialTheme.typography.labelLarge)
+    NumericSliderHeader(
+        label = "Text size",
+        displayValue = "${size.value.toInt()}",
+        initialInput = "${size.value.toInt()}",
+        rangeHint = "16–35 sp",
+        min = 16f,
+        max = 35f,
+        step = 1f,
+        allowDecimal = false,
+        onCommit = { onLayout(layout.copy(fontSize = it)) },
+    )
     Slider(
         state = size,
         onValueChange = { size.value = it },
@@ -925,7 +940,21 @@ internal fun ReadingAppearancePanel(
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             var lineDraft by remember(layout.effectiveLineSpacing) { mutableStateOf(layout.effectiveLineSpacing) }
-            Text("Line spacing · ${"%.2f".format(lineDraft)}×", style = MaterialTheme.typography.labelMedium)
+            NumericSliderHeader(
+                label = "Line spacing",
+                displayValue = "${"%.2f".format(lineDraft)}×",
+                initialInput = "%.2f".format(lineDraft),
+                rangeHint = "1.20–2.60×",
+                min = 1.2f,
+                max = 2.6f,
+                step = 0.05f,
+                allowDecimal = true,
+                small = true,
+                onCommit = {
+                    lineDraft = it
+                    onLayout(layout.copy(lineSpacing = it))
+                },
+            )
             Slider(
                 value = lineDraft,
                 onValueChange = { lineDraft = (kotlin.math.round(it * 20f) / 20f).coerceIn(1.2f, 2.6f) },
@@ -942,7 +971,21 @@ internal fun ReadingAppearancePanel(
             )
             if (!layout.bookDefaultParagraphSpacing) {
                 var paraDraft by remember(layout.effectiveParagraphSpacing) { mutableStateOf(layout.effectiveParagraphSpacing) }
-                Text("Paragraph spacing · ${"%.2f".format(paraDraft)} em", style = MaterialTheme.typography.labelMedium)
+                NumericSliderHeader(
+                    label = "Paragraph spacing",
+                    displayValue = "${"%.2f".format(paraDraft)} em",
+                    initialInput = "%.2f".format(paraDraft),
+                    rangeHint = "0.00–2.00 em",
+                    min = 0f,
+                    max = 2.0f,
+                    step = 0.05f,
+                    allowDecimal = true,
+                    small = true,
+                    onCommit = {
+                        paraDraft = it
+                        onLayout(layout.copy(paragraphSpacing = it))
+                    },
+                )
                 Slider(
                     value = paraDraft,
                     onValueChange = { paraDraft = (kotlin.math.round(it * 20f) / 20f).coerceIn(0f, 2.0f) },
@@ -952,7 +995,21 @@ internal fun ReadingAppearancePanel(
             }
 
             var mhDraft by remember(layout.effectiveMarginH) { mutableStateOf(layout.effectiveMarginH.toFloat()) }
-            Text("Side margins · ${mhDraft.toInt()} dp", style = MaterialTheme.typography.labelMedium)
+            NumericSliderHeader(
+                label = "Side margins",
+                displayValue = "${mhDraft.toInt()} dp",
+                initialInput = "${mhDraft.toInt()}",
+                rangeHint = "4–64 dp",
+                min = 4f,
+                max = 64f,
+                step = 1f,
+                allowDecimal = false,
+                small = true,
+                onCommit = {
+                    mhDraft = it
+                    onLayout(layout.copy(marginH = it.toInt()))
+                },
+            )
             Slider(
                 value = mhDraft,
                 onValueChange = { mhDraft = kotlin.math.round(it).coerceIn(4f, 64f) },
@@ -961,7 +1018,21 @@ internal fun ReadingAppearancePanel(
             )
 
             var mvDraft by remember(layout.effectiveMarginV) { mutableStateOf(layout.effectiveMarginV.toFloat()) }
-            Text("Top & bottom margins · ${mvDraft.toInt()} dp", style = MaterialTheme.typography.labelMedium)
+            NumericSliderHeader(
+                label = "Top & bottom margins",
+                displayValue = "${mvDraft.toInt()} dp",
+                initialInput = "${mvDraft.toInt()}",
+                rangeHint = "4–48 dp",
+                min = 4f,
+                max = 48f,
+                step = 1f,
+                allowDecimal = false,
+                small = true,
+                onCommit = {
+                    mvDraft = it
+                    onLayout(layout.copy(marginV = it.toInt()))
+                },
+            )
             Slider(
                 value = mvDraft,
                 onValueChange = { mvDraft = kotlin.math.round(it).coerceIn(4f, 48f) },
@@ -972,8 +1043,23 @@ internal fun ReadingAppearancePanel(
             var maxWDraft by remember(layout.effectiveMaxLineWidthDp) {
                 mutableStateOf(if (layout.effectiveMaxLineWidthDp == 0) 320f else layout.effectiveMaxLineWidthDp.toFloat())
             }
-            val maxWLabel = if (maxWDraft <= 340f) "Auto (screen width)" else "${maxWDraft.toInt()} dp"
-            Text("Maximum line width · $maxWLabel", style = MaterialTheme.typography.labelMedium)
+            val maxWLabel = if (maxWDraft <= 340f) "Auto" else "${maxWDraft.toInt()} dp"
+            NumericSliderHeader(
+                label = "Maximum line width",
+                displayValue = maxWLabel,
+                initialInput = if (maxWDraft <= 340f) "0" else "${maxWDraft.toInt()}",
+                rangeHint = "0 for Auto, or 360–960 dp",
+                min = 0f,
+                max = 960f,
+                step = 20f,
+                allowDecimal = false,
+                small = true,
+                onCommit = { raw ->
+                    val snapped = if (raw <= 340f) 0 else raw.toInt().coerceIn(360, 960)
+                    maxWDraft = if (snapped == 0) 320f else snapped.toFloat()
+                    onLayout(layout.copy(maxLineWidthDp = snapped))
+                },
+            )
             Slider(
                 value = maxWDraft,
                 onValueChange = { maxWDraft = (kotlin.math.round(it / 20f) * 20f).coerceIn(320f, 960f) },
@@ -1293,5 +1379,114 @@ private fun ReaderSwitch(label: String, checked: Boolean, onChange: (Boolean) ->
     ) {
         Text(label, Modifier.weight(1f), color = if (enabled) p.text else p.muted)
         Switch(checked, onCheckedChange = null, enabled = enabled)
+    }
+}
+
+/**
+ * Parse a direct numeric input for a slider, accepting decimal comma or period,
+ * clamping to `[min, max]`, and snapping to `step` when `step > 0`.
+ */
+internal fun parseNumericSliderValue(raw: String, min: Float, max: Float, step: Float = 0f): Float? {
+    val cleaned = raw.trim().replace(',', '.')
+    val parsed = cleaned.toFloatOrNull() ?: return null
+    if (!parsed.isFinite()) return null
+    val clamped = parsed.coerceIn(min, max)
+    return if (step > 0f) {
+        (kotlin.math.round((clamped - min) / step) * step + min).coerceIn(min, max)
+    } else {
+        clamped
+    }
+}
+
+@Composable
+internal fun NumericSliderHeader(
+    label: String,
+    displayValue: String,
+    initialInput: String,
+    rangeHint: String,
+    min: Float,
+    max: Float,
+    step: Float,
+    allowDecimal: Boolean,
+    small: Boolean = false,
+    onCommit: (Float) -> Unit,
+) {
+    val p = LocalYedu.current
+    var editing by rememberSaveable(label) { mutableStateOf(false) }
+    var draft by rememberSaveable(label) { mutableStateOf(initialInput) }
+    var invalid by remember(label) { mutableStateOf(false) }
+    val pillShape = RoundedCornerShape(8.dp)
+
+    Row(
+        Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            label,
+            style = if (small) MaterialTheme.typography.labelMedium else MaterialTheme.typography.labelLarge,
+            color = p.text,
+            modifier = Modifier.weight(1f),
+        )
+        Box(
+            Modifier
+                .clip(pillShape)
+                .background(p.mantle)
+                .border(1.dp, p.border.copy(alpha = 0.8f), pillShape)
+                .clickable(role = Role.Button) {
+                    draft = initialInput
+                    invalid = false
+                    editing = true
+                }
+                .padding(horizontal = 10.dp, vertical = 4.dp),
+        ) {
+            Text(
+                displayValue,
+                style = MaterialTheme.typography.labelMedium,
+                color = p.accentText,
+            )
+        }
+    }
+
+    if (editing) {
+        AlertDialog(
+            onDismissRequest = { editing = false },
+            title = { Text(label) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = draft,
+                        onValueChange = {
+                            draft = it
+                            invalid = false
+                        },
+                        singleLine = true,
+                        label = { Text("Value ($rangeHint)") },
+                        isError = invalid,
+                        keyboardOptions = KeyboardOptions(
+                            keyboardType = if (allowDecimal) KeyboardType.Decimal else KeyboardType.Number,
+                        ),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    if (invalid) {
+                        Text("Enter a number ($rangeHint).", color = p.red, style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    val parsed = parseNumericSliderValue(draft, min, max, step)
+                    if (parsed == null) {
+                        invalid = true
+                    } else {
+                        editing = false
+                        onCommit(parsed)
+                    }
+                }) { Text("Apply") }
+            },
+            dismissButton = {
+                TextButton(onClick = { editing = false }) { Text("Cancel") }
+            },
+        )
     }
 }

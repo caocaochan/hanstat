@@ -134,8 +134,8 @@ fn render_reset_book_confirm_modal(
     };
 
     div()
-        .w(px(440.0))
-        .max_w(px(500.0))
+        .w(th.sz(440.0))
+        .max_w_full()
         .p(px(22.0))
         .rounded(px(14.0))
         .bg(th.base)
@@ -155,7 +155,7 @@ fn render_reset_book_confirm_modal(
         .child(
             div()
                 .text_size(th.sz(13.0))
-                .line_height(px(20.0))
+                .line_height(th.sz(20.0))
                 .text_color(th.subtext1)
                 .child(body),
         )
@@ -180,7 +180,7 @@ fn render_reset_book_confirm_modal(
                         false,
                         th,
                     )
-                    .h(px(30.0))
+                    .h(th.sz(30.0))
                     .px(px(14.0))
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.reset_book_confirm = None;
@@ -197,7 +197,7 @@ fn render_reset_book_confirm_modal(
                         false,
                         th,
                     )
-                    .h(px(30.0))
+                    .h(th.sz(30.0))
                     .px(px(14.0))
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.confirm_reset_book(cx);
@@ -216,9 +216,10 @@ fn setting_row(
         .w_full()
         .min_w_0()
         .flex()
+        .flex_wrap()
         .items_center()
         .justify_between()
-        .gap(px(18.0))
+        .gap(th.sz(14.0))
         .px(px(16.0))
         .py(px(12.0))
         .border_b_1()
@@ -226,7 +227,7 @@ fn setting_row(
         .child(
             div()
                 .flex_1()
-                .min_w_0()
+                .min_w(th.sz(180.0))
                 .flex()
                 .flex_col()
                 .gap(px(2.0))
@@ -245,7 +246,7 @@ fn setting_row(
                         .child(desc.into()),
                 ),
         )
-        .child(div().flex_none().child(control))
+        .child(div().flex_none().max_w_full().child(control))
 }
 
 /// Stacked setting row for multi-option pill/swatch grids that wrap across
@@ -349,7 +350,7 @@ fn render_settings_modal(
 
     let mut rail = div()
         .id("settings-rail-scroll")
-        .w(px(220.0))
+        .w(th.sz(220.0))
         .flex_none()
         .h_full()
         .overflow_y_scroll()
@@ -381,9 +382,10 @@ fn render_settings_modal(
                 .id(("set-nav", page as usize))
                 .flex()
                 .items_center()
-                .gap(px(9.0))
-                .h(px(32.0))
-                .px(px(10.0))
+                .overflow_hidden()
+                .gap(th.sz(9.0))
+                .h(th.sz(32.0))
+                .px(th.sz(10.0))
                 .rounded(px(8.0))
                 .bg(bg)
                 .cursor(CursorStyle::PointingHand)
@@ -399,6 +401,9 @@ fn render_settings_modal(
                 .child(icon(ic, 14.5, active, fg))
                 .child(
                     div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
                         .text_size(th.sz(13.0))
                         .font_weight(if active {
                             FontWeight::SEMIBOLD
@@ -428,9 +433,9 @@ fn render_settings_modal(
     };
 
     div()
-        .w(px(920.0))
+        .w(th.sz(940.0))
         .max_w_full()
-        .h(px(640.0))
+        .h(th.sz(660.0))
         .max_h_full()
         .rounded(px(14.0))
         .overflow_hidden()
@@ -451,7 +456,7 @@ fn render_settings_modal(
                 .child(
                     div()
                         .w_full()
-                        .h(px(46.0))
+                        .h(th.sz(46.0))
                         .px(px(20.0))
                         .border_b_1()
                         .border_color(th.hairline)
@@ -468,8 +473,8 @@ fn render_settings_modal(
                         .child(
                             div()
                                 .id("settings-close-x")
-                                .w(px(28.0))
-                                .h(px(28.0))
+                                .w(th.sz(28.0))
+                                .h(th.sz(28.0))
                                 .rounded(px(7.0))
                                 .flex()
                                 .items_center()
@@ -528,7 +533,7 @@ fn render_settings_appearance(app: &YeduApp, th: &YeduTheme, cx: &mut Context<Ye
         mascot_chips = mascot_chips.child(
             div()
                 .id(("mascot-design", i))
-                .w(px(104.0))
+                .w(th.sz(104.0))
                 .py(px(10.0))
                 .px(px(8.0))
                 .rounded(px(10.0))
@@ -630,7 +635,7 @@ fn render_settings_appearance(app: &YeduApp, th: &YeduTheme, cx: &mut Context<Ye
                         .gap(px(6.0))
                         .child(
                             button("scale-dec", "−", None, ButtonVariant::Secondary, false, th)
-                                .h(px(26.0))
+                                .h(th.sz(26.0))
                                 .px(px(9.0))
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.store.settings.ui_text =
@@ -641,7 +646,7 @@ fn render_settings_appearance(app: &YeduApp, th: &YeduTheme, cx: &mut Context<Ye
                         )
                         .child(
                             div()
-                                .min_w(px(46.0))
+                                .min_w(th.sz(48.0))
                                 .flex()
                                 .justify_center()
                                 .text_size(th.sz(12.5))
@@ -651,7 +656,7 @@ fn render_settings_appearance(app: &YeduApp, th: &YeduTheme, cx: &mut Context<Ye
                         )
                         .child(
                             button("scale-inc", "+", None, ButtonVariant::Secondary, false, th)
-                                .h(px(26.0))
+                                .h(th.sz(26.0))
                                 .px(px(9.0))
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.store.settings.ui_text =
@@ -663,7 +668,7 @@ fn render_settings_appearance(app: &YeduApp, th: &YeduTheme, cx: &mut Context<Ye
                         .when((cur_scale - 1.0).abs() > 0.01, |row| {
                             row.child(
                                 button("scale-rst", "Reset", None, ButtonVariant::Ghost, false, th)
-                                    .h(px(26.0))
+                                    .h(th.sz(26.0))
                                     .px(px(8.0))
                                     .text_size(th.sz(11.5))
                                     .on_click(cx.listener(|this, _, _, cx| {
@@ -726,7 +731,7 @@ fn render_settings_appearance(app: &YeduApp, th: &YeduTheme, cx: &mut Context<Ye
                     let mut stops = div()
                         .relative()
                         .w(px(track_w))
-                        .h(px(24.0))
+                        .h(th.sz(24.0))
                         .flex()
                         .items_center()
                         .child(
@@ -735,7 +740,7 @@ fn render_settings_appearance(app: &YeduApp, th: &YeduTheme, cx: &mut Context<Ye
                                 .absolute()
                                 .left_0()
                                 .right_0()
-                                .top(px(10.0))
+                                .top(th.sz(10.0))
                                 .h(px(4.0))
                                 .rounded_full()
                                 .bg(th.surface1),
@@ -745,7 +750,7 @@ fn render_settings_appearance(app: &YeduApp, th: &YeduTheme, cx: &mut Context<Ye
                             div()
                                 .absolute()
                                 .left_0()
-                                .top(px(10.0))
+                                .top(th.sz(10.0))
                                 .w(px(fill_w))
                                 .h(px(4.0))
                                 .rounded_full()
@@ -765,7 +770,7 @@ fn render_settings_appearance(app: &YeduApp, th: &YeduTheme, cx: &mut Context<Ye
                                 .left(px((cx_pos - 14.0).clamp(-4.0, track_w - 24.0)))
                                 .top_0()
                                 .w(px(28.0))
-                                .h(px(24.0))
+                                .h(th.sz(24.0))
                                 .flex()
                                 .items_center()
                                 .justify_center()
@@ -811,8 +816,8 @@ fn render_settings_appearance(app: &YeduApp, th: &YeduTheme, cx: &mut Context<Ye
                                     cur_scale <= min_s,
                                     th,
                                 )
-                                .w(px(26.0))
-                                .h(px(26.0))
+                                .w(th.sz(26.0))
+                                .h(th.sz(26.0))
                                 .px(px(0.0))
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     let cur = this.store.settings.mascot_scale_clamped();
@@ -833,8 +838,8 @@ fn render_settings_appearance(app: &YeduApp, th: &YeduTheme, cx: &mut Context<Ye
                                     cur_scale >= max_s,
                                     th,
                                 )
-                                .w(px(26.0))
-                                .h(px(26.0))
+                                .w(th.sz(26.0))
+                                .h(th.sz(26.0))
                                 .px(px(0.0))
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     let cur = this.store.settings.mascot_scale_clamped();
@@ -847,7 +852,7 @@ fn render_settings_appearance(app: &YeduApp, th: &YeduTheme, cx: &mut Context<Ye
                             )
                             .child(
                                 div()
-                                    .w(px(34.0))
+                                    .w(th.sz(34.0))
                                     .text_right()
                                     .text_size(th.sz(12.5))
                                     .font_weight(FontWeight::SEMIBOLD)
@@ -930,7 +935,7 @@ fn render_settings_appearance(app: &YeduApp, th: &YeduTheme, cx: &mut Context<Ye
                         .gap(px(6.0))
                         .child(
                             button("dusk-btn", format!("Dusk {}", fmt_hhmm(night_start)), None, ButtonVariant::Secondary, false, th)
-                                .h(px(26.0))
+                                .h(th.sz(26.0))
                                 .px(px(9.0))
                                 .text_size(th.sz(11.5))
                                 .on_click(cx.listener(|this, _, _, cx| {
@@ -942,7 +947,7 @@ fn render_settings_appearance(app: &YeduApp, th: &YeduTheme, cx: &mut Context<Ye
                         )
                         .child(
                             button("dawn-btn", format!("Dawn {}", fmt_hhmm(night_end)), None, ButtonVariant::Secondary, false, th)
-                                .h(px(26.0))
+                                .h(th.sz(26.0))
                                 .px(px(9.0))
                                 .text_size(th.sz(11.5))
                                 .on_click(cx.listener(|this, _, _, cx| {
@@ -969,7 +974,7 @@ fn render_settings_appearance(app: &YeduApp, th: &YeduTheme, cx: &mut Context<Ye
                         app.store.settings.mascot_pos.is_none(),
                         th,
                     )
-                    .h(px(26.0))
+                    .h(th.sz(26.0))
                     .px(px(9.0))
                     .text_size(th.sz(11.5))
                     .on_click(cx.listener(|this, _, _, cx| {
@@ -1047,7 +1052,7 @@ fn render_settings_appearance(app: &YeduApp, th: &YeduTheme, cx: &mut Context<Ye
                         .child(
                             div()
                                 .flex_1()
-                                .h(px(30.0))
+                                .h(th.sz(30.0))
                                 .px(px(10.0))
                                 .rounded(px(7.0))
                                 .bg(th.mantle)
@@ -1066,7 +1071,7 @@ fn render_settings_appearance(app: &YeduApp, th: &YeduTheme, cx: &mut Context<Ye
                                 app.mascot_line_busy,
                                 th,
                             )
-                            .h(px(30.0))
+                            .h(th.sz(30.0))
                             .px(px(10.0))
                             .text_size(th.sz(11.5))
                             .on_click(cx.listener(|this, _, _, cx| {
@@ -1132,7 +1137,7 @@ fn render_settings_appearance(app: &YeduApp, th: &YeduTheme, cx: &mut Context<Ye
                                                 false,
                                                 th,
                                             )
-                                            .h(px(24.0))
+                                            .h(th.sz(24.0))
                                             .px(px(8.0))
                                             .text_size(th.sz(11.0))
                                             .on_click(cx.listener(move |_, _, _, _| {
@@ -1151,7 +1156,7 @@ fn render_settings_appearance(app: &YeduApp, th: &YeduTheme, cx: &mut Context<Ye
                                             false,
                                             th,
                                         )
-                                        .h(px(24.0))
+                                        .h(th.sz(24.0))
                                         .px(px(7.0))
                                         .text_size(th.sz(11.0))
                                         .on_click(cx.listener(move |this, _, _, cx| {
@@ -1229,8 +1234,8 @@ fn render_settings_reading(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduA
                         .gap(px(6.0))
                         .child(
                             button("set-idle-dec", "−", None, ButtonVariant::Secondary, idle_mins <= 1, th)
-                                .w(px(26.0))
-                                .h(px(26.0))
+                                .w(th.sz(26.0))
+                                .h(th.sz(26.0))
                                 .px(px(0.0))
                                 .on_click(cx.listener(|_, _, _, cx| {
                                     rs::update_meta(|st| {
@@ -1243,7 +1248,7 @@ fn render_settings_reading(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduA
                         )
                         .child(
                             div()
-                                .w(px(52.0))
+                                .min_w(th.sz(54.0))
                                 .text_center()
                                 .text_size(th.sz(12.5))
                                 .font_weight(FontWeight::SEMIBOLD)
@@ -1252,8 +1257,8 @@ fn render_settings_reading(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduA
                         )
                         .child(
                             button("set-idle-inc", "+", None, ButtonVariant::Secondary, idle_mins >= 60, th)
-                                .w(px(26.0))
-                                .h(px(26.0))
+                                .w(th.sz(26.0))
+                                .h(th.sz(26.0))
                                 .px(px(0.0))
                                 .on_click(cx.listener(|_, _, _, cx| {
                                     rs::update_meta(|st| {
@@ -1275,8 +1280,8 @@ fn render_settings_reading(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduA
                         .gap(px(6.0))
                         .child(
                             button("set-daystart-dec", "−", None, ButtonVariant::Secondary, false, th)
-                                .w(px(26.0))
-                                .h(px(26.0))
+                                .w(th.sz(26.0))
+                                .h(th.sz(26.0))
                                 .px(px(0.0))
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     rs::update_meta(|st| {
@@ -1290,7 +1295,7 @@ fn render_settings_reading(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduA
                         )
                         .child(
                             div()
-                                .w(px(52.0))
+                                .min_w(th.sz(54.0))
                                 .text_center()
                                 .text_size(th.sz(12.5))
                                 .font_weight(FontWeight::SEMIBOLD)
@@ -1299,8 +1304,8 @@ fn render_settings_reading(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduA
                         )
                         .child(
                             button("set-daystart-inc", "+", None, ButtonVariant::Secondary, false, th)
-                                .w(px(26.0))
-                                .h(px(26.0))
+                                .w(th.sz(26.0))
+                                .h(th.sz(26.0))
                                 .px(px(0.0))
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     rs::update_meta(|st| {
@@ -1325,7 +1330,7 @@ fn render_settings_reading(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduA
                         false,
                         th,
                     )
-                    .h(px(28.0))
+                    .h(th.sz(28.0))
                     .px(px(10.0))
                     .on_click(cx.listener(|this, _, _, cx| this.open_goal_modal(cx))),
                     th,
@@ -1421,7 +1426,7 @@ fn render_settings_reading(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduA
                         .when(app.store.settings.cpm_by_hand, |row| {
                             row.child(
                                 button("cpm-dec", "−25", None, ButtonVariant::Secondary, false, th)
-                                    .h(px(26.0))
+                                    .h(th.sz(26.0))
                                     .px(px(8.0))
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.store.settings.cpm =
@@ -1439,7 +1444,7 @@ fn render_settings_reading(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduA
                             )
                             .child(
                                 button("cpm-inc", "+25", None, ButtonVariant::Secondary, false, th)
-                                    .h(px(26.0))
+                                    .h(th.sz(26.0))
                                     .px(px(8.0))
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.store.settings.cpm =
@@ -1470,7 +1475,7 @@ fn render_settings_reading(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduA
                         .when(app.store.settings.ko_cpm_by_hand, |row| {
                             row.child(
                                 button("kocpm-dec", "−25", None, ButtonVariant::Secondary, false, th)
-                                    .h(px(26.0))
+                                    .h(th.sz(26.0))
                                     .px(px(8.0))
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.store.settings.ko_cpm =
@@ -1488,7 +1493,7 @@ fn render_settings_reading(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduA
                             )
                             .child(
                                 button("kocpm-inc", "+25", None, ButtonVariant::Secondary, false, th)
-                                    .h(px(26.0))
+                                    .h(th.sz(26.0))
                                     .px(px(8.0))
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.store.settings.ko_cpm =
@@ -1530,7 +1535,7 @@ fn render_settings_reading(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduA
                     false,
                     th,
                 )
-                .h(px(28.0))
+                .h(th.sz(28.0))
                 .px(px(10.0))
                 .on_click(cx.listener(|this, _, _, cx| {
                     if !this.reset_stats_armed {
@@ -1611,7 +1616,7 @@ fn render_settings_reader(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduAp
                 false,
                 th,
             )
-            .h(px(28.0))
+            .h(th.sz(28.0))
             .px(px(10.0))
             .text_size(th.sz(12.0))
             .on_click(cx.listener(move |this, _, _, cx| {
@@ -1844,7 +1849,7 @@ fn render_settings_dictionary(
                             false,
                             th,
                         )
-                        .h(px(26.0))
+                        .h(th.sz(26.0))
                         .px(px(10.0))
                         .text_size(th.sz(11.5))
                         .on_click(cx.listener(|this, _, _, cx| {
@@ -1860,7 +1865,7 @@ fn render_settings_dictionary(
                             false,
                             th,
                         )
-                        .h(px(26.0))
+                        .h(th.sz(26.0))
                         .px(px(10.0))
                         .text_size(th.sz(11.5))
                         .on_click(cx.listener(|this, _, _, cx| {
@@ -1955,11 +1960,14 @@ fn render_settings_dictionary(
                                 .tooltip(tip(desc_tip, th.dark))
                                 .child(
                                     div()
+                                        .min_w_0()
                                         .flex()
                                         .items_center()
                                         .gap(px(6.0))
                                         .child(
                                             div()
+                                                .flex_1()
+                                                .min_w_0()
                                                 .text_size(th.sz(13.0))
                                                 .font_weight(FontWeight::MEDIUM)
                                                 .text_color(if enabled { th.text } else { th.muted })
@@ -2014,7 +2022,7 @@ fn render_settings_dictionary(
                                         prev_id.is_none(),
                                         th,
                                     )
-                                    .h(px(24.0))
+                                    .h(th.sz(24.0))
                                     .px(px(6.0))
                                     .tooltip(tip("Move earlier in popup", th.dark))
                                     .when_some(prev_id, |b, pid| {
@@ -2033,7 +2041,7 @@ fn render_settings_dictionary(
                                         next_id.is_none(),
                                         th,
                                     )
-                                    .h(px(24.0))
+                                    .h(th.sz(24.0))
                                     .px(px(6.0))
                                     .tooltip(tip("Move later in popup", th.dark))
                                     .when_some(next_id, |b, nid| {
@@ -2052,7 +2060,7 @@ fn render_settings_dictionary(
                                         false,
                                         th,
                                     )
-                                    .h(px(24.0))
+                                    .h(th.sz(24.0))
                                     .px(px(7.0))
                                     .text_size(th.sz(11.0))
                                     .tooltip(tip(
@@ -2074,7 +2082,7 @@ fn render_settings_dictionary(
                                 )
                                 .child(
                                     button(("d-del", uid), "×", None, ButtonVariant::Ghost, false, th)
-                                        .h(px(24.0))
+                                        .h(th.sz(24.0))
                                         .px(px(6.0))
                                         .tooltip(tip("Remove this dictionary from disk", th.dark))
                                         .on_click(cx.listener(move |this, _, _, cx| {
@@ -2149,7 +2157,7 @@ fn render_settings_dictionary(
                         .opacity(if cur_mod == LookupModifier::None { 1.0 } else { 0.55 })
                         .child(
                             button("dict-scan-dec", "−", None, ButtonVariant::Secondary, false, th)
-                                .h(px(26.0))
+                                .h(th.sz(26.0))
                                 .px(px(8.0))
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.dict_engine.config.scan_delay_ms =
@@ -2159,10 +2167,10 @@ fn render_settings_dictionary(
                                     cx.notify();
                                 })),
                         )
-                        .child(div().w(px(62.0)).child(scan_delay_el))
+                        .child(div().w(th.sz(62.0)).child(scan_delay_el))
                         .child(
                             button("dict-scan-inc", "+", None, ButtonVariant::Secondary, false, th)
-                                .h(px(26.0))
+                                .h(th.sz(26.0))
                                 .px(px(8.0))
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.dict_engine.config.scan_delay_ms =
@@ -2213,7 +2221,7 @@ fn render_settings_dictionary(
                                         false,
                                         th,
                                     )
-                                    .h(px(26.0))
+                                    .h(th.sz(26.0))
                                     .px(px(8.0))
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.dict_engine.config.hide_delay_ms = this
@@ -2226,7 +2234,7 @@ fn render_settings_dictionary(
                                         cx.notify();
                                     })),
                                 )
-                                .child(div().w(px(62.0)).child(hide_delay_el))
+                                .child(div().w(th.sz(62.0)).child(hide_delay_el))
                                 .child(
                                     button(
                                         "dict-hide-inc",
@@ -2236,7 +2244,7 @@ fn render_settings_dictionary(
                                         false,
                                         th,
                                     )
-                                    .h(px(26.0))
+                                    .h(th.sz(26.0))
                                     .px(px(8.0))
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.dict_engine.config.hide_delay_ms =
@@ -2272,7 +2280,7 @@ fn render_settings_dictionary(
                                 false,
                                 th,
                             )
-                            .h(px(26.0))
+                            .h(th.sz(26.0))
                             .px(px(9.0))
                             .text_size(th.sz(11.5))
                             .on_click(cx.listener(|this, _, _, cx| {
@@ -2299,7 +2307,7 @@ fn render_settings_dictionary(
                                 false,
                                 th,
                             )
-                            .h(px(26.0))
+                            .h(th.sz(26.0))
                             .px(px(9.0))
                             .text_size(th.sz(11.5))
                             .on_click(cx.listener(|this, _, _, cx| {
@@ -2343,7 +2351,7 @@ fn render_settings_dictionary(
                                 false,
                                 th,
                             )
-                            .h(px(26.0))
+                            .h(th.sz(26.0))
                             .px(px(10.0))
                             .text_size(th.sz(11.5))
                             .on_click(cx.listener(|this, _, _, cx| {
@@ -2369,7 +2377,7 @@ fn render_settings_dictionary(
                                     false,
                                     th,
                                 )
-                                .h(px(26.0))
+                                .h(th.sz(26.0))
                                 .px(px(10.0))
                                 .text_size(th.sz(11.5))
                                 .on_click(cx.listener(move |this, _, _, cx| {
@@ -2431,7 +2439,7 @@ fn render_settings_dictionary(
                                 false,
                                 th,
                             )
-                            .h(px(28.0))
+                            .h(th.sz(28.0))
                             .px(px(10.0))
                             .text_size(th.sz(11.5))
                             .on_click(cx.listener(|this, _, _, cx| {
@@ -2446,7 +2454,7 @@ fn render_settings_dictionary(
                             prow = prow.child(
                                 div()
                                     .id(("dict-ptheme", ti))
-                                    .h(px(28.0))
+                                    .h(th.sz(28.0))
                                     .px(px(10.0))
                                     .rounded(px(7.0))
                                     .bg(t.page())
@@ -2491,7 +2499,7 @@ fn render_settings_dictionary(
                             prow = prow.child(
                                 div()
                                     .id(("dict-pctheme", ci))
-                                    .h(px(28.0))
+                                    .h(th.sz(28.0))
                                     .px(px(10.0))
                                     .rounded(px(7.0))
                                     .bg(rt.page())
@@ -2545,7 +2553,7 @@ fn render_settings_dictionary(
                             .gap(px(6.0))
                             .child(
                                 button("dict-fs-dn", "A−", None, ButtonVariant::Secondary, false, th)
-                                    .h(px(26.0))
+                                    .h(th.sz(26.0))
                                     .px(px(9.0))
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         let cur = this.dict_engine.config.font_size.unwrap_or(13.0);
@@ -2563,7 +2571,7 @@ fn render_settings_dictionary(
                             )
                             .child(
                                 button("dict-fs-up", "A+", None, ButtonVariant::Secondary, false, th)
-                                    .h(px(26.0))
+                                    .h(th.sz(26.0))
                                     .px(px(9.0))
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         let cur = this.dict_engine.config.font_size.unwrap_or(13.0);
@@ -2575,7 +2583,7 @@ fn render_settings_dictionary(
                             .when(has_custom_sz, |d| {
                                 d.child(
                                     button("dict-sz-rst", "Reset size", None, ButtonVariant::Ghost, false, th)
-                                        .h(px(26.0))
+                                        .h(th.sz(26.0))
                                         .px(px(8.0))
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             this.dict_engine.config.popup_size = None;
@@ -2602,7 +2610,7 @@ fn render_settings_dictionary(
                             let active = cfg.custom_tone_colors == val;
                             let mut pill = div()
                                 .id(("tone-pre", pi))
-                                .h(px(28.0))
+                                .h(th.sz(28.0))
                                 .px(px(10.0))
                                 .rounded(px(7.0))
                                 .bg(if active {
@@ -2664,7 +2672,7 @@ fn render_settings_dictionary(
                         false,
                         th,
                     )
-                    .h(px(23.0))
+                    .h(th.sz(23.0))
                     .px(px(8.0))
                     .text_size(th.sz(11.0))
                     .on_click(cx.listener(move |this, _, _, cx| {
@@ -2703,7 +2711,7 @@ fn render_settings_dictionary(
                         false,
                         th,
                     )
-                    .h(px(23.0))
+                    .h(th.sz(23.0))
                     .px(px(8.0))
                     .text_size(th.sz(11.0))
                     .on_click(cx.listener(move |this, _, _, cx| {
@@ -2770,13 +2778,16 @@ fn render_settings_dictionary(
                                 .gap(px(8.0))
                                 .child(
                                     div()
-                                        .w(px(142.0))
+                                        .w(th.sz(148.0))
                                         .flex_none()
+                                        .overflow_hidden()
                                         .flex()
                                         .items_center()
                                         .gap(px(5.0))
                                         .child(
                                             div()
+                                                .flex_1()
+                                                .min_w_0()
                                                 .text_size(th.sz(12.0))
                                                 .font_weight(FontWeight::MEDIUM)
                                                 .text_color(th.text)
@@ -2799,7 +2810,7 @@ fn render_settings_dictionary(
                                     div()
                                         .flex_1()
                                         .min_w_0()
-                                        .h(px(28.0))
+                                        .h(th.sz(28.0))
                                         .px(px(8.0))
                                         .rounded(px(6.0))
                                         .bg(th.base)
@@ -2822,8 +2833,8 @@ fn render_settings_dictionary(
                                         false,
                                         th,
                                     )
-                                    .w(px(28.0))
-                                    .h(px(28.0))
+                                    .w(th.sz(28.0))
+                                    .h(th.sz(28.0))
                                     .px(px(0.0))
                                     .text_size(th.sz(13.0))
                                     .tooltip(tip("Insert a Yomitan marker into this field", th.dark))
@@ -2918,6 +2929,7 @@ fn render_settings_dictionary(
                 .child(
                     div()
                         .flex()
+                        .flex_wrap()
                         .items_center()
                         .justify_between()
                         .gap(px(8.0))
@@ -2925,6 +2937,7 @@ fn render_settings_dictionary(
                         .child(
                             div()
                                 .flex()
+                                .flex_wrap()
                                 .items_center()
                                 .gap(px(8.0))
                                 .child(
@@ -2961,7 +2974,7 @@ fn render_settings_dictionary(
                                         false,
                                         th,
                                     )
-                                    .h(px(26.0))
+                                    .h(th.sz(26.0))
                                     .px(px(9.0))
                                     .text_size(th.sz(11.0))
                                     .tooltip(tip("Ask running AnkiConnect for your decks and note types", th.dark))
@@ -3009,7 +3022,7 @@ fn render_settings_dictionary(
                                     false,
                                     th,
                                 )
-                                .h(px(24.0))
+                                .h(th.sz(24.0))
                                 .px(px(8.0))
                                 .text_size(th.sz(11.0))
                                 .on_click(cx.listener(move |this, _, _, cx| {
@@ -3071,7 +3084,7 @@ fn render_settings_dictionary(
                                 .child(
                                     div()
                                         .flex_1()
-                                        .h(px(28.0))
+                                        .h(th.sz(28.0))
                                         .px(px(8.0))
                                         .rounded(px(6.0))
                                         .bg(th.mantle)
@@ -3233,7 +3246,7 @@ fn render_settings_dictionary(
                                             .child(div().text_size(th.sz(11.0)).text_color(th.muted).child("Address"))
                                             .child(
                                                 div()
-                                                    .h(px(28.0))
+                                                    .h(th.sz(28.0))
                                                     .px(px(8.0))
                                                     .rounded(px(6.0))
                                                     .bg(th.mantle)
@@ -3253,7 +3266,7 @@ fn render_settings_dictionary(
                                             .child(div().text_size(th.sz(11.0)).text_color(th.muted).child("API key (optional)"))
                                             .child(
                                                 div()
-                                                    .h(px(28.0))
+                                                    .h(th.sz(28.0))
                                                     .px(px(8.0))
                                                     .rounded(px(6.0))
                                                     .bg(th.mantle)
@@ -3299,7 +3312,7 @@ fn render_settings_anki(
                 false,
                 th,
             )
-            .h(px(28.0))
+            .h(th.sz(28.0))
             .px(px(10.0))
             .text_size(th.sz(12.0))
             .on_click(cx.listener(move |this, _, _, cx| {
@@ -3413,7 +3426,7 @@ fn render_settings_anki(
                             false,
                             th,
                         )
-                        .h(px(32.0))
+                        .h(th.sz(32.0))
                         .px(px(12.0))
                         .text_size(th.sz(12.0))
                         .on_click(cx.listener(|this, _, _, cx| {
@@ -3430,7 +3443,7 @@ fn render_settings_anki(
                             false,
                             th,
                         )
-                        .h(px(32.0))
+                        .h(th.sz(32.0))
                         .px(px(12.0))
                         .text_size(th.sz(12.0))
                         .on_click(cx.listener(|this, _, _, cx| {
@@ -3447,7 +3460,7 @@ fn render_settings_anki(
                                 false,
                                 th,
                             )
-                            .h(px(32.0))
+                            .h(th.sz(32.0))
                             .px(px(10.0))
                             .text_size(th.sz(12.0))
                             .on_click(cx.listener(|this, _, _, cx| {
@@ -3472,7 +3485,7 @@ fn render_settings_anki(
                             false,
                             th,
                         )
-                        .h(px(30.0))
+                        .h(th.sz(30.0))
                         .px(px(12.0))
                         .text_size(th.sz(12.0))
                         .on_click(cx.listener(|this, _, _, cx| {
@@ -3521,7 +3534,7 @@ fn render_settings_audio(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduApp
                 false,
                 th,
             )
-            .h(px(24.0))
+            .h(th.sz(24.0))
             .px(px(8.0))
             .text_size(th.sz(11.0))
             .on_click(cx.listener(move |this, _, _, cx| {
@@ -3552,7 +3565,7 @@ fn render_settings_audio(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduApp
                     false,
                     th,
                 )
-                .h(px(26.0))
+                .h(th.sz(26.0))
                 .px(px(9.0))
                 .text_size(th.sz(11.0))
                 .on_click(cx.listener(move |this, _, _, cx| {
@@ -3579,7 +3592,7 @@ fn render_settings_audio(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduApp
                     false,
                     th,
                 )
-                .h(px(28.0))
+                .h(th.sz(28.0))
                 .px(px(10.0))
                 .text_size(th.sz(11.5))
                 .on_click(cx.listener(move |this, _, _, cx| {
@@ -3600,7 +3613,7 @@ fn render_settings_audio(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduApp
             false,
             th,
         )
-        .h(px(26.0))
+        .h(th.sz(26.0))
         .px(px(9.0))
         .text_size(th.sz(11.0))
         .on_click(cx.listener(|this, _, _, cx| {
@@ -3627,7 +3640,8 @@ fn render_settings_audio(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduApp
         voice_grid = voice_grid.child(
             div()
                 .id(("loc-saved-v", i))
-                .w(px(206.0))
+                .w(th.sz(210.0))
+                .overflow_hidden()
                 .p(px(10.0))
                 .rounded(px(9.0))
                 .bg(bg)
@@ -3652,6 +3666,8 @@ fn render_settings_audio(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduApp
                         .gap(px(6.0))
                         .child(
                             div()
+                                .flex_1()
+                                .min_w_0()
                                 .text_size(th.sz(12.5))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(if is_sel { th.mauve_ink } else { th.text })
@@ -3686,7 +3702,8 @@ fn render_settings_audio(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduApp
         voice_grid = voice_grid.child(
             div()
                 .id(("loc-sp", i))
-                .w(px(206.0))
+                .w(th.sz(210.0))
+                .overflow_hidden()
                 .p(px(10.0))
                 .rounded(px(9.0))
                 .bg(bg)
@@ -3712,6 +3729,9 @@ fn render_settings_audio(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduApp
                         .gap(px(6.0))
                         .child(
                             div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
                                 .text_size(th.sz(12.5))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(if is_sel { th.mauve_ink } else { th.text })
@@ -3847,12 +3867,15 @@ fn render_settings_audio(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduApp
                 .child(
                     div()
                         .flex()
+                        .flex_wrap()
                         .items_center()
                         .justify_between()
+                        .gap(px(8.0))
                         .child(kicker("LOCAL QWEN3-TTS VOICES", th.muted))
                         .child(
                             div()
                                 .flex()
+                                .flex_wrap()
                                 .items_center()
                                 .gap(px(6.0))
                                 .child(
@@ -3864,7 +3887,7 @@ fn render_settings_audio(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduApp
                                         false,
                                         th,
                                     )
-                                    .h(px(24.0))
+                                    .h(th.sz(24.0))
                                     .px(px(9.0))
                                     .text_size(th.sz(11.0))
                                     .on_click(cx.listener(|this, _, _, cx| {
@@ -3909,7 +3932,7 @@ fn render_settings_audio(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduApp
                         .child(
                             div()
                                 .flex_1()
-                                .h(px(30.0))
+                                .h(th.sz(30.0))
                                 .px(px(10.0))
                                 .rounded(px(7.0))
                                 .bg(th.mantle)
@@ -3928,7 +3951,7 @@ fn render_settings_audio(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduApp
                                 false,
                                 th,
                             )
-                            .h(px(30.0))
+                            .h(th.sz(30.0))
                             .px(px(10.0))
                             .text_size(th.sz(11.5))
                             .on_click(cx.listener(|this, _, _, cx| {
@@ -3963,7 +3986,7 @@ fn render_settings_audio(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduApp
                         ))
                         .child(
                             button("loc-par-dec", "Batch −", None, ButtonVariant::Ghost, false, th)
-                                .h(px(22.0))
+                                .h(th.sz(22.0))
                                 .px(px(7.0))
                                 .text_size(th.sz(11.0))
                                 .on_click(cx.listener(|this, _, _, cx| {
@@ -3975,7 +3998,7 @@ fn render_settings_audio(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduApp
                         )
                         .child(
                             button("loc-par-inc", "Batch +", None, ButtonVariant::Ghost, false, th)
-                                .h(px(22.0))
+                                .h(th.sz(22.0))
                                 .px(px(7.0))
                                 .text_size(th.sz(11.0))
                                 .on_click(cx.listener(|this, _, _, cx| {
@@ -3993,7 +4016,7 @@ fn render_settings_audio(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduApp
                         ))
                         .child(
                             button("loc-unload-gpu", "Unload GPU", None, ButtonVariant::Secondary, false, th)
-                                .h(px(22.0))
+                                .h(th.sz(22.0))
                                 .px(px(8.0))
                                 .text_size(th.sz(11.0))
                                 .on_click(cx.listener(|this, _, _, cx| {
@@ -4043,7 +4066,7 @@ fn render_settings_audio(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduApp
                         .child(
                             div()
                                 .flex_1()
-                                .h(px(30.0))
+                                .h(th.sz(30.0))
                                 .px(px(10.0))
                                 .rounded(px(7.0))
                                 .bg(th.mantle)
@@ -4062,7 +4085,7 @@ fn render_settings_audio(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduApp
                                 false,
                                 th,
                             )
-                            .h(px(30.0))
+                            .h(th.sz(30.0))
                             .px(px(10.0))
                             .text_size(th.sz(11.5))
                             .on_click(cx.listener(|this, _, win, cx| {
@@ -4089,7 +4112,7 @@ fn render_settings_audio(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduApp
                                     false,
                                     th,
                                 )
-                                .h(px(30.0))
+                                .h(th.sz(30.0))
                                 .px(px(8.0))
                                 .text_size(th.sz(11.5))
                                 .on_click(cx.listener(|this, _, _, cx| {
@@ -4155,7 +4178,7 @@ fn render_settings_audio(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduApp
                                     false,
                                     th,
                                 )
-                                .h(px(26.0))
+                                .h(th.sz(26.0))
                                 .px(px(9.0))
                                 .text_size(th.sz(11.5))
                                 .on_click(cx.listener(|this, _, _, cx| {
@@ -4295,7 +4318,7 @@ fn render_settings_analysis(app: &YeduApp, th: &YeduTheme, cx: &mut Context<Yedu
                                 false,
                                 th,
                             )
-                            .h(px(26.0))
+                            .h(th.sz(26.0))
                             .px(px(9.0))
                             .text_size(th.sz(11.5))
                             .on_click(cx.listener(|this, _, _, cx| {
@@ -4313,7 +4336,7 @@ fn render_settings_analysis(app: &YeduApp, th: &YeduTheme, cx: &mut Context<Yedu
                                 false,
                                 th,
                             )
-                            .h(px(26.0))
+                            .h(th.sz(26.0))
                             .px(px(9.0))
                             .text_size(th.sz(11.5))
                             .on_click(cx.listener(|this, _, _, cx| {
@@ -4520,7 +4543,7 @@ fn render_settings_path(
                     .gap(px(6.0))
                     .child(
                         button("rp-dec", "−", None, ButtonVariant::Secondary, false, th)
-                            .h(px(26.0))
+                            .h(th.sz(26.0))
                             .px(px(7.0))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.plan_settings.read_percent =
@@ -4530,10 +4553,10 @@ fn render_settings_path(
                                 this.trigger_library_recompute(cx);
                             })),
                     )
-                    .child(div().w(px(52.0)).child(rp_pct_el))
+                    .child(div().w(th.sz(54.0)).child(rp_pct_el))
                     .child(
                         button("rp-inc", "+", None, ButtonVariant::Secondary, false, th)
-                            .h(px(26.0))
+                            .h(th.sz(26.0))
                             .px(px(7.0))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.plan_settings.read_percent =
@@ -4553,7 +4576,7 @@ fn render_settings_path(
                     )
                     .child(
                         button("rm-dec", "−", None, ButtonVariant::Secondary, false, th)
-                            .h(px(26.0))
+                            .h(th.sz(26.0))
                             .px(px(7.0))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.plan_settings.read_min_count =
@@ -4563,10 +4586,10 @@ fn render_settings_path(
                                 this.trigger_library_recompute(cx);
                             })),
                     )
-                    .child(div().w(px(48.0)).child(rp_min_el))
+                    .child(div().w(th.sz(52.0)).child(rp_min_el))
                     .child(
                         button("rm-inc", "+", None, ButtonVariant::Secondary, false, th)
-                            .h(px(26.0))
+                            .h(th.sz(26.0))
                             .px(px(7.0))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.plan_settings.read_min_count =
@@ -4657,7 +4680,7 @@ fn render_settings_shortcuts(app: &YeduApp, th: &YeduTheme, cx: &mut Context<Yed
                         false,
                         th,
                     )
-                    .h(px(26.0))
+                    .h(th.sz(26.0))
                     .px(px(10.0))
                     .text_size(th.sz(11.5))
                     .on_click(cx.listener(|this, _, _, cx| {
@@ -4867,7 +4890,7 @@ fn render_settings_storage(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduA
                                     app.model_downloading.is_some(),
                                     th,
                                 )
-                                .h(px(26.0))
+                                .h(th.sz(26.0))
                                 .px(px(9.0))
                                 .text_size(th.sz(11.5))
                                 .on_click(cx.listener(
@@ -4887,7 +4910,7 @@ fn render_settings_storage(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduA
                                     false,
                                     th,
                                 )
-                                .h(px(26.0))
+                                .h(th.sz(26.0))
                                 .px(px(8.0))
                                 .text_size(th.sz(11.5))
                                 .on_click(cx.listener(
@@ -4936,7 +4959,7 @@ fn render_settings_storage(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduA
                                 false,
                                 th,
                             )
-                            .h(px(26.0))
+                            .h(th.sz(26.0))
                             .px(px(9.0))
                             .text_size(th.sz(11.5))
                             .on_click(cx.listener(
@@ -4970,7 +4993,7 @@ fn render_settings_storage(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduA
                                 false,
                                 th,
                             )
-                            .h(px(26.0))
+                            .h(th.sz(26.0))
                             .px(px(9.0))
                             .text_size(th.sz(11.5))
                             .on_click(cx.listener(
@@ -5008,7 +5031,7 @@ fn render_settings_storage(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduA
                                     false,
                                     th,
                                 )
-                                .h(px(26.0))
+                                .h(th.sz(26.0))
                                 .px(px(9.0))
                                 .text_size(th.sz(11.5))
                                 .on_click(cx.listener(
@@ -5054,7 +5077,7 @@ fn render_settings_system(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduAp
                         false,
                         th,
                     )
-                    .h(px(28.0))
+                    .h(th.sz(28.0))
                     .px(px(10.0))
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.open_sync_modal(SyncTab::AndroidLan, cx);
@@ -5080,7 +5103,7 @@ fn render_settings_system(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduAp
                         false,
                         th,
                     )
-                    .h(px(28.0))
+                    .h(th.sz(28.0))
                     .px(px(10.0))
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.open_sync_modal(SyncTab::Dropbox, cx);
@@ -5125,7 +5148,7 @@ fn render_settings_system(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduAp
                     false,
                     th,
                 )
-                .h(px(28.0))
+                .h(th.sz(28.0))
                 .px(px(10.0))
                 .on_click(cx.listener(|this, _, _, cx| {
                     let info = format!(
@@ -5175,7 +5198,7 @@ fn render_settings_about(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduApp
                     div()
                         .w_full()
                         .text_size(th.sz(13.0))
-                        .line_height(px(20.0))
+                        .line_height(th.sz(20.0))
                         .text_color(th.subtext1)
                         .child("Reading and vocabulary analysis for Chinese and Korean EPUB and TXT books, with Anki integration, popup dictionaries, and Android companion sync."),
                 )
@@ -5195,7 +5218,7 @@ fn render_settings_about(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduApp
                                 false,
                                 th,
                             )
-                            .h(px(30.0))
+                            .h(th.sz(30.0))
                             .px(px(12.0))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.check_for_updates_bg(cx);
@@ -5217,7 +5240,7 @@ fn render_settings_about(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduApp
                                         app.update_installing,
                                         th,
                                     )
-                                    .h(px(30.0))
+                                    .h(th.sz(30.0))
                                     .px(px(12.0))
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.install_pending_update_bg(cx);
@@ -5233,7 +5256,7 @@ fn render_settings_about(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduApp
                                         false,
                                         th,
                                     )
-                                    .h(px(30.0))
+                                    .h(th.sz(30.0))
                                     .px(px(12.0))
                                     .on_click(cx.listener(|_, _, _, cx| {
                                         cx.open_url(hanstat::update::RELEASES_PAGE);
@@ -5250,7 +5273,7 @@ fn render_settings_about(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduApp
                                 false,
                                 th,
                             )
-                            .h(px(30.0))
+                            .h(th.sz(30.0))
                             .px(px(12.0))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.open_whats_new(cx);
@@ -5326,7 +5349,7 @@ fn render_settings_method(th: &YeduTheme) -> Div {
                     div()
                         .w_full()
                         .text_size(th.sz(12.5))
-                        .line_height(px(19.0))
+                        .line_height(th.sz(19.0))
                         .text_color(th.subtext1)
                         .child(body),
                 ),
@@ -5358,7 +5381,7 @@ fn render_goal_modal(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduApp>) -
                 false,
                 th,
             )
-            .h(px(28.0))
+            .h(th.sz(28.0))
             .px(px(11.0))
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.goal_draft_mins = mins;
@@ -5389,7 +5412,7 @@ fn render_goal_modal(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduApp>) -
                 false,
                 th,
             )
-            .h(px(28.0))
+            .h(th.sz(28.0))
             .px(px(11.0))
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.goal_draft_chars = ch;
@@ -5401,7 +5424,8 @@ fn render_goal_modal(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduApp>) -
     let goal_listening = rs::with(|st| st.settings.goal_listening);
 
     div()
-        .w(px(460.0))
+        .w(th.sz(460.0))
+        .max_w_full()
         .p(px(24.0))
         .rounded(px(14.0))
         .bg(th.base)
@@ -5455,11 +5479,14 @@ fn render_goal_modal(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduApp>) -
                 .flex()
                 .items_center()
                 .justify_between()
+                .gap(px(12.0))
                 .pt(px(6.0))
                 .border_t_1()
                 .border_color(with_alpha(th.hairline, 0.5))
                 .child(
                     div()
+                        .flex_1()
+                        .min_w_0()
                         .text_size(th.sz(12.5))
                         .text_color(th.subtext1)
                         .child("Count Read aloud listening toward goal"),

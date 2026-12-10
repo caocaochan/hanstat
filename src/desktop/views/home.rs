@@ -33,7 +33,7 @@ pub fn render_home(app: &mut YeduApp, cx: &mut Context<YeduApp>) -> Stateful<Div
 
     let mut col = div()
         .w_full()
-        .max_w(px(1120.0))
+        .max_w(th.sz(1120.0))
         .mx_auto()
         .flex()
         .flex_col()
@@ -42,6 +42,7 @@ pub fn render_home(app: &mut YeduApp, cx: &mut Context<YeduApp>) -> Stateful<Div
     // 1. Header row: Greeting + Date on left, Library link on right
     let header = div()
         .flex()
+        .flex_wrap()
         .items_end()
         .justify_between()
         .gap(px(16.0))
@@ -53,7 +54,7 @@ pub fn render_home(app: &mut YeduApp, cx: &mut Context<YeduApp>) -> Stateful<Div
                 .child(
                     div()
                         .text_size(gpui::rems(28.0 / 16.0))
-                        .line_height(px(34.0))
+                        .line_height(th.sz(34.0))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(th.text)
                         .child(greeting),
@@ -99,6 +100,7 @@ pub fn render_home(app: &mut YeduApp, cx: &mut Context<YeduApp>) -> Stateful<Div
         let hero = app.store.hero_book().cloned();
         let hero_row = div()
             .flex()
+            .flex_wrap()
             .gap(px(20.0))
             .when_some(hero, |row, b| {
                 row.child(render_hero_card(app, &b, &th, reduce, cx))
@@ -133,6 +135,7 @@ fn render_hero_card(
     let aura_color = cover_asset.map(|c| c.aura).unwrap_or(fallback_accent);
     let aura_alpha = if th.dark { 0.14 } else { 0.10 };
 
+    let completed = book.is_completed();
     let pct_str = if book.progress <= 0.0 {
         "Not started".to_owned()
     } else if book.progress < 0.01 {
@@ -140,12 +143,12 @@ fn render_hero_card(
     } else {
         format!("{:.0}% read", book.progress * 100.0)
     };
-    let time_left = if book.finished {
+    let time_left = if completed {
         "Finished".to_owned()
     } else {
         format!("about {} left", fmt_duration(book.est_minutes_left * 60.0))
     };
-    let cta_label = if book.finished {
+    let cta_label = if completed {
         "Read again"
     } else if book.progress > 0.0 {
         "Continue reading"
@@ -161,6 +164,7 @@ fn render_hero_card(
 
     card(th)
         .flex_1()
+        .min_w(th.sz(440.0))
         .p(px(24.0))
         // Subtle ambient cover aura wash in upper-left of the Hero card
         .child(
@@ -203,10 +207,11 @@ fn render_hero_card(
                         .child(
                             div()
                                 .flex()
+                                .flex_wrap()
                                 .items_center()
                                 .gap(px(10.0))
                                 .child(kicker(
-                                    if book.finished {
+                                    if completed {
                                         "RECENTLY FINISHED"
                                     } else {
                                         "CONTINUE READING"
@@ -232,7 +237,7 @@ fn render_hero_card(
                         .child(
                             div()
                                 .text_size(gpui::rems(22.0 / 16.0))
-                                .line_height(px(28.0))
+                                .line_height(th.sz(28.0))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(th.text)
                                 .child(book.title.clone()),
@@ -264,7 +269,11 @@ fn render_hero_card(
                                 .max_w(px(420.0))
                                 .py(px(4.0))
                                 .child(progress_bar(
-                                    book.progress.max(0.02),
+                                    if book.progress > 0.0 {
+                                        book.progress.max(0.02)
+                                    } else {
+                                        0.0
+                                    },
                                     6.0,
                                     th.mauve,
                                     th.lavender,
@@ -274,6 +283,7 @@ fn render_hero_card(
                         .child(
                             div()
                                 .flex()
+                                .flex_wrap()
                                 .items_center()
                                 .gap(px(10.0))
                                 .pt(px(4.0))
@@ -414,7 +424,7 @@ fn render_today_card(
     };
 
     card(th)
-        .w(px(286.0))
+        .w(th.sz(296.0))
         .flex_none()
         .p(px(22.0))
         .flex()
@@ -476,8 +486,8 @@ fn render_today_card(
                         }))
                         .child(progress_ring(
                             ring_frac,
-                            104.0,
-                            9.0,
+                            (104.0 * th.ui_scale).round(),
+                            (9.0 * th.ui_scale).round(),
                             ring_color,
                             track_color,
                             div()
@@ -502,6 +512,7 @@ fn render_today_card(
                 .child(
                     div()
                         .flex_1()
+                        .min_w_0()
                         .flex()
                         .flex_col()
                         .gap(px(6.0))
@@ -532,8 +543,8 @@ fn render_today_card(
                                     false,
                                     th,
                                 )
-                                .h(px(28.0))
-                                .px(px(10.0))
+                                .h(th.sz(28.0))
+                                .px(th.sz(10.0))
                                 .text_size(gpui::rems(12.0 / 16.0))
                                 .on_click(cx.listener(
                                     |this, _, _, cx| {
@@ -548,10 +559,12 @@ fn render_today_card(
             div()
                 .id("home-streak-pill")
                 .flex()
+                .flex_wrap()
                 .items_center()
                 .justify_between()
-                .px(px(12.0))
-                .py(px(8.0))
+                .gap(th.sz(6.0))
+                .px(th.sz(12.0))
+                .py(th.sz(8.0))
                 .rounded(px(9.0))
                 .bg(with_alpha(th.peach, if th.dark { 0.10 } else { 0.08 }))
                 .border_1()
@@ -711,14 +724,15 @@ fn render_cover_with_menu(
             )
         })
         .when(show_overview_pill && hovered && !menu_open, |d| {
+            let pill_w = (84.0 * th.ui_scale).min((w - 10.0).max(60.0));
             d.child(
                 div()
                     .id(slot_ov)
                     .absolute()
                     .bottom(px(14.0))
-                    .left(px((w - 84.0) * 0.5))
-                    .w(px(84.0))
-                    .h(px(24.0))
+                    .left(px((w - pill_w) * 0.5))
+                    .w(px(pill_w))
+                    .h(th.sz(24.0))
                     .rounded_full()
                     .bg(with_alpha(th.base, 0.92))
                     .border_1()
@@ -752,7 +766,8 @@ fn render_recent_shelf(
     for (i, book) in recent.iter().enumerate() {
         let cover_img = app.store.cover_for(&book.id).map(|c| c.image.clone());
         let accent = book_fallback_accent(&book.id, th);
-        let pct_label = if book.finished {
+        let completed = book.is_completed();
+        let pct_label = if completed {
             "Finished".to_owned()
         } else if book.progress <= 0.0 {
             "0%".to_owned()
@@ -770,17 +785,19 @@ fn render_recent_shelf(
 
         let unit = if book.korean { "syllables" } else { "chars" };
         let mut shelf_lines = vec![format!("{} {unit} · {sub}", fmt_int(book.han_total))];
-        if !book.finished && book.est_minutes_left > 0.5 {
+        if !completed && book.est_minutes_left > 0.5 {
             shelf_lines.push(format!(
                 "Est. {} left",
                 fmt_duration(book.est_minutes_left * 60.0)
             ));
         }
 
+        let card_w = (122.0 * th.ui_scale.min(1.25)).round();
+        let card_h = (card_w * (174.0 / 122.0)).round();
         shelf = shelf.child(
             div()
                 .id(("recent-book", i))
-                .w(px(122.0))
+                .w(px(card_w))
                 .flex()
                 .flex_col()
                 .gap(px(8.0))
@@ -800,8 +817,8 @@ fn render_recent_shelf(
                     book,
                     cover_img,
                     accent,
-                    122.0,
-                    174.0,
+                    card_w,
+                    card_h,
                     26.0,
                     6.0,
                     true,
@@ -812,6 +829,8 @@ fn render_recent_shelf(
                 .child(progress_bar(book.progress, 3.0, th.mauve, th.lavender, th))
                 .child(
                     div()
+                        .w_full()
+                        .min_w_0()
                         .flex()
                         .flex_col()
                         .gap(px(2.0))
@@ -902,6 +921,8 @@ fn render_activity_and_totals(app: &YeduApp, th: &YeduTheme, cx: &mut Context<Ye
         div()
             .id(id)
             .flex_1()
+            .min_w_0()
+            .overflow_hidden()
             .p(px(14.0))
             .rounded(px(10.0))
             .bg(with_alpha(th.mantle, if th.dark { 0.85 } else { 0.65 }))
@@ -917,6 +938,7 @@ fn render_activity_and_totals(app: &YeduApp, th: &YeduTheme, cx: &mut Context<Ye
                 div()
                     .text_size(gpui::rems(11.5 / 16.0))
                     .text_color(th.muted)
+                    .truncate()
                     .child(label),
             )
             .child(
@@ -924,16 +946,19 @@ fn render_activity_and_totals(app: &YeduApp, th: &YeduTheme, cx: &mut Context<Ye
                     .text_size(gpui::rems(18.0 / 16.0))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(accent)
+                    .truncate()
                     .child(value),
             )
     };
 
     div()
         .flex()
+        .flex_wrap()
         .gap(px(20.0))
         .child(
             card(th)
                 .flex_1()
+                .min_w(th.sz(420.0))
                 .p(px(20.0))
                 .flex()
                 .flex_col()
@@ -941,8 +966,10 @@ fn render_activity_and_totals(app: &YeduApp, th: &YeduTheme, cx: &mut Context<Ye
                 .child(
                     div()
                         .flex()
+                        .flex_wrap()
                         .items_center()
                         .justify_between()
+                        .gap(px(8.0))
                         .child(kicker("READING ACTIVITY (LAST 36 WEEKS)", th.subtext1))
                         .child(
                             div()
@@ -975,7 +1002,7 @@ fn render_activity_and_totals(app: &YeduApp, th: &YeduTheme, cx: &mut Context<Ye
         )
         .child(
             card(th)
-                .w(px(360.0))
+                .w(th.sz(360.0))
                 .flex_none()
                 .p(px(20.0))
                 .flex()
@@ -1096,17 +1123,19 @@ fn render_empty_welcome(_app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduApp
         )
         .child(
             div()
-                .max_w(px(460.0))
+                .max_w(th.sz(460.0))
                 .text_center()
                 .text_size(gpui::rems(13.5 / 16.0))
-                .line_height(px(21.0))
+                .line_height(th.sz(21.0))
                 .text_color(th.subtext1)
                 .child("Open a Chinese or Korean EPUB or TXT book to measure vocabulary coverage, plan your reading path, and read with Yomitan dictionary lookups."),
         )
         .child(
             div()
                 .flex()
+                .flex_wrap()
                 .items_center()
+                .justify_center()
                 .gap(px(10.0))
                 .pt(px(6.0))
                 .child(

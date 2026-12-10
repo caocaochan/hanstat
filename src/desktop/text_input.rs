@@ -313,7 +313,7 @@ impl TextInput {
                             .border_color(th.mauve)
                             .child(marked),
                     )
-                    .child(div().w(px(1.5)).h(px(14.0)).rounded_full().bg(th.mauve))
+                    .child(div().w(px(1.5)).h(th.sz(14.0)).rounded_full().bg(th.mauve))
                     .child(after)
             } else {
                 let split = clamp_char_boundary(&self.value, self.cursor_byte);
@@ -329,7 +329,7 @@ impl TextInput {
                     .text_size(text_sz)
                     .text_color(th.text)
                     .child(before)
-                    .child(div().w(px(1.5)).h(px(14.0)).rounded_full().bg(th.mauve))
+                    .child(div().w(px(1.5)).h(th.sz(14.0)).rounded_full().bg(th.mauve))
                     .child(after)
             }
         } else {
@@ -363,15 +363,15 @@ impl TextInput {
                 }),
             )
             .w_full()
-            .h(if compact { px(26.0) } else { th.sz(32.0) })
-            .px(if compact { px(6.0) } else { th.sz(10.0) })
+            .h(if compact { th.sz(26.0) } else { th.sz(32.0) })
+            .px(if compact { th.sz(6.0) } else { th.sz(10.0) })
             .rounded(if compact { px(6.0) } else { px(8.0) })
             .bg(th.crust)
             .border_1()
             .border_color(border)
             .flex()
             .items_center()
-            .gap(px(8.0))
+            .gap(th.sz(8.0))
             .cursor(CursorStyle::IBeam)
             .child(TextInputImeBridge {
                 entity: cx.entity().clone(),
@@ -390,8 +390,9 @@ impl TextInput {
                 d.child(
                     div()
                         .id("text-input-clear")
-                        .w(px(18.0))
-                        .h(px(18.0))
+                        .w(th.sz(18.0))
+                        .h(th.sz(18.0))
+                        .flex_none()
                         .rounded_full()
                         .flex()
                         .items_center()
@@ -637,7 +638,8 @@ impl Focusable for TextInput {
 
 impl Render for TextInput {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let th = YeduTheme::mocha();
+        let scale = (f32::from(window.rem_size()) / 16.0).clamp(0.75, 1.50);
+        let th = YeduTheme::mocha().with_scale(scale);
         self.render_with_theme(&th, window, cx).into_any_element()
     }
 }

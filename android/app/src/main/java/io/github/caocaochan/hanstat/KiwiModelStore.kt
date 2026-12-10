@@ -41,6 +41,14 @@ internal class KiwiModelStore(context: Context) {
         setKoreanMorphology(morphology)
     }
 
+    fun diskSizeBytes(): Long = if (dir.isDirectory) {
+        dir.walkTopDown().filter { it.isFile }.sumOf { it.length() }
+    } else 0L
+
+    fun remove() {
+        dir.deleteRecursively()
+    }
+
     /** Download, verify and unpack the model (blocking). */
     suspend fun download(onProgress: (Float) -> Unit) {
         models.mkdirs()

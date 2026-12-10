@@ -107,15 +107,18 @@ pub fn render_book(
     let header = card(&th)
         .p(px(20.0))
         .flex()
+        .flex_wrap()
         .items_center()
         .justify_between()
-        .gap(px(20.0))
+        .gap(th.sz(16.0))
         .child(
             div()
+                .flex_1()
+                .min_w(th.sz(240.0))
+                .overflow_hidden()
                 .flex()
                 .items_center()
                 .gap(px(16.0))
-                .min_w_0()
                 .child(book_cover(
                     &open.title,
                     cover_img,
@@ -127,6 +130,7 @@ pub fn render_book(
                 ))
                 .child(
                     div()
+                        .flex_1()
                         .flex()
                         .flex_col()
                         .gap(px(6.0))
@@ -170,9 +174,9 @@ pub fn render_book(
         .child(
             div()
                 .flex()
-                .flex_none()
+                .flex_wrap()
                 .items_center()
-                .gap(px(10.0))
+                .gap(th.sz(10.0))
                 .when(!open.korean, |d| {
                     let cur = app.default_segmenter;
                     d.child(
@@ -314,7 +318,32 @@ pub fn render_book(
                         this.book_export_open = !this.book_export_open;
                         cx.notify();
                     })),
-                ),
+                )
+                .child({
+                    let id_del = open.id.clone();
+                    let del_hover = with_alpha(th.red, 0.24);
+                    let del_active = with_alpha(th.red, 0.32);
+                    div()
+                        .id("book-delete-btn")
+                        .w(th.sz(34.0))
+                        .h(th.sz(34.0))
+                        .flex_shrink_0()
+                        .rounded(px(8.0))
+                        .bg(with_alpha(th.red, 0.14))
+                        .border_1()
+                        .border_color(with_alpha(th.red, 0.36))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .cursor(CursorStyle::PointingHand)
+                        .hover(move |s| s.bg(del_hover))
+                        .active(move |s| s.bg(del_active).pt(px(1.0)))
+                        .tooltip(tip("Delete from Library", th.dark))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.remove_book_from_library(&id_del, cx);
+                        }))
+                        .child(icon(Icon::Trash, 15.0, false, th.red_ink))
+                }),
         );
 
     let export_menu = (app.book_export_open && full.is_some()).then(|| {
@@ -322,9 +351,9 @@ pub fn render_book(
             .id("book-export-popover")
             .occlude()
             .absolute()
-            .right(px(20.0))
-            .top(px(83.0))
-            .w(px(220.0))
+            .right(th.sz(34.0) + px(30.0))
+            .top(th.sz(88.0))
+            .min_w(th.sz(236.0))
             .p(px(6.0))
             .rounded(px(10.0))
             .bg(th.popover_bg)
@@ -346,7 +375,7 @@ pub fn render_book(
                 )
                 .w_full()
                 .justify_start()
-                .h(px(30.0))
+                .h(th.sz(30.0))
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.book_export_open = false;
                     this.export_book_report_png(cx);
@@ -363,7 +392,7 @@ pub fn render_book(
                 )
                 .w_full()
                 .justify_start()
-                .h(px(30.0))
+                .h(th.sz(30.0))
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.book_export_open = false;
                     this.export_book_words_csv(cx);
@@ -380,7 +409,7 @@ pub fn render_book(
                 )
                 .w_full()
                 .justify_start()
-                .h(px(30.0))
+                .h(th.sz(30.0))
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.book_export_open = false;
                     this.export_book_chars_csv(cx);
@@ -397,7 +426,7 @@ pub fn render_book(
                 )
                 .w_full()
                 .justify_start()
-                .h(px(30.0))
+                .h(th.sz(30.0))
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.book_export_open = false;
                     this.export_book_json(cx);
@@ -414,7 +443,7 @@ pub fn render_book(
                 )
                 .w_full()
                 .justify_start()
-                .h(px(30.0))
+                .h(th.sz(30.0))
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.book_export_open = false;
                     this.export_book_hbook(true, cx);
@@ -431,7 +460,7 @@ pub fn render_book(
                 )
                 .w_full()
                 .justify_start()
-                .h(px(30.0))
+                .h(th.sz(30.0))
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.book_export_open = false;
                     this.export_book_unknown_txt(cx);
@@ -448,7 +477,7 @@ pub fn render_book(
                 )
                 .w_full()
                 .justify_start()
-                .h(px(30.0))
+                .h(th.sz(30.0))
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.book_export_open = false;
                     this.copy_book_unique_words(cx);
@@ -472,6 +501,7 @@ pub fn render_book(
 
     let tabs = div()
         .flex()
+        .flex_wrap()
         .items_center()
         .gap(px(4.0))
         .border_b_1()
@@ -600,7 +630,7 @@ pub fn render_book(
             div()
                 .relative()
                 .w_full()
-                .max_w(px(1140.0))
+                .max_w(th.sz(1180.0))
                 .mx_auto()
                 .flex()
                 .flex_col()
@@ -630,7 +660,7 @@ fn render_full_overview(
     let kpi = |label: &'static str, val: String, sub: String, col: gpui::Hsla| {
         card(th)
             .flex_1()
-            .min_w(px(180.0))
+            .min_w(th.sz(180.0))
             .p(px(18.0))
             .flex()
             .flex_col()
@@ -745,8 +775,10 @@ fn render_full_overview(
                 .child(
                     div()
                         .flex()
+                        .flex_wrap()
                         .items_center()
                         .justify_between()
+                        .gap(px(8.0))
                         .child(kicker("KNOWN WORD BREAKDOWN (RUNNING WORDS)", th.subtext1))
                         .child(
                             div()
@@ -771,7 +803,7 @@ fn render_full_overview(
             div()
                 .id(("book-ms", pct as usize))
                 .flex_1()
-                .min_w(px(110.0))
+                .min_w(th.sz(116.0))
                 .px(px(12.0))
                 .py(px(9.0))
                 .rounded(px(9.0))
@@ -816,8 +848,10 @@ fn render_full_overview(
             .child(
                 div()
                     .flex()
+                    .flex_wrap()
                     .items_center()
                     .justify_between()
+                    .gap(px(8.0))
                     .child(kicker(
                         "COVERAGE MILESTONES (MOST FREQUENT WORDS)",
                         th.subtext1,
@@ -842,10 +876,12 @@ fn render_full_overview(
     out.child(
         div()
             .flex()
+            .flex_wrap()
             .gap(px(18.0))
             .child(
                 card(th)
                     .flex_1()
+                    .min_w(th.sz(420.0))
                     .p(px(20.0))
                     .flex()
                     .flex_col()
@@ -855,7 +891,7 @@ fn render_full_overview(
             )
             .child(
                 card(th)
-                    .w(px(340.0))
+                    .w(th.sz(340.0))
                     .flex_none()
                     .p(px(20.0))
                     .flex()
@@ -1011,28 +1047,52 @@ fn render_full_words(
         .justify_between()
         .gap(px(12.0))
         .pb(px(12.0))
-        .child(div().w(px(240.0)).child(search_bar))
+        .child(div().w(th.sz(240.0)).child(search_bar))
         .child(fseg);
 
     let mut table = card(th).flex().flex_col().child(
         div()
             .flex()
             .items_center()
-            .px(px(16.0))
-            .py(px(10.0))
+            .px(th.sz(16.0))
+            .py(th.sz(10.0))
             .bg(with_alpha(th.mantle, 0.72))
             .border_b_1()
             .border_color(th.hairline)
             .text_size(gpui::rems(11.0 / 16.0))
             .font_weight(FontWeight::SEMIBOLD)
             .text_color(th.muted)
-            .child(div().w(px(52.0)).child("#"))
-            .child(div().flex_1().child("WORD"))
-            .child(div().w(px(80.0)).text_right().child("COUNT"))
-            .child(div().w(px(64.0)).text_right().child("%"))
-            .child(div().w(px(70.0)).text_right().child("CUM %"))
-            .child(div().w(px(110.0)).pl(px(14.0)).child("STATUS"))
-            .child(div().w(px(108.0)).text_right().child("ACTION")),
+            .child(div().w(th.sz(52.0)).flex_shrink_0().child("#"))
+            .child(div().flex_1().min_w_0().child("WORD"))
+            .child(
+                div()
+                    .w(th.sz(80.0))
+                    .flex_shrink_0()
+                    .text_right()
+                    .child("COUNT"),
+            )
+            .child(div().w(th.sz(68.0)).flex_shrink_0().text_right().child("%"))
+            .child(
+                div()
+                    .w(th.sz(74.0))
+                    .flex_shrink_0()
+                    .text_right()
+                    .child("CUM %"),
+            )
+            .child(
+                div()
+                    .w(th.sz(116.0))
+                    .flex_shrink_0()
+                    .pl(th.sz(14.0))
+                    .child("STATUS"),
+            )
+            .child(
+                div()
+                    .w(th.sz(148.0))
+                    .flex_shrink_0()
+                    .text_right()
+                    .child("ACTION"),
+            ),
     );
 
     let limit = app.book_words_limit.max(250);
@@ -1055,13 +1115,14 @@ fn render_full_words(
             div()
                 .flex()
                 .items_center()
-                .px(px(16.0))
-                .py(px(7.0))
+                .px(th.sz(16.0))
+                .py(th.sz(7.0))
                 .border_b_1()
                 .border_color(with_alpha(th.hairline, 0.45))
                 .child(
                     div()
-                        .w(px(52.0))
+                        .w(th.sz(52.0))
+                        .flex_shrink_0()
                         .text_size(gpui::rems(12.0 / 16.0))
                         .text_color(th.muted)
                         .child(format!("{}", i + 1)),
@@ -1069,17 +1130,21 @@ fn render_full_words(
                 .child(
                     div()
                         .flex_1()
+                        .min_w_0()
+                        .overflow_hidden()
                         .flex()
                         .items_center()
-                        .gap(px(12.0))
+                        .gap(th.sz(12.0))
                         .child(
                             div()
+                                .min_w_0()
+                                .truncate()
                                 .text_size(gpui::rems(15.0 / 16.0))
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(th.text)
                                 .child(word.clone()),
                         )
-                        .child(div().w(px(72.0)).child(progress_bar(
+                        .child(div().w(th.sz(72.0)).flex_shrink_0().child(progress_bar(
                             count as f32 / max_c,
                             4.0,
                             th.blue,
@@ -1089,41 +1154,54 @@ fn render_full_words(
                 )
                 .child(
                     div()
-                        .w(px(80.0))
+                        .w(th.sz(80.0))
+                        .flex_shrink_0()
+                        .overflow_hidden()
                         .text_right()
                         .text_size(gpui::rems(12.5 / 16.0))
                         .text_color(th.subtext1)
+                        .truncate()
                         .child(fmt_int(count as u64)),
                 )
                 .child(
                     div()
-                        .w(px(64.0))
+                        .w(th.sz(68.0))
+                        .flex_shrink_0()
+                        .overflow_hidden()
                         .text_right()
                         .text_size(gpui::rems(11.5 / 16.0))
                         .text_color(th.muted)
+                        .truncate()
                         .child(format!("{pct:.2}%")),
                 )
                 .child(
                     div()
-                        .w(px(70.0))
+                        .w(th.sz(74.0))
+                        .flex_shrink_0()
+                        .overflow_hidden()
                         .text_right()
                         .text_size(gpui::rems(11.5 / 16.0))
                         .text_color(th.muted)
+                        .truncate()
                         .child(format!("{cum_pct:.1}%")),
                 )
                 .child(
                     div()
-                        .w(px(110.0))
-                        .pl(px(14.0))
+                        .w(th.sz(116.0))
+                        .flex_shrink_0()
+                        .pl(th.sz(14.0))
+                        .flex()
+                        .items_center()
                         .child(pill_badge(badge_lbl, badge_tint, badge_ink, th.dark)),
                 )
                 .child(
                     div()
-                        .w(px(142.0))
+                        .w(th.sz(148.0))
+                        .flex_shrink_0()
                         .flex()
                         .items_center()
                         .justify_end()
-                        .gap(px(5.0))
+                        .gap(th.sz(5.0))
                         .child(
                             button(
                                 ("bw-lu", i),
@@ -1133,8 +1211,8 @@ fn render_full_words(
                                 false,
                                 th,
                             )
-                            .w(px(24.0))
-                            .h(px(24.0))
+                            .w(th.sz(26.0))
+                            .h(th.sz(26.0))
                             .px(px(0.0))
                             .on_click(cx.listener(
                                 move |this, _, _, cx| {
@@ -1151,8 +1229,8 @@ fn render_full_words(
                                 false,
                                 th,
                             )
-                            .h(px(24.0))
-                            .px(px(9.0))
+                            .h(th.sz(26.0))
+                            .px(th.sz(9.0))
                             .text_size(gpui::rems(11.5 / 16.0))
                             .on_click(cx.listener(
                                 move |this, _, _, cx| {
@@ -1168,8 +1246,8 @@ fn render_full_words(
                                 false,
                                 th,
                             )
-                            .h(px(24.0))
-                            .px(px(8.0))
+                            .h(th.sz(26.0))
+                            .px(th.sz(8.0))
                             .text_size(gpui::rems(11.0 / 16.0))
                             .on_click(cx.listener(
                                 move |this, _, _, cx| {
@@ -1199,7 +1277,7 @@ fn render_full_words(
                         false,
                         th,
                     )
-                    .h(px(30.0))
+                    .h(th.sz(30.0))
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.book_words_limit += 250;
                         cx.notify();
@@ -1238,8 +1316,8 @@ fn render_full_words(
                         false,
                         th,
                     )
-                    .h(px(24.0))
-                    .px(px(8.0))
+                    .h(th.sz(26.0))
+                    .px(th.sz(8.0))
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.book_lookup = None;
                         cx.notify();
@@ -1307,12 +1385,30 @@ fn render_full_chars(
             .text_size(gpui::rems(11.0 / 16.0))
             .font_weight(FontWeight::SEMIBOLD)
             .text_color(th.muted)
-            .child(div().w(px(52.0)).child("#"))
-            .child(div().flex_1().child("CHARACTER"))
-            .child(div().w(px(90.0)).text_right().child("COUNT"))
-            .child(div().w(px(64.0)).text_right().child("%"))
-            .child(div().w(px(72.0)).text_right().child("CUM %"))
-            .child(div().w(px(120.0)).pl(px(16.0)).child("STATUS")),
+            .child(div().w(th.sz(52.0)).flex_shrink_0().child("#"))
+            .child(div().flex_1().min_w_0().child("CHARACTER"))
+            .child(
+                div()
+                    .w(th.sz(90.0))
+                    .flex_shrink_0()
+                    .text_right()
+                    .child("COUNT"),
+            )
+            .child(div().w(th.sz(68.0)).flex_shrink_0().text_right().child("%"))
+            .child(
+                div()
+                    .w(th.sz(76.0))
+                    .flex_shrink_0()
+                    .text_right()
+                    .child("CUM %"),
+            )
+            .child(
+                div()
+                    .w(th.sz(120.0))
+                    .flex_shrink_0()
+                    .pl(th.sz(16.0))
+                    .child("STATUS"),
+            ),
     );
 
     let mut cum = 0u64;
@@ -1325,13 +1421,14 @@ fn render_full_chars(
             div()
                 .flex()
                 .items_center()
-                .px(px(16.0))
-                .py(px(7.0))
+                .px(th.sz(16.0))
+                .py(th.sz(7.0))
                 .border_b_1()
                 .border_color(with_alpha(th.hairline, 0.45))
                 .child(
                     div()
-                        .w(px(52.0))
+                        .w(th.sz(52.0))
+                        .flex_shrink_0()
                         .text_size(gpui::rems(12.0 / 16.0))
                         .text_color(th.muted)
                         .child(format!("{}", i + 1)),
@@ -1339,6 +1436,7 @@ fn render_full_chars(
                 .child(
                     div()
                         .flex_1()
+                        .min_w_0()
                         .text_size(gpui::rems(1.0))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(th.text)
@@ -1346,7 +1444,8 @@ fn render_full_chars(
                 )
                 .child(
                     div()
-                        .w(px(90.0))
+                        .w(th.sz(90.0))
+                        .flex_shrink_0()
                         .text_right()
                         .text_size(gpui::rems(12.5 / 16.0))
                         .text_color(th.subtext1)
@@ -1354,7 +1453,8 @@ fn render_full_chars(
                 )
                 .child(
                     div()
-                        .w(px(64.0))
+                        .w(th.sz(68.0))
+                        .flex_shrink_0()
                         .text_right()
                         .text_size(gpui::rems(11.5 / 16.0))
                         .text_color(th.muted)
@@ -1362,17 +1462,26 @@ fn render_full_chars(
                 )
                 .child(
                     div()
-                        .w(px(72.0))
+                        .w(th.sz(76.0))
+                        .flex_shrink_0()
                         .text_right()
                         .text_size(gpui::rems(11.5 / 16.0))
                         .text_color(th.muted)
                         .child(format!("{cum_pct:.1}%")),
                 )
-                .child(div().w(px(120.0)).pl(px(16.0)).child(if known {
-                    pill_badge("Known", th.green, th.green_ink, th.dark)
-                } else {
-                    pill_badge("Unknown", th.red, th.red_ink, th.dark)
-                })),
+                .child(
+                    div()
+                        .w(th.sz(120.0))
+                        .flex_shrink_0()
+                        .pl(th.sz(16.0))
+                        .flex()
+                        .items_center()
+                        .child(if known {
+                            pill_badge("Known", th.green, th.green_ink, th.dark)
+                        } else {
+                            pill_badge("Unknown", th.red, th.red_ink, th.dark)
+                        }),
+                ),
         );
     }
 
@@ -1388,7 +1497,7 @@ fn render_full_chars(
                     false,
                     th,
                 )
-                .h(px(30.0))
+                .h(th.sz(30.0))
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.book_chars_limit += 250;
                     cx.notify();
@@ -1412,11 +1521,23 @@ fn render_full_sections(a: &FullBookAnalysis, th: &YeduTheme, cx: &mut Context<Y
             .text_size(gpui::rems(11.0 / 16.0))
             .font_weight(FontWeight::SEMIBOLD)
             .text_color(th.muted)
-            .child(div().w(px(44.0)).child("INC"))
-            .child(div().w(px(48.0)).child("#"))
-            .child(div().flex_1().child("SECTION"))
-            .child(div().w(px(110.0)).text_right().child("CHARACTERS"))
-            .child(div().w(px(86.0)).text_right().child("OPEN")),
+            .child(div().w(th.sz(44.0)).flex_shrink_0().child("INC"))
+            .child(div().w(th.sz(48.0)).flex_shrink_0().child("#"))
+            .child(div().flex_1().min_w_0().child("SECTION"))
+            .child(
+                div()
+                    .w(th.sz(118.0))
+                    .flex_shrink_0()
+                    .text_right()
+                    .child("CHARACTERS"),
+            )
+            .child(
+                div()
+                    .w(th.sz(90.0))
+                    .flex_shrink_0()
+                    .text_right()
+                    .child("OPEN"),
+            ),
     );
 
     for (i, sec) in a.book.sections.iter().enumerate() {
@@ -1432,16 +1553,16 @@ fn render_full_sections(a: &FullBookAnalysis, th: &YeduTheme, cx: &mut Context<Y
             div()
                 .flex()
                 .items_center()
-                .px(px(16.0))
-                .py(px(8.0))
+                .px(th.sz(16.0))
+                .py(th.sz(8.0))
                 .border_b_1()
                 .border_color(with_alpha(th.hairline, 0.45))
                 .child(
-                    div().w(px(44.0)).child(
+                    div().w(th.sz(44.0)).flex_shrink_0().child(
                         div()
                             .id(("sec-inc", i))
-                            .w(px(20.0))
-                            .h(px(20.0))
+                            .w(th.sz(20.0))
+                            .h(th.sz(20.0))
                             .rounded(px(5.0))
                             .bg(if inc { th.mauve } else { th.surface0 })
                             .border_1()
@@ -1460,7 +1581,8 @@ fn render_full_sections(a: &FullBookAnalysis, th: &YeduTheme, cx: &mut Context<Y
                 )
                 .child(
                     div()
-                        .w(px(48.0))
+                        .w(th.sz(48.0))
+                        .flex_shrink_0()
                         .text_size(gpui::rems(12.0 / 16.0))
                         .text_color(th.muted)
                         .child(format!("{}", i + 1)),
@@ -1477,30 +1599,38 @@ fn render_full_sections(a: &FullBookAnalysis, th: &YeduTheme, cx: &mut Context<Y
                 )
                 .child(
                     div()
-                        .w(px(110.0))
+                        .w(th.sz(118.0))
+                        .flex_shrink_0()
                         .text_right()
                         .text_size(gpui::rems(12.5 / 16.0))
                         .text_color(th.subtext1)
                         .child(fmt_int(chars as u64)),
                 )
                 .child(
-                    div().w(px(86.0)).flex().justify_end().child(
-                        button(
-                            ("sec-read", i),
-                            "Read",
-                            None,
-                            ButtonVariant::Ghost,
-                            false,
-                            th,
-                        )
-                        .h(px(26.0))
-                        .px(px(10.0))
-                        .text_size(gpui::rems(12.0 / 16.0))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.jump_reader_chapter(i, false, cx);
-                            this.navigate(Route::Reader, cx);
-                        })),
-                    ),
+                    div()
+                        .w(th.sz(90.0))
+                        .flex_shrink_0()
+                        .flex()
+                        .justify_end()
+                        .child(
+                            button(
+                                ("sec-read", i),
+                                "Read",
+                                None,
+                                ButtonVariant::Ghost,
+                                false,
+                                th,
+                            )
+                            .h(th.sz(26.0))
+                            .px(th.sz(10.0))
+                            .text_size(gpui::rems(12.0 / 16.0))
+                            .on_click(cx.listener(
+                                move |this, _, _, cx| {
+                                    this.jump_reader_chapter(i, false, cx);
+                                    this.navigate(Route::Reader, cx);
+                                },
+                            )),
+                        ),
                 ),
         );
     }
@@ -1528,11 +1658,29 @@ fn render_name_suggestions(a: &FullBookAnalysis, th: &YeduTheme, cx: &mut Contex
             .text_size(gpui::rems(11.0 / 16.0))
             .font_weight(FontWeight::SEMIBOLD)
             .text_color(th.muted)
-            .child(div().w(px(48.0)).child("#"))
-            .child(div().flex_1().child("SUGGESTED NAME / TERM"))
-            .child(div().w(px(100.0)).text_right().child("TOTAL"))
-            .child(div().w(px(100.0)).text_right().child("SPLIT"))
-            .child(div().w(px(130.0)).text_right().child("ACTION")),
+            .child(div().w(th.sz(48.0)).flex_shrink_0().child("#"))
+            .child(div().flex_1().min_w_0().child("SUGGESTED NAME / TERM"))
+            .child(
+                div()
+                    .w(th.sz(100.0))
+                    .flex_shrink_0()
+                    .text_right()
+                    .child("TOTAL"),
+            )
+            .child(
+                div()
+                    .w(th.sz(100.0))
+                    .flex_shrink_0()
+                    .text_right()
+                    .child("SPLIT"),
+            )
+            .child(
+                div()
+                    .w(th.sz(142.0))
+                    .flex_shrink_0()
+                    .text_right()
+                    .child("ACTION"),
+            ),
     );
 
     for (i, cand) in a.suggestions.iter().take(80).enumerate() {
@@ -1541,13 +1689,14 @@ fn render_name_suggestions(a: &FullBookAnalysis, th: &YeduTheme, cx: &mut Contex
             div()
                 .flex()
                 .items_center()
-                .px(px(16.0))
-                .py(px(8.0))
+                .px(th.sz(16.0))
+                .py(th.sz(8.0))
                 .border_b_1()
                 .border_color(with_alpha(th.hairline, 0.45))
                 .child(
                     div()
-                        .w(px(48.0))
+                        .w(th.sz(48.0))
+                        .flex_shrink_0()
                         .text_size(gpui::rems(12.0 / 16.0))
                         .text_color(th.muted)
                         .child(format!("{}", i + 1)),
@@ -1555,6 +1704,8 @@ fn render_name_suggestions(a: &FullBookAnalysis, th: &YeduTheme, cx: &mut Contex
                 .child(
                     div()
                         .flex_1()
+                        .min_w_0()
+                        .truncate()
                         .text_size(gpui::rems(15.0 / 16.0))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(th.text)
@@ -1562,7 +1713,8 @@ fn render_name_suggestions(a: &FullBookAnalysis, th: &YeduTheme, cx: &mut Contex
                 )
                 .child(
                     div()
-                        .w(px(100.0))
+                        .w(th.sz(100.0))
+                        .flex_shrink_0()
                         .text_right()
                         .text_size(gpui::rems(12.5 / 16.0))
                         .text_color(th.subtext1)
@@ -1570,29 +1722,37 @@ fn render_name_suggestions(a: &FullBookAnalysis, th: &YeduTheme, cx: &mut Contex
                 )
                 .child(
                     div()
-                        .w(px(100.0))
+                        .w(th.sz(100.0))
+                        .flex_shrink_0()
                         .text_right()
                         .text_size(gpui::rems(12.5 / 16.0))
                         .text_color(th.peach_ink)
                         .child(fmt_int(cand.split_occurrences() as u64)),
                 )
                 .child(
-                    div().w(px(130.0)).flex().justify_end().child(
-                        button(
-                            ("add-name", i),
-                            "+ Add name",
-                            Some(Icon::User),
-                            ButtonVariant::Secondary,
-                            false,
-                            th,
-                        )
-                        .h(px(26.0))
-                        .px(px(10.0))
-                        .text_size(gpui::rems(11.5 / 16.0))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.add_user_name(&word_add, cx);
-                        })),
-                    ),
+                    div()
+                        .w(th.sz(142.0))
+                        .flex_shrink_0()
+                        .flex()
+                        .justify_end()
+                        .child(
+                            button(
+                                ("add-name", i),
+                                "+ Add name",
+                                Some(Icon::User),
+                                ButtonVariant::Secondary,
+                                false,
+                                th,
+                            )
+                            .h(th.sz(26.0))
+                            .px(th.sz(10.0))
+                            .text_size(gpui::rems(11.5 / 16.0))
+                            .on_click(cx.listener(
+                                move |this, _, _, cx| {
+                                    this.add_user_name(&word_add, cx);
+                                },
+                            )),
+                        ),
                 ),
         );
     }

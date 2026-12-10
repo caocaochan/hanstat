@@ -124,10 +124,10 @@ internal fun ReaderLookupSheet(
     val sheetScope = rememberCoroutineScope()
     val sheetContext = androidx.compose.ui.platform.LocalContext.current
     if (visible && ankiReady && checkAnkiDuplicate != null && !orderedGroups.isNullOrEmpty()) {
-        LaunchedEffect(orderedGroups, korean, ankiReady) {
+        LaunchedEffect(orderedGroups, korean, ankiReady, vocabVersion) {
             val terms = orderedGroups.map { it.term }.distinct().take(6)
             for (term in terms) {
-                if (term.isNotBlank() && term !in ankiDuplicates) {
+                if (term.isNotBlank() && ankiDuplicates[term] != true) {
                     ankiDuplicates[term] = checkAnkiDuplicate(term, korean)
                 }
             }
@@ -328,10 +328,12 @@ internal fun ReaderLookupSheet(
                                 if (term.isNotEmpty()) {
                                     val named = remember(term, korean, vocabVersion) { isName(term, korean) }
                                     LookupActions(
-                                        status.listedOrStudied, named,
+                                        status = status,
+                                        named = named,
                                         onMarkKnown = { onMarkKnown(term, korean, !status.listedOrStudied) },
                                         onToggleName = { onToggleName(term, korean) },
                                         onAnki = { onAnki(term, "") },
+                                        ankiDuplicate = ankiDuplicates[term] == true,
                                     )
                                 }
                             }
@@ -480,7 +482,7 @@ private fun LookupTerm(
                     }
                 }
             }
-            LookupActions(status.listedOrStudied, named, onMarkKnown, onToggleName, onAnki, ankiDuplicate)
+            LookupActions(status, named, onMarkKnown, onToggleName, onAnki, ankiDuplicate)
         }
         if (group.forms.isNotEmpty()) {
             // The Traditional / Simplified forms, in place of the dictionaries' 【…】 lines and pills.
@@ -508,28 +510,64 @@ private fun LookupTerm(
     }
 }
 
-/** Known, name and Anki as icons, as on the desktop: check circle, person, plus. */
+internal fun isWordInAnki(status: WordKnowledgeStatus, ankiDuplicate: Boolean): Boolean =
+    ankiDuplicate || status == WordKnowledgeStatus.ANKI_NEW || status == WordKnowledgeStatus.ANKI_LEARNING ||
+        status == WordKnowledgeStatus.ANKI_YOUNG || status == WordKnowledgeStatus.ANKI_MATURE
+
+internal fun isWordAnkiStudied(status: WordKnowledgeStatus): Boolean =
+    status == WordKnowledgeStatus.ANKI_YOUNG || status == WordKnowledgeStatus.ANKI_MATURE
+
+/** Known, name and Anki actions matching desktop 2026.12.10.03: non-interactive Anki badge for Young/Mature, disabled + for duplicates. */
 @Composable
 private fun LookupActions(
-    known: Boolean,
+    status: WordKnowledgeStatus,
     named: Boolean,
     onMarkKnown: () -> Unit,
     onToggleName: () -> Unit,
     onAnki: () -> Unit,
     ankiDuplicate: Boolean = false,
 ) {
+    val palette = LocalYedu.current
+    val ankiStudied = isWordAnkiStudied(status)
+    val inAnki = isWordInAnki(status, ankiDuplicate)
+    val known = status.listedOrStudied
     // 40 dp: level with the headword without pushing the lines below it down.
     val size = Modifier.size(40.dp)
-    Row {
-        GlyphToggle(Glyph.CheckCircle, known, if (known) "Known (tap to unmark)" else "Mark known", size, onMarkKnown)
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        if (ankiStudied) {
+            val badgeColor = if (status == WordKnowledgeStatus.ANKI_MATURE) palette.green else palette.teal
+            Box(
+                Modifier
+                    .padding(end = 4.dp)
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(badgeColor.copy(alpha = 0.16f))
+                    .padding(horizontal = 7.dp, vertical = 3.dp)
+                    .semantics {
+                        contentDescription = if (status == WordKnowledgeStatus.ANKI_MATURE) "Anki Mature" else "Anki Young"
+                    },
+            ) {
+                Text(
+                    if (status == WordKnowledgeStatus.ANKI_MATURE) "Mature" else "Young",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (status == WordKnowledgeStatus.ANKI_MATURE) palette.green else palette.tealText,
+                )
+            }
+        } else {
+            GlyphToggle(Glyph.CheckCircle, known, if (known) "Known (tap to unmark)" else "Mark known", size, onMarkKnown)
+        }
         GlyphToggle(Glyph.Person, named, if (named) "Name (tap to unmark)" else "Mark as a name", size, onToggleName)
-        GlyphToggle(
-            Glyph.Add,
-            ankiDuplicate,
-            if (ankiDuplicate) "Already in Anki (tap to view)" else "Add to Anki",
-            size,
-            onAnki,
-        )
+        androidx.compose.material3.IconButton(
+            onClick = onAnki,
+            enabled = !inAnki,
+            modifier = size.semantics {
+                contentDescription = if (inAnki) "Already in Anki" else "Add to Anki"
+            },
+        ) {
+            Symbol(
+                if (inAnki) Glyph.Check else Glyph.Add,
+                if (inAnki) palette.muted.copy(alpha = 0.55f) else palette.text,
+            )
+        }
     }
 }
 

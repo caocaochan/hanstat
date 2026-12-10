@@ -323,9 +323,20 @@ internal fun PopupDictionarySettingsSection(
     )
 
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        val label = settings.popupFontSizeSp?.let { "Popup text size · ${it.roundToInt()} sp" } ?: "Popup text size · Auto"
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Text(label, Modifier.weight(1f), style = MaterialTheme.typography.labelLarge)
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Box(Modifier.weight(1f)) {
+                NumericSliderHeader(
+                    label = "Popup text size",
+                    displayValue = settings.popupFontSizeSp?.let { "${it.roundToInt()} sp" } ?: "Auto",
+                    initialInput = "${(settings.popupFontSizeSp ?: 14f).roundToInt()}",
+                    rangeHint = "11–22 sp",
+                    min = 11f,
+                    max = 22f,
+                    step = 1f,
+                    allowDecimal = false,
+                    onCommit = { v -> onUpdate { it.copy(popupFontSizeSp = v) } },
+                )
+            }
             if (settings.popupFontSizeSp != null) {
                 TextButton(onClick = { onUpdate { it.copy(popupFontSizeSp = null) } }) { Text("Auto") }
             }

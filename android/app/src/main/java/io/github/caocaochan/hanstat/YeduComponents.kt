@@ -184,10 +184,12 @@ internal fun Cover(book: LibraryBook, modifier: Modifier = Modifier) {
     }
 }
 
+internal fun clampProgress(value: Float): Float = if (value.isNaN()) 0f else value.coerceIn(0f, 1f)
+
 @Composable
 internal fun ProgressLine(value: Float, color: Color, modifier: Modifier = Modifier) {
     val p = LocalYedu.current
-    val progress = value.coerceIn(0f, 1f)
+    val progress = clampProgress(value)
     Box(modifier.height(4.dp).clip(CircleShape).background(p.border).semantics {
         progressBarRangeInfo = ProgressBarRangeInfo(progress, 0f..1f)
     }) {

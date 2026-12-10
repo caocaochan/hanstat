@@ -1,9 +1,10 @@
 package io.github.caocaochan.hanstat
 
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -16,15 +17,18 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.LinearProgressIndicator
@@ -32,8 +36,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -72,10 +74,19 @@ internal fun HomeScreen(
     onActivity: () -> Unit,
     onImport: () -> Unit,
     trackerSettings: ReadingTrackerSettings = ReadingTrackerSettings(dailyGoalMinutes = readingGoal),
+    allTimeTotals: AllTimeReadingTotals = AllTimeReadingTotals(),
+    places: Map<String, ImportedPlace> = emptyMap(),
+    hiddenRecentIds: Set<String> = emptySet(),
+    onToggleRead: ((ImportedBook) -> Unit)? = null,
+    onHideRecent: ((String) -> Unit)? = null,
+    onResetBookData: ((ImportedBook) -> Unit)? = null,
+    onDeleteBook: ((ImportedBook) -> Unit)? = null,
 ) {
+    var confirmResetBook by remember { mutableStateOf<ImportedBook?>(null) }
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val wide = maxWidth >= 740.dp
-        val current = library.continuingBook
+        val visibleBooks = library.books.filterNot { it.id in hiddenRecentIds }
+        val current = visibleBooks.firstOrNull() ?: library.continuingBook?.takeIf { it.id !in hiddenRecentIds }
         val koreanText = current?.imported?.takeIf { it.isKoreanTxt }
         val heading by produceState<String?>(null, koreanText, sourcePosition) {
             value = if (koreanText == null) null else withContext(Dispatchers.IO) {
@@ -88,22 +99,48 @@ internal fun HomeScreen(
             }
         }
         val chapter = if (koreanText != null) heading else current?.chapters?.getOrNull(position?.chapter ?: 0)?.title
+        val homeContext = androidx.compose.ui.platform.LocalContext.current
+        val mascotBottomClearance = if (showMascot) {
+            mascotHeightDp(MascotPrefs.load(homeContext).scaleStep) + 22.dp
+        } else 22.dp
         LazyColumn(
             Modifier.fillMaxSize(),
             contentPadding = PaddingValues(
                 start = 22.dp, end = 22.dp, top = 13.dp,
-                bottom = if (showMascot) HomeMascotHeight + 22.dp else 22.dp,
+                bottom = mascotBottomClearance,
             ),
             verticalArrangement = Arrangement.spacedBy(20.dp),
         ) {
             if (current != null) {
                 item {
+                    val lastReadLabel = places[current.id]?.openedAt?.takeIf { it > 0L }?.let(::formatRelativeReadAge)
                     if (wide) {
                         Row(horizontalArrangement = Arrangement.spacedBy(20.dp)) {
-                            ContinueCard(current, chapter, { onContinue(current) }, Modifier.weight(1.35f))
+                            ContinueCard(
+                                book = current,
+                                chapter = chapter,
+                                lastReadLabel = lastReadLabel,
+                                onContinue = { onContinue(current) },
+                                onOverview = { onBook(current) },
+                                onToggleRead = current.imported?.let { imp -> onToggleRead?.let { fn -> { fn(imp) } } },
+                                onHideRecent = onHideRecent?.let { fn -> { fn(current.id) } },
+                                onResetData = current.imported?.let { imp -> onResetBookData?.let { { confirmResetBook = imp } } },
+                                onDelete = current.imported?.let { imp -> onDeleteBook?.let { fn -> { fn(imp) } } },
+                                modifier = Modifier.weight(1.35f),
+                            )
                             TodayCard(readingGoal, todayStats, trackerSettings, onActivity, Modifier.weight(1f))
                         }
-                    } else ContinueCard(current, chapter, { onContinue(current) })
+                    } else ContinueCard(
+                        book = current,
+                        chapter = chapter,
+                        lastReadLabel = lastReadLabel,
+                        onContinue = { onContinue(current) },
+                        onOverview = { onBook(current) },
+                        onToggleRead = current.imported?.let { imp -> onToggleRead?.let { fn -> { fn(imp) } } },
+                        onHideRecent = onHideRecent?.let { fn -> { fn(current.id) } },
+                        onResetData = current.imported?.let { imp -> onResetBookData?.let { { confirmResetBook = imp } } },
+                        onDelete = current.imported?.let { imp -> onDeleteBook?.let { fn -> { fn(imp) } } },
+                    )
                 }
             } else {
                 item {
@@ -115,35 +152,192 @@ internal fun HomeScreen(
                 }
             }
             if (!wide || current == null) item { TodayCard(readingGoal, todayStats, trackerSettings, onActivity) }
-            // The book in the Continue card isn't repeated here; with no other book, no section.
-            val recent = library.books.filter { it.id != current?.id }.take(3)
+            // Up to 8 recently read books (excluding the Continue card's book), arranged in consistent rows.
+            val recent = visibleBooks.filter { it.id != current?.id }.take(8)
             if (recent.isNotEmpty()) item {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                val perRow = if (wide) 4 else 3
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     SectionHeading("Recent books", "Library", onLibrary)
-                    Row(Modifier.widthIn(max = 570.dp), horizontalArrangement = Arrangement.spacedBy(13.dp)) {
-                        recent.forEach { book ->
-                            Column(
-                                Modifier.weight(1f).clip(RoundedCornerShape(8.dp)).clickable { onBook(book) },
-                                verticalArrangement = Arrangement.spacedBy(5.dp),
-                            ) {
-                                Cover(book, Modifier.fillMaxWidth())
-                                Text(book.title, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                Text("${book.progress}% read", color = LocalYedu.current.muted, style = MaterialTheme.typography.bodySmall)
+                    recent.chunked(perRow).forEach { rowBooks ->
+                        Row(Modifier.widthIn(max = if (wide) 760.dp else 570.dp), horizontalArrangement = Arrangement.spacedBy(13.dp)) {
+                            rowBooks.forEach { book ->
+                                val imp = book.imported
+                                val ageLabel = places[book.id]?.openedAt?.takeIf { it > 0L }?.let(::formatRelativeReadAge)
+                                var menuOpen by remember(book.id) { mutableStateOf(false) }
+                                Column(
+                                    Modifier.weight(1f).clip(RoundedCornerShape(8.dp)).clickable { onBook(book) },
+                                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    Box(Modifier.fillMaxWidth()) {
+                                        Cover(book, Modifier.fillMaxWidth())
+                                        if (imp != null && (onToggleRead != null || onHideRecent != null || onResetBookData != null || onDeleteBook != null)) {
+                                            Box(
+                                                Modifier
+                                                    .align(Alignment.TopEnd)
+                                                    .padding(4.dp),
+                                            ) {
+                                                Box(
+                                                    Modifier
+                                                        .size(28.dp)
+                                                        .clip(RoundedCornerShape(14.dp))
+                                                        .background(LocalYedu.current.base.copy(alpha = 0.78f))
+                                                        .clickable { menuOpen = true },
+                                                    contentAlignment = Alignment.Center,
+                                                ) {
+                                                    Symbol(Glyph.More, LocalYedu.current.text, 16)
+                                                }
+                                                HomeBookMenu(
+                                                    expanded = menuOpen,
+                                                    book = book,
+                                                    onDismiss = { menuOpen = false },
+                                                    onOverview = { menuOpen = false; onBook(book) },
+                                                    onToggleRead = onToggleRead?.let { fn -> { menuOpen = false; fn(imp) } },
+                                                    onHideRecent = onHideRecent?.let { fn -> { menuOpen = false; fn(book.id) } },
+                                                    onResetData = onResetBookData?.let { { menuOpen = false; confirmResetBook = imp } },
+                                                    onDelete = onDeleteBook?.let { fn -> { menuOpen = false; fn(imp) } },
+                                                )
+                                            }
+                                        }
+                                    }
+                                    Text(book.title, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    val sub = buildString {
+                                        if (imp?.read == true) append("✓ Read") else append("${book.progress}%")
+                                        if (ageLabel != null) append(" · $ageLabel")
+                                    }
+                                    Text(sub, color = LocalYedu.current.muted, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
                             }
+                            repeat(perRow - rowBooks.size) { Spacer(Modifier.weight(1f)) }
                         }
-                        // Keep three slots so one or two books stay the same small size.
-                        repeat(3 - recent.size) { Spacer(Modifier.weight(1f)) }
                     }
                 }
             }
+            val finishedCount = library.books.count { it.imported?.read == true }
+            val effSecs = allTimeTotals.effectiveSeconds(trackerSettings.goalListening)
+            val effChars = allTimeTotals.effectiveChars(trackerSettings.goalListening)
+            if (effSecs > 0 || effChars > 0 || finishedCount > 0) {
+                item {
+                    AllTimeCard(
+                        seconds = effSecs,
+                        chars = effChars,
+                        booksFinished = finishedCount,
+                        readingDays = allTimeTotals.readingDays,
+                        onActivity = onActivity,
+                    )
+                }
+            }
+        }
+    }
+
+    confirmResetBook?.let { target ->
+        AlertDialog(
+            onDismissRequest = { confirmResetBook = null },
+            title = { Text("Reset reading data?") },
+            text = { Text("Clears saved reading position, reading time, and characters read for “${target.title}”. The book file stays in your library.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    val b = target
+                    confirmResetBook = null
+                    onResetBookData?.invoke(b)
+                }) { Text("Reset", color = LocalYedu.current.red) }
+            },
+            dismissButton = { TextButton(onClick = { confirmResetBook = null }) { Text("Cancel") } },
+        )
+    }
+}
+
+internal fun formatRelativeReadAge(openedAtMillis: Long, nowMillis: Long = System.currentTimeMillis()): String {
+    val diffHours = ((nowMillis - openedAtMillis).coerceAtLeast(0L)) / 3_600_000L
+    return when {
+        diffHours < 24L -> "today"
+        diffHours < 48L -> "yesterday"
+        diffHours < 24L * 30L -> "${diffHours / 24L}d ago"
+        else -> "${diffHours / (24L * 30L)}mo ago"
+    }
+}
+
+@Composable
+private fun HomeBookMenu(
+    expanded: Boolean,
+    book: LibraryBook,
+    onDismiss: () -> Unit,
+    onOverview: () -> Unit,
+    onToggleRead: (() -> Unit)?,
+    onHideRecent: (() -> Unit)?,
+    onResetData: (() -> Unit)?,
+    onDelete: (() -> Unit)?,
+) {
+    val p = LocalYedu.current
+    val isRead = book.imported?.read == true
+    DropdownMenu(expanded = expanded, onDismissRequest = onDismiss) {
+        DropdownMenuItem(text = { Text("Overview") }, onClick = onOverview)
+        onToggleRead?.let { fn ->
+            DropdownMenuItem(
+                text = { Text(if (isRead) "Unmark as read" else "Mark as read") },
+                onClick = fn,
+            )
+        }
+        onHideRecent?.let { fn ->
+            DropdownMenuItem(text = { Text("Remove from recents") }, onClick = fn)
+        }
+        onResetData?.let { fn ->
+            DropdownMenuItem(text = { Text("Reset reading data…") }, onClick = fn)
+        }
+        onDelete?.let { fn ->
+            HorizontalDivider(color = p.border.copy(alpha = 0.6f))
+            DropdownMenuItem(
+                text = { Text("Delete from library", color = p.red) },
+                onClick = fn,
+            )
         }
     }
 }
 
 @Composable
-private fun ContinueCard(book: LibraryBook, chapter: String?, onContinue: () -> Unit, modifier: Modifier = Modifier) {
+private fun AllTimeCard(
+    seconds: Int,
+    chars: Int,
+    booksFinished: Int,
+    readingDays: Int,
+    onActivity: () -> Unit,
+) {
+    val p = LocalYedu.current
+    val shape = RoundedCornerShape(18.dp)
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .clip(shape)
+            .background(p.mantle)
+            .border(1.dp, p.border.copy(alpha = 0.65f), shape)
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        SectionHeading("All-time reading", "Stats", onActivity)
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            Metric(if (seconds > 0) formatReadingDuration(seconds) else "0m", "Time", Modifier.weight(1f))
+            Metric(formatCompactCount(chars.toLong()), "Characters", Modifier.weight(1f))
+            Metric(formatCount(booksFinished), "Finished", Modifier.weight(1f), p.tealText)
+            Metric(formatCount(readingDays), "Days", Modifier.weight(1f))
+        }
+    }
+}
+
+@Composable
+private fun ContinueCard(
+    book: LibraryBook,
+    chapter: String?,
+    lastReadLabel: String? = null,
+    onContinue: () -> Unit,
+    onOverview: (() -> Unit)? = null,
+    onToggleRead: (() -> Unit)? = null,
+    onHideRecent: (() -> Unit)? = null,
+    onResetData: (() -> Unit)? = null,
+    onDelete: (() -> Unit)? = null,
+    modifier: Modifier = Modifier,
+) {
     val p = LocalYedu.current
     val shape = RoundedCornerShape(22.dp)
+    var menuOpen by remember(book.id) { mutableStateOf(false) }
     Column(
         modifier.fillMaxWidth().clip(shape)
             .background(Brush.linearGradient(listOf(p.accent.copy(alpha = 0.14f), p.mantle)))
@@ -151,12 +345,29 @@ private fun ContinueCard(book: LibraryBook, chapter: String?, onContinue: () -> 
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-            Cover(book, Modifier.width(93.dp))
+        Row(verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+            Cover(book, Modifier.width(93.dp).clickable(enabled = onOverview != null) { onOverview?.invoke() })
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text(book.language.label, color = p.accentText, style = MaterialTheme.typography.labelMedium)
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text(book.language.label, Modifier.weight(1f), color = p.accentText, style = MaterialTheme.typography.labelMedium)
+                    if (book.imported != null && (onOverview != null || onToggleRead != null || onHideRecent != null || onResetData != null || onDelete != null)) {
+                        Box {
+                            GlyphButton(Glyph.More, "Book options", modifier = Modifier.size(32.dp)) { menuOpen = true }
+                            HomeBookMenu(
+                                expanded = menuOpen,
+                                book = book,
+                                onDismiss = { menuOpen = false },
+                                onOverview = { menuOpen = false; onOverview?.invoke() },
+                                onToggleRead = onToggleRead?.let { fn -> { menuOpen = false; fn() } },
+                                onHideRecent = onHideRecent?.let { fn -> { menuOpen = false; fn() } },
+                                onResetData = onResetData?.let { fn -> { menuOpen = false; fn() } },
+                                onDelete = onDelete?.let { fn -> { menuOpen = false; fn() } },
+                            )
+                        }
+                    }
+                }
                 Text(
-                    book.title, fontFamily = FontFamily.Serif, fontSize = 34.sp, lineHeight = 42.sp,
+                    book.title, fontFamily = FontFamily.Serif, fontSize = 32.sp, lineHeight = 40.sp,
                     maxLines = 2, overflow = TextOverflow.Ellipsis,
                 )
                 if (book.imported?.read == true) {
@@ -164,10 +375,14 @@ private fun ContinueCard(book: LibraryBook, chapter: String?, onContinue: () -> 
                     Text("✓ Read", color = p.tealText, style = MaterialTheme.typography.bodyMedium)
                 } else {
                     if (chapter != null) {
-                        Text(chapter, color = p.text, style = MaterialTheme.typography.bodyMedium)
+                        Text(chapter, color = p.text, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                 }
-                if (book.duration.isNotBlank()) Text(book.duration, color = p.muted, style = MaterialTheme.typography.bodySmall)
+                val metaLine = listOfNotNull(
+                    book.duration.takeIf(String::isNotBlank),
+                    lastReadLabel?.let { "last read $it" },
+                ).joinToString(" · ")
+                if (metaLine.isNotBlank()) Text(metaLine, color = p.muted, style = MaterialTheme.typography.bodySmall)
             }
         }
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -183,7 +398,7 @@ private fun ContinueCard(book: LibraryBook, chapter: String?, onContinue: () -> 
         ) {
             Symbol(Glyph.Open, p.onAccent, 19)
             Spacer(Modifier.width(8.dp))
-            Text("Continue reading")
+            Text(if (book.imported?.read == true) "Read again" else "Continue reading")
         }
     }
 }
@@ -228,6 +443,7 @@ private fun TodayCard(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 internal fun LibraryScreen(
     library: LibraryReader,
@@ -241,16 +457,32 @@ internal fun LibraryScreen(
     onSort: (ShelfSort) -> Unit,
     onBook: (LibraryBook) -> Unit,
     onImport: (() -> Unit)? = null,
+    onBulkMarkRead: ((List<ImportedBook>, Boolean) -> Unit)? = null,
+    onBulkResetStats: ((List<ImportedBook>) -> Unit)? = null,
+    onBulkDelete: ((List<ImportedBook>) -> Unit)? = null,
 ) {
     val p = LocalYedu.current
     var query by rememberSaveable { mutableStateOf("") }
     var language by rememberSaveable { mutableStateOf<BookLanguage?>(null) }
+    var selecting by rememberSaveable { mutableStateOf(false) }
+    var selectedIds by rememberSaveable { mutableStateOf<List<String>>(emptyList()) }
+    var confirmBulkReset by remember { mutableStateOf(false) }
+    val selectedSet = remember(selectedIds) { selectedIds.toSet() }
+    val importedById = remember(library.books) { library.books.mapNotNull { b -> b.imported?.let { b.id to it } }.toMap() }
+    val hasImported = importedById.isNotEmpty()
+    val bulkCapable = hasImported && (onBulkMarkRead != null || onBulkResetStats != null || onBulkDelete != null)
+
     val filter = remember(library, sort, query, language, series, summaries, bookSeconds, customColumns) {
         ShelfFilter(library.books, sort, query, language, series, summaries, bookSeconds, customColumns)
     }
     val matches by produceState<Pair<ShelfFilter, List<LibraryBook>>?>(null, filter) {
         value = filter to withContext(Dispatchers.Default) { filter.apply() }
     }
+    val visible = matches?.takeIf { it.first == filter }?.second
+    val selectedBooks = remember(selectedSet, importedById) {
+        selectedSet.mapNotNull { importedById[it] }
+    }
+
     LazyColumn(
         Modifier.fillMaxSize(),
         contentPadding = PaddingValues(22.dp, 12.dp, 22.dp, 20.dp),
@@ -289,7 +521,7 @@ internal fun LibraryScreen(
                     }
                 }
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    val shown = matches?.takeIf { it.first == filter }?.second?.size
+                    val shown = visible?.size
                     Text(
                         shown?.let { "${formatCount(it)} book${if (it == 1) "" else "s"}" }.orEmpty(),
                         color = p.muted,
@@ -300,6 +532,12 @@ internal fun LibraryScreen(
                     // The count keeps one line; the sort label takes the rest of the row and
                     // shrinks only if it doesn't fit (large text sizes).
                     Spacer(Modifier.weight(1f))
+                    if (bulkCapable) {
+                        TextButton(onClick = {
+                            selecting = !selecting
+                            if (!selecting) selectedIds = emptyList()
+                        }) { Text(if (selecting) "Done" else "Select") }
+                    }
                     var sortOpen by remember { mutableStateOf(false) }
                     Box {
                         TextButton(onClick = { sortOpen = true }) {
@@ -315,44 +553,130 @@ internal fun LibraryScreen(
                         }
                     }
                 }
+                if (selecting && bulkCapable) {
+                    val visibleImportedIds = visible.orEmpty().mapNotNull { it.imported?.id }
+                    val allSelected = visibleImportedIds.isNotEmpty() && visibleImportedIds.all { it in selectedSet }
+                    Column(
+                        Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(p.surface)
+                            .border(1.dp, p.border, RoundedCornerShape(12.dp))
+                            .padding(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                "${selectedBooks.size} selected",
+                                Modifier.weight(1f),
+                                style = MaterialTheme.typography.titleSmall,
+                            )
+                            TextButton(onClick = {
+                                selectedIds = if (allSelected) emptyList() else visibleImportedIds
+                            }) { Text(if (allSelected) "None" else "All") }
+                        }
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            onBulkMarkRead?.let { fn ->
+                                OutlinedButton(
+                                    enabled = selectedBooks.any { !it.read },
+                                    onClick = {
+                                        fn(selectedBooks.filterNot { it.read }, true)
+                                        selecting = false
+                                        selectedIds = emptyList()
+                                    },
+                                ) { Text("Mark read") }
+                                OutlinedButton(
+                                    enabled = selectedBooks.any { it.read },
+                                    onClick = {
+                                        fn(selectedBooks.filter { it.read }, false)
+                                        selecting = false
+                                        selectedIds = emptyList()
+                                    },
+                                ) { Text("Unmark read") }
+                            }
+                            onBulkResetStats?.let {
+                                OutlinedButton(
+                                    enabled = selectedBooks.isNotEmpty(),
+                                    onClick = { confirmBulkReset = true },
+                                ) { Text("Reset stats") }
+                            }
+                            onBulkDelete?.let { fn ->
+                                OutlinedButton(
+                                    enabled = selectedBooks.isNotEmpty(),
+                                    onClick = {
+                                        val targets = selectedBooks
+                                        selecting = false
+                                        selectedIds = emptyList()
+                                        fn(targets)
+                                    },
+                                ) { Text("Delete", color = if (selectedBooks.isNotEmpty()) p.red else p.muted) }
+                            }
+                        }
+                    }
+                }
                 if (analysisProgress != null) {
                     Text(analysisProgress, color = p.muted, style = MaterialTheme.typography.bodySmall)
                     LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
                 }
             }
         }
-        val visible = matches?.takeIf { it.first == filter }?.second
         if (visible == null) item { Text("Loading books…", color = p.muted) }
         else if (visible.isEmpty()) item { Text("No matching books", color = p.muted) }
         items(visible.orEmpty(), key = { it.id }) { book ->
             val shape = RoundedCornerShape(14.dp)
             val summary = summaries[book.id]
             val secs = bookSeconds[book.id] ?: 0
+            val imp = book.imported
+            val isChecked = book.id in selectedSet
+            fun toggleSelect() {
+                if (imp == null) return
+                selectedIds = if (isChecked) selectedIds - book.id else selectedIds + book.id
+            }
             Row(
-                Modifier.fillMaxWidth().clip(shape).background(p.mantle).clickable { onBook(book) }.padding(12.dp),
+                Modifier
+                    .fillMaxWidth()
+                    .clip(shape)
+                    .background(if (selecting && isChecked) p.accent.copy(alpha = 0.14f) else p.mantle)
+                    .combinedClickable(
+                        onClick = { if (selecting && imp != null) toggleSelect() else onBook(book) },
+                        onLongClick = {
+                            if (bulkCapable && imp != null) {
+                                selecting = true
+                                if (!isChecked) selectedIds = selectedIds + book.id
+                            }
+                        },
+                    )
+                    .padding(12.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(14.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
+                if (selecting) {
+                    Checkbox(
+                        checked = isChecked,
+                        enabled = imp != null,
+                        onCheckedChange = { toggleSelect() },
+                    )
+                }
                 Cover(book, Modifier.width(53.dp))
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text(book.title, style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f, fill = false))
-                        if (book.imported?.read == true) {
+                        if (imp?.read == true) {
                             Text("✓ Read", color = p.tealText, style = MaterialTheme.typography.labelSmall)
                         }
                     }
                     if (book.subtitle.isNotBlank()) Text(book.subtitle, color = p.muted, style = MaterialTheme.typography.bodySmall)
                     val details = buildList {
                         // Built-in examples shown until you import books: say so.
-                        if (book.imported == null) add("Sample book")
+                        if (imp == null) add("Sample book")
                         columns.forEach { column ->
                             when (column) {
                                 ShelfColumn.Language -> add(book.language.label)
                                 ShelfColumn.Format -> add(book.format)
-                                ShelfColumn.Progress -> add(if (book.imported?.read == true) "100% read" else "${book.progress}% read")
+                                ShelfColumn.Progress -> add(if (imp?.read == true) "100% read" else "${book.progress}% read")
                                 ShelfColumn.Coverage -> {
                                     if (summary != null) add("${summary.coveragePercent.roundToInt()}% known")
-                                    else if (book.imported == null) add("${book.coverage} coverage")
+                                    else if (imp == null) add("${book.coverage} coverage")
                                 }
                                 ShelfColumn.Characters -> summary?.let { add("${formatCompactCount(it.totalCharacters.toLong())} chars") }
                                 ShelfColumn.UniqueWords -> summary?.let { add("${formatCount(it.uniqueWords.toInt())} unique") }
@@ -365,9 +689,27 @@ internal fun LibraryScreen(
                     }.joinToString(" · ")
                     if (details.isNotEmpty()) Text(details, color = p.accentText, style = MaterialTheme.typography.labelMedium)
                 }
-                Symbol(Glyph.Next, p.muted, 19)
+                if (!selecting) Symbol(Glyph.Next, p.muted, 19)
             }
         }
+    }
+
+    if (confirmBulkReset && onBulkResetStats != null && selectedBooks.isNotEmpty()) {
+        AlertDialog(
+            onDismissRequest = { confirmBulkReset = false },
+            title = { Text("Reset reading data for ${selectedBooks.size} book${if (selectedBooks.size == 1) "" else "s"}?") },
+            text = { Text("Clears saved reading positions, time read, and characters read for the selected books. Book files stay in your library.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    val targets = selectedBooks
+                    confirmBulkReset = false
+                    selecting = false
+                    selectedIds = emptyList()
+                    onBulkResetStats(targets)
+                }) { Text("Reset", color = p.red) }
+            },
+            dismissButton = { TextButton(onClick = { confirmBulkReset = false }) { Text("Cancel") } },
+        )
     }
 }
 
@@ -419,6 +761,7 @@ internal fun BookScreen(
     onMarkRead: ((Int, Int, Long?, Long?) -> Unit)? = null,
     onUnmarkRead: (() -> Unit)? = null,
     onSetCustomValue: (String, String) -> Unit = { _, _ -> },
+    onResetReadingData: (() -> Unit)? = null,
     onDelete: (() -> Unit)? = null,
 ) {
     val p = LocalYedu.current
@@ -426,6 +769,7 @@ internal fun BookScreen(
     var seriesDraft by rememberSaveable(book.id) { mutableStateOf("") }
     var editingColumnId by rememberSaveable(book.id) { mutableStateOf<String?>(null) }
     var columnDraft by rememberSaveable(book.id) { mutableStateOf("") }
+    var confirmingReset by rememberSaveable(book.id) { mutableStateOf(false) }
     var confirmingDelete by rememberSaveable(book.id) { mutableStateOf(false) }
     var markReadOpen by rememberSaveable(book.id) { mutableStateOf(false) }
     var readMinCount by rememberSaveable(book.id) { mutableIntStateOf(defaultReadMinCount) }
@@ -575,15 +919,40 @@ internal fun BookScreen(
         }
         book.imported?.let { imported ->
             item { ActionRow("Reading options", imported.filename, Glyph.Settings, onClick = onOptions) }
-            if (onDelete != null) {
+            if (onResetReadingData != null || onDelete != null) {
                 item {
                     HorizontalDivider(color = p.border.copy(alpha = 0.5f))
-                    TextButton(onClick = { confirmingDelete = true }) {
-                        Text("Remove from library", color = p.red)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        if (onResetReadingData != null) {
+                            TextButton(onClick = { confirmingReset = true }) {
+                                Text("Reset reading data", color = p.muted)
+                            }
+                        }
+                        if (onDelete != null) {
+                            TextButton(onClick = { confirmingDelete = true }) {
+                                Text("Remove from library", color = p.red)
+                            }
+                        }
                     }
                 }
             }
         }
+    }
+
+    if (confirmingReset && onResetReadingData != null) {
+        AlertDialog(
+            onDismissRequest = { confirmingReset = false },
+            title = { Text("Reset reading data?") },
+            text = { Text("Clears saved reading position, reading time, and characters read for “${book.title}”. The book file stays in your library.") },
+            confirmButton = {
+                TextButton(onClick = { confirmingReset = false; onResetReadingData() }) {
+                    Text("Reset", color = p.red)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmingReset = false }) { Text("Cancel") }
+            },
+        )
     }
 
     if (markReadOpen && onPreviewMarkRead != null && onMarkRead != null) {

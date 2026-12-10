@@ -308,13 +308,17 @@ pub(crate) fn split_sentences_chars(chars: &[char], korean: bool) -> Vec<Range<u
 
 fn sentences_from_chapter(ch: &Chapter) -> Vec<Range<u32>> {
     let mut out = split_sentences_chars(&ch.chars, ch.korean);
-    if !ch.spoiler_ranges.is_empty() {
-        out.retain(|r| {
-            !ch.spoiler_ranges
+    out.retain(|r| {
+        let spoiler = !ch.spoiler_ranges.is_empty()
+            && ch
+                .spoiler_ranges
                 .iter()
-                .any(|s| r.start < s.end && s.start < r.end)
-        });
-    }
+                .any(|s| r.start < s.end && s.start < r.end);
+        !spoiler
+            && ch.chars[r.start as usize..r.end as usize]
+                .iter()
+                .any(|&c| ch.counts(c))
+    });
     out
 }
 
@@ -1497,6 +1501,50 @@ mod tests {
             .unwrap();
         assert_eq!(first_spoken.begin_ms, 200);
         assert_eq!(second_spoken.begin_ms, 2500);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn spoken_sentences_filter_target_language_and_spoilers() {
+        let dir =
+            std::env::temp_dir().join(format!("yedu-spoken-filter-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+
+        // Chinese book with mixed English translation/notes, pure numbers, and Chinese dialogue.
+        let zh_txt = dir.join("zh.txt");
+        fs::write(
+            &zh_txt,
+            "Chapter 1\n爸爸笑了，说：“一块钱。”\nWhen I was small, my dad opened a restaurant.\n12345\n小船驶进雾里。\n",
+        )
+        .unwrap();
+        let zh_book = ReaderBook::open(
+            zh_txt.to_string_lossy().into_owned(),
+            TextEncoding::Utf8,
+            TextLanguage::Chinese,
+        )
+        .unwrap();
+        let zh_sents = chapter_spoken_sentences(zh_book, 0, None, None).unwrap();
+        let zh_texts: Vec<&str> = zh_sents.iter().map(|s| s.text.as_str()).collect();
+        assert_eq!(zh_texts, vec!["爸爸笑了，说：“一块钱。”", "小船驶进雾里。"]);
+
+        // Korean book with English note and Korean sentence.
+        let ko_txt = dir.join("ko.txt");
+        fs::write(
+            &ko_txt,
+            "Author Note: translated edition.\n등대 불빛이 새벽 바다를 비추었다.\n",
+        )
+        .unwrap();
+        let ko_book = ReaderBook::open(
+            ko_txt.to_string_lossy().into_owned(),
+            TextEncoding::Utf8,
+            TextLanguage::Korean,
+        )
+        .unwrap();
+        let ko_sents = chapter_spoken_sentences(ko_book, 0, None, None).unwrap();
+        let ko_texts: Vec<&str> = ko_sents.iter().map(|s| s.text.as_str()).collect();
+        assert_eq!(ko_texts, vec!["등대 불빛이 새벽 바다를 비추었다."]);
 
         let _ = fs::remove_dir_all(&dir);
     }

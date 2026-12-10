@@ -169,6 +169,8 @@ internal fun ReaderScreen(
     loadChapterSpokenSentences: suspend (ImportedBook, Int) -> List<SpokenSentence> = { _, _ -> emptyList() },
     loadNativeChapterAudio: suspend (ImportedBook, Int) -> NativeChapterAudio? = { _, _ -> null },
     initialReadAloudSpeed: Float = 1.0f,
+    isBookRead: Boolean = false,
+    onMarkBookRead: (() -> Unit)? = null,
 ) {
     val p = LocalYedu.current
     val context = LocalContext.current
@@ -1154,6 +1156,8 @@ internal fun ReaderScreen(
                         coveredByLookup = lookupOpen,
                         hasPreviousChapter = visible.chapter > 0,
                         hasNextChapter = visible.chapter < book.chapters.lastIndex,
+                        isBookRead = isBookRead,
+                        onMarkBookRead = onMarkBookRead,
                         onStepSlide = { nextIdx ->
                             val target = vnSlides.getOrNull(nextIdx) ?: return@VisualNovelViewport
                             val forward = nextIdx > vnSlideIndex
@@ -1586,6 +1590,9 @@ internal fun ReaderScreen(
                         if (previewing) peek = pos else onProgress(pos)
                         panel = null
                     },
+                    onReplaySlide = if (book.imported != null) { slide ->
+                        startLiveReadAloud(visible.chapter, slide.utf16Start)
+                    } else null,
                     onClose = { panel = null },
                 )
                 return@ModalBottomSheet

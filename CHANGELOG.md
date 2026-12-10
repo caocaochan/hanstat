@@ -1,5 +1,24 @@
 # Changelog
 
+## [2026.12.10.04] - 2026-12-10
+
+### Added
+
+- **Android Book Analysis, Vocabulary, Exports & Reading Activity parity.** Book Analysis now includes a Difficulty badge, reading-time estimate at your measured or manual speed, **Coverage milestones** (80/90/95/98/99%), proportional **Anki status** bar, **Word-length distribution**, manual **Re-analyse**, uncapped Words & Characters tables (`%`, `cum%`, `U+XXXX`, 7-way word status filters, `+ Name`), and a full **Export…** sheet (`.tsv`, Words/Chars `.csv`, Unknown `.txt`, Full `.json`, `.epub` copy, and Clipboard copy). Vocabulary adds `Marked unknown` filtering & restore, **Clear all manual marks**, `Taken back` filter, `1×+/2×+/3×+/5×+` lookup filters, Levels **Up to N**, multi-file word-list import, and Names batch add / `.txt` export / Remove all. Reading Activity adds **Day** and **All time** periods, **Today**, **Time / Characters** toggle, and **Books read in the reader**.
+- **Android Home, Library, Mascot, Storage & What's New parity.** Home now shows up to 8 recent books with relative read age, an **All-time reading** card, and per-book `⋯` menus (**Overview**, **Mark/Unmark read**, **Remove from recents**, **Reset reading data…**, **Delete** with 8-second **Undo**). Library adds multi-file import and multi-select bulk actions. Settings promotes a real **Storage & models** screen with model descriptions, live disk usage, and cache clearing; **Mascot** adds the `1×`–`5×` pixel-crisp size slider, live preview, and vector comic speech bubble; **About & updates** adds an in-app **What's New & Changelog** viewer, **GitHub Releases** button, and automatic upgrade highlights.
+- **Android Visual Novel polish, direct numeric `Aa` entry & Dictionary manager.** Visual Novel mode adds **Hide / Art** card toggle over stage illustrations, Gaussian cloud spoiler blur inside VN cards, per-line voice replay in **Backlog**, and an **End of book / Mark as read** banner. Reader **Aa** and **Popup text size** sliders now support tapping value pills to type exact numbers. **Settings › Dictionaries** groups dictionaries by language (**Chinese**, **Korean**, **Japanese**), displays total and per-language disk sizes, adds expandable **Details** attribution metadata, and confirms before removing a dictionary.
+- **Desktop bulk book removal with Undo & Book Overview delete button.** Removing one or multiple selected books in **Library** or from **Book Overview** now stages a single 8-second **Undo** action before finalizing deletion.
+
+### Changed
+
+- **Exact position-based reading progress on desktop.** Saved reader places (`LeftAt`, including Continuous Scroll) now store exact `0.0..=1.0` book-position progress and backfill existing or Android/Dropbox-synced places off the UI thread so displayed progress reflects your current reading position rather than cumulative characters read.
+- **Android popup dictionary Anki states & target-language Read Aloud filtering.** The Android popup dictionary now shows a non-interactive `Young` / `Mature` badge for Anki-studied words and disables `+` for existing Anki duplicates; Android Read Aloud filters out spoiler translations and non-target-language fragments during playback and pre-generation.
+- **Complete desktop interface-scale polish.** Scaled remaining component dimensions, chart margins, popovers, tooltips, and table columns across all desktop views with `ui_scale`, prevented button/pill/tab text wrapping, and preserved scroll positions across nested virtualized lists.
+
+### Fixed
+
+- **Android Reading Activity zero-goal `NaN` crash.** Fixed division by zero when `daily_goal_minutes = 0` (e.g. synced from desktop) and honoured `daily_goal_chars` across Goal days, day summaries, and the Year heatmap.
+
 ## [2026.12.10.03] - 2026-12-10
 
 A big thank you to **Fujiwara**, **衣扣**, **✨nebula✨**, **Candi 🍄**, **Mjollna**, **Hydroclopse**, **Naicha**, and **Wolfi** for reporting bugs and helping polish this release!

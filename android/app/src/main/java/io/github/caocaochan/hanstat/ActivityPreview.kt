@@ -21,11 +21,13 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -54,7 +56,31 @@ import java.time.format.TextStyle
 import java.time.temporal.TemporalAdjusters
 import java.util.Locale
 
-private enum class ActivityPeriod(val title: String) { Week("Week"), Month("Month"), Year("Year") }
+private enum class ActivityPeriod(val title: String) {
+    Day("Day"),
+    Week("Week"),
+    Month("Month"),
+    Year("Year"),
+    AllTime("All time"),
+}
+
+private enum class ActivityChartMetric(val label: String) {
+    Time("Time"),
+    Characters("Characters"),
+}
+
+internal fun dailyGoalProgress(seconds: Int, chars: Int, goalMinutes: Int, goalChars: Int = 0): Float {
+    val timeProg = if (goalMinutes > 0) (seconds.toFloat() / (goalMinutes * 60f)).coerceIn(0f, 1f) else 0f
+    val charProg = if (goalChars > 0) (chars.toFloat() / goalChars.toFloat()).coerceIn(0f, 1f) else 0f
+    return maxOf(timeProg, charProg)
+}
+
+internal fun dailyGoalMet(record: DailyReading?, goalMinutes: Int, goalChars: Int = 0): Boolean {
+    if (record == null) return false
+    val timeMet = goalMinutes > 0 && record.seconds >= goalMinutes * 60
+    val charMet = goalChars > 0 && record.chars >= goalChars
+    return timeMet || charMet
+}
 
 @Composable
 internal fun ActivityPreview(
@@ -63,43 +89,61 @@ internal fun ActivityPreview(
     loadDailyTotals: suspend (Boolean, Long, Long) -> Map<Long, DailyReading>,
     onOpenBookById: ((String) -> Boolean)? = null,
     readBooks: List<ReadBookRecord> = emptyList(),
+    charGoal: Int = 0,
 ) {
     val p = LocalYedu.current
     val locale = LocalConfiguration.current.locales[0]
     val today = LocalDate.now()
     var group by rememberSaveable { mutableStateOf("Chinese") }
     var period by rememberSaveable { mutableStateOf(ActivityPeriod.Week) }
+    var metric by rememberSaveable { mutableStateOf(ActivityChartMetric.Time) }
     var selectedDay by rememberSaveable { mutableLongStateOf(today.toEpochDay()) }
     val day = LocalDate.ofEpochDay(selectedDay)
     val monday = day.with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY))
     val month = YearMonth.from(day)
     val monthTitle = DateTimeFormatter.ofPattern("LLLL yyyy", locale)
     val dateTitle = DateTimeFormatter.ofPattern("d MMM", locale)
+    val fullDayTitle = DateTimeFormatter.ofPattern("EEE, d MMM yyyy", locale)
     val currentPeriod = when (period) {
+        ActivityPeriod.Day -> day == today
         ActivityPeriod.Week -> !monday.plusDays(7).isBefore(today.plusDays(1))
         ActivityPeriod.Month -> month == YearMonth.from(today)
         ActivityPeriod.Year -> day.year == today.year
+        ActivityPeriod.AllTime -> true
     }
     fun move(step: Long) {
         val next = when (period) {
+            ActivityPeriod.Day -> day.plusDays(step)
             ActivityPeriod.Week -> day.plusWeeks(step)
             ActivityPeriod.Month -> day.plusMonths(step)
             ActivityPeriod.Year -> day.plusYears(step)
+            ActivityPeriod.AllTime -> today
         }
         selectedDay = minOf(next, today).toEpochDay()
     }
+    val korean = group == "Korean"
+    val allTime by produceState(emptyMap<Long, DailyReading>(), korean, statsVersion) {
+        value = loadDailyTotals(korean, 0L, today.toEpochDay())
+    }
     val days = when (period) {
+        ActivityPeriod.Day -> listOf(day)
         ActivityPeriod.Week -> (0L..6L).map(monday::plusDays)
         ActivityPeriod.Month -> (1..month.lengthOfMonth()).map(month::atDay)
         ActivityPeriod.Year -> List(day.lengthOfYear()) { LocalDate.ofYearDay(day.year, it + 1) }
+        ActivityPeriod.AllTime -> {
+            val firstEpoch = allTime.keys.minOrNull() ?: today.toEpochDay()
+            val spanDays = (today.toEpochDay() - firstEpoch).coerceIn(0L, 3650L)
+            (0L..spanDays).map { LocalDate.ofEpochDay(firstEpoch + it) }
+        }
     }
-    val korean = group == "Korean"
     val startEpoch = days.first().toEpochDay()
     val endEpoch = days.last().toEpochDay()
     val totals by produceState(emptyMap<Long, DailyReading>(), korean, startEpoch, endEpoch, statsVersion) {
-        value = loadDailyTotals(korean, startEpoch, endEpoch)
+        value = if (period == ActivityPeriod.AllTime) allTime else loadDailyTotals(korean, startEpoch, endEpoch)
     }
     val minutesOf: (LocalDate) -> Int = { d -> totals[d.toEpochDay()]?.minutes ?: 0 }
+    val charsOf: (LocalDate) -> Int = { d -> totals[d.toEpochDay()]?.chars ?: 0 }
+    val metricValueOf: (LocalDate) -> Int = if (metric == ActivityChartMetric.Time) minutesOf else charsOf
     val totalSeconds = days.sumOf { totals[it.toEpochDay()]?.seconds ?: 0 }
     val total = totalSeconds / 60
     val totalChars = days.sumOf { totals[it.toEpochDay()]?.chars ?: 0 }
@@ -109,11 +153,15 @@ internal fun ActivityPreview(
         total < 60 -> "$total min"
         else -> "${total / 60} h ${total % 60} min"
     }
+    val periodSpeed = if (totalSeconds >= 60 && totalChars > 0) ((totalChars * 60.0) / totalSeconds).toInt() else null
     PreviewPanel {
-        // Language and period on their own rows, so neither wraps oddly.
+        // Language, metric, and period on tidy rows so nothing wraps awkwardly.
         FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             listOf("Chinese", "Korean").forEach { option ->
                 FilterChip(group == option, { group = option }, { Text(option) })
+            }
+            ActivityChartMetric.entries.forEach { option ->
+                FilterChip(metric == option, { metric = option }, { Text(option.label) })
             }
         }
         FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -121,26 +169,49 @@ internal fun ActivityPreview(
                 FilterChip(period == option, { period = option }, { Text(option.title) })
             }
         }
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            GlyphButton(Glyph.Previous, "Previous ${period.title.lowercase()}") { move(-1) }
-            val label = when (period) {
-                ActivityPeriod.Week -> "${dateTitle.format(monday)} – ${dateTitle.format(monday.plusDays(6))}"
-                ActivityPeriod.Month -> monthTitle.format(day)
-                ActivityPeriod.Year -> day.year.toString()
+        if (period != ActivityPeriod.AllTime) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                GlyphButton(Glyph.Previous, "Previous ${period.title.lowercase()}") { move(-1) }
+                val label = when (period) {
+                    ActivityPeriod.Day -> fullDayTitle.format(day)
+                    ActivityPeriod.Week -> "${dateTitle.format(monday)} – ${dateTitle.format(monday.plusDays(6))}"
+                    ActivityPeriod.Month -> monthTitle.format(day)
+                    ActivityPeriod.Year -> day.year.toString()
+                    ActivityPeriod.AllTime -> "All time"
+                }
+                Text(label, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
+                if (!currentPeriod) {
+                    TextButton(onClick = { selectedDay = today.toEpochDay() }) { Text("Today") }
+                }
+                GlyphButton(Glyph.Next, "Next ${period.title.lowercase()}", enabled = !currentPeriod) { move(1) }
             }
-            Text(label, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
-            GlyphButton(Glyph.Next, "Next ${period.title.lowercase()}", enabled = !currentPeriod) { move(1) }
         }
+        val hasGoal = goal > 0 || charGoal > 0
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
             Metric(timeLabel, "Time reading", Modifier.weight(1f))
             Metric(numberFormat.format(totalChars), "Characters", Modifier.weight(1f))
-            Metric(days.count { minutesOf(it) >= goal }.toString(), "Goal days", Modifier.weight(1f))
+            if (periodSpeed != null && (period == ActivityPeriod.AllTime || period == ActivityPeriod.Day)) {
+                Metric("$periodSpeed/m", "Reading speed", Modifier.weight(1f))
+            } else if (hasGoal) {
+                Metric(
+                    days.count { d -> !d.isAfter(today) && dailyGoalMet(totals[d.toEpochDay()], goal, charGoal) }.toString(),
+                    "Goal days",
+                    Modifier.weight(1f),
+                )
+            } else {
+                Metric(
+                    days.count { d -> !d.isAfter(today) && heatLevel(totals[d.toEpochDay()]) > 0 }.toString(),
+                    "Reading days",
+                    Modifier.weight(1f),
+                )
+            }
         }
         when (period) {
-            ActivityPeriod.Week -> ActivityWeek(days, day, today, minutesOf, locale) { selectedDay = it.toEpochDay() }
-            ActivityPeriod.Month -> ActivityMonth(days, day, today, minutesOf, locale) { selectedDay = it.toEpochDay() }
+            ActivityPeriod.Day -> Unit
+            ActivityPeriod.Week -> ActivityWeek(days, day, today, metricValueOf, metric == ActivityChartMetric.Characters, locale) { selectedDay = it.toEpochDay() }
+            ActivityPeriod.Month -> ActivityMonth(days, day, today, metricValueOf, locale) { selectedDay = it.toEpochDay() }
             ActivityPeriod.Year -> {
-                ActivityYearHeatmap(days, today, goal, { d -> totals[d.toEpochDay()] }, dateTitle) {
+                ActivityYearHeatmap(days, today, goal, charGoal, { d -> totals[d.toEpochDay()] }, dateTitle) {
                     selectedDay = it.toEpochDay()
                     period = ActivityPeriod.Week
                 }
@@ -148,9 +219,13 @@ internal fun ActivityPreview(
                 days.groupBy { it.month }.entries.chunked(3).forEach { row ->
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         row.forEach { (name, dates) ->
-                            val minutes = dates.sumOf(minutesOf)
                             val future = dates.first().isAfter(today)
-                            val time = if (minutes < 60) "$minutes min" else "${minutes / 60} h ${minutes % 60} min"
+                            val sub = if (metric == ActivityChartMetric.Characters) {
+                                formatCompactCount(dates.sumOf(charsOf).toLong()) + " ch"
+                            } else {
+                                val minutes = dates.sumOf(minutesOf)
+                                if (minutes < 60) "$minutes min" else "${minutes / 60} h ${minutes % 60} min"
+                            }
                             Column(
                                 Modifier.weight(1f).clip(RoundedCornerShape(10.dp))
                                     .background(LocalYedu.current.surface.copy(alpha = if (future) .35f else .8f))
@@ -165,25 +240,47 @@ internal fun ActivityPreview(
                                     style = MaterialTheme.typography.titleSmall,
                                     color = if (future) LocalYedu.current.muted else LocalYedu.current.text,
                                 )
-                                Text(time, color = LocalYedu.current.muted, style = MaterialTheme.typography.bodySmall)
+                                Text(sub, color = LocalYedu.current.muted, style = MaterialTheme.typography.bodySmall)
                             }
                         }
                     }
                 }
             }
+            ActivityPeriod.AllTime -> {
+                val activeDays = allTime.values.count { heatLevel(it) > 0 }
+                Text(
+                    "$activeDays active reading day${if (activeDays == 1) "" else "s"} recorded",
+                    color = p.muted,
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            }
         }
-        if (period != ActivityPeriod.Year) {
+        if (period == ActivityPeriod.Day || period == ActivityPeriod.Week || period == ActivityPeriod.Month) {
             val dayRecord = totals[day.toEpochDay()]
             val seconds = dayRecord?.seconds ?: 0
             val minutes = seconds / 60
+            val chars = dayRecord?.chars ?: 0
             SectionHeading(day.format(DateTimeFormatter.ofPattern("EEEE, d MMMM", locale)))
-            val summaryText = when {
-                seconds == 0 -> "No reading recorded on this day"
-                seconds < 60 -> "$seconds s of $goal min · ${numberFormat.format(dayRecord?.chars ?: 0)} characters"
-                else -> "$minutes of $goal min · ${numberFormat.format(dayRecord?.chars ?: 0)} characters"
+            val summaryText = if (seconds == 0 && chars == 0) {
+                "No reading recorded on this day"
+            } else {
+                val timePart = when {
+                    goal > 0 && seconds < 60 -> "$seconds s of $goal min"
+                    goal > 0 -> "$minutes of $goal min"
+                    seconds < 60 -> "$seconds s"
+                    else -> "$minutes min"
+                }
+                val charPart = if (charGoal > 0) {
+                    "${numberFormat.format(chars)} of ${numberFormat.format(charGoal)} characters"
+                } else {
+                    "${numberFormat.format(chars)} characters"
+                }
+                "$timePart · $charPart"
             }
             Text(summaryText, color = p.muted)
-            ProgressLine((seconds.toFloat() / (goal * 60f)).coerceIn(0f, 1f), p.teal, Modifier.fillMaxWidth())
+            if (hasGoal) {
+                ProgressLine(dailyGoalProgress(seconds, chars, goal, charGoal), p.teal, Modifier.fillMaxWidth())
+            }
             dayRecord?.books?.forEach { entry ->
                 val entryTime = if (entry.seconds < 60) "${entry.seconds} s" else "${entry.seconds / 60} min"
                 val detail = "$entryTime · ${numberFormat.format(entry.chars)} characters"
@@ -196,11 +293,40 @@ internal fun ActivityPreview(
                 )
             }
         }
-        val allTime by produceState(emptyMap<Long, DailyReading>(), korean, statsVersion) {
-            value = loadDailyTotals(korean, 0L, today.toEpochDay())
-        }
         CharactersOverTime(allTime, readBooks, korean, today, locale, onOpenBookById)
+        val booksRead = remember(allTime) { aggregateBooksReadInReader(allTime) }
+        if (booksRead.isNotEmpty()) {
+            SectionHeading("Books read in the reader")
+            booksRead.take(25).forEach { b ->
+                val speedPart = if (b.seconds >= 60 && b.chars > 0) " · ${((b.chars * 60.0) / b.seconds).toInt()}/m" else ""
+                val detail = "${formatReadingDuration(b.seconds)} · ${numberFormat.format(b.chars)} chars$speedPart"
+                val canOpen = onOpenBookById != null
+                ActionRow(
+                    title = b.bookTitle,
+                    detail = detail,
+                    showChevron = canOpen,
+                    onClick = if (canOpen) { { onOpenBookById.invoke(b.bookId) } } else null,
+                )
+            }
+        }
     }
+}
+
+internal data class ReaderBookAggregate(val bookId: String, val bookTitle: String, val seconds: Int, val chars: Int)
+
+internal fun aggregateBooksReadInReader(allTime: Map<Long, DailyReading>): List<ReaderBookAggregate> {
+    val byId = LinkedHashMap<String, Triple<String, Int, Int>>()
+    allTime.values.forEach { day ->
+        day.books.forEach { b ->
+            val prev = byId[b.bookId]
+            val title = b.bookTitle.ifBlank { prev?.first ?: b.bookId }
+            byId[b.bookId] = Triple(title, (prev?.second ?: 0) + b.seconds, (prev?.third ?: 0) + b.chars)
+        }
+    }
+    return byId.entries
+        .map { (id, v) -> ReaderBookAggregate(id, v.first, v.second, v.third) }
+        .filter { it.seconds > 0 || it.chars > 0 }
+        .sortedByDescending { it.seconds }
 }
 
 /** Desktop's shade steps (`library_reading::day_level`): none, <15, <30, <60, 60+ min. */
@@ -224,6 +350,7 @@ private fun ActivityYearHeatmap(
     days: List<LocalDate>,
     today: LocalDate,
     goal: Int,
+    charGoal: Int,
     recordOf: (LocalDate) -> DailyReading?,
     dateTitle: DateTimeFormatter,
     onDay: (LocalDate) -> Unit,
@@ -233,8 +360,10 @@ private fun ActivityYearHeatmap(
     val lead = first.dayOfWeek.value - 1
     val weeks = (lead + days.size + 6) / 7
     val shades = listOf(p.border.copy(alpha = .55f), p.teal.copy(alpha = .28f), p.teal.copy(alpha = .5f), p.teal.copy(alpha = .75f), p.teal)
-    val goalDays = days.count { (recordOf(it)?.seconds ?: 0) >= goal * 60 }
-    val active = days.count { heatLevel(recordOf(it)) > 0 }
+    val hasGoal = goal > 0 || charGoal > 0
+    val goalDays = if (hasGoal) days.count { d -> !d.isAfter(today) && dailyGoalMet(recordOf(d), goal, charGoal) } else 0
+    val active = days.count { !it.isAfter(today) && heatLevel(recordOf(it)) > 0 }
+    val heatmapSummary = if (hasGoal) "$active reading days · $goalDays goal days" else "$active reading days"
     val measurer = rememberTextMeasurer()
     val labelStyle = MaterialTheme.typography.labelSmall.copy(color = p.muted)
     val locale = LocalConfiguration.current.locales[0]
@@ -244,7 +373,7 @@ private fun ActivityYearHeatmap(
         val labelHeight = 16.dp
         Canvas(
             Modifier.fillMaxWidth().height(labelHeight + cell * 7 + gap * 6)
-                .semantics { contentDescription = "Year heatmap: $active reading days, $goalDays goal days" }
+                .semantics { contentDescription = "Year heatmap: $heatmapSummary" }
                 .pointerInput(days.first(), weeks) {
                     detectTapGestures { offset ->
                         val step = (cell + gap).toPx()
@@ -279,7 +408,7 @@ private fun ActivityYearHeatmap(
                     if (future) shades[0].copy(alpha = .2f) else shades[heatLevel(record)],
                     topLeft, Size(c, c), radius,
                 )
-                if (!future && (record?.seconds ?: 0) >= goal * 60 && goal > 0) {
+                if (!future && dailyGoalMet(record, goal, charGoal)) {
                     drawRoundRect(p.accent, topLeft, Size(c, c), radius, style = Stroke(width = 1.2.dp.toPx()))
                 }
                 if (day == today) {
@@ -289,7 +418,7 @@ private fun ActivityYearHeatmap(
         }
     }
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-        Text("$active reading days · $goalDays goal days", Modifier.weight(1f), color = p.muted, style = MaterialTheme.typography.bodySmall)
+        Text(heatmapSummary, Modifier.weight(1f), color = p.muted, style = MaterialTheme.typography.bodySmall)
         Text("Less", color = p.muted, style = MaterialTheme.typography.bodySmall)
         shades.forEach { shade -> Box(Modifier.size(10.dp).background(shade, RoundedCornerShape(2.dp))) }
         Text("More", color = p.muted, style = MaterialTheme.typography.bodySmall)
@@ -301,18 +430,20 @@ private fun ActivityWeek(
     days: List<LocalDate>,
     selected: LocalDate,
     today: LocalDate,
-    minutesOf: (LocalDate) -> Int,
+    valueOf: (LocalDate) -> Int,
+    asChars: Boolean,
     locale: Locale,
     onDay: (LocalDate) -> Unit,
 ) {
     val p = LocalYedu.current
-    val maxMinutes = days.maxOfOrNull(minutesOf)?.coerceAtLeast(30) ?: 30
+    val floor = if (asChars) 500 else 30
+    val maxVal = days.maxOfOrNull(valueOf)?.coerceAtLeast(floor) ?: floor
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         days.forEach { day ->
-            val minutes = minutesOf(day)
-            val heightDp = if (minutes <= 0) 4 else ((minutes.toFloat() / maxMinutes) * 116f).toInt().coerceIn(8, 120)
+            val v = valueOf(day)
+            val heightDp = if (v <= 0) 4 else ((v.toFloat() / maxVal) * 116f).toInt().coerceIn(8, 120)
             Column(
-                Modifier.weight(1f).activityDay(day, selected, today, minutes, locale, onDay),
+                Modifier.weight(1f).activityDay(day, selected, today, v, locale, onDay),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(5.dp),
             ) {

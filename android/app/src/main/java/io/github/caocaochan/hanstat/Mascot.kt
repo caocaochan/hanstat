@@ -3,13 +3,13 @@ package io.github.caocaochan.hanstat
 import android.content.Context
 import android.graphics.BitmapFactory
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -23,13 +23,18 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
@@ -41,7 +46,21 @@ import kotlin.math.sin
 /** Sprite sheet geometry (desktop `src/mascot.rs`): a row per expression, 12 frames of 70×78. */
 private const val W = 70
 private const val H = 78
-internal val HomeMascotHeight = (H * 1.5f).dp
+internal const val MASCOT_SCALE_MIN = 1
+internal const val MASCOT_SCALE_MAX = 5
+internal const val MASCOT_SCALE_DEFAULT = 2
+
+internal fun mascotDpPerPixel(scaleStep: Int): Float = when (scaleStep.coerceIn(MASCOT_SCALE_MIN, MASCOT_SCALE_MAX)) {
+    1 -> 1.0f
+    2 -> 1.5f
+    3 -> 2.0f
+    4 -> 2.5f
+    else -> 3.0f
+}
+
+internal fun mascotWidthDp(scaleStep: Int = MASCOT_SCALE_DEFAULT): Dp = (W * mascotDpPerPixel(scaleStep)).dp
+internal fun mascotHeightDp(scaleStep: Int = MASCOT_SCALE_DEFAULT): Dp = (H * mascotDpPerPixel(scaleStep)).dp
+internal val HomeMascotHeight = mascotHeightDp(MASCOT_SCALE_DEFAULT)
 private const val FRAMES = 12
 private const val ROW_IDLE = 0
 private const val ROW_BLINK = 1
@@ -121,6 +140,7 @@ internal data class MascotPrefs(
     val every: Int,
     val nightStart: Int,
     val nightEnd: Int,
+    val scaleStep: Int = MASCOT_SCALE_DEFAULT,
 ) {
     companion object {
         fun load(context: Context): MascotPrefs {
@@ -131,6 +151,7 @@ internal data class MascotPrefs(
                 every = p.getInt("mascot_shuffle_every", 0).coerceAtLeast(0),
                 nightStart = p.getInt("mascot_night", 18 * 60).coerceIn(0, DAY_MINUTES - 1),
                 nightEnd = p.getInt("mascot_night_end", 6 * 60).coerceIn(0, DAY_MINUTES - 1),
+                scaleStep = p.getInt("mascot_scale", MASCOT_SCALE_DEFAULT).coerceIn(MASCOT_SCALE_MIN, MASCOT_SCALE_MAX),
             )
         }
     }
@@ -306,16 +327,14 @@ internal fun MascotOnHome(modifier: Modifier = Modifier) {
         val t = (now - turned) / 1e9
         if (talking == null && turned != 0L && t < 0.8) Triple(r, f, (sin(t / 0.8 * PI) * 3).roundToInt()) else Triple(r, f, u)
     }
-    Column(modifier, horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+    Column(modifier, horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(2.dp)) {
         if (talking != null) {
-            Text(
-                TEXTS[talking.first],
-                Modifier.background(p.surface, RoundedCornerShape(10.dp)).padding(horizontal = 10.dp, vertical = 6.dp),
-                style = MaterialTheme.typography.bodyMedium,
-            )
+            MascotSpeechBubble(TEXTS[talking.first])
         }
+        val mascotW = mascotWidthDp(prefs.scaleStep)
+        val mascotH = mascotHeightDp(prefs.scaleStep)
         Canvas(
-            Modifier.size((W * 1.5f).dp, HomeMascotHeight)
+            Modifier.size(mascotW, mascotH)
                 .semantics { contentDescription = "Mascot" }
                 .clickable(
                     interactionSource = null, indication = null, role = Role.Button,
@@ -332,5 +351,68 @@ internal fun MascotOnHome(modifier: Modifier = Modifier) {
                 filterQuality = FilterQuality.None,
             )
         }
+    }
+}
+
+/** Vector comic speech bubble with a curved pointer tail seamlessly merged into the rounded outline (desktop 2026.12.10.00 parity). */
+@Composable
+internal fun MascotSpeechBubble(text: String, modifier: Modifier = Modifier) {
+    val p = LocalYedu.current
+    val fill = p.surface
+    val stroke = p.border
+    val tailHeight = 8.dp
+    Box(
+        modifier
+            .widthIn(max = 240.dp)
+            .drawBehind {
+                val r = 12.dp.toPx()
+                val th = tailHeight.toPx()
+                val bodyH = (size.height - th).coerceAtLeast(r * 2f)
+                val w = size.width
+                val tailRight = (w - r - 8.dp.toPx()).coerceAtLeast(r + 12.dp.toPx())
+                val tailLeft = (tailRight - 13.dp.toPx()).coerceAtLeast(r)
+                val tailTipX = (tailRight - 2.dp.toPx()).coerceAtMost(w - 4.dp.toPx())
+                val path = Path().apply {
+                    moveTo(r, 0f)
+                    lineTo(w - r, 0f)
+                    arcTo(Rect(w - 2 * r, 0f, w, 2 * r), -90f, 90f, false)
+                    lineTo(w, bodyH - r)
+                    arcTo(Rect(w - 2 * r, bodyH - 2 * r, w, bodyH), 0f, 90f, false)
+                    lineTo(tailRight, bodyH)
+                    quadraticTo(tailRight - 1.dp.toPx(), bodyH + th * 0.65f, tailTipX, bodyH + th)
+                    quadraticTo(tailLeft + 4.dp.toPx(), bodyH + th * 0.72f, tailLeft, bodyH)
+                    lineTo(r, bodyH)
+                    arcTo(Rect(0f, bodyH - 2 * r, 2 * r, bodyH), 90f, 90f, false)
+                    lineTo(0f, r)
+                    arcTo(Rect(0f, 0f, 2 * r, 2 * r), 180f, 90f, false)
+                    close()
+                }
+                drawPath(path, color = fill)
+                drawPath(path, color = stroke, style = Stroke(width = 1.2.dp.toPx()))
+            }
+            .padding(start = 12.dp, end = 12.dp, top = 7.dp, bottom = 7.dp + tailHeight),
+    ) {
+        Text(text, style = MaterialTheme.typography.bodyMedium, color = p.text)
+    }
+}
+
+/** Static pixel-crisp preview sprite for Settings → Mascot so the user can judge size and design immediately. */
+@Composable
+internal fun MascotLivePreview(design: Int, night: Boolean, scaleStep: Int, modifier: Modifier = Modifier) {
+    val context = LocalContext.current
+    val sheet = remember(design, night) {
+        loadMascotSheet(context, design, night)?.asImageBitmap()
+    } ?: return
+    val mascotW = mascotWidthDp(scaleStep)
+    val mascotH = mascotHeightDp(scaleStep)
+    Canvas(modifier.size(mascotW, mascotH)) {
+        drawImage(
+            sheet,
+            srcOffset = IntOffset(0, ROW_IDLE * H),
+            srcSize = IntSize(W, H),
+            dstOffset = IntOffset.Zero,
+            dstSize = IntSize(size.width.roundToInt(), size.height.roundToInt()),
+            filterQuality = FilterQuality.None,
+        )
     }
 }

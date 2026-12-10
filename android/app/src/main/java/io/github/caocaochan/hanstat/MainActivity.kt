@@ -53,6 +53,7 @@ import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
@@ -248,9 +249,23 @@ private fun YeduApp(
         if (offlineLibrary.dropbox.openScreenTick > 0) detail = DetailScreen.Dropbox
     }
     // Release builds look for a newer GitHub release once per start and ask.
+    val appContext = androidx.compose.ui.platform.LocalContext.current
     var startupUpdate by remember { mutableStateOf<AndroidRelease?>(null) }
     var updateToInstall by remember { mutableStateOf<AndroidRelease?>(null) }
-    LaunchedEffect(Unit) { startupUpdate = startupUpdateCheck() }
+    var whatsNewReleases by remember { mutableStateOf<List<ChangelogRelease>>(emptyList()) }
+    LaunchedEffect(Unit) {
+        startupUpdate = startupUpdateCheck()
+        whatsNewReleases = withContext(Dispatchers.IO) { checkUpgradeWhatsNew(appContext) }
+    }
+    if (whatsNewReleases.isNotEmpty() && startupUpdate == null) {
+        WhatsNewDialog(
+            releases = whatsNewReleases,
+            onDismiss = {
+                markWhatsNewSeen(appContext)
+                whatsNewReleases = emptyList()
+            },
+        )
+    }
     startupUpdate?.let { release ->
         StartupUpdatePrompt(
             release,
@@ -327,8 +342,8 @@ private fun YeduApp(
     }
     val setNames: (Set<String>) -> Unit = { knownNames = ArrayList(it) }
     val selectedBook = visibleLibrary.books.firstOrNull { it.id == bookId }
-    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null) offlineLibrary.select(uri)
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+        offlineLibrary.importMultiple(uris)
     }
     val dictPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
         offlineLibrary.importDictionaries(uris)
@@ -459,6 +474,18 @@ private fun YeduApp(
                     loadChapterSpokenSentences = offlineLibrary::loadChapterSpokenSentences,
                     loadNativeChapterAudio = offlineLibrary::loadNativeChapterAudio,
                     initialReadAloudSpeed = offlineLibrary.readAloudConfig.playbackSpeed,
+                    isBookRead = imported?.read ?: false,
+                    onMarkBookRead = imported?.let { target ->
+                        {
+                            offlineLibrary.markBookRead(
+                                target,
+                                offlineLibrary.shelfPrefs.readPercent,
+                                offlineLibrary.shelfPrefs.readMinCount,
+                                null,
+                                null,
+                            )
+                        }
+                    },
                     )
                 }
                 if (imported == null) {
@@ -565,6 +592,9 @@ private fun YeduApp(
                                         onSetCustomValue = { colId, value ->
                                             offlineLibrary.setBookCustomValue(selectedBook.id, colId, value)
                                         },
+                                        onResetReadingData = imported?.let { book ->
+                                            { offlineLibrary.resetBookReadingData(book) }
+                                        },
                                         onDelete = imported?.let { book ->
                                             {
                                                 offlineLibrary.deleteBook(book)
@@ -654,6 +684,11 @@ private fun YeduApp(
                                         kiwiSizeBytes = offlineLibrary.kiwiStore.sizeBytes,
                                         kiwiUnpackedBytes = offlineLibrary.kiwiStore.unpackedBytes,
                                         onDownloadKiwi = offlineLibrary::downloadKiwiModel,
+                                        onRemoveLtp = offlineLibrary::removeLtpModel,
+                                        onRemoveKiwi = offlineLibrary::removeKiwiModel,
+                                        loadStorageUsage = offlineLibrary::computeStorageUsage,
+                                        onClearAnalysisCache = offlineLibrary::clearAnalysisCache,
+                                        onClearAudioCache = offlineLibrary::clearAllBookAudio,
                                     )
                                 }
                                 DetailScreen.Updates -> UpdatesScreen(updateToInstall)
@@ -662,7 +697,8 @@ private fun YeduApp(
                                     Destination.Home -> Box(Modifier.fillMaxSize()) {
                                         val context = androidx.compose.ui.platform.LocalContext.current
                                         val showMascot = remember { mascotEnabled(context) }
-                                        val currentBook = visibleLibrary.continuingBook
+                                        val currentBook = visibleLibrary.books.firstOrNull { it.id !in offlineLibrary.hiddenRecentIds }
+                                            ?: visibleLibrary.continuingBook?.takeIf { it.id !in offlineLibrary.hiddenRecentIds }
                                         val sourcePosition = currentBook?.let { offlineLibrary.places[it.id]?.position }
                                         HomeScreen(
                                             visibleLibrary, currentBook?.let { book ->
@@ -673,6 +709,22 @@ private fun YeduApp(
                                             readingGoal, offlineLibrary.todayStats, showMascot, openReader, openBook, { tab = Destination.Library },
                                             { statsPage = StatsPage.Activity; tab = Destination.Stats }, pickBook,
                                             trackerSettings = offlineLibrary.trackerSettings,
+                                            allTimeTotals = offlineLibrary.allTimeTotals,
+                                            places = offlineLibrary.places,
+                                            hiddenRecentIds = offlineLibrary.hiddenRecentIds,
+                                            onToggleRead = { book ->
+                                                if (book.read) offlineLibrary.unmarkBookRead(book)
+                                                else offlineLibrary.markBookRead(
+                                                    book,
+                                                    offlineLibrary.shelfPrefs.readPercent,
+                                                    offlineLibrary.shelfPrefs.readMinCount,
+                                                    null,
+                                                    null,
+                                                )
+                                            },
+                                            onHideRecent = offlineLibrary::hideFromRecent,
+                                            onResetBookData = offlineLibrary::resetBookReadingData,
+                                            onDeleteBook = offlineLibrary::deleteBook,
                                         )
                                         if (showMascot) {
                                             MascotOnHome(Modifier.align(Alignment.BottomEnd).padding(end = 12.dp, bottom = 8.dp))
@@ -691,6 +743,23 @@ private fun YeduApp(
                                             onSort = offlineLibrary::updateShelfSort,
                                             onBook = openBook,
                                             onImport = pickBook,
+                                            onBulkMarkRead = { targets, markRead ->
+                                                targets.forEach { book ->
+                                                    if (markRead) {
+                                                        offlineLibrary.markBookRead(
+                                                            book,
+                                                            offlineLibrary.shelfPrefs.readPercent,
+                                                            offlineLibrary.shelfPrefs.readMinCount,
+                                                            null,
+                                                            null,
+                                                        )
+                                                    } else {
+                                                        offlineLibrary.unmarkBookRead(book)
+                                                    }
+                                                }
+                                            },
+                                            onBulkResetStats = offlineLibrary::resetBooksReadingData,
+                                            onBulkDelete = offlineLibrary::deleteBooksWithUndo,
                                         )
                                     }
                                     Destination.Vocabulary -> screenState.SaveableStateProvider("vocabulary") {
@@ -711,6 +780,26 @@ private fun YeduApp(
                                             detail = DetailScreen.ShelfTools
                                         },
                                     )
+                                }
+                            }
+                            offlineLibrary.pendingDeleteUndo?.let { pending ->
+                                Row(
+                                    Modifier
+                                        .align(Alignment.BottomCenter)
+                                        .padding(horizontal = 16.dp, vertical = 12.dp)
+                                        .fillMaxWidth()
+                                        .widthIn(max = 520.dp)
+                                        .clip(androidx.compose.foundation.shape.RoundedCornerShape(14.dp))
+                                        .background(p.surface)
+                                        .padding(horizontal = 14.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Text(pending.message, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+                                    TextButton(onClick = offlineLibrary::undoDeleteBooks) {
+                                        Text("Undo", color = p.accentText)
+                                    }
+                                    GlyphButton(Glyph.Close, "Dismiss") { offlineLibrary.finalizePendingDeleteNow() }
                                 }
                             }
                         }

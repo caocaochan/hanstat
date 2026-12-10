@@ -2,6 +2,11 @@ package io.github.caocaochan.hanstat
 
 import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.BlendMode
+import android.graphics.BlendModeColorFilter
+import android.graphics.Paint
+import android.graphics.RectF
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -11,6 +16,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -23,6 +29,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
@@ -42,15 +49,20 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
+import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.text.style.TextAlign as ComposeTextAlign
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.edit
 import kotlinx.coroutines.delay
 import kotlin.math.abs
+import kotlin.math.min
 import kotlin.math.roundToInt
 
 internal const val VN_DIALOGUE_CAP = 240
@@ -408,6 +420,8 @@ internal fun VisualNovelViewport(
     coveredByLookup: Boolean,
     hasPreviousChapter: Boolean,
     hasNextChapter: Boolean,
+    isBookRead: Boolean = false,
+    onMarkBookRead: (() -> Unit)? = null,
     onStepSlide: (Int) -> Unit,
     onChapterAdvance: (Boolean) -> Unit,
     onWordTap: (ViewportSelection, Int?) -> Unit,
@@ -420,6 +434,7 @@ internal fun VisualNovelViewport(
 ) {
     val safeIndex = slideIndex.coerceIn(0, (slides.size - 1).coerceAtLeast(0))
     val current = slides.getOrNull(safeIndex)
+    var cardHidden by remember(chapter) { mutableStateOf(false) }
     var revealChars by remember(safeIndex, settings.typewriter, chapter) {
         mutableIntStateOf(
             if (current is VnSlide.Text && settings.typewriter) 0 else Int.MAX_VALUE,
@@ -427,6 +442,7 @@ internal fun VisualNovelViewport(
     }
     val totalChars = (current as? VnSlide.Text)?.text?.length ?: 0
     val fullyRevealed = current !is VnSlide.Text || !settings.typewriter || revealChars >= totalChars
+    val atEndOfBook = !hasNextChapter && slides.isNotEmpty() && safeIndex == slides.lastIndex
 
     LaunchedEffect(safeIndex, settings.typewriter, settings.revealCps, chapter) {
         if (current is VnSlide.Text && settings.typewriter) {
@@ -483,22 +499,44 @@ internal fun VisualNovelViewport(
                     },
                 )
             }
-            .clickable(enabled = settings.clickToAdvance) { stepForward() },
+            .clickable(enabled = cardHidden || settings.clickToAdvance) {
+                if (cardHidden) cardHidden = false else stepForward()
+            },
     ) {
-        // Scene illustration softly shown on the stage behind the dialogue card.
+        // Scene illustration softly shown on the stage behind the dialogue card, or full-opacity when card is hidden.
         val stageImage = if (settings.sceneIllustrations && current is VnSlide.Text) current.sceneImage else null
         if (stageImage != null && !stageImage.isRecycled) {
             Image(
                 bitmap = stageImage.asImageBitmap(),
-                contentDescription = null,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize().alpha(if (palette.dark) 0.16f else 0.14f),
+                contentDescription = if (cardHidden) "Stage illustration" else null,
+                contentScale = if (cardHidden) ContentScale.Fit else ContentScale.Crop,
+                modifier = Modifier.fillMaxSize().alpha(if (cardHidden) 1f else if (palette.dark) 0.16f else 0.14f),
             )
         }
 
         if (current == null) {
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 Text("No text in this chapter.", color = palette.muted)
+            }
+            return@Box
+        }
+
+        if (cardHidden && current is VnSlide.Text) {
+            Box(
+                Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(bottom = 96.dp)
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(palette.base.copy(alpha = 0.88f))
+                    .border(1.dp, palette.border.copy(alpha = 0.65f), RoundedCornerShape(999.dp))
+                    .clickable { cardHidden = false }
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
+            ) {
+                Text(
+                    "Tap anywhere to show card",
+                    color = palette.text,
+                    style = MaterialTheme.typography.labelMedium,
+                )
             }
             return@Box
         }
@@ -516,6 +554,14 @@ internal fun VisualNovelViewport(
                             contentDescription = "Chapter illustration",
                             contentScale = ContentScale.Fit,
                             modifier = Modifier.weight(1f).fillMaxWidth(),
+                        )
+                    }
+                    if (atEndOfBook && (isBookRead || onMarkBookRead != null)) {
+                        Spacer(Modifier.height(10.dp))
+                        VnEndOfBookBanner(
+                            isBookRead = isBookRead,
+                            palette = palette,
+                            onMarkBookRead = onMarkBookRead,
                         )
                     }
                     Spacer(Modifier.height(10.dp))
@@ -634,28 +680,26 @@ internal fun VisualNovelViewport(
                                 modifier = Modifier.fillMaxSize(),
                             )
                         }
-                        // DuChinese translation spoiler pill attached to this slide.
+                        // DuChinese translation spoiler pill attached to this slide (Gaussian cloud blur when hidden).
                         val spText = current.spoilerText
                         val spIdx = current.spoilerIndex
                         if (spText != null && spIdx != null) {
-                            val revealed = spIdx in revealedSpoilers
-                            Box(
-                                Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .background(palette.muted.copy(alpha = if (revealed) 0.10f else 0.22f))
-                                    .clickable { onToggleSpoiler(spIdx) }
-                                    .padding(horizontal = 12.dp, vertical = 8.dp),
-                            ) {
-                                Text(
-                                    if (revealed) spText else "Tap to reveal translation",
-                                    color = if (revealed) palette.muted else palette.text.copy(alpha = 0.6f),
-                                    style = MaterialTheme.typography.bodySmall,
-                                    textAlign = if (revealed) ComposeTextAlign.Start else ComposeTextAlign.Center,
-                                    modifier = Modifier.fillMaxWidth(),
-                                )
-                            }
+                            VnSpoilerBlurPill(
+                                text = spText,
+                                revealed = spIdx in revealedSpoilers,
+                                palette = palette,
+                                onToggle = { onToggleSpoiler(spIdx) },
+                            )
                         }
+                    }
+
+                    if (atEndOfBook && (isBookRead || onMarkBookRead != null)) {
+                        Spacer(Modifier.height(10.dp))
+                        VnEndOfBookBanner(
+                            isBookRead = isBookRead,
+                            palette = palette,
+                            onMarkBookRead = onMarkBookRead,
+                        )
                     }
 
                     Spacer(Modifier.height(10.dp))
@@ -668,9 +712,186 @@ internal fun VisualNovelViewport(
                         onPrev = ::stepBackward,
                         onNext = ::stepForward,
                         onBacklog = onOpenBacklog,
+                        onHideCard = { cardHidden = true },
+                        hideCardLabel = if (stageImage != null) "Art" else "Hide",
                         onSettings = onOpenVnSettings,
                     )
                 }
+            }
+        }
+    }
+}
+
+internal data class VnSpoilerBlob(
+    val left: Float,
+    val top: Float,
+    val right: Float,
+    val bottom: Float,
+    val alpha: Float,
+)
+
+/**
+ * Compute word-proportioned Gaussian cloud blob rectangles for a hidden VN translation spoiler.
+ * Uses the same deterministic word-weight formula as `SpoilerBlur` so hidden translations look
+ * like softly blurred lines of text without rendering any real glyphs.
+ */
+internal fun computeVnSpoilerBlobs(
+    text: String,
+    maxWidthPx: Float,
+    fontSizePx: Float,
+    lineHeightPx: Float,
+    darkTheme: Boolean,
+    maxLines: Int = 3,
+): Pair<List<VnSpoilerBlob>, Int> {
+    if (maxWidthPx <= 4f || fontSizePx <= 1f) return emptyList<VnSpoilerBlob>() to 1
+    val clean = text.trim()
+    if (clean.isEmpty()) return emptyList<VnSpoilerBlob>() to 1
+    val words = clean.split(Regex("\\s+")).filter { it.isNotEmpty() }
+    if (words.isEmpty()) return emptyList<VnSpoilerBlob>() to 1
+
+    val baseAlpha = if (darkTheme) 0.44f else 0.40f
+    val charAdvance = fontSizePx * 0.52f
+    val spaceAdvance = fontSizePx * 0.36f
+    val padX = fontSizePx * 0.42f
+    val padY = fontSizePx * 0.36f
+    val blobs = mutableListOf<VnSpoilerBlob>()
+
+    var line = 0
+    var x = padX
+    val usableRight = (maxWidthPx - padX).coerceAtLeast(padX + fontSizePx)
+
+    for (word in words) {
+        val wordW = (word.length * charAdvance).coerceIn(fontSizePx * 0.9f, (usableRight - padX) * 0.65f)
+        if (x > padX && x + wordW > usableRight) {
+            line++
+            if (line >= maxLines) break
+            x = padX
+        }
+        val baseline = line * lineHeightPx + lineHeightPx * 0.72f
+        val hasTall = word.any { it.isUpperCase() || it in "bdfhklt" }
+        val hasDesc = word.any { it in "gjpqy" }
+        val y0 = baseline - fontSizePx * if (hasTall) 0.66f else 0.52f
+        val y1 = baseline + fontSizePx * if (hasDesc) 0.14f else 0.02f
+        val alpha = (baseAlpha * SpoilerBlur.wordWeight(word, 0, word.length)).coerceIn(0.14f, 0.72f)
+        val xEnd = min(x + wordW, usableRight)
+        blobs += VnSpoilerBlob(
+            left = x - padX,
+            top = y0 - padY,
+            right = xEnd + padX,
+            bottom = y1 + padY,
+            alpha = alpha,
+        )
+        x = xEnd + spaceAdvance
+    }
+    return blobs to (line + 1).coerceIn(1, maxLines)
+}
+
+@Composable
+internal fun VnSpoilerBlurPill(
+    text: String,
+    revealed: Boolean,
+    palette: YeduPalette,
+    onToggle: () -> Unit,
+) {
+    val shape = RoundedCornerShape(10.dp)
+    if (revealed) {
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .clip(shape)
+                .background(palette.muted.copy(alpha = 0.10f))
+                .clickable(onClick = onToggle)
+                .padding(horizontal = 12.dp, vertical = 8.dp),
+        ) {
+            Text(
+                text,
+                color = palette.muted,
+                style = MaterialTheme.typography.bodySmall,
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
+        return
+    }
+
+    val tintArgb = remember(palette.muted) { palette.muted.toArgb() or 0xFF000000.toInt() }
+    val paint = remember(tintArgb) {
+        Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply {
+            colorFilter = BlendModeColorFilter(tintArgb, BlendMode.SRC_IN)
+        }
+    }
+    val estLines = remember(text) {
+        ((text.trim().length / 44) + 1).coerceIn(1, 3)
+    }
+    Box(
+        Modifier
+            .fillMaxWidth()
+            .clip(shape)
+            .background(palette.muted.copy(alpha = if (palette.dark) 0.08f else 0.06f))
+            .border(1.dp, palette.border.copy(alpha = 0.35f), shape)
+            .semantics { contentDescription = "Hidden translation. Tap to reveal." }
+            .clickable(onClick = onToggle)
+            .padding(horizontal = 10.dp, vertical = 8.dp),
+    ) {
+        Canvas(Modifier.fillMaxWidth().height((estLines * 20).dp)) {
+            val fontSizePx = 13.dp.toPx()
+            val lineHeightPx = 20.dp.toPx()
+            val (blobs, _) = computeVnSpoilerBlobs(
+                text = text,
+                maxWidthPx = size.width,
+                fontSizePx = fontSizePx,
+                lineHeightPx = lineHeightPx,
+                darkTheme = palette.dark,
+                maxLines = estLines,
+            )
+            val bitmap = SpoilerBlur.cloudBitmap
+            val tmpRect = RectF()
+            drawIntoCanvas { canvas ->
+                val native = canvas.nativeCanvas
+                for (blob in blobs) {
+                    paint.alpha = (blob.alpha * 255f).roundToInt().coerceIn(0, 255)
+                    tmpRect.set(blob.left, blob.top, blob.right, blob.bottom)
+                    native.drawBitmap(bitmap, null, tmpRect, paint)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun VnEndOfBookBanner(
+    isBookRead: Boolean,
+    palette: YeduPalette,
+    onMarkBookRead: (() -> Unit)?,
+) {
+    val shape = RoundedCornerShape(14.dp)
+    Row(
+        Modifier
+            .widthIn(max = 720.dp)
+            .fillMaxWidth()
+            .clip(shape)
+            .background(palette.base.copy(alpha = 0.94f))
+            .border(1.dp, (if (isBookRead) palette.green else palette.accent).copy(alpha = 0.45f), shape)
+            .padding(horizontal = 14.dp, vertical = 10.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text(
+                if (isBookRead) "Finished · Marked as read" else "End of book",
+                color = if (isBookRead) palette.green else palette.text,
+                style = MaterialTheme.typography.titleSmall,
+            )
+            if (!isBookRead) {
+                Text(
+                    "Mark this book read to add its words to your known vocabulary.",
+                    color = palette.muted,
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            }
+        }
+        if (!isBookRead && onMarkBookRead != null) {
+            FilledTonalButton(onClick = onMarkBookRead, contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)) {
+                Text("Mark as read")
             }
         }
     }
@@ -686,20 +907,36 @@ private fun VnFooterBar(
     onPrev: () -> Unit,
     onNext: () -> Unit,
     onBacklog: () -> Unit,
+    onHideCard: (() -> Unit)? = null,
+    hideCardLabel: String = "Hide",
     onSettings: () -> Unit,
 ) {
+    val compactPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp)
     Row(
         Modifier.widthIn(max = 720.dp).fillMaxWidth(),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        TextButton(onClick = onPrev, enabled = canPrev) { Text("‹ Prev") }
-        Row(horizontalArrangement = Arrangement.spacedBy(2.dp), verticalAlignment = Alignment.CenterVertically) {
-            TextButton(onClick = onBacklog) { Text("Backlog") }
-            Text("${index + 1} / $count", color = palette.muted, style = MaterialTheme.typography.labelSmall)
-            TextButton(onClick = onSettings) { Text("VN") }
+        TextButton(onClick = onPrev, enabled = canPrev, contentPadding = compactPadding) {
+            Text("‹ Prev", maxLines = 1, softWrap = false)
         }
-        TextButton(onClick = onNext, enabled = canNext) { Text("Next ›") }
+        Row(horizontalArrangement = Arrangement.spacedBy(2.dp), verticalAlignment = Alignment.CenterVertically) {
+            TextButton(onClick = onBacklog, contentPadding = compactPadding) {
+                Text("Backlog", maxLines = 1, softWrap = false)
+            }
+            Text("${index + 1}/$count", color = palette.muted, style = MaterialTheme.typography.labelSmall, maxLines = 1, softWrap = false)
+            if (onHideCard != null) {
+                TextButton(onClick = onHideCard, contentPadding = compactPadding) {
+                    Text(hideCardLabel, maxLines = 1, softWrap = false)
+                }
+            }
+            TextButton(onClick = onSettings, contentPadding = compactPadding) {
+                Text("VN", maxLines = 1, softWrap = false)
+            }
+        }
+        TextButton(onClick = onNext, enabled = canNext, contentPadding = compactPadding) {
+            Text("Next ›", maxLines = 1, softWrap = false)
+        }
     }
 }
 
@@ -769,6 +1006,7 @@ internal fun VnChapterBacklogSheet(
     slides: List<VnSlide>,
     currentIndex: Int,
     onJump: (Int) -> Unit,
+    onReplaySlide: ((VnSlide.Text) -> Unit)? = null,
     onClose: () -> Unit,
 ) {
     val p = LocalYedu.current
@@ -787,26 +1025,35 @@ internal fun VnChapterBacklogSheet(
             itemsIndexed(history) { revIdx, slide ->
                 val actualIdx = visibleCount - 1 - revIdx
                 val active = actualIdx == currentIndex
-                Column(
+                Row(
                     Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(10.dp))
                         .background(if (active) p.accent.copy(alpha = 0.14f) else p.crust)
                         .clickable { onJump(actualIdx) }
-                        .padding(horizontal = 12.dp, vertical = 9.dp),
+                        .padding(start = 12.dp, end = 6.dp, top = 8.dp, bottom = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    Text(
-                        slide.previewText,
-                        color = if (active) p.accentText else p.text,
-                        style = MaterialTheme.typography.bodyMedium,
-                        maxLines = 3,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    Text(
-                        "Slide ${actualIdx + 1}" + if (active) " · Current" else "",
-                        color = p.muted,
-                        style = MaterialTheme.typography.labelSmall,
-                    )
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            slide.previewText,
+                            color = if (active) p.accentText else p.text,
+                            style = MaterialTheme.typography.bodyMedium,
+                            maxLines = 3,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            "Slide ${actualIdx + 1}" + if (active) " · Current" else "",
+                            color = p.muted,
+                            style = MaterialTheme.typography.labelSmall,
+                        )
+                    }
+                    if (onReplaySlide != null && slide is VnSlide.Text) {
+                        GlyphButton(Glyph.Play, "Replay slide ${actualIdx + 1}") {
+                            onReplaySlide(slide)
+                        }
+                    }
                 }
             }
         }

@@ -269,6 +269,8 @@ pub fn bar_chart_interactive(
         .fold(0.0_f32, f32::max)
         .max(1.0);
 
+    let label_reserve = (22.0 * th.ui_scale).round();
+    let max_bar_h = (height_px - 16.0 - 6.0 - label_reserve).max(24.0);
     let mut cols = div()
         .flex()
         .items_end()
@@ -279,7 +281,7 @@ pub fn bar_chart_interactive(
 
     for (idx, item) in items.iter().enumerate() {
         let frac = (item.value / max_val).clamp(0.0, 1.0);
-        let bar_h = (frac * (height_px - 42.0)).max(if item.value > 0.0 { 5.0 } else { 2.0 });
+        let bar_h = (frac * max_bar_h).max(if item.value > 0.0 { 5.0 } else { 2.0 });
         let is_hov = hovered_idx == Some(idx);
         let top_c = item.color;
         let bot_c = with_alpha(item.color, if is_hov { 0.85 } else { 0.55 });
@@ -290,6 +292,7 @@ pub fn bar_chart_interactive(
         let mut col = div()
             .id((chart_id, idx))
             .flex_1()
+            .min_w_0()
             .flex()
             .flex_col()
             .items_center()
@@ -360,6 +363,9 @@ pub fn bar_chart_interactive(
 
         col = col.child(bar_el).child(
             div()
+                .w_full()
+                .text_center()
+                .truncate()
                 .text_size(gpui::rems(10.5 / 16.0))
                 .font_weight(if is_hov {
                     FontWeight::SEMIBOLD
@@ -391,6 +397,8 @@ pub fn coverage_curve(
     let target98 = with_alpha(th.green, 0.48);
     let fill_c = with_alpha(line_color, if th.dark { 0.18 } else { 0.14 });
 
+    let pad_l = (38.0 * th.ui_scale).round();
+    let pad_b = (22.0 * th.ui_scale).round();
     div()
         .relative()
         .w_full()
@@ -403,10 +411,8 @@ pub fn coverage_curve(
                     let oy: f32 = bounds.origin.y.into();
                     let w: f32 = bounds.size.width.into();
                     let h: f32 = bounds.size.height.into();
-                    let pad_l = 36.0;
                     let pad_r = 12.0;
                     let pad_t = 12.0;
-                    let pad_b = 22.0;
                     let pw = (w - pad_l - pad_r).max(10.0);
                     let ph = (h - pad_t - pad_b).max(10.0);
 
@@ -470,7 +476,7 @@ pub fn coverage_curve(
         .child(
             div()
                 .absolute()
-                .top(px(8.0))
+                .top(px(6.0))
                 .left(px(4.0))
                 .text_size(gpui::rems(10.0 / 16.0))
                 .text_color(th.muted)
@@ -479,7 +485,7 @@ pub fn coverage_curve(
         .child(
             div()
                 .absolute()
-                .bottom(px(22.0))
+                .bottom(px(pad_b - 2.0))
                 .left(px(8.0))
                 .text_size(gpui::rems(10.0 / 16.0))
                 .text_color(th.muted)
@@ -537,10 +543,10 @@ pub fn scatter_plot_interactive(
         (60.0, 80.0, with_alpha(th.red, 0.06)),
     ];
     let grid = with_alpha(th.surface1, 0.45);
-    let pad_l = 32.0_f32;
+    let pad_l = (36.0 * th.ui_scale).round();
     let pad_r = 10.0_f32;
     let pad_t = 10.0_f32;
-    let pad_b = 18.0_f32;
+    let pad_b = (18.0 * th.ui_scale).round();
 
     let mut dot_layer = div()
         .absolute()
@@ -667,7 +673,7 @@ pub fn scatter_plot_interactive(
         .child(
             div()
                 .absolute()
-                .bottom(px(16.0))
+                .bottom(px((pad_b - 2.0).max(4.0)))
                 .left(px(6.0))
                 .text_size(gpui::rems(10.0 / 16.0))
                 .text_color(th.muted)
@@ -993,11 +999,12 @@ pub fn running_total_chart(
     th: &YeduTheme,
     cx: &mut Context<crate::app::YeduApp>,
 ) -> Div {
-    let plot_h = 286.0_f32;
-    let pad_l = 50.0_f32;
+    let s = th.ui_scale;
+    let plot_h = (286.0 * s.max(1.0)).round();
+    let pad_l = (54.0 * s).round();
     let pad_r = 16.0_f32;
     let pad_t = 16.0_f32;
-    let pad_b = 26.0_f32;
+    let pad_b = (26.0 * s).round();
     let inner_h = plot_h - pad_t - pad_b;
 
     let span = (data.end - data.first).max(1) as f64;
@@ -1050,11 +1057,11 @@ pub fn running_total_chart(
         let est_w: f32 = book
             .label
             .chars()
-            .map(|c| if c.is_ascii() { 6.6 } else { 11.4 })
+            .map(|c| if c.is_ascii() { 6.6 * s } else { 11.4 * s })
             .sum::<f32>()
-            .clamp(36.0, 170.0)
-            + 10.0;
-        let lbl_h = 18.0_f32;
+            .clamp(36.0 * s, 175.0 * s)
+            + 10.0 * s;
+        let lbl_h = (18.0 * s).round();
 
         let mut chosen: Option<(f32, f32)> = None;
         let dirs = if bi % 2 == 0 {
@@ -1094,12 +1101,13 @@ pub fn running_total_chart(
             }
         }
 
+        let max_x_frac = (1.0 - (est_w / ref_w)).clamp(0.65, 0.88);
         if let Some((x0, y0)) = chosen {
             placed.push(PlacedLabel {
                 book_idx: bi,
                 dot_nx,
                 dot_y: dy,
-                lbl_x_frac: (x0 / ref_w).clamp(0.0, 0.88),
+                lbl_x_frac: (x0 / ref_w).clamp(0.0, max_x_frac),
                 lbl_y: y0,
                 est_w,
             });
@@ -1117,9 +1125,9 @@ pub fn running_total_chart(
         .map(|pl| {
             let anchor_nx = (pl.lbl_x_frac + (pl.est_w * 0.5) / ref_w).clamp(0.0, 1.0);
             let anchor_y = if pl.lbl_y < pl.dot_y {
-                pl.lbl_y + 16.0
+                pl.lbl_y + 16.0 * s
             } else {
-                pl.lbl_y + 2.0
+                pl.lbl_y + 2.0 * s
             };
             (pl.dot_nx, pl.dot_y, anchor_nx, anchor_y, pl.book_idx)
         })
@@ -1356,10 +1364,11 @@ pub fn running_total_chart(
     }
 
     // Y-axis tick labels gutter on the left
+    let tick_h = (14.0 * s).round();
     let mut y_gutter = div().relative().w(px(pad_l)).flex_none().h(px(inner_h));
     for &yt in &y_ticks {
         let ny = (yt / y_top.max(1.0)).clamp(0.0, 1.0) as f32;
-        let top_y = ((1.0 - ny) * inner_h - 6.0).clamp(-2.0, inner_h - 12.0);
+        let top_y = ((1.0 - ny) * inner_h - tick_h * 0.5).clamp(-2.0, (inner_h - tick_h).max(0.0));
         y_gutter = y_gutter.child(
             div()
                 .absolute()
@@ -1367,6 +1376,7 @@ pub fn running_total_chart(
                 .top(px(top_y))
                 .text_size(gpui::rems(10.0 / 16.0))
                 .text_color(th.muted)
+                .whitespace_nowrap()
                 .child(fmt_compact_count(yt)),
         );
     }
@@ -1379,14 +1389,16 @@ pub fn running_total_chart(
         .pl(px(pad_l))
         .pr(px(pad_r));
     let mut x_axis_inner = div().relative().w_full().h_full();
+    let x_max = (1.0 - 0.08 * s).clamp(0.76, 0.92);
     for (fx, lbl) in x_ticks {
         x_axis_inner = x_axis_inner.child(
             div()
                 .absolute()
-                .left(gpui::relative(fx.clamp(0.0, 0.92)))
+                .left(gpui::relative(fx.clamp(0.0, x_max)))
                 .top(px(5.0))
                 .text_size(gpui::rems(10.5 / 16.0))
                 .text_color(th.muted)
+                .whitespace_nowrap()
                 .child(lbl),
         );
     }
@@ -1512,6 +1524,8 @@ pub fn speed_trend_chart(
     let top_lbl = format!("{:.0}", max_cpm.round());
     let mid_lbl = format!("{:.0}", (max_cpm * 0.5).round());
 
+    let pad_l = (42.0 * th.ui_scale).round();
+    let pad_b = (18.0 * th.ui_scale).round();
     div()
         .relative()
         .w_full()
@@ -1524,10 +1538,8 @@ pub fn speed_trend_chart(
                     let oy: f32 = bounds.origin.y.into();
                     let w: f32 = bounds.size.width.into();
                     let h: f32 = bounds.size.height.into();
-                    let pad_l = 42.0;
                     let pad_r = 12.0;
                     let pad_t = 12.0;
-                    let pad_b = 18.0;
                     let pw = (w - pad_l - pad_r).max(10.0);
                     let ph = (h - pad_t - pad_b).max(10.0);
 
@@ -1591,7 +1603,9 @@ pub fn speed_trend_chart(
         .child(
             div()
                 .absolute()
-                .top(px(height_px * 0.45))
+                .top(px(
+                    12.0 + (height_px - 12.0 - pad_b) * 0.5 - 6.0 * th.ui_scale
+                ))
                 .left(px(4.0))
                 .text_size(gpui::rems(10.0 / 16.0))
                 .text_color(th.muted)
@@ -1600,7 +1614,7 @@ pub fn speed_trend_chart(
         .child(
             div()
                 .absolute()
-                .bottom(px(14.0))
+                .bottom(px((pad_b - 4.0).max(2.0)))
                 .left(px(8.0))
                 .text_size(gpui::rems(10.0 / 16.0))
                 .text_color(th.muted)

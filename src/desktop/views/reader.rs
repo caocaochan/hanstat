@@ -601,14 +601,16 @@ fn render_reader_bar(
         let mut b = div()
             .id(id)
             .flex()
+            .flex_shrink_0()
             .items_center()
-            .gap(px(5.0))
-            .h(px(28.0))
-            .px(px(8.0))
+            .gap(app_th.sz(5.0))
+            .h(app_th.sz(28.0))
+            .px(app_th.sz(8.0))
             .rounded(px(7.0))
             .bg(bg)
             .cursor(CursorStyle::PointingHand)
             .text_size(gpui::rems(12.5 / 16.0))
+            .whitespace_nowrap()
             .font_weight(if active {
                 FontWeight::SEMIBOLD
             } else {
@@ -645,7 +647,7 @@ fn render_reader_bar(
 
     div()
         .w_full()
-        .h(px(44.0))
+        .h(app_th.sz(44.0))
         .pl(px(left_inset))
         .pr(px(right_inset))
         .bg(rth.bar())
@@ -658,6 +660,7 @@ fn render_reader_bar(
         .child(
             div()
                 .flex()
+                .flex_1()
                 .items_center()
                 .gap(px(10.0))
                 .min_w_0()
@@ -672,6 +675,7 @@ fn render_reader_bar(
                 .child(divider_v(16.0, app_th))
                 .child(
                     div()
+                        .min_w_0()
                         .text_size(gpui::rems(14.0 / 16.0))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(rth.text())
@@ -680,6 +684,7 @@ fn render_reader_bar(
                 )
                 .child(
                     div()
+                        .flex_shrink_0()
                         .text_size(gpui::rems(12.0 / 16.0))
                         .text_color(rth.muted())
                         .child(format!("{progress_pct:.0}%")),
@@ -689,10 +694,11 @@ fn render_reader_bar(
                         div()
                             .id("reader-peek-return")
                             .flex()
+                            .flex_shrink_0()
                             .items_center()
                             .gap(px(6.0))
-                            .px(px(10.0))
-                            .py(px(3.0))
+                            .px(app_th.sz(10.0))
+                            .py(app_th.sz(3.0))
                             .rounded_full()
                             .bg(with_alpha(rth.accent(), 0.18))
                             .border_1()
@@ -700,6 +706,7 @@ fn render_reader_bar(
                             .cursor(CursorStyle::PointingHand)
                             .text_size(gpui::rems(11.5 / 16.0))
                             .font_weight(FontWeight::SEMIBOLD)
+                            .whitespace_nowrap()
                             .text_color(rth.accent())
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 if let Some(b) = &mut this.store.open_book {
@@ -746,6 +753,7 @@ fn render_reader_bar(
         .child(
             div()
                 .flex()
+                .flex_shrink_0()
                 .items_center()
                 .gap(px(3.0))
                 .child(
@@ -931,8 +939,8 @@ fn render_reader_bar(
                         .child(
                             div()
                                 .id("reader-win-min")
-                                .w(px(44.0))
-                                .h(px(44.0))
+                                .w(app_th.sz(44.0))
+                                .h(app_th.sz(44.0))
                                 .flex()
                                 .items_center()
                                 .justify_center()
@@ -944,8 +952,8 @@ fn render_reader_bar(
                         .child(
                             div()
                                 .id("reader-win-max")
-                                .w(px(44.0))
-                                .h(px(44.0))
+                                .w(app_th.sz(44.0))
+                                .h(app_th.sz(44.0))
                                 .flex()
                                 .items_center()
                                 .justify_center()
@@ -966,8 +974,8 @@ fn render_reader_bar(
                         .child(
                             div()
                                 .id("reader-win-close")
-                                .w(px(46.0))
-                                .h(px(44.0))
+                                .w(app_th.sz(46.0))
+                                .h(app_th.sz(44.0))
                                 .flex()
                                 .items_center()
                                 .justify_center()
@@ -983,8 +991,8 @@ fn render_reader_bar(
                             d.child(
                                 div()
                                     .id("reader-win-min")
-                                    .w(px(40.0))
-                                    .h(px(44.0))
+                                    .w(app_th.sz(40.0))
+                                    .h(app_th.sz(44.0))
                                     .flex()
                                     .items_center()
                                     .justify_center()
@@ -999,8 +1007,8 @@ fn render_reader_bar(
                             d.child(
                                 div()
                                     .id("reader-win-max")
-                                    .w(px(40.0))
-                                    .h(px(44.0))
+                                    .w(app_th.sz(40.0))
+                                    .h(app_th.sz(44.0))
                                     .flex()
                                     .items_center()
                                     .justify_center()
@@ -1026,8 +1034,8 @@ fn render_reader_bar(
                         .child(
                             div()
                                 .id("reader-win-close")
-                                .w(px(44.0))
-                                .h(px(44.0))
+                                .w(app_th.sz(44.0))
+                                .h(app_th.sz(44.0))
                                 .flex()
                                 .items_center()
                                 .justify_center()
@@ -1179,7 +1187,7 @@ fn render_reader_footer(
     div()
         .id("reader-footer-bar")
         .w_full()
-        .h(px(32.0))
+        .h(app_th.sz(32.0))
         .bg(rth.desk())
         .flex()
         .flex_col()
@@ -2121,8 +2129,9 @@ fn render_stage(
                 let hover_bg = with_alpha(rth.muted(), 0.18);
                 div()
                     .id(id)
-                    .w(px(26.0))
-                    .h(px(26.0))
+                    .w(gpui::rems(26.0 / 16.0))
+                    .h(gpui::rems(26.0 / 16.0))
+                    .flex_shrink_0()
                     .rounded(px(7.0))
                     .bg(if active {
                         with_alpha(rth.accent(), 0.18)
@@ -2379,6 +2388,8 @@ fn render_stage(
                     .justify_between()
                     .child(
                         div()
+                            .flex_1()
+                            .min_w_0()
                             .text_size(gpui::rems(11.5 / 16.0))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(rth.muted())
@@ -2388,6 +2399,7 @@ fn render_stage(
                     .child(
                         div()
                             .flex()
+                            .flex_shrink_0()
                             .items_center()
                             .gap(px(5.0))
                             .child(
@@ -3698,7 +3710,7 @@ fn render_contents_drawer(
                                 div()
                                     .w_full()
                                     .text_size(gpui::rems(13.0 / 16.0))
-                                    .line_height(px(19.0))
+                                    .line_height(gpui::rems(19.0 / 16.0))
                                     .font_weight(if selected {
                                         FontWeight::SEMIBOLD
                                     } else {
@@ -3764,7 +3776,7 @@ fn render_contents_drawer(
                                     div()
                                         .w_full()
                                         .text_size(gpui::rems(12.5 / 16.0))
-                                        .line_height(px(18.0))
+                                        .line_height(gpui::rems(18.0 / 16.0))
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(rth.accent())
                                         .truncate()
@@ -3774,7 +3786,7 @@ fn render_contents_drawer(
                                     div()
                                         .w_full()
                                         .text_size(gpui::rems(12.0 / 16.0))
-                                        .line_height(px(17.0))
+                                        .line_height(gpui::rems(17.0 / 16.0))
                                         .text_color(rth.subtle())
                                         .truncate()
                                         .child(bm.excerpt.clone()),
@@ -3824,6 +3836,8 @@ fn render_contents_drawer(
                                         .child(
                                             div()
                                                 .id(("ps-jump", i))
+                                                .flex_1()
+                                                .min_w_0()
                                                 .cursor(CursorStyle::PointingHand)
                                                 .text_size(gpui::rems(11.5 / 16.0))
                                                 .font_weight(FontWeight::SEMIBOLD)
@@ -3839,6 +3853,7 @@ fn render_contents_drawer(
                                         .child(
                                             div()
                                                 .id(("ps-del", i))
+                                                .flex_shrink_0()
                                                 .cursor(CursorStyle::PointingHand)
                                                 .on_click(cx.listener(move |this, _, _, cx| {
                                                     this.bookmarks.remove_passage(&bid_del, i);
@@ -3850,7 +3865,7 @@ fn render_contents_drawer(
                                 .child(
                                     div()
                                         .text_size(gpui::rems(12.5 / 16.0))
-                                        .line_height(px(18.0))
+                                        .line_height(gpui::rems(18.0 / 16.0))
                                         .text_color(rth.text())
                                         .child(ps.excerpt.clone()),
                                 ),
@@ -3873,10 +3888,11 @@ fn render_contents_drawer(
         .id("reader-drawer")
         .occlude()
         .absolute()
-        .top(px(44.0))
-        .bottom(px(28.0))
+        .top(app_th.sz(44.0))
+        .bottom(app_th.sz(32.0))
         .right_0()
-        .w(px(330.0))
+        .w(app_th.sz(340.0))
+        .max_w_full()
         .bg(rth.bar())
         .border_l_1()
         .border_color(rth.border())
@@ -4009,7 +4025,7 @@ fn render_search_popover(
                     div()
                         .w_full()
                         .text_size(gpui::rems(11.0 / 16.0))
-                        .line_height(px(16.0))
+                        .line_height(gpui::rems(1.0))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(rth.accent())
                         .truncate()
@@ -4018,7 +4034,7 @@ fn render_search_popover(
                 .child(
                     div()
                         .text_size(gpui::rems(12.5 / 16.0))
-                        .line_height(px(18.0))
+                        .line_height(gpui::rems(18.0 / 16.0))
                         .text_color(rth.text())
                         .child(hit.snippet.clone()),
                 ),
@@ -4038,9 +4054,10 @@ fn render_search_popover(
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
         .absolute()
-        .top(px(52.0))
+        .top(app_th.sz(52.0))
         .right(px(14.0))
-        .w(px(360.0))
+        .w(app_th.sz(360.0))
+        .max_w_full()
         .p(px(14.0))
         .rounded(px(12.0))
         .bg(rth.bar())
@@ -4055,7 +4072,7 @@ fn render_search_popover(
                 .flex()
                 .items_center()
                 .gap(px(8.0))
-                .child(div().flex_1().child(input_el))
+                .child(div().flex_1().min_w_0().child(input_el))
                 .child(
                     div()
                         .text_size(gpui::rems(11.5 / 16.0))
@@ -4116,9 +4133,10 @@ fn render_stats_popover(
         .id("reader-stats-pop")
         .occlude()
         .absolute()
-        .top(px(52.0))
+        .top(app_th.sz(52.0))
         .right(px(64.0))
-        .w(px(320.0))
+        .w(app_th.sz(340.0))
+        .max_w_full()
         .max_h(px(560.0))
         .overflow_y_scroll()
         .p(px(16.0))
@@ -4135,6 +4153,7 @@ fn render_stats_popover(
         .child(
             div()
                 .flex()
+                .flex_wrap()
                 .items_center()
                 .justify_between()
                 .gap(px(6.0))
@@ -4160,8 +4179,8 @@ fn render_stats_popover(
                                     false,
                                     app_th,
                                 )
-                                .h(px(24.0))
-                                .px(px(7.0))
+                                .h(app_th.sz(24.0))
+                                .px(app_th.sz(7.0))
                                 .text_size(gpui::rems(11.0 / 16.0))
                                 .tooltip(tip("Discard this session without saving it", app_th.dark))
                                 .on_click(cx.listener(
@@ -4191,8 +4210,8 @@ fn render_stats_popover(
                                 false,
                                 app_th,
                             )
-                            .h(px(24.0))
-                            .px(px(8.0))
+                            .h(app_th.sz(24.0))
+                            .px(app_th.sz(8.0))
                             .text_size(gpui::rems(11.5 / 16.0))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 if this.reader_timer.idle_paused && !this.reader_timer.paused {
@@ -4213,8 +4232,8 @@ fn render_stats_popover(
                 .gap(px(16.0))
                 .child(progress_ring(
                     frac,
-                    82.0,
-                    7.5,
+                    (82.0 * app_th.ui_scale).round(),
+                    (7.5 * app_th.ui_scale).round(),
                     rth.accent(),
                     with_alpha(rth.muted(), 0.25),
                     div()
@@ -4459,8 +4478,8 @@ fn render_stats_popover(
                                         idle_mins <= 1,
                                         app_th,
                                     )
-                                    .w(px(22.0))
-                                    .h(px(22.0))
+                                    .w(app_th.sz(24.0))
+                                    .h(app_th.sz(24.0))
                                     .px(px(0.0))
                                     .on_click(cx.listener(
                                         |_, _, _, cx| {
@@ -4475,7 +4494,7 @@ fn render_stats_popover(
                                 )
                                 .child(
                                     div()
-                                        .w(px(44.0))
+                                        .min_w(app_th.sz(48.0))
                                         .text_center()
                                         .text_size(gpui::rems(11.5 / 16.0))
                                         .text_color(rth.text())
@@ -4490,8 +4509,8 @@ fn render_stats_popover(
                                         idle_mins >= 60,
                                         app_th,
                                     )
-                                    .w(px(22.0))
-                                    .h(px(22.0))
+                                    .w(app_th.sz(24.0))
+                                    .h(app_th.sz(24.0))
                                     .px(px(0.0))
                                     .on_click(cx.listener(
                                         |_, _, _, cx| {
@@ -4532,8 +4551,8 @@ fn render_stats_popover(
                                         false,
                                         app_th,
                                     )
-                                    .w(px(22.0))
-                                    .h(px(22.0))
+                                    .w(app_th.sz(24.0))
+                                    .h(app_th.sz(24.0))
                                     .px(px(0.0))
                                     .on_click(cx.listener(
                                         |this, _, _, cx| {
@@ -4549,7 +4568,7 @@ fn render_stats_popover(
                                 )
                                 .child(
                                     div()
-                                        .w(px(44.0))
+                                        .min_w(app_th.sz(48.0))
                                         .text_center()
                                         .text_size(gpui::rems(11.5 / 16.0))
                                         .text_color(rth.text())
@@ -4564,8 +4583,8 @@ fn render_stats_popover(
                                         false,
                                         app_th,
                                     )
-                                    .w(px(22.0))
-                                    .h(px(22.0))
+                                    .w(app_th.sz(24.0))
+                                    .h(app_th.sz(24.0))
                                     .px(px(0.0))
                                     .on_click(cx.listener(
                                         |this, _, _, cx| {
@@ -4626,8 +4645,8 @@ fn render_aa_popover(
         div()
             .id(id)
             .flex_1()
-            .h(px(26.0))
-            .px(px(6.0))
+            .h(app_th.sz(26.0))
+            .px(app_th.sz(6.0))
             .rounded(px(6.5))
             .flex()
             .items_center()
@@ -4645,6 +4664,7 @@ fn render_aa_popover(
                 gpui::transparent_black()
             })
             .text_size(gpui::rems(11.5 / 16.0))
+            .whitespace_nowrap()
             .font_weight(if active {
                 FontWeight::SEMIBOLD
             } else {
@@ -4656,8 +4676,8 @@ fn render_aa_popover(
     let r_step = |id: &'static str, label: &'static str| {
         div()
             .id(id)
-            .h(px(26.0))
-            .px(px(10.0))
+            .h(app_th.sz(26.0))
+            .px(app_th.sz(10.0))
             .rounded(px(7.0))
             .bg(rth.page())
             .border_1()
@@ -4668,6 +4688,7 @@ fn render_aa_popover(
             .cursor(CursorStyle::PointingHand)
             .hover(|s| s.border_color(rth.accent()))
             .text_size(gpui::rems(12.0 / 16.0))
+            .whitespace_nowrap()
             .font_weight(FontWeight::SEMIBOLD)
             .text_color(rth.text())
             .child(label)
@@ -4684,7 +4705,7 @@ fn render_aa_popover(
         swatches = swatches.child(
             div()
                 .id(("rtheme-swatch", i))
-                .w(px(88.0))
+                .w(app_th.sz(88.0))
                 .p(px(7.0))
                 .rounded(px(8.0))
                 .bg(t.page())
@@ -4724,7 +4745,7 @@ fn render_aa_popover(
         swatches = swatches.child(
             div()
                 .id(("rtheme-custom", ci))
-                .w(px(88.0))
+                .w(app_th.sz(88.0))
                 .p(px(7.0))
                 .rounded(px(8.0))
                 .bg(t.page())
@@ -4767,10 +4788,13 @@ fn render_aa_popover(
         .id("reader-aa-popover")
         .occlude()
         .absolute()
-        .top(px(52.0))
+        .top(app_th.sz(52.0))
         .right(px(14.0))
-        .w(px(336.0))
-        .max_h(px((f32::from(viewport.height) - 72.0).max(240.0)))
+        .w(app_th.sz(348.0))
+        .max_w(px((f32::from(viewport.width) - 28.0).max(280.0)))
+        .max_h(px(
+            (f32::from(viewport.height) - 72.0 * app_th.ui_scale).max(240.0)
+        ))
         .overflow_y_scroll()
         .p(px(16.0))
         .rounded(px(12.0))
@@ -4850,8 +4874,8 @@ fn render_aa_popover(
             let vn_toggle = |id: &'static str, on: bool| {
                 div()
                     .id(id)
-                    .px(px(9.0))
-                    .h(px(24.0))
+                    .px(app_th.sz(9.0))
+                    .h(app_th.sz(24.0))
                     .rounded(px(6.0))
                     .flex()
                     .items_center()
@@ -4900,7 +4924,7 @@ fn render_aa_popover(
                             )
                             .child(
                                 r_track()
-                                    .w(px(190.0))
+                                    .w(app_th.sz(190.0))
                                     .child(
                                         r_seg("vn-g1", "1", vn.grouping == VnGrouping::OneSentence)
                                             .on_click(cx.listener(|this, _, _, cx| {
@@ -4986,7 +5010,7 @@ fn render_aa_popover(
                             )
                             .child(
                                 r_track()
-                                    .w(px(150.0))
+                                    .w(app_th.sz(150.0))
                                     .child(
                                         r_seg(
                                             "vn-pos-c",
@@ -5033,7 +5057,7 @@ fn render_aa_popover(
                             )
                             .child(
                                 r_track()
-                                    .w(px(150.0))
+                                    .w(app_th.sz(150.0))
                                     .child(
                                         r_seg("vn-ctx-0", "Off", vn.context_lines == 0).on_click(
                                             cx.listener(|this, _, _, cx| {
@@ -5281,7 +5305,7 @@ fn render_aa_popover(
                                 cx.notify();
                             })),
                         )
-                        .child(div().w(px(50.0)).child(aa_fs_el))
+                        .child(div().w(app_th.sz(52.0)).child(aa_fs_el))
                         .child(
                             r_step("rfont-inc", "+").on_click(cx.listener(|this, _, _, cx| {
                                 this.reader_font_size = (this.reader_font_size + 2.0).min(40.0);
@@ -5319,7 +5343,7 @@ fn render_aa_popover(
                                 cx.notify();
                             })),
                         )
-                        .child(div().w(px(50.0)).child(aa_pop_el))
+                        .child(div().w(app_th.sz(52.0)).child(aa_pop_el))
                         .child(
                             r_step("pfont-inc", "+").on_click(cx.listener(|this, _, _, cx| {
                                 let cur = this.dict_engine.config.font_size.unwrap_or(13.0);
@@ -5359,7 +5383,7 @@ fn render_aa_popover(
                                 cx.notify();
                             })),
                         )
-                        .child(div().w(px(50.0)).child(aa_lh_el))
+                        .child(div().w(app_th.sz(52.0)).child(aa_lh_el))
                         .child(
                             r_step("rline-inc", "+").on_click(cx.listener(|this, _, _, cx| {
                                 this.reader_line_height =
@@ -5400,7 +5424,7 @@ fn render_aa_popover(
                                 cx.notify();
                             })),
                         )
-                        .child(div().w(px(50.0)).child(aa_m_el))
+                        .child(div().w(app_th.sz(52.0)).child(aa_m_el))
                         .child(
                             r_step("rmarg-inc", "+").on_click(cx.listener(|this, _, _, cx| {
                                 this.reader_prefs.margins =
@@ -5436,8 +5460,8 @@ fn render_aa_popover(
                         r_track()
                             .child(
                                 r_seg("rfont-body-serif", "Serif", !app.reader_prefs.sans_default)
-                                    .px(px(8.0))
-                                    .h(px(22.0))
+                                    .px(app_th.sz(8.0))
+                                    .h(app_th.sz(22.0))
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         if this.reader_prefs.sans_default {
                                             this.reader_prefs.sans_default = false;
@@ -5449,8 +5473,8 @@ fn render_aa_popover(
                             )
                             .child(
                                 r_seg("rfont-body-sans", "Sans", app.reader_prefs.sans_default)
-                                    .px(px(8.0))
-                                    .h(px(22.0))
+                                    .px(app_th.sz(8.0))
+                                    .h(app_th.sz(22.0))
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         if !this.reader_prefs.sans_default {
                                             this.reader_prefs.sans_default = true;
@@ -5496,7 +5520,7 @@ fn render_aa_popover(
                         .child(
                             div()
                                 .id(("rfont-lbl", slot as usize))
-                                .w(px(68.0))
+                                .w(app_th.sz(68.0))
                                 .flex_none()
                                 .text_size(gpui::rems(12.0 / 16.0))
                                 .text_color(rth.subtle())
@@ -5513,8 +5537,8 @@ fn render_aa_popover(
                                 .id(SharedString::from(format!("rfont-dd-{}", slot.id_suffix())))
                                 .flex_1()
                                 .min_w_0()
-                                .h(px(28.0))
-                                .px(px(9.0))
+                                .h(app_th.sz(28.0))
+                                .px(app_th.sz(9.0))
                                 .rounded(px(7.0))
                                 .bg(rth.desk())
                                 .border_1()
@@ -5707,7 +5731,7 @@ fn render_aa_popover(
                     .gap(px(8.0))
                     .child(
                         div()
-                            .w(px(68.0))
+                            .w(app_th.sz(68.0))
                             .flex_none()
                             .text_size(gpui::rems(12.0 / 16.0))
                             .text_color(rth.subtle())
@@ -5761,8 +5785,8 @@ fn render_aa_popover(
                         pills = pills.child(
                             div()
                                 .id(("rfont-weight-opt", w as usize))
-                                .h(px(24.0))
-                                .px(px(8.0))
+                                .h(app_th.sz(24.0))
+                                .px(app_th.sz(8.0))
                                 .rounded(px(6.0))
                                 .flex()
                                 .items_center()
@@ -5827,8 +5851,8 @@ fn render_aa_popover(
                                             d.child(
                                                 div()
                                                     .id("rfont-weight-reset")
-                                                    .px(px(6.0))
-                                                    .h(px(20.0))
+                                                    .px(app_th.sz(6.0))
+                                                    .h(app_th.sz(20.0))
                                                     .rounded(px(5.0))
                                                     .bg(rth.desk())
                                                     .border_1()
@@ -5888,8 +5912,8 @@ fn render_aa_popover(
                             let id_ed = active_custom_id.clone();
                             d.child(
                                 r_step("rtheme-edit-custom", "Edit")
-                                    .h(px(22.0))
-                                    .px(px(7.0))
+                                    .h(app_th.sz(22.0))
+                                    .px(app_th.sz(7.0))
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         this.open_custom_theme_editor(Some(id_ed.clone()), cx);
                                     })),
@@ -5897,8 +5921,8 @@ fn render_aa_popover(
                         })
                         .child(
                             r_step("rtheme-new-custom", "+ Custom")
-                                .h(px(22.0))
-                                .px(px(7.0))
+                                .h(app_th.sz(22.0))
+                                .px(app_th.sz(7.0))
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.open_custom_theme_editor(None, cx);
                                 })),
@@ -5929,8 +5953,8 @@ fn render_tts_popover(
     let r_btn = |id: &'static str, lbl: &str, primary: bool| {
         div()
             .id(id)
-            .h(px(28.0))
-            .px(px(10.0))
+            .h(app_th.sz(28.0))
+            .px(app_th.sz(10.0))
             .rounded(px(7.0))
             .bg(if primary { rth.accent() } else { rth.page() })
             .border_1()
@@ -5940,6 +5964,7 @@ fn render_tts_popover(
             .justify_center()
             .cursor(CursorStyle::PointingHand)
             .text_size(gpui::rems(11.5 / 16.0))
+            .whitespace_nowrap()
             .font_weight(FontWeight::SEMIBOLD)
             .text_color(if primary {
                 if rth.dark {
@@ -5957,9 +5982,10 @@ fn render_tts_popover(
         .id("reader-tts-popover")
         .occlude()
         .absolute()
-        .top(px(52.0))
+        .top(app_th.sz(52.0))
         .right(px(86.0))
-        .w(px(320.0))
+        .w(app_th.sz(336.0))
+        .max_w_full()
         .p(px(16.0))
         .rounded(px(12.0))
         .bg(rth.bar())
@@ -5977,8 +6003,10 @@ fn render_tts_popover(
                 .flex()
                 .items_center()
                 .justify_between()
+                .gap(px(8.0))
                 .child(
                     div()
+                        .flex_shrink_0()
                         .text_size(gpui::rems(11.0 / 16.0))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(rth.muted())
@@ -5986,6 +6014,8 @@ fn render_tts_popover(
                 )
                 .child(
                     div()
+                        .min_w_0()
+                        .truncate()
                         .text_size(gpui::rems(11.0 / 16.0))
                         .text_color(rth.accent())
                         .child(if src == crate::tts_engine::TtsSource::Local {
@@ -6197,8 +6227,8 @@ fn render_tts_popover(
                             .when(!finished, |row| {
                                 row.child(
                                     r_btn("rtts-batch-cancel", "Cancel", false)
-                                        .h(px(22.0))
-                                        .px(px(7.0))
+                                        .h(app_th.sz(24.0))
+                                        .px(app_th.sz(7.0))
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             this.tts.cancel_batch();
                                             cx.notify();
@@ -6252,12 +6282,13 @@ fn render_reader_context_menu(
     app_th: &YeduTheme,
     cx: &mut Context<YeduApp>,
 ) -> Stateful<Div> {
-    let mw = 210.0_f32;
-    let mh = 190.0_f32;
+    let mw = (224.0_f32 * app_th.ui_scale).round();
+    let mh = (196.0_f32 * app_th.ui_scale).round();
+    let min_top = (50.0_f32 * app_th.ui_scale).round();
     let vp_w = f32::from(viewport.width).max(mw + 24.0);
     let vp_h = f32::from(viewport.height).max(mh + 24.0);
     let left = f32::from(menu.position.x).clamp(12.0, (vp_w - mw - 12.0).max(12.0));
-    let top = f32::from(menu.position.y).clamp(50.0, (vp_h - mh - 12.0).max(50.0));
+    let top = f32::from(menu.position.y).clamp(min_top, (vp_h - mh - 12.0).max(min_top));
 
     let text_copy = menu.text.clone();
     let text_tr = menu.text.clone();
@@ -6386,21 +6417,22 @@ fn render_translation_card(
     let card_w = 430.0_f32.min((vp_w - margin * 2.0).max(280.0));
     let max_h = 300.0_f32.min((vp_h - 110.0).max(160.0));
 
+    let min_top = (54.0_f32 * app_th.ui_scale).round();
     let (left, top) = if let Some(anchor) = tr.anchor {
         let ax = f32::from(anchor.x);
         let ay = f32::from(anchor.y);
         let l = (ax - card_w * 0.35).clamp(margin, (vp_w - card_w - margin).max(margin));
-        let space_below = vp_h - ay - 46.0;
+        let space_below = vp_h - ay - 46.0 * app_th.ui_scale;
         let t = if space_below >= 180.0 {
-            (ay + 14.0).min((vp_h - 170.0).max(54.0))
+            (ay + 14.0).min((vp_h - 170.0).max(min_top))
         } else {
-            (ay - max_h.min(220.0) - 14.0).max(54.0)
+            (ay - max_h.min(220.0) - 14.0).max(min_top)
         };
         (l, t)
     } else {
         (
             ((vp_w - card_w) * 0.5).max(margin),
-            (vp_h - max_h.min(230.0) - 52.0).max(54.0),
+            (vp_h - max_h.min(230.0) - 52.0 * app_th.ui_scale).max(min_top),
         )
     };
 
@@ -6433,8 +6465,8 @@ fn render_translation_card(
         header_actions = header_actions.child(
             div()
                 .id("tr-copy-btn")
-                .w(px(26.0))
-                .h(px(26.0))
+                .w(app_th.sz(26.0))
+                .h(app_th.sz(26.0))
                 .rounded(px(6.0))
                 .bg(with_alpha(rth.muted(), 0.14))
                 .flex()
@@ -6453,8 +6485,8 @@ fn render_translation_card(
     header_actions = header_actions.child(
         div()
             .id("tr-close-btn")
-            .w(px(26.0))
-            .h(px(26.0))
+            .w(app_th.sz(26.0))
+            .h(app_th.sz(26.0))
             .rounded(px(6.0))
             .flex()
             .items_center()
@@ -6694,13 +6726,14 @@ fn render_lookup_popup(
     let word_bottom = f32::from(lookup.word_bounds.bottom());
 
     let left = word_x.clamp(margin, (vp_w - popup_w - margin).max(margin));
+    let top_clear = (50.0_f32 * app_th.ui_scale).round();
     let space_below = vp_h - word_bottom - gap - margin;
-    let space_above = word_top - 48.0 - gap;
+    let space_above = word_top - top_clear - gap;
     let place_above = space_below < 220.0 && space_above > space_below;
     let top = if place_above {
-        (word_top - gap - max_h.min(space_above.max(140.0))).max(50.0)
+        (word_top - gap - max_h.min(space_above.max(140.0))).max(top_clear)
     } else {
-        (word_bottom + gap).min((vp_h - 160.0).max(50.0))
+        (word_bottom + gap).min((vp_h - 160.0).max(top_clear))
     };
     let actual_max_h = if place_above {
         (word_top - gap - top).clamp(140.0, max_h)
@@ -6868,8 +6901,8 @@ fn render_lookup_popup(
                     .child(match known_state {
                         WordKnownState::Unknown => div()
                             .id(("pop-known", id_base + gi))
-                            .w(px(26.0))
-                            .h(px(26.0))
+                            .w(app_th.sz(26.0))
+                            .h(app_th.sz(26.0))
                             .rounded(px(6.0))
                             .bg(with_alpha(app_th.green, 0.14))
                             .border_1()
@@ -6892,8 +6925,8 @@ fn render_lookup_popup(
                             .into_any_element(),
                         WordKnownState::RemovableKnown => div()
                             .id(("pop-unknown", id_base + gi))
-                            .w(px(26.0))
-                            .h(px(26.0))
+                            .w(app_th.sz(26.0))
+                            .h(app_th.sz(26.0))
                             .rounded(px(6.0))
                             .bg(with_alpha(app_th.red, 0.12))
                             .border_1()
@@ -6920,8 +6953,8 @@ fn render_lookup_popup(
                             .into_any_element(),
                         WordKnownState::FromAnki(st) => div()
                             .id(("pop-known-anki", id_base + gi))
-                            .w(px(26.0))
-                            .h(px(26.0))
+                            .w(app_th.sz(26.0))
+                            .h(app_th.sz(26.0))
                             .rounded(px(6.0))
                             .bg(with_alpha(app_th.green, 0.08))
                             .border_1()
@@ -6937,8 +6970,8 @@ fn render_lookup_popup(
                     .child(
                         div()
                             .id(("pop-name", id_base + gi))
-                            .w(px(26.0))
-                            .h(px(26.0))
+                            .w(app_th.sz(26.0))
+                            .h(app_th.sz(26.0))
                             .rounded(px(6.0))
                             .bg(with_alpha(app_th.yellow, 0.14))
                             .border_1()
@@ -6970,8 +7003,8 @@ fn render_lookup_popup(
                         d.child(match anki_state {
                             PopupAnkiState::CanAdd => div()
                                 .id(("pop-anki", id_base + gi))
-                                .w(px(26.0))
-                                .h(px(26.0))
+                                .w(app_th.sz(26.0))
+                                .h(app_th.sz(26.0))
                                 .rounded(px(6.0))
                                 .bg(with_alpha(app_th.mauve, 0.16))
                                 .border_1()
@@ -7006,8 +7039,8 @@ fn render_lookup_popup(
                                 .into_any_element(),
                             PopupAnkiState::Adding => div()
                                 .id(("pop-anki-adding", id_base + gi))
-                                .w(px(26.0))
-                                .h(px(26.0))
+                                .w(app_th.sz(26.0))
+                                .h(app_th.sz(26.0))
                                 .rounded(px(6.0))
                                 .bg(rth.desk())
                                 .border_1()
@@ -7021,8 +7054,8 @@ fn render_lookup_popup(
                                 .into_any_element(),
                             PopupAnkiState::Duplicate => div()
                                 .id(("pop-anki-dup", id_base + gi))
-                                .w(px(26.0))
-                                .h(px(26.0))
+                                .w(app_th.sz(26.0))
+                                .h(app_th.sz(26.0))
                                 .rounded(px(6.0))
                                 .bg(rth.desk())
                                 .border_1()
@@ -7036,8 +7069,8 @@ fn render_lookup_popup(
                                 .into_any_element(),
                             PopupAnkiState::Added => div()
                                 .id(("pop-anki-added", id_base + gi))
-                                .w(px(26.0))
-                                .h(px(26.0))
+                                .w(app_th.sz(26.0))
+                                .h(app_th.sz(26.0))
                                 .rounded(px(6.0))
                                 .bg(with_alpha(app_th.green, 0.16))
                                 .border_1()
@@ -8007,8 +8040,8 @@ fn render_vn_backlog_drawer(
                                 div()
                                     .id(("vn-bl-play", idx))
                                     .flex_none()
-                                    .w(px(26.0))
-                                    .h(px(26.0))
+                                    .w(gpui::rems(26.0 / 16.0))
+                                    .h(gpui::rems(26.0 / 16.0))
                                     .rounded(px(6.0))
                                     .bg(with_alpha(rth_bl.desk(), 0.6))
                                     .border_1()
@@ -8083,11 +8116,14 @@ fn render_vn_backlog_drawer(
                         .justify_between()
                         .child(
                             div()
+                                .flex_1()
+                                .min_w_0()
                                 .flex()
                                 .items_baseline()
                                 .gap(px(8.0))
                                 .child(
                                     div()
+                                        .flex_shrink_0()
                                         .text_size(gpui::rems(14.5 / 16.0))
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(rth.text())
@@ -8095,6 +8131,8 @@ fn render_vn_backlog_drawer(
                                 )
                                 .child(
                                     div()
+                                        .min_w_0()
+                                        .truncate()
                                         .text_size(gpui::rems(11.5 / 16.0))
                                         .text_color(rth.muted())
                                         .child(format!(
@@ -8106,8 +8144,9 @@ fn render_vn_backlog_drawer(
                         .child(
                             div()
                                 .id("vn-bl-close")
-                                .w(px(26.0))
-                                .h(px(26.0))
+                                .flex_shrink_0()
+                                .w(app_th.sz(26.0))
+                                .h(app_th.sz(26.0))
                                 .rounded(px(6.0))
                                 .flex()
                                 .items_center()

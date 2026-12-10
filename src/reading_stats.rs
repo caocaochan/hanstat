@@ -245,6 +245,18 @@ pub struct LeftAt {
     pub saved: u64,
     /// Source-character index shared with Android, where available.
     pub source: Option<u32>,
+    /// Book-position fraction (`0.0..=1.0`) at this reading place, where known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub progress: Option<f32>,
+}
+
+impl LeftAt {
+    /// Whether two saved places refer to the exact same location and save timestamp,
+    /// ignoring cached display `progress`.
+    pub fn same_location(self, other: Self) -> bool {
+        (self.spine, self.offset, self.saved, self.source)
+            == (other.spine, other.offset, other.saved, other.source)
+    }
 }
 
 /// A word looked up in the reader's dictionary popup: each time its popup
@@ -1002,6 +1014,7 @@ pub fn rekey(old: &str, new: &str, spine: impl Fn(u32) -> u32) {
     if let Some(mut p) = s.stats.places.remove(old) {
         p.spine = spine(p.spine);
         p.source = None;
+        p.progress = None;
         s.stats.places.insert(new.to_owned(), p);
         s.places_dirty.remove(old);
         s.places_removed.insert(old.to_owned());
@@ -1033,23 +1046,49 @@ pub fn last_read(keep: impl Fn(&str) -> bool) -> Option<String> {
 
 /// The reader left book `id` at `spine`, `offset`; [`save`] writes it.
 pub fn set_left_at(id: &str, spine: usize, offset: usize, source: Option<u32>) {
+    set_left_at_progress(id, spine, offset, source, None);
+}
+
+/// The reader left book `id` at `spine`, `offset`, with optional exact book
+/// progress (`0.0..=1.0`); [`save`] writes it.
+pub fn set_left_at_progress(
+    id: &str,
+    spine: usize,
+    offset: usize,
+    source: Option<u32>,
+    progress: Option<f32>,
+) {
     let mut s = store();
-    let at = LeftAt {
-        spine: spine as u32,
-        offset: offset as u64,
-        saved: now() as u64,
-        source,
-    };
+    let progress = progress
+        .filter(|v| v.is_finite())
+        .map(|v| v.clamp(0.0, 1.0));
+    let prev = s.stats.places.get(id).copied();
+    let spine_u32 = spine as u32;
+    let offset_u64 = offset as u64;
+    let same_pos =
+        prev.is_some_and(|p| (p.spine, p.offset, p.source) == (spine_u32, offset_u64, source));
     let unhid = s.stats.hidden_recent.remove(id);
     if unhid {
         s.meta_dirty = true;
     }
-    if unhid
-        || s.stats
-            .places
-            .get(id)
-            .is_none_or(|p| (p.spine, p.offset, p.source) != (at.spine, at.offset, at.source))
-    {
+    let next_progress = if same_pos {
+        progress.or_else(|| prev.and_then(|p| p.progress))
+    } else {
+        progress
+    };
+    let saved = if same_pos && !unhid {
+        prev.map(|p| p.saved).unwrap_or_else(|| now() as u64)
+    } else {
+        now() as u64
+    };
+    let at = LeftAt {
+        spine: spine_u32,
+        offset: offset_u64,
+        saved,
+        source,
+        progress: next_progress,
+    };
+    if unhid || prev != Some(at) {
         s.stats.places.insert(id.to_owned(), at);
         s.places_dirty.insert(id.to_owned());
         s.places_removed.remove(id);
@@ -1060,6 +1099,26 @@ pub fn set_left_at(id: &str, spine: usize, offset: usize, source: Option<u32>) {
             slot.0 = rev;
         }
     }
+}
+
+/// Backfill cached `progress` (`0.0..=1.0`) for an existing saved place whose
+/// `(spine, offset)` still matches, preserving its `saved` timestamp.
+pub fn update_place_progress(id: &str, spine: u32, offset: u64, progress: f32) -> bool {
+    if !progress.is_finite() {
+        return false;
+    }
+    let clamped = progress.clamp(0.0, 1.0);
+    let mut s = store();
+    let Some(existing) = s.stats.places.get_mut(id) else {
+        return false;
+    };
+    if existing.spine != spine || existing.offset != offset || existing.progress == Some(clamped) {
+        return false;
+    }
+    existing.progress = Some(clamped);
+    s.places_dirty.insert(id.to_owned());
+    s.places_removed.remove(id);
+    true
 }
 
 /// The Chinese reading speed measured in the reader (characters a minute
@@ -1328,7 +1387,7 @@ mod db {
              CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
              CREATE TABLE IF NOT EXISTS places (
                  book TEXT PRIMARY KEY, spine INTEGER NOT NULL, offset INTEGER NOT NULL,
-                 saved INTEGER NOT NULL, source INTEGER);
+                 saved INTEGER NOT NULL, source INTEGER, progress REAL);
              CREATE TABLE IF NOT EXISTS lookups (
                  key TEXT PRIMARY KEY, word TEXT NOT NULL, count INTEGER NOT NULL,
                  first INTEGER NOT NULL, last INTEGER NOT NULL, book TEXT NOT NULL)
@@ -1356,6 +1415,14 @@ mod db {
             .map_err(|e| e.to_string())?;
         if !has_source {
             c.execute("ALTER TABLE places ADD COLUMN source INTEGER", [])
+                .map_err(|e| e.to_string())?;
+        }
+        let has_progress = c
+            .prepare("SELECT 1 FROM pragma_table_info('places') WHERE name = 'progress'")
+            .and_then(|mut q| q.exists([]))
+            .map_err(|e| e.to_string())?;
+        if !has_progress {
+            c.execute("ALTER TABLE places ADD COLUMN progress REAL", [])
                 .map_err(|e| e.to_string())?;
         }
         // Read aloud measured by sentence (speed only). Like `korean`, the
@@ -1510,7 +1577,7 @@ mod db {
             s.books.entry(book).or_default().sessions.push(sess);
         }
         let mut q = c
-            .prepare("SELECT book, spine, offset, saved, source FROM places")
+            .prepare("SELECT book, spine, offset, saved, source, progress FROM places")
             .map_err(e)?;
         s.places = q
             .query_map([], |r| {
@@ -1521,6 +1588,11 @@ mod db {
                         offset: r.get::<_, i64>(2)? as u64,
                         saved: r.get::<_, i64>(3)? as u64,
                         source: r.get(4)?,
+                        progress: r
+                            .get::<_, Option<f64>>(5)?
+                            .map(|v| v as f32)
+                            .filter(|v| v.is_finite())
+                            .map(|v| v.clamp(0.0, 1.0)),
                     },
                 ))
             })
@@ -1631,8 +1703,15 @@ mod db {
         }
         for (id, p) in &b.places {
             t.execute(
-                "INSERT OR REPLACE INTO places (book, spine, offset, saved, source) VALUES (?1, ?2, ?3, ?4, ?5)",
-                params![id, p.spine, p.offset as i64, p.saved as i64, p.source],
+                "INSERT OR REPLACE INTO places (book, spine, offset, saved, source, progress) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                params![
+                    id,
+                    p.spine,
+                    p.offset as i64,
+                    p.saved as i64,
+                    p.source,
+                    p.progress.map(f64::from)
+                ],
             )?;
         }
         for k in &b.lookups_removed {
@@ -2428,6 +2507,7 @@ mod tests {
                 offset: 3456,
                 saved: 1_790_100_001,
                 source: Some(3521),
+                progress: Some(0.42),
             },
         );
         s.hidden_recent.insert("C:\\书\\b.epub".into());
@@ -2497,6 +2577,7 @@ mod tests {
                     offset: 70,
                     saved: 1,
                     source: None,
+                    progress: None,
                 },
             );
         });
@@ -2719,6 +2800,7 @@ mod tests {
                     offset: 120,
                     saved: 200,
                     source: None,
+                    progress: None,
                 },
             );
             s.places.insert(
@@ -2728,6 +2810,7 @@ mod tests {
                     offset: 10,
                     saved: 100,
                     source: None,
+                    progress: None,
                 },
             );
             s.hidden_recent.remove(a);
@@ -2797,5 +2880,38 @@ mod tests {
         assert_eq!(stats.books[&book_id].days[&20_500].read_secs, 180.0);
         assert_eq!(stats.books[&book_id].days[&20_500].read_chars, 700);
         assert_eq!(stats.books[&book_id].sessions.len(), 1);
+    }
+
+    #[test]
+    fn place_progress_updates_without_bumping_saved_timestamp() {
+        let id = "place-progress-test";
+        reset_book(id);
+        set_left_at(id, 5, 240, Some(999));
+        let initial = left_at(id).expect("saved place");
+        assert_eq!(initial.progress, None);
+
+        // Backfilling progress for the matching (spine, offset) preserves `saved`.
+        assert!(update_place_progress(id, 5, 240, 0.35));
+        let backfilled = left_at(id).expect("backfilled place");
+        assert_eq!(backfilled.progress, Some(0.35));
+        assert!(initial.same_location(backfilled));
+
+        // Mismatched spine/offset does not overwrite.
+        assert!(!update_place_progress(id, 6, 0, 0.50));
+        assert_eq!(left_at(id).and_then(|p| p.progress), Some(0.35));
+
+        // Saving a new place with explicit progress updates location & progress.
+        set_left_at_progress(id, 8, 100, None, Some(0.62));
+        let moved = left_at(id).expect("moved place");
+        assert_eq!(
+            (moved.spine, moved.offset, moved.progress),
+            (8, 100, Some(0.62))
+        );
+
+        // Re-saving the same location with `None` progress preserves the cached progress.
+        set_left_at(id, 8, 100, None);
+        assert_eq!(left_at(id).and_then(|p| p.progress), Some(0.62));
+
+        reset_book(id);
     }
 }

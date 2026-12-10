@@ -85,8 +85,18 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
         private set
     var todayStats by mutableStateOf(TodayReadingSummary())
         private set
+    var allTimeTotals by mutableStateOf(AllTimeReadingTotals())
+        private set
     var statsVersion by mutableIntStateOf(0)
         private set
+    private val homePrefs = application.getSharedPreferences("home_prefs", android.content.Context.MODE_PRIVATE)
+    var hiddenRecentIds by mutableStateOf<Set<String>>(
+        homePrefs.getStringSet("hidden_recent", emptySet())?.toSet() ?: emptySet(),
+    )
+        private set
+    var pendingDeleteUndo by mutableStateOf<PendingBookDelete?>(null)
+        private set
+    private var pendingDeleteJob: kotlinx.coroutines.Job? = null
     var dictionaries by mutableStateOf<List<InstalledDictionary>>(emptyList())
         private set
     var vocabulary by mutableStateOf(VocabularyState())
@@ -154,13 +164,15 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
                 val prefs = libraryMetaStore.loadPreferences()
                 val cols = libraryMetaStore.loadCustomColumns()
                 val secs = stats.allBookSeconds()
+                val allTime = stats.allTimeTotals()
                 val summaries = loadCachedSummariesInternal(books, matcher)
                 val editions = cataloguesStore.loadEditions()
-                InitPayload(books, places, today, dicts, vocab, ankiState, matcher, prefs, cols, secs, summaries, editions)
+                InitPayload(books, places, today, allTime, dicts, vocab, ankiState, matcher, prefs, cols, secs, summaries, editions)
             }
             this.books = loaded.books
             this.places = loaded.places
             this.todayStats = loaded.today
+            this.allTimeTotals = loaded.allTime
             this.dictionaries = loaded.dicts
             this.vocabulary = loaded.vocab
             this.anki = loaded.anki
@@ -1140,6 +1152,74 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
         }
     }
 
+    /** Delete the downloaded LTP model from disk (falls back to Jieba on next restart). */
+    fun removeLtpModel() {
+        if (ltpState is LtpModelState.Downloading || ltpState is LtpModelState.Loading) return
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) { ltpStore.remove() }
+            ltpState = LtpModelState.Missing
+        }
+    }
+
+    /** Delete the downloaded Kiwi model directory from disk. */
+    fun removeKiwiModel() {
+        if (kiwiState is LtpModelState.Downloading || kiwiState is LtpModelState.Loading) return
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) { kiwiStore.remove() }
+            kiwiState = LtpModelState.Missing
+        }
+    }
+
+    /** Compute disk usage for each storage category off the main thread. */
+    suspend fun computeStorageUsage(): StorageUsageSnapshot = withContext(Dispatchers.IO) {
+        fun dirBytes(dir: File): Long = if (dir.isDirectory) {
+            dir.walkTopDown().filter { it.isFile }.sumOf { it.length() }
+        } else if (dir.isFile) dir.length() else 0L
+
+        val booksBytes = dirBytes(File(appContext.filesDir, "books"))
+        val dictsBytes = dirBytes(File(appContext.filesDir, "dictionaries"))
+        val analysisBytes = dirBytes(analysisCacheDir)
+        val audioBytes = dirBytes(audioStore.audioRoot) + dirBytes(File(appContext.cacheDir, "smil_audio"))
+        val fontsBytes = dirBytes(File(appContext.filesDir, "fonts"))
+        val ltpBytes = ltpStore.diskSizeBytes()
+        val kiwiBytes = kiwiStore.diskSizeBytes()
+        StorageUsageSnapshot(
+            booksBytes = booksBytes,
+            booksCount = books.size,
+            dictsBytes = dictsBytes,
+            dictsCount = dictionaries.size,
+            analysisCacheBytes = analysisBytes,
+            audioCacheBytes = audioBytes,
+            fontsBytes = fontsBytes,
+            ltpBytes = ltpBytes,
+            kiwiBytes = kiwiBytes,
+        )
+    }
+
+    /** Delete cached per-book analysis profiles; they rebuild automatically when needed. */
+    suspend fun clearAnalysisCache(): Int {
+        val removed = withContext(Dispatchers.IO) {
+            var count = 0
+            analysisCacheDir.listFiles()?.forEach { file ->
+                if (file.isFile && file.delete()) count++
+            }
+            synchronized(vocabLock) {
+                analysisCacheSession = null
+                analysisCacheKey = null
+            }
+            count
+        }
+        shelfSummaries = emptyMap()
+        return removed
+    }
+
+    /** Delete all cached TTS / .hbook / DuChinese audio clips across the library. */
+    suspend fun clearAllBookAudio(): Int {
+        val removed = withContext(Dispatchers.IO) { audioStore.clearAllAudio() }
+        audioVersion++
+        return removed
+    }
+
     suspend fun openBookAnalysis(book: ImportedBook, koreanOverride: Boolean?): BookAnalysisSession? {
         val matcher = matcherInstance ?: return null
         val key = "${book.positionKey}|${koreanOverride}|${matcher.segmentationDigest()}|${segmenterTag()}"
@@ -1158,11 +1238,52 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
         }
     }
 
+    /** Clears cached in-memory and on-disk analysis for [book] so Book Analysis rebuilds it fresh. */
+    suspend fun reanalyzeBook(book: ImportedBook) {
+        withContext(Dispatchers.IO) {
+            synchronized(vocabLock) {
+                analysisCacheSession = null
+                analysisCacheKey = null
+            }
+            analysisCacheDir.listFiles()?.filter { it.name.startsWith("${book.id}_") }?.forEach { it.delete() }
+        }
+        shelfSummaries = shelfSummaries - book.id
+        ensureBookProfile(book)
+    }
+
     fun setWordKnown(word: String, korean: Boolean, known: Boolean) {
         viewModelScope.launch {
             val snap = anki.snapshot
             val updated = withContext(Dispatchers.IO) {
                 val state = vocabStore.setWordKnown(word, korean, known)
+                rebuildMatcher(state, snap)
+                state
+            }
+            vocabulary = updated
+            vocabVersion++
+            refreshShelfSummariesAsync()
+        }
+    }
+
+    fun restoreMarkedUnknown(word: String, korean: Boolean) {
+        viewModelScope.launch {
+            val snap = anki.snapshot
+            val updated = withContext(Dispatchers.IO) {
+                val state = vocabStore.restoreMarkedUnknown(word, korean)
+                rebuildMatcher(state, snap)
+                state
+            }
+            vocabulary = updated
+            vocabVersion++
+            refreshShelfSummariesAsync()
+        }
+    }
+
+    fun clearManualMarks(korean: Boolean) {
+        viewModelScope.launch {
+            val snap = anki.snapshot
+            val updated = withContext(Dispatchers.IO) {
+                val state = vocabStore.clearManualMarks(korean)
                 rebuildMatcher(state, snap)
                 state
             }
@@ -1200,21 +1321,42 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
         }
     }
 
-    fun importWordList(uri: Uri, korean: Boolean) = runLibraryTask("Importing word list…") {
-        val snap = anki.snapshot
-        val updated = withContext(Dispatchers.IO) {
-            val name = queryDisplayName(uri) ?: "Imported word list"
-            val text = resolver.openInputStream(uri)?.use { it.bufferedReader(Charsets.UTF_8).readText() }
-                ?: throw IOException("Could not open the selected word list.")
-            val words = parseImportedWordList(text)
-            if (words.isEmpty()) throw IOException("No words were found in this file.")
-            val state = vocabStore.addWordList(name.substringBeforeLast('.'), korean, words)
-            rebuildMatcher(state, snap)
-            state
+    fun importWordList(uri: Uri, korean: Boolean) = importWordLists(listOf(uri), korean)
+
+    fun importWordLists(uris: List<Uri>, korean: Boolean) {
+        if (uris.isEmpty()) return
+        runLibraryTask(if (uris.size == 1) "Importing word list…" else "Importing ${uris.size} word lists…") {
+            val snap = anki.snapshot
+            val failed = mutableListOf<String>()
+            var latestState = vocabulary
+            uris.forEachIndexed { idx, uri ->
+                if (uris.size > 1) working = "Importing list ${idx + 1} of ${uris.size}…"
+                val res = withContext(Dispatchers.IO) {
+                    runCatching {
+                        val name = queryDisplayName(uri) ?: "Imported word list"
+                        val text = resolver.openInputStream(uri)?.use { it.bufferedReader(Charsets.UTF_8).readText() }
+                            ?: throw IOException("Could not open the selected word list.")
+                        val words = parseImportedWordList(text)
+                        if (words.isEmpty()) throw IOException("No words were found in this file.")
+                        val state = vocabStore.addWordList(name.substringBeforeLast('.'), korean, words)
+                        rebuildMatcher(state, snap)
+                        state
+                    }
+                }
+                res.fold(
+                    onSuccess = { latestState = it },
+                    onFailure = { err ->
+                        failed += err.localizedMessage ?: "list ${idx + 1}"
+                    },
+                )
+            }
+            vocabulary = latestState
+            vocabVersion++
+            refreshShelfSummariesAsync()
+            if (failed.isNotEmpty()) {
+                error = "Some word lists could not be imported: ${failed.take(3).joinToString("; ")}"
+            }
         }
-        vocabulary = updated
-        vocabVersion++
-        refreshShelfSummariesAsync()
     }
 
     private fun queryDisplayName(uri: Uri): String? = runCatching {
@@ -1434,6 +1576,20 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
             val snap = anki.snapshot
             val updated = withContext(Dispatchers.IO) {
                 val state = vocabStore.removeName(name, korean)
+                rebuildMatcher(state, snap)
+                state
+            }
+            vocabulary = updated
+            vocabVersion++
+            refreshShelfSummariesAsync()
+        }
+    }
+
+    fun clearAllNames(korean: Boolean) {
+        viewModelScope.launch {
+            val snap = anki.snapshot
+            val updated = withContext(Dispatchers.IO) {
+                val state = vocabStore.clearAllNames(korean)
                 rebuildMatcher(state, snap)
                 state
             }
@@ -1839,17 +1995,23 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
         if (sync) {
             stats.upsertSession(session)
             todayStats = stats.todaySummary(todayEpoch, ts.goalListening)
+            allTimeTotals = stats.allTimeTotals()
             bookSeconds = stats.allBookSeconds()
             statsVersion++
             lan.notifyLocalChange()
             dropbox.notifyLocalChange()
         } else {
             viewModelScope.launch {
-                val (updated, secs) = withContext(Dispatchers.IO) {
+                val (updated, allTime, secs) = withContext(Dispatchers.IO) {
                     stats.upsertSession(session)
-                    stats.todaySummary(todayEpoch, ts.goalListening) to stats.allBookSeconds()
+                    Triple(
+                        stats.todaySummary(todayEpoch, ts.goalListening),
+                        stats.allTimeTotals(),
+                        stats.allBookSeconds(),
+                    )
                 }
                 todayStats = updated
+                allTimeTotals = allTime
                 bookSeconds = secs
                 statsVersion++
                 lan.notifyLocalChange()
@@ -1862,11 +2024,45 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
         val ts = trackerSettings
         val todayEpoch = localReadingDayEpoch(ts.dayStartHour)
         viewModelScope.launch {
-            val (updated, secs) = withContext(Dispatchers.IO) {
+            val (updated, allTime, secs) = withContext(Dispatchers.IO) {
                 stats.deleteSession(sessionId)
-                stats.todaySummary(todayEpoch, ts.goalListening) to stats.allBookSeconds()
+                Triple(
+                    stats.todaySummary(todayEpoch, ts.goalListening),
+                    stats.allTimeTotals(),
+                    stats.allBookSeconds(),
+                )
             }
             todayStats = updated
+            allTimeTotals = allTime
+            bookSeconds = secs
+            statsVersion++
+        }
+    }
+
+    fun resetBookReadingData(book: ImportedBook) {
+        resetBooksReadingData(listOf(book))
+    }
+
+    fun resetBooksReadingData(targets: List<ImportedBook>) {
+        if (targets.isEmpty()) return
+        val ts = trackerSettings
+        val todayEpoch = localReadingDayEpoch(ts.dayStartHour)
+        viewModelScope.launch {
+            val (updated, allTime, secs) = withContext(Dispatchers.IO) {
+                for (book in targets) {
+                    stats.resetBookStats(book.id)
+                    storage.clearPlace(book, commit = true)
+                }
+                Triple(
+                    stats.todaySummary(todayEpoch, ts.goalListening),
+                    stats.allTimeTotals(),
+                    stats.allBookSeconds(),
+                )
+            }
+            val ids = targets.mapTo(HashSet()) { it.id }
+            places = places - ids
+            todayStats = updated
+            allTimeTotals = allTime
             bookSeconds = secs
             statsVersion++
         }
@@ -1876,14 +2072,33 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
         val ts = trackerSettings
         val todayEpoch = localReadingDayEpoch(ts.dayStartHour)
         viewModelScope.launch {
-            val (updated, secs) = withContext(Dispatchers.IO) {
+            val (updated, allTime, secs) = withContext(Dispatchers.IO) {
                 stats.resetAllStats()
-                stats.todaySummary(todayEpoch, ts.goalListening) to stats.allBookSeconds()
+                Triple(
+                    stats.todaySummary(todayEpoch, ts.goalListening),
+                    stats.allTimeTotals(),
+                    stats.allBookSeconds(),
+                )
             }
             todayStats = updated
+            allTimeTotals = allTime
             bookSeconds = secs
             statsVersion++
         }
+    }
+
+    fun hideFromRecent(bookId: String) {
+        if (bookId in hiddenRecentIds) return
+        val next = hiddenRecentIds + bookId
+        hiddenRecentIds = next
+        homePrefs.edit().putStringSet("hidden_recent", next).apply()
+    }
+
+    private fun unhideFromRecent(bookId: String) {
+        if (bookId !in hiddenRecentIds) return
+        val next = hiddenRecentIds - bookId
+        hiddenRecentIds = next
+        homePrefs.edit().putStringSet("hidden_recent", next).apply()
     }
 
     suspend fun loadDailyTotals(korean: Boolean, startEpoch: Long, endEpoch: Long): Map<Long, DailyReading> =
@@ -1900,6 +2115,47 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
 
     fun select(uri: Uri) = runLibraryTask("Opening document…") {
         pendingImport = withContext(Dispatchers.IO) { resolver.describeBook(uri) }
+    }
+
+    /** Multi-file import: single file opens the import options sheet; multiple files import sequentially. */
+    fun importMultiple(uris: List<Uri>) {
+        if (uris.isEmpty()) return
+        if (uris.size == 1) {
+            select(uris.first())
+            return
+        }
+        runLibraryTask("Importing ${uris.size} books…") {
+            val imported = mutableListOf<ImportedBook>()
+            val failed = mutableListOf<String>()
+            uris.forEachIndexed { idx, uri ->
+                working = "Importing book ${idx + 1} of ${uris.size}…"
+                val result = withContext(Dispatchers.IO) {
+                    runCatching {
+                        val pick = resolver.describeBook(uri)
+                        storage.add(pick, ImportOptions())
+                    }
+                }
+                result.fold(
+                    onSuccess = { book ->
+                        imported += book
+                        if (books.none { it.id == book.id }) books = books + book
+                    },
+                    onFailure = { err ->
+                        val name = runCatching { resolver.describeBook(uri).filename }.getOrNull() ?: "book ${idx + 1}"
+                        failed += "$name (${bookError(err as? Exception ?: Exception(err))})"
+                    },
+                )
+            }
+            imported.lastOrNull()?.let { addedBook = it.id }
+            if (imported.isNotEmpty()) {
+                viewModelScope.launch {
+                    imported.forEach { ensureBookProfile(it) }
+                }
+            }
+            if (failed.isNotEmpty()) {
+                error = "Imported ${imported.size} of ${uris.size}. Failed: ${failed.take(3).joinToString("; ")}"
+            }
+        }
     }
 
     fun cancelImport() {
@@ -1933,8 +2189,58 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
     }
 
     fun deleteBook(book: ImportedBook) {
-        runLibraryTask("Removing book…") {
-            withContext(Dispatchers.IO) {
+        deleteBooksWithUndo(listOf(book))
+    }
+
+    /** Soft-removes books immediately and commits disk deletion after 8 s unless undone (desktop parity). */
+    fun deleteBooksWithUndo(targets: List<ImportedBook>) {
+        val unique = targets.distinctBy { it.id }
+        if (unique.isEmpty()) return
+        // Commit any previous pending delete first.
+        finalizePendingDeleteNow()
+        val ids = unique.mapTo(HashSet()) { it.id }
+        val removedBooks = books.filter { it.id in ids }
+        if (removedBooks.isEmpty()) return
+        val removedPlaces = places.filterKeys { it in ids }
+        val removedSummaries = shelfSummaries.filterKeys { it in ids }
+        books = books.filterNot { it.id in ids }
+        places = places - ids
+        shelfSummaries = shelfSummaries - ids
+        pendingDeleteUndo = PendingBookDelete(removedBooks, removedPlaces, removedSummaries)
+        pendingDeleteJob?.cancel()
+        pendingDeleteJob = viewModelScope.launch {
+            kotlinx.coroutines.delay(8_000L)
+            finalizePendingDeleteNow()
+        }
+    }
+
+    fun undoDeleteBooks() {
+        val pending = pendingDeleteUndo ?: return
+        pendingDeleteJob?.cancel()
+        pendingDeleteJob = null
+        pendingDeleteUndo = null
+        val existingIds = books.mapTo(HashSet()) { it.id }
+        val restored = pending.books.filterNot { it.id in existingIds }
+        if (restored.isNotEmpty()) {
+            books = (books + restored).sortedBy { it.title }
+        }
+        places = places + pending.places
+        shelfSummaries = shelfSummaries + pending.summaries
+    }
+
+    fun finalizePendingDeleteNow() {
+        val pending = pendingDeleteUndo ?: return
+        pendingDeleteJob?.cancel()
+        pendingDeleteJob = null
+        pendingDeleteUndo = null
+        viewModelScope.launch {
+            commitDeleteBooksOnDisk(pending.books)
+        }
+    }
+
+    private suspend fun commitDeleteBooksOnDisk(targets: List<ImportedBook>) {
+        withContext(Dispatchers.IO) {
+            for (book in targets) {
                 synchronized(sessionLock) {
                     if (cachedSessionKey == book.positionKey) {
                         runCatching { cachedSession?.reader?.close() }
@@ -1947,11 +2253,8 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
                 analysisCacheDir.listFiles()?.filter { it.name.startsWith("${book.id}_") }?.forEach { it.delete() }
                 libraryMetaStore.removeBookValues(book.id)
             }
-            books = books.filterNot { it.id == book.id }
-            places = places - book.id
-            shelfSummaries = shelfSummaries - book.id
-            customColumns = withContext(Dispatchers.IO) { libraryMetaStore.loadCustomColumns() }
         }
+        customColumns = withContext(Dispatchers.IO) { libraryMetaStore.loadCustomColumns() }
     }
 
     fun updateSeries(book: ImportedBook, series: String) {
@@ -2350,11 +2653,13 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
         if (immediate) {
             storage.savePlace(book, place, commit = true)
             if (places[book.id] != place) places = places + (book.id to place)
+            unhideFromRecent(book.id)
         } else {
             viewModelScope.launch(Dispatchers.IO) {
                 storage.savePlace(book, place, commit = true)
                 withContext(Dispatchers.Main) {
                     if (places[book.id] != place) places = places + (book.id to place)
+                    unhideFromRecent(book.id)
                 }
             }
         }
@@ -2452,6 +2757,18 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
     }
 
     override fun onCleared() {
+        pendingDeleteJob?.cancel()
+        pendingDeleteUndo?.let { pending ->
+            pendingDeleteUndo = null
+            for (book in pending.books) {
+                runCatching {
+                    storage.delete(book)
+                    audioStore.clearBookAudio(book.id)
+                    analysisCacheDir.listFiles()?.filter { it.name.startsWith("${book.id}_") }?.forEach { it.delete() }
+                    libraryMetaStore.removeBookValues(book.id)
+                }
+            }
+        }
         lan.onAppBackground()
         lan.reset()
         dropbox.onAppBackground()
@@ -2466,10 +2783,38 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
     }
 }
 
+internal data class StorageUsageSnapshot(
+    val booksBytes: Long = 0L,
+    val booksCount: Int = 0,
+    val dictsBytes: Long = 0L,
+    val dictsCount: Int = 0,
+    val analysisCacheBytes: Long = 0L,
+    val audioCacheBytes: Long = 0L,
+    val fontsBytes: Long = 0L,
+    val ltpBytes: Long = 0L,
+    val kiwiBytes: Long = 0L,
+) {
+    val modelsBytes: Long get() = ltpBytes + kiwiBytes
+    val totalBytes: Long get() = booksBytes + dictsBytes + analysisCacheBytes + audioCacheBytes + fontsBytes + modelsBytes
+}
+
+internal data class PendingBookDelete(
+    val books: List<ImportedBook>,
+    val places: Map<String, ImportedPlace>,
+    val summaries: Map<String, ShelfBookSummary>,
+) {
+    val message: String get() = if (books.size == 1) {
+        "Removed “${books.first().title}”"
+    } else {
+        "Removed ${books.size} books"
+    }
+}
+
 private data class InitPayload(
     val books: List<ImportedBook>,
     val places: Map<String, ImportedPlace>,
     val today: TodayReadingSummary,
+    val allTime: AllTimeReadingTotals,
     val dicts: List<InstalledDictionary>,
     val vocab: VocabularyState,
     val anki: AnkiDroidState,

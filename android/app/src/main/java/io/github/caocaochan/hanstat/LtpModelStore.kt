@@ -52,6 +52,8 @@ internal class LtpModelStore(context: Context) {
         }
     }
 
+    fun diskSizeBytes(): Long = if (file.isFile) file.length() else 0L
+
     fun remove() {
         file.delete()
     }

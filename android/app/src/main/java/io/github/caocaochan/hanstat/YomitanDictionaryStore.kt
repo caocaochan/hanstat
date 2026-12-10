@@ -30,8 +30,23 @@ internal data class InstalledDictionary(
             sourceLanguage.startsWith("zh", ignoreCase = true) -> "Chinese"
             sourceLanguage.equals("ja", ignoreCase = true) -> "Japanese"
             sourceLanguage.isNotBlank() -> sourceLanguage
-            else -> "Yomitan"
+            else -> inferDictionaryLanguageFromTitle(title)
         }
+}
+
+private fun inferDictionaryLanguageFromTitle(title: String): String {
+    val lower = title.lowercase()
+    if (title.any { it in '\uAC00'..'\uD7AF' || it in '\u1100'..'\u11FF' || it in '\u3130'..'\u318F' } ||
+        lower.contains("krdict") || lower.contains("korean") || lower.contains("nikl")
+    ) {
+        return "Korean"
+    }
+    if (title.any { it in '\u3040'..'\u30FF' } || lower.contains("jmdict") || lower.contains("japanese")) {
+        return "Japanese"
+    }
+    // Older Yomitan Chinese dictionaries (e.g. CC-CEDICT, MoeDict) often omit sourceLanguage;
+    // match desktop `src/dict/store.rs` which defaults unspecified non-Korean dicts to Chinese.
+    return "Chinese"
 }
 
 internal data class DictionarySense(

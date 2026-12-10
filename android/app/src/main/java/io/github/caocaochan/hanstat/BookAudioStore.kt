@@ -181,6 +181,17 @@ internal class BookAudioStore(context: Context, prefsName: String = "read_aloud"
         bookAudioDir(bookId).deleteRecursively()
     }
 
+    fun clearAllAudio(): Int {
+        var removed = 0
+        audioRoot.listFiles()?.forEach { entry ->
+            if (entry.isDirectory) {
+                if (entry.deleteRecursively()) removed++
+            }
+        }
+        File(appContext.cacheDir, "smil_audio").deleteRecursively()
+        return removed
+    }
+
     fun cachedAzureVoices(region: String): List<AzureVoiceInfo> {
         val clean = region.trim().lowercase()
         if (!validAzureRegion(clean)) return defaultAzureVoices()

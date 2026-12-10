@@ -69,6 +69,20 @@ internal data class DailyReading(
     val minutes: Int get() = seconds / 60
 }
 
+internal data class AllTimeReadingTotals(
+    val seconds: Int = 0,
+    val chars: Int = 0,
+    val listenSeconds: Int = 0,
+    val listenChars: Int = 0,
+    val readingDays: Int = 0,
+) {
+    fun effectiveSeconds(goalListening: Boolean): Int =
+        if (goalListening) seconds + listenSeconds else seconds
+
+    fun effectiveChars(goalListening: Boolean): Int =
+        if (goalListening) chars + listenChars else chars
+}
+
 internal data class BookReadingTotals(
     val seconds: Int = 0,
     val chars: Int = 0,
@@ -344,8 +358,33 @@ internal class ReadingStatsStore(context: Context, name: String = "reading_stats
         writableDatabase.delete("sessions", "id = ?", arrayOf(sessionId))
     }
 
+    fun resetBookStats(bookId: String) {
+        writableDatabase.delete("sessions", "book_id = ?", arrayOf(bookId))
+    }
+
     fun resetAllStats() {
         writableDatabase.delete("sessions", null, null)
+    }
+
+    fun allTimeTotals(): AllTimeReadingTotals {
+        readableDatabase.rawQuery(
+            """
+            SELECT COALESCE(SUM(seconds), 0), COALESCE(SUM(chars), 0),
+                   COALESCE(SUM(listen_secs), 0), COALESCE(SUM(listen_chars), 0),
+                   COUNT(DISTINCT CASE WHEN seconds > 0 OR listen_secs > 0 OR chars > 0 THEN day_epoch END)
+            FROM sessions
+            """.trimIndent(),
+            null,
+        ).use { cursor ->
+            if (!cursor.moveToFirst()) return AllTimeReadingTotals()
+            return AllTimeReadingTotals(
+                seconds = cursor.getInt(0),
+                chars = cursor.getInt(1),
+                listenSeconds = cursor.getInt(2),
+                listenChars = cursor.getInt(3),
+                readingDays = cursor.getInt(4),
+            )
+        }
     }
 
     /** Idempotently merges synced sessions inside one SQLite transaction. */

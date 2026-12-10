@@ -9,7 +9,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
@@ -31,8 +30,16 @@ internal fun SettingsPreview(
     onCatalogues: () -> Unit,
 ) {
     val p = LocalYedu.current
-    val liveGroups = listOf(SettingsGroup.Reader, SettingsGroup.Dictionary, SettingsGroup.Goals, SettingsGroup.Mascot, SettingsGroup.Analysis, SettingsGroup.Voices, SettingsGroup.Shortcuts)
-    val previewGroups = listOf(SettingsGroup.Storage)
+    val liveGroups = listOf(
+        SettingsGroup.Reader,
+        SettingsGroup.Dictionary,
+        SettingsGroup.Goals,
+        SettingsGroup.Mascot,
+        SettingsGroup.Analysis,
+        SettingsGroup.Voices,
+        SettingsGroup.Storage,
+        SettingsGroup.Shortcuts,
+    )
     PreviewPanel {
         SectionHeading("Appearance")
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -44,12 +51,6 @@ internal fun SettingsPreview(
         ActionRow("Catalogues", "DuChinese, Slow Chinese and 두루책방", Glyph.Books, onClick = onCatalogues)
         ActionRow("Sync with desktop", "Books, settings, vocabulary and reading progress", Glyph.Sync, onClick = onSync)
         ActionRow("Sync with Dropbox", "Automatic cloud sync across devices", Glyph.Sync, onClick = onDropbox)
-        ActionRow("About & updates", "Check for a new version of 夜读", Glyph.Info, onClick = onUpdates)
-        // Mock screens of unfinished features: test builds only.
-        if (BuildConfig.SAMPLE_BOOKS) {
-            HorizontalDivider(color = p.border.copy(alpha = 0.6f))
-            Text("Preview & upcoming", style = MaterialTheme.typography.titleSmall, color = p.muted)
-            previewGroups.forEach { group -> ActionRow(group.title, "Preview · ${group.detail}") { onDetail(group) } }
-        }
+        ActionRow("About & updates", "Check for updates and view What's New", Glyph.Info, onClick = onUpdates)
     }
 }

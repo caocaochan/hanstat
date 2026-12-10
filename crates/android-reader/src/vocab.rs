@@ -196,6 +196,27 @@ pub struct SuggestedWord {
     pub recommended: bool,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct CoverageMilestone {
+    pub target_percent: u32,
+    pub words_needed: u32,
+    pub already_reached: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, uniffi::Record)]
+pub struct AnkiBreakdown {
+    pub mature_unique: u32,
+    pub young_unique: u32,
+    pub learning_unique: u32,
+    pub new_unique: u32,
+    pub unseen_unique: u32,
+    pub mature_occ: u32,
+    pub young_occ: u32,
+    pub learning_occ: u32,
+    pub new_occ: u32,
+    pub unseen_occ: u32,
+}
+
 #[derive(uniffi::Record)]
 pub struct BookAnalysisReport {
     pub korean: bool,
@@ -212,6 +233,12 @@ pub struct BookAnalysisReport {
     /// Korean particles and endings, most frequent first (empty for Chinese
     /// and for Korean books analysed without Kiwi).
     pub grammar: Vec<AnalyzedGrammarRow>,
+    /// Unknown words needed (in descending frequency order) to reach 80/90/95/98/99% coverage.
+    pub coverage_milestones: Vec<CoverageMilestone>,
+    /// Breakdown of words by Anki card status (unique words and running occurrences).
+    pub anki_breakdown: AnkiBreakdown,
+    /// Unique word counts by character length: [1-char, 2-char, 3-char, 4+-char].
+    pub word_length_counts: Vec<u32>,
 }
 
 #[uniffi::export]
@@ -1300,14 +1327,49 @@ impl BookAnalysisSession {
 
         let mut known_word_occurrences = 0u32;
         let mut known_unique_words = 0u32;
-        let limit = (max_rows as usize).clamp(50, 2000);
+        let limit = if max_rows == 0 {
+            usize::MAX
+        } else {
+            (max_rows as usize).clamp(50, 200_000)
+        };
         let mut word_rows = Vec::with_capacity(word_vec.len().min(limit));
+        let mut unknown_counts: Vec<u32> = Vec::new();
+        let mut anki_breakdown = AnkiBreakdown::default();
+        let mut word_length_counts = vec![0u32; 4];
 
         for (w, count) in word_vec {
+            let char_len = w.chars().count();
+            if char_len > 0 {
+                word_length_counts[(char_len - 1).min(3)] += 1;
+            }
             let status = matcher.status_of(&w, self.korean);
+            match status {
+                WordKnowledgeStatus::AnkiMature => {
+                    anki_breakdown.mature_unique += 1;
+                    anki_breakdown.mature_occ = anki_breakdown.mature_occ.saturating_add(count);
+                }
+                WordKnowledgeStatus::AnkiYoung => {
+                    anki_breakdown.young_unique += 1;
+                    anki_breakdown.young_occ = anki_breakdown.young_occ.saturating_add(count);
+                }
+                WordKnowledgeStatus::AnkiLearning => {
+                    anki_breakdown.learning_unique += 1;
+                    anki_breakdown.learning_occ = anki_breakdown.learning_occ.saturating_add(count);
+                }
+                WordKnowledgeStatus::AnkiNew => {
+                    anki_breakdown.new_unique += 1;
+                    anki_breakdown.new_occ = anki_breakdown.new_occ.saturating_add(count);
+                }
+                WordKnowledgeStatus::Unknown | WordKnowledgeStatus::KnownListed => {
+                    anki_breakdown.unseen_unique += 1;
+                    anki_breakdown.unseen_occ = anki_breakdown.unseen_occ.saturating_add(count);
+                }
+            }
             if status.is_known() {
                 known_word_occurrences = known_word_occurrences.saturating_add(count);
                 known_unique_words += 1;
+            } else {
+                unknown_counts.push(count);
             }
             if word_rows.len() < limit {
                 let badges = vocab::word_level_badges(&w, self.korean);
@@ -1319,6 +1381,9 @@ impl BookAnalysisSession {
                 });
             }
         }
+
+        let coverage_milestones =
+            compute_coverage_milestones(total_words, known_word_occurrences, &unknown_counts);
 
         let char_rows = char_vec
             .into_iter()
@@ -1342,6 +1407,9 @@ impl BookAnalysisSession {
             characters: char_rows,
             words: word_rows,
             grammar: grammar_rows,
+            coverage_milestones,
+            anki_breakdown,
+            word_length_counts,
         }
     }
 
@@ -1372,6 +1440,233 @@ impl BookAnalysisSession {
             out.push('\n');
         }
         out
+    }
+
+    /// Export all words in included sections as UTF-8 CSV (desktop Book Analysis parity).
+    pub fn words_csv(&self, matcher: Arc<VocabMatcher>, excluded_spines: Vec<u32>) -> String {
+        let rep = self.report(matcher, excluded_spines, 0);
+        let total = rep.total_words.max(1) as f64;
+        let mut out = String::from("rank,word,count,percent,cumulative_percent,status,levels\n");
+        let mut cum = 0u64;
+        for (idx, row) in rep.words.iter().enumerate() {
+            cum += u64::from(row.count);
+            let pct = (f64::from(row.count) / total) * 100.0;
+            let cum_pct = (cum as f64 / total) * 100.0;
+            let status = match row.status {
+                WordKnowledgeStatus::Unknown => "unknown",
+                WordKnowledgeStatus::KnownListed => "known",
+                WordKnowledgeStatus::AnkiNew => "anki_new",
+                WordKnowledgeStatus::AnkiLearning => "anki_learning",
+                WordKnowledgeStatus::AnkiYoung => "anki_young",
+                WordKnowledgeStatus::AnkiMature => "anki_mature",
+            };
+            let levels = row.badges.join(";");
+            out.push_str(&format!(
+                "{},{},{},{:.4},{:.4},{},{}\n",
+                idx + 1,
+                csv_escape(&row.word),
+                row.count,
+                pct,
+                cum_pct,
+                status,
+                csv_escape(&levels),
+            ));
+        }
+        out
+    }
+
+    /// Export all characters in included sections as UTF-8 CSV.
+    pub fn characters_csv(&self, matcher: Arc<VocabMatcher>, excluded_spines: Vec<u32>) -> String {
+        let rep = self.report(matcher, excluded_spines, 0);
+        let total = rep.total_characters.max(1) as f64;
+        let mut out = String::from("rank,character,unicode,count,percent,cumulative_percent\n");
+        let mut cum = 0u64;
+        for (idx, row) in rep.characters.iter().enumerate() {
+            cum += u64::from(row.count);
+            let pct = (f64::from(row.count) / total) * 100.0;
+            let cum_pct = (cum as f64 / total) * 100.0;
+            let codepoint = row
+                .character
+                .chars()
+                .next()
+                .map(|c| format!("U+{:04X}", c as u32))
+                .unwrap_or_default();
+            out.push_str(&format!(
+                "{},{},{},{},{:.4},{:.4}\n",
+                idx + 1,
+                csv_escape(&row.character),
+                codepoint,
+                row.count,
+                pct,
+                cum_pct,
+            ));
+        }
+        out
+    }
+
+    /// Export unknown words (frequency-ranked, one per line) as plain UTF-8 TXT.
+    pub fn unknown_words_txt(
+        &self,
+        matcher: Arc<VocabMatcher>,
+        excluded_spines: Vec<u32>,
+    ) -> String {
+        let rep = self.report(matcher, excluded_spines, 0);
+        let mut out = String::new();
+        for row in rep.words {
+            if !row.status.is_known() {
+                out.push_str(&row.word);
+                out.push('\n');
+            }
+        }
+        out
+    }
+
+    /// Export a complete UTF-8 JSON analysis report for this book.
+    pub fn full_report_json(
+        &self,
+        title: String,
+        matcher: Arc<VocabMatcher>,
+        excluded_spines: Vec<u32>,
+    ) -> String {
+        let rep = self.report(matcher, excluded_spines, 0);
+        let cov = if rep.total_words > 0 {
+            (f64::from(rep.known_word_occurrences) / f64::from(rep.total_words)) * 100.0
+        } else {
+            0.0
+        };
+        let payload = serde_json::json!({
+            "title": title,
+            "language": if rep.korean { "ko" } else { "zh" },
+            "total_characters": rep.total_characters,
+            "unique_characters": rep.unique_characters,
+            "total_words": rep.total_words,
+            "unique_words": rep.unique_words,
+            "known_word_occurrences": rep.known_word_occurrences,
+            "known_unique_words": rep.known_unique_words,
+            "word_coverage_percent": cov,
+            "included_sections": rep.included_sections,
+            "word_length_counts": rep.word_length_counts,
+            "coverage_milestones": rep.coverage_milestones.iter().map(|m| serde_json::json!({
+                "target_percent": m.target_percent,
+                "words_needed": m.words_needed,
+                "already_reached": m.already_reached,
+            })).collect::<Vec<_>>(),
+            "sections": rep.sections.iter().map(|s| serde_json::json!({
+                "spine": s.spine,
+                "title": s.title,
+                "characters": s.characters,
+                "words": s.words,
+            })).collect::<Vec<_>>(),
+            "words": rep.words.iter().map(|w| serde_json::json!({
+                "word": w.word,
+                "count": w.count,
+                "known": w.status.is_known(),
+                "levels": w.badges,
+            })).collect::<Vec<_>>(),
+            "characters": rep.characters.iter().map(|c| serde_json::json!({
+                "character": c.character,
+                "count": c.count,
+            })).collect::<Vec<_>>(),
+        });
+        serde_json::to_string_pretty(&payload).unwrap_or_else(|_| "{}".to_owned())
+    }
+
+    /// All unique words in included sections (frequency order, one per line) for clipboard copy.
+    pub fn unique_words_text(&self, excluded_spines: Vec<u32>) -> String {
+        let excluded: FxHashSet<u32> = excluded_spines.into_iter().collect();
+        let mut words: FxHashMap<&str, u32> = FxHashMap::default();
+        for sec in &self.sections {
+            if excluded.contains(&sec.spine) {
+                continue;
+            }
+            for (w, &n) in &sec.words {
+                *words.entry(w.as_str()).or_default() += n;
+            }
+        }
+        let mut vec: Vec<(&str, u32)> = words.into_iter().collect();
+        vec.sort_unstable_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(b.0)));
+        let mut out = String::new();
+        for (w, _) in vec {
+            out.push_str(w);
+            out.push('\n');
+        }
+        out
+    }
+
+    /// All unique characters in included sections (frequency order, joined) for clipboard copy.
+    pub fn unique_chars_text(
+        &self,
+        matcher: Arc<VocabMatcher>,
+        excluded_spines: Vec<u32>,
+    ) -> String {
+        let excluded: FxHashSet<u32> = excluded_spines.into_iter().collect();
+        let mut chars: FxHashMap<char, u32> = FxHashMap::default();
+        for sec in &self.sections {
+            if excluded.contains(&sec.spine) {
+                continue;
+            }
+            for (&c, &n) in &sec.chars {
+                *chars.entry(c).or_default() += n;
+            }
+        }
+        let chars = fold_char_counts(chars, !self.korean && matcher.match_script_variants);
+        let mut vec: Vec<(char, u32)> = chars.into_iter().collect();
+        vec.sort_unstable_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+        vec.into_iter().map(|(c, _)| c).collect()
+    }
+}
+
+fn compute_coverage_milestones(
+    total_words: u32,
+    known_occ: u32,
+    unknown_counts_desc: &[u32],
+) -> Vec<CoverageMilestone> {
+    const TARGETS: [u32; 5] = [80, 90, 95, 98, 99];
+    if total_words == 0 {
+        return TARGETS
+            .into_iter()
+            .map(|t| CoverageMilestone {
+                target_percent: t,
+                words_needed: 0,
+                already_reached: true,
+            })
+            .collect();
+    }
+    let total_f = f64::from(total_words);
+    TARGETS
+        .into_iter()
+        .map(|target| {
+            let goal = ((f64::from(target) / 100.0) * total_f).ceil() as u64;
+            let mut acc = u64::from(known_occ);
+            if acc >= goal {
+                return CoverageMilestone {
+                    target_percent: target,
+                    words_needed: 0,
+                    already_reached: true,
+                };
+            }
+            let mut needed = 0u32;
+            for &c in unknown_counts_desc {
+                acc += u64::from(c);
+                needed += 1;
+                if acc >= goal {
+                    break;
+                }
+            }
+            CoverageMilestone {
+                target_percent: target,
+                words_needed: needed,
+                already_reached: false,
+            }
+        })
+        .collect()
+}
+
+fn csv_escape(s: &str) -> String {
+    if s.contains([',', '"', '\n', '\r']) {
+        format!("\"{}\"", s.replace('"', "\"\""))
+    } else {
+        s.to_owned()
     }
 }
 
@@ -1620,6 +1915,73 @@ mod tests {
         assert_eq!(spans[1].tone, 4);
         let badges = word_level_badges("說話".to_owned(), false);
         assert!(badges.iter().any(|b| b.starts_with("HSK")));
+    }
+
+    #[test]
+    fn analysis_milestones_anki_breakdown_and_exports() {
+        let dir = std::env::temp_dir().join(format!("yedu-vocab-export-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let txt = dir.join("sample.txt");
+        std::fs::write(
+            &txt,
+            "渡口起雾了。渡口亮着灯笼。渡口的小船驶进雾里。灯笼照亮河堤。\n",
+        )
+        .unwrap();
+        let matcher = VocabMatcher::new(VocabSnapshotInput {
+            hsk2025_levels: vec![],
+            hsk2021_levels: vec![],
+            hsk2_levels: vec![],
+            tocfl_levels: vec![],
+            korean_levels: vec![],
+            marked_known_zh: vec!["渡口".into()],
+            marked_unknown_zh: vec![],
+            list_words_zh: vec![],
+            names_zh: vec![],
+            marked_known_ko: vec![],
+            marked_unknown_ko: vec![],
+            list_words_ko: vec![],
+            names_ko: vec![],
+            learned_reading_zh: vec![],
+            learned_reading_ko: vec![],
+            taken_back_zh: vec![],
+            taken_back_ko: vec![],
+            match_script_variants: true,
+            match_korean_forms: true,
+            anki_new: vec![],
+            anki_learning: vec![],
+            anki_young: vec!["灯笼".into()],
+            anki_mature: vec![],
+        });
+        let book = ReaderBook::open(
+            txt.to_string_lossy().into_owned(),
+            crate::TextEncoding::Utf8,
+            crate::TextLanguage::Chinese,
+        )
+        .unwrap();
+        let session = BookAnalysisSession::build(book, matcher.clone(), Some(false));
+        let rep = session.report(matcher.clone(), vec![], 0);
+        assert_eq!(rep.words.len(), rep.unique_words as usize);
+        assert_eq!(rep.characters.len(), rep.unique_characters as usize);
+        assert_eq!(rep.coverage_milestones.len(), 5);
+        assert_eq!(rep.word_length_counts.len(), 4);
+        assert!(rep.anki_breakdown.young_unique >= 1);
+
+        let wcsv = session.words_csv(matcher.clone(), vec![]);
+        assert!(wcsv.starts_with("rank,word,count,percent,cumulative_percent,status,levels\n"));
+        assert!(wcsv.contains("渡口"));
+        let ccsv = session.characters_csv(matcher.clone(), vec![]);
+        assert!(ccsv.starts_with("rank,character,unicode,count,percent,cumulative_percent\n"));
+        assert!(ccsv.contains("U+"));
+        let unk = session.unknown_words_txt(matcher.clone(), vec![]);
+        assert!(!unk.lines().any(|l| l == "渡口"));
+        let json = session.full_report_json("雾渡".into(), matcher.clone(), vec![]);
+        let parsed: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(parsed["title"], "雾渡");
+        assert!(parsed["coverage_milestones"].as_array().unwrap().len() == 5);
+        assert!(session.unique_words_text(vec![]).contains("渡口"));
+        assert!(session.unique_chars_text(matcher, vec![]).contains('渡'));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
 

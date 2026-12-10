@@ -83,7 +83,8 @@ pub fn button(
         .bg(bg)
         .text_size(th.sz(13.0))
         .font_weight(FontWeight::SEMIBOLD)
-        .text_color(fg);
+        .text_color(fg)
+        .whitespace_nowrap();
 
     let fg_hover = if variant == ButtonVariant::Ghost {
         th.text
@@ -116,7 +117,10 @@ pub fn button(
         el = el.child(icon(ic, 14.5, filled, fg));
     }
 
-    el.child(label)
+    if !label.is_empty() {
+        el = el.child(label);
+    }
+    el
 }
 
 /// Compact pill button for toolbars, filters, and inline actions.
@@ -169,7 +173,8 @@ pub fn compact_button(
         } else {
             FontWeight::MEDIUM
         })
-        .text_color(fg);
+        .text_color(fg)
+        .whitespace_nowrap();
 
     if disabled {
         el = el.opacity(0.38).cursor(CursorStyle::Arrow);
@@ -224,10 +229,10 @@ pub fn icon_button(
         el = el.child(
             div()
                 .absolute()
-                .top(px(5.0))
-                .right(px(5.0))
-                .w(px(6.0))
-                .h(px(6.0))
+                .top(th.sz(5.0))
+                .right(th.sz(5.0))
+                .w(th.sz(6.0))
+                .h(th.sz(6.0))
                 .rounded_full()
                 .bg(dot)
                 .border_1()
@@ -284,6 +289,7 @@ pub fn sub_tab(
             FontWeight::MEDIUM
         })
         .text_color(fg)
+        .whitespace_nowrap()
         .child(label.into());
 
     if let Some(count) = badge {
@@ -373,6 +379,7 @@ pub fn segmented_item(
             FontWeight::MEDIUM
         })
         .cursor(CursorStyle::PointingHand)
+        .whitespace_nowrap()
         .child(label.into());
 
     if selected {
@@ -399,16 +406,23 @@ pub fn toggle_switch(id: impl Into<ElementId>, on: bool, th: &YeduTheme) -> Stat
     div()
         .id(id)
         .flex()
+        .flex_none()
         .items_center()
-        .w(px(38.0))
-        .h(px(22.0))
-        .p(px(3.0))
+        .w(th.sz(38.0))
+        .h(th.sz(22.0))
+        .p(th.sz(3.0))
         .rounded_full()
         .bg(track_bg)
         .cursor(CursorStyle::PointingHand)
         .when(on, |d| d.justify_end())
         .when(!on, |d| d.justify_start())
-        .child(div().w(px(16.0)).h(px(16.0)).rounded_full().bg(thumb_bg))
+        .child(
+            div()
+                .w(th.sz(16.0))
+                .h(th.sz(16.0))
+                .rounded_full()
+                .bg(thumb_bg),
+        )
 }
 
 /// Sleek rounded pill progress bar with subtle gradient fill.
@@ -444,9 +458,10 @@ pub fn difficulty_pill(d: Difficulty, th: &YeduTheme) -> Div {
     let (fill, border, text, label) = th.difficulty_style(d);
     div()
         .flex()
+        .flex_none()
         .items_center()
-        .px(px(8.5))
-        .py(px(2.5))
+        .px(th.sz(8.5))
+        .py(th.sz(2.5))
         .rounded_full()
         .bg(fill)
         .border_1()
@@ -454,6 +469,7 @@ pub fn difficulty_pill(d: Difficulty, th: &YeduTheme) -> Div {
         .text_size(gpui::rems(11.5 / 16.0))
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(text)
+        .whitespace_nowrap()
         .child(label)
 }
 
@@ -461,9 +477,10 @@ pub fn difficulty_pill(d: Difficulty, th: &YeduTheme) -> Div {
 pub fn pill_badge(label: impl Into<SharedString>, tint: Hsla, ink: Hsla, dark: bool) -> Div {
     div()
         .flex()
+        .flex_none()
         .items_center()
-        .px(px(7.5))
-        .py(px(2.0))
+        .px(gpui::rems(7.5 / 16.0))
+        .py(gpui::rems(2.0 / 16.0))
         .rounded(px(6.0))
         .bg(with_alpha(tint, if dark { 0.16 } else { 0.12 }))
         .border_1()
@@ -471,6 +488,7 @@ pub fn pill_badge(label: impl Into<SharedString>, tint: Hsla, ink: Hsla, dark: b
         .text_size(gpui::rems(11.0 / 16.0))
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(ink)
+        .whitespace_nowrap()
         .child(label.into())
 }
 
@@ -478,9 +496,10 @@ pub fn pill_badge(label: impl Into<SharedString>, tint: Hsla, ink: Hsla, dark: b
 pub fn keycap(label: impl Into<SharedString>, th: &YeduTheme) -> Div {
     div()
         .flex()
+        .flex_none()
         .items_center()
-        .px(px(6.0))
-        .py(px(1.5))
+        .px(th.sz(6.0))
+        .py(th.sz(1.5))
         .rounded(px(5.0))
         .bg(th.crust)
         .border_1()
@@ -488,6 +507,7 @@ pub fn keycap(label: impl Into<SharedString>, th: &YeduTheme) -> Div {
         .text_size(gpui::rems(10.5 / 16.0))
         .font_weight(FontWeight::MEDIUM)
         .text_color(th.muted)
+        .whitespace_nowrap()
         .child(label.into())
 }
 
@@ -628,16 +648,21 @@ pub fn menu_row(
         .flex()
         .items_center()
         .justify_between()
-        .gap(px(16.0))
-        .h(px(30.0))
-        .px(px(10.0))
+        .gap(th.sz(16.0))
+        .min_h(th.sz(30.0))
+        .py(th.sz(4.0))
+        .px(th.sz(10.0))
         .rounded(px(7.0))
         .cursor(CursorStyle::PointingHand)
         .text_size(gpui::rems(13.0 / 16.0))
         .text_color(text_c)
         .hover(move |s| s.bg(hover_bg));
 
-    let mut left = div().flex().items_center().gap(px(9.0));
+    let mut left = div()
+        .flex()
+        .items_center()
+        .gap(th.sz(9.0))
+        .whitespace_nowrap();
     if let Some(ic) = leading {
         left = left.child(icon(ic, 14.5, false, th.subtext1));
     }
@@ -659,7 +684,7 @@ pub fn divider_h(th: &YeduTheme) -> Div {
 pub fn divider_v(height_px: f32, th: &YeduTheme) -> Div {
     div()
         .w(px(1.0))
-        .h(px(height_px))
+        .h(th.sz(height_px))
         .mx(px(4.0))
         .bg(th.hairline)
 }
@@ -686,12 +711,14 @@ pub struct YeduTooltip {
 }
 
 impl gpui::Render for YeduTooltip {
-    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        let scale = (f32::from(window.rem_size()) / 16.0).clamp(0.75, 1.50);
         let th = if self.dark {
             YeduTheme::mocha()
         } else {
             YeduTheme::latte()
-        };
+        }
+        .with_scale(scale);
         let est_px = |s: &str, ch_px: f32| -> f32 {
             s.chars()
                 .map(|c| {
@@ -703,21 +730,21 @@ impl gpui::Render for YeduTooltip {
                 })
                 .sum::<f32>()
         };
-        let mut content_w = est_px(&self.title, 12.0);
+        let mut content_w = est_px(&self.title, 12.0 * scale);
         for line in &self.lines {
-            content_w = content_w.max(est_px(line, 11.0));
+            content_w = content_w.max(est_px(line, 11.0 * scale));
         }
         if let Some(hint) = &self.hint {
-            content_w = content_w.max(est_px(hint, 10.5));
+            content_w = content_w.max(est_px(hint, 10.5 * scale));
         }
         // Explicit width guarantees Taffy passes AvailableSpace::Definite to text
         // measurement so multi-line wrapped tooltips always grow vertically to fit.
-        let box_w = (content_w + 26.0).clamp(96.0, 320.0);
+        let box_w = (content_w + 26.0 * scale).clamp(96.0 * scale, 340.0 * scale);
 
         let mut box_el = div()
             .w(px(box_w))
-            .px(px(11.0))
-            .py(px(8.0))
+            .px(th.sz(11.0))
+            .py(th.sz(8.0))
             .rounded(px(9.0))
             .bg(th.popover_bg)
             .border_1()
@@ -731,7 +758,7 @@ impl gpui::Render for YeduTooltip {
             })
             .flex()
             .flex_col()
-            .gap(px(3.0))
+            .gap(th.sz(3.0))
             .child(
                 div()
                     .w_full()
@@ -741,7 +768,7 @@ impl gpui::Render for YeduTooltip {
                     } else {
                         FontWeight::SEMIBOLD
                     })
-                    .line_height(px(17.0))
+                    .line_height(th.sz(17.0))
                     .text_color(th.text)
                     .child(self.title.clone()),
             );
@@ -751,7 +778,7 @@ impl gpui::Render for YeduTooltip {
                 div()
                     .w_full()
                     .text_size(gpui::rems(11.0 / 16.0))
-                    .line_height(px(16.0))
+                    .line_height(th.sz(16.0))
                     .text_color(th.subtext1)
                     .child(line.clone()),
             );
@@ -761,9 +788,9 @@ impl gpui::Render for YeduTooltip {
             box_el = box_el.child(
                 div()
                     .w_full()
-                    .pt(px(2.0))
+                    .pt(th.sz(2.0))
                     .text_size(gpui::rems(10.5 / 16.0))
-                    .line_height(px(15.0))
+                    .line_height(th.sz(15.0))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(th.mauve_ink)
                     .child(hint.clone()),
@@ -814,5 +841,96 @@ pub fn rich_tip(
     }
 }
 
+/// Clamp a nested vertical scroll offset after GPUI's built-in scroll listener runs and
+/// return `(clamped_y, consumed)` where `consumed` is `true` when the inner list actually
+/// scrolled and should stop propagation so outer scroll containers do not move with it.
+pub(crate) fn clamp_nested_scroll_y(
+    prev_y: gpui::Pixels,
+    raw_y: gpui::Pixels,
+    max_y: gpui::Pixels,
+) -> (gpui::Pixels, bool) {
+    let max_y = max_y.max(px(0.0));
+    let old_y = prev_y.clamp(-max_y, px(0.0));
+    let new_y = raw_y.clamp(-max_y, px(0.0));
+    let consumed = (new_y - old_y).abs() > px(0.01);
+    (new_y, consumed)
+}
+
+/// Bind a persistent scroll handle to a nested `UniformList` so wheel scrolling moves the
+/// list instead of simultaneously scrolling an enclosing `.overflow_y_scroll()` container,
+/// while still chaining to the outer container once the list hits its top or bottom edge
+/// (or when the list does not overflow).
+pub fn bind_nested_uniform_list_scroll(
+    list: gpui::UniformList,
+    handle: gpui::UniformListScrollHandle,
+) -> gpui::UniformList {
+    let base = handle.0.borrow().base_handle.clone();
+    let prev_y = std::cell::Cell::new(base.offset().y);
+    list.track_scroll(handle).on_scroll_wheel(move |_, _, cx| {
+        let max_y = base.max_offset().height;
+        let raw = base.offset();
+        let (new_y, consumed) = clamp_nested_scroll_y(prev_y.get(), raw.y, max_y);
+        base.set_offset(gpui::point(raw.x, new_y));
+        prev_y.set(new_y);
+        if consumed {
+            cx.stop_propagation();
+        }
+    })
+}
+
 #[allow(dead_code)]
 fn _keep_border_style_import(_: BorderStyle) {}
+
+#[cfg(test)]
+mod tests {
+    use super::clamp_nested_scroll_y;
+    use gpui::px;
+
+    #[test]
+    fn nested_scroll_consumes_when_moving_within_bounds() {
+        assert_eq!(
+            clamp_nested_scroll_y(px(0.0), px(-60.0), px(500.0)),
+            (px(-60.0), true)
+        );
+        assert_eq!(
+            clamp_nested_scroll_y(px(-120.0), px(-60.0), px(500.0)),
+            (px(-60.0), true)
+        );
+    }
+
+    #[test]
+    fn nested_scroll_consumes_tick_that_reaches_edge_then_chains() {
+        assert_eq!(
+            clamp_nested_scroll_y(px(-480.0), px(-540.0), px(500.0)),
+            (px(-500.0), true)
+        );
+        assert_eq!(
+            clamp_nested_scroll_y(px(-500.0), px(-560.0), px(500.0)),
+            (px(-500.0), false)
+        );
+        assert_eq!(
+            clamp_nested_scroll_y(px(-20.0), px(40.0), px(500.0)),
+            (px(0.0), true)
+        );
+        assert_eq!(
+            clamp_nested_scroll_y(px(0.0), px(60.0), px(500.0)),
+            (px(0.0), false)
+        );
+    }
+
+    #[test]
+    fn nested_scroll_chains_when_list_does_not_overflow_or_shrinks() {
+        assert_eq!(
+            clamp_nested_scroll_y(px(0.0), px(-60.0), px(0.0)),
+            (px(0.0), false)
+        );
+        assert_eq!(
+            clamp_nested_scroll_y(px(-500.0), px(-520.0), px(460.0)),
+            (px(-460.0), false)
+        );
+        assert_eq!(
+            clamp_nested_scroll_y(px(-500.0), px(-400.0), px(460.0)),
+            (px(-400.0), true)
+        );
+    }
+}

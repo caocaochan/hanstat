@@ -6,26 +6,42 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
 import kotlinx.coroutines.CancellationException
@@ -179,6 +195,248 @@ internal fun UpdatesScreen(initial: AndroidRelease? = null) {
                 }) { Text("Install update") }
             }
         }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedButton(onClick = {
+                runCatching {
+                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://github.com/$REPO/releases")))
+                }
+            }) { Text("GitHub Releases") }
+        }
+        HorizontalDivider(color = p.border)
+        ChangelogSection()
+    }
+}
+
+internal data class ChangelogSectionEntry(val heading: String, val items: List<String>)
+
+internal data class ChangelogRelease(
+    val version: String,
+    val date: String,
+    val sections: List<ChangelogSectionEntry>,
+)
+
+/** Parses `CHANGELOG.md` headings (`## [version] - date`, `### Section`, `- bullet`) into structured releases. */
+internal fun parseChangelogMarkdown(markdown: String): List<ChangelogRelease> {
+    val headerRe = Regex("""^##\s+\[([^\]]+)\](?:\s*-\s*(.+))?$""")
+    val sectionRe = Regex("""^###\s+(.+)$""")
+    val releases = mutableListOf<ChangelogRelease>()
+    var curVer: String? = null
+    var curDate = ""
+    var curSections = mutableListOf<ChangelogSectionEntry>()
+    var curSecHeading: String? = null
+    var curItems = mutableListOf<String>()
+
+    fun flushSection() {
+        val h = curSecHeading
+        if (h != null && curItems.isNotEmpty()) {
+            curSections += ChangelogSectionEntry(h, curItems.toList())
+        }
+        curSecHeading = null
+        curItems = mutableListOf()
+    }
+
+    fun flushRelease() {
+        flushSection()
+        val v = curVer
+        if (v != null && curSections.isNotEmpty()) {
+            releases += ChangelogRelease(v, curDate, curSections.toList())
+        }
+        curVer = null
+        curDate = ""
+        curSections = mutableListOf()
+    }
+
+    for (rawLine in markdown.lineSequence()) {
+        val line = rawLine.trimEnd()
+        val hm = headerRe.matchEntire(line)
+        if (hm != null) {
+            flushRelease()
+            curVer = hm.groupValues[1].trim()
+            curDate = hm.groupValues[2].trim()
+            continue
+        }
+        if (curVer == null) continue
+        val sm = sectionRe.matchEntire(line)
+        if (sm != null) {
+            flushSection()
+            curSecHeading = sm.groupValues[1].trim()
+            continue
+        }
+        val trimmed = line.trimStart()
+        if (trimmed.startsWith("- ") || trimmed.startsWith("* ")) {
+            val indent = line.length - trimmed.length
+            val text = trimmed.drop(2).trim()
+            if (text.isNotEmpty()) {
+                if (curSecHeading == null) curSecHeading = "Changes"
+                if (indent >= 2 && curItems.isNotEmpty()) {
+                    curItems[curItems.lastIndex] = curItems.last() + "\n  • " + text
+                } else {
+                    curItems += text
+                }
+            }
+        }
+    }
+    flushRelease()
+    return releases
+}
+
+/** Returns releases newer than [previousVersion] (up to [maxCount]), or empty if none / same version. */
+internal fun releasesSince(
+    all: List<ChangelogRelease>,
+    previousVersion: String?,
+    currentVersion: String,
+    maxCount: Int = 5,
+): List<ChangelogRelease> {
+    val prev = normalizeVersionTag(previousVersion ?: return emptyList())
+    val curr = normalizeVersionTag(currentVersion)
+    if (prev.isEmpty() || curr.isEmpty() || prev == curr) return emptyList()
+    val newer = mutableListOf<ChangelogRelease>()
+    for (release in all) {
+        if (normalizeVersionTag(release.version) == prev) break
+        newer += release
+        if (newer.size >= maxCount) break
+    }
+    return newer
+}
+
+internal fun normalizeVersionTag(raw: String): String =
+    raw.trim().removePrefix("v").substringBefore('-')
+
+internal fun loadBundledChangelog(context: Context): List<ChangelogRelease> = runCatching {
+    context.assets.open("CHANGELOG.md").bufferedReader(Charsets.UTF_8).use {
+        parseChangelogMarkdown(it.readText())
+    }
+}.getOrDefault(emptyList())
+
+/** Checks if the app was upgraded since the last recorded run and returns the new releases to display. */
+internal fun checkUpgradeWhatsNew(context: Context): List<ChangelogRelease> {
+    val prefs = context.getSharedPreferences("updates", Context.MODE_PRIVATE)
+    val current = normalizeVersionTag(BuildConfig.VERSION_NAME)
+    val previous = prefs.getString("last_seen_version", null)
+    if (previous == null) {
+        prefs.edit().putString("last_seen_version", current).apply()
+        return emptyList()
+    }
+    if (normalizeVersionTag(previous) == current) return emptyList()
+    val releases = loadBundledChangelog(context)
+    return releasesSince(releases, previous, current)
+}
+
+internal fun markWhatsNewSeen(context: Context) {
+    val current = normalizeVersionTag(BuildConfig.VERSION_NAME)
+    context.getSharedPreferences("updates", Context.MODE_PRIVATE)
+        .edit()
+        .putString("last_seen_version", current)
+        .apply()
+}
+
+@Composable
+internal fun WhatsNewDialog(
+    releases: List<ChangelogRelease>,
+    onDismiss: () -> Unit,
+) {
+    val p = LocalYedu.current
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("What's New in 夜读") },
+        text = {
+            Column(
+                Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                releases.forEach { release ->
+                    ChangelogReleaseBlock(release)
+                }
+            }
+        },
+        confirmButton = { Button(onClick = onDismiss) { Text("Got it") } },
+    )
+}
+
+@Composable
+private fun ChangelogSection() {
+    val context = LocalContext.current
+    val p = LocalYedu.current
+    var showAll by rememberSaveable { mutableStateOf(false) }
+    val releases by produceState<List<ChangelogRelease>?>(null) {
+        value = withContext(Dispatchers.IO) { loadBundledChangelog(context) }
+    }
+    SectionHeading("What's New & Changelog")
+    val list = releases
+    when {
+        list == null -> Text("Loading changelog…", color = p.muted)
+        list.isEmpty() -> Text("No changelog bundled in this build.", color = p.muted)
+        else -> {
+            val shown = if (showAll) list.take(25) else list.take(5)
+            shown.forEach { release ->
+                Column(
+                    Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(p.mantle)
+                        .border(1.dp, p.border, RoundedCornerShape(12.dp))
+                        .padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    ChangelogReleaseBlock(release)
+                }
+            }
+            if (list.size > 5) {
+                TextButton(onClick = { showAll = !showAll }) {
+                    Text(if (showAll) "Show fewer releases" else "Show more releases (${list.size} total)")
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ChangelogReleaseBlock(release: ChangelogRelease) {
+    val p = LocalYedu.current
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+            Text("v${release.version}", style = MaterialTheme.typography.titleMedium, color = p.accentText)
+            if (release.date.isNotBlank()) {
+                Text(release.date, style = MaterialTheme.typography.labelMedium, color = p.muted)
+            }
+        }
+        release.sections.forEach { sec ->
+            Text(sec.heading, style = MaterialTheme.typography.labelLarge, color = p.tealText)
+            sec.items.forEach { raw ->
+                Text(
+                    formatInlineMarkdown(raw),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = p.text,
+                )
+            }
+        }
+    }
+}
+
+private fun formatInlineMarkdown(text: String) = buildAnnotatedString {
+    append("• ")
+    var i = 0
+    while (i < text.length) {
+        if (text.startsWith("**", i)) {
+            val end = text.indexOf("**", i + 2)
+            if (end > i + 2) {
+                withStyle(SpanStyle(fontWeight = FontWeight.SemiBold)) {
+                    append(text.substring(i + 2, end).replace("`", ""))
+                }
+                i = end + 2
+                continue
+            }
+        }
+        if (text[i] == '`') {
+            val end = text.indexOf('`', i + 1)
+            if (end > i + 1) {
+                append(text.substring(i + 1, end))
+                i = end + 1
+                continue
+            }
+        }
+        append(text[i])
+        i++
     }
 }
 

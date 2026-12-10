@@ -1025,7 +1025,15 @@ fn apply_lan_transfer(
         if options_failed.contains(&id) {
             continue;
         }
-        if expected.get(&id).copied().flatten() != reading_stats::left_at(&id) {
+        let same_as_expected = match (
+            expected.get(&id).copied().flatten(),
+            reading_stats::left_at(&id),
+        ) {
+            (Some(a), Some(b)) => a.same_location(b),
+            (None, None) => true,
+            _ => false,
+        };
+        if !same_as_expected {
             desktop
                 .errors
                 .push("A desktop reading position changed during sync and was kept.".to_owned());

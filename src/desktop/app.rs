@@ -84,6 +84,7 @@ pub enum LibrarySort {
     Difficulty,
     Style,
     EstTime,
+    MarkedRead,
     Custom(u32),
 }
 
@@ -474,7 +475,7 @@ pub struct YeduApp {
     pub home_hovered_cover: Option<String>,
     pub home_cover_menu: Option<HomeCoverMenu>,
     pub reset_book_confirm: Option<ResetBookConfirm>,
-    pub pending_book_undo: Option<(usize, hanstat::history::Entry, Instant)>,
+    pub pending_book_undo: Option<(Vec<(usize, hanstat::history::Entry)>, Instant)>,
 
     // Library state
     pub library_tab: LibraryTab,
@@ -585,6 +586,8 @@ pub struct YeduApp {
     pub aa_line_height_input: Entity<TextInput>,
     pub aa_margins_input: Entity<TextInput>,
     pub settings_scroll: gpui::ScrollHandle,
+    pub nested_list_scrolls:
+        std::cell::RefCell<std::collections::HashMap<&'static str, gpui::UniformListScrollHandle>>,
     pub vocab_recompute_seq: u64,
     pub popup_unlisted_typed: std::collections::HashMap<String, (String, String)>,
     pub popup_unlisted_word: String,
@@ -1292,15 +1295,12 @@ impl YeduApp {
                             if app.check_goal_celebration(cx) {
                                 changed = true;
                             }
-                            if let Some((_, ref entry, until)) = app.pending_book_undo
-                                && Instant::now() >= until
+                            if app
+                                .pending_book_undo
+                                .as_ref()
+                                .is_some_and(|(_, until)| Instant::now() >= *until)
                             {
-                                let dead_id = entry.id.clone();
-                                app.pending_book_undo = None;
-                                app.store.history.forget(&dead_id);
-                                app.store.covers.remove(&dead_id);
-                                app.store.columns.forget(&dead_id);
-                                let _ = app.store.columns.save();
+                                app.finalize_pending_book_undo();
                                 changed = true;
                             }
                         }
@@ -1473,6 +1473,7 @@ impl YeduApp {
             aa_line_height_input,
             aa_margins_input,
             settings_scroll: gpui::ScrollHandle::new(),
+            nested_list_scrolls: std::cell::RefCell::new(std::collections::HashMap::new()),
             vocab_recompute_seq: 0,
             popup_unlisted_typed: std::collections::HashMap::new(),
             popup_unlisted_word: String::new(),
@@ -1600,6 +1601,7 @@ impl YeduApp {
             toast: None,
         };
         app.load_missing_covers_async(cx);
+        app.backfill_place_progress_async(cx);
         app.load_anki_info_async(cx);
         app.trigger_library_recompute(cx);
         app.startup_updates_and_whats_new(cx);
@@ -1894,6 +1896,7 @@ impl YeduApp {
         if let Some(msg) = outcome.toast {
             self.push_toast(msg, cx);
         }
+        self.backfill_place_progress_async(cx);
         true
     }
 
@@ -3214,6 +3217,7 @@ impl YeduApp {
                         app.dropbox_status = Some(summary.clone());
                         app.sync_conflicts = conflicts;
                         app.store.refresh_reading_summary();
+                        app.backfill_place_progress_async(cx);
                         app.push_toast(summary, cx);
                     }
                     Err(e) => {
@@ -3249,6 +3253,9 @@ impl YeduApp {
         match res {
             Ok(()) => {
                 self.store.refresh_reading_summary();
+                if use_remote {
+                    self.backfill_place_progress_async(cx);
+                }
                 self.push_toast(
                     if use_remote {
                         format!("Applied phone/cloud position for “{}”", conflict.title)
@@ -3340,54 +3347,105 @@ impl YeduApp {
         self.push_toast(format!("Reset reading data for “{}”", info.title), cx);
     }
 
-    pub fn remove_book_from_library(&mut self, book_id: &str, cx: &mut Context<Self>) {
-        self.home_cover_menu = None;
-        // Finalize any prior pending undo first.
-        if let Some((_, prev_entry, _)) = self.pending_book_undo.take() {
-            self.store.history.forget(&prev_entry.id);
-            self.store.covers.remove(&prev_entry.id);
-            self.store.columns.forget(&prev_entry.id);
+    fn finalize_pending_book_undo(&mut self) {
+        let Some((taken, _)) = self.pending_book_undo.take() else {
+            return;
+        };
+        let mut cols_changed = false;
+        let mut left_out_changed = false;
+        for (_, entry) in taken {
+            self.store.history.forget(&entry.id);
+            self.store.covers.remove(&entry.id);
+            cols_changed |= self.store.columns.forget(&entry.id);
+            left_out_changed |= self.store.left_out.remove(&entry.id);
+        }
+        if cols_changed {
             let _ = self.store.columns.save();
         }
-        match self.store.history.take(book_id) {
-            Ok(Some((idx, entry))) => {
-                let title = entry.title.clone();
-                self.store.books.retain(|b| b.id != book_id);
-                self.lib_selected_ids.remove(book_id);
+        if left_out_changed {
+            self.store.save_left_out();
+        }
+    }
+
+    pub fn remove_book_from_library(&mut self, book_id: &str, cx: &mut Context<Self>) {
+        let mut ids = HashSet::with_capacity(1);
+        ids.insert(book_id.to_owned());
+        self.remove_books_from_library(&ids, cx);
+    }
+
+    pub fn remove_books_from_library(
+        &mut self,
+        book_ids: &HashSet<String>,
+        cx: &mut Context<Self>,
+    ) {
+        if book_ids.is_empty() {
+            return;
+        }
+        self.home_cover_menu = None;
+        self.book_export_open = false;
+        // Finalize any prior pending undo first.
+        self.finalize_pending_book_undo();
+        match self
+            .store
+            .history
+            .take_matching(|e| book_ids.contains(&e.id))
+        {
+            Ok(taken) if !taken.is_empty() => {
+                let removed_ids: HashSet<String> =
+                    taken.iter().map(|(_, e)| e.id.clone()).collect();
+                let toast = if taken.len() == 1 {
+                    format!("Removed “{}” from Library", taken[0].1.title)
+                } else {
+                    format!("Removed {} books from Library", taken.len())
+                };
+                self.store.books.retain(|b| !removed_ids.contains(&b.id));
+                self.lib_selected_ids.retain(|id| !removed_ids.contains(id));
+                if self
+                    .full_analysis
+                    .as_ref()
+                    .is_some_and(|a| removed_ids.contains(&a.id))
+                {
+                    self.full_analysis = None;
+                }
                 if self
                     .store
                     .open_book
                     .as_ref()
-                    .is_some_and(|b| b.id == book_id)
+                    .is_some_and(|b| removed_ids.contains(&b.id))
                 {
                     self.store.open_book = None;
-                    if matches!(self.route, Route::Book | Route::Reader) {
+                    if self.route == Route::Book {
+                        self.route = Route::Library;
+                    } else if self.route == Route::Reader {
                         self.route = Route::Home;
                     }
                 }
-                self.pending_book_undo =
-                    Some((idx, entry, Instant::now() + Duration::from_secs(8)));
+                self.pending_book_undo = Some((taken, Instant::now() + Duration::from_secs(8)));
                 self.store.refresh_reading_summary();
                 self.trigger_library_recompute(cx);
-                self.push_toast(format!("Removed “{title}” from Library"), cx);
+                self.push_toast(toast, cx);
             }
-            Ok(None) => {}
+            Ok(_) => {}
             Err(e) => self.push_toast(format!("Remove failed: {e}"), cx),
         }
     }
 
     pub fn undo_remove_book(&mut self, cx: &mut Context<Self>) {
-        let Some((idx, entry, _)) = self.pending_book_undo.take() else {
+        let Some((taken, _)) = self.pending_book_undo.take() else {
             return;
         };
-        let title = entry.title.clone();
-        if let Err(e) = self.store.history.restore(idx, entry.clone()) {
+        let toast = if taken.len() == 1 {
+            format!("Restored “{}”", taken[0].1.title)
+        } else {
+            format!("Restored {} books", taken.len())
+        };
+        if let Err(e) = self.store.history.restore_taken(&taken) {
             self.push_toast(format!("Undo failed: {e}"), cx);
             return;
         }
         self.store.rebuild_books_from_history();
         self.trigger_library_recompute(cx);
-        self.push_toast(format!("Restored “{title}”"), cx);
+        self.push_toast(toast, cx);
     }
 
     pub fn open_whats_new(&mut self, cx: &mut Context<Self>) {
@@ -3875,6 +3933,9 @@ impl YeduApp {
         let secs = self.reader_timer.active_secs;
         let chars = self.reader_timer.chars_read;
         if secs < 5.0 && chars == 0 {
+            if self.store.open_book.is_some() {
+                self.store.refresh_reading_summary();
+            }
             return;
         }
         let Some(open) = &self.store.open_book else {
@@ -6206,7 +6267,7 @@ impl YeduApp {
     }
 
     /// Persist the current book's exact `(raw_spine, char_offset)` reading place
-    /// to `reading-stats.sqlite` (compatible with pre-GPUI desktop & Android sync).
+    /// and book-position progress to `reading-stats.sqlite` (compatible with pre-GPUI desktop & Android sync).
     pub fn save_reading_position(&self) {
         if self.reader_peek_return.is_some() {
             return;
@@ -6220,20 +6281,46 @@ impl YeduApp {
         let ch_idx = open.current_chapter.min(open.chapters.len() - 1);
         let ch = &open.chapters[ch_idx];
         let spine = ch.spine_idx;
-        let char_offset = if let Some(pending) = open.pending_restore_offset {
-            pending
+        let pages_match = self
+            .reader_pages_cache_key
+            .as_ref()
+            .is_some_and(|k| k.0 == open.id && k.1 == ch_idx && k.2 == self.reader_layout);
+        let vn_match = self
+            .vn_slides_cache_key
+            .as_ref()
+            .is_some_and(|k| k.0 == open.id && k.1 == ch_idx);
+
+        let (char_offset, ch_through_chars): (usize, u64) = if let Some(pending) =
+            open.pending_restore_offset
+        {
+            (pending, pending as u64)
         } else {
             match self.reader_layout {
-                ReaderLayoutMode::SinglePage | ReaderLayoutMode::TwoPageSpread => self
-                    .reader_pages_cache
-                    .get(open.current_page)
-                    .map(|p| p.chars_before as usize)
-                    .unwrap_or(0),
-                ReaderLayoutMode::VisualNovel => self
-                    .vn_slides_cache
-                    .get(open.current_page)
-                    .map(|s| s.chars_before as usize)
-                    .unwrap_or(0),
+                ReaderLayoutMode::SinglePage | ReaderLayoutMode::TwoPageSpread => {
+                    if pages_match && !self.reader_pages_cache.is_empty() {
+                        let cur = open.current_page.min(self.reader_pages_cache.len() - 1);
+                        let last_vis = if self.reader_layout == ReaderLayoutMode::TwoPageSpread {
+                            (cur + 1).min(self.reader_pages_cache.len() - 1)
+                        } else {
+                            cur
+                        };
+                        let off = self.reader_pages_cache[cur].chars_before as usize;
+                        let through = self.reader_pages_cache[last_vis].chars_before
+                            + self.reader_pages_cache[last_vis].chars_on_page;
+                        (off, through)
+                    } else {
+                        (0, 0)
+                    }
+                }
+                ReaderLayoutMode::VisualNovel => {
+                    if vn_match && !self.vn_slides_cache.is_empty() {
+                        let cur = open.current_page.min(self.vn_slides_cache.len() - 1);
+                        let s = &self.vn_slides_cache[cur];
+                        (s.chars_before as usize, s.chars_before + s.chars_on_slide)
+                    } else {
+                        (0, 0)
+                    }
+                }
                 ReaderLayoutMode::Vertical => {
                     let col_chars = 24usize;
                     let cols: usize = ch
@@ -6243,13 +6330,88 @@ impl YeduApp {
                         .sum();
                     let total_pages = cols.div_ceil(18).max(1);
                     let cur = open.current_page.min(total_pages - 1);
-                    ((cur as u64 * ch.char_count as u64) / total_pages as u64) as usize
+                    let off = ((cur as u64 * ch.char_count as u64) / total_pages as u64) as usize;
+                    let through = ((cur as u64 + 1) * ch.char_count as u64) / total_pages as u64;
+                    (off, through)
                 }
-                ReaderLayoutMode::ContinuousScroll => 0,
+                ReaderLayoutMode::ContinuousScroll => (0, ch.char_count as u64),
             }
         };
-        rs::set_left_at(&open.id, spine, char_offset, None);
+
+        let ch_total = ch.char_count as u64;
+        let all_loaded = open.chapters.iter().all(|c| c.loaded);
+        let progress = if all_loaded {
+            let book_total = open.book_total_chars();
+            if book_total > 0 {
+                let chars_before = open.chars_before_chapter(ch_idx);
+                let through = (chars_before + ch_through_chars.min(ch_total)).min(book_total);
+                Some((through as f32 / book_total as f32).clamp(0.0, 1.0))
+            } else {
+                None
+            }
+        } else {
+            let existing_same = rs::left_at(&open.id).and_then(|p| {
+                (p.spine as usize == spine && p.offset as usize == char_offset)
+                    .then_some(p.progress)
+                    .flatten()
+            });
+            existing_same.or_else(|| {
+                let ch_frac = if ch_total > 0 {
+                    (ch_through_chars.min(ch_total) as f32 / ch_total as f32).clamp(0.0, 1.0)
+                } else {
+                    0.0
+                };
+                Some(
+                    ((ch_idx as f32 + ch_frac) / open.chapters.len().max(1) as f32).clamp(0.0, 1.0),
+                )
+            })
+        };
+
+        rs::set_left_at_progress(&open.id, spine, char_offset, None, progress);
         let _ = rs::save();
+    }
+
+    /// Compute and persist exact position-based progress for any saved places that
+    /// don't have a cached `progress` yet (e.g. places saved before this update or
+    /// synced from Android/Dropbox).
+    pub fn backfill_place_progress_async(&self, cx: &mut Context<Self>) {
+        let targets = self.store.missing_place_progress_targets();
+        if targets.is_empty() {
+            return;
+        }
+        cx.spawn(async move |this, cx| {
+            let computed = cx
+                .background_executor()
+                .spawn(async move {
+                    let mut out = Vec::with_capacity(targets.len());
+                    for (id, path, spine, offset) in targets {
+                        if let Some(frac) =
+                            crate::store::compute_place_progress_blocking(&path, spine, offset)
+                        {
+                            out.push((id, spine, offset, frac));
+                        }
+                    }
+                    out
+                })
+                .await;
+            if computed.is_empty() {
+                return;
+            }
+            let _ = this.update(cx, |app, cx| {
+                let mut any = false;
+                for (id, spine, offset, frac) in computed {
+                    if rs::update_place_progress(&id, spine, offset, frac) {
+                        any = true;
+                    }
+                }
+                if any {
+                    let _ = rs::save();
+                    app.store.refresh_reading_summary();
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
     }
 
     /// Debounced, background-thread `Ctrl+F` in-book search so typing never stalls the UI thread.
@@ -6687,6 +6849,8 @@ impl YeduApp {
                     && ob.id == book_id
                 {
                     ob.apply_hydrated_chapters(hydrated);
+                    app.save_reading_position();
+                    app.store.refresh_reading_summary();
                     cx.notify();
                 }
             });
@@ -7258,6 +7422,8 @@ impl YeduApp {
                     self.reader_timer.add_chars(ch_chars);
                 }
                 b.current_chapter = next;
+                b.current_page = 0;
+                b.pending_restore_offset = None;
                 need_imgs = Some(next);
                 self.reader_turn_epoch += 1;
                 self.active_lookup = None;
@@ -7265,17 +7431,23 @@ impl YeduApp {
                 if let Some(tr) = self.reader_translation.take() {
                     tr.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
                 }
-                if self.reader_peek_return.is_none() {
-                    let book_id = b.id.clone();
-                    rs::set_left_at(&book_id, next, 0, None);
-                    let _ = rs::save();
-                }
                 cx.notify();
             }
         }
         if let Some(ch) = need_imgs {
+            if self.reader_peek_return.is_none() {
+                self.save_reading_position();
+            }
             self.ensure_chapter_images_async(ch, cx);
         }
+    }
+
+    pub fn nested_list_scroll(&self, id: &'static str) -> gpui::UniformListScrollHandle {
+        self.nested_list_scrolls
+            .borrow_mut()
+            .entry(id)
+            .or_default()
+            .clone()
     }
 
     pub fn open_settings(&mut self, page: SettingsPage, cx: &mut Context<Self>) {
@@ -8013,7 +8185,7 @@ impl YeduApp {
                 .child(
                     div()
                         .id("win-min")
-                        .w(px(44.0))
+                        .w(th.sz(44.0))
                         .h(th.sz(44.0))
                         .flex()
                         .items_center()
@@ -8026,7 +8198,7 @@ impl YeduApp {
                 .child(
                     div()
                         .id("win-max")
-                        .w(px(44.0))
+                        .w(th.sz(44.0))
                         .h(th.sz(44.0))
                         .flex()
                         .items_center()
@@ -8044,7 +8216,7 @@ impl YeduApp {
                 .child(
                     div()
                         .id("win-close")
-                        .w(px(46.0))
+                        .w(th.sz(46.0))
                         .h(th.sz(44.0))
                         .flex()
                         .items_center()
@@ -8061,7 +8233,7 @@ impl YeduApp {
                 right = right.child(
                     div()
                         .id("win-min")
-                        .w(px(40.0))
+                        .w(th.sz(40.0))
                         .h(th.sz(44.0))
                         .flex()
                         .items_center()
@@ -8077,7 +8249,7 @@ impl YeduApp {
                 right = right.child(
                     div()
                         .id("win-max")
-                        .w(px(40.0))
+                        .w(th.sz(40.0))
                         .h(th.sz(44.0))
                         .flex()
                         .items_center()
@@ -8097,7 +8269,7 @@ impl YeduApp {
             right = right.child(
                 div()
                     .id("win-close")
-                    .w(px(44.0))
+                    .w(th.sz(44.0))
                     .h(th.sz(44.0))
                     .flex()
                     .items_center()
@@ -8123,9 +8295,9 @@ impl YeduApp {
 
         let (left_px, pop) = match menu {
             OpenMenu::AddBooks => (
-                316.0,
+                12.0 + 304.0 * th.ui_scale,
                 popover_surface(&th)
-                    .w(px(236.0))
+                    .min_w(th.sz(246.0))
                     .flex()
                     .flex_col()
                     .gap(px(2.0))
@@ -8203,7 +8375,7 @@ impl YeduApp {
                     (VocabPage::Matching, "Matching rules"),
                 ];
                 let mut col = popover_surface(&th)
-                    .w(px(230.0))
+                    .min_w(th.sz(240.0))
                     .flex()
                     .flex_col()
                     .gap(px(2.0));
@@ -8213,12 +8385,12 @@ impl YeduApp {
                             .on_click(cx.listener(move |this, _, _, cx| this.open_vocab(page, cx))),
                     );
                 }
-                (426.0, col)
+                (12.0 + 414.0 * th.ui_scale, col)
             }
             OpenMenu::Help => (
-                536.0,
+                12.0 + 524.0 * th.ui_scale,
                 popover_surface(&th)
-                    .w(px(220.0))
+                    .min_w(th.sz(230.0))
                     .flex()
                     .flex_col()
                     .gap(px(2.0))
@@ -8284,7 +8456,7 @@ impl YeduApp {
             div()
                 .id("dropdown-backdrop")
                 .absolute()
-                .top(px(44.0))
+                .top(th.sz(44.0))
                 .left_0()
                 .right_0()
                 .bottom_0()
@@ -8334,14 +8506,15 @@ impl YeduApp {
         let vp = window.viewport_size();
         let vp_w: f32 = vp.width.into();
         let vp_h: f32 = vp.height.into();
-        let menu_w = 228.0_f32;
-        let menu_h = 220.0_f32;
+        let menu_w = 228.0_f32 * th.ui_scale;
+        let menu_h = 220.0_f32 * th.ui_scale;
+        let min_top = 52.0_f32 * th.ui_scale;
         let left_px = f32::from(menu.position.x)
             .min((vp_w - menu_w - 14.0).max(14.0))
             .max(14.0);
         let top_px = (f32::from(menu.position.y) + 6.0)
-            .min((vp_h - menu_h - 14.0).max(52.0))
-            .max(52.0);
+            .min((vp_h - menu_h - 14.0).max(min_top))
+            .max(min_top);
 
         let id_ov = book_id.clone();
         let id_mark = book_id.clone();
@@ -8506,7 +8679,7 @@ impl YeduApp {
 
         div()
             .w_full()
-            .h(px(28.0))
+            .h(th.sz(28.0))
             .px(px(14.0))
             .bg(th.crust)
             .border_t_1()
@@ -8590,9 +8763,17 @@ impl YeduApp {
                     .when_some(
                         self.pending_book_undo
                             .as_ref()
-                            .filter(|(_, _, u)| Instant::now() < *u)
-                            .map(|(_, e, _)| e.title.clone()),
-                        |d, removed_title| {
+                            .filter(|(_, u)| Instant::now() < *u)
+                            .and_then(|(taken, _)| {
+                                if taken.len() == 1 {
+                                    Some(format!("Undo remove “{}”", taken[0].1.title))
+                                } else if !taken.is_empty() {
+                                    Some(format!("Undo remove {} books", taken.len()))
+                                } else {
+                                    None
+                                }
+                            }),
+                        |d, undo_label| {
                             d.child(
                                 div()
                                     .id("status-undo-book")
@@ -8608,7 +8789,7 @@ impl YeduApp {
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.undo_remove_book(cx);
                                     }))
-                                    .child(format!("Undo remove “{removed_title}”")),
+                                    .child(undo_label),
                             )
                         },
                     )

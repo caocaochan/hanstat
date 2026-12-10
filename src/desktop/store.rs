@@ -186,8 +186,17 @@ pub struct BookRow {
     pub read_chars: u64,
     pub finished: bool,
     pub marked_read: bool,
+    pub marked_read_at: Option<u64>,
     pub progress: f32,
     pub est_minutes_left: f64,
+}
+
+impl BookRow {
+    /// Whether this book is considered completed (either finished in the reader
+    /// or explicitly marked read).
+    pub fn is_completed(&self) -> bool {
+        self.finished || self.marked_read
+    }
 }
 
 /// One entry of the EPUB table of contents.
@@ -475,20 +484,23 @@ impl YeduStore {
         let left_out: HashSet<String> = plan_settings.left_out.iter().cloned().collect();
 
         let now = now_unix();
-        let (summary, book_stats_map) = rs::with(|st| {
+        let (summary, book_stats_map, places_map) = rs::with(|st| {
             let today = rs::day_of(now, &st.settings);
             let sum = st.summary(today);
-            (sum, st.books.clone())
+            (sum, st.books.clone(), st.places.clone())
         });
 
-        let marked_read_ids: HashSet<String> = known.read.iter().map(|r| r.id.clone()).collect();
+        let marked_read_map: HashMap<&str, u64> =
+            known.read.iter().map(|r| (r.id.as_str(), r.read)).collect();
         let mut books = Vec::new();
         for entry in history.entries.iter().chain(history.korean.iter()) {
             let bs = book_stats_map.get(&entry.id);
+            let place = places_map.get(&entry.id);
             books.push(build_book_row(
                 entry,
                 bs,
-                marked_read_ids.contains(&entry.id),
+                place,
+                marked_read_map.get(entry.id.as_str()).copied(),
                 &settings,
             ));
         }
@@ -531,36 +543,40 @@ impl YeduStore {
 
     pub fn refresh_reading_summary(&mut self) {
         let now = now_unix();
-        let (summary, book_stats_map) = rs::with(|st| {
+        let (summary, book_stats_map, places_map) = rs::with(|st| {
             let today = rs::day_of(now, &st.settings);
-            (st.summary(today), st.books.clone())
+            (st.summary(today), st.books.clone(), st.places.clone())
         });
         self.summary = summary;
         for row in &mut self.books {
             let bs = book_stats_map.get(&row.id);
+            let place = places_map.get(&row.id);
             let totals = bs.map(|b| b.totals()).unwrap_or_default();
             row.read_secs = totals.read_secs;
             row.read_chars = totals.read_chars;
-            row.last_read = bs.and_then(|b| b.sessions.last().map(|s| s.end).or(b.first_read));
+            row.last_read = bs
+                .and_then(|b| b.sessions.last().map(|s| s.end).or(b.first_read))
+                .max(place.map(|p| p.saved));
             row.finished = bs.is_some_and(|b| b.finished.is_some());
             let total_chars = bs
                 .map(|b| b.han_total)
                 .filter(|&n| n > 0)
                 .unwrap_or(row.han_total);
-            row.progress = if row.finished {
-                1.0
-            } else if total_chars > 0 && row.read_chars > 0 {
-                (row.read_chars as f32 / total_chars as f32).clamp(0.0, 0.99)
-            } else {
-                0.0
-            };
+            let completed = row.is_completed();
+            let counted_chars = totals.read_chars.saturating_add(totals.listen_chars);
+            row.progress = compute_book_progress(
+                completed,
+                place.and_then(|p| p.progress),
+                counted_chars,
+                total_chars,
+            );
             let cpm = if row.korean {
                 self.settings.ko_cpm.max(40.0) as f64
             } else {
                 self.settings.cpm.max(40.0) as f64
             };
             let rem_chars = (total_chars as f64 * (1.0 - row.progress as f64)).max(0.0);
-            row.est_minutes_left = rem_chars / cpm;
+            row.est_minutes_left = if completed { 0.0 } else { rem_chars / cpm };
         }
         self.day_books = collect_day_books();
         self.heatmap_days = build_heatmap(&self.summary, &self.day_books, 36);
@@ -571,13 +587,17 @@ impl YeduStore {
     pub fn rebuild_books_from_history(&mut self) {
         self.books_rev = self.books_rev.wrapping_add(1);
         let now = now_unix();
-        let (summary, book_stats_map) = rs::with(|st| {
+        let (summary, book_stats_map, places_map) = rs::with(|st| {
             let today = rs::day_of(now, &st.settings);
-            (st.summary(today), st.books.clone())
+            (st.summary(today), st.books.clone(), st.places.clone())
         });
         self.summary = summary;
-        let marked_read_ids: HashSet<String> =
-            self.known.read.iter().map(|r| r.id.clone()).collect();
+        let marked_read_map: HashMap<&str, u64> = self
+            .known
+            .read
+            .iter()
+            .map(|r| (r.id.as_str(), r.read))
+            .collect();
         let mut books = Vec::new();
         for entry in self
             .history
@@ -586,16 +606,52 @@ impl YeduStore {
             .chain(self.history.korean.iter())
         {
             let bs = book_stats_map.get(&entry.id);
+            let place = places_map.get(&entry.id);
             books.push(build_book_row(
                 entry,
                 bs,
-                marked_read_ids.contains(&entry.id),
+                place,
+                marked_read_map.get(entry.id.as_str()).copied(),
                 &self.settings,
             ));
         }
         self.books = books;
         self.day_books = collect_day_books();
         self.heatmap_days = build_heatmap(&self.summary, &self.day_books, 36);
+    }
+
+    /// Return `(book_id, file_path, spine, offset)` for books that have a saved
+    /// reader place without a cached book-progress fraction, prioritized by recency.
+    pub fn missing_place_progress_targets(&self) -> Vec<(String, PathBuf, u32, u64)> {
+        let places = rs::with(|st| st.places.clone());
+        let books_dir = hanstat::books::dir_in(&History::path());
+        let mut items: Vec<(u64, String, PathBuf, u32, u64)> = self
+            .books
+            .iter()
+            .filter_map(|row| {
+                let place = places.get(&row.id)?;
+                if place.progress.is_some() {
+                    return None;
+                }
+                let path =
+                    hanstat::books::stored(&books_dir, &row.id).unwrap_or_else(|| row.path.clone());
+                if !path.is_file() {
+                    return None;
+                }
+                Some((
+                    row.last_read.unwrap_or(place.saved),
+                    row.id.clone(),
+                    path,
+                    place.spine,
+                    place.offset,
+                ))
+            })
+            .collect();
+        items.sort_by_key(|a| std::cmp::Reverse(a.0));
+        items
+            .into_iter()
+            .map(|(_, id, path, spine, offset)| (id, path, spine, offset))
+            .collect()
     }
 
     /// Return book IDs that don't yet have a decoded cover in memory (prioritizing
@@ -740,8 +796,11 @@ impl YeduStore {
         let han_total = self.books[idx].han_total;
         let new_state = !self.books[idx].marked_read;
         self.books[idx].marked_read = new_state;
+        self.books_rev = self.books_rev.wrapping_add(1);
 
         if new_state {
+            let read_ts = now_unix();
+            self.books[idx].marked_read_at = Some(read_ts);
             let percent = self.plan_settings.read_percent;
             let min_count = self.plan_settings.read_min_count;
             let profile_path = hanstat::profile::path_in(&History::path(), id);
@@ -759,7 +818,7 @@ impl YeduStore {
                 id: id.to_owned(),
                 korean,
                 title: title.clone(),
-                read: now_unix(),
+                read: read_ts,
                 percent,
                 min_count,
                 words,
@@ -770,10 +829,12 @@ impl YeduStore {
                 han: han_total,
             });
         } else {
+            self.books[idx].marked_read_at = None;
             self.known.read.retain(|r| r.id != id);
         }
         let _ = self.known.save();
         self.known_words_total = estimate_known_total(&self.known);
+        self.refresh_reading_summary();
         Some((title, new_state))
     }
 
@@ -791,12 +852,92 @@ impl YeduStore {
     }
 }
 
+/// Compute a book's displayed reading progress (`0.0..=1.0`):
+/// 1. Completed (`finished` in reader or explicitly `marked_read`) -> `1.0`.
+/// 2. Saved reader position (`LeftAt.progress`) -> clamped to `0.0..=0.99`.
+/// 3. Fallback to cumulative read + read-aloud characters / total chars -> `0.0..=0.99`.
+pub fn compute_book_progress(
+    completed: bool,
+    place_progress: Option<f32>,
+    counted_chars: u64,
+    total_chars: u64,
+) -> f32 {
+    if completed {
+        return 1.0;
+    }
+    if let Some(p) = place_progress.filter(|v| v.is_finite()) {
+        return p.clamp(0.0, 0.99);
+    }
+    if total_chars > 0 && counted_chars > 0 {
+        (counted_chars as f32 / total_chars as f32).clamp(0.0, 0.99)
+    } else {
+        0.0
+    }
+}
+
+/// Compute exact book-position progress (`0.0..=1.0`) for a saved `(spine, offset)`
+/// place by counting chapter characters off the UI thread.
+pub fn compute_place_progress_blocking(path: &Path, spine: u32, offset: u64) -> Option<f32> {
+    let target_spine = spine as usize;
+    if let Ok(epub) = Epub::open(path, EncodingChoice::Auto, LanguageChoice::Auto) {
+        if epub.spine.is_empty() {
+            return None;
+        }
+        let mut sheets = SheetCache::default();
+        let mut total_chars: u64 = 0;
+        let mut chars_before: u64 = 0;
+        let mut target_chars: u64 = 0;
+        for (si, spine_path) in epub.spine.iter().enumerate() {
+            let len = tree::build(&epub, spine_path, &mut sheets).han_len as u64;
+            if si < target_spine {
+                chars_before += len;
+            } else if si == target_spine {
+                target_chars = len;
+            }
+            total_chars += len;
+        }
+        if total_chars > 0 {
+            let through = (chars_before + offset.min(target_chars)).min(total_chars);
+            return Some((through as f32 / total_chars as f32).clamp(0.0, 1.0));
+        }
+        return Some(
+            (target_spine.min(epub.spine.len()) as f32 / epub.spine.len() as f32).clamp(0.0, 1.0),
+        );
+    }
+
+    let book: Book = InputOptions::default().load(path, None).ok()?;
+    let mut total_chars: u64 = 0;
+    let mut chars_before: u64 = 0;
+    let mut target_chars: u64 = 0;
+    for (si, sec) in book.sections.iter().enumerate() {
+        let len: u64 = sec
+            .paragraphs
+            .iter()
+            .map(|p| crate::reader_state::count_counted_chars(p, book.korean))
+            .sum();
+        if si < target_spine {
+            chars_before += len;
+        } else if si == target_spine {
+            target_chars = len;
+        }
+        total_chars += len;
+    }
+    if total_chars > 0 {
+        let through = (chars_before + offset.min(target_chars)).min(total_chars);
+        Some((through as f32 / total_chars as f32).clamp(0.0, 1.0))
+    } else {
+        None
+    }
+}
+
 fn build_book_row(
     e: &Entry,
     bs: Option<&rs::BookStats>,
-    marked_read: bool,
+    place: Option<&rs::LeftAt>,
+    marked_read_at: Option<u64>,
     settings: &Settings,
 ) -> BookRow {
+    let marked_read = marked_read_at.is_some();
     let korean = e.stats.language.is_korean();
     let known = e.stats.known.as_ref();
     let known_pct = known.map(|k| k.running_words);
@@ -804,26 +945,29 @@ fn build_book_row(
     let totals = bs.map(|b| b.totals()).unwrap_or_default();
     let read_secs = totals.read_secs;
     let read_chars = totals.read_chars;
-    let last_read = bs.and_then(|b| b.sessions.last().map(|s| s.end).or(b.first_read));
+    let last_read = bs
+        .and_then(|b| b.sessions.last().map(|s| s.end).or(b.first_read))
+        .max(place.map(|p| p.saved));
     let finished = bs.is_some_and(|b| b.finished.is_some());
+    let completed = finished || marked_read;
     let total_chars = bs
         .map(|b| b.han_total)
         .filter(|&n| n > 0)
         .unwrap_or(e.stats.han_total);
-    let progress = if finished {
-        1.0
-    } else if total_chars > 0 && read_chars > 0 {
-        (read_chars as f32 / total_chars as f32).clamp(0.0, 0.99)
-    } else {
-        0.0
-    };
+    let counted_chars = totals.read_chars.saturating_add(totals.listen_chars);
+    let progress = compute_book_progress(
+        completed,
+        place.and_then(|p| p.progress),
+        counted_chars,
+        total_chars,
+    );
     let cpm = if korean {
         settings.ko_cpm.max(40.0) as f64
     } else {
         settings.cpm.max(40.0) as f64
     };
     let rem_chars = (total_chars as f64 * (1.0 - progress as f64)).max(0.0);
-    let est_minutes_left = rem_chars / cpm;
+    let est_minutes_left = if completed { 0.0 } else { rem_chars / cpm };
 
     BookRow {
         id: e.id.clone(),
@@ -848,6 +992,7 @@ fn build_book_row(
         read_chars,
         finished,
         marked_read,
+        marked_read_at,
         progress,
         est_minutes_left,
     }
@@ -1672,4 +1817,32 @@ pub fn greeting_and_date() -> (String, String) {
     };
     let date = now.strftime("%A, %-d %B %Y").to_string();
     (greet.to_owned(), date)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::compute_book_progress;
+
+    #[test]
+    fn book_progress_prefers_completed_then_place_then_read_and_listen_chars() {
+        // Completed (finished or marked_read) always gives 100%.
+        assert_eq!(compute_book_progress(true, Some(0.04), 8_000, 200_000), 1.0);
+        assert_eq!(compute_book_progress(true, None, 0, 200_000), 1.0);
+
+        // Saved place progress overrides cumulative read_chars (jumping ahead or re-reading).
+        assert_eq!(
+            compute_book_progress(false, Some(0.65), 8_000, 200_000),
+            0.65
+        );
+        assert_eq!(
+            compute_book_progress(false, Some(0.10), 500_000, 200_000),
+            0.10
+        );
+        // Unfinished place progress caps at 0.99.
+        assert_eq!(compute_book_progress(false, Some(1.0), 0, 200_000), 0.99);
+
+        // Without saved place progress, falls back to combined read + listen chars.
+        assert_eq!(compute_book_progress(false, None, 50_000, 200_000), 0.25);
+        assert_eq!(compute_book_progress(false, None, 0, 200_000), 0.0);
+    }
 }
