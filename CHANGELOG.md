@@ -1,5 +1,27 @@
 # Changelog
 
+## [2026.12.10.00] - 2026-12-10
+
+### Added
+
+- **Pixel-crisp mascot size slider.** **Settings › Appearance** now has a discrete `1×`–`5×` mascot size slider (default `2×`) using exact integer pixel-art replication on the physical pixel grid with zero smooth-scaling blur.
+- **Full Visual Novel mode parity on desktop.** Restored sentence and quoted-dialogue slicing (`1 | 2 | 3 | Para` and **Keep quoted dialogue**), all VN settings in the reader **Aa** popover (persisted in `reader.json`), click-to-advance on the card and stage backdrop, 2-stage typewriter reveal (`15–120 ch/s`) with advance caret, clickable ghost context lines (`0–2`), stage illustrations (**Centre** / **Bottom**) with **Hide card** (`H`), **Backlog** drawer (`L`) with click-to-jump and per-line voice replay, attached DuChinese blurred spoilers (`T`), scene break ornaments, CG image slides, dialogue accent bar, chapter progress hairline, VN-aware Read Aloud (**Speak each line & wait**, `R` replay, and continuous follow), end-of-book banner, and position preservation when switching layouts.
+- **Characters read over time graph restored.** **Library › Statistics › Reading activity** once again shows the full-width cumulative **Characters read over time** curve combining timed sessions and hand-dated marked-read books (`started`/`finished` dates spread evenly), with collision-avoidant `《Book》` callout labels, leader lines, dots at each book's halfway day, the packed bottom **Books** timeline span strip, bidirectional hover highlights, and click-to-open-book.
+- **Reading timer settings in the menus.** Added **Start counting reading time** (**When book opens** vs **Manually (P)**), **Pause timer after idle**, **New day starts at**, **Goal met celebration** (glow & sound), **Discard** session, and the `P` shortcut in both **Settings › Reading** and the in-reader **Statistics** popover.
+
+### Changed
+
+- **Redesigned mascot speech bubble.** Replaced the plain rectangular box with a vector comic speech bubble featuring a curved pointer tail seamlessly merged into the rounded outline, soft drop shadow, snug content-fitted width, reader-theme harmonisation, and viewport edge clamping / auto-flipping.
+
+### Fixed
+
+- **Settings cogwheel update badge.** The blue notification dot on the toolbar's Settings cogwheel now appears only when an update is actually available instead of unconditionally, and startup now checks for updates silently when auto-update is enabled.
+- **Release notes popup after updating.** Launching a newer version now compares against `update.json`'s `last_version` and automatically opens **What's New** filtered to the releases since your previous version.
+- **macOS Reader Back button overlap.** Added the macOS traffic-light left inset to the Reader top bar (and a draggable titlebar spacer) so the **Back** button is no longer hidden behind macOS window controls.
+- **Reading Path currently-reading pinning.** The Reading Path planner now loads word positions and saved reading progress, passes real book titles for series detection, pins started books to the top automatically, and displays a **Reading · X%** badge.
+- **Reading timer default on book open.** Opening a book now respects the saved `auto_start` preference (staying paused when set to **Manually (P)**) and no longer counts characters while paused.
+- **Home Recently read after resetting stats.** **Recently read** now shows only books with active reading stats and refreshes all in-memory book stats immediately after resetting reading statistics.
+
 ## [2026.12.09.06] - 2026-12-09
 
 ### Changed

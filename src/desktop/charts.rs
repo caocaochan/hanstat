@@ -986,3 +986,833 @@ pub fn stacked_bar(segments: &[(String, u64, Hsla)], th: &YeduTheme) -> Div {
         .child(bar)
         .child(legend)
 }
+
+/// One book entry annotated on the "Characters read over time" graph.
+#[derive(Clone, Debug)]
+pub struct RunningTotalBook {
+    pub id: String,
+    pub title: String,
+    pub label: String,
+    pub half_day: i32,
+    pub start_day: i32,
+    pub end_day: i32,
+    pub chars_in_period: u64,
+    pub hover_lines: Vec<String>,
+    pub clickable: bool,
+}
+
+/// Complete data for the cumulative "Characters read over time" chart.
+#[derive(Clone, Debug)]
+pub struct RunningTotalData {
+    pub first: i32,
+    pub end: i32,
+    pub steps: Vec<(i32, f64)>,
+    pub total: u64,
+    pub books: Vec<RunningTotalBook>,
+}
+
+/// Compact human-readable character count for Y-axis ticks (`950`, `1.2k`, `35k`, `1.4M`).
+fn fmt_compact_count(v: f64) -> String {
+    if v >= 999_500.0 {
+        let m = v / 1_000_000.0;
+        if m >= 10.0 {
+            format!("{m:.0}M")
+        } else {
+            format!("{m:.1}M")
+        }
+    } else if v >= 999.5 {
+        let k = v / 1_000.0;
+        if k >= 10.0 {
+            format!("{k:.0}k")
+        } else {
+            format!("{k:.1}k")
+        }
+    } else {
+        format!("{:.0}", v.max(0.0))
+    }
+}
+
+/// Compute clean, round Y-axis tick values up to `max_val`.
+fn nice_y_ticks(max_val: f64) -> (f64, Vec<f64>) {
+    if max_val <= 0.0 {
+        return (1.0, vec![0.0, 1.0]);
+    }
+    let raw_step = max_val / 4.0;
+    let mag = 10.0_f64.powf(raw_step.log10().floor());
+    let norm = raw_step / mag;
+    let step = if norm <= 1.0 {
+        1.0 * mag
+    } else if norm <= 2.0 {
+        2.0 * mag
+    } else if norm <= 2.5 {
+        2.5 * mag
+    } else if norm <= 5.0 {
+        5.0 * mag
+    } else {
+        10.0 * mag
+    };
+    let top = (max_val / step).ceil() * step;
+    let mut ticks = Vec::new();
+    let mut v = 0.0;
+    while v <= top + step * 0.01 {
+        ticks.push(v);
+        v += step;
+    }
+    (top.max(max_val), ticks)
+}
+
+/// Evaluate the cumulative stepped/ramped curve at fractional day `x`.
+fn eval_cumulative(steps: &[(i32, f64)], x: f64) -> f64 {
+    let mut acc = 0.0;
+    for &(d, v) in steps {
+        let df = d as f64;
+        if x <= df {
+            return acc;
+        }
+        if x < df + 1.0 {
+            return acc + v * (x - df);
+        }
+        acc += v;
+    }
+    acc
+}
+
+/// Adaptive date tick labels along `first..end`.
+fn running_x_ticks(first: i32, end: i32) -> Vec<(f32, String)> {
+    const MONTHS: [&str; 12] = [
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    ];
+    let span = (end - first).max(1);
+    let mut ticks = Vec::new();
+
+    if span <= 45 {
+        let step = if span <= 10 {
+            2
+        } else if span <= 21 {
+            3
+        } else {
+            7
+        };
+        let mut d = first;
+        while d < end {
+            let (_, m, dom) = hanstat::reading_stats::civil(d as i64);
+            let lbl = format!("{dom} {}", MONTHS[(m - 1).clamp(0, 11) as usize]);
+            ticks.push(((d - first) as f32 / span as f32, lbl));
+            d += step;
+        }
+    } else {
+        let (sy, sm, _) = hanstat::reading_stats::civil(first as i64);
+        let (ey, em, _) = hanstat::reading_stats::civil((end - 1) as i64);
+        let sy = sy as i32;
+        let sm = sm as i32;
+        let ey = ey as i32;
+        let em = em as i32;
+        let total_months = ((ey - sy) * 12 + (em - sm)).max(1);
+        let month_step = if total_months <= 8 {
+            1
+        } else if total_months <= 18 {
+            2
+        } else if total_months <= 32 {
+            3
+        } else if total_months <= 60 {
+            6
+        } else {
+            12
+        };
+
+        let mut y = sy;
+        let mut m = sm;
+        let mut prev_year = None;
+        loop {
+            let d = civil_to_day(y, m, 1);
+            if d >= end {
+                break;
+            }
+            if d >= first {
+                let lbl = if month_step >= 12 {
+                    format!("{y}")
+                } else if prev_year != Some(y) || m == 1 {
+                    format!("{} {y}", MONTHS[(m - 1).clamp(0, 11) as usize])
+                } else {
+                    MONTHS[(m - 1).clamp(0, 11) as usize].to_owned()
+                };
+                prev_year = Some(y);
+                ticks.push(((d - first) as f32 / span as f32, lbl));
+            }
+            let total_m = (y * 12 + (m - 1)) + month_step;
+            y = total_m.div_euclid(12);
+            m = total_m.rem_euclid(12) + 1;
+        }
+    }
+
+    if ticks.is_empty() {
+        ticks.push((0.0, hanstat::reading_stats::date(first)));
+    }
+    ticks
+}
+
+fn civil_to_day(y: i32, m: i32, d: i32) -> i32 {
+    let y = y as i64 - if m <= 2 { 1 } else { 0 };
+    let era = if y >= 0 { y } else { y - 399 } / 400;
+    let yoe = (y - era * 400) as u64;
+    let mp = if m > 2 { m - 3 } else { m + 9 } as u64;
+    let doy = (153 * mp + 2) / 5 + d as u64 - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    (era * 146_097 + doe as i64 - 719_468) as i32
+}
+
+/// Pack book spans `start_day..=end_day` into up to 6 non-overlapping rows for the
+/// bottom "Books" timeline strip (matching pre-GPUI `charts::span_rows`).
+fn pack_span_rows(books: &[RunningTotalBook]) -> Vec<Vec<usize>> {
+    let mut order: Vec<usize> = (0..books.len()).collect();
+    order.sort_by_key(|&i| (books[i].start_day, books[i].end_day));
+    let mut rows: Vec<Vec<usize>> = Vec::new();
+    let mut row_ends: Vec<i32> = Vec::new();
+
+    for idx in order {
+        let s = books[idx].start_day;
+        let e = books[idx].end_day;
+        // Allow 1-day touch when one book starts on the day the previous finished.
+        if let Some(r) = row_ends.iter().position(|&end| s >= end) {
+            rows[r].push(idx);
+            row_ends[r] = e;
+        } else if rows.len() < 6 {
+            rows.push(vec![idx]);
+            row_ends.push(e);
+        } else {
+            // Overflow into the row with the earliest end day.
+            if let Some((r, _)) = row_ends.iter().enumerate().min_by_key(|&(_, &end)| end) {
+                rows[r].push(idx);
+                row_ends[r] = row_ends[r].max(e);
+            }
+        }
+    }
+    rows
+}
+
+/// Full-width "Characters read over time" graph ported from pre-GPUI `charts::running_total`:
+/// - Cumulative stepped/ramped mauve curve with translucent fill
+/// - Nice Y-axis character ticks & adaptive X-axis date ticks
+/// - Collision-avoidant `《Book》` callouts with leader lines & dots at each book's halfway day
+/// - Packed bottom "Books" horizontal span timeline strip (all books with start/end dates)
+/// - Bidirectional hover highlight (dot ↔ label ↔ timeline bar) & click-to-open-book
+pub fn running_total_chart(
+    data: RunningTotalData,
+    hovered_book: Option<usize>,
+    th: &YeduTheme,
+    cx: &mut Context<crate::app::YeduApp>,
+) -> Div {
+    let plot_h = 286.0_f32;
+    let pad_l = 50.0_f32;
+    let pad_r = 16.0_f32;
+    let pad_t = 16.0_f32;
+    let pad_b = 26.0_f32;
+    let inner_h = plot_h - pad_t - pad_b;
+
+    let span = (data.end - data.first).max(1) as f64;
+    let (y_top, y_ticks) = nice_y_ticks(data.total as f64);
+    let x_ticks = running_x_ticks(data.first, data.end);
+    let span_rows = pack_span_rows(&data.books);
+
+    // Precompute each book's normalized dot position `(nx, ny)` on the curve.
+    let dot_coords: Vec<(f32, f32)> = data
+        .books
+        .iter()
+        .map(|b| {
+            let x_day = (b.half_day as f64 + 0.5).clamp(data.first as f64, data.end as f64);
+            let y_val = eval_cumulative(&data.steps, x_day);
+            let nx = ((x_day - data.first as f64) / span).clamp(0.0, 1.0) as f32;
+            let ny = (y_val / y_top.max(1.0)).clamp(0.0, 1.0) as f32;
+            (nx, ny)
+        })
+        .collect();
+
+    // Collision-avoidant callout placement (in normalized X + pixel Y relative to plot inner area).
+    // Reference plot width = 880px for collision spacing; labels use relative X + clamped left.
+    let ref_w = 880.0_f32;
+    #[derive(Clone)]
+    struct PlacedLabel {
+        book_idx: usize,
+        dot_nx: f32,
+        dot_y: f32,
+        lbl_x_frac: f32,
+        lbl_y: f32,
+        est_w: f32,
+    }
+    let mut placed: Vec<PlacedLabel> = Vec::new();
+    let mut boxes: Vec<(f32, f32, f32, f32)> = Vec::new(); // (x0, y0, x1, y1) in ref space
+
+    // Reserve dot vicinities so labels don't cover dots.
+    let dot_pts_ref: Vec<(f32, f32)> = dot_coords
+        .iter()
+        .map(|&(nx, ny)| (nx * ref_w, (1.0 - ny) * inner_h))
+        .collect();
+
+    for (bi, book) in data.books.iter().enumerate() {
+        if placed.len() >= 18 {
+            break;
+        }
+        let (dot_nx, dot_ny) = dot_coords[bi];
+        let dx = dot_nx * ref_w;
+        let dy = (1.0 - dot_ny) * inner_h;
+
+        let est_w: f32 = book
+            .label
+            .chars()
+            .map(|c| if c.is_ascii() { 6.6 } else { 11.4 })
+            .sum::<f32>()
+            .clamp(36.0, 170.0)
+            + 10.0;
+        let lbl_h = 18.0_f32;
+
+        let mut chosen: Option<(f32, f32)> = None;
+        let dirs = if bi % 2 == 0 {
+            [-1.0_f32, 1.0_f32]
+        } else {
+            [1.0_f32, -1.0_f32]
+        };
+        'search: for dist in [22.0_f32, 38.0, 56.0, 76.0, 100.0, 128.0] {
+            for &dir in &dirs {
+                let cy = dy + dir * dist;
+                let y0 = cy - lbl_h * 0.5;
+                let y1 = cy + lbl_h * 0.5;
+                if y0 < 2.0 || y1 > inner_h - 4.0 {
+                    continue;
+                }
+                for slide in [0.5_f32, 0.15, 0.85] {
+                    let x0 = (dx - est_w * slide).clamp(4.0, (ref_w - est_w - 4.0).max(4.0));
+                    let x1 = x0 + est_w;
+                    // Check overlap with existing label boxes
+                    let hits_box = boxes.iter().any(|&(bx0, by0, bx1, by1)| {
+                        x0 < bx1 + 6.0 && x1 + 6.0 > bx0 && y0 < by1 + 4.0 && y1 + 4.0 > by0
+                    });
+                    if hits_box {
+                        continue;
+                    }
+                    // Check overlap with curve dots
+                    let hits_dot = dot_pts_ref.iter().any(|&(px_d, py_d)| {
+                        px_d >= x0 - 6.0 && px_d <= x1 + 6.0 && py_d >= y0 - 6.0 && py_d <= y1 + 6.0
+                    });
+                    if hits_dot {
+                        continue;
+                    }
+                    chosen = Some((x0, y0));
+                    boxes.push((x0, y0, x1, y1));
+                    break 'search;
+                }
+            }
+        }
+
+        if let Some((x0, y0)) = chosen {
+            placed.push(PlacedLabel {
+                book_idx: bi,
+                dot_nx,
+                dot_y: dy,
+                lbl_x_frac: (x0 / ref_w).clamp(0.0, 0.88),
+                lbl_y: y0,
+                est_w,
+            });
+        }
+    }
+
+    // Prepare canvas closure data
+    let steps_cv = data.steps.clone();
+    let first_cv = data.first;
+    let end_cv = data.end;
+    let y_ticks_cv = y_ticks.clone();
+    let dot_coords_cv = dot_coords.clone();
+    let leader_lines: Vec<(f32, f32, f32, f32, usize)> = placed
+        .iter()
+        .map(|pl| {
+            let anchor_nx = (pl.lbl_x_frac + (pl.est_w * 0.5) / ref_w).clamp(0.0, 1.0);
+            let anchor_y = if pl.lbl_y < pl.dot_y {
+                pl.lbl_y + 16.0
+            } else {
+                pl.lbl_y + 2.0
+            };
+            (pl.dot_nx, pl.dot_y, anchor_nx, anchor_y, pl.book_idx)
+        })
+        .collect();
+
+    let grid_c = with_alpha(th.surface1, 0.55);
+    let fill_c = with_alpha(th.mauve, if th.dark { 0.14 } else { 0.11 });
+    let line_c = th.mauve;
+    let dot_c = th.mauve;
+    let dot_hi = th.text;
+    let leader_c = with_alpha(th.muted, 0.48);
+    let leader_hi = with_alpha(th.mauve, 0.85);
+
+    let plot_canvas = canvas(
+        move |bounds, _, _| bounds,
+        move |bounds: Bounds<Pixels>, _, window: &mut Window, _| {
+            let ox: f32 = bounds.origin.x.into();
+            let oy: f32 = bounds.origin.y.into();
+            let pw: f32 = bounds.size.width.into();
+            let ph: f32 = bounds.size.height.into();
+            if pw <= 4.0 || ph <= 4.0 {
+                return;
+            }
+
+            // Horizontal gridlines at nice Y ticks
+            for &yt in &y_ticks_cv {
+                let ny = (yt / y_top.max(1.0)).clamp(0.0, 1.0) as f32;
+                let y = oy + (1.0 - ny) * ph;
+                window.paint_quad(fill(
+                    Bounds::new(point(px(ox), px(y)), size(px(pw), px(1.0))),
+                    grid_c,
+                ));
+            }
+
+            // Stepped/ramped cumulative curve points
+            let mut curve_pts: Vec<Point<Pixels>> = Vec::with_capacity(steps_cv.len() * 2 + 2);
+            let mut acc = 0.0_f64;
+            let to_pt = |day_f: f64, val: f64| -> Point<Pixels> {
+                let nx = ((day_f - first_cv as f64) / span).clamp(0.0, 1.0) as f32;
+                let ny = (val / y_top.max(1.0)).clamp(0.0, 1.0) as f32;
+                point(px(ox + nx * pw), px(oy + (1.0 - ny) * ph))
+            };
+            curve_pts.push(to_pt(first_cv as f64, 0.0));
+            for &(d, v) in &steps_cv {
+                let df = d as f64;
+                curve_pts.push(to_pt(df, acc));
+                acc += v;
+                curve_pts.push(to_pt((df + 1.0).min(end_cv as f64), acc));
+            }
+            curve_pts.push(to_pt(end_cv as f64, acc));
+
+            // Translucent fill beneath the curve
+            if curve_pts.len() >= 2 {
+                let base_y = px(oy + ph);
+                let mut area = PathBuilder::fill();
+                area.move_to(point(curve_pts[0].x, base_y));
+                for &pt in &curve_pts {
+                    area.line_to(pt);
+                }
+                area.line_to(point(curve_pts[curve_pts.len() - 1].x, base_y));
+                area.close();
+                if let Ok(path) = area.build() {
+                    window.paint_path(path, fill_c);
+                }
+
+                // Crisp mauve stroke
+                let mut stroke = PathBuilder::stroke(px(2.4));
+                for (i, &pt) in curve_pts.iter().enumerate() {
+                    if i == 0 {
+                        stroke.move_to(pt);
+                    } else {
+                        stroke.line_to(pt);
+                    }
+                }
+                if let Ok(path) = stroke.build() {
+                    window.paint_path(path, line_c);
+                }
+            }
+
+            // Leader lines from book dots to placed labels
+            for &(dnx, dy, lnx, ly, bi) in &leader_lines {
+                let is_hi = hovered_book == Some(bi);
+                let mut pb = PathBuilder::stroke(px(if is_hi { 1.5 } else { 1.0 }));
+                pb.move_to(point(px(ox + dnx * pw), px(oy + dy)));
+                pb.line_to(point(px(ox + lnx * pw), px(oy + ly)));
+                if let Ok(path) = pb.build() {
+                    window.paint_path(path, if is_hi { leader_hi } else { leader_c });
+                }
+            }
+
+            // Book dots along the curve (non-hovered first, hovered on top)
+            for (bi, &(nx, ny)) in dot_coords_cv.iter().enumerate() {
+                if hovered_book == Some(bi) {
+                    continue;
+                }
+                let cx_d = ox + nx * pw;
+                let cy_d = oy + (1.0 - ny) * ph;
+                let r = 3.5_f32;
+                window.paint_quad(
+                    fill(
+                        Bounds::new(
+                            point(px(cx_d - r), px(cy_d - r)),
+                            size(px(r * 2.0), px(r * 2.0)),
+                        ),
+                        dot_c,
+                    )
+                    .corner_radii(px(r)),
+                );
+            }
+            if let Some(hi) = hovered_book
+                && let Some(&(nx, ny)) = dot_coords_cv.get(hi)
+            {
+                let cx_d = ox + nx * pw;
+                let cy_d = oy + (1.0 - ny) * ph;
+                let ro = 6.5_f32;
+                window.paint_quad(
+                    fill(
+                        Bounds::new(
+                            point(px(cx_d - ro), px(cy_d - ro)),
+                            size(px(ro * 2.0), px(ro * 2.0)),
+                        ),
+                        dot_hi,
+                    )
+                    .corner_radii(px(ro)),
+                );
+                let ri = 4.5_f32;
+                window.paint_quad(
+                    fill(
+                        Bounds::new(
+                            point(px(cx_d - ri), px(cy_d - ri)),
+                            size(px(ri * 2.0), px(ri * 2.0)),
+                        ),
+                        dot_c,
+                    )
+                    .corner_radii(px(ri)),
+                );
+            }
+        },
+    )
+    .size_full();
+
+    // Inner plot area with interactive overlays (book callout labels + dot hover targets)
+    let mut plot_inner = div().relative().w_full().h(px(inner_h)).child(plot_canvas);
+
+    // Interactive invisible hit targets on every book dot (so even unlabelled dots show tooltips)
+    for (bi, book) in data.books.iter().enumerate() {
+        let (nx, ny) = dot_coords[bi];
+        let bid = book.id.clone();
+        let clickable = book.clickable;
+        let tip_hint = clickable.then(|| "Click to open book overview".to_owned());
+        plot_inner = plot_inner.child(
+            div()
+                .id(("rt-dot", bi))
+                .absolute()
+                .left(gpui::relative(nx))
+                .top(px((1.0 - ny) * inner_h - 8.0))
+                .ml(px(-8.0))
+                .w(px(16.0))
+                .h(px(16.0))
+                .when(clickable, |d| d.cursor(CursorStyle::PointingHand))
+                .tooltip(rich_tip(
+                    book.title.clone(),
+                    book.hover_lines.clone(),
+                    tip_hint,
+                    th.dark,
+                ))
+                .on_hover(cx.listener(move |this, hovering: &bool, _, cx| {
+                    if *hovering {
+                        this.chart_hovered_running_book = Some(bi);
+                    } else if this.chart_hovered_running_book == Some(bi) {
+                        this.chart_hovered_running_book = None;
+                    }
+                    cx.notify();
+                }))
+                .when(clickable, |d| {
+                    d.on_click(cx.listener(move |this, _, _, cx| {
+                        this.open_book_in_analysis(&bid, cx);
+                    }))
+                }),
+        );
+    }
+
+    // Placed book callout labels (`《Title》`)
+    for pl in &placed {
+        let bi = pl.book_idx;
+        let book = &data.books[bi];
+        let is_hi = hovered_book == Some(bi);
+        let bid = book.id.clone();
+        let clickable = book.clickable;
+        let tip_hint = clickable.then(|| "Click to open book overview".to_owned());
+        plot_inner = plot_inner.child(
+            div()
+                .id(("rt-lbl", bi))
+                .absolute()
+                .left(gpui::relative(pl.lbl_x_frac))
+                .top(px(pl.lbl_y))
+                .px(px(4.0))
+                .py(px(1.0))
+                .rounded(px(4.0))
+                .bg(if is_hi {
+                    with_alpha(th.mauve, 0.18)
+                } else {
+                    with_alpha(th.base, 0.72)
+                })
+                .when(clickable, |d| d.cursor(CursorStyle::PointingHand))
+                .text_size(px(11.0))
+                .font_weight(if is_hi {
+                    FontWeight::SEMIBOLD
+                } else {
+                    FontWeight::MEDIUM
+                })
+                .text_color(if is_hi { th.mauve_ink } else { th.subtext1 })
+                .tooltip(rich_tip(
+                    book.title.clone(),
+                    book.hover_lines.clone(),
+                    tip_hint,
+                    th.dark,
+                ))
+                .on_hover(cx.listener(move |this, hovering: &bool, _, cx| {
+                    if *hovering {
+                        this.chart_hovered_running_book = Some(bi);
+                    } else if this.chart_hovered_running_book == Some(bi) {
+                        this.chart_hovered_running_book = None;
+                    }
+                    cx.notify();
+                }))
+                .when(clickable, |d| {
+                    d.on_click(cx.listener(move |this, _, _, cx| {
+                        this.open_book_in_analysis(&bid, cx);
+                    }))
+                })
+                .child(book.label.clone()),
+        );
+    }
+
+    // Y-axis tick labels gutter on the left
+    let mut y_gutter = div().relative().w(px(pad_l)).flex_none().h(px(inner_h));
+    for &yt in &y_ticks {
+        let ny = (yt / y_top.max(1.0)).clamp(0.0, 1.0) as f32;
+        let top_y = ((1.0 - ny) * inner_h - 6.0).clamp(-2.0, inner_h - 12.0);
+        y_gutter = y_gutter.child(
+            div()
+                .absolute()
+                .right(px(8.0))
+                .top(px(top_y))
+                .text_size(px(10.0))
+                .text_color(th.muted)
+                .child(fmt_compact_count(yt)),
+        );
+    }
+
+    // X-axis date ticks strip
+    let mut x_axis = div()
+        .relative()
+        .w_full()
+        .h(px(pad_b))
+        .pl(px(pad_l))
+        .pr(px(pad_r));
+    let mut x_axis_inner = div().relative().w_full().h_full();
+    for (fx, lbl) in x_ticks {
+        x_axis_inner = x_axis_inner.child(
+            div()
+                .absolute()
+                .left(gpui::relative(fx.clamp(0.0, 0.92)))
+                .top(px(5.0))
+                .text_size(px(10.5))
+                .text_color(th.muted)
+                .child(lbl),
+        );
+    }
+    x_axis = x_axis.child(x_axis_inner);
+
+    let mut root = div()
+        .w_full()
+        .flex()
+        .flex_col()
+        .pt(px(pad_t))
+        .child(
+            div()
+                .w_full()
+                .pr(px(pad_r))
+                .flex()
+                .items_start()
+                .child(y_gutter)
+                .child(div().flex_1().min_w_0().child(plot_inner)),
+        )
+        .child(x_axis);
+
+    // Bottom "Books" timeline span strip (every book's start..=end date range!)
+    if !span_rows.is_empty() {
+        let mut strip_rows = div().flex_1().min_w_0().flex().flex_col().gap(px(4.0));
+        for (ri, row_books) in span_rows.iter().enumerate() {
+            let mut track = div()
+                .relative()
+                .w_full()
+                .h(px(10.0))
+                .rounded(px(3.0))
+                .bg(with_alpha(th.surface0, 0.35));
+            for (ci, &bi) in row_books.iter().enumerate() {
+                let book = &data.books[bi];
+                let x0 = ((book.start_day - data.first) as f64 / span).clamp(0.0, 1.0) as f32;
+                let x1 = (((book.end_day + 1) - data.first) as f64 / span).clamp(0.0, 1.0) as f32;
+                let wf = (x1 - x0).max(0.008);
+                let is_hi = hovered_book == Some(bi);
+                let shade = if is_hi {
+                    th.mauve
+                } else if (ri + ci).is_multiple_of(2) {
+                    with_alpha(th.mauve, 0.82)
+                } else {
+                    with_alpha(th.mauve, 0.46)
+                };
+                let bid = book.id.clone();
+                let clickable = book.clickable;
+                let tip_hint = clickable.then(|| "Click to open book overview".to_owned());
+
+                track = track.child(
+                    div()
+                        .id(("rt-span", bi))
+                        .absolute()
+                        .left(gpui::relative(x0))
+                        .top_0()
+                        .w(gpui::relative(wf))
+                        .min_w(px(5.0))
+                        .h(px(10.0))
+                        .rounded(px(3.0))
+                        .bg(shade)
+                        .when(is_hi, |d| d.border_1().border_color(th.text))
+                        .when(clickable, |d| d.cursor(CursorStyle::PointingHand))
+                        .tooltip(rich_tip(
+                            book.title.clone(),
+                            book.hover_lines.clone(),
+                            tip_hint,
+                            th.dark,
+                        ))
+                        .on_hover(cx.listener(move |this, hovering: &bool, _, cx| {
+                            if *hovering {
+                                this.chart_hovered_running_book = Some(bi);
+                            } else if this.chart_hovered_running_book == Some(bi) {
+                                this.chart_hovered_running_book = None;
+                            }
+                            cx.notify();
+                        }))
+                        .when(clickable, |d| {
+                            d.on_click(cx.listener(move |this, _, _, cx| {
+                                this.open_book_in_analysis(&bid, cx);
+                            }))
+                        }),
+                );
+            }
+            strip_rows = strip_rows.child(track);
+        }
+
+        root = root.child(
+            div()
+                .w_full()
+                .pt(px(6.0))
+                .pr(px(pad_r))
+                .border_t_1()
+                .border_color(with_alpha(th.hairline, 0.7))
+                .flex()
+                .items_start()
+                .child(
+                    div()
+                        .w(px(pad_l))
+                        .flex_none()
+                        .pr(px(8.0))
+                        .text_right()
+                        .text_size(px(10.5))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(th.muted)
+                        .child("Books"),
+                )
+                .child(strip_rows),
+        );
+    }
+
+    root
+}
+
+/// Clean reading-speed trend chart (in chars/min, without comprehension % guide lines).
+pub fn speed_trend_chart(
+    points: Vec<(f32, f32)>,
+    max_cpm: f64,
+    height_px: f32,
+    line_color: Hsla,
+    th: &YeduTheme,
+) -> Div {
+    let grid_c = with_alpha(th.surface1, 0.55);
+    let fill_c = with_alpha(line_color, if th.dark { 0.16 } else { 0.12 });
+    let top_lbl = format!("{:.0}", max_cpm.round());
+    let mid_lbl = format!("{:.0}", (max_cpm * 0.5).round());
+
+    div()
+        .relative()
+        .w_full()
+        .h(px(height_px))
+        .child(
+            canvas(
+                move |bounds, _, _| bounds,
+                move |bounds: Bounds<Pixels>, _, window: &mut Window, _| {
+                    let ox: f32 = bounds.origin.x.into();
+                    let oy: f32 = bounds.origin.y.into();
+                    let w: f32 = bounds.size.width.into();
+                    let h: f32 = bounds.size.height.into();
+                    let pad_l = 42.0;
+                    let pad_r = 12.0;
+                    let pad_t = 12.0;
+                    let pad_b = 18.0;
+                    let pw = (w - pad_l - pad_r).max(10.0);
+                    let ph = (h - pad_t - pad_b).max(10.0);
+
+                    for pct in [0.0_f32, 0.5, 1.0] {
+                        let y = oy + pad_t + ph * (1.0 - pct);
+                        window.paint_quad(fill(
+                            Bounds::new(point(px(ox + pad_l), px(y)), size(px(pw), px(1.0))),
+                            grid_c,
+                        ));
+                    }
+
+                    if points.len() < 2 {
+                        return;
+                    }
+                    let screen_pts: Vec<Point<Pixels>> = points
+                        .iter()
+                        .map(|&(nx, ny)| {
+                            point(
+                                px(ox + pad_l + nx.clamp(0.0, 1.0) * pw),
+                                px(oy + pad_t + (1.0 - ny.clamp(0.0, 1.0)) * ph),
+                            )
+                        })
+                        .collect();
+
+                    let mut area = PathBuilder::fill();
+                    let base_y = px(oy + pad_t + ph);
+                    area.move_to(point(screen_pts[0].x, base_y));
+                    for &pt in &screen_pts {
+                        area.line_to(pt);
+                    }
+                    area.line_to(point(screen_pts[screen_pts.len() - 1].x, base_y));
+                    area.close();
+                    if let Ok(path) = area.build() {
+                        window.paint_path(path, fill_c);
+                    }
+
+                    let mut stroke = PathBuilder::stroke(px(2.2));
+                    for (i, &pt) in screen_pts.iter().enumerate() {
+                        if i == 0 {
+                            stroke.move_to(pt);
+                        } else {
+                            stroke.line_to(pt);
+                        }
+                    }
+                    if let Ok(path) = stroke.build() {
+                        window.paint_path(path, line_color);
+                    }
+                },
+            )
+            .size_full(),
+        )
+        .child(
+            div()
+                .absolute()
+                .top(px(6.0))
+                .left(px(4.0))
+                .text_size(px(10.0))
+                .text_color(th.muted)
+                .child(top_lbl),
+        )
+        .child(
+            div()
+                .absolute()
+                .top(px(height_px * 0.45))
+                .left(px(4.0))
+                .text_size(px(10.0))
+                .text_color(th.muted)
+                .child(mid_lbl),
+        )
+        .child(
+            div()
+                .absolute()
+                .bottom(px(14.0))
+                .left(px(8.0))
+                .text_size(px(10.0))
+                .text_color(th.muted)
+                .child("0"),
+        )
+}

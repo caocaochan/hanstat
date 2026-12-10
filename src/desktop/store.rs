@@ -300,10 +300,37 @@ impl YeduStore {
 
     pub fn refresh_reading_summary(&mut self) {
         let now = now_unix();
-        self.summary = rs::with(|st| {
+        let (summary, book_stats_map) = rs::with(|st| {
             let today = rs::day_of(now, &st.settings);
-            st.summary(today)
+            (st.summary(today), st.books.clone())
         });
+        self.summary = summary;
+        for row in &mut self.books {
+            let bs = book_stats_map.get(&row.id);
+            let totals = bs.map(|b| b.totals()).unwrap_or_default();
+            row.read_secs = totals.read_secs;
+            row.read_chars = totals.read_chars;
+            row.last_read = bs.and_then(|b| b.sessions.last().map(|s| s.end).or(b.first_read));
+            row.finished = bs.is_some_and(|b| b.finished.is_some());
+            let total_chars = bs
+                .map(|b| b.han_total)
+                .filter(|&n| n > 0)
+                .unwrap_or(row.han_total);
+            row.progress = if row.finished {
+                1.0
+            } else if total_chars > 0 && row.read_chars > 0 {
+                (row.read_chars as f32 / total_chars as f32).clamp(0.0, 0.99)
+            } else {
+                0.0
+            };
+            let cpm = if row.korean {
+                self.settings.ko_cpm.max(40.0) as f64
+            } else {
+                self.settings.cpm.max(40.0) as f64
+            };
+            let rem_chars = (total_chars as f64 * (1.0 - row.progress as f64)).max(0.0);
+            row.est_minutes_left = rem_chars / cpm;
+        }
         self.day_books = collect_day_books();
         self.heatmap_days = build_heatmap(&self.summary, &self.day_books, 36);
     }
@@ -319,14 +346,17 @@ impl YeduStore {
             .or_else(|| self.books.first())
     }
 
-    /// Up to 8 recently read books (excluding the hero book and hidden_recent).
+    /// Up to 8 recently read books (excluding the hero book, hidden_recent,
+    /// and any books without reading stats / whose stats were reset).
     pub fn recent_books(&self) -> Vec<&BookRow> {
         let hidden = rs::with(|st| st.hidden_recent.clone());
         let hero_id = self.hero_book().map(|b| b.id.as_str());
         let mut list: Vec<&BookRow> = self
             .books
             .iter()
-            .filter(|b| Some(b.id.as_str()) != hero_id && !hidden.contains(&b.id))
+            .filter(|b| {
+                b.last_read.is_some() && Some(b.id.as_str()) != hero_id && !hidden.contains(&b.id)
+            })
             .collect();
         list.sort_by(|a, b| {
             b.last_read

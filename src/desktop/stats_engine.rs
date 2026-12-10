@@ -78,6 +78,8 @@ pub struct PlanStepRow {
     pub lookups: u64,
     pub gained: usize,
     pub offset: f64,
+    pub from: Option<f64>,
+    pub learned_so_far: usize,
 }
 
 /// Result of running the real `hanstat::plan` optimizer.
@@ -372,14 +374,23 @@ pub fn compute_library_stats_and_plan(
     }
 
     // 2. Real Reading Path optimizer (`hanstat::plan`)
-    let mut plan_books_input: Vec<(String, Profile)> = Vec::new();
+    let mut plan_books_input: Vec<(String, Profile, Option<profile::Positions>)> = Vec::new();
     let mut plan_id_title: Vec<(String, String)> = Vec::new();
+    let mut read_meetings: Vec<Vec<(String, u32)>> = Vec::new();
+    let mut entry_by_id: HashMap<String, Entry> = HashMap::new();
     for (entry, prof) in loaded_profiles {
-        if marked_read.contains(&entry.id) || left_out.contains(&entry.id) {
+        if marked_read.contains(&entry.id) {
+            read_meetings.push(prof.words);
             continue;
         }
+        if left_out.contains(&entry.id) {
+            continue;
+        }
+        let pos_path = profile::positions_path_in(&hist_path, &entry.id);
+        let pos = profile::Positions::load(&pos_path, prof.digest(), prof.words.len());
         plan_id_title.push((entry.id.clone(), entry.title.clone()));
-        plan_books_input.push((entry.id, prof));
+        entry_by_id.insert(entry.id.clone(), entry.clone());
+        plan_books_input.push((entry.title, prof, pos));
     }
 
     let mut computed_plan = ComputedPlan {
@@ -389,11 +400,76 @@ pub fn compute_library_stats_and_plan(
     };
 
     if !plan_books_input.is_empty() {
-        let mut lib = PlanLibrary::build(fold, skip_hapax, plan_books_input);
+        let mut lib = PlanLibrary::build_with(fold, skip_hapax, plan_books_input);
         if settings.writing_style && !korean {
             lib.set_offsets(|id| style_offsets.get(id).copied().unwrap_or(0.0));
         }
-        let known0 = lib.known(Some(&knowledge));
+
+        // Pin currently-reading books to the top of the Reading Path (matching pre-GPUI behaviour).
+        let (places, book_stats_map) = rs::with(|st| (st.places.clone(), st.books.clone()));
+        let books_dir = hanstat::books::dir_in(&hist_path);
+        lib.set_reading(|b| {
+            let entry = entry_by_id.get(&b.id)?;
+            let place = places.get(&b.id);
+            let bs = book_stats_map.get(&b.id);
+            if bs.is_some_and(|s| s.finished.is_some()) {
+                return None;
+            }
+            if place.is_none() && bs.is_none() {
+                return None;
+            }
+            let saved_ts = place.map(|p| p.saved).unwrap_or(0).max(
+                bs.and_then(|s| s.sessions.last().map(|x| x.end).or(s.first_read))
+                    .unwrap_or(0),
+            );
+
+            // 1. Reading stats progress (`read_chars / han_total`)
+            let rw_stats = bs.and_then(|s| {
+                let read_chars = s.totals().read_chars;
+                let total = if s.han_total > 0 {
+                    s.han_total
+                } else {
+                    entry.stats.han_total
+                };
+                if total > 0 && read_chars > 0 {
+                    let frac = (read_chars as f32 / total as f32).clamp(0.0, 0.99);
+                    Some(b.running_word_at_progress(frac))
+                } else {
+                    None
+                }
+            });
+
+            // 2. Saved reader place (`LeftAt` spine + offset)
+            let rw_place = place.and_then(|p| {
+                let path =
+                    hanstat::books::stored(&books_dir, &b.id).unwrap_or_else(|| entry.path.clone());
+                if let Ok(epub) = hanstat_reading_core::epub::Epub::open(
+                    &path,
+                    hanstat_reading_core::extract::EncodingChoice::Auto,
+                    hanstat_reading_core::extract::LanguageChoice::Auto,
+                ) {
+                    if b.has_positions()
+                        && let Some(href) = epub.spine.get(p.spine as usize)
+                        && let Some(rw) = b.running_word_at(href, 0.0)
+                    {
+                        return Some(rw);
+                    }
+                    if epub.spine.len() > 1 && p.spine > 0 {
+                        let frac = (p.spine as f32 / epub.spine.len() as f32).clamp(0.0, 0.99);
+                        return Some(b.running_word_at_progress(frac));
+                    }
+                }
+                None
+            });
+
+            let rw = rw_place.into_iter().chain(rw_stats).max()?;
+            Some((rw, saved_ts))
+        });
+
+        let mut known0 = lib.known(Some(&knowledge));
+        if matches!(plan_settings.mode, PlanMode::Read) && !read_meetings.is_empty() {
+            lib.add_read_meetings(&mut known0, read_meetings.iter().map(Vec::as_slice));
+        }
         let indices: Vec<usize> = (0..plan_id_title.len()).collect();
         let params: PlanParams = plan_settings.params();
         let width = plan::width_for(&lib, &indices, 0.35);
@@ -450,6 +526,8 @@ pub fn compute_library_stats_and_plan(
                         lookups: s.lookups,
                         gained: s.gained,
                         offset: s.offset,
+                        from: s.from,
+                        learned_so_far: s.learned_so_far,
                     }
                 })
                 .collect();

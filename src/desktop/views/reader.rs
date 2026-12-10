@@ -27,13 +27,14 @@ use crate::theme::{READER_THEMES, ReaderTheme, YeduTheme, hex, resolve_reader_th
 use crate::typography::{
     TypesetParagraph, TypographyOpts, split_vertical_ranges, typeset_paragraph_cached,
 };
+use crate::vn::{VnGrouping, VnPlacement, VnSlideKind};
 use gpui::{
     AnimationExt, AnyElement, App, AvailableSpace, Bounds, Context, CursorStyle, Div, Element,
     ElementId, Entity, FontStyle, FontWeight, GlobalElementId, HighlightStyle, Hitbox,
     HitboxBehavior, Hsla, InspectorElementId, IntoElement, LayoutId, ModifiersChangedEvent,
-    MouseButton, MouseDownEvent, MouseMoveEvent, Pixels, ScrollDelta, ScrollWheelEvent,
-    SharedString, Stateful, Style, StyledText, Window, div, fill, font, img, linear_color_stop,
-    linear_gradient, point, prelude::*, px, size,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ObjectFit, Pixels, ScrollDelta,
+    ScrollWheelEvent, SharedString, Stateful, Style, StyledText, Window, div, fill, font, img,
+    linear_color_stop, linear_gradient, point, prelude::*, px, size,
 };
 use hanstat::anki::Status;
 use hanstat::reading_stats as rs;
@@ -49,6 +50,9 @@ pub fn render_reader(app: &mut YeduApp, window: &mut Window, cx: &mut Context<Ye
 
     let viewport = window.viewport_size();
     app.ensure_reader_pages(viewport);
+    if app.reader_layout == ReaderLayoutMode::VisualNovel {
+        app.ensure_vn_slides();
+    }
 
     let Some(mut open) = app.store.open_book.clone() else {
         return div()
@@ -99,7 +103,7 @@ pub fn render_reader(app: &mut YeduApp, window: &mut Window, cx: &mut Context<Ye
     let pages: Vec<PageSlice> = app.reader_pages_cache.clone();
 
     let total_pages = match app.reader_layout {
-        ReaderLayoutMode::VisualNovel => open.chapters[ch_idx].paragraphs.len().max(1),
+        ReaderLayoutMode::VisualNovel => app.vn_slides_cache.len().max(1),
         ReaderLayoutMode::Vertical => {
             let vh = f32::from(viewport.height).max(520.0);
             let col_chars =
@@ -163,6 +167,11 @@ pub fn render_reader(app: &mut YeduApp, window: &mut Window, cx: &mut Context<Ye
             .get(last_visible_page)
             .map(|p| p.chars_before + p.chars_on_page)
             .unwrap_or(ch_total_chars),
+        ReaderLayoutMode::VisualNovel => app
+            .vn_slides_cache
+            .get(last_visible_page)
+            .map(|s| s.chars_before + s.chars_on_slide)
+            .unwrap_or(ch_total_chars),
         ReaderLayoutMode::ContinuousScroll => ch_total_chars,
         _ => ((last_visible_page as u64 + 1) * ch_total_chars) / (total_pages as u64),
     }
@@ -193,6 +202,7 @@ pub fn render_reader(app: &mut YeduApp, window: &mut Window, cx: &mut Context<Ye
         ch_idx,
         book_pct as f32,
         is_bookmarked,
+        window.is_fullscreen(),
         rth,
         &app_th,
         cx,
@@ -359,6 +369,12 @@ pub fn render_reader(app: &mut YeduApp, window: &mut Window, cx: &mut Context<Ye
         root = root.child(render_tts_popover(app, rth, &app_th, reduce, cx));
     }
 
+    if app.reader_layout == ReaderLayoutMode::VisualNovel && app.vn_backlog_open {
+        root = root.child(render_vn_backlog_drawer(
+            app, page_idx, rth, &app_th, reduce, cx,
+        ));
+    }
+
     if let Some(ctx_menu) = app.reader_context_menu.clone() {
         root = root.child(render_reader_context_menu(
             &ctx_menu,
@@ -422,6 +438,7 @@ fn render_reader_bar(
     ch_idx: usize,
     progress_pct: f32,
     is_bookmarked: bool,
+    is_fullscreen: bool,
     rth: &ReaderTheme,
     app_th: &YeduTheme,
     cx: &mut Context<YeduApp>,
@@ -465,10 +482,17 @@ fn render_reader_bar(
     let bm_label = ch_label.to_owned();
     let bm_excerpt: String = first_para.chars().take(64).collect();
 
+    let left_inset = if cfg!(target_os = "macos") && !is_fullscreen {
+        76.0
+    } else {
+        14.0
+    };
+
     div()
         .w_full()
         .h(px(44.0))
-        .px(px(14.0))
+        .pl(px(left_inset))
+        .pr(px(14.0))
         .bg(rth.bar())
         .border_b_1()
         .border_color(rth.border())
@@ -533,6 +557,16 @@ fn render_reader_bar(
                             .child(icon(Icon::ArrowUUpLeft, 12.0, false, rth.accent()))
                             .child("Return to reading place"),
                     )
+                }),
+        )
+        .child(
+            div()
+                .id("reader-titlebar-drag")
+                .flex_1()
+                .min_w(px(16.0))
+                .h_full()
+                .on_mouse_down(MouseButton::Left, |_, window, _| {
+                    window.start_window_move();
                 }),
         )
         .child(
@@ -743,7 +777,9 @@ fn render_reader_footer(
         if app.reader_tts_playing {
             left_parts.push(format!("Listening · {dur}"));
         } else if app.reader_timer.paused {
-            left_parts.push(format!("Paused · {dur}"));
+            left_parts.push(format!("Paused (P) · {dur}"));
+        } else if app.reader_timer.idle_paused {
+            left_parts.push(format!("Idle · {dur}"));
         } else {
             left_parts.push(dur);
         }
@@ -1670,42 +1706,600 @@ fn render_stage(
                 .child(row)
         }
         ReaderLayoutMode::VisualNovel => {
-            let line = chapter
-                .paragraphs
-                .get(page_idx)
-                .cloned()
-                .unwrap_or_else(|| chapter.label.clone());
-            div()
-                .w(px(780.0))
-                .p(px(34.0))
-                .rounded(px(16.0))
-                .bg(rth.page())
-                .border_1()
-                .border_color(rth.border())
-                .shadow(sheet_shadow)
+            let vn = &app.reader_prefs.vn;
+            let slides = &app.vn_slides_cache;
+            let cur_slide = slides.get(page_idx).cloned();
+            let card_w = app
+                .reader_prefs
+                .page_width
+                .unwrap_or(780.0)
+                .clamp(440.0, (f32::from(viewport.width) - 120.0).max(460.0));
+            let visible_chars = app.vn_visible_chars();
+            let is_revealing = visible_chars.is_some();
+            let card_hidden = app.vn_card_hidden;
+            let scene_img = if vn.scene_illustrations {
+                cur_slide
+                    .as_ref()
+                    .and_then(|s| s.scene_image.as_deref())
+                    .and_then(|p| open.images.get(p).cloned())
+            } else {
+                None
+            };
+            let is_cg_slide = matches!(
+                cur_slide.as_ref().map(|s| &s.kind),
+                Some(VnSlideKind::Image { .. })
+            );
+            let ch_prog_frac = ((page_idx + 1) as f32 / total_pages.max(1) as f32).clamp(0.0, 1.0);
+
+            // Helper for discreet micro-utility icon buttons above the VN card
+            let micro_btn = |id: &'static str, ic: Icon, tip_text: &'static str, active: bool| {
+                let fg = if active { rth.accent() } else { rth.muted() };
+                let hover_bg = with_alpha(rth.muted(), 0.18);
+                div()
+                    .id(id)
+                    .w(px(26.0))
+                    .h(px(26.0))
+                    .rounded(px(7.0))
+                    .bg(if active {
+                        with_alpha(rth.accent(), 0.18)
+                    } else {
+                        with_alpha(rth.bar(), 0.72)
+                    })
+                    .border_1()
+                    .border_color(if active {
+                        with_alpha(rth.accent(), 0.45)
+                    } else {
+                        with_alpha(rth.border(), 0.75)
+                    })
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .cursor(CursorStyle::PointingHand)
+                    .hover(move |s| s.bg(hover_bg))
+                    .tooltip(tip(tip_text, rth.dark))
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_mouse_up(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .child(icon(ic, 13.5, active, fg))
+            };
+
+            let mut vn_stage = div()
+                .id("vn-stage-surface")
+                .relative()
+                .w_full()
+                .h_full()
                 .flex()
                 .flex_col()
-                .gap(px(18.0))
-                .child(
+                .items_center()
+                .justify_center()
+                .when(vn.placement == VnPlacement::Bottom && !card_hidden, |d| {
+                    d.justify_end().pb(px(18.0))
+                })
+                .when(vn.click_to_advance || card_hidden, |d| {
+                    d.cursor(CursorStyle::PointingHand)
+                })
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, ev: &MouseDownEvent, _, _| {
+                        this.vn_click_down_pos =
+                            Some((f32::from(ev.position.x), f32::from(ev.position.y)));
+                        this.vn_click_had_selection = this
+                            .reader_selection
+                            .as_ref()
+                            .is_some_and(|s| !s.text.is_empty());
+                    }),
+                )
+                .on_mouse_up(
+                    MouseButton::Left,
+                    cx.listener(|this, ev: &MouseUpEvent, _, cx| {
+                        let down = this.vn_click_down_pos.take();
+                        let had_sel = this.vn_click_had_selection;
+                        this.vn_click_had_selection = false;
+                        if this.dict_engine.modifier.is_held(&ev.modifiers) {
+                            return;
+                        }
+                        if this.popup_dismissed_at.elapsed() < Duration::from_millis(250) {
+                            return;
+                        }
+                        if this.vn_backlog_open {
+                            this.vn_backlog_open = false;
+                            cx.notify();
+                            return;
+                        }
+                        if this.vn_card_hidden {
+                            this.vn_card_hidden = false;
+                            cx.notify();
+                            return;
+                        }
+                        if !this.reader_prefs.vn.click_to_advance {
+                            return;
+                        }
+                        if this.reader_context_menu.is_some()
+                            || this.active_lookup.is_some()
+                            || this.reader_translation.is_some()
+                        {
+                            return;
+                        }
+                        if had_sel
+                            || this
+                                .reader_selection
+                                .as_ref()
+                                .is_some_and(|s| !s.text.is_empty())
+                        {
+                            return;
+                        }
+                        if let Some((dx0, dy0)) = down {
+                            let dx = f32::from(ev.position.x) - dx0;
+                            let dy = f32::from(ev.position.y) - dy0;
+                            if dx * dx + dy * dy > 64.0 {
+                                return;
+                            }
+                        }
+                        this.vn_advance(cx);
+                    }),
+                );
+
+            // Ambient stage illustration (Centre veiled background, or full clarity when card is hidden)
+            if let Some((ref img_arc, iw, ih)) = scene_img
+                && (card_hidden || (vn.placement == VnPlacement::Center && !is_cg_slide))
+            {
+                let max_w = (f32::from(viewport.width) - 160.0).max(320.0);
+                let max_h = (f32::from(viewport.height) - 140.0).max(260.0);
+                let scale = (max_w / iw.max(1.0)).min(max_h / ih.max(1.0)).min(1.0);
+                let dw = (iw * scale).max(64.0);
+                let dh = (ih * scale).max(64.0);
+                vn_stage = vn_stage.child(
                     div()
+                        .absolute()
+                        .inset_0()
                         .flex()
                         .items_center()
-                        .justify_between()
+                        .justify_center()
+                        .opacity(if card_hidden { 1.0 } else { 0.24 })
                         .child(
-                            div()
-                                .text_size(px(12.0))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(rth.accent())
-                                .child(chapter.label.clone()),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(11.5))
-                                .text_color(rth.muted())
-                                .child(format!("Line {} / {}", page_idx + 1, total_pages)),
+                            img(img_arc.clone())
+                                .w(px(dw))
+                                .h(px(dh))
+                                .rounded(px(12.0))
+                                .object_fit(ObjectFit::Contain),
                         ),
-                )
-                .child(make_para(page_idx, &line, false))
+                );
+            }
+
+            if card_hidden {
+                vn_stage = vn_stage.child(
+                    div()
+                        .absolute()
+                        .bottom(px(18.0))
+                        .px(px(14.0))
+                        .py(px(6.0))
+                        .rounded_full()
+                        .bg(with_alpha(rth.bar(), 0.84))
+                        .border_1()
+                        .border_color(rth.border())
+                        .text_size(px(12.0))
+                        .text_color(rth.subtle())
+                        .child("Click anywhere or press H to show text"),
+                );
+            } else {
+                // Bottom placement: framed illustration in upper stage above ghost lines & card
+                if vn.placement == VnPlacement::Bottom
+                    && !is_cg_slide
+                    && let Some((ref img_arc, iw, ih)) = scene_img
+                {
+                    let max_w = card_w.min((f32::from(viewport.width) - 180.0).max(320.0));
+                    let max_h = (f32::from(viewport.height) * 0.40).clamp(160.0, 420.0);
+                    let scale = (max_w / iw.max(1.0)).min(max_h / ih.max(1.0)).min(1.0);
+                    let dw = (iw * scale).max(64.0);
+                    let dh = (ih * scale).max(64.0);
+                    vn_stage = vn_stage.child(
+                        div()
+                            .flex_1()
+                            .min_h_0()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .pb(px(12.0))
+                            .child(
+                                img(img_arc.clone())
+                                    .w(px(dw))
+                                    .h(px(dh))
+                                    .rounded(px(12.0))
+                                    .shadow(sheet_shadow.clone())
+                                    .object_fit(ObjectFit::Contain),
+                            ),
+                    );
+                }
+
+                // Foreground column (scene break + ghost context lines + micro bar + card)
+                let mut col = div()
+                    .relative()
+                    .w(px(card_w))
+                    .max_w_full()
+                    .flex()
+                    .flex_col()
+                    .gap(px(10.0));
+
+                // Ghost context lines (1–2 preceding text slides, softly dimmed & click-to-jump)
+                let ctx_n = vn.context_lines.min(2) as usize;
+                if ctx_n > 0 && page_idx > 0 {
+                    let mut ghosts: Vec<(usize, String)> = Vec::new();
+                    let mut back = page_idx;
+                    while back > 0 && ghosts.len() < ctx_n {
+                        back -= 1;
+                        if let Some(s) = slides.get(back)
+                            && let Some(t) = s.text()
+                            && !t.trim().is_empty()
+                        {
+                            ghosts.push((back, t.to_owned()));
+                        }
+                    }
+                    ghosts.reverse();
+                    if !ghosts.is_empty() {
+                        let g_total = ghosts.len();
+                        let mut ghost_col = div().flex().flex_col().gap(px(6.0)).px(px(16.0));
+                        for (gi, (g_idx, g_txt)) in ghosts.into_iter().enumerate() {
+                            let alpha = if g_total == 2 && gi == 0 { 0.34 } else { 0.56 };
+                            let hover_bg = with_alpha(rth.page(), 0.45);
+                            ghost_col = ghost_col.child(
+                                div()
+                                    .id(("vn-ghost", g_idx))
+                                    .px(px(12.0))
+                                    .py(px(6.0))
+                                    .rounded(px(8.0))
+                                    .cursor(CursorStyle::PointingHand)
+                                    .opacity(alpha)
+                                    .hover(move |s| s.bg(hover_bg).opacity(0.88))
+                                    .tooltip(tip("Click to jump back to this line", rth.dark))
+                                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                        cx.stop_propagation();
+                                    })
+                                    .on_mouse_up(MouseButton::Left, |_, _, cx| {
+                                        cx.stop_propagation();
+                                    })
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.vn_jump_slide(g_idx, cx);
+                                    }))
+                                    .text_size(px((app.reader_font_size * 0.84).clamp(13.0, 20.0)))
+                                    .line_height(px(
+                                        (app.reader_font_size * 0.84 * 1.45).clamp(19.0, 30.0)
+                                    ))
+                                    .text_color(rth.subtle())
+                                    .child(g_txt),
+                            );
+                        }
+                        col = col.child(ghost_col);
+                    }
+                }
+
+                // Scene break ornament (`•  •  •`)
+                if cur_slide.as_ref().is_some_and(|s| s.scene_break) {
+                    col = col.child(
+                        div()
+                            .w_full()
+                            .text_center()
+                            .text_size(px(13.0))
+                            .text_color(rth.muted())
+                            .child("•   •   •"),
+                    );
+                }
+
+                // Micro-utility toolbar row right above the card
+                let has_spoilers = cur_slide.as_ref().is_some_and(|s| !s.spoilers().is_empty());
+                let micro_bar = div()
+                    .w_full()
+                    .px(px(4.0))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .text_size(px(11.5))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(rth.muted())
+                            .truncate()
+                            .child(chapter.label.clone()),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(5.0))
+                            .child(
+                                div()
+                                    .pr(px(4.0))
+                                    .text_size(px(11.0))
+                                    .text_color(rth.muted())
+                                    .child(format!("{} / {}", page_idx + 1, total_pages)),
+                            )
+                            .child(
+                                micro_btn(
+                                    "vn-btn-backlog",
+                                    Icon::List,
+                                    "Backlog (L)",
+                                    app.vn_backlog_open,
+                                )
+                                .on_click(cx.listener(
+                                    |this, _, _, cx| {
+                                        let next = !this.vn_backlog_open;
+                                        this.close_reader_overlays();
+                                        this.vn_backlog_open = next;
+                                        cx.notify();
+                                    },
+                                )),
+                            )
+                            .child(
+                                micro_btn(
+                                    "vn-btn-replay",
+                                    Icon::Play,
+                                    "Speak / Replay this line (R)",
+                                    false,
+                                )
+                                .on_click(cx.listener(
+                                    move |this, _, _, cx| {
+                                        this.vn_speak_slide_idx(page_idx, cx);
+                                    },
+                                )),
+                            )
+                            .child(
+                                micro_btn(
+                                    "vn-btn-trans",
+                                    Icon::Lightbulb,
+                                    if has_spoilers {
+                                        "Toggle translation spoiler (T)"
+                                    } else {
+                                        "Translate this line (T)"
+                                    },
+                                    false,
+                                )
+                                .on_click(cx.listener(
+                                    |this, _, _, cx| {
+                                        this.vn_toggle_spoiler_or_translate(cx);
+                                    },
+                                )),
+                            )
+                            .child(
+                                micro_btn(
+                                    "vn-btn-hide",
+                                    Icon::EyeSlash,
+                                    "Hide text card (H)",
+                                    false,
+                                )
+                                .on_click(cx.listener(
+                                    |this, _, _, cx| {
+                                        this.vn_card_hidden = true;
+                                        cx.notify();
+                                    },
+                                )),
+                            ),
+                    );
+                col = col.child(micro_bar);
+
+                // Main VN card (Image CG or Text/Dialogue/Heading)
+                match cur_slide.as_ref().map(|s| &s.kind) {
+                    Some(VnSlideKind::Image { path }) => {
+                        let img_el = if let Some((img_arc, iw, ih)) = open.images.get(path) {
+                            let max_w = (card_w - 40.0).max(240.0);
+                            let max_h = (f32::from(viewport.height) - 240.0).clamp(200.0, 560.0);
+                            let scale = (max_w / iw.max(1.0)).min(max_h / ih.max(1.0)).min(1.0);
+                            div().flex().justify_center().child(
+                                img(img_arc.clone())
+                                    .w(px((iw * scale).max(64.0)))
+                                    .h(px((ih * scale).max(64.0)))
+                                    .rounded(px(10.0))
+                                    .object_fit(ObjectFit::Contain),
+                            )
+                        } else {
+                            div()
+                                .py(px(40.0))
+                                .text_center()
+                                .text_size(px(13.0))
+                                .text_color(rth.muted())
+                                .child("[Illustration]")
+                        };
+                        col = col.child(
+                            div()
+                                .w_full()
+                                .p(px(20.0))
+                                .rounded(px(16.0))
+                                .bg(rth.page())
+                                .border_1()
+                                .border_color(rth.border())
+                                .shadow(sheet_shadow)
+                                .flex()
+                                .flex_col()
+                                .gap(px(12.0))
+                                .child(img_el)
+                                .child(
+                                    div()
+                                        .w_full()
+                                        .h(px(2.0))
+                                        .rounded_full()
+                                        .bg(with_alpha(rth.border(), 0.4))
+                                        .child(
+                                            div()
+                                                .h_full()
+                                                .w(gpui::relative(ch_prog_frac))
+                                                .rounded_full()
+                                                .bg(rth.accent()),
+                                        ),
+                                ),
+                        );
+                    }
+                    Some(VnSlideKind::Text {
+                        text,
+                        para_idx,
+                        is_heading,
+                        is_dialogue,
+                        spoilers,
+                    }) => {
+                        let displayed = if let Some(vis) = visible_chars {
+                            crate::vn::prefix_chars(text, vis).to_owned()
+                        } else {
+                            text.clone()
+                        };
+                        let max_card_h = (f32::from(viewport.height) * 0.52).clamp(180.0, 460.0);
+
+                        let mut card_body = div()
+                            .id(("vn-card-scroll", page_idx))
+                            .w_full()
+                            .max_h(px(max_card_h))
+                            .overflow_y_scroll()
+                            .px(px(30.0))
+                            .pt(px(26.0))
+                            .pb(px(20.0))
+                            .flex()
+                            .flex_col()
+                            .gap(px(14.0));
+
+                        if *is_heading {
+                            card_body = card_body.child(
+                                div()
+                                    .pb(px(10.0))
+                                    .border_b_1()
+                                    .border_color(with_alpha(rth.accent(), 0.35))
+                                    .text_size(px(app.reader_font_size * 1.18))
+                                    .line_height(px(app.reader_font_size * 1.6))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(rth.text())
+                                    .child(displayed),
+                            );
+                        } else if !displayed.is_empty() {
+                            card_body = card_body.child(make_para(*para_idx, &displayed, false));
+                        }
+
+                        // Attached DuChinese blurred spoilers footer inside card
+                        if !spoilers.is_empty() {
+                            let mut sp_box = div()
+                                .pt(px(12.0))
+                                .border_t_1()
+                                .border_color(rth.border())
+                                .flex()
+                                .flex_col()
+                                .gap(px(6.0));
+                            for (sp_pi, sp_txt) in spoilers {
+                                let revealed =
+                                    app.reader_revealed_spoilers.contains(&(ch_idx, *sp_pi));
+                                let sp_pi_copy = *sp_pi;
+                                sp_box = sp_box.child(
+                                    div()
+                                        .id(("vn-spoiler", sp_pi_copy))
+                                        .px(px(12.0))
+                                        .py(px(8.0))
+                                        .rounded(px(8.0))
+                                        .bg(if revealed {
+                                            with_alpha(rth.desk(), 0.55)
+                                        } else {
+                                            with_alpha(rth.accent(), 0.10)
+                                        })
+                                        .border_1()
+                                        .border_color(if revealed {
+                                            rth.border()
+                                        } else {
+                                            with_alpha(rth.accent(), 0.32)
+                                        })
+                                        .cursor(CursorStyle::PointingHand)
+                                        .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                            cx.stop_propagation();
+                                        })
+                                        .on_mouse_up(MouseButton::Left, |_, _, cx| {
+                                            cx.stop_propagation();
+                                        })
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            let key = (ch_idx, sp_pi_copy);
+                                            if !this.reader_revealed_spoilers.remove(&key) {
+                                                this.reader_revealed_spoilers.insert(key);
+                                            }
+                                            cx.notify();
+                                        }))
+                                        .text_size(px(13.5))
+                                        .line_height(px(20.0))
+                                        .text_color(if revealed {
+                                            rth.subtle()
+                                        } else {
+                                            rth.accent()
+                                        })
+                                        .child(if revealed {
+                                            sp_txt.clone()
+                                        } else {
+                                            "Translation hidden — click or press T to reveal"
+                                                .to_owned()
+                                        }),
+                                );
+                            }
+                            card_body = card_body.child(sp_box);
+                        }
+
+                        // Calm advance caret once typewriter finishes
+                        if !is_revealing {
+                            card_body = card_body.child(
+                                div()
+                                    .w_full()
+                                    .flex()
+                                    .justify_end()
+                                    .text_size(px(12.0))
+                                    .text_color(with_alpha(rth.accent(), 0.72))
+                                    .child("▾"),
+                            );
+                        }
+
+                        let mut card_shell = div()
+                            .relative()
+                            .w_full()
+                            .rounded(px(16.0))
+                            .bg(rth.page())
+                            .border_1()
+                            .border_color(rth.border())
+                            .shadow(sheet_shadow)
+                            .overflow_hidden()
+                            .flex()
+                            .flex_col();
+
+                        if *is_dialogue {
+                            // Subtle vertical dialogue accent bar on the inner-left edge
+                            card_shell = card_shell.child(
+                                div()
+                                    .absolute()
+                                    .left_0()
+                                    .top(px(16.0))
+                                    .bottom(px(18.0))
+                                    .w(px(3.5))
+                                    .rounded_r_full()
+                                    .bg(with_alpha(rth.accent(), 0.75)),
+                            );
+                        }
+
+                        card_shell = card_shell.child(card_body).child(
+                            // Chapter progress hairline along bottom edge of VN card
+                            div()
+                                .w_full()
+                                .h(px(2.5))
+                                .bg(with_alpha(rth.border(), 0.35))
+                                .child(
+                                    div()
+                                        .h_full()
+                                        .w(gpui::relative(ch_prog_frac))
+                                        .bg(rth.accent()),
+                                ),
+                        );
+
+                        col = col.child(card_shell);
+                    }
+                    None => {}
+                }
+
+                if is_book_end {
+                    col = col.child(
+                        div()
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                            .on_mouse_up(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                            .child(finish_banner()),
+                    );
+                }
+
+                vn_stage = vn_stage.child(col);
+            }
+
+            div().w_full().h_full().child(vn_stage)
         }
     };
 
@@ -1744,7 +2338,11 @@ fn render_stage(
             };
             if dy < -0.2 {
                 this.reader_last_wheel_turn = now;
-                this.step_reader_page(1, cx);
+                if this.reader_layout == ReaderLayoutMode::VisualNovel {
+                    this.vn_advance(cx);
+                } else {
+                    this.step_reader_page(1, cx);
+                }
             } else if dy > 0.2 {
                 this.reader_last_wheel_turn = now;
                 this.step_reader_page(-1, cx);
@@ -2248,8 +2846,11 @@ impl Element for ReaderParagraph {
                 entity_click.update(cx, |app, cx| {
                     app.reader_context_menu = None;
                     app.close_all_popups();
-                    // Click-to-jump while Read Aloud is active
-                    if app.tts.is_active() && app.tts.current_para() != Some(para_idx) {
+                    // Click-to-jump while Read Aloud is active (non-VN modes; in VN mode clicking advances)
+                    if app.reader_layout != ReaderLayoutMode::VisualNovel
+                        && app.tts.is_active()
+                        && app.tts.current_para() != Some(para_idx)
+                    {
                         app.start_reader_tts_from_para(para_idx, cx);
                         return;
                     }
@@ -2683,6 +3284,15 @@ fn render_stats_popover(
     let total_today_secs = today.read_secs + app.reader_timer.active_secs;
     let frac = (total_today_secs as f32 / (goal_mins as f32 * 60.0)).clamp(0.0, 1.0);
     let paused = app.reader_timer.paused;
+    let idle_paused = app.reader_timer.idle_paused;
+    let (auto_start, idle_mins, day_start_hour) = rs::with(|st| {
+        (
+            st.settings.auto_start,
+            st.settings.idle_mins,
+            st.settings.day_start_hour,
+        )
+    });
+    let has_session = app.reader_timer.active_secs >= 1.0 || app.reader_timer.chars_read > 0;
 
     div()
         .id("reader-stats-pop")
@@ -2690,7 +3300,9 @@ fn render_stats_popover(
         .absolute()
         .top(px(52.0))
         .right(px(64.0))
-        .w(px(300.0))
+        .w(px(320.0))
+        .max_h(px(560.0))
+        .overflow_y_scroll()
         .p(px(16.0))
         .rounded(px(12.0))
         .bg(rth.bar())
@@ -2707,6 +3319,7 @@ fn render_stats_popover(
                 .flex()
                 .items_center()
                 .justify_between()
+                .gap(px(6.0))
                 .child(
                     div()
                         .text_size(px(12.0))
@@ -2715,21 +3328,64 @@ fn render_stats_popover(
                         .child("READING STATISTICS"),
                 )
                 .child(
-                    button(
-                        "rstat-pause",
-                        if paused { "Resume" } else { "Pause" },
-                        Some(if paused { Icon::Play } else { Icon::Pause }),
-                        ButtonVariant::Secondary,
-                        false,
-                        app_th,
-                    )
-                    .h(px(24.0))
-                    .px(px(8.0))
-                    .text_size(px(11.5))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.reader_timer.paused = !this.reader_timer.paused;
-                        cx.notify();
-                    })),
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(5.0))
+                        .when(has_session, |row| {
+                            row.child(
+                                button(
+                                    "rstat-discard",
+                                    "Discard",
+                                    None,
+                                    ButtonVariant::Ghost,
+                                    false,
+                                    app_th,
+                                )
+                                .h(px(24.0))
+                                .px(px(7.0))
+                                .text_size(px(11.0))
+                                .tooltip(tip("Discard this session without saving it", app_th.dark))
+                                .on_click(cx.listener(
+                                    |this, _, _, cx| {
+                                        this.reader_timer.discard();
+                                        this.push_toast("Session discarded", cx);
+                                    },
+                                )),
+                            )
+                        })
+                        .child(
+                            button(
+                                "rstat-pause",
+                                if paused {
+                                    "Start (P)"
+                                } else if idle_paused {
+                                    "Resume"
+                                } else {
+                                    "Pause (P)"
+                                },
+                                Some(if paused || idle_paused {
+                                    Icon::Play
+                                } else {
+                                    Icon::Pause
+                                }),
+                                ButtonVariant::Secondary,
+                                false,
+                                app_th,
+                            )
+                            .h(px(24.0))
+                            .px(px(8.0))
+                            .text_size(px(11.5))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                if this.reader_timer.idle_paused && !this.reader_timer.paused {
+                                    this.reader_timer.note_activity();
+                                } else {
+                                    this.reader_timer.paused = !this.reader_timer.paused;
+                                    this.reader_timer.note_activity();
+                                }
+                                cx.notify();
+                            })),
+                        ),
                 ),
         )
         .child(
@@ -2905,6 +3561,209 @@ fn render_stats_popover(
                         )
                 }),
         )
+        .child(
+            div()
+                .pt(px(8.0))
+                .border_t_1()
+                .border_color(rth.border())
+                .flex()
+                .flex_col()
+                .gap(px(8.0))
+                .child(
+                    div()
+                        .text_size(px(10.5))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(rth.muted())
+                        .child("TIMING SETTINGS"),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(8.0))
+                        .child(
+                            div()
+                                .text_size(px(11.5))
+                                .text_color(rth.subtle())
+                                .child("Start timing"),
+                        )
+                        .child(
+                            segmented_track(app_th)
+                                .child(
+                                    segmented_item("rstat-auto-on", "On open", auto_start, app_th)
+                                        .on_click(cx.listener(|_, _, _, cx| {
+                                            rs::update_meta(|st| st.settings.auto_start = true);
+                                            let _ = rs::save();
+                                            cx.notify();
+                                        })),
+                                )
+                                .child(
+                                    segmented_item(
+                                        "rstat-auto-off",
+                                        "Manually (P)",
+                                        !auto_start,
+                                        app_th,
+                                    )
+                                    .on_click(cx.listener(
+                                        |_, _, _, cx| {
+                                            rs::update_meta(|st| st.settings.auto_start = false);
+                                            let _ = rs::save();
+                                            cx.notify();
+                                        },
+                                    )),
+                                ),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(8.0))
+                        .child(
+                            div()
+                                .text_size(px(11.5))
+                                .text_color(rth.subtle())
+                                .child("Pause after idle"),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(4.0))
+                                .child(
+                                    button(
+                                        "rstat-idle-dec",
+                                        "−",
+                                        None,
+                                        ButtonVariant::Secondary,
+                                        idle_mins <= 1,
+                                        app_th,
+                                    )
+                                    .w(px(22.0))
+                                    .h(px(22.0))
+                                    .px(px(0.0))
+                                    .on_click(cx.listener(
+                                        |_, _, _, cx| {
+                                            rs::update_meta(|st| {
+                                                st.settings.idle_mins =
+                                                    st.settings.idle_mins.saturating_sub(1).max(1);
+                                            });
+                                            let _ = rs::save();
+                                            cx.notify();
+                                        },
+                                    )),
+                                )
+                                .child(
+                                    div()
+                                        .w(px(44.0))
+                                        .text_center()
+                                        .text_size(px(11.5))
+                                        .text_color(rth.text())
+                                        .child(format!("{idle_mins} min")),
+                                )
+                                .child(
+                                    button(
+                                        "rstat-idle-inc",
+                                        "+",
+                                        None,
+                                        ButtonVariant::Secondary,
+                                        idle_mins >= 60,
+                                        app_th,
+                                    )
+                                    .w(px(22.0))
+                                    .h(px(22.0))
+                                    .px(px(0.0))
+                                    .on_click(cx.listener(
+                                        |_, _, _, cx| {
+                                            rs::update_meta(|st| {
+                                                st.settings.idle_mins =
+                                                    (st.settings.idle_mins + 1).min(60);
+                                            });
+                                            let _ = rs::save();
+                                            cx.notify();
+                                        },
+                                    )),
+                                ),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(8.0))
+                        .child(
+                            div()
+                                .text_size(px(11.5))
+                                .text_color(rth.subtle())
+                                .child("Days start at"),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(4.0))
+                                .child(
+                                    button(
+                                        "rstat-day-dec",
+                                        "−",
+                                        None,
+                                        ButtonVariant::Secondary,
+                                        false,
+                                        app_th,
+                                    )
+                                    .w(px(22.0))
+                                    .h(px(22.0))
+                                    .px(px(0.0))
+                                    .on_click(cx.listener(
+                                        |this, _, _, cx| {
+                                            rs::update_meta(|st| {
+                                                st.settings.day_start_hour =
+                                                    (st.settings.day_start_hour + 23) % 24;
+                                            });
+                                            let _ = rs::save();
+                                            this.store.refresh_reading_summary();
+                                            cx.notify();
+                                        },
+                                    )),
+                                )
+                                .child(
+                                    div()
+                                        .w(px(44.0))
+                                        .text_center()
+                                        .text_size(px(11.5))
+                                        .text_color(rth.text())
+                                        .child(format!("{day_start_hour:02}:00")),
+                                )
+                                .child(
+                                    button(
+                                        "rstat-day-inc",
+                                        "+",
+                                        None,
+                                        ButtonVariant::Secondary,
+                                        false,
+                                        app_th,
+                                    )
+                                    .w(px(22.0))
+                                    .h(px(22.0))
+                                    .px(px(0.0))
+                                    .on_click(cx.listener(
+                                        |this, _, _, cx| {
+                                            rs::update_meta(|st| {
+                                                st.settings.day_start_hour =
+                                                    (st.settings.day_start_hour + 1) % 24;
+                                            });
+                                            let _ = rs::save();
+                                            this.store.refresh_reading_summary();
+                                            cx.notify();
+                                        },
+                                    )),
+                                ),
+                        ),
+                ),
+        )
         .with_animation("stats-pop", motion::snappy(reduce), |el, t| el.opacity(t))
 }
 
@@ -3077,6 +3936,8 @@ fn render_aa_popover(
         .top(px(52.0))
         .right(px(14.0))
         .w(px(336.0))
+        .max_h(px(620.0))
+        .overflow_y_scroll()
         .p(px(16.0))
         .rounded(px(12.0))
         .bg(rth.bar())
@@ -3104,10 +3965,7 @@ fn render_aa_popover(
                         app.reader_layout == ReaderLayoutMode::SinglePage,
                     )
                     .on_click(cx.listener(|this, _, _, cx| {
-                        this.reader_layout = ReaderLayoutMode::SinglePage;
-                        this.save_reader_prefs();
-                        this.active_lookup = None;
-                        cx.notify();
+                        this.set_reader_layout(ReaderLayoutMode::SinglePage, cx);
                     })),
                 )
                 .child(
@@ -3117,10 +3975,7 @@ fn render_aa_popover(
                         app.reader_layout == ReaderLayoutMode::TwoPageSpread,
                     )
                     .on_click(cx.listener(|this, _, _, cx| {
-                        this.reader_layout = ReaderLayoutMode::TwoPageSpread;
-                        this.save_reader_prefs();
-                        this.active_lookup = None;
-                        cx.notify();
+                        this.set_reader_layout(ReaderLayoutMode::TwoPageSpread, cx);
                     })),
                 )
                 .child(
@@ -3130,10 +3985,7 @@ fn render_aa_popover(
                         app.reader_layout == ReaderLayoutMode::ContinuousScroll,
                     )
                     .on_click(cx.listener(|this, _, _, cx| {
-                        this.reader_layout = ReaderLayoutMode::ContinuousScroll;
-                        this.save_reader_prefs();
-                        this.active_lookup = None;
-                        cx.notify();
+                        this.set_reader_layout(ReaderLayoutMode::ContinuousScroll, cx);
                     })),
                 )
                 .child(
@@ -3143,10 +3995,7 @@ fn render_aa_popover(
                         app.reader_layout == ReaderLayoutMode::Vertical,
                     )
                     .on_click(cx.listener(|this, _, _, cx| {
-                        this.reader_layout = ReaderLayoutMode::Vertical;
-                        this.save_reader_prefs();
-                        this.active_lookup = None;
-                        cx.notify();
+                        this.set_reader_layout(ReaderLayoutMode::Vertical, cx);
                     })),
                 )
                 .child(
@@ -3156,13 +4005,374 @@ fn render_aa_popover(
                         app.reader_layout == ReaderLayoutMode::VisualNovel,
                     )
                     .on_click(cx.listener(|this, _, _, cx| {
-                        this.reader_layout = ReaderLayoutMode::VisualNovel;
-                        this.save_reader_prefs();
-                        this.active_lookup = None;
-                        cx.notify();
+                        this.set_reader_layout(ReaderLayoutMode::VisualNovel, cx);
                     })),
                 ),
         )
+        .when(app.reader_layout == ReaderLayoutMode::VisualNovel, |d| {
+            let vn = &app.reader_prefs.vn;
+            let card_w = app.reader_prefs.page_width.unwrap_or(780.0).round() as i32;
+            let cps = vn.reveal_cps.clamp(15.0, 120.0).round() as i32;
+            let vn_toggle = |id: &'static str, on: bool| {
+                div()
+                    .id(id)
+                    .px(px(9.0))
+                    .h(px(24.0))
+                    .rounded(px(6.0))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .cursor(CursorStyle::PointingHand)
+                    .bg(if on {
+                        with_alpha(rth.accent(), 0.22)
+                    } else {
+                        rth.desk()
+                    })
+                    .border_1()
+                    .border_color(if on { rth.accent() } else { rth.border() })
+                    .text_size(px(11.0))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(if on { rth.accent() } else { rth.muted() })
+                    .child(if on { "On" } else { "Off" })
+            };
+            d.child(
+                div()
+                    .pt(px(8.0))
+                    .pb(px(4.0))
+                    .border_t_1()
+                    .border_b_1()
+                    .border_color(rth.border())
+                    .flex()
+                    .flex_col()
+                    .gap(px(9.0))
+                    .child(
+                        div()
+                            .text_size(px(11.0))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(rth.muted())
+                            .child("VISUAL NOVEL"),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(8.0))
+                            .child(
+                                div()
+                                    .text_size(px(12.0))
+                                    .text_color(rth.text())
+                                    .child("Per screen"),
+                            )
+                            .child(
+                                r_track()
+                                    .w(px(190.0))
+                                    .child(
+                                        r_seg("vn-g1", "1", vn.grouping == VnGrouping::OneSentence)
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.reader_prefs.vn.grouping =
+                                                    VnGrouping::OneSentence;
+                                                this.update_vn_slicing(cx);
+                                            })),
+                                    )
+                                    .child(
+                                        r_seg(
+                                            "vn-g2",
+                                            "2",
+                                            vn.grouping == VnGrouping::TwoSentences,
+                                        )
+                                        .on_click(
+                                            cx.listener(|this, _, _, cx| {
+                                                this.reader_prefs.vn.grouping =
+                                                    VnGrouping::TwoSentences;
+                                                this.update_vn_slicing(cx);
+                                            }),
+                                        ),
+                                    )
+                                    .child(
+                                        r_seg(
+                                            "vn-g3",
+                                            "3",
+                                            vn.grouping == VnGrouping::ThreeSentences,
+                                        )
+                                        .on_click(
+                                            cx.listener(|this, _, _, cx| {
+                                                this.reader_prefs.vn.grouping =
+                                                    VnGrouping::ThreeSentences;
+                                                this.update_vn_slicing(cx);
+                                            }),
+                                        ),
+                                    )
+                                    .child(
+                                        r_seg(
+                                            "vn-gp",
+                                            "Para",
+                                            vn.grouping == VnGrouping::Paragraph,
+                                        )
+                                        .on_click(
+                                            cx.listener(|this, _, _, cx| {
+                                                this.reader_prefs.vn.grouping =
+                                                    VnGrouping::Paragraph;
+                                                this.update_vn_slicing(cx);
+                                            }),
+                                        ),
+                                    ),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                div()
+                                    .text_size(px(12.0))
+                                    .text_color(rth.text())
+                                    .child("Keep quoted dialogue"),
+                            )
+                            .child(vn_toggle("vn-keep-dlg", vn.keep_dialogue).on_click(
+                                cx.listener(|this, _, _, cx| {
+                                    this.reader_prefs.vn.keep_dialogue =
+                                        !this.reader_prefs.vn.keep_dialogue;
+                                    this.update_vn_slicing(cx);
+                                }),
+                            )),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(8.0))
+                            .child(
+                                div()
+                                    .text_size(px(12.0))
+                                    .text_color(rth.text())
+                                    .child("Card position"),
+                            )
+                            .child(
+                                r_track()
+                                    .w(px(150.0))
+                                    .child(
+                                        r_seg(
+                                            "vn-pos-c",
+                                            "Centre",
+                                            vn.placement == VnPlacement::Center,
+                                        )
+                                        .on_click(
+                                            cx.listener(|this, _, _, cx| {
+                                                this.reader_prefs.vn.placement =
+                                                    VnPlacement::Center;
+                                                this.save_reader_prefs();
+                                                cx.notify();
+                                            }),
+                                        ),
+                                    )
+                                    .child(
+                                        r_seg(
+                                            "vn-pos-b",
+                                            "Bottom",
+                                            vn.placement == VnPlacement::Bottom,
+                                        )
+                                        .on_click(
+                                            cx.listener(|this, _, _, cx| {
+                                                this.reader_prefs.vn.placement =
+                                                    VnPlacement::Bottom;
+                                                this.save_reader_prefs();
+                                                cx.notify();
+                                            }),
+                                        ),
+                                    ),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(8.0))
+                            .child(
+                                div()
+                                    .text_size(px(12.0))
+                                    .text_color(rth.text())
+                                    .child("Context lines"),
+                            )
+                            .child(
+                                r_track()
+                                    .w(px(150.0))
+                                    .child(
+                                        r_seg("vn-ctx-0", "Off", vn.context_lines == 0).on_click(
+                                            cx.listener(|this, _, _, cx| {
+                                                this.reader_prefs.vn.context_lines = 0;
+                                                this.save_reader_prefs();
+                                                cx.notify();
+                                            }),
+                                        ),
+                                    )
+                                    .child(r_seg("vn-ctx-1", "1", vn.context_lines == 1).on_click(
+                                        cx.listener(|this, _, _, cx| {
+                                            this.reader_prefs.vn.context_lines = 1;
+                                            this.save_reader_prefs();
+                                            cx.notify();
+                                        }),
+                                    ))
+                                    .child(r_seg("vn-ctx-2", "2", vn.context_lines >= 2).on_click(
+                                        cx.listener(|this, _, _, cx| {
+                                            this.reader_prefs.vn.context_lines = 2;
+                                            this.save_reader_prefs();
+                                            cx.notify();
+                                        }),
+                                    )),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(6.0))
+                            .child(div().text_size(px(12.0)).text_color(rth.text()).child(
+                                if vn.typewriter {
+                                    format!("Typewriter · {cps}/s")
+                                } else {
+                                    "Typewriter reveal".to_owned()
+                                },
+                            ))
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(5.0))
+                                    .when(vn.typewriter, |r| {
+                                        r.child(r_step("vn-cps-dec", "−").on_click(cx.listener(
+                                            |this, _, _, cx| {
+                                                this.reader_prefs.vn.reveal_cps =
+                                                    (this.reader_prefs.vn.reveal_cps - 5.0)
+                                                        .max(15.0);
+                                                this.save_reader_prefs();
+                                                cx.notify();
+                                            },
+                                        )))
+                                        .child(
+                                            r_step("vn-cps-inc", "+").on_click(cx.listener(
+                                                |this, _, _, cx| {
+                                                    this.reader_prefs.vn.reveal_cps =
+                                                        (this.reader_prefs.vn.reveal_cps + 5.0)
+                                                            .min(120.0);
+                                                    this.save_reader_prefs();
+                                                    cx.notify();
+                                                },
+                                            )),
+                                        )
+                                    })
+                                    .child(vn_toggle("vn-tw-tog", vn.typewriter).on_click(
+                                        cx.listener(|this, _, _, cx| {
+                                            this.reader_prefs.vn.typewriter =
+                                                !this.reader_prefs.vn.typewriter;
+                                            this.vn_reveal_start = None;
+                                            this.save_reader_prefs();
+                                            cx.notify();
+                                        }),
+                                    )),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                div()
+                                    .text_size(px(12.0))
+                                    .text_color(rth.text())
+                                    .child("Click card or stage to advance"),
+                            )
+                            .child(vn_toggle("vn-click-adv", vn.click_to_advance).on_click(
+                                cx.listener(|this, _, _, cx| {
+                                    this.reader_prefs.vn.click_to_advance =
+                                        !this.reader_prefs.vn.click_to_advance;
+                                    this.save_reader_prefs();
+                                    cx.notify();
+                                }),
+                            )),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                div()
+                                    .text_size(px(12.0))
+                                    .text_color(rth.text())
+                                    .child("Stage illustrations"),
+                            )
+                            .child(vn_toggle("vn-scene-img", vn.scene_illustrations).on_click(
+                                cx.listener(|this, _, _, cx| {
+                                    this.reader_prefs.vn.scene_illustrations =
+                                        !this.reader_prefs.vn.scene_illustrations;
+                                    this.save_reader_prefs();
+                                    cx.notify();
+                                }),
+                            )),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                div()
+                                    .text_size(px(12.0))
+                                    .text_color(rth.text())
+                                    .child("Speak each line & wait"),
+                            )
+                            .child(vn_toggle("vn-voice-step", vn.voice_on_step).on_click(
+                                cx.listener(|this, _, _, cx| {
+                                    this.reader_prefs.vn.voice_on_step =
+                                        !this.reader_prefs.vn.voice_on_step;
+                                    this.save_reader_prefs();
+                                    cx.notify();
+                                }),
+                            )),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                div()
+                                    .text_size(px(12.0))
+                                    .text_color(rth.text())
+                                    .child(format!("Card width · {card_w} px")),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .gap(px(6.0))
+                                    .child(r_step("vn-cw-dec", "−").on_click(cx.listener(
+                                        |this, _, _, cx| {
+                                            let w = this.reader_prefs.page_width.unwrap_or(780.0);
+                                            this.reader_prefs.page_width =
+                                                Some((w - 40.0).max(480.0));
+                                            this.save_reader_prefs();
+                                            cx.notify();
+                                        },
+                                    )))
+                                    .child(r_step("vn-cw-inc", "+").on_click(cx.listener(
+                                        |this, _, _, cx| {
+                                            let w = this.reader_prefs.page_width.unwrap_or(780.0);
+                                            this.reader_prefs.page_width =
+                                                Some((w + 40.0).min(1100.0));
+                                            this.save_reader_prefs();
+                                            cx.notify();
+                                        },
+                                    ))),
+                            ),
+                    ),
+            )
+        })
         .child(
             div()
                 .text_size(px(11.0))
@@ -5254,4 +6464,219 @@ fn render_gloss_lines(
     }
 
     col
+}
+
+/// Visual Novel Backlog overlay drawer: lists all slides read so far in the
+/// current chapter (newest first or chronological with current slide highlighted),
+/// click any entry to jump directly to it, or click Play to replay its voice.
+fn render_vn_backlog_drawer(
+    app: &YeduApp,
+    cur_slide: usize,
+    rth: &ReaderTheme,
+    app_th: &YeduTheme,
+    reduce: bool,
+    cx: &mut Context<YeduApp>,
+) -> impl IntoElement {
+    let total_shown = (cur_slide + 1).min(app.vn_slides_cache.len());
+    let mut rows = div()
+        .id("vn-backlog-scroll")
+        .flex_1()
+        .min_h_0()
+        .overflow_y_scroll()
+        .p(px(14.0))
+        .flex()
+        .flex_col()
+        .gap(px(8.0));
+
+    // Show most-recent entries at the top so the user immediately sees the last lines read.
+    for idx in (0..total_shown).rev() {
+        let slide = &app.vn_slides_cache[idx];
+        let is_cur = idx == cur_slide;
+        let is_dlg = slide.is_dialogue();
+        let is_head = slide.is_heading();
+        let has_text = slide.text().is_some_and(|t| !t.trim().is_empty());
+        let preview = slide.preview_text();
+        let hover_bg = with_alpha(rth.accent(), 0.12);
+
+        rows = rows.child(
+            div()
+                .id(("vn-bl-row", idx))
+                .relative()
+                .w_full()
+                .px(px(14.0))
+                .py(px(10.0))
+                .rounded(px(10.0))
+                .bg(if is_cur {
+                    with_alpha(rth.accent(), 0.16)
+                } else {
+                    with_alpha(rth.page(), 0.72)
+                })
+                .border_1()
+                .border_color(if is_cur {
+                    with_alpha(rth.accent(), 0.48)
+                } else {
+                    rth.border()
+                })
+                .cursor(CursorStyle::PointingHand)
+                .hover(move |s| s.bg(hover_bg))
+                .flex()
+                .items_start()
+                .justify_between()
+                .gap(px(10.0))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.vn_jump_slide(idx, cx);
+                }))
+                .when(is_dlg, |d| {
+                    d.child(
+                        div()
+                            .absolute()
+                            .left_0()
+                            .top(px(8.0))
+                            .bottom(px(8.0))
+                            .w(px(3.0))
+                            .rounded_r_full()
+                            .bg(with_alpha(rth.accent(), 0.75)),
+                    )
+                })
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .gap(px(3.0))
+                        .child(
+                            div()
+                                .text_size(px(10.5))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(if is_cur { rth.accent() } else { rth.muted() })
+                                .child(if is_cur {
+                                    format!("#{} · Current", idx + 1)
+                                } else {
+                                    format!("#{}", idx + 1)
+                                }),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(if is_head { 14.5 } else { 13.5 }))
+                                .line_height(px(21.0))
+                                .font_weight(if is_head {
+                                    FontWeight::SEMIBOLD
+                                } else {
+                                    FontWeight::NORMAL
+                                })
+                                .text_color(rth.text())
+                                .child(preview),
+                        ),
+                )
+                .when(has_text, |d| {
+                    let play_hover = with_alpha(rth.accent(), 0.22);
+                    d.child(
+                        div()
+                            .id(("vn-bl-play", idx))
+                            .flex_none()
+                            .w(px(26.0))
+                            .h(px(26.0))
+                            .rounded(px(6.0))
+                            .bg(with_alpha(rth.desk(), 0.6))
+                            .border_1()
+                            .border_color(rth.border())
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .cursor(CursorStyle::PointingHand)
+                            .hover(move |s| s.bg(play_hover))
+                            .tooltip(tip("Replay voice for this line", rth.dark))
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.vn_speak_slide_idx(idx, cx);
+                            }))
+                            .child(icon(Icon::Play, 12.0, false, rth.accent())),
+                    )
+                }),
+        );
+    }
+
+    div()
+        .id("vn-backlog-scrim")
+        .occlude()
+        .absolute()
+        .inset_0()
+        .bg(app_th.scrim)
+        .flex()
+        .items_center()
+        .justify_center()
+        .p(px(28.0))
+        .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_click(cx.listener(|this, _, _, cx| {
+            this.vn_backlog_open = false;
+            cx.notify();
+        }))
+        .child(
+            div()
+                .id("vn-backlog-panel")
+                .w(px(640.0))
+                .max_w_full()
+                .h(px(560.0))
+                .max_h_full()
+                .rounded(px(14.0))
+                .bg(rth.bar())
+                .border_1()
+                .border_color(rth.border())
+                .shadow(app_th.popover_shadow())
+                .overflow_hidden()
+                .flex()
+                .flex_col()
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .child(
+                    div()
+                        .px(px(18.0))
+                        .py(px(12.0))
+                        .border_b_1()
+                        .border_color(rth.border())
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .child(
+                            div()
+                                .flex()
+                                .items_baseline()
+                                .gap(px(8.0))
+                                .child(
+                                    div()
+                                        .text_size(px(14.5))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(rth.text())
+                                        .child("Backlog"),
+                                )
+                                .child(div().text_size(px(11.5)).text_color(rth.muted()).child(
+                                    format!(
+                                        "{total_shown} {} · click any line to jump",
+                                        if total_shown == 1 { "line" } else { "lines" }
+                                    ),
+                                )),
+                        )
+                        .child(
+                            div()
+                                .id("vn-bl-close")
+                                .w(px(26.0))
+                                .h(px(26.0))
+                                .rounded(px(6.0))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .cursor(CursorStyle::PointingHand)
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.vn_backlog_open = false;
+                                    cx.notify();
+                                }))
+                                .child(icon(Icon::X, 15.0, false, rth.subtle())),
+                        ),
+                )
+                .child(rows)
+                .with_animation("vn-backlog-enter", motion::snappy(reduce), |el, t| {
+                    el.opacity(t)
+                }),
+        )
 }

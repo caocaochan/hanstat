@@ -6,8 +6,8 @@
 use crate::motion;
 use crate::theme::{YeduTheme, with_alpha};
 use gpui::{
-    AnimationExt, CursorStyle, Div, FontWeight, MouseButton, MouseDownEvent, ObjectFit,
-    RenderImage, Window, div, img, prelude::*, px,
+    AnimationExt, Bounds, CursorStyle, Div, FontWeight, MouseButton, MouseDownEvent, ObjectFit,
+    PathBuilder, Pixels, RenderImage, Window, canvas, div, img, point, prelude::*, px,
 };
 use hanstat::settings::{MascotDesign, Settings};
 use image::{Frame, RgbaImage};
@@ -20,7 +20,31 @@ use std::time::{Duration, Instant};
 const FRAME_W: u32 = 70;
 const FRAME_H: u32 = 78;
 const FRAMES: usize = 12;
-const SCALE: u32 = 2;
+const PREVIEW_SCALE: u32 = 2;
+
+/// Integer physical device pixels per source sprite pixel.
+/// Always an exact integer so GPUI's linear texture sampler hits 1:1 texel
+/// centers with zero smooth-scaling blur on pixel art.
+pub fn physical_scale(settings: &Settings, scale_factor: f32) -> u32 {
+    let step = settings.mascot_scale_clamped() as f32;
+    let dpr = if scale_factor.is_finite() && scale_factor > 0.0 {
+        scale_factor
+    } else {
+        1.0
+    };
+    (step * dpr).round().max(1.0) as u32
+}
+
+/// Exact logical (CSS/DIP) size corresponding to integer [`physical_scale`].
+pub fn sprite_logical_size(settings: &Settings, scale_factor: f32) -> (f32, f32) {
+    let dpr = if scale_factor.is_finite() && scale_factor > 0.0 {
+        scale_factor
+    } else {
+        1.0
+    };
+    let ps = physical_scale(settings, dpr);
+    ((FRAME_W * ps) as f32 / dpr, (FRAME_H * ps) as f32 / dpr)
+}
 
 const GOAL_MET_OPUS: &[u8] = include_bytes!("../../assets/goal-met.opus");
 
@@ -433,14 +457,14 @@ pub fn preview_image(design: MascotDesign, night: bool) -> Option<Arc<RenderImag
     let sheet = decoded.to_rgba8();
     let sw = FRAME_W.min(sheet.width());
     let sh = FRAME_H.min(sheet.height());
-    let mut scaled = RgbaImage::new(sw * SCALE, sh * SCALE);
+    let mut scaled = RgbaImage::new(sw * PREVIEW_SCALE, sh * PREVIEW_SCALE);
     for y in 0..sh {
         for x in 0..sw {
             let p = *sheet.get_pixel(x, y);
             let bgra = image::Rgba([p[2], p[1], p[0], p[3]]);
-            for dy in 0..SCALE {
-                for dx in 0..SCALE {
-                    scaled.put_pixel(x * SCALE + dx, y * SCALE + dy, bgra);
+            for dy in 0..PREVIEW_SCALE {
+                for dx in 0..PREVIEW_SCALE {
+                    scaled.put_pixel(x * PREVIEW_SCALE + dx, y * PREVIEW_SCALE + dy, bgra);
                 }
             }
         }
@@ -453,7 +477,7 @@ pub fn preview_image(design: MascotDesign, night: bool) -> Option<Arc<RenderImag
 }
 
 pub struct MascotState {
-    loaded_key: Option<(MascotDesign, bool)>,
+    loaded_key: Option<(MascotDesign, bool, u32)>,
     idle_frames: Vec<Arc<RenderImage>>,
     blink_frames: Vec<Arc<RenderImage>>,
     talk_frames: Vec<Arc<RenderImage>>,
@@ -483,29 +507,39 @@ impl MascotState {
         }
     }
 
-    pub fn ensure_loaded(&mut self, settings: &Settings) {
-        let key = (settings.mascot_design, is_night_now(settings));
+    fn clear_frames(&mut self, window: &mut Window) {
+        for img in self
+            .idle_frames
+            .drain(..)
+            .chain(self.blink_frames.drain(..))
+            .chain(self.talk_frames.drain(..))
+            .chain(self.cheer_frames.drain(..))
+            .chain(self.flute_frames.drain(..))
+        {
+            let _ = window.drop_image(img);
+        }
+    }
+
+    pub fn ensure_loaded(&mut self, settings: &Settings, window: &mut Window) {
+        let phys_scale = physical_scale(settings, window.scale_factor());
+        let key = (settings.mascot_design, is_night_now(settings), phys_scale);
         if self.loaded_key == Some(key) {
             return;
         }
+        self.clear_frames(window);
         self.loaded_key = Some(key);
         let bytes = sheet_bytes(key.0, key.1);
         let Ok(decoded) = image::load_from_memory(bytes) else {
-            self.idle_frames.clear();
-            self.blink_frames.clear();
-            self.talk_frames.clear();
-            self.cheer_frames.clear();
-            self.flute_frames.clear();
             return;
         };
         let sheet = decoded.to_rgba8();
         // Sheet layout: Row 0 = Idle, Row 1 = Blink, Rows 2..=4 = Talk,
         // Rows 5..=7 = Cheer, Row 8 = Flute.
-        self.idle_frames = slice_row(&sheet, 0);
-        self.blink_frames = slice_row(&sheet, 1);
+        self.idle_frames = slice_row(&sheet, 0, phys_scale);
+        self.blink_frames = slice_row(&sheet, 1, phys_scale);
         let mut talk = Vec::new();
         for r in 2..=4 {
-            talk.extend(slice_row(&sheet, r));
+            talk.extend(slice_row(&sheet, r, phys_scale));
         }
         self.talk_frames = if talk.is_empty() {
             self.idle_frames.clone()
@@ -514,14 +548,14 @@ impl MascotState {
         };
         let mut cheer = Vec::new();
         for r in 5..=7 {
-            cheer.extend(slice_row(&sheet, r));
+            cheer.extend(slice_row(&sheet, r, phys_scale));
         }
         self.cheer_frames = if cheer.is_empty() {
             self.talk_frames.clone()
         } else {
             cheer
         };
-        self.flute_frames = slice_row(&sheet, 8);
+        self.flute_frames = slice_row(&sheet, 8, phys_scale);
     }
 
     pub fn tick(&mut self) {
@@ -623,14 +657,15 @@ impl MascotState {
     }
 }
 
-fn slice_row(sheet: &RgbaImage, row: u32) -> Vec<Arc<RenderImage>> {
+fn slice_row(sheet: &RgbaImage, row: u32, scale: u32) -> Vec<Arc<RenderImage>> {
+    let scale = scale.max(1);
     let mut out = Vec::with_capacity(FRAMES);
     let y0 = row * FRAME_H;
     if y0 + FRAME_H > sheet.height() {
         return out;
     }
-    let out_w = FRAME_W * SCALE;
-    let out_h = FRAME_H * SCALE;
+    let out_w = FRAME_W * scale;
+    let out_h = FRAME_H * scale;
 
     for f in 0..(FRAMES as u32) {
         let x0 = f * FRAME_W;
@@ -643,9 +678,9 @@ fn slice_row(sheet: &RgbaImage, row: u32) -> Vec<Arc<RenderImage>> {
                 let mut p = *sheet.get_pixel(x0 + x, y0 + y);
                 // GPUI RenderImage expects BGRA pixel order
                 p.0.swap(0, 2);
-                for dy in 0..SCALE {
-                    for dx in 0..SCALE {
-                        buf.put_pixel(x * SCALE + dx, y * SCALE + dy, p);
+                for dy in 0..scale {
+                    for dx in 0..scale {
+                        buf.put_pixel(x * scale + dx, y * scale + dy, p);
                     }
                 }
             }
@@ -655,6 +690,141 @@ fn slice_row(sheet: &RgbaImage, row: u32) -> Vec<Arc<RenderImage>> {
     out
 }
 
+/// Build a single unified rounded-rectangle + curved comic speech-tail path.
+/// Tracing body and tail as one closed contour guarantees zero seam between
+/// the bubble body and its pointer tail.
+fn build_speech_bubble_path(
+    bounds: Bounds<Pixels>,
+    tail_x: f32,
+    tail_h: f32,
+    tail_below: bool,
+    tail_lean_right: bool,
+    offset_y: f32,
+    stroke: Option<f32>,
+) -> Option<gpui::Path<Pixels>> {
+    let bx: f32 = bounds.origin.x.into();
+    let by: f32 = f32::from(bounds.origin.y) + offset_y;
+    let bw: f32 = bounds.size.width.into();
+    let bh: f32 = bounds.size.height.into();
+
+    let inset = 1.0_f32;
+    let left = bx + inset;
+    let right = bx + bw - inset;
+    let (top, bottom) = if tail_below {
+        (by + inset, by + bh - tail_h - inset)
+    } else {
+        (by + tail_h + inset, by + bh - inset)
+    };
+    let body_w = (right - left).max(16.0);
+    let body_h = (bottom - top).max(16.0);
+    let r = 13.0_f32.min(body_w * 0.35).min(body_h * 0.45);
+
+    // Tail base spans `[t_left, t_right]` on the facing edge; tip curves gently
+    // toward the mascot's head like a classic comic speech bubble.
+    let half_base = 8.0_f32;
+    let tip_shift = if tail_lean_right { 4.5_f32 } else { -4.5_f32 };
+    let t_center = (bx + tail_x).clamp(left + r + half_base + 4.0, right - r - half_base - 4.0);
+    let t_left = t_center - half_base;
+    let t_right = t_center + half_base;
+    let tip_x = (t_center + tip_shift).clamp(left + r + 2.0, right - r - 2.0);
+    // Cubic Bézier kappa for circular quarter-arcs.
+    let k = r * 0.552_284_8;
+
+    let mut pb = match stroke {
+        Some(w) => PathBuilder::stroke(px(w)),
+        None => PathBuilder::fill(),
+    };
+
+    // Start at top-left after corner radius and walk clockwise.
+    pb.move_to(point(px(left + r), px(top)));
+
+    if !tail_below {
+        // Tail pointing UP from the top edge.
+        let tip_y = by + inset;
+        pb.line_to(point(px(t_left), px(top)));
+        pb.curve_to(
+            point(px(tip_x), px(tip_y)),
+            point(px(t_left + half_base * 0.45), px(top - tail_h * 0.55)),
+        );
+        pb.curve_to(
+            point(px(t_right), px(top)),
+            point(px(t_right - half_base * 0.15), px(top - tail_h * 0.35)),
+        );
+    }
+
+    // Top-right corner
+    pb.line_to(point(px(right - r), px(top)));
+    pb.cubic_bezier_to(
+        point(px(right), px(top + r)),
+        point(px(right - r + k), px(top)),
+        point(px(right), px(top + r - k)),
+    );
+
+    // Right edge & bottom-right corner
+    pb.line_to(point(px(right), px(bottom - r)));
+    pb.cubic_bezier_to(
+        point(px(right - r), px(bottom)),
+        point(px(right), px(bottom - r + k)),
+        point(px(right - r + k), px(bottom)),
+    );
+
+    if tail_below {
+        // Tail pointing DOWN from the bottom edge (walking right-to-left).
+        let tip_y = by + bh - inset;
+        pb.line_to(point(px(t_right), px(bottom)));
+        pb.curve_to(
+            point(px(tip_x), px(tip_y)),
+            point(px(t_right - half_base * 0.15), px(bottom + tail_h * 0.42)),
+        );
+        pb.curve_to(
+            point(px(t_left), px(bottom)),
+            point(px(t_left + half_base * 0.45), px(bottom + tail_h * 0.62)),
+        );
+    }
+
+    // Bottom edge & bottom-left corner
+    pb.line_to(point(px(left + r), px(bottom)));
+    pb.cubic_bezier_to(
+        point(px(left), px(bottom - r)),
+        point(px(left + r - k), px(bottom)),
+        point(px(left), px(bottom - r + k)),
+    );
+
+    // Left edge & top-left corner
+    pb.line_to(point(px(left), px(top + r)));
+    pb.cubic_bezier_to(
+        point(px(left + r), px(top)),
+        point(px(left), px(top + r - k)),
+        point(px(left + r - k), px(top)),
+    );
+
+    pb.close();
+    pb.build().ok()
+}
+
+/// Estimate snug bubble width for CJK + Latin speech text so short quips stay
+/// compact while longer lines wrap comfortably.
+fn estimate_bubble_width(text: &str) -> f32 {
+    let mut max_line_w = 0.0_f32;
+    for line in text.lines() {
+        let mut w = 0.0_f32;
+        for ch in line.chars() {
+            w += if ch.is_ascii() {
+                if ch.is_ascii_uppercase() || ch == 'W' || ch == 'M' {
+                    8.2
+                } else {
+                    6.8
+                }
+            } else {
+                13.2
+            };
+        }
+        max_line_w = max_line_w.max(w);
+    }
+    // Horizontal padding (15px * 2) + small safety margin for shaping variance.
+    (max_line_w + 36.0).clamp(92.0, 236.0)
+}
+
 /// Render the floating mascot (draggable to any position, persisted to `settings.mascot_pos`).
 #[allow(clippy::too_many_arguments)]
 pub fn render_mascot_overlay(
@@ -662,7 +832,7 @@ pub fn render_mascot_overlay(
     settings: &Settings,
     in_reader: bool,
     reduce_motion: bool,
-    window: &Window,
+    window: &mut Window,
     th: &YeduTheme,
     on_down: impl Fn(
         &mut crate::app::YeduApp,
@@ -676,7 +846,7 @@ pub fn render_mascot_overlay(
     if !settings.mascot || (in_reader && !settings.mascot_in_reader && !cheering) {
         return None;
     }
-    mascot.ensure_loaded(settings);
+    mascot.ensure_loaded(settings, window);
     let image = mascot.current_image()?;
     let night = is_night_now(settings);
     let bubble = mascot
@@ -685,8 +855,8 @@ pub fn render_mascot_overlay(
         .filter(|(_, until)| Instant::now() < *until)
         .map(|(text, _)| text.clone());
 
-    let sprite_w = (FRAME_W * SCALE) as f32 * 0.72;
-    let sprite_h = (FRAME_H * SCALE) as f32 * 0.72;
+    let dpr = window.scale_factor().max(0.5);
+    let (sprite_w, sprite_h) = sprite_logical_size(settings, dpr);
 
     let vp = window.viewport_size();
     let vp_w: f32 = vp.width.into();
@@ -697,9 +867,10 @@ pub fn render_mascot_overlay(
     let room_x = (vp_w - sprite_w - pad_x * 2.0).max(0.0);
     let room_y = (vp_h - sprite_h - top_min - bottom_pad).max(0.0);
     let [fx, fy] = settings.mascot_pos.unwrap_or([1.0, 1.0]);
-    let left_px = pad_x + fx.clamp(0.0, 1.0) * room_x;
-    let top_px = top_min + fy.clamp(0.0, 1.0) * room_y;
-    let bubble_left = fx > 0.5;
+    // Snap origin to physical device pixels so the pixel-art sprite renders
+    // 1:1 on the pixel grid with zero resampling softness.
+    let left_px = ((pad_x + fx.clamp(0.0, 1.0) * room_x) * dpr).round() / dpr;
+    let top_px = ((top_min + fy.clamp(0.0, 1.0) * room_y) * dpr).round() / dpr;
 
     let mut container = div()
         .absolute()
@@ -709,27 +880,87 @@ pub fn render_mascot_overlay(
         .h(px(sprite_h));
 
     if let Some(text) = bubble {
+        let bubble_w = estimate_bubble_width(&text);
+        let tail_h = 12.0_f32;
+        let place_above = top_px >= 106.0;
+        let mascot_center_x = left_px + sprite_w * 0.5;
+
+        // Center bubble over the mascot, clamped cleanly inside viewport edges.
+        let ideal_left = mascot_center_x - bubble_w * 0.5;
+        let clamped_left = ideal_left.clamp(12.0, (vp_w - bubble_w - 12.0).max(12.0));
+        let rel_left = clamped_left - left_px;
+        let tail_x = mascot_center_x - clamped_left;
+        let tail_lean_right = tail_x > bubble_w * 0.5;
+
+        let bubble_fill = th.popover_bg;
+        let bubble_border = with_alpha(th.mauve, if th.dark { 0.68 } else { 0.58 });
+        let bubble_shadow = with_alpha(
+            gpui::hsla(0.0, 0.0, 0.0, 1.0),
+            if th.dark { 0.34 } else { 0.14 },
+        );
+
+        let bubble_bg = canvas(
+            |_, _, _| (),
+            move |bounds, _, window, _| {
+                if let Some(shadow_path) = build_speech_bubble_path(
+                    bounds,
+                    tail_x,
+                    tail_h,
+                    place_above,
+                    tail_lean_right,
+                    3.0,
+                    None,
+                ) {
+                    window.paint_path(shadow_path, bubble_shadow);
+                }
+                if let Some(fill_path) = build_speech_bubble_path(
+                    bounds,
+                    tail_x,
+                    tail_h,
+                    place_above,
+                    tail_lean_right,
+                    0.0,
+                    None,
+                ) {
+                    window.paint_path(fill_path, bubble_fill);
+                }
+                if let Some(stroke_path) = build_speech_bubble_path(
+                    bounds,
+                    tail_x,
+                    tail_h,
+                    place_above,
+                    tail_lean_right,
+                    0.0,
+                    Some(1.6),
+                ) {
+                    window.paint_path(stroke_path, bubble_border);
+                }
+            },
+        )
+        .absolute()
+        .inset_0();
+
         let mut b = div()
             .absolute()
-            .bottom(px(sprite_h + 8.0))
-            .w(px(230.0))
-            .px(px(13.0))
-            .py(px(9.0))
-            .rounded(px(12.0))
-            .bg(th.popover_bg)
-            .border_1()
-            .border_color(with_alpha(th.mauve, 0.48))
-            .shadow(th.popover_shadow())
+            .left(px(rel_left))
+            .w(px(bubble_w))
+            .px(px(15.0))
             .text_size(px(12.5))
-            .line_height(px(18.0))
+            .line_height(px(18.5))
             .font_weight(FontWeight::MEDIUM)
             .text_color(th.text)
-            .child(text);
-        if bubble_left {
-            b = b.right(px(0.0));
+            .child(bubble_bg)
+            .child(div().relative().child(text));
+
+        if place_above {
+            b = b
+                .bottom(px(sprite_h + 2.0))
+                .pt(px(10.0))
+                .pb(px(10.0 + tail_h));
         } else {
-            b = b.left(px(0.0));
+            b = b.top(px(sprite_h + 2.0)).pt(px(10.0 + tail_h)).pb(px(10.0));
         }
+
         container = container.child(b.with_animation(
             "mascot-bubble",
             motion::snappy(reduce_motion),
@@ -743,7 +974,6 @@ pub fn render_mascot_overlay(
         .w(px(sprite_w))
         .h(px(sprite_h))
         .cursor(CursorStyle::PointingHand)
-        .hover(|s| s.mt(px(-2.0)))
         .on_mouse_down(
             MouseButton::Left,
             cx.listener(move |this, ev, win, cx| {
@@ -754,7 +984,7 @@ pub fn render_mascot_overlay(
             img(image)
                 .w(px(sprite_w))
                 .h(px(sprite_h))
-                .object_fit(ObjectFit::Contain),
+                .object_fit(ObjectFit::Fill),
         );
 
     // Subtle animated firefly glints around the night mascot (囊萤夜读)

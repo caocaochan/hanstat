@@ -322,6 +322,12 @@ pub const SHORTCUT_SPECS: &[ShortcutSpec] = &[
         default_combo: "B",
     },
     ShortcutSpec {
+        id: "pause-timing",
+        group: "READER & TYPOGRAPHY",
+        label: "Start / Pause reading timer",
+        default_combo: "P",
+    },
+    ShortcutSpec {
         id: "tts",
         group: "DICTIONARY, TRANSLATION & READ ALOUD",
         label: "Play / Pause Read aloud",
@@ -466,6 +472,13 @@ pub struct YeduApp {
     pub reader_timer: ReaderSessionTimer,
     pub reader_pages_cache_key: String,
     pub reader_pages_cache: Vec<PageSlice>,
+    pub vn_slides_cache_key: String,
+    pub vn_slides_cache: Vec<crate::vn::VnSlide>,
+    pub vn_reveal_start: Option<Instant>,
+    pub vn_card_hidden: bool,
+    pub vn_backlog_open: bool,
+    pub vn_click_down_pos: Option<(f32, f32)>,
+    pub vn_click_had_selection: bool,
     pub reader_last_wheel_turn: Instant,
     pub reader_translation: Option<ReaderTranslation>,
     pub reader_translation_seq: u64,
@@ -498,6 +511,7 @@ pub struct YeduApp {
     pub anki_field_inputs: Vec<(String, Entity<TextInput>)>,
     pub chart_hovered_bar: Option<(&'static str, usize)>,
     pub chart_hovered_dot: Option<usize>,
+    pub chart_hovered_running_book: Option<usize>,
     pub popup_resize_drag: Option<PopupResizeDrag>,
     pub reader_fonts: Vec<String>,
     pub custom_themes: Vec<crate::theme::CustomThemeSpec>,
@@ -536,6 +550,7 @@ pub struct YeduApp {
     pub update_status: Option<String>,
     pub pending_update: Option<hanstat::update::Release>,
     pub update_installing: bool,
+    pub whats_new_since: Option<hanstat::update::Version>,
     pub capturing_shortcut: Option<String>,
     pub style_rater: Option<hanstat::style::Rater>,
     pub style_rater_status: Option<String>,
@@ -882,6 +897,29 @@ impl YeduApp {
                                 app.reader_tts_playing = active;
                                 changed = true;
                             }
+                            // VN typewriter reveal tick
+                            if app.reader_layout == ReaderLayoutMode::VisualNovel
+                                && app.vn_reveal_start.is_some()
+                            {
+                                if !app.vn_is_revealing() {
+                                    app.vn_reveal_start = None;
+                                }
+                                changed = true;
+                            }
+                            // VN continuous Read Aloud auto-follow when `voice_on_step` is off
+                            if app.reader_layout == ReaderLayoutMode::VisualNovel
+                                && active
+                                && !app.reader_prefs.vn.voice_on_step
+                                && let Some(tts_idx) = app.tts.current_para()
+                                && let Some(open) = &mut app.store.open_book
+                                && tts_idx < app.vn_slides_cache.len()
+                                && tts_idx != open.current_page
+                            {
+                                open.current_page = tts_idx;
+                                app.vn_reveal_start = None;
+                                app.reader_turn_epoch += 1;
+                                changed = true;
+                            }
                         }
                         if is_second {
                             if app.route == Route::Reader {
@@ -889,9 +927,14 @@ impl YeduApp {
                                     || app.reader_contents_open
                                     || app.reader_aa_open
                                     || app.reader_search_open
-                                    || app.reader_stats_open;
-                                app.reader_timer
-                                    .tick(menus, app.reader_peek_return.is_some());
+                                    || app.reader_stats_open
+                                    || app.reader_tts_open;
+                                let idle_mins = rs::with(|st| st.settings.idle_mins);
+                                app.reader_timer.tick(
+                                    menus,
+                                    app.reader_peek_return.is_some(),
+                                    idle_mins,
+                                );
                                 changed = true;
                             }
                             if app.poll_style_rater(cx) {
@@ -1016,6 +1059,13 @@ impl YeduApp {
             reader_timer: ReaderSessionTimer::new(),
             reader_pages_cache_key: String::new(),
             reader_pages_cache: Vec::new(),
+            vn_slides_cache_key: String::new(),
+            vn_slides_cache: Vec::new(),
+            vn_reveal_start: None,
+            vn_card_hidden: false,
+            vn_backlog_open: false,
+            vn_click_down_pos: None,
+            vn_click_had_selection: false,
             reader_last_wheel_turn: Instant::now() - Duration::from_secs(1),
             reader_translation: None,
             reader_translation_seq: 0,
@@ -1048,6 +1098,7 @@ impl YeduApp {
             anki_field_inputs: Vec::new(),
             chart_hovered_bar: None,
             chart_hovered_dot: None,
+            chart_hovered_running_book: None,
             popup_resize_drag: None,
             reader_fonts,
             custom_themes,
@@ -1084,6 +1135,7 @@ impl YeduApp {
             update_status: None,
             pending_update: None,
             update_installing: false,
+            whats_new_since: None,
             capturing_shortcut: None,
             style_rater: None,
             style_rater_status: None,
@@ -1144,7 +1196,35 @@ impl YeduApp {
             toast: None,
         };
         app.trigger_library_recompute(cx);
+        app.startup_updates_and_whats_new(cx);
         app
+    }
+
+    fn startup_updates_and_whats_new(&mut self, cx: &mut Context<Self>) {
+        // Clean up any `.old` executable left over from a self-update.
+        hanstat::update::clean_up_here();
+
+        // Check if the user just updated to a newer version and show What's New.
+        let mut upd_settings = hanstat::update::Settings::load();
+        let current = hanstat::update::current_version();
+        let (since, record) = crate::views::extra_modals::whats_new_at_start(
+            upd_settings.last_version.as_deref(),
+            current,
+        );
+        if record {
+            upd_settings.last_version = Some(hanstat::update::format_version(current));
+            let _ = upd_settings.save();
+        }
+        if let Some(since_ver) = since {
+            self.whats_new_since = Some(since_ver);
+            self.active_modal = Some(ActiveModal::WhatsNew);
+            self.modal_epoch += 1;
+        }
+
+        // Silent background update check at startup when auto-update is enabled.
+        if upd_settings.auto_update && hanstat::update::disabled_reason().is_none() {
+            self.check_for_updates_inner(true, cx);
+        }
     }
 
     pub fn trigger_library_recompute(&mut self, cx: &mut Context<Self>) {
@@ -2008,6 +2088,7 @@ impl YeduApp {
 
     pub fn open_whats_new(&mut self, cx: &mut Context<Self>) {
         self.open_menu = None;
+        self.whats_new_since = None;
         self.active_modal = Some(ActiveModal::WhatsNew);
         self.modal_epoch += 1;
         cx.notify();
@@ -3156,9 +3237,15 @@ impl YeduApp {
     }
 
     pub fn check_for_updates_bg(&mut self, cx: &mut Context<Self>) {
-        self.update_status = Some("Checking GitHub Releases…".to_owned());
-        self.pending_update = None;
-        cx.notify();
+        self.check_for_updates_inner(false, cx);
+    }
+
+    fn check_for_updates_inner(&mut self, silent: bool, cx: &mut Context<Self>) {
+        if !silent {
+            self.update_status = Some("Checking GitHub Releases…".to_owned());
+            self.pending_update = None;
+            cx.notify();
+        }
         cx.spawn(async move |this, cx| {
             let res = cx
                 .background_executor()
@@ -3176,13 +3263,18 @@ impl YeduApp {
                         app.pending_update = Some(rel);
                     }
                     Ok(None) => {
-                        app.update_status = Some(format!(
-                            "Up to date ({})",
-                            hanstat::update::version_string()
-                        ));
+                        app.pending_update = None;
+                        if !silent {
+                            app.update_status = Some(format!(
+                                "Up to date ({})",
+                                hanstat::update::version_string()
+                            ));
+                        }
                     }
                     Err(e) => {
-                        app.update_status = Some(format!("Update check failed: {e}"));
+                        if !silent {
+                            app.update_status = Some(format!("Update check failed: {e}"));
+                        }
                     }
                 }
                 cx.notify();
@@ -3394,8 +3486,13 @@ impl YeduApp {
 
         if now_met && !self.goal_was_met {
             self.goal_was_met = true;
-            self.goal_celebrate_until = Some(Instant::now() + Duration::from_secs(5));
-            play_goal_met_chime();
+            let (glow, sound) = rs::with(|st| (st.settings.goal_glow, st.settings.goal_sound));
+            if glow {
+                self.goal_celebrate_until = Some(Instant::now() + Duration::from_secs(5));
+            }
+            if sound {
+                play_goal_met_chime();
+            }
             self.mascot
                 .trigger_cheer("今日阅读目标达成！太棒啦！".to_owned());
             return true;
@@ -3653,6 +3750,40 @@ impl YeduApp {
         let ch_idx = open
             .current_chapter
             .min(open.chapters.len().saturating_sub(1));
+        let book_id = open.id.clone();
+        let korean = open.korean;
+        let traditional = self.tts.config.active_slot
+            == crate::tts_engine::VoiceLangSlot::Traditional
+            || self.store.settings.duchinese.traditional;
+        self.tts.config.pause_for_popup = self.tts_pause_for_popup;
+
+        if self.reader_layout == ReaderLayoutMode::VisualNovel {
+            self.ensure_vn_slides();
+            let cur_slide = self
+                .store
+                .open_book
+                .as_ref()
+                .map(|b| {
+                    b.current_page
+                        .min(self.vn_slides_cache.len().saturating_sub(1))
+                })
+                .unwrap_or(0);
+            if self.reader_prefs.vn.voice_on_step {
+                self.vn_speak_slide_idx(cur_slide, cx);
+                return;
+            }
+            let slide_texts: Vec<String> = self
+                .vn_slides_cache
+                .iter()
+                .map(|s| s.text().unwrap_or("").to_owned())
+                .collect();
+            self.tts
+                .start_chapter(book_id, ch_idx, slide_texts, cur_slide, korean, traditional);
+            self.reader_tts_playing = self.tts.is_playing();
+            cx.notify();
+            return;
+        }
+
         let start_para = self
             .reader_pages_cache
             .get(open.current_page)
@@ -3664,12 +3795,6 @@ impl YeduApp {
             })
             .unwrap_or(0);
         let paras = open.chapters[ch_idx].paragraphs.clone();
-        let book_id = open.id.clone();
-        let korean = open.korean;
-        let traditional = self.tts.config.active_slot
-            == crate::tts_engine::VoiceLangSlot::Traditional
-            || self.store.settings.duchinese.traditional;
-        self.tts.config.pause_for_popup = self.tts_pause_for_popup;
         self.tts
             .start_chapter(book_id, ch_idx, paras, start_para, korean, traditional);
         self.reader_tts_playing = self.tts.is_playing();
@@ -3713,6 +3838,10 @@ impl YeduApp {
             self.tts.stop();
             self.reader_tts_playing = false;
             self.flush_reading_session();
+            self.trigger_library_recompute(cx);
+        }
+        if route == Route::Reader && self.route != Route::Reader {
+            self.reader_timer.reset();
         }
         if self.route != route {
             self.route = route;
@@ -3907,6 +4036,7 @@ impl YeduApp {
         self.reader_search_open = false;
         self.reader_stats_open = false;
         self.reader_tts_open = false;
+        self.vn_backlog_open = false;
         self.reader_context_menu = None;
         self.close_all_popups();
     }
@@ -3924,6 +4054,9 @@ impl YeduApp {
                 b.current_page = 0;
                 b.ensure_chapter_images(clamped);
                 self.reader_pages_cache_key.clear();
+                self.vn_slides_cache_key.clear();
+                self.vn_reveal_start = None;
+                self.vn_card_hidden = false;
                 self.reader_turn_epoch += 1;
                 self.active_lookup = None;
                 self.popup_children.clear();
@@ -3953,6 +4086,9 @@ impl YeduApp {
                     b.ensure_chapter_images(clamped);
                 }
                 self.reader_pages_cache_key.clear();
+                self.vn_slides_cache_key.clear();
+                self.vn_reveal_start = None;
+                self.vn_card_hidden = false;
                 self.close_reader_overlays();
                 self.reader_peek_return = None;
                 self.dismiss_reader_translation();
@@ -4136,9 +4272,302 @@ impl YeduApp {
         self.reader_pages_cache_key = key;
     }
 
+    /// Ensure cached VN slides match the active book, chapter, and VN slicing options.
+    pub fn ensure_vn_slides(&mut self) {
+        let Some(open) = &self.store.open_book else {
+            self.vn_slides_cache.clear();
+            self.vn_slides_cache_key.clear();
+            return;
+        };
+        if open.chapters.is_empty() {
+            return;
+        }
+        let ch_idx = open.current_chapter.min(open.chapters.len() - 1);
+        let vn = &self.reader_prefs.vn;
+        let key = format!(
+            "{}|{}|{:?}|{}",
+            open.id, ch_idx, vn.grouping, vn.keep_dialogue
+        );
+        if self.vn_slides_cache_key == key && !self.vn_slides_cache.is_empty() {
+            return;
+        }
+        self.vn_slides_cache = crate::vn::build_vn_slides(&open.chapters[ch_idx], open.korean, vn);
+        self.vn_slides_cache_key = key;
+    }
+
+    /// Number of characters currently visible on the active VN slide (or `None` when fully revealed).
+    pub fn vn_visible_chars(&self) -> Option<usize> {
+        if !self.reader_prefs.vn.typewriter {
+            return None;
+        }
+        let started = self.vn_reveal_start?;
+        let slide_idx = self
+            .store
+            .open_book
+            .as_ref()
+            .map(|b| b.current_page)
+            .unwrap_or(0);
+        let text = self.vn_slides_cache.get(slide_idx).and_then(|s| s.text())?;
+        let total = text.chars().count();
+        if total == 0 {
+            return None;
+        }
+        let cps = self.reader_prefs.vn.reveal_cps.clamp(15.0, 120.0);
+        let shown = ((started.elapsed().as_secs_f32() * cps).floor() as usize).max(1);
+        if shown >= total { None } else { Some(shown) }
+    }
+
+    pub fn vn_is_revealing(&self) -> bool {
+        self.vn_visible_chars().is_some()
+    }
+
+    /// Spawn a lightweight ~30 FPS refresh loop while VN typewriter reveal is active.
+    pub fn start_vn_typewriter(&mut self, cx: &mut Context<Self>) {
+        if !self.reader_prefs.vn.typewriter {
+            self.vn_reveal_start = None;
+            return;
+        }
+        let started = Instant::now();
+        self.vn_reveal_start = Some(started);
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(33))
+                    .await;
+                let cont = this
+                    .update(cx, |app, cx| {
+                        if app.vn_reveal_start != Some(started)
+                            || app.route != Route::Reader
+                            || app.reader_layout != ReaderLayoutMode::VisualNovel
+                        {
+                            return false;
+                        }
+                        if app.vn_is_revealing() {
+                            cx.notify();
+                            true
+                        } else {
+                            app.vn_reveal_start = None;
+                            cx.notify();
+                            false
+                        }
+                    })
+                    .unwrap_or(false);
+                if !cont {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
+    /// 2-stage VN advance: restore hidden card -> finish typewriter reveal -> next slide.
+    pub fn vn_advance(&mut self, cx: &mut Context<Self>) {
+        if self.vn_card_hidden {
+            self.vn_card_hidden = false;
+            cx.notify();
+            return;
+        }
+        if self.vn_is_revealing() {
+            self.vn_reveal_start = None;
+            cx.notify();
+            return;
+        }
+        self.step_reader_page(1, cx);
+        if self.reader_layout == ReaderLayoutMode::VisualNovel {
+            self.start_vn_typewriter(cx);
+            if self.reader_prefs.vn.voice_on_step {
+                let cur = self
+                    .store
+                    .open_book
+                    .as_ref()
+                    .map(|b| b.current_page)
+                    .unwrap_or(0);
+                self.vn_speak_slide_idx(cur, cx);
+            }
+        }
+    }
+
+    /// Jump directly to a VN slide in the current chapter (e.g. from ghost context or backlog).
+    pub fn vn_jump_slide(&mut self, slide_idx: usize, cx: &mut Context<Self>) {
+        self.ensure_vn_slides();
+        let max_idx = self.vn_slides_cache.len().saturating_sub(1);
+        let target = slide_idx.min(max_idx);
+        if let Some(b) = &mut self.store.open_book {
+            b.current_page = target;
+            let book_id = b.id.clone();
+            let ch_idx = b.current_chapter;
+            if self.reader_peek_return.is_none() {
+                rs::set_left_at(&book_id, ch_idx, target, None);
+                let _ = rs::save();
+            }
+        }
+        self.vn_reveal_start = None;
+        self.vn_card_hidden = false;
+        self.vn_backlog_open = false;
+        self.reader_turn_epoch += 1;
+        self.close_all_popups();
+        self.dismiss_reader_translation();
+        cx.notify();
+    }
+
+    /// Speak a single VN slide via Read Aloud and stop at its end.
+    pub fn vn_speak_slide_idx(&mut self, slide_idx: usize, cx: &mut Context<Self>) {
+        self.ensure_vn_slides();
+        let Some(text) = self
+            .vn_slides_cache
+            .get(slide_idx)
+            .and_then(|s| s.text())
+            .map(str::to_owned)
+            .filter(|t| !t.trim().is_empty())
+        else {
+            return;
+        };
+        let Some(open) = &self.store.open_book else {
+            return;
+        };
+        let book_id = open.id.clone();
+        let ch_idx = open.current_chapter;
+        let korean = open.korean;
+        let traditional = self.tts.config.active_slot
+            == crate::tts_engine::VoiceLangSlot::Traditional
+            || self.store.settings.duchinese.traditional;
+        self.tts.config.pause_for_popup = self.tts_pause_for_popup;
+        self.tts
+            .start_chapter(book_id, ch_idx, vec![text], 0, korean, traditional);
+        self.reader_tts_playing = self.tts.is_playing();
+        cx.notify();
+    }
+
+    /// Toggle attached DuChinese spoiler on the current VN slide, or translate the current slide.
+    pub fn vn_toggle_spoiler_or_translate(&mut self, cx: &mut Context<Self>) {
+        self.ensure_vn_slides();
+        let Some(open) = &self.store.open_book else {
+            return;
+        };
+        let ch_idx = open.current_chapter;
+        let slide_idx = open
+            .current_page
+            .min(self.vn_slides_cache.len().saturating_sub(1));
+        let korean = open.korean;
+        if let Some(slide) = self.vn_slides_cache.get(slide_idx).cloned() {
+            if !slide.spoilers().is_empty() {
+                let any_hidden = slide
+                    .spoilers()
+                    .iter()
+                    .any(|(pi, _)| !self.reader_revealed_spoilers.contains(&(ch_idx, *pi)));
+                for (pi, _) in slide.spoilers() {
+                    if any_hidden {
+                        self.reader_revealed_spoilers.insert((ch_idx, *pi));
+                    } else {
+                        self.reader_revealed_spoilers.remove(&(ch_idx, *pi));
+                    }
+                }
+                cx.notify();
+                return;
+            }
+            if let Some(txt) = slide.text()
+                && !txt.trim().is_empty()
+            {
+                self.translate_reader_sentence(txt.to_owned(), None, korean, None, cx);
+            }
+        }
+    }
+
+    /// Switch reader layout while preserving approximate paragraph position across modes.
+    pub fn set_reader_layout(&mut self, next: ReaderLayoutMode, cx: &mut Context<Self>) {
+        if self.reader_layout == next {
+            return;
+        }
+        // Determine current paragraph before switching.
+        let cur_para: Option<usize> =
+            self.store
+                .open_book
+                .as_ref()
+                .and_then(|open| match self.reader_layout {
+                    ReaderLayoutMode::VisualNovel => self
+                        .vn_slides_cache
+                        .get(open.current_page)
+                        .and_then(|s| s.para_idx()),
+                    ReaderLayoutMode::SinglePage | ReaderLayoutMode::TwoPageSpread => self
+                        .reader_pages_cache
+                        .get(open.current_page)
+                        .and_then(|p| {
+                            p.items.iter().find_map(|it| match it {
+                                crate::reader_state::PageItem::Paragraph { para_idx, .. } => {
+                                    Some(*para_idx)
+                                }
+                                _ => None,
+                            })
+                        }),
+                    _ => None,
+                });
+
+        self.reader_layout = next;
+        self.vn_reveal_start = None;
+        self.vn_card_hidden = false;
+        self.vn_backlog_open = false;
+
+        if let Some(para) = cur_para {
+            if next == ReaderLayoutMode::VisualNovel {
+                self.ensure_vn_slides();
+                let target = crate::vn::slide_for_para(&self.vn_slides_cache, para);
+                if let Some(b) = &mut self.store.open_book {
+                    b.current_page = target;
+                }
+            } else if matches!(
+                next,
+                ReaderLayoutMode::SinglePage | ReaderLayoutMode::TwoPageSpread
+            ) && !self.reader_pages_cache.is_empty()
+            {
+                let target = self
+                    .reader_pages_cache
+                    .iter()
+                    .position(|p| {
+                        p.items.iter().any(|it| match it {
+                            crate::reader_state::PageItem::Paragraph { para_idx, .. } => {
+                                *para_idx >= para
+                            }
+                            _ => false,
+                        })
+                    })
+                    .unwrap_or(0);
+                if let Some(b) = &mut self.store.open_book {
+                    b.current_page = target;
+                }
+            }
+        }
+
+        self.save_reader_prefs();
+        self.active_lookup = None;
+        cx.notify();
+    }
+
+    /// Re-slice VN chapter after grouping/keep_dialogue changes while keeping current paragraph.
+    pub fn update_vn_slicing(&mut self, cx: &mut Context<Self>) {
+        let cur_para = self
+            .store
+            .open_book
+            .as_ref()
+            .and_then(|b| self.vn_slides_cache.get(b.current_page))
+            .and_then(|s| s.para_idx())
+            .unwrap_or(0);
+        self.vn_slides_cache_key.clear();
+        self.ensure_vn_slides();
+        let target = crate::vn::slide_for_para(&self.vn_slides_cache, cur_para);
+        if let Some(b) = &mut self.store.open_book {
+            b.current_page = target;
+        }
+        self.vn_reveal_start = None;
+        self.save_reader_prefs();
+        cx.notify();
+    }
+
     /// Turn pages cleanly inside the current chapter, seamlessly crossing chapter
     /// boundaries and recording read characters for live reading speed.
     pub fn step_reader_page(&mut self, dir: isize, cx: &mut Context<Self>) {
+        if self.reader_layout == ReaderLayoutMode::VisualNovel {
+            self.ensure_vn_slides();
+        }
         let Some(open) = &self.store.open_book else {
             return;
         };
@@ -4148,7 +4577,7 @@ impl YeduApp {
         }
         let ch_idx = open.current_chapter.min(total_chapters - 1);
         let total_pages = match self.reader_layout {
-            ReaderLayoutMode::VisualNovel => open.chapters[ch_idx].paragraphs.len().max(1),
+            ReaderLayoutMode::VisualNovel => self.vn_slides_cache.len().max(1),
             ReaderLayoutMode::Vertical => {
                 // Estimate vertical pages cleanly (18 columns per page)
                 let col_chars = 24usize;
@@ -4171,7 +4600,8 @@ impl YeduApp {
         };
         let cur_page = open.current_page.min(total_pages - 1);
 
-        // Count characters read when moving forward
+        // Count characters read when moving forward (only while timer is running)
+        self.reader_timer.note_activity();
         if dir > 0 && self.reader_peek_return.is_none() {
             let gained = match self.reader_layout {
                 ReaderLayoutMode::SinglePage => self
@@ -4192,17 +4622,17 @@ impl YeduApp {
                         .unwrap_or(0);
                     c0 + c1
                 }
-                ReaderLayoutMode::VisualNovel => open.chapters[ch_idx]
-                    .paragraphs
+                ReaderLayoutMode::VisualNovel => self
+                    .vn_slides_cache
                     .get(cur_page)
-                    .map(|p| crate::reader_state::count_counted_chars(p, open.korean))
+                    .map(|s| s.chars_on_slide)
                     .unwrap_or(0),
                 ReaderLayoutMode::Vertical => {
                     (open.chapters[ch_idx].char_count as u64) / (total_pages as u64).max(1)
                 }
                 ReaderLayoutMode::ContinuousScroll => open.chapters[ch_idx].char_count as u64,
             };
-            self.reader_timer.chars_read += gained;
+            self.reader_timer.add_chars(gained);
         }
 
         let target = cur_page as isize + step;
@@ -4216,6 +4646,7 @@ impl YeduApp {
                 }
             }
             self.reader_turn_epoch += 1;
+            self.vn_reveal_start = None;
             self.close_all_popups();
             self.dismiss_reader_translation();
             cx.notify();
@@ -4233,6 +4664,8 @@ impl YeduApp {
                     }
                 }
                 self.reader_pages_cache_key.clear();
+                self.vn_slides_cache_key.clear();
+                self.vn_reveal_start = None;
                 self.reader_turn_epoch += 1;
                 self.active_lookup = None;
                 self.dismiss_reader_translation();
@@ -4251,6 +4684,8 @@ impl YeduApp {
                 }
             }
             self.reader_pages_cache_key.clear();
+            self.vn_slides_cache_key.clear();
+            self.vn_reveal_start = None;
             self.reader_turn_epoch += 1;
             self.close_all_popups();
             self.dismiss_reader_translation();
@@ -4264,13 +4699,14 @@ impl YeduApp {
             let max = b.chapters.len().saturating_sub(1);
             let next = (b.current_chapter as isize + delta).clamp(0, max as isize) as usize;
             if next != b.current_chapter {
+                self.reader_timer.note_activity();
                 if delta > 0 && self.reader_peek_return.is_none() {
                     let ch_chars = b
                         .chapters
                         .get(b.current_chapter)
                         .map(|c| c.char_count as u64)
                         .unwrap_or(0);
-                    self.reader_timer.chars_read += ch_chars;
+                    self.reader_timer.add_chars(ch_chars);
                 }
                 b.current_chapter = next;
                 b.ensure_chapter_images(next);
@@ -4376,6 +4812,12 @@ impl YeduApp {
             } else if self.active_lookup.is_some() {
                 self.close_all_popups();
                 cx.notify();
+            } else if self.vn_backlog_open {
+                self.vn_backlog_open = false;
+                cx.notify();
+            } else if self.vn_card_hidden {
+                self.vn_card_hidden = false;
+                cx.notify();
             } else if self.reader_aa_open
                 || self.reader_contents_open
                 || self.reader_search_open
@@ -4440,10 +4882,31 @@ impl YeduApp {
 
         if self.route == Route::Reader && self.active_modal.is_none() && !self.reader_search_open {
             let vertical = self.reader_layout == ReaderLayoutMode::Vertical;
+            let in_vn = self.reader_layout == ReaderLayoutMode::VisualNovel;
             if matches_action(self, "prev-page") {
-                self.step_reader_page(if vertical { 1 } else { -1 }, cx);
+                if in_vn {
+                    self.vn_card_hidden = false;
+                    self.step_reader_page(-1, cx);
+                } else {
+                    self.step_reader_page(if vertical { 1 } else { -1 }, cx);
+                }
             } else if matches_action(self, "next-page") {
-                self.step_reader_page(if vertical { -1 } else { 1 }, cx);
+                if in_vn {
+                    self.vn_advance(cx);
+                } else {
+                    self.step_reader_page(if vertical { -1 } else { 1 }, cx);
+                }
+            } else if matches_action(self, "pause-timing") {
+                self.reader_timer.paused = !self.reader_timer.paused;
+                self.reader_timer.note_activity();
+                self.push_toast(
+                    if self.reader_timer.paused {
+                        "Reading timer paused (P to resume)"
+                    } else {
+                        "Reading timer running"
+                    },
+                    cx,
+                );
             } else if matches_action(self, "tts") {
                 self.toggle_reader_tts(cx);
             } else if matches_action(self, "contents") {
@@ -4477,24 +4940,28 @@ impl YeduApp {
                     );
                 }
             } else if matches_action(self, "translate") {
-                let (txt, korean) = if let Some(sel) = &self.reader_selection {
-                    (
-                        sel.text.clone(),
-                        self.store.open_book.as_ref().is_some_and(|o| o.korean),
-                    )
-                } else if let Some(o) = &self.store.open_book {
-                    (
-                        o.chapters
-                            .get(o.current_chapter)
-                            .and_then(|c| c.paragraphs.first().cloned())
-                            .unwrap_or_default(),
-                        o.korean,
-                    )
+                if in_vn && self.reader_selection.is_none() {
+                    self.vn_toggle_spoiler_or_translate(cx);
                 } else {
-                    (String::new(), false)
-                };
-                if !txt.is_empty() {
-                    self.translate_reader_sentence(txt, None, korean, None, cx);
+                    let (txt, korean) = if let Some(sel) = &self.reader_selection {
+                        (
+                            sel.text.clone(),
+                            self.store.open_book.as_ref().is_some_and(|o| o.korean),
+                        )
+                    } else if let Some(o) = &self.store.open_book {
+                        (
+                            o.chapters
+                                .get(o.current_chapter)
+                                .and_then(|c| c.paragraphs.first().cloned())
+                                .unwrap_or_default(),
+                            o.korean,
+                        )
+                    } else {
+                        (String::new(), false)
+                    };
+                    if !txt.is_empty() {
+                        self.translate_reader_sentence(txt, None, korean, None, cx);
+                    }
                 }
             } else if matches_action(self, "quote") {
                 if let Some(open) = &self.store.open_book {
@@ -4502,6 +4969,16 @@ impl YeduApp {
                         .reader_selection
                         .as_ref()
                         .map(|s| s.text.clone())
+                        .or_else(|| {
+                            if in_vn {
+                                self.vn_slides_cache
+                                    .get(open.current_page)
+                                    .and_then(|s| s.text())
+                                    .map(str::to_owned)
+                            } else {
+                                None
+                            }
+                        })
                         .or_else(|| {
                             open.chapters
                                 .get(open.current_chapter)
@@ -4528,10 +5005,54 @@ impl YeduApp {
                     self.mark_word_known(&word, cx);
                 }
             } else if !cmd {
-                match key {
-                    "pageup" => self.step_reader_page(-1, cx),
-                    "pagedown" | "space" => self.step_reader_page(1, cx),
-                    _ => {}
+                if in_vn {
+                    match key {
+                        "enter" | "down" | "pagedown" => self.vn_advance(cx),
+                        "space" => {
+                            if ev.keystroke.modifiers.shift {
+                                self.vn_card_hidden = false;
+                                self.step_reader_page(-1, cx);
+                            } else {
+                                self.vn_advance(cx);
+                            }
+                        }
+                        "up" | "backspace" | "pageup" => {
+                            self.vn_card_hidden = false;
+                            self.step_reader_page(-1, cx);
+                        }
+                        "home" => self.vn_jump_slide(0, cx),
+                        "end" => {
+                            self.ensure_vn_slides();
+                            let last = self.vn_slides_cache.len().saturating_sub(1);
+                            self.vn_jump_slide(last, cx);
+                        }
+                        "l" => {
+                            let next = !self.vn_backlog_open;
+                            self.close_reader_overlays();
+                            self.vn_backlog_open = next;
+                            cx.notify();
+                        }
+                        "h" => {
+                            self.vn_card_hidden = !self.vn_card_hidden;
+                            cx.notify();
+                        }
+                        "r" => {
+                            let cur = self
+                                .store
+                                .open_book
+                                .as_ref()
+                                .map(|b| b.current_page)
+                                .unwrap_or(0);
+                            self.vn_speak_slide_idx(cur, cx);
+                        }
+                        _ => {}
+                    }
+                } else {
+                    match key {
+                        "pageup" => self.step_reader_page(-1, cx),
+                        "pagedown" | "space" => self.step_reader_page(1, cx),
+                        _ => {}
+                    }
                 }
             }
         }
@@ -4558,7 +5079,7 @@ impl YeduApp {
         let th = self.theme();
         let has_book = self.store.open_book.is_some();
         let last_book_id = self.store.hero_book().map(|b| b.id.clone());
-        let left_inset = if cfg!(target_os = "macos") {
+        let left_inset = if cfg!(target_os = "macos") && !window.is_fullscreen() {
             76.0
         } else {
             12.0
@@ -4777,11 +5298,16 @@ impl YeduApp {
                     "btn-settings",
                     Icon::Gear,
                     self.active_modal == Some(ActiveModal::Settings),
-                    Some(th.blue),
+                    self.pending_update.is_some().then_some(th.blue),
                     &th,
                 )
                 .tooltip(tip(
-                    "Settings — Appearance, Reader, Dictionary, Read aloud & AI (Ctrl+,)",
+                    if let Some(rel) = &self.pending_update {
+                        format!("Settings — Update available ({}) (Ctrl+,)", rel.tag)
+                    } else {
+                        "Settings — Appearance, Reader, Dictionary, Read aloud & AI (Ctrl+,)"
+                            .to_owned()
+                    },
                     th.dark,
                 ))
                 .on_click(cx.listener(|this, _, _, cx| {
@@ -5184,8 +5710,10 @@ impl Render for YeduApp {
                         let vp = win.viewport_size();
                         let vp_w: f32 = vp.width.into();
                         let vp_h: f32 = vp.height.into();
-                        let sprite_w = 140.0 * 0.72;
-                        let sprite_h = 156.0 * 0.72;
+                        let (sprite_w, sprite_h) = crate::mascot::sprite_logical_size(
+                            &this.store.settings,
+                            win.scale_factor(),
+                        );
                         let room_x = (vp_w - sprite_w - 36.0).max(1.0);
                         let room_y = (vp_h - sprite_h - 88.0).max(1.0);
                         let nx = (drag.start_pos[0] + dx / room_x).clamp(0.0, 1.0);
@@ -5236,6 +5764,13 @@ impl Render for YeduApp {
             shell = shell.child(self.render_status_bar(cx));
         }
 
+        let mascot_th = if in_reader {
+            let rth =
+                crate::theme::resolve_reader_theme(&self.reader_theme_id, &self.custom_themes);
+            YeduTheme::for_reader_theme(&rth, self.store.settings.text_scale())
+        } else {
+            th
+        };
         if self.active_modal.is_none()
             && let Some(mascot_el) = render_mascot_overlay(
                 &mut self.mascot,
@@ -5243,7 +5778,7 @@ impl Render for YeduApp {
                 in_reader,
                 self.reduce_motion,
                 window,
-                &th,
+                &mascot_th,
                 |this, ev: &MouseDownEvent, _, _| {
                     let start_pos = this.store.settings.mascot_pos.unwrap_or([1.0, 1.0]);
                     this.mascot_drag = Some(MascotDragState {

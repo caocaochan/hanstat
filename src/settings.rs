@@ -65,6 +65,8 @@ pub struct Settings {
     /// beside and above him, so that he stays in the window at any size.
     /// `None`: the lower right corner.
     pub mascot_pos: Option<[f32; 2]>,
+    /// Integer pixel-art scale multiplier for the mascot (`1..=5`, default `2`).
+    pub mascot_scale: u8,
     /// Keyboard shortcuts changed from their defaults, by action, as
     /// `Ctrl+Shift+K` (empty: none). Read by the app's `shortcuts` module.
     pub shortcuts: BTreeMap<String, String>,
@@ -209,6 +211,7 @@ impl Default for Settings {
             mascot_night: 18 * 60,
             mascot_night_end: 6 * 60,
             mascot_pos: None,
+            mascot_scale: 2,
             shortcuts: BTreeMap::new(),
             reader_shortcuts: BTreeMap::new(),
             duchinese: DuChinese::default(),
@@ -219,6 +222,10 @@ impl Default for Settings {
 
 /// What [`Settings::ui_text`] may be.
 pub const UI_TEXT: std::ops::RangeInclusive<f32> = 0.75..=1.5;
+
+/// Allowed integer pixel-art scales for [`Settings::mascot_scale`].
+pub const MASCOT_SCALE_MIN: u8 = 1;
+pub const MASCOT_SCALE_MAX: u8 = 5;
 
 /// The minutes of a day.
 pub const DAY_MINUTES: u16 = 24 * 60;
@@ -266,6 +273,11 @@ impl Settings {
     /// [`Settings::mascot_night_end`], within the day.
     pub fn night_end(&self) -> u16 {
         self.mascot_night_end.min(DAY_MINUTES - 1)
+    }
+
+    /// [`Settings::mascot_scale`], clamped to [`MASCOT_SCALE_MIN`]..=[`MASCOT_SCALE_MAX`].
+    pub fn mascot_scale_clamped(&self) -> u8 {
+        self.mascot_scale.clamp(MASCOT_SCALE_MIN, MASCOT_SCALE_MAX)
     }
 
     fn path() -> PathBuf {

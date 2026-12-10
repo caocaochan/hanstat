@@ -45,7 +45,7 @@ pub fn render_modal_overlay(
         ActiveModal::Catalogues => {
             crate::views::extra_modals::render_catalogues_modal(app, &th, window, cx)
         }
-        ActiveModal::WhatsNew => crate::views::extra_modals::render_whats_new_modal(&th, cx),
+        ActiveModal::WhatsNew => crate::views::extra_modals::render_whats_new_modal(app, &th, cx),
         ActiveModal::CustomThemeEditor => {
             crate::views::extra_modals::render_custom_theme_modal(app, &th, window, cx)
         }
@@ -587,6 +587,149 @@ fn render_settings_appearance(app: &YeduApp, th: &YeduTheme, cx: &mut Context<Ye
                     })),
                     th,
                 ))
+                .child({
+                    let cur_scale = app.store.settings.mascot_scale_clamped();
+                    let min_s = hanstat::settings::MASCOT_SCALE_MIN;
+                    let max_s = hanstat::settings::MASCOT_SCALE_MAX;
+                    let track_w = 144.0_f32;
+                    let steps = (max_s - min_s) as f32;
+                    let frac = (cur_scale - min_s) as f32 / steps;
+                    let fill_w = frac * track_w;
+
+                    let mut stops = div()
+                        .relative()
+                        .w(px(track_w))
+                        .h(px(24.0))
+                        .flex()
+                        .items_center()
+                        .child(
+                            // Track background
+                            div()
+                                .absolute()
+                                .left_0()
+                                .right_0()
+                                .top(px(10.0))
+                                .h(px(4.0))
+                                .rounded_full()
+                                .bg(th.surface1),
+                        )
+                        .child(
+                            // Active mauve fill
+                            div()
+                                .absolute()
+                                .left_0()
+                                .top(px(10.0))
+                                .w(px(fill_w))
+                                .h(px(4.0))
+                                .rounded_full()
+                                .bg(th.mauve),
+                        );
+
+                    // Discrete integer stop ticks + hit targets (1×..=5×, zero smooth scaling)
+                    for step in min_s..=max_s {
+                        let s_frac = (step - min_s) as f32 / steps;
+                        let cx_pos = s_frac * track_w;
+                        let active = step == cur_scale;
+                        let reached = step <= cur_scale;
+                        stops = stops.child(
+                            div()
+                                .id(("mascot-scale-stop", step as usize))
+                                .absolute()
+                                .left(px((cx_pos - 14.0).clamp(-4.0, track_w - 24.0)))
+                                .top_0()
+                                .w(px(28.0))
+                                .h(px(24.0))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .cursor(CursorStyle::PointingHand)
+                                .tooltip(tip(format!("{step}× pixel-crisp ({}×{} px)", 70 * step as u32, 78 * step as u32), th.dark))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.store.settings.mascot_scale = step;
+                                    let _ = this.store.settings.save();
+                                    cx.notify();
+                                }))
+                                .child(if active {
+                                    div()
+                                        .w(px(14.0))
+                                        .h(px(14.0))
+                                        .rounded_full()
+                                        .bg(th.mauve)
+                                        .border_2()
+                                        .border_color(th.base)
+                                        .shadow(th.card_shadow())
+                                } else {
+                                    div()
+                                        .w(px(6.0))
+                                        .h(px(6.0))
+                                        .rounded_full()
+                                        .bg(if reached { th.mauve } else { th.surface2 })
+                                }),
+                        );
+                    }
+
+                    setting_row(
+                        "Mascot size",
+                        "Integer pixel-art scaling (no smooth blur) from 1× to 5×",
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.0))
+                            .child(
+                                button(
+                                    "mascot-scale-down",
+                                    "−",
+                                    None,
+                                    ButtonVariant::Secondary,
+                                    cur_scale <= min_s,
+                                    th,
+                                )
+                                .w(px(26.0))
+                                .h(px(26.0))
+                                .px(px(0.0))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    let cur = this.store.settings.mascot_scale_clamped();
+                                    if cur > min_s {
+                                        this.store.settings.mascot_scale = cur - 1;
+                                        let _ = this.store.settings.save();
+                                        cx.notify();
+                                    }
+                                })),
+                            )
+                            .child(stops)
+                            .child(
+                                button(
+                                    "mascot-scale-up",
+                                    "+",
+                                    None,
+                                    ButtonVariant::Secondary,
+                                    cur_scale >= max_s,
+                                    th,
+                                )
+                                .w(px(26.0))
+                                .h(px(26.0))
+                                .px(px(0.0))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    let cur = this.store.settings.mascot_scale_clamped();
+                                    if cur < max_s {
+                                        this.store.settings.mascot_scale = cur + 1;
+                                        let _ = this.store.settings.save();
+                                        cx.notify();
+                                    }
+                                })),
+                            )
+                            .child(
+                                div()
+                                    .w(px(34.0))
+                                    .text_right()
+                                    .text_size(th.sz(12.5))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(th.mauve_ink)
+                                    .child(format!("{cur_scale}×")),
+                            ),
+                        th,
+                    )
+                })
                 .child(setting_row(
                     "Auto-shuffle mascot design",
                     "Rotate through the 11 designs automatically on launch or periodically",
@@ -905,8 +1048,18 @@ fn render_settings_reading(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduA
         Some(g) if g.chars > 0 => format!("{} chars / day", fmt_int(g.chars)),
         _ => "Off".to_owned(),
     };
-    let (goal_listening, speed_audio) =
-        rs::with(|st| (st.settings.goal_listening, st.settings.speed_audio));
+    let (auto_start, idle_mins, day_start_hour, goal_listening, speed_audio, goal_glow, goal_sound) =
+        rs::with(|st| {
+            (
+                st.settings.auto_start,
+                st.settings.idle_mins,
+                st.settings.day_start_hour,
+                st.settings.goal_listening,
+                st.settings.speed_audio,
+                st.settings.goal_glow,
+                st.settings.goal_sound,
+            )
+        });
     let cpm = app.store.settings.cpm.round() as i32;
     let ko_cpm = app.store.settings.ko_cpm.round() as i32;
 
@@ -918,6 +1071,122 @@ fn render_settings_reading(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduA
             card(th)
                 .flex()
                 .flex_col()
+                .child(setting_row(
+                    "Start counting reading time",
+                    "Start timing automatically when a book opens, or wait until you press P",
+                    segmented_track(th)
+                        .child(
+                            segmented_item("set-timer-auto", "When book opens", auto_start, th)
+                                .on_click(cx.listener(|_, _, _, cx| {
+                                    rs::update_meta(|st| st.settings.auto_start = true);
+                                    let _ = rs::save();
+                                    cx.notify();
+                                })),
+                        )
+                        .child(
+                            segmented_item("set-timer-manual", "Manually (P)", !auto_start, th)
+                                .on_click(cx.listener(|_, _, _, cx| {
+                                    rs::update_meta(|st| st.settings.auto_start = false);
+                                    let _ = rs::save();
+                                    cx.notify();
+                                })),
+                        ),
+                    th,
+                ))
+                .child(setting_row(
+                    "Pause timer after idle",
+                    "Automatically pause reading time after this many minutes without input",
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.0))
+                        .child(
+                            button("set-idle-dec", "−", None, ButtonVariant::Secondary, idle_mins <= 1, th)
+                                .w(px(26.0))
+                                .h(px(26.0))
+                                .px(px(0.0))
+                                .on_click(cx.listener(|_, _, _, cx| {
+                                    rs::update_meta(|st| {
+                                        st.settings.idle_mins =
+                                            st.settings.idle_mins.saturating_sub(1).max(1);
+                                    });
+                                    let _ = rs::save();
+                                    cx.notify();
+                                })),
+                        )
+                        .child(
+                            div()
+                                .w(px(52.0))
+                                .text_center()
+                                .text_size(th.sz(12.5))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(th.text)
+                                .child(format!("{idle_mins} min")),
+                        )
+                        .child(
+                            button("set-idle-inc", "+", None, ButtonVariant::Secondary, idle_mins >= 60, th)
+                                .w(px(26.0))
+                                .h(px(26.0))
+                                .px(px(0.0))
+                                .on_click(cx.listener(|_, _, _, cx| {
+                                    rs::update_meta(|st| {
+                                        st.settings.idle_mins =
+                                            (st.settings.idle_mins + 1).min(60);
+                                    });
+                                    let _ = rs::save();
+                                    cx.notify();
+                                })),
+                        ),
+                    th,
+                ))
+                .child(setting_row(
+                    "New day starts at",
+                    "Local hour when streaks and daily totals roll over (helpful for late-night reading)",
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.0))
+                        .child(
+                            button("set-daystart-dec", "−", None, ButtonVariant::Secondary, false, th)
+                                .w(px(26.0))
+                                .h(px(26.0))
+                                .px(px(0.0))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    rs::update_meta(|st| {
+                                        st.settings.day_start_hour =
+                                            (st.settings.day_start_hour + 23) % 24;
+                                    });
+                                    let _ = rs::save();
+                                    this.store.refresh_reading_summary();
+                                    cx.notify();
+                                })),
+                        )
+                        .child(
+                            div()
+                                .w(px(52.0))
+                                .text_center()
+                                .text_size(th.sz(12.5))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(th.text)
+                                .child(format!("{day_start_hour:02}:00")),
+                        )
+                        .child(
+                            button("set-daystart-inc", "+", None, ButtonVariant::Secondary, false, th)
+                                .w(px(26.0))
+                                .h(px(26.0))
+                                .px(px(0.0))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    rs::update_meta(|st| {
+                                        st.settings.day_start_hour =
+                                            (st.settings.day_start_hour + 1) % 24;
+                                    });
+                                    let _ = rs::save();
+                                    this.store.refresh_reading_summary();
+                                    cx.notify();
+                                })),
+                        ),
+                    th,
+                ))
                 .child(setting_row(
                     "Daily reading goal",
                     "Set a daily minutes target, character target, or both",
@@ -962,6 +1231,57 @@ fn render_settings_reading(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduA
                             cx.notify();
                         },
                     )),
+                    th,
+                ))
+                .child(setting_row(
+                    "Goal met celebration",
+                    "Show the rainbow glow bar and chime when you reach today's reading goal",
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(10.0))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(5.0))
+                                .child(
+                                    div()
+                                        .text_size(th.sz(11.5))
+                                        .text_color(th.muted)
+                                        .child("Glow"),
+                                )
+                                .child(toggle_switch("set-goal-glow", goal_glow, th).on_click(
+                                    cx.listener(|_, _, _, cx| {
+                                        rs::update_meta(|st| {
+                                            st.settings.goal_glow = !st.settings.goal_glow;
+                                        });
+                                        let _ = rs::save();
+                                        cx.notify();
+                                    }),
+                                )),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(5.0))
+                                .child(
+                                    div()
+                                        .text_size(th.sz(11.5))
+                                        .text_color(th.muted)
+                                        .child("Sound"),
+                                )
+                                .child(toggle_switch("set-goal-sound", goal_sound, th).on_click(
+                                    cx.listener(|_, _, _, cx| {
+                                        rs::update_meta(|st| {
+                                            st.settings.goal_sound = !st.settings.goal_sound;
+                                        });
+                                        let _ = rs::save();
+                                        cx.notify();
+                                    }),
+                                )),
+                        ),
                     th,
                 ))
                 .child(setting_row(
@@ -1066,7 +1386,7 @@ fn render_settings_reading(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduA
         .child(
             card(th).flex().flex_col().child(setting_row(
                 "Reset all reading statistics",
-                "Creates a backup copy first, then clears all reading sessions, streaks, and positions",
+                "Creates a backup copy first, then clears all reading sessions, daily totals, and streaks",
                 button(
                     "reset-stats-btn",
                     if app.reset_stats_armed {

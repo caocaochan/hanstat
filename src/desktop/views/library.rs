@@ -6,8 +6,9 @@
 
 use crate::app::{LibraryStatsSub, LibraryTab, ReadingMeasure, ReadingUnit, YeduApp};
 use crate::charts::{
-    BarItem, ScatterDot, activity_heatmap_interactive, bar_chart_interactive, coverage_curve,
-    scatter_plot_interactive, stacked_bar,
+    BarItem, RunningTotalBook, RunningTotalData, ScatterDot, activity_heatmap_interactive,
+    bar_chart_interactive, coverage_curve, running_total_chart, scatter_plot_interactive,
+    speed_trend_chart, stacked_bar,
 };
 use crate::components::{
     ButtonVariant, book_cover, button, card, difficulty_pill, kicker, pill_badge, progress_bar,
@@ -1836,11 +1837,45 @@ fn render_path_tab(
                             }))
                             .child(
                                 div()
-                                    .text_size(px(14.0))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(th.text)
-                                    .truncate()
-                                    .child(step.title.clone()),
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(8.0))
+                                    .min_w_0()
+                                    .child(
+                                        div()
+                                            .text_size(px(14.0))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(th.text)
+                                            .truncate()
+                                            .child(step.title.clone()),
+                                    )
+                                    .when_some(step.from, |row, from_frac| {
+                                        let pct = (from_frac * 100.0).round().clamp(1.0, 99.0);
+                                        row.child(
+                                            div()
+                                                .id(("path-reading-badge", i))
+                                                .flex_none()
+                                                .tooltip(tip(
+                                                    if step.learned_so_far > 0 {
+                                                        format!(
+                                                            "Currently reading ({pct:.0}%) — pinned at the top of your reading path (~{} words already met in this book)",
+                                                            fmt_int(step.learned_so_far as u64)
+                                                        )
+                                                    } else {
+                                                        format!(
+                                                            "Currently reading ({pct:.0}%) — pinned at the top of your reading path from your saved place"
+                                                        )
+                                                    },
+                                                    th.dark,
+                                                ))
+                                                .child(pill_badge(
+                                                    format!("Reading · {pct:.0}%"),
+                                                    th.mauve,
+                                                    th.mauve_ink,
+                                                    th.dark,
+                                                )),
+                                        )
+                                    }),
                             )
                             .child(
                                 div()
@@ -2842,37 +2877,243 @@ fn render_reading_activity_stats(
                 ),
         );
 
-    // Build cumulative characters read & reading speed over time curves
-    let mut cum_pts: Vec<(f32, f32)> = Vec::new();
+    // Build the full "Characters read over time" graph (combining reader sessions
+    // AND books marked read with start/end dates, matching pre-GPUI `library_reading.rs`).
+    let running_total: Option<(RunningTotalData, String)> = if unit != ReadingUnit::Day {
+        struct RunBookAcc {
+            id: String,
+            title: String,
+            days: std::collections::BTreeMap<i32, (f64, f64)>, // (timed, hand_spread)
+            finished: Option<u64>,
+            by_hand: Option<(i32, i32)>,
+        }
+
+        let listening = tracker_settings.goal_listening;
+        let day_start_hour = tracker_settings.day_start_hour;
+        let mut all_run_books: Vec<RunBookAcc> = rs::with(|st| {
+            st.books
+                .iter()
+                .filter(|(_, b)| b.korean == korean)
+                .map(|(id, b)| RunBookAcc {
+                    id: id.clone(),
+                    title: b.title.clone(),
+                    days: b
+                        .days
+                        .iter()
+                        .filter_map(|(&k, d)| {
+                            let gd = rs::goal_day(d, listening);
+                            (gd.read_chars > 0).then_some((k, (gd.read_chars as f64, 0.0)))
+                        })
+                        .collect(),
+                    finished: b.finished,
+                    by_hand: None,
+                })
+                .collect()
+        });
+
+        // Merge books marked read with start/end dates from `known.json`.
+        for m in app
+            .store
+            .known
+            .read
+            .iter()
+            .filter(|m| m.korean == korean && (m.started.is_some() || m.finished.is_some()))
+        {
+            let han = if m.han > 0 {
+                m.han
+            } else if let Some(row) = app.store.books.iter().find(|b| b.id == m.id) {
+                row.han_total
+            } else {
+                continue;
+            };
+            let Some(a) = m.started.or(m.finished) else {
+                continue;
+            };
+            let marked = rs::local_day(m.read as f64, day_start_hour);
+            let b_end = m.finished.unwrap_or(marked).max(a);
+
+            let idx = match all_run_books.iter().position(|x| x.id == m.id) {
+                Some(i) => i,
+                None => {
+                    all_run_books.push(RunBookAcc {
+                        id: m.id.clone(),
+                        title: m.title.clone(),
+                        days: std::collections::BTreeMap::new(),
+                        finished: None,
+                        by_hand: None,
+                    });
+                    all_run_books.len() - 1
+                }
+            };
+            let rb = &mut all_run_books[idx];
+            let timed: f64 = rb.days.values().map(|d| d.0).sum();
+            let left = (han as f64 - timed).max(0.0);
+            let n = (b_end - a + 1).max(1);
+            for d in a..a + n {
+                rb.days.entry(d).or_default().1 += left / n as f64;
+            }
+            rb.by_hand = Some((a, b_end));
+            if rb.title.trim().is_empty() {
+                rb.title = m.title.clone();
+            }
+        }
+
+        let first_read = all_run_books
+            .iter()
+            .filter_map(|b| b.days.keys().next())
+            .min()
+            .copied();
+
+        let (rt_first, rt_end) = match &bounds {
+            None => (
+                first_read.unwrap_or(summary.today).min(summary.today - 6),
+                summary.today + 1,
+            ),
+            Some((s, e, _)) => (*s, (*e).min(summary.today + 1).max(*s + 1)),
+        };
+
+        let mut by_day: std::collections::BTreeMap<i32, f64> = std::collections::BTreeMap::new();
+        for b in &all_run_books {
+            for (&d, &(r, h)) in b.days.range(rt_first..rt_end) {
+                *by_day.entry(d).or_default() += r + h;
+            }
+        }
+        let steps: Vec<(i32, f64)> = by_day.into_iter().filter(|s| s.1 > 0.0).collect();
+        let total: u64 = steps.iter().map(|s| s.1).sum::<f64>().round() as u64;
+
+        if total > 0 {
+            let unit_word = if korean { "syllables" } else { "characters" };
+            let subtitle = match &bounds {
+                None => match first_read {
+                    Some(d) => format!(
+                        "{} {unit_word} since {}, added up day by day",
+                        fmt_int(total),
+                        rs::long_date(d)
+                    ),
+                    None => String::new(),
+                },
+                Some(_) => format!(
+                    "{} {unit_word} in {period_label}, added up day by day",
+                    fmt_int(total)
+                ),
+            };
+
+            let mut rt_books: Vec<RunningTotalBook> = all_run_books
+                .iter()
+                .filter_map(|b| {
+                    let days: Vec<(i32, f64)> = b
+                        .days
+                        .range(rt_first..rt_end)
+                        .map(|(&k, &(r, h))| (k, r + h))
+                        .filter(|d| d.1 > 0.0)
+                        .collect();
+                    let n: f64 = days.iter().map(|d| d.1).sum();
+                    if n < 0.5 {
+                        return None;
+                    }
+                    let mut acc = 0.0;
+                    let half = days
+                        .iter()
+                        .find(|(_, c)| {
+                            acc += c;
+                            acc * 2.0 >= n
+                        })
+                        .map_or(days[0].0, |d| d.0);
+                    let a = days[0].0;
+                    let z = days[days.len() - 1].0;
+                    let when = if a == z {
+                        format!("on {}", rs::long_date(a))
+                    } else {
+                        format!("{} – {}", rs::long_date(a), rs::long_date(z))
+                    };
+                    let mut hover_lines = vec![format!(
+                        "{} {unit_word} read {when}",
+                        fmt_int(n.round() as u64)
+                    )];
+                    if let Some((from, to)) = b.by_hand {
+                        let timed_note = if b.days.values().any(|d| d.0 > 0.0) {
+                            ", less what the reader timed"
+                        } else {
+                            ""
+                        };
+                        hover_lines.push(format!(
+                            "Read {} – {} (Mark as read dates): spread evenly over those days{timed_note}",
+                            rs::date(from),
+                            rs::date(to)
+                        ));
+                    }
+                    if let Some(f) = b.finished {
+                        hover_lines.push(format!(
+                            "Finished in the reader {}",
+                            rs::long_date(rs::day_of(f, &tracker_settings))
+                        ));
+                    }
+
+                    let clean_title = b.title.trim();
+                    let mut short: String = clean_title.chars().take(16).collect();
+                    if clean_title.chars().count() > 16 {
+                        short.push('…');
+                    }
+                    let has_cjk = clean_title
+                        .chars()
+                        .any(|c| hanstat::chars::is_han(c) || hanstat::korean::is_syllable(c));
+                    let label = if has_cjk {
+                        format!("《{short}》")
+                    } else {
+                        short
+                    };
+                    let clickable = app.store.books.iter().any(|row| row.id == b.id);
+
+                    Some(RunningTotalBook {
+                        id: b.id.clone(),
+                        title: clean_title.to_owned(),
+                        label,
+                        half_day: half,
+                        start_day: a,
+                        end_day: z,
+                        chars_in_period: n.round() as u64,
+                        hover_lines,
+                        clickable,
+                    })
+                })
+                .collect();
+            rt_books.sort_by_key(|b| std::cmp::Reverse(b.chars_in_period));
+
+            Some((
+                RunningTotalData {
+                    first: rt_first,
+                    end: rt_end,
+                    steps,
+                    total,
+                    books: rt_books,
+                },
+                subtitle,
+            ))
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+
+    // Build reading speed over time curve (actual ch/min)
     let mut speed_pts: Vec<(f32, f32)> = Vec::new();
+    let mut max_speed_cpm = 100.0_f64;
     if !summary.days.is_empty() {
         let mut sorted_days: Vec<(i32, rs::Day)> =
             summary.days.iter().map(|(&k, &v)| (k, v)).collect();
         sorted_days.sort_by_key(|(k, _)| *k);
-        let total_cum: u64 = sorted_days
-            .iter()
-            .map(|(_, d)| d.read_chars + d.listen_chars)
-            .sum::<u64>()
-            .max(1);
-        let n_days = sorted_days.len().max(1);
-        let mut acc = 0u64;
-        cum_pts.push((0.0, 0.0));
         let mut raw_speeds: Vec<(usize, f64)> = Vec::new();
         for (idx, (_, d)) in sorted_days.iter().enumerate() {
-            acc += d.read_chars + d.listen_chars;
-            cum_pts.push((
-                (idx + 1) as f32 / n_days as f32,
-                (acc as f64 / total_cum as f64) as f32,
-            ));
             if let Some(spd) = d.speed_over(tracker_settings.speed_audio, 120.0) {
                 raw_speeds.push((idx, spd));
             }
         }
         if raw_speeds.len() >= 2 {
-            let max_s = raw_speeds.iter().map(|(_, s)| *s).fold(100.0_f64, f64::max);
+            max_speed_cpm = raw_speeds.iter().map(|(_, s)| *s).fold(100.0_f64, f64::max);
             let sn = raw_speeds.len().saturating_sub(1).max(1) as f32;
             for (i, (_, spd)) in raw_speeds.iter().enumerate() {
-                speed_pts.push((i as f32 / sn, (*spd / max_s) as f32));
+                speed_pts.push((i as f32 / sn, (*spd / max_speed_cpm) as f32));
             }
         }
     }
@@ -2967,42 +3208,64 @@ fn render_reading_activity_stats(
                     cx,
                 )),
         )
-        .when(cum_pts.len() >= 2 || speed_pts.len() >= 2, |root| {
+        .when_some(running_total, |root, (rt_data, rt_sub)| {
             root.child(
-                div()
+                card(th)
+                    .p(px(20.0))
                     .flex()
-                    .gap(px(16.0))
-                    .when(cum_pts.len() >= 2, |row| {
-                        row.child(
-                            card(th)
-                                .flex_1()
-                                .p(px(20.0))
-                                .flex()
-                                .flex_col()
-                                .gap(px(10.0))
-                                .child(kicker(
-                                    if korean {
-                                        "CUMULATIVE SYLLABLES READ"
-                                    } else {
-                                        "CUMULATIVE CHARACTERS READ"
-                                    },
-                                    th.subtext1,
-                                ))
-                                .child(coverage_curve(cum_pts.clone(), 165.0, th.mauve, th)),
-                        )
-                    })
-                    .when(speed_pts.len() >= 2, |row| {
-                        row.child(
-                            card(th)
-                                .flex_1()
-                                .p(px(20.0))
-                                .flex()
-                                .flex_col()
-                                .gap(px(10.0))
-                                .child(kicker("READING SPEED TREND (CH/MIN)", th.subtext1))
-                                .child(coverage_curve(speed_pts.clone(), 165.0, th.teal, th)),
-                        )
-                    }),
+                    .flex_col()
+                    .gap(px(10.0))
+                    .child(
+                        div()
+                            .flex()
+                            .items_baseline()
+                            .justify_between()
+                            .flex_wrap()
+                            .gap(px(8.0))
+                            .child(kicker(
+                                if korean {
+                                    "SYLLABLES READ OVER TIME"
+                                } else {
+                                    "CHARACTERS READ OVER TIME"
+                                },
+                                th.subtext1,
+                            ))
+                            .when(!rt_sub.is_empty(), |row| {
+                                row.child(
+                                    div().text_size(px(12.0)).text_color(th.muted).child(rt_sub),
+                                )
+                            }),
+                    )
+                    .child(running_total_chart(
+                        rt_data,
+                        app.chart_hovered_running_book,
+                        th,
+                        cx,
+                    )),
+            )
+        })
+        .when(speed_pts.len() >= 2, |root| {
+            root.child(
+                card(th)
+                    .p(px(20.0))
+                    .flex()
+                    .flex_col()
+                    .gap(px(10.0))
+                    .child(kicker(
+                        if korean {
+                            "READING SPEED TREND (SYLLABLES/MIN)"
+                        } else {
+                            "READING SPEED TREND (CH/MIN)"
+                        },
+                        th.subtext1,
+                    ))
+                    .child(speed_trend_chart(
+                        speed_pts.clone(),
+                        max_speed_cpm,
+                        150.0,
+                        th.teal,
+                        th,
+                    )),
             )
         })
         .child(

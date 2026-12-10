@@ -539,31 +539,67 @@ pub struct ReaderSessionTimer {
     pub active_secs: f64,
     pub chars_read: u64,
     pub last_tick: Instant,
+    pub last_activity: Instant,
     pub paused: bool,
+    pub idle_paused: bool,
 }
 
 impl ReaderSessionTimer {
     pub fn new() -> Self {
+        let auto_start = hanstat::reading_stats::with(|st| st.settings.auto_start);
+        let now = Instant::now();
         Self {
             active_secs: 0.0,
             chars_read: 0,
-            last_tick: Instant::now(),
-            paused: false,
+            last_tick: now,
+            last_activity: now,
+            paused: !auto_start,
+            idle_paused: false,
         }
     }
 
     pub fn reset(&mut self) {
+        let auto_start = hanstat::reading_stats::with(|st| st.settings.auto_start);
+        let now = Instant::now();
         self.active_secs = 0.0;
         self.chars_read = 0;
-        self.last_tick = Instant::now();
-        self.paused = false;
+        self.last_tick = now;
+        self.last_activity = now;
+        self.paused = !auto_start;
+        self.idle_paused = false;
     }
 
-    pub fn tick(&mut self, menus_open: bool, peeking: bool) {
+    pub fn discard(&mut self) {
+        let now = Instant::now();
+        self.active_secs = 0.0;
+        self.chars_read = 0;
+        self.last_tick = now;
+        self.last_activity = now;
+        self.idle_paused = false;
+    }
+
+    pub fn note_activity(&mut self) {
+        self.last_activity = Instant::now();
+        self.idle_paused = false;
+    }
+
+    pub fn add_chars(&mut self, chars: u64) {
+        if !self.paused && !self.idle_paused {
+            self.chars_read += chars;
+        }
+    }
+
+    pub fn tick(&mut self, menus_open: bool, peeking: bool, idle_mins: u32) {
         let now = Instant::now();
         let dt = now.duration_since(self.last_tick).as_secs_f64();
         self.last_tick = now;
-        if !self.paused && !menus_open && !peeking && dt > 0.0 && dt < 10.0 {
+        if !self.paused
+            && idle_mins > 0
+            && now.duration_since(self.last_activity).as_secs() >= u64::from(idle_mins) * 60
+        {
+            self.idle_paused = true;
+        }
+        if !self.paused && !self.idle_paused && !menus_open && !peeking && dt > 0.0 && dt < 10.0 {
             self.active_secs += dt;
         }
     }
@@ -651,6 +687,7 @@ pub struct ReaderPrefs {
     pub mouse_wheel: bool,
     pub click_margins: bool,
     pub bottom_bar: BottomBarConfig,
+    pub vn: crate::vn::VnSettings,
     pub theme: String,
     pub search_keep_open: bool,
     #[serde(flatten)]
@@ -679,6 +716,7 @@ impl Default for ReaderPrefs {
             mouse_wheel: true,
             click_margins: true,
             bottom_bar: BottomBarConfig::default(),
+            vn: crate::vn::VnSettings::default(),
             theme: "catppuccin-mocha".to_owned(),
             search_keep_open: false,
             extra: Map::new(),

@@ -38,6 +38,8 @@ mod tts_engine;
 mod typography;
 #[path = "desktop/views/mod.rs"]
 mod views;
+#[path = "desktop/vn.rs"]
+mod vn;
 
 use crate::app::{Route, YeduApp};
 use crate::store::{load_window_geometry, persist_window_bounds};

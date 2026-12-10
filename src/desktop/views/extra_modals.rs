@@ -2049,28 +2049,41 @@ pub fn render_catalogues_modal(
         )
 }
 
-/// Editorial What's New dialog parsed directly from the repository `CHANGELOG.md`.
-pub fn render_whats_new_modal(th: &YeduTheme, cx: &mut Context<YeduApp>) -> Div {
-    const CHANGELOG: &str = include_str!("../../../CHANGELOG.md");
+/// Parsed release entry from `CHANGELOG.md`.
+struct ChangelogRelease {
+    version: hanstat::update::Version,
+    heading: String,
+    items: Vec<(String, String)>, // (section, bullet)
+}
 
-    struct Release {
-        version: String,
-        items: Vec<(String, String)>, // (section, bullet)
-    }
+const CHANGELOG: &str = include_str!("../../../CHANGELOG.md");
 
-    let mut releases: Vec<Release> = Vec::new();
+fn parse_changelog_releases(text: &str) -> Vec<ChangelogRelease> {
+    let mut releases: Vec<ChangelogRelease> = Vec::new();
     let mut cur_section = String::new();
-    for line in CHANGELOG.lines() {
+    let mut accept_current = false;
+
+    for line in text.lines() {
         let t = line.trim();
         if let Some(rest) = t.strip_prefix("## ") {
-            if releases.len() >= 12 {
-                break;
-            }
-            releases.push(Release {
-                version: rest.replace(['[', ']'], ""),
-                items: Vec::new(),
-            });
             cur_section.clear();
+            let parsed_ver = rest
+                .strip_prefix('[')
+                .and_then(|s| s.split_once(']'))
+                .and_then(|(v, _)| hanstat::update::parse_version(v.trim()));
+            if let Some(version) = parsed_ver {
+                releases.push(ChangelogRelease {
+                    version,
+                    heading: rest.replace(['[', ']'], ""),
+                    items: Vec::new(),
+                });
+                accept_current = true;
+            } else {
+                // Skip `[Unreleased]` or non-version headings.
+                accept_current = false;
+            }
+        } else if !accept_current {
+            continue;
         } else if let Some(sec) = t.strip_prefix("### ") {
             cur_section = sec.to_owned();
         } else if let Some(bullet) = t.strip_prefix("- ")
@@ -2081,15 +2094,104 @@ pub fn render_whats_new_modal(th: &YeduTheme, cx: &mut Context<YeduApp>) -> Div 
             rel.items.push((cur_section.clone(), clean));
         }
     }
+    releases
+}
+
+/// Decide at startup whether to show the "What's new" release notes popup.
+///
+/// Mirrors the pre-GPUI behaviour:
+/// - `None` or unparseable (fresh install): record `current`, show nothing.
+/// - `Some(last) if last >= current`: show nothing, keep newer version recorded.
+/// - `Some(last)` with `last < current`: show releases in `(last, current]` if
+///   any exist in `CHANGELOG.md`, and record `current`.
+pub fn whats_new_at_start(
+    recorded: Option<&str>,
+    current: hanstat::update::Version,
+) -> (Option<hanstat::update::Version>, bool) {
+    match recorded.and_then(hanstat::update::parse_version) {
+        None => (None, true),
+        Some(last) if last >= current => (None, false),
+        Some(last) => {
+            let has_notes = parse_changelog_releases(CHANGELOG)
+                .into_iter()
+                .any(|r| last < r.version && r.version <= current);
+            (has_notes.then_some(last), true)
+        }
+    }
+}
+
+/// Editorial What's New dialog parsed directly from the repository `CHANGELOG.md`.
+pub fn render_whats_new_modal(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduApp>) -> Div {
+    let current = hanstat::update::current_version();
+    let all_releases = parse_changelog_releases(CHANGELOG);
+    let filtered_since = app.whats_new_since;
+
+    let mut releases: Vec<ChangelogRelease> = if let Some(since) = filtered_since {
+        let mut r: Vec<_> = all_releases
+            .into_iter()
+            .filter(|rel| since < rel.version && rel.version <= current)
+            .collect();
+        r.sort_by_key(|rel| std::cmp::Reverse(rel.version));
+        r
+    } else {
+        all_releases.into_iter().take(20).collect()
+    };
+    if releases.is_empty() {
+        releases = parse_changelog_releases(CHANGELOG)
+            .into_iter()
+            .take(12)
+            .collect();
+    }
 
     let mut list = div().flex().flex_col().gap(px(14.0));
+    if filtered_since.is_some() {
+        list = list.child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(10.0))
+                .px(px(12.0))
+                .py(px(8.0))
+                .rounded(px(10.0))
+                .bg(with_alpha(th.mauve, 0.10))
+                .border_1()
+                .border_color(with_alpha(th.mauve, 0.25))
+                .child(
+                    div()
+                        .text_size(px(12.5))
+                        .text_color(th.subtext1)
+                        .child(format!(
+                            "Updated to {} — here’s what changed since your last version.",
+                            hanstat::update::format_version(current)
+                        )),
+                )
+                .child(
+                    button(
+                        "whats-new-show-all",
+                        "Full changelog",
+                        None,
+                        ButtonVariant::Ghost,
+                        false,
+                        th,
+                    )
+                    .h(px(26.0))
+                    .px(px(8.0))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.whats_new_since = None;
+                        cx.notify();
+                    })),
+                ),
+        );
+    }
+
     for rel in releases {
         let mut rcard = card(th).p(px(16.0)).flex().flex_col().gap(px(8.0)).child(
             div()
                 .text_size(px(14.0))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(th.mauve_ink)
-                .child(rel.version),
+                .child(rel.heading),
         );
         for (sec, text) in rel.items {
             let (bg, fg) = match sec.as_str() {
@@ -2832,4 +2934,23 @@ fn load_dropbox_status() -> (bool, String) {
         .unwrap_or("Desktop")
         .to_owned();
     (connected, name)
+}
+
+#[cfg(test)]
+mod whats_new_tests {
+    use super::*;
+
+    #[test]
+    fn startup_upgrade_triggers_release_notes() {
+        let cur = hanstat::update::current_version();
+        // Fresh install: record version, do not pop up.
+        assert_eq!(whats_new_at_start(None, cur), (None, true));
+        // Same version: do not pop up, do not rewrite.
+        let cur_str = hanstat::update::format_version(cur);
+        assert_eq!(whats_new_at_start(Some(&cur_str), cur), (None, false));
+        // Upgrading from an older version: pop up and record current.
+        let (since, record) = whats_new_at_start(Some("2026.12.08.01"), cur);
+        assert!(record);
+        assert_eq!(since, Some((2026, 12, 8, 1)));
+    }
 }
