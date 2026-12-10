@@ -407,7 +407,7 @@ private fun PairComputerCard(
     val p = LocalYedu.current
     var camera by rememberSaveable { mutableStateOf(false) }
     var cameraMessage by rememberSaveable { mutableStateOf<String?>(null) }
-    var manual by rememberSaveable { mutableStateOf(false) }
+    var manual by rememberSaveable { mutableStateOf(BuildConfig.EREADER_BUILD) }
     var code by remember { mutableStateOf("") }
     val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { allowed ->
         camera = allowed
@@ -424,22 +424,25 @@ private fun PairComputerCard(
             fontWeight = FontWeight.SemiBold,
         )
         Text(
-            if (compact) {
-                "Scan a QR code from desktop Settings → System to add another computer or transfer specific book files."
-            } else {
-                "Open Settings → System → Pair phone on desktop, then scan the QR code once. Future changes sync automatically whenever both apps are open on the same Wi-Fi."
+            when {
+                BuildConfig.EREADER_BUILD ->
+                    "Open Settings → System → Pair phone on desktop, copy the pairing code, and paste it below. Future changes sync automatically whenever both apps are open on the same Wi-Fi."
+                compact ->
+                    "Scan a QR code from desktop Settings → System to add another computer or transfer specific book files."
+                else ->
+                    "Open Settings → System → Pair phone on desktop, then scan the QR code once. Future changes sync automatically whenever both apps are open on the same Wi-Fi."
             },
             style = MaterialTheme.typography.bodySmall,
             color = p.muted,
         )
-        if (camera) {
+        if (!BuildConfig.EREADER_BUILD && camera) {
             PairingCamera(onCode) { message ->
                 camera = false
                 cameraMessage = message
                 manual = true
             }
             TextButton(onClick = { camera = false }) { Text("Close camera") }
-        } else {
+        } else if (!BuildConfig.EREADER_BUILD) {
             Row(
                 Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(10.dp),

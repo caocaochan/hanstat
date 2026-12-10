@@ -67,7 +67,9 @@ import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
-private val coverCache = object : LruCache<String, ImageBitmap>(12 * 1024 * 1024) {
+private val coverCache = object : LruCache<String, ImageBitmap>(
+    if (BuildConfig.EREADER_BUILD) 4 * 1024 * 1024 else 12 * 1024 * 1024,
+) {
     override fun sizeOf(key: String, value: ImageBitmap) = value.width * value.height * 4
 }
 
@@ -154,17 +156,24 @@ internal fun Cover(book: LibraryBook, modifier: Modifier = Modifier) {
         }
     }
     val art = cover?.takeIf { it.first == coverFile?.path }?.second
-    Box(modifier.aspectRatio(2f / 3f).clip(RoundedCornerShape(8.dp)).background(book.coverTint)) {
+    val p = LocalYedu.current
+    val eink = LocalEInkSettings.current
+    val mono = BuildConfig.EREADER_BUILD || eink.grayscaleImages
+    val imgFilter = if (mono) EInkComposeGrayscaleFilter else null
+    val bgTint = if (BuildConfig.EREADER_BUILD) p.base else book.coverTint
+    Box(modifier.aspectRatio(2f / 3f).clip(RoundedCornerShape(8.dp)).background(bgTint)) {
         if (art != null) {
-            Image(art, null, Modifier.matchParentSize(), contentScale = ContentScale.Crop)
+            Image(art, null, Modifier.matchParentSize(), contentScale = ContentScale.Crop, colorFilter = imgFilter)
         } else if (image != null) {
-            Image(painterResource(image), null, Modifier.matchParentSize(), contentScale = ContentScale.Crop)
+            Image(painterResource(image), null, Modifier.matchParentSize(), contentScale = ContentScale.Crop, colorFilter = imgFilter)
         }
-        Box(
-            Modifier.matchParentSize().background(
-                Brush.verticalGradient(listOf(Color(0x9E11111B), Color.Transparent, Color(0x4411111B)), endY = 260f),
-            ),
-        )
+        if (!BuildConfig.EREADER_BUILD) {
+            Box(
+                Modifier.matchParentSize().background(
+                    Brush.verticalGradient(listOf(Color(0x9E11111B), Color.Transparent, Color(0x4411111B)), endY = 260f),
+                ),
+            )
+        }
         if (art == null) {
             // Latin titles wrap only between words ("Yedu-K/orean" on a small cover): allow one
             // line per word, at most three, and shrink until it fits. CJK titles break anywhere.
@@ -173,14 +182,16 @@ internal fun Cover(book: LibraryBook, modifier: Modifier = Modifier) {
             Text(
                 book.title,
                 Modifier.align(Alignment.TopCenter).padding(horizontal = 8.dp, vertical = 13.dp),
-                color = Color(0xFFF9E2AF),
+                color = if (BuildConfig.EREADER_BUILD) p.text else Color(0xFFF9E2AF),
                 style = TextStyle(fontFamily = FontFamily.Serif, fontSize = 17.sp, lineHeight = 1.12.em),
                 maxLines = if (cjk) 2 else words.coerceIn(1, 3),
                 overflow = TextOverflow.Ellipsis,
                 autoSize = if (cjk) null else TextAutoSize.StepBased(minFontSize = 9.sp, maxFontSize = 17.sp, stepSize = 0.5.sp),
             )
         }
-        Box(Modifier.matchParentSize().border(1.dp, Color.White.copy(alpha = 0.13f), RoundedCornerShape(8.dp)))
+        val borderWidth = if (BuildConfig.EREADER_BUILD) 1.5.dp else 1.dp
+        val borderColor = if (BuildConfig.EREADER_BUILD) p.border else Color.White.copy(alpha = 0.13f)
+        Box(Modifier.matchParentSize().border(borderWidth, borderColor, RoundedCornerShape(8.dp)))
     }
 }
 
@@ -190,6 +201,16 @@ internal fun clampProgress(value: Float): Float = if (value.isNaN()) 0f else val
 internal fun ProgressLine(value: Float, color: Color, modifier: Modifier = Modifier) {
     val p = LocalYedu.current
     val progress = clampProgress(value)
+    if (BuildConfig.EREADER_BUILD) {
+        Box(
+            modifier.height(6.dp).border(1.dp, p.border, CircleShape).clip(CircleShape).background(p.base).semantics {
+                progressBarRangeInfo = ProgressBarRangeInfo(progress, 0f..1f)
+            },
+        ) {
+            Box(Modifier.fillMaxWidth(progress).height(6.dp).background(p.text, CircleShape))
+        }
+        return
+    }
     Box(modifier.height(4.dp).clip(CircleShape).background(p.border).semantics {
         progressBarRangeInfo = ProgressBarRangeInfo(progress, 0f..1f)
     }) {

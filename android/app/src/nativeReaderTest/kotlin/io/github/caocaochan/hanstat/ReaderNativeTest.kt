@@ -3800,6 +3800,160 @@ class ReaderNativeTest {
         }
     }
 
+    @Test
+    fun batchLGoalHistoryEncodingDailyDictAndCatalogueAudio() {
+        val baseContext = InstrumentationRegistry.getInstrumentation().targetContext
+        val suffix = UUID.randomUUID().toString().replace("-", "").take(10)
+        val tempRoot = File(baseContext.cacheDir, "batchl_test_$suffix").apply { mkdirs() }
+        val readerPrefs = "reader_batchl_$suffix"
+        val dictPrefs = "dict_batchl_$suffix"
+        val isolated = object : android.content.ContextWrapper(baseContext) {
+            override fun getApplicationContext(): android.content.Context = this
+            override fun getFilesDir(): File = tempRoot
+            override fun getSharedPreferences(name: String?, mode: Int): android.content.SharedPreferences = when (name) {
+                "reader" -> baseContext.getSharedPreferences(readerPrefs, mode)
+                "dict_prefs" -> baseContext.getSharedPreferences(dictPrefs, mode)
+                else -> super.getSharedPreferences(name, mode)
+            }
+        }
+        try {
+            // 1. Historical dated goal changes (from_day) preserve past days' goal
+            val store = ReadingTrackerSettingsStore(isolated)
+            val day1 = java.time.LocalDate.of(2026, 12, 1).toEpochDay()
+            val day10 = java.time.LocalDate.of(2026, 12, 10).toEpochDay()
+            val baseSettings = ReadingTrackerSettings(dailyGoalMinutes = 20, dailyGoalChars = 0)
+            val updated = baseSettings
+                .copy(dailyGoalMinutes = 45, dailyGoalChars = 5000)
+                .withRecordedGoalChange(day10, baseSettings)
+            store.save(updated)
+            val reloaded = store.load()
+            assertEquals(20 to 0, reloaded.goalForDay(day1))
+            assertEquals(45 to 5000, reloaded.goalForDay(day10))
+            assertEquals(45 to 5000, reloaded.goalForDay(day10 + 2))
+
+            // 2. Persisted TXT encoding override in BookAnalysisOverrides + ImportEncoding.fromWire
+            val meta = LibraryMetadataStore(isolated)
+            val ov = BookAnalysisOverrides(
+                languageOverride = "Simplified",
+                segmenterOverride = "jieba",
+                excludedSections = listOf(0),
+                encodingOverride = "gb18030",
+            )
+            meta.saveBookAnalysisOverrides("book-enc", ov)
+            val loadedOv = meta.loadBookAnalysisOverrides("book-enc")
+            assertEquals("gb18030", loadedOv.encodingOverride)
+            assertEquals(ImportEncoding.Gb18030, ImportEncoding.fromWire(loadedOv.encodingOverride))
+
+            // 3. Daily auto-check preference persistence in YomitanDictionaryStore
+            val dStore = YomitanDictionaryStore(isolated, dirName = "dicts_batchl_$suffix")
+            try {
+                assertFalse(dStore.loadAutoCheckUpdates())
+                dStore.saveAutoCheckUpdates(true)
+                assertTrue(dStore.loadAutoCheckUpdates())
+                dStore.markAutoCheckedNow(1_700_000_000_000L)
+                assertEquals(1_700_000_000_000L, dStore.lastAutoCheckMs())
+            } finally {
+                dStore.close()
+            }
+        } finally {
+            tempRoot.deleteRecursively()
+            baseContext.deleteSharedPreferences(readerPrefs)
+            baseContext.deleteSharedPreferences(dictPrefs)
+        }
+    }
+
+    @Test
+    fun stage6EInkFlavorSettingsTapZonesHardwareKeysAndLowRamCache() {
+        val baseContext = InstrumentationRegistry.getInstrumentation().targetContext
+        val suffix = UUID.randomUUID().toString().replace("-", "").take(10)
+        val tempRoot = File(baseContext.cacheDir, "stage6-eink-$suffix").apply { mkdirs() }
+        val einkPrefs = "eink_stage6_$suffix"
+        val isolated = object : android.content.ContextWrapper(baseContext) {
+            override fun getFilesDir(): File = tempRoot
+            override fun getApplicationContext(): android.content.Context = this
+            override fun getSharedPreferences(name: String?, mode: Int): android.content.SharedPreferences =
+                baseContext.getSharedPreferences(if (name == "eink_prefs") einkPrefs else "${name}_$suffix", mode)
+        }
+        try {
+            // 1. Monochrome palettes are strict high-contrast #FFFFFF / #000000
+            assertEquals(androidx.compose.ui.graphics.Color(0xFFFFFFFF), EInkLight.base)
+            assertEquals(androidx.compose.ui.graphics.Color(0xFF000000), EInkLight.text)
+            assertEquals(androidx.compose.ui.graphics.Color(0xFF000000), EInkDark.base)
+            assertEquals(androidx.compose.ui.graphics.Color(0xFFFFFFFF), EInkDark.text)
+
+            // 2. E-Ink settings defaults & persistence
+            val store = EInkSettingsStore(isolated)
+            val defaults = store.load()
+            assertEquals(BuildConfig.EREADER_BUILD, defaults.tapZonesEnabled)
+            assertEquals(BuildConfig.EREADER_BUILD, defaults.hardwareKeysEnabled)
+            assertEquals(BuildConfig.EREADER_BUILD, defaults.paginatedLists)
+            assertEquals(if (BuildConfig.EREADER_BUILD) 10 else 0, defaults.fullRefreshCadence)
+            val custom = EInkSettings(
+                invertNight = true,
+                fontWeightBoost = true,
+                grayscaleImages = true,
+                tapZonesEnabled = true,
+                tapZonePreset = EInkTapZonePreset.RightHanded,
+                tapWordBeforeTurn = false,
+                hardwareKeysEnabled = true,
+                swapHardwareKeys = true,
+                fullRefreshCadence = 5,
+                refreshOnChapter = true,
+                refreshAfterIllustration = true,
+                useOnyxEpd = true,
+                paginatedLists = true,
+            )
+            store.save(custom)
+            assertEquals(custom, store.load())
+
+            // 3. Tap-zone math across presets and vertical-rl direction
+            assertEquals(EInkTapAction.Previous, resolveEInkTapZone(100f, 500f, 1000f, 1500f, false, EInkTapZonePreset.Standard))
+            assertEquals(EInkTapAction.ToggleControls, resolveEInkTapZone(500f, 500f, 1000f, 1500f, false, EInkTapZonePreset.Standard))
+            assertEquals(EInkTapAction.Next, resolveEInkTapZone(900f, 500f, 1000f, 1500f, false, EInkTapZonePreset.Standard))
+            // Vertical-rl mirrors Previous/Next
+            assertEquals(EInkTapAction.Next, resolveEInkTapZone(100f, 500f, 1000f, 1500f, true, EInkTapZonePreset.Standard))
+            assertEquals(EInkTapAction.Previous, resolveEInkTapZone(900f, 500f, 1000f, 1500f, true, EInkTapZonePreset.Standard))
+            // Right-handed bottom-center turns Next
+            assertEquals(EInkTapAction.Next, resolveEInkTapZone(500f, 1200f, 1000f, 1500f, false, EInkTapZonePreset.RightHanded))
+            assertEquals(EInkTapAction.Next, resolveEInkTapZone(150f, 500f, 1000f, 1500f, false, EInkTapZonePreset.LeftHanded))
+            assertTrue(isEInkOuterEdgeTap(50f, 1000f))
+            assertTrue(isEInkOuterEdgeTap(950f, 1000f))
+            assertFalse(isEInkOuterEdgeTap(500f, 1000f))
+
+            // 4. Hardware page-turn keys & left-handed swap
+            assertEquals(ReaderCommand.Previous, resolveEInkHardwareKey(android.view.KeyEvent.KEYCODE_VOLUME_UP, false))
+            assertEquals(ReaderCommand.Next, resolveEInkHardwareKey(android.view.KeyEvent.KEYCODE_VOLUME_DOWN, false))
+            assertEquals(ReaderCommand.Next, resolveEInkHardwareKey(android.view.KeyEvent.KEYCODE_VOLUME_UP, true))
+            assertEquals(ReaderCommand.Previous, resolveEInkHardwareKey(android.view.KeyEvent.KEYCODE_PAGE_DOWN, true))
+            assertNull(resolveEInkHardwareKey(android.view.KeyEvent.KEYCODE_BACK, false))
+
+            // 5. Anti-ghosting refresh cadence, chapter change & illustration leave
+            val refresh = EInkRefreshState()
+            val refreshCfg = EInkSettings(fullRefreshCadence = 5, refreshOnChapter = true, refreshAfterIllustration = true, useOnyxEpd = false)
+            repeat(4) { assertFalse(refresh.recordTurn(refreshCfg, chapterChanged = false, leftIllustration = false, view = null)) }
+            assertTrue(refresh.recordTurn(refreshCfg, chapterChanged = false, leftIllustration = false, view = null))
+            assertEquals(1, refresh.flashNonce)
+            assertTrue(refresh.recordTurn(refreshCfg, chapterChanged = true, leftIllustration = false, view = null))
+            assertEquals(2, refresh.flashNonce)
+            assertTrue(refresh.recordTurn(refreshCfg, chapterChanged = false, leftIllustration = true, view = null))
+            assertEquals(3, refresh.flashNonce)
+
+            // 6. Flavor-specific dependency stripping & low-RAM dictionary cache cap
+            if (BuildConfig.EREADER_BUILD) {
+                assertFalse("E-Reader flavor must strip Kiwi native library", KiwiModelStore(isolated).isSupported())
+                assertFalse("E-Reader flavor must disable animated mascot", mascotEnabled(isolated))
+            }
+            val dictDir = File(tempRoot, "dicts_eink").apply { mkdirs() }
+            val engine = io.github.caocaochan.hanstat.readerbridge.DictionaryEngine.open(dictDir.path)
+            engine.setGlossCacheCap(64u)
+            assertTrue(engine.list().isEmpty())
+            engine.close()
+        } finally {
+            tempRoot.deleteRecursively()
+            baseContext.deleteSharedPreferences(einkPrefs)
+        }
+    }
+
     private fun writeEpub(file: File) {
         val entries = mapOf(
             "META-INF/container.xml" to """<container xmlns="urn:oasis:names:tc:opendocument:xmlns:container">

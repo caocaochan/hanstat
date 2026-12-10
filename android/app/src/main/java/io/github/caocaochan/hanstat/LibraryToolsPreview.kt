@@ -1228,7 +1228,13 @@ internal fun BookAudioScreen(
                         }
                     }
 
-                    if (genJob != null) {
+                    if (BuildConfig.EREADER_BUILD) {
+                        Text(
+                            "E-Ink builds play pre-generated desktop .hbook audiobooks over Bluetooth or speakers. Cloud TTS generation and .hbook creation are excluded to save battery.",
+                            color = p.muted,
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                    } else if (genJob != null) {
                         val frac = if (genTotal > 0) genDone.toFloat() / genTotal else 0f
                         Text(
                             "Generating Azure audio: $genDone / $genTotal sentences…",
@@ -1322,7 +1328,7 @@ internal fun BookAudioScreen(
                         }
                     }
 
-                    if (cur.cachedFiles > 0u) {
+                    if (!BuildConfig.EREADER_BUILD && cur.cachedFiles > 0u) {
                         HorizontalDivider(color = p.border.copy(alpha = 0.6f))
                         AnalysisCheckRow(
                             "Include the book file in .hbook export",

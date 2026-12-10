@@ -53,6 +53,7 @@ internal fun StatsScreen(
                 charGoal = offlineLibrary.trackerSettings.dailyGoalChars,
                 goalListening = offlineLibrary.trackerSettings.goalListening,
                 speedAudio = offlineLibrary.trackerSettings.speedAudio,
+                goalForDay = offlineLibrary.trackerSettings::goalForDay,
             )
             StatsPage.Collection -> CollectionPreview(books, offlineLibrary, onOpenBook, onActivity = null)
         }

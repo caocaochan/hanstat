@@ -1,7 +1,10 @@
 package io.github.caocaochan.hanstat
 
 import android.app.Activity
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.LocalRippleConfiguration
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.remember
 import androidx.compose.ui.platform.LocalView
@@ -99,35 +102,52 @@ private val YeduType = Typography(
 
 private val MochaScheme by lazy { colorScheme(Mocha) }
 private val LatteScheme by lazy { colorScheme(Latte) }
+private val EInkLightScheme by lazy { colorScheme(EInkLight) }
+private val EInkDarkScheme by lazy { colorScheme(EInkDark) }
 
 /**
  * The reader's own colours for its bars, sheets and popup, as the desktop reader's theme colours
  * its bar and menus. Light/dark system-bar icons follow the page while the reader is open.
  */
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun ReaderChrome(palette: YeduPalette, content: @Composable () -> Unit) {
+    val effective = if (BuildConfig.EREADER_BUILD) {
+        if (palette.dark) EInkDark else EInkLight
+    } else {
+        palette
+    }
     val app = LocalYedu.current
     val view = LocalView.current
     if (!view.isInEditMode) {
-        DisposableEffect(palette.dark, app.dark) {
+        DisposableEffect(effective.dark, app.dark) {
             val window = (view.context as? Activity)?.window
             val insets = window?.let { WindowCompat.getInsetsController(it, view) }
-            insets?.isAppearanceLightStatusBars = !palette.dark
-            insets?.isAppearanceLightNavigationBars = !palette.dark
+            insets?.isAppearanceLightStatusBars = !effective.dark
+            insets?.isAppearanceLightNavigationBars = !effective.dark
             onDispose {
                 insets?.isAppearanceLightStatusBars = !app.dark
                 insets?.isAppearanceLightNavigationBars = !app.dark
             }
         }
     }
-    if (palette == app) {
+    if (effective == app) {
         content()
         return
     }
-    val scheme = remember(palette) { colorScheme(palette) }
-    CompositionLocalProvider(LocalYedu provides palette) {
+    val scheme = remember(effective) { colorScheme(effective) }
+    CompositionLocalProvider(LocalYedu provides effective) {
         MaterialTheme(colorScheme = scheme, typography = YeduType) {
-            CompositionLocalProvider(LocalContentColor provides palette.text, content = content)
+            if (BuildConfig.EREADER_BUILD) {
+                CompositionLocalProvider(
+                    LocalContentColor provides effective.text,
+                    LocalIndication provides NoIndication,
+                    LocalRippleConfiguration provides null,
+                    content = content,
+                )
+            } else {
+                CompositionLocalProvider(LocalContentColor provides effective.text, content = content)
+            }
         }
     }
 }
@@ -184,18 +204,47 @@ private fun colorScheme(p: YeduPalette) =
         onTertiaryFixedVariant = Mocha.base,
     )
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-internal fun YeduTheme(appearance: Appearance = Appearance.System, content: @Composable () -> Unit) {
-    val dark = when (appearance) {
-        Appearance.System -> isSystemInDarkTheme()
-        Appearance.Light -> false
-        Appearance.Dark -> true
+internal fun YeduTheme(
+    appearance: Appearance = Appearance.System,
+    einkSettings: EInkSettings = EInkSettings(),
+    content: @Composable () -> Unit,
+) {
+    val dark = if (BuildConfig.EREADER_BUILD) {
+        einkSettings.invertNight || appearance == Appearance.Dark
+    } else {
+        when (appearance) {
+            Appearance.System -> isSystemInDarkTheme()
+            Appearance.Light -> false
+            Appearance.Dark -> true
+        }
     }
-    val p = if (dark) Mocha else Latte
-    val scheme = if (dark) MochaScheme else LatteScheme
-    CompositionLocalProvider(LocalYedu provides p) {
+    val p = when {
+        BuildConfig.EREADER_BUILD -> if (dark) EInkDark else EInkLight
+        dark -> Mocha
+        else -> Latte
+    }
+    val scheme = when {
+        BuildConfig.EREADER_BUILD -> if (dark) EInkDarkScheme else EInkLightScheme
+        dark -> MochaScheme
+        else -> LatteScheme
+    }
+    CompositionLocalProvider(
+        LocalYedu provides p,
+        LocalEInkSettings provides einkSettings,
+    ) {
         MaterialTheme(colorScheme = scheme, typography = YeduType) {
-            CompositionLocalProvider(LocalContentColor provides p.text, content = content)
+            if (BuildConfig.EREADER_BUILD) {
+                CompositionLocalProvider(
+                    LocalContentColor provides p.text,
+                    LocalIndication provides NoIndication,
+                    LocalRippleConfiguration provides null,
+                    content = content,
+                )
+            } else {
+                CompositionLocalProvider(LocalContentColor provides p.text, content = content)
+            }
         }
     }
 }

@@ -517,19 +517,33 @@ internal object NativeReaderLayoutEngine {
         val latinGap: Boolean,
         val koBreaks: KoreanLineBreaks,
         val koIndent: KoreanParagraphIndent,
+        val fontWeightBoost: Boolean,
     )
 
+    @Volatile
+    var einkFontWeightBoost: Boolean = false
+
     private val cache = LinkedHashMap<CacheKey, LaidOutChapter>(8, 0.75f, true)
+    private val boostedCache = HashMap<Pair<Typeface, Boolean>, Typeface>()
+
+    private fun maybeBoost(base: Typeface, bold: Boolean, italic: Boolean): Typeface {
+        if (!einkFontWeightBoost || bold) return base
+        return synchronized(boostedCache) {
+            boostedCache.getOrPut(base to italic) { Typeface.create(base, 550, italic) }
+        }
+    }
+
     /** The reader's typeface: the family chosen for the book's script, else the system's. */
     fun typefaceFor(font: ReaderFont, bold: Boolean, language: BookLanguage): Typeface =
-        ReaderTypefaces.typeface(font, bold, language)
+        maybeBoost(ReaderTypefaces.typeface(font, bold, language), bold, italic = false)
 
     private val italicCache = HashMap<Typeface, Typeface>()
 
     /** As [typefaceFor]; italic is the font's own or slanted by the system when it has none. */
     fun typefaceFor(font: ReaderFont, bold: Boolean, italic: Boolean, language: BookLanguage, cssFamily: Int = 0): Typeface {
         val base = ReaderTypefaces.typefaceForCssFamily(cssFamily, font, bold, language)
-        if (!italic) return base
+        if (!italic) return maybeBoost(base, bold, italic = false)
+        if (einkFontWeightBoost && !bold) return maybeBoost(base, bold = false, italic = true)
         return synchronized(italicCache) {
             italicCache.getOrPut(base) { Typeface.create(base, if (bold) Typeface.BOLD_ITALIC else Typeface.ITALIC) }
         }
@@ -568,6 +582,7 @@ internal object NativeReaderLayoutEngine {
         latinGap = layout.latinGap,
         koBreaks = layout.koBreaks,
         koIndent = layout.koIndent,
+        fontWeightBoost = einkFontWeightBoost,
     )
 
     fun cachedLayout(
@@ -598,9 +613,10 @@ internal object NativeReaderLayoutEngine {
             cache[key]?.let { return it }
         }
         val built = computeLayout(language, chapter, fullPageBitmap, widthPx, heightPx, density, fontScale, layout)
+        val maxEntries = if (BuildConfig.EREADER_BUILD) 2 else 8
         synchronized(cache) {
             cache[key] = built
-            while (cache.size > 8) {
+            while (cache.size > maxEntries) {
                 val oldest = cache.keys.firstOrNull() ?: break
                 cache.remove(oldest)
             }

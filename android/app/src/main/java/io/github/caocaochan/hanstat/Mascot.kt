@@ -304,7 +304,8 @@ private fun idleFrame(t: Double): Pair<Int, Int> {
 }
 
 internal fun mascotEnabled(context: Context) =
-    context.getSharedPreferences("reader", Context.MODE_PRIVATE).getBoolean("mascot", true)
+    !BuildConfig.EREADER_BUILD &&
+        context.getSharedPreferences("reader", Context.MODE_PRIVATE).getBoolean("mascot", true)
 
 /**
  * The desktop's mascot on Home, in the chosen design (or switching at random): idles and
@@ -313,6 +314,7 @@ internal fun mascotEnabled(context: Context) =
  */
 @Composable
 internal fun MascotOnHome(modifier: Modifier = Modifier) {
+    if (BuildConfig.EREADER_BUILD) return
     val context = LocalContext.current
     val p = LocalYedu.current
     var prefs by remember { mutableStateOf(MascotPrefs.load(context)) }
@@ -457,6 +459,7 @@ internal fun MascotGoalCheerOverlay(
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    if (BuildConfig.EREADER_BUILD) return
     val context = LocalContext.current
     val prefs = remember(visible) { MascotPrefs.load(context) }
     val night = remember(visible, prefs) { isNight(prefs.nightStart, prefs.nightEnd) }

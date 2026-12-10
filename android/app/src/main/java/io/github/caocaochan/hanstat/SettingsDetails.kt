@@ -53,6 +53,7 @@ import kotlinx.coroutines.withContext
 import kotlin.math.roundToInt
 
 internal enum class SettingsGroup(val title: String, val detail: String) {
+    EInk("E-Ink display & controls", "Monochrome theme, tap zones, hardware keys and full refresh"),
     Reader("Reader", "Default text size, layout, page colours and fullscreen controls"),
     Dictionary("Dictionaries", "Import, enable and order Yomitan dictionaries"),
     Goals("Reading goal & speed", "Daily goals, reading speed, listening and timer"),
@@ -92,6 +93,8 @@ internal fun SettingsDetail(
     dictUpdates: Map<String, DictionaryUpdateInfo> = emptyMap(),
     checkingDictUpdates: Boolean = false,
     dictUpdateStatus: String? = null,
+    dictAutoCheckUpdates: Boolean = false,
+    onSetDictAutoCheckUpdates: (Boolean) -> Unit = {},
     onCheckDictUpdates: () -> Unit = {},
     onApplyDictUpdate: (InstalledDictionary, DictionaryUpdateInfo) -> Unit = { _, _ -> },
     popupSettings: PopupSettings,
@@ -116,9 +119,19 @@ internal fun SettingsDetail(
     loadStorageUsage: suspend () -> StorageUsageSnapshot = { StorageUsageSnapshot() },
     onClearAnalysisCache: suspend () -> Int = { 0 },
     onClearAudioCache: suspend () -> Int = { 0 },
+    einkSettings: EInkSettings = LocalEInkSettings.current,
+    onUpdateEInkSettings: ((EInkSettings) -> EInkSettings) -> Unit = {},
 ) {
+    val testRefresh = remember { EInkRefreshState() }
+    val hostView = androidx.compose.ui.platform.LocalView.current
+    androidx.compose.foundation.layout.Box(androidx.compose.ui.Modifier.fillMaxWidth()) {
     PreviewPanel {
         when (group) {
+            SettingsGroup.EInk -> EInkSettingsScreen(
+                settings = einkSettings,
+                onUpdate = onUpdateEInkSettings,
+                onTestFullRefresh = { testRefresh.triggerFullRefresh(einkSettings, hostView) },
+            )
             SettingsGroup.Reader -> ReaderDefaultSettings(
                 defaultVertical, onDefaultVertical, tapToToggle, onTapToToggle,
             )
@@ -152,6 +165,8 @@ internal fun SettingsDetail(
                     dictUpdates = dictUpdates,
                     checkingDictUpdates = checkingDictUpdates,
                     dictUpdateStatus = dictUpdateStatus,
+                    autoCheckUpdates = dictAutoCheckUpdates,
+                    onSetAutoCheckUpdates = onSetDictAutoCheckUpdates,
                     onCheckUpdates = onCheckDictUpdates,
                     onApplyUpdate = onApplyDictUpdate,
                 )
@@ -208,6 +223,8 @@ internal fun SettingsDetail(
             SettingsGroup.HowAnalysisWorks -> HowAnalysisWorksScreen()
             SettingsGroup.SystemInfo -> SystemInfoScreen(ltpState = ltpState, kiwiState = kiwiState)
         }
+    }
+    EInkFullRefreshOverlay(testRefresh.flashNonce)
     }
 }
 
@@ -564,6 +581,8 @@ private fun DictionarySettings(
     dictUpdates: Map<String, DictionaryUpdateInfo> = emptyMap(),
     checkingDictUpdates: Boolean = false,
     dictUpdateStatus: String? = null,
+    autoCheckUpdates: Boolean = false,
+    onSetAutoCheckUpdates: (Boolean) -> Unit = {},
     onCheckUpdates: () -> Unit = {},
     onApplyUpdate: (InstalledDictionary, DictionaryUpdateInfo) -> Unit = { _, _ -> },
 ) {
@@ -739,6 +758,14 @@ private fun DictionarySettings(
         }
     }
     dictUpdateStatus?.let { OperationStatus(it, failed = false) }
+    if (dictionaries.isNotEmpty()) {
+        AnalysisCheckRow(
+            "Check for dictionary updates daily",
+            "Checks dictionaries with a remote indexUrl once a day on startup",
+            autoCheckUpdates,
+            onSetAutoCheckUpdates,
+        )
+    }
 
     SectionHeading("Starter dictionaries")
     Text(
@@ -1163,40 +1190,49 @@ private fun StorageAndModelsSettings(
         usage = loadStorageUsage()
     }
 
-    SectionHeading("Analysis models")
-    Text(
-        "Download only the language models you read. Models stay on this device and are verified by SHA-256.",
-        color = p.muted,
-        style = MaterialTheme.typography.bodySmall,
-    )
+    if (BuildConfig.EREADER_BUILD) {
+        SectionHeading("Models (E-Ink build)")
+        Text(
+            "Local neural models (LTP Chinese segmenter, Kiwi Korean morphology, and desktop AI models) are excluded from the E-Ink build to keep APK size, RAM usage, and battery draw low. Sync books and vocabulary from desktop 夜读 over LAN or Dropbox.",
+            color = p.muted,
+            style = MaterialTheme.typography.bodySmall,
+        )
+    } else {
+        SectionHeading("Analysis models")
+        Text(
+            "Download only the language models you read. Models stay on this device and are verified by SHA-256.",
+            color = p.muted,
+            style = MaterialTheme.typography.bodySmall,
+        )
 
-    // Chinese segmenter (LTP)
-    StorageModelCard(
-        title = "Chinese segmenter (LTP)",
-        description = "Splits Chinese books into accurate words and discovers character names so your coverage, vocabulary counts, and highlights match desktop 夜读. Download if you read Chinese books.",
-        state = ltpState,
-        diskBytes = usage?.ltpBytes ?: 0L,
-        downloadLabel = "Download (${formatStorageBytes(ltpSizeBytes)})",
-        onDownload = onDownloadLtp,
-        onRemove = { confirmAction = "remove_ltp" },
-    )
+        // Chinese segmenter (LTP)
+        StorageModelCard(
+            title = "Chinese segmenter (LTP)",
+            description = "Splits Chinese books into accurate words and discovers character names so your coverage, vocabulary counts, and highlights match desktop 夜读. Download if you read Chinese books.",
+            state = ltpState,
+            diskBytes = usage?.ltpBytes ?: 0L,
+            downloadLabel = "Download (${formatStorageBytes(ltpSizeBytes)})",
+            onDownload = onDownloadLtp,
+            onRemove = { confirmAction = "remove_ltp" },
+        )
 
-    // Korean segmenter (Kiwi)
-    StorageModelCard(
-        title = "Korean segmenter (Kiwi)",
-        description = "Analyses Korean morphology, stems, particles, and grammar constructions so coverage and highlights match desktop 夜读. Download if you read Korean books.",
-        state = kiwiState,
-        diskBytes = usage?.kiwiBytes ?: 0L,
-        downloadLabel = "Download (${formatStorageBytes(kiwiSizeBytes)} → ${formatStorageBytes(kiwiUnpackedBytes)})",
-        onDownload = onDownloadKiwi,
-        onRemove = { confirmAction = "remove_kiwi" },
-    )
+        // Korean segmenter (Kiwi)
+        StorageModelCard(
+            title = "Korean segmenter (Kiwi)",
+            description = "Analyses Korean morphology, stems, particles, and grammar constructions so coverage and highlights match desktop 夜读. Download if you read Korean books.",
+            state = kiwiState,
+            diskBytes = usage?.kiwiBytes ?: 0L,
+            downloadLabel = "Download (${formatStorageBytes(kiwiSizeBytes)} → ${formatStorageBytes(kiwiUnpackedBytes)})",
+            onDownload = onDownloadKiwi,
+            onRemove = { confirmAction = "remove_kiwi" },
+        )
 
-    Text(
-        "On-device AI models (Hy-MT3 translation, Qwen writing-style, Qwen3-TTS local speech) are planned for Stage 5.",
-        color = p.muted,
-        style = MaterialTheme.typography.bodySmall,
-    )
+        Text(
+            "Heavy local AI models (translation, writing-style rating, Qwen3-TTS) remain desktop-only; sync analysis and export .hbook audiobooks from desktop.",
+            color = p.muted,
+            style = MaterialTheme.typography.bodySmall,
+        )
+    }
 
     HorizontalDivider(color = p.border)
 
@@ -1666,6 +1702,7 @@ private fun SystemInfoScreen(
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         val rows = listOf(
+            "Flavor" to if (BuildConfig.EREADER_BUILD) "E-Ink (ereader)" else "Standard",
             "Version" to "${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})",
             "Package" to BuildConfig.APPLICATION_ID,
             "Android" to "${android.os.Build.VERSION.RELEASE} (API ${android.os.Build.VERSION.SDK_INT})",

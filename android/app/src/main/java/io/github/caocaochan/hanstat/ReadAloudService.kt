@@ -549,7 +549,11 @@ internal object ReadAloudEngine {
                         playing = false,
                         loading = false,
                         sourceLabel = "Unavailable",
-                        error = "No offline audio, Azure Speech key, or Android TTS voice is available for ${book.language.label}.",
+                        error = if (BuildConfig.EREADER_BUILD) {
+                            "No offline .hbook audiobook is imported for this book. Export an .hbook from desktop 夜读 to listen on E-Ink."
+                        } else {
+                            "No offline audio, Azure Speech key, or Android TTS voice is available for ${book.language.label}."
+                        },
                     )
                     return@launch
                 }
@@ -575,7 +579,7 @@ internal object ReadAloudEngine {
                     error = null,
                 )
                 // Prefetch next 2 sentences if using Azure TTS so transitions are instant.
-                if (activeConfig.hasAzure && sentence.clipPath == null) {
+                if (!BuildConfig.EREADER_BUILD && activeConfig.hasAzure && sentence.clipPath == null) {
                     prefetchNextSentences(store, book, index + 1)
                 }
             } catch (cancelled: CancellationException) {
@@ -603,7 +607,9 @@ internal object ReadAloudEngine {
                 return f to label
             }
         }
-        // 2. Azure Neural TTS (check cache first, then synthesize & cache in desktop-compatible .hbook layout).
+        // 2. E-Ink flavor plays pre-generated offline .hbook audio only (no cloud/local TTS synthesis).
+        if (BuildConfig.EREADER_BUILD) return null
+        // Azure Neural TTS (check cache first, then synthesize & cache in desktop-compatible .hbook layout).
         val cfg = activeConfig
         if (cfg.hasAzure) {
             val voice = cfg.voiceFor(book.language)

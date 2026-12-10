@@ -579,6 +579,7 @@ struct RawTermHit<'a> {
 }
 
 struct GlossBlockCache {
+    cap: usize,
     map: HashMap<(String, u32), Arc<Vec<u8>>>,
     order: VecDeque<(String, u32)>,
 }
@@ -586,8 +587,20 @@ struct GlossBlockCache {
 impl GlossBlockCache {
     fn new() -> Self {
         Self {
+            cap: GLOSS_BLOCK_CACHE_CAP,
             map: HashMap::with_capacity(GLOSS_BLOCK_CACHE_CAP),
             order: VecDeque::with_capacity(GLOSS_BLOCK_CACHE_CAP),
+        }
+    }
+
+    fn set_cap(&mut self, cap: usize) {
+        self.cap = cap.clamp(1, 512);
+        while self.map.len() > self.cap {
+            if let Some(oldest) = self.order.pop_front() {
+                self.map.remove(&oldest);
+            } else {
+                break;
+            }
         }
     }
 
@@ -602,10 +615,12 @@ impl GlossBlockCache {
         if self.map.contains_key(&key) {
             return;
         }
-        if self.map.len() >= GLOSS_BLOCK_CACHE_CAP
-            && let Some(oldest) = self.order.pop_front()
-        {
-            self.map.remove(&oldest);
+        while self.map.len() >= self.cap {
+            if let Some(oldest) = self.order.pop_front() {
+                self.map.remove(&oldest);
+            } else {
+                break;
+            }
         }
         self.order.push_back(key.clone());
         self.map.insert(key, data);
@@ -651,6 +666,11 @@ impl DictionaryEngine {
             dicts: RwLock::new(loaded),
             block_cache: Mutex::new(GlossBlockCache::new()),
         })
+    }
+
+    /// Tune the decompressed glossary block cache size (default 128; e-reader uses 64).
+    pub fn set_gloss_cache_cap(&self, cap: u32) {
+        self.block_cache.lock().unwrap().set_cap(cap as usize);
     }
 
     pub fn list(&self) -> Vec<DictInfo> {

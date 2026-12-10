@@ -30,24 +30,40 @@ internal fun SettingsPreview(
     onCatalogues: () -> Unit,
 ) {
     val p = LocalYedu.current
-    val liveGroups = listOf(
-        SettingsGroup.Reader,
-        SettingsGroup.Dictionary,
-        SettingsGroup.Goals,
-        SettingsGroup.Mascot,
-        SettingsGroup.Analysis,
-        SettingsGroup.Voices,
-        SettingsGroup.Storage,
-        SettingsGroup.Shortcuts,
-        SettingsGroup.HowAnalysisWorks,
-        SettingsGroup.SystemInfo,
-    )
+    val liveGroups = if (BuildConfig.EREADER_BUILD) {
+        listOf(
+            SettingsGroup.EInk,
+            SettingsGroup.Reader,
+            SettingsGroup.Dictionary,
+            SettingsGroup.Goals,
+            SettingsGroup.Storage,
+            SettingsGroup.Shortcuts,
+            SettingsGroup.HowAnalysisWorks,
+            SettingsGroup.SystemInfo,
+        )
+    } else {
+        listOf(
+            SettingsGroup.Reader,
+            SettingsGroup.Dictionary,
+            SettingsGroup.Goals,
+            SettingsGroup.Mascot,
+            SettingsGroup.Analysis,
+            SettingsGroup.Voices,
+            SettingsGroup.Storage,
+            SettingsGroup.Shortcuts,
+            SettingsGroup.EInk,
+            SettingsGroup.HowAnalysisWorks,
+            SettingsGroup.SystemInfo,
+        )
+    }
     PreviewPanel {
-        SectionHeading("Appearance")
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Appearance.entries.forEach { mode -> FilterChip(appearance == mode, { onAppearance(mode) }, { Text(mode.title) }) }
+        if (!BuildConfig.EREADER_BUILD) {
+            SectionHeading("Appearance")
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Appearance.entries.forEach { mode -> FilterChip(appearance == mode, { onAppearance(mode) }, { Text(mode.title) }) }
+            }
+            HorizontalDivider(color = p.border.copy(alpha = 0.6f))
         }
-        HorizontalDivider(color = p.border.copy(alpha = 0.6f))
         liveGroups.forEach { group -> ActionRow(group.title, group.detail) { onDetail(group) } }
         HorizontalDivider(color = p.border.copy(alpha = 0.6f))
         ActionRow("Catalogues", "DuChinese, Slow Chinese and 두루책방", Glyph.Books, onClick = onCatalogues)

@@ -51,6 +51,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -63,6 +64,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
@@ -702,7 +704,12 @@ internal fun ReaderScreen(
     val move: (ReaderPosition) -> Unit = { target ->
         if (peek == null) onProgress(target) else peek = target
     }
+    val einkSettings = LocalEInkSettings.current
+    val hostView = LocalView.current
+    val einkRefresh = remember { EInkRefreshState() }
     val turnPage: (ReaderPosition) -> Unit = { target ->
+        val leftIllustration = viewportController.currentPageHasIllustration()
+        val chapterChanged = target.chapter != visible.chapter
         performance.begin("Yedu.reader.turn")
         if (target.chapter == visible.chapter) {
             viewportController.turnImmediate(target.offset)
@@ -727,6 +734,7 @@ internal fun ReaderScreen(
         }
         playing = false
         move(target)
+        einkRefresh.recordTurn(einkSettings, chapterChanged, leftIllustration, hostView)
     }
     val handleChapterAdvance: (Boolean) -> Unit = { forward ->
         lastInteractionRef[0] = System.currentTimeMillis()
@@ -948,6 +956,11 @@ internal fun ReaderScreen(
         keyInput.handle = keyHandler@{ event ->
             if (panel != null) return@keyHandler false
             val command = shortcuts.entries.firstOrNull { (_, key) -> key?.matches(event) == true }?.key
+                ?: if (einkSettings.hardwareKeysEnabled) {
+                    resolveEInkHardwareKey(event.keyCode, einkSettings.swapHardwareKeys)
+                } else {
+                    null
+                }
                 ?: return@keyHandler false
             if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
                 when (command) {
@@ -963,7 +976,11 @@ internal fun ReaderScreen(
         }
     }
     val overlayControls = tapToToggle || fullscreen
-    val slide = animateFloatAsState(if (fullscreen) 1f else 0f, tween(180), label = "Reader controls")
+    val slide = if (BuildConfig.EREADER_BUILD) {
+        rememberUpdatedState(if (fullscreen) 1f else 0f)
+    } else {
+        animateFloatAsState(if (fullscreen) 1f else 0f, tween(180), label = "Reader controls")
+    }
     BackHandler(enabled = fullscreen || peek != null) {
         if (fullscreen) onFullscreen(false) else clearPeek()
     }
@@ -1303,6 +1320,7 @@ internal fun ReaderScreen(
                     onWordTap = handleWordTap,
                     onSelection = handleSelection,
                     onBlankTap = toggleControls.takeIf { tapToToggle || fullscreen },
+                    onToggleControlsTap = toggleControls,
                     onPageSwipe = { forward -> (if (forward) next else previous)?.let(turnPage) },
                     modifier = Modifier.semantics {
                         if (tapToToggle || fullscreen) {
@@ -1779,7 +1797,19 @@ internal fun ReaderScreen(
                         }
                         if (book.imported == null) {
                             ActionRow("Read aloud", glyph = Glyph.Play) { openMode(ReaderPanel.Playback, visible) }
-                            ActionRow("Translate this sentence") { openMode(ReaderPanel.Translation, visible) }
+                            if (!BuildConfig.EREADER_BUILD) {
+                                ActionRow("Translate this sentence") { openMode(ReaderPanel.Translation, visible) }
+                            }
+                        }
+                    }
+                    if (BuildConfig.EREADER_BUILD || einkSettings.fullRefreshCadence > 0 || einkSettings.useOnyxEpd) {
+                        ActionRow(
+                            "Full screen refresh",
+                            "Clear E-Ink ghosting now",
+                            glyph = Glyph.Restart,
+                        ) {
+                            panel = null
+                            einkRefresh.triggerFullRefresh(einkSettings, hostView)
                         }
                     }
                     ActionRow("Reading session", glyph = Glyph.Today) { panel = ReaderPanel.Session }
@@ -2042,6 +2072,7 @@ internal fun ReaderScreen(
                 )
             }
         }
+        EInkFullRefreshOverlay(einkRefresh.flashNonce)
     }
     }
 }
@@ -2056,7 +2087,8 @@ private fun SlidingReaderControls(
 ) {
     val backdrop = if (overlay) {
         val verticalInset = if (towardTop) WindowInsetsSides.Top else WindowInsetsSides.Bottom
-        Modifier.background(LocalYedu.current.base.copy(alpha = 0.96f)).windowInsetsPadding(
+        val bg = if (BuildConfig.EREADER_BUILD) LocalYedu.current.base else LocalYedu.current.base.copy(alpha = 0.96f)
+        Modifier.background(bg).windowInsetsPadding(
             WindowInsets.systemBarsIgnoringVisibility.only(WindowInsetsSides.Horizontal + verticalInset),
         )
     } else {
@@ -2143,6 +2175,10 @@ private const val GLOW_SECS = 5f
  */
 @Composable
 private fun GoalGlow(start: Long, onDone: () -> Unit) {
+    if (BuildConfig.EREADER_BUILD) {
+        LaunchedEffect(start) { onDone() }
+        return
+    }
     val clock = remember(start) { androidx.compose.animation.core.Animatable(0f) }
     LaunchedEffect(start) {
         clock.animateTo(

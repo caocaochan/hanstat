@@ -251,13 +251,15 @@ jobs:
         with:
           packages: 'platforms;android-37.1 build-tools;36.0.0 ndk;30.0.16248370'
           log-accepted-android-sdk-licenses: false
-      - name: Build and lint the Android preview
+      - name: Build and lint the Android previews
         working-directory: android
-        run: bash ./gradlew --no-daemon :app:assembleDebug :app:assembleDebugAndroidTest :app:lintDebug
+        run: bash ./gradlew --no-daemon :app:assembleStandardDebug :app:assembleEreaderDebug :app:assembleStandardDebugAndroidTest :app:assembleEreaderDebugAndroidTest :app:lintStandardDebug :app:lintEreaderDebug
       - uses: actions/upload-artifact@v7
         with:
           name: yedu-android-preview
-          path: android/app/build/outputs/apk/debug/app-debug.apk
+          path: |
+            android/app/build/outputs/apk/standard/debug/app-standard-debug.apk
+            android/app/build/outputs/apk/ereader/debug/app-ereader-debug.apk
           if-no-files-found: error
           retention-days: 7
       - name: Build release APKs
@@ -265,7 +267,7 @@ jobs:
         working-directory: android
         env:
           YEDU_RELEASE_TAG: ${{ needs.version.outputs.tag }}
-        run: bash ./gradlew --no-daemon :app:assembleRelease
+        run: bash ./gradlew --no-daemon :app:assembleStandardRelease :app:assembleEreaderRelease
       - name: Sign release APKs
         if: needs.version.outputs.release == 'true'
         shell: pwsh
@@ -282,15 +284,19 @@ jobs:
           $apksigner = Join-Path $env:ANDROID_HOME 'build-tools/36.0.0/apksigner'
           $zipalign = Join-Path $env:ANDROID_HOME 'build-tools/36.0.0/zipalign'
           New-Item -ItemType Directory -Force android/release | Out-Null
-          # The updater (UpdatesScreen.kt) picks these names by Build.SUPPORTED_ABIS;
-          # arm64-v8a keeps the single APK's old name so older installs still update.
-          $apks = [ordered]@{
+          # The updater (UpdatesScreen.kt) picks these names by Build.SUPPORTED_ABIS and flavor;
+          # standard arm64-v8a keeps the single APK's old name so older installs still update.
+          $standardApks = [ordered]@{
             'arm64-v8a' = 'hanstat-android.apk'
             'armeabi-v7a' = 'hanstat-android-armeabi-v7a.apk'
             'x86_64' = 'hanstat-android-x86_64.apk'
           }
+          $ereaderApks = [ordered]@{
+            'arm64-v8a' = 'yedu-ereader.apk'
+            'armeabi-v7a' = 'yedu-ereader-armeabi-v7a.apk'
+          }
           $expected = '287b89997a9f304ee52eb7d340234b257cfc6bf2dc9cda6390a79fecca7540be'
-          # The mascot looks these up by name. Check the shrunk package before publishing it.
+          # The mascot looks these up by name in standard builds. Check the shrunk package before publishing it.
           $mascotResources = @(
             Get-ChildItem android/app/src/main/res/drawable-nodpi -Filter 'mascot_d*.png' |
               ForEach-Object { "drawable/$($_.BaseName)" }
@@ -299,24 +305,36 @@ jobs:
           )
           try {
             [IO.File]::WriteAllBytes($store, [Convert]::FromBase64String($signing.keystore))
-            foreach ($abi in $apks.Keys) {
-              $out = "android/release/$($apks[$abi])"
+            foreach ($abi in $standardApks.Keys) {
+              $out = "android/release/$($standardApks[$abi])"
               & $apksigner sign --ks $store --ks-key-alias yedu --ks-pass env:YEDU_SIGN_STORE_PASS `
-                --out $out "android/app/build/outputs/apk/release/app-$abi-release-unsigned.apk"
-              if ($LASTEXITCODE -ne 0) { throw "Android signing failed ($abi)." }
+                --out $out "android/app/build/outputs/apk/standard/release/app-standard-$abi-release-unsigned.apk"
+              if ($LASTEXITCODE -ne 0) { throw "Android signing failed (standard/$abi)." }
               $certs = & $apksigner verify --print-certs $out
               if ($LASTEXITCODE -ne 0 -or $certs -notcontains "Signer #1 certificate SHA-256 digest: $expected") {
-                throw "Android APK ($abi) did not verify against the Yedu release certificate."
+                throw "Android APK (standard/$abi) did not verify against the Yedu release certificate."
               }
               & $zipalign -c -P 16 4 $out
-              if ($LASTEXITCODE -ne 0) { throw "Android APK ($abi) failed its 16 KB zip alignment check." }
+              if ($LASTEXITCODE -ne 0) { throw "Android APK (standard/$abi) failed its 16 KB zip alignment check." }
               $resources = & $aapt2 dump resources $out
-              if ($LASTEXITCODE -ne 0) { throw "Could not read the resources in the Android APK ($abi)." }
+              if ($LASTEXITCODE -ne 0) { throw "Could not read the resources in the Android APK (standard/$abi)." }
               $packedMascot = [regex]::Matches(($resources -join "`n"), '\b(?:drawable|raw)/mascot_\w+\b').Value
               $missing = @($mascotResources | Where-Object { $_ -notin $packedMascot })
               if ($missing.Count -gt 0) {
-                throw "Android APK ($abi) is missing mascot resources: $($missing -join ', ')."
+                throw "Android APK (standard/$abi) is missing mascot resources: $($missing -join ', ')."
               }
+            }
+            foreach ($abi in $ereaderApks.Keys) {
+              $out = "android/release/$($ereaderApks[$abi])"
+              & $apksigner sign --ks $store --ks-key-alias yedu --ks-pass env:YEDU_SIGN_STORE_PASS `
+                --out $out "android/app/build/outputs/apk/ereader/release/app-ereader-$abi-release-unsigned.apk"
+              if ($LASTEXITCODE -ne 0) { throw "Android signing failed (ereader/$abi)." }
+              $certs = & $apksigner verify --print-certs $out
+              if ($LASTEXITCODE -ne 0 -or $certs -notcontains "Signer #1 certificate SHA-256 digest: $expected") {
+                throw "Android APK (ereader/$abi) did not verify against the Yedu release certificate."
+              }
+              & $zipalign -c -P 16 4 $out
+              if ($LASTEXITCODE -ne 0) { throw "Android APK (ereader/$abi) failed its 16 KB zip alignment check." }
             }
           } finally {
             Remove-Item Env:YEDU_SIGN_STORE_PASS -ErrorAction SilentlyContinue

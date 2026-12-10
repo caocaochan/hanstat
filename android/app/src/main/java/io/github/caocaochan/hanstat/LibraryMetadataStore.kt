@@ -73,9 +73,10 @@ internal data class BookAnalysisOverrides(
     val languageOverride: String? = null,
     val segmenterOverride: String? = null,
     val excludedSections: List<Int> = emptyList(),
+    val encodingOverride: String? = null,
 ) {
     val isEmpty: Boolean
-        get() = languageOverride == null && segmenterOverride == null && excludedSections.isEmpty()
+        get() = languageOverride == null && segmenterOverride == null && excludedSections.isEmpty() && encodingOverride == null
 }
 
 internal data class ShelfPreferences(
@@ -162,13 +163,14 @@ internal class LibraryMetadataStore(context: Context) {
             val o = json.optJSONObject(bookId) ?: continue
             val lang = o.optString("language").trim().ifEmpty { null }
             val seg = o.optString("segmenter").trim().ifEmpty { null }
+            val enc = o.optString("encoding").trim().ifEmpty { null }
             val exclArr = o.optJSONArray("excluded")
             val excl = buildList {
                 if (exclArr != null) {
                     for (i in 0 until exclArr.length()) add(exclArr.optInt(i))
                 }
             }.distinct().sorted()
-            val item = BookAnalysisOverrides(lang, seg, excl)
+            val item = BookAnalysisOverrides(lang, seg, excl, enc)
             if (!item.isEmpty) out[bookId] = item
         }
         out
@@ -201,6 +203,7 @@ internal class LibraryMetadataStore(context: Context) {
             val obj = JSONObject()
             item.languageOverride?.let { obj.put("language", it) }
             item.segmenterOverride?.let { obj.put("segmenter", it) }
+            item.encodingOverride?.let { obj.put("encoding", it) }
             if (item.excludedSections.isNotEmpty()) obj.put("excluded", JSONArray(item.excludedSections))
             root.put(bookId, obj)
         }

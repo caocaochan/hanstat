@@ -2,6 +2,7 @@ package io.github.caocaochan.hanstat
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.gestures.draggable
@@ -187,14 +188,30 @@ internal fun ReaderLookupSheet(
                     LocalContentColor provides palette.text,
                     LocalDensity provides popupDensity,
                 ) {
+                val eink = LocalEInkSettings.current
+                val lookupPageSize = 2
+                val totalLookupGroups = orderedGroups?.size ?: 0
+                val totalLookupPages = if (eink.paginatedLists && totalLookupGroups > lookupPageSize) {
+                    (totalLookupGroups + lookupPageSize - 1) / lookupPageSize
+                } else {
+                    1
+                }
+                var lookupPage by remember(activeSelectedText, nestedStack.size) {
+                    androidx.compose.runtime.mutableIntStateOf(0)
+                }
+                val safeLookupPage = lookupPage.coerceIn(0, (totalLookupPages - 1).coerceAtLeast(0))
                 Surface(
                     Modifier.widthIn(max = 640.dp).fillMaxWidth()
+                        .let { m ->
+                            if (BuildConfig.EREADER_BUILD) m.border(1.5.dp, palette.border, RoundedCornerShape(14.dp))
+                            else m
+                        }
                         .graphicsLayer { translationY = dragY }
                         .semantics { if (visible) paneTitle = "Dictionary" },
-                    shape = RoundedCornerShape(20.dp),
+                    shape = RoundedCornerShape(if (BuildConfig.EREADER_BUILD) 14.dp else 20.dp),
                     color = palette.base,
                     contentColor = palette.text,
-                    shadowElevation = 8.dp,
+                    shadowElevation = if (BuildConfig.EREADER_BUILD) 0.dp else 8.dp,
                 ) {
                     Column {
                         // The handle: a swipe up or down closes the panel.
@@ -255,7 +272,27 @@ internal fun ReaderLookupSheet(
                 }
                 when {
                     orderedGroups == null -> item { Text("Looking up…", color = palette.muted) }
-                    orderedGroups.isNotEmpty() -> orderedGroups.forEachIndexed { index, group ->
+                    orderedGroups.isNotEmpty() -> {
+                        val groupStart = if (totalLookupPages > 1) safeLookupPage * lookupPageSize else 0
+                        val groupEnd = if (totalLookupPages > 1) {
+                            (groupStart + lookupPageSize).coerceAtMost(orderedGroups.size)
+                        } else {
+                            orderedGroups.size
+                        }
+                        if (totalLookupPages > 1) {
+                            item(contentType = "pager-top") {
+                                EInkPagerBar(
+                                    pageIndex = safeLookupPage,
+                                    pageCount = totalLookupPages,
+                                    totalItems = orderedGroups.size,
+                                    itemLabel = "entries",
+                                    onPage = { lookupPage = it },
+                                    modifier = Modifier.padding(bottom = 4.dp),
+                                )
+                            }
+                        }
+                        for (index in groupStart until groupEnd) {
+                            val group = orderedGroups[index]
                         item(contentType = "term") {
                             val term = group.term
                             val status = remember(term, korean, vocabVersion) { knowledgeStatus(term, korean) }
@@ -359,6 +396,19 @@ internal fun ReaderLookupSheet(
                         }
                         item(contentType = "divider") {
                             HorizontalDivider(Modifier.padding(vertical = 6.dp), color = palette.border)
+                        }
+                        }
+                        if (totalLookupPages > 1) {
+                            item(contentType = "pager-bottom") {
+                                EInkPagerBar(
+                                    pageIndex = safeLookupPage,
+                                    pageCount = totalLookupPages,
+                                    totalItems = orderedGroups.size,
+                                    itemLabel = "entries",
+                                    onPage = { lookupPage = it },
+                                    modifier = Modifier.padding(top = 4.dp),
+                                )
+                            }
                         }
                     }
                     sample -> {

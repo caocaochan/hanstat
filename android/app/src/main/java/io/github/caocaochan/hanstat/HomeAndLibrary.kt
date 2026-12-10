@@ -271,6 +271,7 @@ internal fun HomeScreen(
                         goal = readingGoal,
                         charGoal = trackerSettings.dailyGoalChars,
                         goalListening = trackerSettings.goalListening,
+                        goalForDay = trackerSettings::goalForDay,
                         totals = combinedYearTotals,
                         onActivity = onActivity,
                     )
@@ -326,6 +327,7 @@ private fun HomeYearHeatmapCard(
     goal: Int,
     charGoal: Int,
     goalListening: Boolean,
+    goalForDay: (Long) -> Pair<Int, Int> = { goal to charGoal },
     totals: Map<Long, DailyReading>,
     onActivity: () -> Unit,
 ) {
@@ -350,6 +352,7 @@ private fun HomeYearHeatmapCard(
             recordOf = { d -> totals[d.toEpochDay()] },
             dateTitle = dateTitle,
             goalListening = goalListening,
+            goalForDay = goalForDay,
             onDay = { onActivity() },
         )
     }
@@ -606,6 +609,23 @@ internal fun LibraryScreen(
     val selectedBooks = remember(selectedSet, importedById) {
         selectedSet.mapNotNull { importedById[it] }
     }
+    val eink = LocalEInkSettings.current
+    val libPageSize = 10
+    val allVisible = visible.orEmpty()
+    val totalLibPages = if (eink.paginatedLists && allVisible.size > libPageSize) {
+        (allVisible.size + libPageSize - 1) / libPageSize
+    } else {
+        1
+    }
+    var libPage by rememberSaveable(query, language, statusFilter, coverageFilter, sort, sortAscending) {
+        mutableIntStateOf(0)
+    }
+    val safeLibPage = libPage.coerceIn(0, (totalLibPages - 1).coerceAtLeast(0))
+    val displayedBooks = if (totalLibPages > 1) {
+        allVisible.drop(safeLibPage * libPageSize).take(libPageSize)
+    } else {
+        allVisible
+    }
 
     LazyColumn(
         Modifier.fillMaxSize(),
@@ -811,7 +831,18 @@ internal fun LibraryScreen(
         }
         if (visible == null) item { Text("Loading books…", color = p.muted) }
         else if (visible.isEmpty()) item { Text("No matching books", color = p.muted) }
-        items(visible.orEmpty(), key = { it.id }) { book ->
+        if (totalLibPages > 1) {
+            item(key = "lib-pager-top") {
+                EInkPagerBar(
+                    pageIndex = safeLibPage,
+                    pageCount = totalLibPages,
+                    totalItems = allVisible.size,
+                    itemLabel = "books",
+                    onPage = { libPage = it },
+                )
+            }
+        }
+        items(displayedBooks, key = { it.id }) { book ->
             val shape = RoundedCornerShape(14.dp)
             val summary = summaries[book.id]
             val secs = bookSeconds[book.id] ?: 0
@@ -998,6 +1029,7 @@ internal fun BookScreen(
     onSetCustomValue: (String, String) -> Unit = { _, _ -> },
     onResetReadingData: (() -> Unit)? = null,
     onDelete: (() -> Unit)? = null,
+    sourceBadge: String? = null,
 ) {
     val p = LocalYedu.current
     var editingSeries by rememberSaveable(book.id) { mutableStateOf(false) }
@@ -1047,6 +1079,7 @@ internal fun BookScreen(
                     val meta = buildList {
                         add(book.language.label)
                         add(book.format)
+                        if (!sourceBadge.isNullOrBlank()) add(sourceBadge)
                         if (isMarkedRead) add("✓ Read")
                     }.joinToString(" · ")
                     Text(meta, color = p.accentText)
@@ -1172,11 +1205,22 @@ internal fun BookScreen(
                                     columnDraft,
                                     { columnDraft = it },
                                 )
-                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                     Button(onClick = {
                                         onSetCustomValue(col.id, columnDraft.trim())
                                         editingColumnId = null
                                     }) { Text("Save") }
+                                    if (col.type == CustomColumnType.Date) {
+                                        OutlinedButton(onClick = {
+                                            columnDraft = LocalDate.now().toString()
+                                        }) { Text("Today") }
+                                    }
+                                    if (current.isNotBlank()) {
+                                        TextButton(onClick = {
+                                            onSetCustomValue(col.id, "")
+                                            editingColumnId = null
+                                        }) { Text("Clear", color = p.red) }
+                                    }
                                     TextButton(onClick = { editingColumnId = null }) { Text("Cancel") }
                                 }
                             }

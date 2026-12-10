@@ -178,6 +178,9 @@ private fun RealBookAnalysisScreen(
         mutableStateOf(savedOverrides.languageOverride?.let { name -> BookLanguage.entries.firstOrNull { it.name == name } })
     }
     var segmenterOverride by rememberSaveable(imported.id) { mutableStateOf(savedOverrides.segmenterOverride) }
+    var encodingOverride by rememberSaveable(imported.id) {
+        mutableStateOf(savedOverrides.encodingOverride ?: imported.options.encoding.wire.takeIf { imported.options.encoding != ImportEncoding.Auto })
+    }
     var reanalyzeNonce by remember { mutableIntStateOf(0) }
     var exportStatus by rememberSaveable { mutableStateOf<String?>(null) }
     var exportFailed by rememberSaveable { mutableStateOf(false) }
@@ -186,6 +189,7 @@ private fun RealBookAnalysisScreen(
         nextLang: BookLanguage? = override,
         nextSeg: String? = segmenterOverride,
         nextExcluded: IntArray = excluded,
+        nextEnc: String? = encodingOverride,
     ) {
         offlineLibrary.updateBookAnalysisOverrides(
             imported.id,
@@ -193,6 +197,7 @@ private fun RealBookAnalysisScreen(
                 languageOverride = nextLang?.name,
                 segmenterOverride = nextSeg,
                 excludedSections = nextExcluded.toList().distinct().sorted(),
+                encodingOverride = nextEnc,
             ),
         )
     }
@@ -209,13 +214,14 @@ private fun RealBookAnalysisScreen(
         imported.positionKey,
         koreanOverride,
         segmenterOverride,
+        encodingOverride,
         offlineLibrary.preferJieba,
         ltpReady,
         kiwiReady,
         segmentationDigest,
         reanalyzeNonce,
     ) {
-        value = offlineLibrary.openBookAnalysis(imported, koreanOverride, segmenterOverride)
+        value = offlineLibrary.openBookAnalysis(imported, koreanOverride, segmenterOverride, encodingOverride)
     }
     // Word discovery: seconds on a novel, so separate from the report.
     val suggestions by produceState<List<SuggestedWord>?>(null, session, excluded) {
@@ -418,12 +424,12 @@ private fun RealBookAnalysisScreen(
         when (tab) {
             AnalysisTab.Overview -> {
                 item { SectionHeading(book.title, "Options") { optionsOpen = true } }
-                if (!isKorean && !ltpReady) {
+                if (!BuildConfig.EREADER_BUILD && !isKorean && !ltpReady) {
                     item {
                         LtpModelPanel(ltpState, offlineLibrary.ltpStore.sizeBytes, offlineLibrary::downloadLtpModel)
                     }
                 }
-                if (isKorean && !kiwiReady) {
+                if (!BuildConfig.EREADER_BUILD && isKorean && !kiwiReady) {
                     item {
                         KiwiModelPanel(kiwiState, offlineLibrary.kiwiStore.sizeBytes, offlineLibrary.kiwiStore.unpackedBytes, offlineLibrary::downloadKiwiModel)
                     }
@@ -925,6 +931,27 @@ private fun RealBookAnalysisScreen(
                             color = p.muted,
                             style = MaterialTheme.typography.bodySmall,
                         )
+                    }
+                }
+                if (imported.format == ImportFormat.TXT) {
+                    Text("Text encoding (TXT)", style = MaterialTheme.typography.titleSmall)
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                        ImportEncoding.entries.forEach { enc ->
+                            val selected = (encodingOverride == null && enc == ImportEncoding.Auto) ||
+                                encodingOverride.equals(enc.wire, ignoreCase = true)
+                            FilterChip(
+                                selected = selected,
+                                onClick = {
+                                    val nextWire = if (enc == ImportEncoding.Auto) null else enc.wire
+                                    encodingOverride = nextWire
+                                    persistOverrides(nextEnc = nextWire)
+                                    if (imported.options.encoding != enc) {
+                                        offlineLibrary.update(imported, imported.options.copy(encoding = enc))
+                                    }
+                                },
+                                label = { Text(if (enc == ImportEncoding.Auto) "Auto" else enc.label) },
+                            )
+                        }
                     }
                 }
                 Text(

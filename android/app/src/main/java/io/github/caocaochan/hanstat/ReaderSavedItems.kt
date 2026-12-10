@@ -292,12 +292,42 @@ internal fun ReaderSavedItemsList(
             chapter.contains(term, ignoreCase = true) || item.note.contains(term, ignoreCase = true)
     }
     if (matching.isEmpty()) Text("No matching saved items", color = p.muted)
-    matching.forEach { item ->
+    val eink = LocalEInkSettings.current
+    val pageSize = 8
+    val totalPages = if (eink.paginatedLists && matching.size > pageSize) {
+        (matching.size + pageSize - 1) / pageSize
+    } else {
+        1
+    }
+    var savedPage by androidx.compose.runtime.saveable.rememberSaveable(book.id, term) {
+        androidx.compose.runtime.mutableIntStateOf(0)
+    }
+    val safePage = savedPage.coerceIn(0, (totalPages - 1).coerceAtLeast(0))
+    val displayed = if (totalPages > 1) matching.drop(safePage * pageSize).take(pageSize) else matching
+    if (totalPages > 1) {
+        EInkPagerBar(
+            pageIndex = safePage,
+            pageCount = totalPages,
+            totalItems = matching.size,
+            itemLabel = "saved",
+            onPage = { savedPage = it },
+        )
+    }
+    displayed.forEach { item ->
         val chapter = book.chapters.getOrNull(item.position.chapter)?.title.orEmpty()
         val preview = item.passage?.replace('\n', ' ') ?: item.label
         val detail = if (item.note.isBlank()) chapter else "$chapter · ${item.note.take(90)}"
         ActionRow(if (preview.length > 120) preview.take(119) + "…" else preview, detail, Glyph.Bookmark) {
             onOpen(item)
         }
+    }
+    if (totalPages > 1) {
+        EInkPagerBar(
+            pageIndex = safePage,
+            pageCount = totalPages,
+            totalItems = matching.size,
+            itemLabel = "saved",
+            onPage = { savedPage = it },
+        )
     }
 }

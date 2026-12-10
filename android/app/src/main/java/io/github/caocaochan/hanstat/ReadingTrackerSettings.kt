@@ -4,6 +4,15 @@ import android.content.Context
 import androidx.core.content.edit
 import java.time.Instant
 import java.time.ZoneId
+import org.json.JSONArray
+import org.json.JSONObject
+
+/** A dated daily goal change so past days keep the goal that was active on that date. */
+internal data class GoalHistoryEntry(
+    val fromDay: Long,
+    val minutes: Int,
+    val chars: Int,
+)
 
 /**
  * Reading timer, goals, listening, and speed settings matching desktop
@@ -28,8 +37,32 @@ internal data class ReadingTrackerSettings(
     val manualChineseCpm: Int = 0,
     /** Optional manual Korean reading speed in syllables/min (0 = use 30-day measured speed). */
     val manualKoreanCpm: Int = 0,
+    /** Historical dated goal changes (`fromDay` epoch day ascending). */
+    val goalHistory: List<GoalHistoryEntry> = emptyList(),
 ) {
     fun manualCpm(korean: Boolean): Int = if (korean) manualKoreanCpm else manualChineseCpm
+
+    /** Returns `(goalMinutes, goalChars)` active on [dayEpoch], respecting historical goal changes. */
+    fun goalForDay(dayEpoch: Long): Pair<Int, Int> {
+        if (goalHistory.isEmpty()) return dailyGoalMinutes to dailyGoalChars
+        val match = goalHistory.lastOrNull { it.fromDay <= dayEpoch }
+        return if (match != null) match.minutes to match.chars else dailyGoalMinutes to dailyGoalChars
+    }
+
+    /** Record a dated goal change effective [todayEpoch] when minutes or chars changed from [previous]. */
+    fun withRecordedGoalChange(todayEpoch: Long, previous: ReadingTrackerSettings): ReadingTrackerSettings {
+        if (dailyGoalMinutes == previous.dailyGoalMinutes && dailyGoalChars == previous.dailyGoalChars) {
+            return copy(goalHistory = previous.goalHistory)
+        }
+        val base = previous.goalHistory.toMutableList()
+        if (base.isEmpty()) {
+            base += GoalHistoryEntry(0L, previous.dailyGoalMinutes, previous.dailyGoalChars)
+        }
+        val existingIdx = base.indexOfLast { it.fromDay == todayEpoch }
+        val entry = GoalHistoryEntry(todayEpoch, dailyGoalMinutes, dailyGoalChars)
+        if (existingIdx >= 0) base[existingIdx] = entry else base += entry
+        return copy(goalHistory = base.sortedBy { it.fromDay })
+    }
 }
 
 /**
@@ -52,19 +85,51 @@ internal data class ReaderBottomBarSettings(
 internal class ReadingTrackerSettingsStore(context: Context) {
     private val prefs = context.getSharedPreferences("reader", Context.MODE_PRIVATE)
 
-    fun load(): ReadingTrackerSettings = ReadingTrackerSettings(
-        dailyGoalMinutes = prefs.getInt("reading_goal_minutes", 25).coerceIn(0, 600),
-        dailyGoalChars = prefs.getInt("reading_goal_chars", 0).coerceIn(0, 200_000),
-        idleMinutes = prefs.getInt("tracker_idle_minutes", 3).coerceIn(1, 60),
-        dayStartHour = prefs.getInt("tracker_day_start_hour", 4).coerceIn(0, 23),
-        autoStartTimer = prefs.getBoolean("tracker_auto_start", true),
-        goalListening = prefs.getBoolean("tracker_goal_listening", false),
-        speedAudio = prefs.getBoolean("tracker_speed_audio", false),
-        manualChineseCpm = prefs.getInt("manual_cpm_zh", 0).coerceIn(0, 5_000),
-        manualKoreanCpm = prefs.getInt("manual_cpm_ko", 0).coerceIn(0, 5_000),
-    )
+    fun load(): ReadingTrackerSettings {
+        val rawHistory = prefs.getString("tracker_goal_history", null)
+        val history = runCatching {
+            if (rawHistory.isNullOrBlank()) emptyList()
+            else {
+                val arr = JSONArray(rawHistory)
+                buildList(arr.length()) {
+                    for (i in 0 until arr.length()) {
+                        val o = arr.optJSONObject(i) ?: continue
+                        add(
+                            GoalHistoryEntry(
+                                fromDay = o.optLong("fromDay", 0L),
+                                minutes = o.optInt("minutes", 0).coerceIn(0, 600),
+                                chars = o.optInt("chars", 0).coerceIn(0, 200_000),
+                            ),
+                        )
+                    }
+                }.sortedBy { it.fromDay }
+            }
+        }.getOrDefault(emptyList())
+        return ReadingTrackerSettings(
+            dailyGoalMinutes = prefs.getInt("reading_goal_minutes", 25).coerceIn(0, 600),
+            dailyGoalChars = prefs.getInt("reading_goal_chars", 0).coerceIn(0, 200_000),
+            idleMinutes = prefs.getInt("tracker_idle_minutes", 3).coerceIn(1, 60),
+            dayStartHour = prefs.getInt("tracker_day_start_hour", 4).coerceIn(0, 23),
+            autoStartTimer = prefs.getBoolean("tracker_auto_start", true),
+            goalListening = prefs.getBoolean("tracker_goal_listening", false),
+            speedAudio = prefs.getBoolean("tracker_speed_audio", false),
+            manualChineseCpm = prefs.getInt("manual_cpm_zh", 0).coerceIn(0, 5_000),
+            manualKoreanCpm = prefs.getInt("manual_cpm_ko", 0).coerceIn(0, 5_000),
+            goalHistory = history,
+        )
+    }
 
     fun save(settings: ReadingTrackerSettings) {
+        val histJson = JSONArray().apply {
+            settings.goalHistory.sortedBy { it.fromDay }.forEach { e ->
+                put(
+                    JSONObject()
+                        .put("fromDay", e.fromDay)
+                        .put("minutes", e.minutes.coerceIn(0, 600))
+                        .put("chars", e.chars.coerceIn(0, 200_000)),
+                )
+            }
+        }.toString()
         prefs.edit {
             putInt("reading_goal_minutes", settings.dailyGoalMinutes.coerceIn(0, 600))
             putInt("reading_goal_chars", settings.dailyGoalChars.coerceIn(0, 200_000))
@@ -75,6 +140,7 @@ internal class ReadingTrackerSettingsStore(context: Context) {
             putBoolean("tracker_speed_audio", settings.speedAudio)
             putInt("manual_cpm_zh", settings.manualChineseCpm.coerceIn(0, 5_000))
             putInt("manual_cpm_ko", settings.manualKoreanCpm.coerceIn(0, 5_000))
+            putString("tracker_goal_history", histJson)
         }
     }
 

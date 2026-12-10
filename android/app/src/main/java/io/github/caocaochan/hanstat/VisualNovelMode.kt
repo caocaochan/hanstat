@@ -85,7 +85,7 @@ internal data class VnSettings(
     val keepDialogue: Boolean = true,
     val placement: VnPlacement = VnPlacement.Center,
     val contextLines: Int = 1,
-    val typewriter: Boolean = true,
+    val typewriter: Boolean = !BuildConfig.EREADER_BUILD,
     val revealCps: Float = 50f,
     val clickToAdvance: Boolean = true,
     val sceneIllustrations: Boolean = true,
@@ -105,7 +105,7 @@ internal class VnSettingsStore(context: Context) {
             keepDialogue = prefs.getBoolean("vn_keep_dialogue", true),
             placement = placement,
             contextLines = prefs.getInt("vn_context_lines", 1).coerceIn(0, 2),
-            typewriter = prefs.getBoolean("vn_typewriter", true),
+            typewriter = prefs.getBoolean("vn_typewriter", !BuildConfig.EREADER_BUILD),
             revealCps = prefs.getFloat("vn_reveal_cps", 50f).coerceIn(15f, 120f),
             clickToAdvance = prefs.getBoolean("vn_click_to_advance", true),
             sceneIllustrations = prefs.getBoolean("vn_scene_illustrations", true),
@@ -435,17 +435,18 @@ internal fun VisualNovelViewport(
     val safeIndex = slideIndex.coerceIn(0, (slides.size - 1).coerceAtLeast(0))
     val current = slides.getOrNull(safeIndex)
     var cardHidden by remember(chapter) { mutableStateOf(false) }
-    var revealChars by remember(safeIndex, settings.typewriter, chapter) {
+    val effectiveTypewriter = settings.typewriter && !BuildConfig.EREADER_BUILD
+    var revealChars by remember(safeIndex, effectiveTypewriter, chapter) {
         mutableIntStateOf(
-            if (current is VnSlide.Text && settings.typewriter) 0 else Int.MAX_VALUE,
+            if (current is VnSlide.Text && effectiveTypewriter) 0 else Int.MAX_VALUE,
         )
     }
     val totalChars = (current as? VnSlide.Text)?.text?.length ?: 0
-    val fullyRevealed = current !is VnSlide.Text || !settings.typewriter || revealChars >= totalChars
+    val fullyRevealed = current !is VnSlide.Text || !effectiveTypewriter || revealChars >= totalChars
     val atEndOfBook = !hasNextChapter && slides.isNotEmpty() && safeIndex == slides.lastIndex
 
-    LaunchedEffect(safeIndex, settings.typewriter, settings.revealCps, chapter) {
-        if (current is VnSlide.Text && settings.typewriter) {
+    LaunchedEffect(safeIndex, effectiveTypewriter, settings.revealCps, chapter) {
+        if (current is VnSlide.Text && effectiveTypewriter) {
             val len = current.text.length
             val startNs = System.nanoTime()
             while (revealChars < len) {

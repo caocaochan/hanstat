@@ -40,7 +40,12 @@ internal enum class ImportEncoding(val label: String, val native: TextEncoding, 
     Big5("Big5", TextEncoding.BIG5, "big5"),
     EucKr("EUC-KR", TextEncoding.EUC_KR, "euc-kr"),
     Utf16Le("UTF-16LE", TextEncoding.UTF16_LE, "utf16-le"),
-    Utf16Be("UTF-16BE", TextEncoding.UTF16_BE, "utf16-be"),
+    Utf16Be("UTF-16BE", TextEncoding.UTF16_BE, "utf16-be");
+
+    companion object {
+        fun fromWire(raw: String?): ImportEncoding? =
+            entries.firstOrNull { it.wire.equals(raw?.trim(), ignoreCase = true) }
+    }
 }
 
 internal data class ImportOptions(

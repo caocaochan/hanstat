@@ -85,8 +85,24 @@ android {
         buildConfigField("boolean", "PERFORMANCE_BENCHMARK", "false")
         // Built-in sample books exist only in test builds (preview, benchmark), never in releases.
         buildConfigField("boolean", "SAMPLE_BOOKS", "false")
+        buildConfigField("boolean", "EREADER_BUILD", "false")
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         if (!abiSplits.get()) ndk.abiFilters += readerAbis.get().split(',')
+    }
+
+    flavorDimensions += "device"
+    productFlavors {
+        create("standard") {
+            dimension = "device"
+            isDefault = true
+            buildConfigField("boolean", "EREADER_BUILD", "false")
+        }
+        create("ereader") {
+            dimension = "device"
+            applicationIdSuffix = ".ereader"
+            versionNameSuffix = "-ereader"
+            buildConfigField("boolean", "EREADER_BUILD", "true")
+        }
     }
 
     splits {
@@ -203,6 +219,8 @@ val fetchKiwi = tasks.register<FetchPinned>("fetchKiwiAndroid") {
     output.set(rootProject.layout.projectDirectory.file(".tooling/kiwi/kiwi-android-v0.24.1.aar"))
 }
 
+val nativeReaderTasks = mutableMapOf<String, TaskProvider<BuildNativeReader>>()
+
 androidComponents.onVariants { variant ->
     val brand = tasks.register<GenerateBrandAssets>("generate${variant.name.replaceFirstChar { it.uppercase() }}BrandAssets") {
         inputsToBundle.from(
@@ -218,8 +236,12 @@ androidComponents.onVariants { variant ->
     variant.sources.res?.addGeneratedSourceDirectory(brand, GenerateBrandAssets::resOutput)
     variant.sources.assets?.addGeneratedSourceDirectory(brand, GenerateBrandAssets::assetOutput)
 
-    val nativeProfile = if (variant.name == "debug" && !isCiOrRelease) "android-dev" else "release"
-    val nativeTask = registerNativeReaderTask(variant.name, nativeProfile)
+    // Share one Rust build task per buildType across standard and ereader flavors.
+    val buildTypeKey = variant.buildType ?: "release"
+    val nativeProfile = if (buildTypeKey == "debug" && !isCiOrRelease) "android-dev" else "release"
+    val nativeTask = nativeReaderTasks.getOrPut(buildTypeKey) {
+        registerNativeReaderTask(buildTypeKey, nativeProfile)
+    }
     variant.sources.jniLibs?.addGeneratedSourceDirectory(nativeTask, BuildNativeReader::jniOutput)
     variant.sources.kotlin?.addGeneratedSourceDirectory(nativeTask, BuildNativeReader::kotlinOutput)
 }
@@ -231,16 +253,18 @@ dependencies {
     implementation("androidx.compose.material3:material3")
     implementation("androidx.compose.ui:ui-tooling-preview")
     implementation("androidx.core:core-ktx:1.19.0")
-    implementation("androidx.camera:camera-camera2:1.7.0")
-    implementation("androidx.camera:camera-lifecycle:1.7.0")
-    implementation("androidx.camera:camera-view:1.7.0")
+    // CameraX, ZXing QR scanning, and Kiwi native morphology ship only in the standard flavor;
+    // the ereader flavor strips them for smaller APKs and lower RAM on E-Ink hardware.
+    "standardImplementation"("androidx.camera:camera-camera2:1.7.0")
+    "standardImplementation"("androidx.camera:camera-lifecycle:1.7.0")
+    "standardImplementation"("androidx.camera:camera-view:1.7.0")
     implementation("androidx.media3:media3-exoplayer:1.6.1")
     implementation("androidx.media3:media3-session:1.6.1")
     implementation("androidx.media3:media3-common:1.6.1")
-    implementation("com.google.zxing:core:3.5.4")
+    "standardImplementation"("com.google.zxing:core:3.5.4")
     debugImplementation("androidx.compose.ui:ui-tooling")
     implementation("net.java.dev.jna:jna:5.19.1@aar")
-    implementation(files(fetchKiwi.flatMap { it.output }).builtBy(fetchKiwi))
+    "standardImplementation"(files(fetchKiwi.flatMap { it.output }).builtBy(fetchKiwi))
     androidTestImplementation("androidx.test:runner:1.7.0")
     androidTestImplementation("androidx.test.ext:junit:1.3.0")
 }

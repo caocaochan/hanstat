@@ -231,16 +231,34 @@ internal class YomitanDictionaryStore(
     dirName: String = "dictionaries",
 ) : AutoCloseable {
     private val appContext = context.applicationContext
+    private val prefs = appContext.getSharedPreferences("dict_prefs", Context.MODE_PRIVATE)
     private val rootDir = File(appContext.filesDir, dirName)
     private val lock = Any()
     private var engine: DictionaryEngine? = null
-    private val lookupCache = LruCache<String, List<DictionaryLookupGroup>>(128)
-    private val linesCache = LruCache<GlossRef, List<GlossLine>>(256)
+    private val lookupCache = LruCache<String, List<DictionaryLookupGroup>>(if (BuildConfig.EREADER_BUILD) 64 else 128)
+    private val linesCache = LruCache<GlossRef, List<GlossLine>>(if (BuildConfig.EREADER_BUILD) 128 else 256)
+
+    fun loadAutoCheckUpdates(): Boolean = prefs.getBoolean("auto_check_updates", false)
+
+    fun saveAutoCheckUpdates(enabled: Boolean) {
+        prefs.edit().putBoolean("auto_check_updates", enabled).apply()
+    }
+
+    fun lastAutoCheckMs(): Long = prefs.getLong("last_auto_check_ms", 0L)
+
+    fun markAutoCheckedNow(nowMs: Long = System.currentTimeMillis()) {
+        prefs.edit().putLong("last_auto_check_ms", nowMs).apply()
+    }
 
     private fun openEngine(): DictionaryEngine {
         synchronized(lock) {
             engine?.let { return it }
-            return DictionaryEngine.open(rootDir.path).also { engine = it }
+            return DictionaryEngine.open(rootDir.path).also { opened ->
+                if (BuildConfig.EREADER_BUILD) {
+                    opened.setGlossCacheCap(64u)
+                }
+                engine = opened
+            }
         }
     }
 

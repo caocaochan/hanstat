@@ -698,6 +698,44 @@ internal class CataloguesStore(context: Context, accountPrefsName: String = "duc
         )
     }
 
+    /** Download missing DuChinese native chapter MP3s + timing JSONs without rebuilding the EPUB. */
+    suspend fun downloadDuChineseMissingAudio(
+        course: DuChineseCourse,
+        bookId: String,
+        audioStore: BookAudioStore,
+        onProgress: (String) -> Unit = {},
+    ): Int {
+        val cookies = loadCookies()
+        onProgress("Checking chapter audio for ${course.title}…")
+        val lessons = fetchDuLessons(course, cookies).filter { it.readable }
+        if (lessons.isEmpty()) {
+            throw IOException("No readable chapters found for ${course.title}.")
+        }
+        if (cookies.isNotEmpty()) saveCookies(cookies)
+        stagingDir.mkdirs()
+        val nativeDir = File(audioStore.bookAudioDir(bookId), "native")
+        var downloaded = 0
+        lessons.forEachIndexed { idx, lesson ->
+            currentCoroutineContext().ensureActive()
+            val existingMp3 = File(nativeDir, "$idx.mp3")
+            val existingJson = File(nativeDir, "$idx.json")
+            if (existingMp3.isFile && existingMp3.length() > 128L && existingJson.isFile) {
+                return@forEachIndexed
+            }
+            val crdUrl = lesson.crdUrl ?: return@forEachIndexed
+            val audioUrl = lesson.audioUrl ?: return@forEachIndexed
+            if (!crdUrl.startsWith(DU_STATIC) || !audioUrl.startsWith(DU_STATIC)) return@forEachIndexed
+            onProgress("Downloading audio ${idx + 1} of ${lessons.size}…")
+            val crdBytes = fetchBytes(crdUrl, maxBytes = 8 * 1024 * 1024)
+            val mp3Bytes = fetchBytes(audioUrl, maxBytes = 30 * 1024 * 1024)
+            val tmpMp3 = File(stagingDir, "du_fill_${course.id}_${idx}_${System.nanoTime()}.mp3")
+            tmpMp3.writeBytes(mp3Bytes)
+            audioStore.saveNativeChapterAudio(bookId, idx, tmpMp3, crdBytes)
+            downloaded++
+        }
+        return downloaded
+    }
+
     private suspend fun fetchDuLessons(course: DuChineseCourse, cookies: MutableMap<String, String>): List<DuChineseLesson> {
         if (course.articleLessonId != null) {
             val (code, body) = duGet(course.lessonsUrl, "text/html", cookies)

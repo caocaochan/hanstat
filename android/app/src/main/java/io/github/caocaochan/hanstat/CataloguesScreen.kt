@@ -570,6 +570,20 @@ internal fun CataloguesScreen(
                         anyBusy = activeJob != null,
                         loadCover = offlineLibrary::loadDuCoverBitmap,
                         onOpen = { record?.let { openImportedById(it.bookId) } },
+                        onDownloadAudio = if (record != null && !record.hasAudio) {
+                            {
+                                startImport(editionKey, "Downloading audio for ${course.title}…") { onProgress ->
+                                    val count = offlineLibrary.downloadDuChineseAudioForBook(
+                                        course = course,
+                                        editionKey = editionKey,
+                                        bookId = record.bookId,
+                                        onProgress = onProgress,
+                                    )
+                                    if (count > 0) "Downloaded audio for $count chapter(s) of ${course.title}."
+                                    else "All available chapter audio is already cached for ${course.title}."
+                                }
+                            }
+                        } else null,
                         onImport = {
                             startImport(editionKey, "Fetching ${course.title}…") { onProgress ->
                                 val (book, res) = offlineLibrary.importDuChineseCourse(
@@ -695,6 +709,7 @@ private fun DuChineseCourseRow(
     anyBusy: Boolean,
     loadCover: suspend (String) -> android.graphics.Bitmap?,
     onOpen: () -> Unit,
+    onDownloadAudio: (() -> Unit)? = null,
     onImport: () -> Unit,
 ) {
     val p = LocalYedu.current
@@ -754,9 +769,14 @@ private fun DuChineseCourseRow(
                 }
             }
         }
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             if (importedRecord != null) {
                 Button(enabled = !anyBusy, onClick = onOpen) { Text("Open book") }
+                if (onDownloadAudio != null) {
+                    OutlinedButton(enabled = !anyBusy, onClick = onDownloadAudio) {
+                        Text(if (busy) "Downloading…" else "Download audio")
+                    }
+                }
                 OutlinedButton(enabled = !anyBusy, onClick = onImport) {
                     Text(if (busy) "Updating…" else "Update edition")
                 }

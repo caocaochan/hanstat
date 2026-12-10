@@ -97,10 +97,26 @@ internal fun ReaderContents(
         }
     }
     val unitLabel = if (book.language == BookLanguage.Korean) "syl" else "chars"
+    val eink = LocalEInkSettings.current
+    val tocPageSize = 12
+    val totalTocItems = if (contents.isEmpty()) book.chapters.size else contents.size
+    val totalTocPages = if (eink.paginatedLists && totalTocItems > tocPageSize) {
+        (totalTocItems + tocPageSize - 1) / tocPageSize
+    } else {
+        1
+    }
+    val initialTocPage = ((if (contents.isEmpty()) currentChapter else currentEntry).coerceAtLeast(0)) / tocPageSize
+    var tocPage by rememberSaveable(book.id, totalTocPages) {
+        mutableIntStateOf(initialTocPage.coerceIn(0, (totalTocPages - 1).coerceAtLeast(0)))
+    }
+    val safeTocPage = tocPage.coerceIn(0, (totalTocPages - 1).coerceAtLeast(0))
+    val tocStart = if (totalTocPages > 1) safeTocPage * tocPageSize else 0
+    val tocEnd = if (totalTocPages > 1) (tocStart + tocPageSize).coerceAtMost(totalTocItems) else totalTocItems
+
     // Account for the heading row and show two rows of context.
-    val targetRow = ((if (contents.isEmpty()) currentChapter else currentEntry) - 1).coerceAtLeast(0)
+    val targetRow = if (totalTocPages > 1) 0 else ((if (contents.isEmpty()) currentChapter else currentEntry) - 1).coerceAtLeast(0)
     val listState = rememberLazyListState(initialFirstVisibleItemIndex = targetRow)
-    LaunchedEffect(targetRow) { listState.scrollToItem(targetRow) }
+    LaunchedEffect(targetRow, safeTocPage) { listState.scrollToItem(targetRow) }
 
     fun copyToc() {
         val text = buildString {
@@ -132,8 +148,20 @@ internal fun ReaderContents(
     ) {
         item { SectionHeading("Contents", "Copy", ::copyToc) }
         if (error != null) item { Text(error, color = p.red) }
+        if (totalTocPages > 1) {
+            item(key = "toc-pager-top") {
+                EInkPagerBar(
+                    pageIndex = safeTocPage,
+                    pageCount = totalTocPages,
+                    totalItems = totalTocItems,
+                    itemLabel = "chapters",
+                    onPage = { tocPage = it },
+                )
+            }
+        }
         if (contents.isEmpty()) {
-            items(book.chapters.size) { index ->
+            items(tocEnd - tocStart) { offset ->
+                val index = tocStart + offset
                 val isCurrent = index == currentChapter
                 val count = charCounts.getOrNull(index)?.takeIf { it > 0 }
                 val detail = listOfNotNull(
@@ -148,7 +176,9 @@ internal fun ReaderContents(
                 }
             }
         } else {
-            itemsIndexed(contents) { entryIndex, entry ->
+            val slice = contents.subList(tocStart, tocEnd)
+            itemsIndexed(slice) { offset, entry ->
+                val entryIndex = tocStart + offset
                 val index = entry.spine.toInt()
                 val isCurrent = entryIndex == currentEntry
                 val count = charCounts.getOrNull(index)?.takeIf { it > 0 }
@@ -168,6 +198,17 @@ internal fun ReaderContents(
                         onOpen(index, entry.fragment)
                     }
                 }
+            }
+        }
+        if (totalTocPages > 1) {
+            item(key = "toc-pager-bottom") {
+                EInkPagerBar(
+                    pageIndex = safeTocPage,
+                    pageCount = totalTocPages,
+                    totalItems = totalTocItems,
+                    itemLabel = "chapters",
+                    onPage = { tocPage = it },
+                )
             }
         }
     }

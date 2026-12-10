@@ -11,6 +11,7 @@ import android.graphics.BlendMode
 import android.graphics.BlendModeColorFilter
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.DashPathEffect
 import android.graphics.Paint
 import android.graphics.Rect
 import android.graphics.RectF
@@ -82,6 +83,8 @@ internal class ReaderViewportController {
     fun currentScrollOffset(): Int? = view?.currentScrollOffset()
 
     fun currentScrollSnapshot(): ReaderScrollProgress? = view?.currentScrollSnapshot()
+
+    fun currentPageHasIllustration(): Boolean = view?.currentPageHasIllustration() == true
 }
 
 private object FixtureBitmapCache {
@@ -132,6 +135,7 @@ internal fun ReaderViewport(
     onSelection: (ViewportSelection) -> Unit,
     onBlankTap: (() -> Unit)?,
     onPageSwipe: (Boolean) -> Unit,
+    onToggleControlsTap: (() -> Unit)? = onBlankTap,
     modifier: Modifier,
     hasPreviousChapter: Boolean = false,
     hasNextChapter: Boolean = false,
@@ -141,6 +145,8 @@ internal fun ReaderViewport(
 ) {
     val density = LocalDensity.current
     val resources = LocalResources.current
+    val einkSettings = LocalEInkSettings.current
+    NativeReaderLayoutEngine.einkFontWeightBoost = einkSettings.fontWeightBoost
     BoxWithConstraints(modifier.clipToBounds()) {
         val widthPx = constraints.maxWidth
         val heightPx = constraints.maxHeight
@@ -148,8 +154,8 @@ internal fun ReaderViewport(
         val syncBitmap = remember(chapter, fullPageDrawable) {
             chapter.source?.illustration ?: fullPageDrawable?.let { FixtureBitmapCache.get(it) }
         }
-        // A new font choice lays the pages out again.
-        val fontKey = ReaderTypefaces.key(layout.font, language)
+        // A new font choice or ink weight boost lays the pages out again.
+        val fontKey = "${ReaderTypefaces.key(layout.font, language)}|boost=${einkSettings.fontWeightBoost}"
         val syncLaidOut = remember(
             chapterReady, language, chapter, syncBitmap, widthPx, heightPx, density.fontScale, layout, fontKey,
         ) {
@@ -238,7 +244,9 @@ internal fun ReaderViewport(
                     view.lookupPerformance = lookupPerformance
                     view.onSelection = onSelection
                     view.onBlankTap = onBlankTap
+                    view.onToggleControlsTap = onToggleControlsTap
                     view.onPageSwipe = onPageSwipe
+                    view.applyEInkSettings(einkSettings)
                     view.hasPreviousChapter = hasPreviousChapter
                     view.hasNextChapter = hasNextChapter
                     view.performance = performance
@@ -281,10 +289,40 @@ internal class NativePageView(context: Context) : View(context) {
     var lookupPerformance: ReaderPerformance? = null
     var onSelection: (ViewportSelection) -> Unit = {}
     var onBlankTap: (() -> Unit)? = null
+    var onToggleControlsTap: (() -> Unit)? = null
     var onPageSwipe: (Boolean) -> Unit = {}
     var hasPreviousChapter: Boolean = false
     var hasNextChapter: Boolean = false
     var performance: ReaderPerformance? = null
+    private var einkSettings: EInkSettings = EInkSettings()
+    private var onyxRegalApplied: Boolean = false
+
+    fun applyEInkSettings(settings: EInkSettings) {
+        val changed = einkSettings != settings
+        einkSettings = settings
+        val filter = if (BuildConfig.EREADER_BUILD || settings.grayscaleImages) EInkAndroidGrayscaleFilter else null
+        if (bitmapPaint.colorFilter !== filter) {
+            bitmapPaint.colorFilter = filter
+            invalidate()
+        } else if (changed) {
+            invalidate()
+        }
+        if (settings.useOnyxEpd && !onyxRegalApplied && isAttachedToWindow) {
+            onyxRegalApplied = true
+            EInkEpdBridge.applyRegalMode(this)
+        }
+    }
+
+    fun currentPageHasIllustration(): Boolean {
+        val chapter = laidOut ?: return false
+        if (chapter.continuous || chapter.pages.isEmpty()) return false
+        val first = (pageIndex - (pageIndex % chapter.pagesPerView)).coerceIn(0, chapter.pages.lastIndex)
+        val last = min(first + chapter.pagesPerView - 1, chapter.pages.lastIndex)
+        for (idx in first..last) {
+            if (chapter.pages[idx].images.isNotEmpty()) return true
+        }
+        return false
+    }
 
     private var laidOut: LaidOutChapter? = null
     private var language: BookLanguage = BookLanguage.Simplified
@@ -363,6 +401,14 @@ internal class NativePageView(context: Context) : View(context) {
         strokeCap = Paint.Cap.ROUND
         strokeWidth = 1.8f * density
     }
+    private val einkPatternPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeCap = Paint.Cap.BUTT
+        strokeWidth = 1.6f * density
+    }
+    private val einkDottedEffect = DashPathEffect(floatArrayOf(2.4f * density, 3.0f * density), 0f)
+    private val einkDashedEffect = DashPathEffect(floatArrayOf(6.0f * density, 3.5f * density), 0f)
+    private val einkLongDashEffect = DashPathEffect(floatArrayOf(10.0f * density, 4.5f * density), 0f)
     private val bitmapPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
     private val spoilerPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
     private var spoilerTintArgb = 0
@@ -555,6 +601,26 @@ internal class NativePageView(context: Context) : View(context) {
                     }
                 }
             }
+            if (!chapter.continuous && einkSettings.tapZonesEnabled) {
+                val zoneAction = resolveEInkTapZone(
+                    x = e.x,
+                    y = e.y,
+                    width = width.toFloat(),
+                    height = height.toFloat(),
+                    vertical = chapter.vertical,
+                    preset = einkSettings.tapZonePreset,
+                )
+                val forceZone = !einkSettings.tapWordBeforeTurn ||
+                    (zoneAction != EInkTapAction.ToggleControls && isEInkOuterEdgeTap(e.x, width.toFloat()))
+                if (forceZone) {
+                    when (zoneAction) {
+                        EInkTapAction.Previous -> onPageSwipe(false)
+                        EInkTapAction.Next -> onPageSwipe(true)
+                        EInkTapAction.ToggleControls -> (onToggleControlsTap ?: onBlankTap)?.invoke()
+                    }
+                    return true
+                }
+            }
             val wordHandler = onWordTap
             if (wordHandler != null) {
                 val perf = lookupPerformance
@@ -567,6 +633,23 @@ internal class NativePageView(context: Context) : View(context) {
                     return true
                 }
                 perf?.cancel()
+            }
+            if (!chapter.continuous && einkSettings.tapZonesEnabled) {
+                when (
+                    resolveEInkTapZone(
+                        x = e.x,
+                        y = e.y,
+                        width = width.toFloat(),
+                        height = height.toFloat(),
+                        vertical = chapter.vertical,
+                        preset = einkSettings.tapZonePreset,
+                    )
+                ) {
+                    EInkTapAction.Previous -> onPageSwipe(false)
+                    EInkTapAction.Next -> onPageSwipe(true)
+                    EInkTapAction.ToggleControls -> (onToggleControlsTap ?: onBlankTap)?.invoke()
+                }
+                return true
             }
             val tapHandler = onBlankTap ?: return false
             if (isBlankPoint(e.x, e.y)) {
@@ -898,27 +981,50 @@ internal class NativePageView(context: Context) : View(context) {
                         drawLinksForLine(canvas, line)
                     }
                     if (hasSaved) {
-                        fillPaint.color = withAlpha(tealArgb, 0.28f)
-                        for (span in savedHighlights) {
-                            if (span.last + 1 <= line.utf16Start || span.first >= line.utf16End) continue
-                            drawRangeHighlight(canvas, line, span.first, span.last + 1, fillPaint, false)
+                        if (BuildConfig.EREADER_BUILD) {
+                            for (span in savedHighlights) {
+                                if (span.last + 1 <= line.utf16Start || span.first >= line.utf16End) continue
+                                drawMonochromeDoubleUnderline(canvas, line, span.first, span.last + 1)
+                            }
+                        } else {
+                            fillPaint.color = withAlpha(tealArgb, 0.28f)
+                            for (span in savedHighlights) {
+                                if (span.last + 1 <= line.utf16Start || span.first >= line.utf16End) continue
+                                drawRangeHighlight(canvas, line, span.first, span.last + 1, fillPaint, false)
+                            }
                         }
                     }
                     if (spoken != null && spoken.last + 1 > line.utf16Start && spoken.first < line.utf16End) {
-                        fillPaint.color = withAlpha(mauveArgb, 0.34f)
-                        drawRangeHighlight(canvas, line, spoken.first, spoken.last + 1, fillPaint, false)
+                        if (BuildConfig.EREADER_BUILD) {
+                            drawMonochromeBoxHighlight(canvas, line, spoken.first, spoken.last + 1, strokeDp = 1.4f, dashed = true)
+                        } else {
+                            fillPaint.color = withAlpha(mauveArgb, 0.34f)
+                            drawRangeHighlight(canvas, line, spoken.first, spoken.last + 1, fillPaint, false)
+                        }
                     }
                     if (match != null && match.last + 1 > line.utf16Start && match.first < line.utf16End) {
-                        fillPaint.color = withAlpha(accentArgb, 0.28f)
-                        drawRangeHighlight(canvas, line, match.first, match.last + 1, fillPaint, false)
+                        if (BuildConfig.EREADER_BUILD) {
+                            drawMonochromeBoxHighlight(canvas, line, match.first, match.last + 1, strokeDp = 1.6f, dashed = false)
+                        } else {
+                            fillPaint.color = withAlpha(accentArgb, 0.28f)
+                            drawRangeHighlight(canvas, line, match.first, match.last + 1, fillPaint, false)
+                        }
                     }
                     if (lookupHl != null && lookupHl.last + 1 > line.utf16Start && lookupHl.first < line.utf16End) {
-                        fillPaint.color = withAlpha(accentArgb, 0.34f)
-                        drawRangeHighlight(canvas, line, lookupHl.first, lookupHl.last + 1, fillPaint, false)
+                        if (BuildConfig.EREADER_BUILD) {
+                            drawMonochromeBoxHighlight(canvas, line, lookupHl.first, lookupHl.last + 1, strokeDp = 2.0f, dashed = false)
+                        } else {
+                            fillPaint.color = withAlpha(accentArgb, 0.34f)
+                            drawRangeHighlight(canvas, line, lookupHl.first, lookupHl.last + 1, fillPaint, false)
+                        }
                     }
                     if (activeSel && selectionEnd > line.utf16Start && selectionStart < line.utf16End) {
-                        fillPaint.color = withAlpha(accentArgb, 0.32f)
-                        drawRangeHighlight(canvas, line, selectionStart, selectionEnd, fillPaint, false)
+                        if (BuildConfig.EREADER_BUILD) {
+                            drawMonochromeBoxHighlight(canvas, line, selectionStart, selectionEnd, strokeDp = 2.0f, dashed = false)
+                        } else {
+                            fillPaint.color = withAlpha(accentArgb, 0.32f)
+                            drawRangeHighlight(canvas, line, selectionStart, selectionEnd, fillPaint, false)
+                        }
                     }
                 }
             }
@@ -1546,6 +1652,10 @@ internal class NativePageView(context: Context) : View(context) {
         vocabRanges: Map<VocabularyMark, List<IntRange>>,
         vocabUnderline: Boolean,
     ) {
+        if (BuildConfig.EREADER_BUILD) {
+            drawMonochromeVocabHighlightsForLine(canvas, line, vocabRanges, vocabUnderline)
+            return
+        }
         for ((kind, spans) in vocabRanges) {
             if (spans.isEmpty()) continue
             val baseColor = when (kind) {
@@ -1577,6 +1687,120 @@ internal class NativePageView(context: Context) : View(context) {
                 idx++
             }
         }
+    }
+
+    /**
+     * E-Ink monochrome vocabulary highlight patterns (zero color reliance):
+     * - Unseen: crisp solid underline (or solid box in Background mode)
+     * - New: dotted underline
+     * - Learning: dashed underline
+     * - Young: double underline
+     * - Mature: subtle long-dash underline
+     */
+    private fun drawMonochromeVocabHighlightsForLine(
+        canvas: Canvas,
+        line: NativeTextLine,
+        vocabRanges: Map<VocabularyMark, List<IntRange>>,
+        vocabUnderline: Boolean,
+    ) {
+        einkPatternPaint.color = textArgb
+        for ((kind, spans) in vocabRanges) {
+            if (spans.isEmpty()) continue
+            var lo = 0
+            var hi = spans.size
+            while (lo < hi) {
+                val mid = (lo + hi) ushr 1
+                if (spans[mid].last + 1 <= line.utf16Start) lo = mid + 1 else hi = mid
+            }
+            var idx = lo
+            while (idx < spans.size) {
+                val span = spans[idx]
+                if (span.first >= line.utf16End) break
+                val start = span.first
+                val end = span.last + 1
+                if (!vocabUnderline && kind == VocabularyMark.Unseen) {
+                    drawMonochromeBoxHighlight(canvas, line, start, end, strokeDp = 1.2f, dashed = false)
+                } else {
+                    when (kind) {
+                        VocabularyMark.Unseen -> {
+                            einkPatternPaint.pathEffect = null
+                            einkPatternPaint.strokeWidth = 1.7f * density
+                            drawRangeHighlight(canvas, line, start, end, einkPatternPaint, true)
+                        }
+                        VocabularyMark.New -> {
+                            einkPatternPaint.pathEffect = einkDottedEffect
+                            einkPatternPaint.strokeWidth = 1.7f * density
+                            drawRangeHighlight(canvas, line, start, end, einkPatternPaint, true)
+                        }
+                        VocabularyMark.Learning -> {
+                            einkPatternPaint.pathEffect = einkDashedEffect
+                            einkPatternPaint.strokeWidth = 1.5f * density
+                            drawRangeHighlight(canvas, line, start, end, einkPatternPaint, true)
+                        }
+                        VocabularyMark.Young -> drawMonochromeDoubleUnderline(canvas, line, start, end)
+                        VocabularyMark.Mature -> {
+                            einkPatternPaint.pathEffect = einkLongDashEffect
+                            einkPatternPaint.strokeWidth = 1.1f * density
+                            drawRangeHighlight(canvas, line, start, end, einkPatternPaint, true)
+                        }
+                    }
+                }
+                idx++
+            }
+        }
+        einkPatternPaint.pathEffect = null
+    }
+
+    private fun drawMonochromeDoubleUnderline(canvas: Canvas, line: NativeTextLine, rangeStart: Int, rangeEnd: Int) {
+        val localStart = (rangeStart - line.utf16Start).coerceIn(0, line.text.length)
+        val localEnd = (rangeEnd - line.utf16Start).coerceIn(localStart, line.text.length)
+        if (localEnd <= localStart) return
+        einkPatternPaint.color = textArgb
+        einkPatternPaint.pathEffect = null
+        einkPatternPaint.strokeWidth = 1.05f * density
+        val gap = max(2f * density, line.fontSize * 0.08f) / 2f
+        val offsetPx = 2.4f * density
+        if (!line.vertical) {
+            val left = line.x + line.charOffsets[localStart] + gap
+            val right = max(left, line.x + line.charOffsets[localEnd] - gap)
+            val uy = line.baseline + line.fontSize * 0.13f
+            canvas.drawLine(left, uy, right, uy, einkPatternPaint)
+            canvas.drawLine(left, uy + offsetPx, right, uy + offsetPx, einkPatternPaint)
+        } else {
+            val top = line.y + line.charOffsets[localStart] + gap
+            val bot = max(top, line.y + line.charOffsets[localEnd] - gap)
+            val ux = line.x - line.fontSize * 0.54f
+            canvas.drawLine(ux, top, ux, bot, einkPatternPaint)
+            canvas.drawLine(ux - offsetPx, top, ux - offsetPx, bot, einkPatternPaint)
+        }
+    }
+
+    private fun drawMonochromeBoxHighlight(
+        canvas: Canvas,
+        line: NativeTextLine,
+        rangeStart: Int,
+        rangeEnd: Int,
+        strokeDp: Float,
+        dashed: Boolean,
+    ) {
+        val localStart = (rangeStart - line.utf16Start).coerceIn(0, line.text.length)
+        val localEnd = (rangeEnd - line.utf16Start).coerceIn(localStart, line.text.length)
+        if (localEnd <= localStart) return
+        einkPatternPaint.color = textArgb
+        einkPatternPaint.strokeWidth = strokeDp * density
+        einkPatternPaint.pathEffect = if (dashed) einkDashedEffect else null
+        val inset = 0.5f * density
+        if (!line.vertical) {
+            val left = line.x + line.charOffsets[localStart] + inset
+            val right = max(left, line.x + line.charOffsets[localEnd] - inset)
+            tmpRect.set(left, line.baseline - line.fontSize * 0.90f, right, line.baseline + line.fontSize * 0.22f)
+        } else {
+            val top = line.y + line.charOffsets[localStart] + inset
+            val bot = max(top, line.y + line.charOffsets[localEnd] - inset)
+            tmpRect.set(line.x - line.fontSize * 0.52f, top, line.x + line.fontSize * 0.52f, bot)
+        }
+        canvas.drawRect(tmpRect, einkPatternPaint)
+        einkPatternPaint.pathEffect = null
     }
 
     private fun drawRangeHighlight(

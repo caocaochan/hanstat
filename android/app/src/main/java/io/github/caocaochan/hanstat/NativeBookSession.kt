@@ -224,7 +224,8 @@ internal class NativeBookSession(val reader: ReaderBook, private val cachePrefix
         if (key.isNotEmpty()) {
             synchronized(chapterCache) {
                 chapterCache[key] = built
-                while (chapterCache.size > 6) {
+                val cap = if (BuildConfig.EREADER_BUILD) 2 else 6
+                while (chapterCache.size > cap) {
                     val oldest = chapterCache.keys.firstOrNull() ?: break
                     chapterCache.remove(oldest)
                 }
@@ -258,14 +259,15 @@ internal class NativeBookSession(val reader: ReaderBook, private val cachePrefix
             )
         }
         val image = if (paragraphs.isEmpty()) {
+            val fullSide = if (BuildConfig.EREADER_BUILD) 1024 else 1536
             chapter.images.firstNotNullOfOrNull { image ->
-                reader.image(image.path)?.let { decodeBookBitmap(it, 1536) }
+                reader.image(image.path)?.let { decodeBookBitmap(it, fullSide) }
             }
         } else null
         val mixedImages = if (paragraphs.isNotEmpty() && chapter.images.isNotEmpty()) {
             val decodedByPath = HashMap<String, Bitmap?>()
             val out = mutableListOf<ChapterIllustration>()
-            var budget = 16 * 1024 * 1024
+            var budget = if (BuildConfig.EREADER_BUILD) 8 * 1024 * 1024 else 16 * 1024 * 1024
             for (img in chapter.images) {
                 if (out.size >= 16) break
                 val bmp = decodedByPath.getOrPut(img.path) {
@@ -386,7 +388,7 @@ internal fun decodeBookBitmap(bytes: ByteArray, maxSide: Int): Bitmap? {
     while (longest / sample > maxSide) sample *= 2
     options.inSampleSize = sample
     options.inJustDecodeBounds = false
-    options.inPreferredConfig = Bitmap.Config.ARGB_8888
+    options.inPreferredConfig = if (BuildConfig.EREADER_BUILD) Bitmap.Config.RGB_565 else Bitmap.Config.ARGB_8888
     return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)
 }
 

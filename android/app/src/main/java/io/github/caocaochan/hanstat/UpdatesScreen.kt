@@ -62,13 +62,20 @@ import java.security.DigestOutputStream
 import java.security.MessageDigest
 
 private const val REPO = "caocaochan/hanstat"
-private const val APK = "hanstat-android.apk"
+private val APK = if (BuildConfig.EREADER_BUILD) "yedu-ereader.apk" else "hanstat-android.apk"
 // Releases carry one APK per ABI (see .github/workflows/ci.yml); arm64-v8a keeps the old single-APK name.
-private val apkForAbi = mapOf(
-    "arm64-v8a" to APK,
-    "armeabi-v7a" to "hanstat-android-armeabi-v7a.apk",
-    "x86_64" to "hanstat-android-x86_64.apk",
-)
+private val apkForAbi = if (BuildConfig.EREADER_BUILD) {
+    mapOf(
+        "arm64-v8a" to "yedu-ereader.apk",
+        "armeabi-v7a" to "yedu-ereader-armeabi-v7a.apk",
+    )
+} else {
+    mapOf(
+        "arm64-v8a" to "hanstat-android.apk",
+        "armeabi-v7a" to "hanstat-android-armeabi-v7a.apk",
+        "x86_64" to "hanstat-android-x86_64.apk",
+    )
+}
 private const val MAX_APK = 256L * 1024 * 1024
 private val releaseTag = Regex("20[0-9]{2}\\.[0-9]{2}\\.[0-9]{2}\\.[0-9]{2}")
 private val releaseHosts = setOf("api.github.com", "github.com", "release-assets.githubusercontent.com", "objects.githubusercontent.com")

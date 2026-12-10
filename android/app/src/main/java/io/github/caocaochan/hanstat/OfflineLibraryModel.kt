@@ -67,6 +67,15 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
     private val analysisCacheDir = File(application.filesDir, "analysis_cache")
     val ltpStore = LtpModelStore(application)
     val kiwiStore = KiwiModelStore(application)
+    private val einkStore = EInkSettingsStore(application)
+    var einkSettings by mutableStateOf(einkStore.load())
+        private set
+
+    fun updateEInkSettings(transform: (EInkSettings) -> EInkSettings) {
+        val next = transform(einkSettings)
+        einkSettings = next
+        einkStore.save(next)
+    }
     private val resolver = application.contentResolver
     private val sessionLock = Any()
     private var cachedSessionKey: String? = null
@@ -157,13 +166,15 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
     internal val dropbox = DropboxSyncModel(this, appContext, viewModelScope)
 
     init {
-        if (ltpStore.isDownloaded()) {
-            ltpState = LtpModelState.Loading
-            viewModelScope.launch { loadLtpModel() }
-        }
-        if (kiwiStore.isDownloaded()) {
-            kiwiState = LtpModelState.Loading
-            viewModelScope.launch { loadKiwiModel() }
+        if (!BuildConfig.EREADER_BUILD) {
+            if (ltpStore.isDownloaded()) {
+                ltpState = LtpModelState.Loading
+                viewModelScope.launch { loadLtpModel() }
+            }
+            if (kiwiStore.isDownloaded()) {
+                kiwiState = LtpModelState.Loading
+                viewModelScope.launch { loadKiwiModel() }
+            }
         }
         runLibraryTask(null) {
             val loaded = withContext(Dispatchers.IO) {
@@ -214,6 +225,14 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
             // Lazily analyze any uncached imported books in the background so shelf coverage is ready.
             if (loaded.books.any { it.id !in loaded.summaries }) {
                 viewModelScope.launch { ensureProfilesAnalyzed(loaded.books) }
+            }
+            // Quiet daily dictionary update check when opted in and >= 24h since last check.
+            val nowMs = System.currentTimeMillis()
+            if (dictAutoCheckUpdates &&
+                loaded.dicts.any { it.isUpdatable } &&
+                nowMs - dictStore.lastAutoCheckMs() >= 86_400_000L
+            ) {
+                checkDictionaryUpdates(silent = true)
             }
         }
     }
@@ -892,6 +911,32 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
         }
     }
 
+    suspend fun downloadDuChineseAudioForBook(
+        course: DuChineseCourse,
+        editionKey: String,
+        bookId: String,
+        onProgress: (String) -> Unit,
+    ): Int = withContext(Dispatchers.IO) {
+        val count = cataloguesStore.downloadDuChineseMissingAudio(course, bookId, audioStore) { msg ->
+            viewModelScope.launch(Dispatchers.Main) { onProgress(msg) }
+        }
+        val existing = catalogueEditions[editionKey]
+        val updated = cataloguesStore.recordEdition(
+            key = editionKey,
+            record = CatalogueEditionRecord(
+                bookId = bookId,
+                updatedAt = System.currentTimeMillis(),
+                chapterCount = existing?.chapterCount ?: course.lessonCount.coerceAtLeast(1),
+                hasAudio = true,
+            ),
+        )
+        withContext(Dispatchers.Main) {
+            catalogueEditions = updated
+            audioVersion++
+        }
+        count
+    }
+
     suspend fun importDuruEdition(
         entry: DuruEditionEntry,
         onProgress: (String) -> Unit,
@@ -1480,15 +1525,21 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
         book: ImportedBook,
         koreanOverride: Boolean?,
         segmenterOverride: String? = null,
+        encodingOverride: String? = null,
     ): BookAnalysisSession? {
         val matcher = matcherInstance ?: return null
         val segKey = segmenterOverride?.trim()?.lowercase().orEmpty()
-        val key = "${book.positionKey}|${koreanOverride}|${segKey}|${matcher.segmentationDigest()}|${segmenterTag()}"
+        val enc = encodingOverride?.let(ImportEncoding::fromWire) ?: book.options.encoding
+        val key = "${book.id}|${enc.name}|${koreanOverride}|${segKey}|${matcher.segmentationDigest()}|${segmenterTag()}"
         synchronized(vocabLock) {
             if (analysisCacheKey == key && analysisCacheSession != null) return analysisCacheSession
         }
         return withContext(Dispatchers.Default) {
-            book.open().use { reader ->
+            io.github.caocaochan.hanstat.readerbridge.ReaderBook.open(
+                book.document.path,
+                enc.native,
+                book.options.language.native,
+            ).use { reader ->
                 val session = BookAnalysisSession.buildWithOptions(reader, matcher, koreanOverride, segmenterOverride)
                 synchronized(vocabLock) {
                     analysisCacheKey = key
@@ -1679,14 +1730,17 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
         private set
 
     fun updateTrackerSettings(transform: (ReadingTrackerSettings) -> ReadingTrackerSettings) {
-        val next = transform(trackerSettings)
-        if (next == trackerSettings) return
+        val prev = trackerSettings
+        val rawNext = transform(prev)
+        val todayEpoch = localReadingDayEpoch(rawNext.dayStartHour)
+        val next = rawNext.withRecordedGoalChange(todayEpoch, prev)
+        if (next == prev) return
         trackerSettings = next
         trackerStore.save(next)
         viewModelScope.launch {
             val today = withContext(Dispatchers.IO) {
                 stats.todaySummary(
-                    todayEpoch = localReadingDayEpoch(next.dayStartHour),
+                    todayEpoch = todayEpoch,
                     goalListening = next.goalListening,
                 )
             }
@@ -2270,29 +2324,43 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
     var dictUpdateStatus by mutableStateOf<String?>(null)
         private set
 
-    fun checkDictionaryUpdates() {
+    var dictAutoCheckUpdates by mutableStateOf(dictStore.loadAutoCheckUpdates())
+        private set
+
+    fun updateDictAutoCheckUpdates(enabled: Boolean) {
+        if (dictAutoCheckUpdates == enabled) return
+        dictAutoCheckUpdates = enabled
+        dictStore.saveAutoCheckUpdates(enabled)
+    }
+
+    fun checkDictionaryUpdates(silent: Boolean = false) {
         if (checkingDictUpdates) return
         val targets = dictionaries.filter { it.isUpdatable }
         if (targets.isEmpty()) {
-            dictUpdateStatus = "No installed dictionaries publish an update URL (re-import newer zips to enable)."
+            if (!silent) {
+                dictUpdateStatus = "No installed dictionaries publish an update URL (re-import newer zips to enable)."
+            }
             return
         }
         checkingDictUpdates = true
-        dictUpdateStatus = null
+        if (!silent) dictUpdateStatus = null
         viewModelScope.launch {
             val found = withContext(Dispatchers.IO) {
                 val map = LinkedHashMap<String, DictionaryUpdateInfo>()
                 for (dict in targets) {
                     runCatching { checkDictionaryUpdate(dict) }.getOrNull()?.let { map[dict.id] = it }
                 }
+                dictStore.markAutoCheckedNow()
                 map
             }
             dictUpdates = found
             checkingDictUpdates = false
-            dictUpdateStatus = if (found.isEmpty()) {
-                "All ${targets.size} updatable ${if (targets.size == 1) "dictionary is" else "dictionaries are"} up to date."
-            } else {
-                "${found.size} dictionary ${if (found.size == 1) "update" else "updates"} available."
+            if (!silent || found.isNotEmpty()) {
+                dictUpdateStatus = if (found.isEmpty()) {
+                    "All ${targets.size} updatable ${if (targets.size == 1) "dictionary is" else "dictionaries are"} up to date."
+                } else {
+                    "${found.size} dictionary ${if (found.size == 1) "update" else "updates"} available."
+                }
             }
         }
     }

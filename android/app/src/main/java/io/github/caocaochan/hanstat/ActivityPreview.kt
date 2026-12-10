@@ -120,6 +120,7 @@ internal fun ActivityPreview(
     charGoal: Int = 0,
     goalListening: Boolean = false,
     speedAudio: Boolean = false,
+    goalForDay: (Long) -> Pair<Int, Int> = { goal to charGoal },
 ) {
     val p = LocalYedu.current
     val locale = LocalConfiguration.current.locales[0]
@@ -232,7 +233,10 @@ internal fun ActivityPreview(
                 Metric("$periodSpeed/m", "Reading speed", Modifier.weight(1f))
             } else if (hasGoal) {
                 Metric(
-                    days.count { d -> !d.isAfter(today) && dailyGoalMet(totals[d.toEpochDay()], goal, charGoal, goalListening) }.toString(),
+                    days.count { d ->
+                        val (gMin, gChar) = goalForDay(d.toEpochDay())
+                        !d.isAfter(today) && dailyGoalMet(totals[d.toEpochDay()], gMin, gChar, goalListening)
+                    }.toString(),
                     "Goal days",
                     Modifier.weight(1f),
                 )
@@ -259,7 +263,7 @@ internal fun ActivityPreview(
             ActivityPeriod.Week -> ActivityWeek(days, day, today, metricValueOf, metric == ActivityChartMetric.Characters, locale) { selectedDay = it.toEpochDay() }
             ActivityPeriod.Month -> ActivityMonth(days, day, today, metricValueOf, locale) { selectedDay = it.toEpochDay() }
             ActivityPeriod.Year -> {
-                ActivityYearHeatmap(days, today, goal, charGoal, { d -> totals[d.toEpochDay()] }, dateTitle, goalListening) {
+                ActivityYearHeatmap(days, today, goal, charGoal, { d -> totals[d.toEpochDay()] }, dateTitle, goalListening, goalForDay) {
                     selectedDay = it.toEpochDay()
                     period = ActivityPeriod.Week
                 }
@@ -529,6 +533,7 @@ internal fun ActivityYearHeatmap(
     recordOf: (LocalDate) -> DailyReading?,
     dateTitle: DateTimeFormatter,
     goalListening: Boolean = false,
+    goalForDay: (Long) -> Pair<Int, Int> = { goal to charGoal },
     onDay: (LocalDate) -> Unit,
 ) {
     val p = LocalYedu.current
@@ -537,7 +542,12 @@ internal fun ActivityYearHeatmap(
     val weeks = (lead + days.size + 6) / 7
     val shades = listOf(p.border.copy(alpha = .55f), p.teal.copy(alpha = .28f), p.teal.copy(alpha = .5f), p.teal.copy(alpha = .75f), p.teal)
     val hasGoal = goal > 0 || charGoal > 0
-    val goalDays = if (hasGoal) days.count { d -> !d.isAfter(today) && dailyGoalMet(recordOf(d), goal, charGoal, goalListening) } else 0
+    val goalDays = if (hasGoal) {
+        days.count { d ->
+            val (gMin, gChar) = goalForDay(d.toEpochDay())
+            !d.isAfter(today) && dailyGoalMet(recordOf(d), gMin, gChar, goalListening)
+        }
+    } else 0
     val active = days.count { !it.isAfter(today) && heatLevel(recordOf(it), goalListening) > 0 }
     val heatmapSummary = if (hasGoal) "$active reading days · $goalDays goal days" else "$active reading days"
     val measurer = rememberTextMeasurer()
@@ -584,7 +594,8 @@ internal fun ActivityYearHeatmap(
                     if (future) shades[0].copy(alpha = .2f) else shades[heatLevel(record, goalListening)],
                     topLeft, Size(c, c), radius,
                 )
-                if (!future && dailyGoalMet(record, goal, charGoal, goalListening)) {
+                val (gMin, gChar) = goalForDay(day.toEpochDay())
+                if (!future && dailyGoalMet(record, gMin, gChar, goalListening)) {
                     drawRoundRect(p.accent, topLeft, Size(c, c), radius, style = Stroke(width = 1.2.dp.toPx()))
                 }
                 if (day == today) {

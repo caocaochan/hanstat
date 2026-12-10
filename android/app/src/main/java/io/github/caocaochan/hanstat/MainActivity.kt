@@ -129,7 +129,7 @@ internal class MainActivity : ComponentActivity() {
                 readingGoal = readerPreferences.getInt("reading_goal_minutes", 25).coerceIn(0, 600)
                 showSamples = readerPreferences.getBoolean("show_sample_books", false)
             }
-            YeduTheme(appearance) {
+            YeduTheme(appearance, offlineLibrary.einkSettings) {
                 val dark = LocalYedu.current.dark
                 SideEffect {
                     insets.apply {
@@ -567,6 +567,19 @@ private fun YeduApp(
                             when (activeDetail) {
                                 DetailScreen.Book -> if (selectedBook != null) {
                                     val imported = selectedBook.imported
+                                    val catalogueSourceBadge = imported?.let { book ->
+                                        offlineLibrary.catalogueEditions.entries
+                                            .firstOrNull { (_, rec) -> rec.bookId == book.id }
+                                            ?.key
+                                            ?.let { key ->
+                                                when {
+                                                    key.startsWith("duchinese:") -> "DuChinese"
+                                                    key.startsWith("slow_chinese:") -> "Slow Chinese"
+                                                    key.startsWith("duru:") -> "두루책방"
+                                                    else -> null
+                                                }
+                                            }
+                                    }
                                     BookScreen(
                                         book = selectedBook,
                                         series = allSeries[selectedBook.id].orEmpty(),
@@ -575,6 +588,7 @@ private fun YeduApp(
                                         customColumns = offlineLibrary.customColumns,
                                         defaultReadMinCount = offlineLibrary.shelfPrefs.readMinCount,
                                         defaultReadPercent = offlineLibrary.shelfPrefs.readPercent,
+                                        sourceBadge = catalogueSourceBadge,
                                         onSeries = { value, volTenths ->
                                             if (imported != null) {
                                                 offlineLibrary.updateSeries(imported, value, volTenths)
@@ -701,6 +715,8 @@ private fun YeduApp(
                                         dictUpdates = offlineLibrary.dictUpdates,
                                         checkingDictUpdates = offlineLibrary.checkingDictUpdates,
                                         dictUpdateStatus = offlineLibrary.dictUpdateStatus,
+                                        dictAutoCheckUpdates = offlineLibrary.dictAutoCheckUpdates,
+                                        onSetDictAutoCheckUpdates = offlineLibrary::updateDictAutoCheckUpdates,
                                         onCheckDictUpdates = offlineLibrary::checkDictionaryUpdates,
                                         onApplyDictUpdate = offlineLibrary::applyDictionaryUpdate,
                                         popupSettings = offlineLibrary.popupSettings,
@@ -725,6 +741,8 @@ private fun YeduApp(
                                         loadStorageUsage = offlineLibrary::computeStorageUsage,
                                         onClearAnalysisCache = offlineLibrary::clearAnalysisCache,
                                         onClearAudioCache = offlineLibrary::clearAllBookAudio,
+                                        einkSettings = offlineLibrary.einkSettings,
+                                        onUpdateEInkSettings = offlineLibrary::updateEInkSettings,
                                     )
                                 }
                                 DetailScreen.Updates -> UpdatesScreen(updateToInstall)
