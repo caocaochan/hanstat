@@ -1,5 +1,15 @@
 # Changelog
 
+## [2026.12.10.09] - 2026-12-10
+
+### Added
+
+- **Desktop dictionary update checking & one-click updates.** Restored **Check for updates**, **Update all**, and per-dictionary **Update** actions in **Settings → Dictionary** (`src/desktop/views/modals.rs`, `src/desktop/dict_popup.rs`), showing live download/import progress, per-dictionary update status (`Update available`, `Up to date`, or error tooltip), and safely dropping active memory maps during the folder swap on Windows before reloading off the UI thread.
+
+### Fixed
+
+- **Desktop Reader Shift-hover lookup without moving the mouse.** Moved modifier-change lookup handling onto the focused `yedu-root` dispatch path backed by painted `ReaderParagraph`, `VerticalPageElement`, and nested popup-gloss hitboxes, so pressing `Shift` (or `Alt`/`Ctrl`) while stationary over any character immediately opens the dictionary popup instead of waiting for a `MouseMoveEvent`. Also restored root focus on `Escape` and search close so focus never sticks on unmounted text inputs.
+
 ## [2026.12.10.08] - 2026-12-10
 
 ### Fixed
