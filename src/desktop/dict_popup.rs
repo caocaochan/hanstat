@@ -518,6 +518,35 @@ impl DictPopupEngine {
         entry.lines_loaded = true;
     }
 
+    /// Lazily parse `GlossLine`s for all non-collapsed entries in a deferred group (groups 3+).
+    pub fn ensure_group_lines(
+        &self,
+        group: &mut PopupGroup,
+        collapsed_overrides: &std::collections::HashMap<String, bool>,
+    ) {
+        for entry in &mut group.entries {
+            let is_collapsed = collapsed_overrides
+                .get(&entry.dict_title)
+                .copied()
+                .unwrap_or(entry.collapsed);
+            if !is_collapsed && !entry.lines_loaded {
+                let sheet = self.sheets.get(entry.dict_idx);
+                let (all_lines, plain_defs, lifted) =
+                    parse_entry_glossaries(&entry.raw_glossaries, sheet, &group.headword);
+                for f in lifted {
+                    if !group.forms.contains(&f) {
+                        group.forms.push(f);
+                    }
+                }
+                entry.lines = all_lines;
+                if entry.definitions.is_empty() {
+                    entry.definitions = plain_defs;
+                }
+                entry.lines_loaded = true;
+            }
+        }
+    }
+
     pub fn toggle_dict_enabled(&mut self, id: &str) -> Result<(), String> {
         let root = hanstat::dict::root();
         dict_manage::edit_manifest(&root, |m| {
@@ -602,17 +631,19 @@ impl DictPopupEngine {
         let Ok(mut guard) = self.inner.lock() else {
             return Vec::new();
         };
-        let res = guard.engine.lookup(trimmed);
+        let res = guard.engine.lookup_limit(trimmed, 5, true);
         res.groups
             .iter()
             .take(5)
-            .map(|g| {
+            .enumerate()
+            .map(|(gi, g)| {
                 build_popup_group(
                     &guard.engine,
                     &guard.sheets,
                     &guard.collapsed_titles,
                     g,
                     trimmed,
+                    gi < 3,
                 )
             })
             .collect()
@@ -665,6 +696,7 @@ impl DictPopupEngine {
     /// Look up the text starting at `byte_start` inside `rendered_para`.
     /// `book_word_chars`: character length of the segmented word starting here (0 if none/child lookup).
     /// Returns `(matched_byte_ranges, popup_groups)` if a word was matched or unlisted.
+    #[allow(dead_code)]
     pub fn lookup_in_paragraph(
         &mut self,
         rendered_para: &str,
@@ -688,7 +720,38 @@ impl DictPopupEngine {
     }
 }
 
+/// Run an uncached dictionary lookup against the shared engine with coalescing:
+/// returns `None` immediately (without doing lookup work) if `latest_seq` has
+/// already moved past `my_seq`, preventing stale hover tasks from piling up on
+/// the engine mutex during rapid pointer sweeps.
+pub fn lookup_slice_coalesced(
+    inner: &std::sync::Arc<std::sync::Mutex<DictEngineInner>>,
+    slice: &str,
+    book_word_chars: usize,
+    latest_seq: &std::sync::atomic::AtomicU64,
+    my_seq: u64,
+) -> Option<CachedLookup> {
+    use std::sync::atomic::Ordering;
+    if latest_seq.load(Ordering::Acquire) != my_seq {
+        return None;
+    }
+    let Some(first) = slice.chars().next() else {
+        return Some(None);
+    };
+    if first.is_whitespace() || is_non_word_punct(first) {
+        return Some(None);
+    }
+    let Ok(mut guard) = inner.lock() else {
+        return Some(None);
+    };
+    if latest_seq.load(Ordering::Acquire) != my_seq {
+        return None;
+    }
+    Some(lookup_slice_locked(&mut guard, slice, book_word_chars))
+}
+
 /// Run an uncached dictionary lookup against the shared engine (safe on background threads!).
+#[allow(dead_code)]
 pub fn lookup_slice_with_inner(
     inner: &std::sync::Arc<std::sync::Mutex<DictEngineInner>>,
     slice: &str,
@@ -701,7 +764,16 @@ pub fn lookup_slice_with_inner(
     let Ok(mut guard) = inner.lock() else {
         return None;
     };
-    let mut res = guard.engine.lookup(slice);
+    lookup_slice_locked(&mut guard, slice, book_word_chars)
+}
+
+fn lookup_slice_locked(
+    guard: &mut DictEngineInner,
+    slice: &str,
+    book_word_chars: usize,
+) -> CachedLookup {
+    let first = slice.chars().next()?;
+    let mut res = guard.engine.lookup_limit(slice, 5, true);
     // Also check separable verbs & doubled forms (e.g. 说了梦话 → 说梦话, 高高兴兴 → 高兴)
     if guard.dict_count > 0 && !first.is_ascii() && !hanstat::korean::is_syllable(first) {
         let chars: Vec<char> = slice.chars().take(split::SCAN).collect();
@@ -709,7 +781,7 @@ pub fn lookup_slice_with_inner(
             let ends: Vec<usize> = (1..=chars.len()).collect();
             let mut split_groups = Vec::new();
             for f in split::find(&chars, &ends) {
-                for mut sg in guard.engine.lookup_exact_zh(&f.word) {
+                for mut sg in guard.engine.lookup_exact_zh_limit(&f.word, 3, true) {
                     sg.matched = f.span;
                     sg.gap = f.gap;
                     sg.picked = None;
@@ -717,7 +789,7 @@ pub fn lookup_slice_with_inner(
                 }
             }
             if let Some(d) = split::doubled(&chars, &ends) {
-                for mut sg in guard.engine.lookup_exact_zh(&d.word) {
+                for mut sg in guard.engine.lookup_exact_zh_limit(&d.word, 3, true) {
                     sg.matched = split::DOUBLED;
                     sg.gap = 0;
                     sg.picked = Some(d.picked);
@@ -797,13 +869,15 @@ pub fn lookup_slice_with_inner(
         res.groups
             .iter()
             .take(5)
-            .map(|g| {
+            .enumerate()
+            .map(|(gi, g)| {
                 build_popup_group(
                     &guard.engine,
                     &guard.sheets,
                     &guard.collapsed_titles,
                     g,
                     slice,
+                    gi < 3,
                 )
             })
             .collect(),
@@ -1455,6 +1529,7 @@ fn build_popup_group(
     collapsed_titles: &std::collections::HashSet<String>,
     g: &Group,
     slice: &str,
+    eager_parse: bool,
 ) -> PopupGroup {
     let book_word = g.book_word(slice);
     let reading_tones = split_reading_with_tones(&g.reading, g.headword.chars().count());
@@ -1501,12 +1576,13 @@ fn build_popup_group(
             continue;
         }
         let collapsed = collapsed_titles.contains(&dict_title);
-        if collapsed {
-            // Defer structured-content JSON parsing + CSS matching until the user expands it.
+        if collapsed || !eager_parse {
+            // Defer structured-content JSON parsing + CSS matching until the user expands
+            // this dictionary or clicks "Show more matches".
             entries.push(DictEntry {
                 dict_idx: part.dict,
                 dict_title,
-                collapsed: true,
+                collapsed,
                 definitions: Vec::new(),
                 raw_glossaries,
                 lines_loaded: false,

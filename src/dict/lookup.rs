@@ -323,15 +323,40 @@ impl Engine {
             return r;
         }
         let r = Arc::new(if korean {
-            self.lookup_ko(&chars)
+            self.lookup_ko_limit(&chars, MAX_GROUPS, false)
         } else {
-            self.lookup_uncached(&chars)
+            self.lookup_uncached_min(&chars, 1, MAX_GROUPS, false)
         });
         if self.cache.len() >= CACHE {
             self.cache.remove(0);
         }
         self.cache.push((text, r.clone()));
         r
+    }
+
+    /// Fast popup lookup: only decompresses and decodes glossaries for the top
+    /// `max_groups` matches (instead of up to 32), and optionally skips
+    /// `forms::take_forms_scripts` JSON re-serialization when the caller lifts
+    /// forms during its own structured-content pass.
+    pub fn lookup_limit(
+        &mut self,
+        text: &str,
+        max_groups: usize,
+        skip_form_strip: bool,
+    ) -> Arc<Lookup> {
+        let korean = text.chars().next().is_some_and(hangul::is_hangul);
+        let n = if korean {
+            self.ko_longest
+        } else {
+            self.longest
+        };
+        let chars: Vec<char> = text.chars().take(n.max(1)).collect();
+        let limit = max_groups.clamp(1, MAX_GROUPS);
+        Arc::new(if korean {
+            self.lookup_ko_limit(&chars, limit, skip_form_strip)
+        } else {
+            self.lookup_uncached_min(&chars, 1, limit, skip_form_strip)
+        })
     }
 
     /// Look up `text`, whose first `len` characters are a word of the book
@@ -485,18 +510,35 @@ impl Engine {
     /// without probing shorter prefixes. Returns empty immediately when no dictionary
     /// contains the exact word, skipping grouping, frequency lookups, and glossary decoding.
     pub fn lookup_exact_zh(&mut self, word: &str) -> Vec<Group> {
+        self.lookup_exact_zh_limit(word, MAX_GROUPS, false)
+    }
+
+    pub fn lookup_exact_zh_limit(
+        &mut self,
+        word: &str,
+        max_groups: usize,
+        skip_form_strip: bool,
+    ) -> Vec<Group> {
         let chars: Vec<char> = word.chars().collect();
         if chars.is_empty() || chars.len() > self.longest {
             return Vec::new();
         }
-        self.lookup_uncached_min(&chars, chars.len()).groups
+        self.lookup_uncached_min(
+            &chars,
+            chars.len(),
+            max_groups.clamp(1, MAX_GROUPS),
+            skip_form_strip,
+        )
+        .groups
     }
 
-    fn lookup_uncached(&mut self, chars: &[char]) -> Lookup {
-        self.lookup_uncached_min(chars, 1)
-    }
-
-    fn lookup_uncached_min(&mut self, chars: &[char], min_len: usize) -> Lookup {
+    fn lookup_uncached_min(
+        &mut self,
+        chars: &[char],
+        min_len: usize,
+        max_groups: usize,
+        skip_form_strip: bool,
+    ) -> Lookup {
         let text: String = chars.iter().collect();
         let folded: Vec<char> = crate::script::fold_t2s(&text).chars().collect();
         let mut variants: Vec<(&[char], bool)> = vec![(chars, false)];
@@ -619,7 +661,7 @@ impl Engine {
                 first.1,
             )
         });
-        order.truncate(MAX_GROUPS);
+        order.truncate(max_groups);
         let has_other_freq = self
             .stores
             .iter()
@@ -648,7 +690,7 @@ impl Engine {
             } else if let Some(b) = sort_badge {
                 g.freqs.push(b);
             }
-            g.parts = self.parts(std::mem::take(&mut members[i]));
+            g.parts = self.parts(std::mem::take(&mut members[i]), skip_form_strip);
             g.forms = forms_of(&g.parts, &g.headword);
             out.push(g);
         }
@@ -657,7 +699,7 @@ impl Engine {
 
     /// A group's definitions: its terms (dictionary, term, place in the
     /// dictionary) in dictionary order, one part per dictionary.
-    fn parts(&mut self, mut ms: Vec<(usize, TermRef, u64)>) -> Vec<Part> {
+    fn parts(&mut self, mut ms: Vec<(usize, TermRef, u64)>, skip_form_strip: bool) -> Vec<Part> {
         ms.sort_by_key(|m| (m.0, m.2));
         let mut parts: Vec<Part> = Vec::new();
         for (si, t, _) in ms {
@@ -673,7 +715,8 @@ impl Engine {
             let mut json = self.stores[si].glossary(slot);
             let mut forms = Vec::new();
             let mut scripts = super::forms::Scripts::default();
-            if let Ok(j) = &json
+            if !skip_form_strip
+                && let Ok(j) = &json
                 && let Some((rest, found, s)) = super::forms::take_forms_scripts(j, &expr)
             {
                 json = Ok(rest);
@@ -705,7 +748,12 @@ impl Engine {
     ///
     /// Groups: longest match first, then fewest endings taken off, then the
     /// first dictionary that has it, its best score, its place there.
-    fn lookup_ko(&mut self, chars: &[char]) -> Lookup {
+    fn lookup_ko_limit(
+        &mut self,
+        chars: &[char],
+        max_groups: usize,
+        skip_form_strip: bool,
+    ) -> Lookup {
         let text: String = chars.iter().collect();
         // (store, term) → (matched length, endings), first found kept.
         let mut found: Vec<(usize, TermRef, usize, Vec<&'static str>)> = Vec::new();
@@ -803,14 +851,14 @@ impl Engine {
                 first.1,
             )
         });
-        order.truncate(MAX_GROUPS);
+        order.truncate(max_groups);
         let mut out = Vec::with_capacity(order.len());
         let mut taken: Vec<Option<Group>> = groups.into_iter().map(Some).collect();
         for i in order {
             let mut g = taken[i].take().unwrap();
             g.freqs = self.freqs(&g.headword, &g.reading);
             g.pron = self.pron(&g.headword);
-            g.parts = self.parts(std::mem::take(&mut members[i]));
+            g.parts = self.parts(std::mem::take(&mut members[i]), skip_form_strip);
             g.forms = forms_of(&g.parts, &g.headword);
             out.push(g);
         }

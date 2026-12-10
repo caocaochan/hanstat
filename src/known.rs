@@ -751,7 +751,54 @@ impl Settings {
     /// Whether these settings (not Anki) make `w` known.
     pub fn knows(&self, w: &str, fold: bool) -> bool {
         let k = anki::fold(w, fold);
-        self.words(fold).any(|x| anki::fold(x, fold) == k)
+        let eq = |x: &str| -> bool {
+            if x == k {
+                return true;
+            }
+            if !fold {
+                return false;
+            }
+            let mut kc = k.chars();
+            for xc in x.chars() {
+                if kc.next() != Some(anki::fold_char(xc, true)) {
+                    return false;
+                }
+            }
+            kc.next().is_none()
+        };
+        if self.unknown.iter().any(|u| eq(u)) {
+            return false;
+        }
+        if self.marked.iter().any(|m| eq(m)) {
+            return true;
+        }
+        if self.lists.iter().any(|l| l.words.iter().any(|x| eq(x))) {
+            return true;
+        }
+        if !self.levels.is_empty() && HSK.iter().any(|(b, x)| self.levels.contains(b) && eq(x)) {
+            return true;
+        }
+        if !self.hsk2021.is_empty()
+            && HSK2021
+                .iter()
+                .any(|(b, x)| self.hsk2021.contains(b) && eq(x))
+        {
+            return true;
+        }
+        if !self.hsk2.is_empty() && HSK2.iter().any(|(b, x)| self.hsk2.contains(b) && eq(x)) {
+            return true;
+        }
+        if !self.tocfl.is_empty() && TOCFL.iter().any(|(b, x)| self.tocfl.contains(b) && eq(x)) {
+            return true;
+        }
+        if self.taken_back.iter().any(|t| eq(t)) {
+            return false;
+        }
+        self.read
+            .iter()
+            .filter(|b| !b.korean)
+            .any(|b| b.words.iter().any(|x| eq(x)))
+            || self.across.iter().any(|x| eq(x))
     }
 
     /// The popup's ✓ (`on`: known). Known: the not-known mark goes, and the

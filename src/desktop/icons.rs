@@ -60,6 +60,52 @@ pub fn cjk_sans_fallbacks(korean: bool) -> gpui::FontFallbacks {
     .clone()
 }
 
+/// Fast CJK-capable primary UI font for the Reader dictionary popup so Windows
+/// DirectWrite doesn't walk a custom `IDWriteFontFallback` table on every CJK line
+/// (~4.6× faster than using Latin-only `Inter` with fallbacks).
+pub fn popup_body_font(korean: bool) -> &'static str {
+    #[cfg(windows)]
+    {
+        if korean {
+            "Malgun Gothic"
+        } else {
+            "Microsoft YaHei"
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        if korean {
+            "Apple SD Gothic Neo"
+        } else {
+            "PingFang SC"
+        }
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    {
+        let _ = korean;
+        FONT_UI
+    }
+}
+
+/// Override inherited root `cjk_sans_fallbacks` on Windows/macOS so DirectWrite /
+/// CoreText use their fast built-in OS fallback only for rare glyphs missing from
+/// `popup_body_font` (e.g. CJK Extension B or symbols).
+pub fn popup_body_fallbacks(korean: bool) -> gpui::FontFallbacks {
+    #[cfg(any(windows, target_os = "macos"))]
+    {
+        let _ = korean;
+        use std::sync::OnceLock;
+        static EMPTY: OnceLock<gpui::FontFallbacks> = OnceLock::new();
+        EMPTY
+            .get_or_init(|| gpui::FontFallbacks::from_fonts(Vec::new()))
+            .clone()
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    {
+        cjk_sans_fallbacks(korean)
+    }
+}
+
 /// Register lightweight UI & Phosphor icon fonts (~1.8 MB, ~1.5 ms) before opening the window.
 pub fn register_ui_fonts(cx: &App) {
     let fonts = vec![

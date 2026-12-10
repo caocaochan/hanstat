@@ -307,16 +307,22 @@ pub struct WordMark {
     pub status: Status,
 }
 
+static READER_JIEBA: OnceLock<Option<Segmenter>> = OnceLock::new();
+static READER_JIEBA_WARM: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 fn reader_jieba() -> Option<&'static Segmenter> {
-    static SEG: OnceLock<Option<Segmenter>> = OnceLock::new();
-    SEG.get_or_init(|| Segmenter::new(SegmenterKind::Jieba, &[], Variant::Simplified).ok())
+    READER_JIEBA
+        .get_or_init(|| Segmenter::new(SegmenterKind::Jieba, &[], Variant::Simplified).ok())
         .as_ref()
 }
 
-/// Pre-warm the Jieba segmenter on a background thread so the user's first
-/// Chinese hover or word-mark render never stalls the UI thread (~80–135 ms).
+/// Pre-warm the Jieba segmenter AND its lazy idiom/known-word tables on a background
+/// thread so the user's first Chinese hover never stalls the UI thread (~90 ms).
 pub fn prewarm_reader_jieba() {
-    let _ = reader_jieba();
+    if let Some(seg) = reader_jieba() {
+        let _ = seg.cut_many(&["测试一下"]);
+    }
+    READER_JIEBA_WARM.store(true, std::sync::atomic::Ordering::Release);
 }
 
 /// Return the character length of the segmented book word starting at `byte_start` in `para`
@@ -343,7 +349,10 @@ pub fn segmented_word_len_at(para: &str, byte_start: usize, korean: bool) -> usi
     if !hanstat::chars::is_han(first) {
         return 0;
     }
-    if let Some(seg) = reader_jieba() {
+    // Never block the UI thread waiting for startup Jieba + idiom table initialization.
+    if READER_JIEBA_WARM.load(std::sync::atomic::Ordering::Acquire)
+        && let Some(Some(seg)) = READER_JIEBA.get()
+    {
         let base_ptr = para.as_ptr() as usize;
         let toks = seg.cut_many(&[para]).into_iter().next().unwrap_or_default();
         for t in toks {

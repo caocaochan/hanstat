@@ -591,6 +591,13 @@ pub struct YeduApp {
     pub popup_dismissed_at: Instant,
     pub popup_dwell_seq: u64,
     pub popup_lookup_seq: u64,
+    pub popup_lookup_latest: std::sync::Arc<std::sync::atomic::AtomicU64>,
+    pub popup_child_lookup_seq: u64,
+    pub popup_child_lookup_latest: std::sync::Arc<std::sync::atomic::AtomicU64>,
+    /// Incremented whenever the active lookup at level `0..3` switches to a different word.
+    pub popup_lookup_rev: [u64; 3],
+    /// Incremented whenever visible rows inside level `0..3` change (collapse, fold, show-more).
+    pub popup_layout_rev: [u64; 3],
     pub popup_hovered: bool,
     pub popup_last_text_pos: Option<gpui::Point<gpui::Pixels>>,
     pub popup_auto_hide_seq: u64,
@@ -1511,6 +1518,11 @@ impl YeduApp {
             popup_dismissed_at: Instant::now() - Duration::from_secs(10),
             popup_dwell_seq: 0,
             popup_lookup_seq: 0,
+            popup_lookup_latest: std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0)),
+            popup_child_lookup_seq: 0,
+            popup_child_lookup_latest: std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0)),
+            popup_lookup_rev: [0; 3],
+            popup_layout_rev: [0; 3],
             popup_hovered: false,
             popup_last_text_pos: None,
             popup_auto_hide_seq: 0,
@@ -3978,18 +3990,24 @@ impl YeduApp {
         }
         .or_else(|| self.full_analysis.as_ref().map(|a| a.knowledge.as_ref()));
 
-        let status = knowledge
-            .map(|k| k.word(word))
-            .unwrap_or(hanstat::anki::Status::NotInAnki);
-        if matches!(
-            status,
-            hanstat::anki::Status::Young | hanstat::anki::Status::Mature
-        ) {
-            return WordKnownState::FromAnki(status);
+        if let Some(k) = knowledge {
+            let status = k.word(word);
+            if matches!(
+                status,
+                hanstat::anki::Status::Young | hanstat::anki::Status::Mature
+            ) {
+                return WordKnownState::FromAnki(status);
+            }
+            if status == hanstat::anki::Status::Listed {
+                return WordKnownState::RemovableKnown;
+            }
+            // `k` already indexes all Anki + HSK/TOCFL/list/read/marked known words
+            // in O(1) and is updated in-place by `mark_word_known` / `mark_word_unknown`.
+            return WordKnownState::Unknown;
         }
-        if status == hanstat::anki::Status::Listed {
-            return WordKnownState::RemovableKnown;
-        }
+
+        // Startup fallback before `reader_knowledge_*` finishes loading: check only
+        // the small manual `marked` list (avoid O(N) full `Known::knows` scan on render).
         if korean {
             if self.store.known.korean.marked.iter().any(|w| w == word) {
                 return WordKnownState::RemovableKnown;
@@ -4003,7 +4021,6 @@ impl YeduApp {
                 .marked
                 .iter()
                 .any(|w| hanstat::anki::fold(w, fold) == target)
-                || self.store.known.knows(word, fold)
             {
                 return WordKnownState::RemovableKnown;
             }
@@ -4491,6 +4508,14 @@ impl YeduApp {
         self.popup_auto_hide_seq = self.popup_auto_hide_seq.wrapping_add(1);
         self.popup_scan_seq = self.popup_scan_seq.wrapping_add(1);
         self.popup_dwell_seq = self.popup_dwell_seq.wrapping_add(1);
+        self.popup_lookup_seq = self.popup_lookup_seq.wrapping_add(1);
+        self.popup_lookup_latest
+            .store(self.popup_lookup_seq, std::sync::atomic::Ordering::Release);
+        self.popup_child_lookup_seq = self.popup_child_lookup_seq.wrapping_add(1);
+        self.popup_child_lookup_latest.store(
+            self.popup_child_lookup_seq,
+            std::sync::atomic::Ordering::Release,
+        );
         if had {
             self.tts.set_popup_pause(false);
         }
@@ -4790,6 +4815,21 @@ impl YeduApp {
                 self.dict_engine.ensure_entry_lines(entry);
             }
         }
+        self.popup_layout_rev[level.min(2)] = self.popup_layout_rev[level.min(2)].wrapping_add(1);
+        self.notify_dict_popup(cx);
+    }
+
+    /// Expand all hidden match groups (groups 3+) in the root popup, lazily parsing
+    /// their expanded dictionaries on demand.
+    pub fn expand_all_popup_groups(&mut self, cx: &mut Context<Self>) {
+        self.popup_show_all_groups = true;
+        if let Some(lookup) = self.active_lookup.as_mut() {
+            for g in lookup.groups.iter_mut().skip(3) {
+                self.dict_engine
+                    .ensure_group_lines(g, &self.popup_collapsed_overrides);
+            }
+        }
+        self.popup_layout_rev[0] = self.popup_layout_rev[0].wrapping_add(1);
         self.notify_dict_popup(cx);
     }
 
@@ -4824,6 +4864,8 @@ impl YeduApp {
 
         if let Some(hit) = self.dict_engine.lookup_cache_get(text, byte_idx, word_len) {
             self.popup_lookup_seq = self.popup_lookup_seq.wrapping_add(1);
+            self.popup_lookup_latest
+                .store(self.popup_lookup_seq, std::sync::atomic::Ordering::Release);
             if let Some((ranges, groups)) = hit {
                 let word_bounds = typeset_for_rect
                     .as_ref()
@@ -4858,13 +4900,26 @@ impl YeduApp {
         let shared = self.dict_engine.shared_inner();
         self.popup_lookup_seq = self.popup_lookup_seq.wrapping_add(1);
         let seq = self.popup_lookup_seq;
+        self.popup_lookup_latest
+            .store(seq, std::sync::atomic::Ordering::Release);
+        let latest = std::sync::Arc::clone(&self.popup_lookup_latest);
         cx.spawn(async move |this, cx| {
-            let rel = cx
+            let Some(rel) = cx
                 .background_executor()
                 .spawn(async move {
-                    crate::dict_popup::lookup_slice_with_inner(&shared, &slice_owned, word_len)
+                    crate::dict_popup::lookup_slice_coalesced(
+                        &shared,
+                        &slice_owned,
+                        word_len,
+                        &latest,
+                        seq,
+                    )
                 })
-                .await;
+                .await
+            else {
+                // Superseded by a newer hover before or while waiting for the engine lock.
+                return;
+            };
             let _ = this.update(cx, |app, cx| {
                 app.dict_engine
                     .lookup_cache_put((cache_prefix, word_len), rel.clone());
@@ -4941,6 +4996,8 @@ impl YeduApp {
         self.popup_children.clear();
         self.popup_open_folds.clear();
         self.popup_show_all_groups = false;
+        self.popup_lookup_rev[0] = self.popup_lookup_rev[0].wrapping_add(1);
+        self.popup_layout_rev[0] = self.popup_layout_rev[0].wrapping_add(1);
         self.active_lookup = Some(lookup);
         self.sync_unlisted_inputs(cx);
         self.check_lookup_duplicates(dup_items, korean, cx);
@@ -4975,6 +5032,8 @@ impl YeduApp {
 
     /// Open a real cascading child popup (level 1 or level 2, max 3 levels total) when
     /// Shift-hovering or Shift-clicking text inside popup `parent_level`.
+    /// Instant synchronous on cache hit; coalesced off-thread on cache miss so hovering
+    /// inside a popup never blocks the UI thread.
     pub fn open_child_popup(
         &mut self,
         parent_level: usize,
@@ -4995,15 +5054,112 @@ impl YeduApp {
         {
             return;
         }
-        let Some((ranges, groups)) =
-            self.dict_engine
-                .lookup_in_paragraph(source_text, byte_start, 0)
-        else {
-            return;
-        };
-        if groups.is_empty() {
+        let source_len = source_text.len();
+        if let Some(hit) = self
+            .dict_engine
+            .lookup_cache_get(source_text, byte_start, 0)
+        {
+            self.popup_child_lookup_seq = self.popup_child_lookup_seq.wrapping_add(1);
+            self.popup_child_lookup_latest.store(
+                self.popup_child_lookup_seq,
+                std::sync::atomic::Ordering::Release,
+            );
+            if let Some((ranges, groups)) = hit {
+                self.install_child_popup(
+                    parent_level,
+                    source_len,
+                    byte_start,
+                    anchor_pos,
+                    ranges,
+                    groups,
+                    cx,
+                );
+            }
             return;
         }
+
+        let Some(slice) = source_text.get(byte_start..) else {
+            return;
+        };
+        let cache_prefix: String = slice.chars().take(16).collect();
+        let slice_owned: String = slice.chars().take(32).collect();
+        let shared = self.dict_engine.shared_inner();
+        self.popup_child_lookup_seq = self.popup_child_lookup_seq.wrapping_add(1);
+        let seq = self.popup_child_lookup_seq;
+        self.popup_child_lookup_latest
+            .store(seq, std::sync::atomic::Ordering::Release);
+        let latest = std::sync::Arc::clone(&self.popup_child_lookup_latest);
+        cx.spawn(async move |this, cx| {
+            let Some(rel) = cx
+                .background_executor()
+                .spawn(async move {
+                    crate::dict_popup::lookup_slice_coalesced(
+                        &shared,
+                        &slice_owned,
+                        0,
+                        &latest,
+                        seq,
+                    )
+                })
+                .await
+            else {
+                return;
+            };
+            let _ = this.update(cx, |app, cx| {
+                app.dict_engine
+                    .lookup_cache_put((cache_prefix, 0), rel.clone());
+                if app.popup_child_lookup_seq != seq
+                    || app.active_lookup.is_none()
+                    || app.route != Route::Reader
+                {
+                    return;
+                }
+                if let Some((rel_ranges, groups_arc)) = rel {
+                    let ranges: Vec<std::ops::Range<usize>> = rel_ranges
+                        .into_iter()
+                        .map(|r| (r.start + byte_start)..(r.end + byte_start))
+                        .collect();
+                    app.install_child_popup(
+                        parent_level,
+                        source_len,
+                        byte_start,
+                        anchor_pos,
+                        ranges,
+                        (*groups_arc).clone(),
+                        cx,
+                    );
+                }
+            });
+        })
+        .detach();
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn install_child_popup(
+        &mut self,
+        parent_level: usize,
+        source_len: usize,
+        byte_start: usize,
+        anchor_pos: gpui::Point<gpui::Pixels>,
+        ranges: Vec<std::ops::Range<usize>>,
+        mut groups: Vec<PopupGroup>,
+        cx: &mut Context<Self>,
+    ) {
+        if groups.is_empty() || parent_level >= 2 || self.active_lookup.is_none() {
+            return;
+        }
+        if !self.popup_collapsed_overrides.is_empty() {
+            for g in &mut groups {
+                for e in &mut g.entries {
+                    if !e.lines_loaded
+                        && self.popup_collapsed_overrides.get(&e.dict_title) == Some(&false)
+                    {
+                        self.dict_engine.ensure_entry_lines(e);
+                    }
+                }
+            }
+        }
+        let child_idx = parent_level;
         let is_ko = self.store.open_book.as_ref().is_some_and(|b| b.korean);
         let dup_items: Vec<(String, String)> = groups
             .iter()
@@ -5020,7 +5176,7 @@ impl YeduApp {
         let meta = self.build_lookup_meta(&groups, is_ko);
         let child = ActiveLookup {
             chapter_idx: parent_level + 1,
-            para_idx: source_text.len(),
+            para_idx: source_len,
             byte_start,
             highlight_byte_ranges: ranges,
             word_bounds: gpui::Bounds::new(anchor_pos, gpui::size(gpui::px(24.0), gpui::px(20.0))),
@@ -5029,6 +5185,9 @@ impl YeduApp {
         };
         self.popup_children.truncate(child_idx);
         self.popup_children.push(child);
+        let lvl = (parent_level + 1).min(2);
+        self.popup_lookup_rev[lvl] = self.popup_lookup_rev[lvl].wrapping_add(1);
+        self.popup_layout_rev[lvl] = self.popup_layout_rev[lvl].wrapping_add(1);
         self.sync_unlisted_inputs(cx);
         self.check_lookup_duplicates(dup_items, is_ko, cx);
         self.notify_dict_popup(cx);

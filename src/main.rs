@@ -167,6 +167,11 @@ fn main() -> std::process::ExitCode {
         let _ = handle;
         cx.defer(|cx| {
             icons::register_literary_font(cx);
+            // Pre-resolve the popup's CJK-native font face off the critical hover path so
+            // even the very first dictionary lookup skips DirectWrite's cold font-face load (~5 ms).
+            let mut f = gpui::font(icons::popup_body_font(false));
+            f.fallbacks = Some(icons::popup_body_fallbacks(false));
+            let _ = cx.text_system().resolve_font(&f);
         });
         #[cfg(target_os = "linux")]
         cx.on_window_closed(|cx| {

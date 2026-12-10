@@ -19,7 +19,7 @@ use crate::fonts::{
     ReaderFontSlot, active_body_slot, active_reader_font, active_reader_weight,
     chosen_slot_font_name, default_font_for_slot, weight_name,
 };
-use crate::gloss::{GlossLine, GlossPill, GlossSpan, GlossTone};
+use crate::gloss::{GlossPill, GlossSpan, GlossTone};
 use crate::icons::{FONT_UI, Icon, icon};
 use crate::motion;
 use crate::reader_state::{
@@ -71,7 +71,7 @@ enum ReaderHoverTarget {
 
 #[derive(Clone)]
 struct PopupGlossTarget {
-    hitbox: Hitbox,
+    bounds: Bounds<Pixels>,
     level: usize,
     text: String,
     text_layout: TextLayout,
@@ -96,6 +96,10 @@ impl ReaderModifierLookupTargets {
 
     pub fn clear_popup_gloss(&self) {
         self.popup_gloss.borrow_mut().clear();
+    }
+
+    fn clear_popup_gloss_level(&self, level: usize) {
+        self.popup_gloss.borrow_mut().retain(|t| t.level != level);
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -149,7 +153,7 @@ impl ReaderModifierLookupTargets {
 
     fn register_popup_gloss(
         &self,
-        hitbox: Hitbox,
+        bounds: Bounds<Pixels>,
         level: usize,
         text: String,
         text_layout: TextLayout,
@@ -159,11 +163,37 @@ impl ReaderModifierLookupTargets {
             list.drain(..128);
         }
         list.push(PopupGlossTarget {
-            hitbox,
+            bounds,
             level,
             text,
             text_layout,
         });
+    }
+
+    /// Hit-test visible painted popup gloss lines (optionally restricted to one popup `level`).
+    /// Returns `(level, line_text, char_boundary_byte_index)` if `pos` lands inside a character.
+    fn hit_popup_gloss(
+        &self,
+        level_filter: Option<usize>,
+        pos: gpui::Point<Pixels>,
+        allow_fallback_zero: bool,
+    ) -> Option<(usize, String, usize)> {
+        let hit = self
+            .popup_gloss
+            .borrow()
+            .iter()
+            .rev()
+            .find(|t| level_filter.is_none_or(|lv| t.level == lv) && t.bounds.contains(&pos))
+            .cloned()?;
+        let mut idx = match hit.text_layout.index_for_position(pos) {
+            Ok(i) if i < hit.text.len() => i,
+            _ if allow_fallback_zero && !hit.text.is_empty() => 0,
+            _ => return None,
+        };
+        while idx > 0 && !hit.text.is_char_boundary(idx) {
+            idx -= 1;
+        }
+        Some((hit.level, hit.text, idx))
     }
 
     /// Look up whichever character is currently under `window.mouse_position()` when the lookup
@@ -176,25 +206,11 @@ impl ReaderModifierLookupTargets {
     ) {
         let mouse_pos = window.mouse_position();
 
-        if app.active_lookup.is_some() {
-            let popup_hit = self
-                .popup_gloss
-                .borrow()
-                .iter()
-                .rev()
-                .find(|t| t.hitbox.is_hovered(window))
-                .cloned();
-            if let Some(hit) = popup_hit {
-                if let Ok(mut idx) = hit.text_layout.index_for_position(mouse_pos)
-                    && idx < hit.text.len()
-                {
-                    while idx > 0 && !hit.text.is_char_boundary(idx) {
-                        idx -= 1;
-                    }
-                    app.open_child_popup(hit.level, &hit.text, idx, mouse_pos, cx);
-                }
-                return;
-            }
+        if app.active_lookup.is_some()
+            && let Some((level, text, idx)) = self.hit_popup_gloss(None, mouse_pos, false)
+        {
+            app.open_child_popup(level, &text, idx, mouse_pos, cx);
+            return;
         }
 
         let reader_hit = self
@@ -6878,17 +6894,345 @@ fn render_translation_card(
         .child(content)
 }
 
+/// One flattened virtualized row inside a dictionary popup (`gpui::list`).
+#[derive(Clone)]
+enum PopupRow {
+    GroupHeader {
+        gi: usize,
+    },
+    UnlistedBox {
+        gi: usize,
+    },
+    DictHeader {
+        gi: usize,
+        ei: usize,
+        is_collapsed: bool,
+    },
+    GlossLine {
+        gi: usize,
+        ei: usize,
+        li: usize,
+        is_summary: bool,
+        open_now: bool,
+        fold_key: Option<String>,
+    },
+    ShowMoreLines {
+        gi: usize,
+        ei: usize,
+        expand_key: String,
+        hidden_remaining: usize,
+    },
+    ShowMoreGroups {
+        more: usize,
+    },
+}
+
+struct PopupListCache {
+    lookup_rev: u64,
+    layout_rev: u64,
+    rows: Arc<Vec<PopupRow>>,
+    list_state: gpui::ListState,
+}
+
+/// Zero-overhead `StyledText` wrapper that registers its exact painted `Bounds<Pixels>`
+/// into `ReaderModifierLookupTargets` during `prepaint` — eliminating per-line
+/// `gpui::canvas` elements, per-line hitboxes, and per-line mouse closures.
+struct GlossTextElement {
+    styled: StyledText,
+    targets: ReaderModifierLookupTargets,
+    level: usize,
+    text: String,
+    track_hover: bool,
+}
+
+impl IntoElement for GlossTextElement {
+    type Element = Self;
+    fn into_element(self) -> Self::Element {
+        self
+    }
+}
+
+impl Element for GlossTextElement {
+    type RequestLayoutState = ();
+    type PrepaintState = ();
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static core::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        id: Option<&GlobalElementId>,
+        inspector_id: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, Self::RequestLayoutState) {
+        self.styled.request_layout(id, inspector_id, window, cx)
+    }
+
+    fn prepaint(
+        &mut self,
+        id: Option<&GlobalElementId>,
+        inspector_id: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        req: &mut Self::RequestLayoutState,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Self::PrepaintState {
+        self.styled
+            .prepaint(id, inspector_id, bounds, req, window, cx);
+        if self.track_hover {
+            self.targets.register_popup_gloss(
+                bounds,
+                self.level,
+                self.text.clone(),
+                self.styled.layout().clone(),
+            );
+        }
+    }
+
+    fn paint(
+        &mut self,
+        id: Option<&GlobalElementId>,
+        inspector_id: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        req: &mut Self::RequestLayoutState,
+        prepaint: &mut Self::PrepaintState,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        self.styled
+            .paint(id, inspector_id, bounds, req, prepaint, window, cx);
+    }
+}
+
+/// Clears `popup_gloss` targets for `level` right before `child` (`gpui::list` or scroll div)
+/// prepaints its visible rows, keeping Shift-hover hit-testing exact even on pure scroll frames.
+struct PopupBodyTargetReset {
+    targets: ReaderModifierLookupTargets,
+    level: usize,
+    fill_height: bool,
+    child: AnyElement,
+}
+
+impl IntoElement for PopupBodyTargetReset {
+    type Element = Self;
+    fn into_element(self) -> Self::Element {
+        self
+    }
+}
+
+impl Element for PopupBodyTargetReset {
+    type RequestLayoutState = ();
+    type PrepaintState = ();
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static core::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, Self::RequestLayoutState) {
+        let child_id = self.child.request_layout(window, cx);
+        let mut style = Style {
+            flex_grow: 1.0,
+            flex_shrink: 1.0,
+            display: gpui::Display::Flex,
+            flex_direction: gpui::FlexDirection::Column,
+            ..Style::default()
+        };
+        style.size.width = gpui::relative(1.0).into();
+        if self.fill_height {
+            style.size.height = gpui::relative(1.0).into();
+        }
+        style.min_size.width = px(0.0).into();
+        style.min_size.height = px(0.0).into();
+        (window.request_layout(style, [child_id], cx), ())
+    }
+
+    fn prepaint(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        _bounds: Bounds<Pixels>,
+        _req: &mut Self::RequestLayoutState,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Self::PrepaintState {
+        self.targets.clear_popup_gloss_level(self.level);
+        self.child.prepaint(window, cx);
+    }
+
+    fn paint(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        _bounds: Bounds<Pixels>,
+        _req: &mut Self::RequestLayoutState,
+        _prepaint: &mut Self::PrepaintState,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        self.child.paint(window, cx);
+    }
+}
+
+fn build_popup_rows(app: &YeduApp, level: usize, lookup: &ActiveLookup) -> Vec<PopupRow> {
+    const INITIAL_LINES_PER_ENTRY: usize = 20;
+    let visible_group_limit = if level == 0 && app.popup_show_all_groups {
+        lookup.groups.len()
+    } else {
+        lookup.groups.len().min(3)
+    };
+    let mut rows = Vec::with_capacity(64);
+    for (gi, g) in lookup.groups.iter().take(visible_group_limit).enumerate() {
+        rows.push(PopupRow::GroupHeader { gi });
+        if g.unlisted {
+            rows.push(PopupRow::UnlistedBox { gi });
+        }
+        for (ei, entry) in g.entries.iter().enumerate() {
+            let is_collapsed = app
+                .popup_collapsed_overrides
+                .get(&entry.dict_title)
+                .copied()
+                .unwrap_or(entry.collapsed);
+            rows.push(PopupRow::DictHeader {
+                gi,
+                ei,
+                is_collapsed,
+            });
+            if is_collapsed {
+                continue;
+            }
+            let fold_prefix = format!("{level}/{gi}/{ei}");
+            let summary_defaults: std::collections::HashMap<u32, bool> = entry
+                .lines
+                .iter()
+                .filter(|l| l.summary != 0)
+                .map(|l| (l.summary, l.open))
+                .collect();
+            let is_fold_open = |fold_id: u32| -> bool {
+                let key = format!("{fold_prefix}/{fold_id}");
+                if let Some(&v) = app.popup_open_folds.get(&key) {
+                    return v;
+                }
+                summary_defaults.get(&fold_id).copied().unwrap_or(true)
+            };
+            let expand_key = format!("more/{level}/{gi}/{ei}");
+            let show_all_lines = app
+                .popup_open_folds
+                .get(&expand_key)
+                .copied()
+                .unwrap_or(false);
+            let mut visible_emitted = 0usize;
+            let mut hidden_remaining = 0usize;
+            for (li, line) in entry.lines.iter().enumerate() {
+                if !line.folds.iter().all(|&f| is_fold_open(f)) {
+                    continue;
+                }
+                if !show_all_lines && visible_emitted >= INITIAL_LINES_PER_ENTRY {
+                    hidden_remaining += 1;
+                    continue;
+                }
+                // Skip completely empty lines so virtualized list doesn't emit blank rows.
+                let is_summary = line.summary != 0;
+                if !is_summary && line.spans.iter().all(|s| s.text.trim().is_empty()) {
+                    continue;
+                }
+                visible_emitted += 1;
+                let open_now = if is_summary {
+                    is_fold_open(line.summary)
+                } else {
+                    false
+                };
+                let fold_key = is_summary.then(|| format!("{fold_prefix}/{}", line.summary));
+                rows.push(PopupRow::GlossLine {
+                    gi,
+                    ei,
+                    li,
+                    is_summary,
+                    open_now,
+                    fold_key,
+                });
+            }
+            if hidden_remaining > 0 {
+                rows.push(PopupRow::ShowMoreLines {
+                    gi,
+                    ei,
+                    expand_key,
+                    hidden_remaining,
+                });
+            }
+        }
+    }
+    if level == 0 && lookup.groups.len() > visible_group_limit {
+        rows.push(PopupRow::ShowMoreGroups {
+            more: lookup.groups.len() - visible_group_limit,
+        });
+    }
+    rows
+}
+
 /// Isolated GPUI view entity for the Reader's popup dictionary stack (root + up to 2 nested child
-/// popups). Keeping this as its own entity ensures popup-only interactions (folding, expanding dicts,
-/// nested lookups, showing more lines, resize dragging) re-render only the popup overlay rather
-/// than the entire `YeduApp` and Reader text tree.
+/// popups). Uses virtualized `gpui::list` per popup level so only visible lines are shaped/painted.
 pub struct DictPopupOverlay {
     parent: gpui::WeakEntity<YeduApp>,
+    list_caches: [Option<PopupListCache>; 3],
 }
 
 impl DictPopupOverlay {
     pub fn new(parent: gpui::WeakEntity<YeduApp>) -> Self {
-        Self { parent }
+        Self {
+            parent,
+            list_caches: [None, None, None],
+        }
+    }
+
+    fn sync_level_cache(
+        &mut self,
+        app: &YeduApp,
+        level: usize,
+        lookup: &ActiveLookup,
+    ) -> (Arc<Vec<PopupRow>>, gpui::ListState) {
+        let lrev = app.popup_lookup_rev[level];
+        let vrev = app.popup_layout_rev[level];
+        match &mut self.list_caches[level] {
+            Some(c) if c.lookup_rev == lrev && c.layout_rev == vrev => {
+                (Arc::clone(&c.rows), c.list_state.clone())
+            }
+            Some(c) if c.lookup_rev == lrev => {
+                let new_rows = Arc::new(build_popup_rows(app, level, lookup));
+                let old_len = c.rows.len();
+                c.list_state.splice(0..old_len, new_rows.len());
+                c.rows = Arc::clone(&new_rows);
+                c.layout_rev = vrev;
+                (new_rows, c.list_state.clone())
+            }
+            slot => {
+                let rows = Arc::new(build_popup_rows(app, level, lookup));
+                let list_state =
+                    gpui::ListState::new(rows.len(), gpui::ListAlignment::Top, px(96.0));
+                *slot = Some(PopupListCache {
+                    lookup_rev: lrev,
+                    layout_rev: vrev,
+                    rows: Arc::clone(&rows),
+                    list_state: list_state.clone(),
+                });
+                (rows, list_state)
+            }
+        }
     }
 }
 
@@ -6898,14 +7242,36 @@ impl gpui::Render for DictPopupOverlay {
             return div().into_any_element();
         };
         let app = app_ent.read(cx);
-        app.reader_hover_targets.clear_popup_gloss();
         let (Some(lookup), Some(open)) = (app.active_lookup.as_ref(), app.store.open_book.as_ref())
         else {
+            app.reader_hover_targets.clear_popup_gloss();
+            self.list_caches = [None, None, None];
             return div().into_any_element();
         };
+        // Clear any stale levels that are no longer open.
+        for (lv, slot) in self
+            .list_caches
+            .iter_mut()
+            .enumerate()
+            .skip(1 + app.popup_children.len())
+        {
+            app.reader_hover_targets.clear_popup_gloss_level(lv);
+            *slot = None;
+        }
         let rth = resolve_reader_theme(&app.reader_theme_id, &app.custom_themes);
         let app_th = YeduTheme::for_reader_theme(&rth, app.store.settings.text_scale());
         let vp = window.viewport_size();
+
+        let (root_rows, root_list) = self.sync_level_cache(app, 0, lookup);
+        let mut child_synced: Vec<(usize, Arc<Vec<PopupRow>>, gpui::ListState)> =
+            Vec::with_capacity(app.popup_children.len());
+        for (ci, child_lookup) in app.popup_children.iter().enumerate() {
+            let lv = ci + 1;
+            if lv < 3 {
+                let (r, ls) = self.sync_level_cache(app, lv, child_lookup);
+                child_synced.push((lv, r, ls));
+            }
+        }
 
         let mut layer = div()
             .absolute()
@@ -6914,23 +7280,856 @@ impl gpui::Render for DictPopupOverlay {
             .w(px(0.0))
             .h(px(0.0))
             .child(render_lookup_popup(
-                app, &app_ent, 0, lookup, open, vp, &rth, &app_th,
+                app, &app_ent, 0, lookup, open, root_rows, root_list, vp, &rth, &app_th,
             ));
 
-        for (ci, child_lookup) in app.popup_children.iter().enumerate() {
-            layer = layer.child(render_lookup_popup(
-                app,
-                &app_ent,
-                ci + 1,
-                child_lookup,
-                open,
-                vp,
-                &rth,
-                &app_th,
-            ));
+        for (lv, rows, list_state) in child_synced {
+            if let Some(child_lookup) = app.popup_children.get(lv - 1) {
+                layer = layer.child(render_lookup_popup(
+                    app,
+                    &app_ent,
+                    lv,
+                    child_lookup,
+                    open,
+                    rows,
+                    list_state,
+                    vp,
+                    &rth,
+                    &app_th,
+                ));
+            }
         }
 
         layer.into_any_element()
+    }
+}
+
+#[derive(Clone)]
+struct PopupRenderCtx {
+    app_ent: gpui::Entity<YeduApp>,
+    level: usize,
+    korean: bool,
+    book_title: String,
+    para_excerpt: String,
+    pop_fs: f32,
+    head_fs: f32,
+    read_fs: f32,
+    body_lh: f32,
+    rth: ReaderTheme,
+    app_th: YeduTheme,
+    popup_font: SharedString,
+    hover_targets: ReaderModifierLookupTargets,
+}
+
+fn resolve_tone_color(tone: u8, cfg: &crate::dict_popup::PopupConfig, app_th: &YeduTheme) -> Hsla {
+    if let Some(custom) = cfg.custom_tone_colors
+        && (1..=4).contains(&tone)
+    {
+        let [r, g, b] = custom[(tone - 1) as usize];
+        return hex(((r as u32) << 16) | ((g as u32) << 8) | (b as u32));
+    }
+    app_th.tone_color(tone)
+}
+
+fn render_popup_row(
+    app: &YeduApp,
+    lookup: &ActiveLookup,
+    row: &PopupRow,
+    pctx: &PopupRenderCtx,
+) -> AnyElement {
+    let rth = &pctx.rth;
+    let app_th = &pctx.app_th;
+    let level = pctx.level;
+    let id_base = level * 100_000;
+
+    match row {
+        PopupRow::GroupHeader { gi } => {
+            let Some(g) = lookup.groups.get(*gi) else {
+                return div().into_any_element();
+            };
+            let gi = *gi;
+            let level_lists = app.store.known.level_lists();
+            let lib_counts = if pctx.korean {
+                app.lib_word_counts_ko.as_ref()
+            } else {
+                app.lib_word_counts_zh.as_ref()
+            };
+            let book_counts = app.book_word_counts.as_ref();
+
+            let word_for_anki = g.book_word.clone();
+            let is_unlisted = g.unlisted;
+            let reading_for_anki: String = g
+                .reading_tones
+                .iter()
+                .map(|(s, _)| s.as_str())
+                .collect::<Vec<_>>()
+                .join(" ");
+            let gloss_for_anki: String = g
+                .entries
+                .iter()
+                .flat_map(|e| e.definitions.iter().take(2))
+                .cloned()
+                .collect::<Vec<_>>()
+                .join("; ");
+            let sent_for_anki = pctx.para_excerpt.clone();
+            let title_for_anki = pctx.book_title.clone();
+            let known_state = app.word_known_state(&g.book_word, pctx.korean);
+            let word_for_known = g.book_word.clone();
+            let word_for_unknown = g.book_word.clone();
+            let word_for_name = g.book_word.clone();
+            let korean_for_word = pctx.korean;
+            let pop_cfg = &app.dict_engine.config;
+
+            let mut reading_row = div()
+                .flex()
+                .flex_wrap()
+                .items_baseline()
+                .gap(px(4.0))
+                .text_size(px(pctx.read_fs))
+                .font_weight(FontWeight::SEMIBOLD);
+
+            for (syl, tone) in &g.reading_tones {
+                let col = if pop_cfg.tone_colors {
+                    resolve_tone_color(*tone, pop_cfg, app_th)
+                } else {
+                    rth.subtle()
+                };
+                reading_row = reading_row.child(div().text_color(col).child(syl.clone()));
+            }
+            if !g.pron.is_empty() {
+                reading_row = reading_row.child(
+                    div()
+                        .text_color(rth.subtle())
+                        .font_weight(FontWeight::NORMAL)
+                        .child(g.pron.join(" ")),
+                );
+            }
+
+            let headword_el = if pop_cfg.tone_colors_word && !g.reading_tones.is_empty() {
+                let mut hw = div()
+                    .flex()
+                    .items_baseline()
+                    .text_size(px(pctx.head_fs))
+                    .font_weight(FontWeight::SEMIBOLD);
+                for (ci, ch) in g.headword.chars().enumerate() {
+                    let col = g
+                        .reading_tones
+                        .get(ci)
+                        .map(|(_, t)| resolve_tone_color(*t, pop_cfg, app_th))
+                        .unwrap_or_else(|| rth.text());
+                    hw = hw.child(div().text_color(col).child(ch.to_string()));
+                }
+                hw
+            } else {
+                div()
+                    .text_size(px(pctx.head_fs))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(rth.text())
+                    .child(g.headword.clone())
+            };
+
+            let mut header = div()
+                .w_full()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(8.0))
+                .child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .items_baseline()
+                        .gap(px(8.0))
+                        .min_w_0()
+                        .child(headword_el)
+                        .when(!g.reading_tones.is_empty() || !g.pron.is_empty(), |d| {
+                            d.child(reading_row)
+                        }),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_none()
+                        .items_center()
+                        .gap(px(4.0))
+                        .child(match known_state {
+                            WordKnownState::Unknown => div()
+                                .id(("pop-known", id_base + gi))
+                                .w(app_th.sz(26.0))
+                                .h(app_th.sz(26.0))
+                                .rounded(px(6.0))
+                                .bg(with_alpha(app_th.green, 0.14))
+                                .border_1()
+                                .border_color(with_alpha(app_th.green, 0.32))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .cursor(CursorStyle::PointingHand)
+                                .tooltip(tip("Mark word as Known (A)", app_th.dark))
+                                .on_click({
+                                    let app_c = pctx.app_ent.clone();
+                                    move |_, _, cx| {
+                                        app_c.update(cx, |this, cx| {
+                                            this.mark_word_known(&word_for_known, cx);
+                                            this.notify_dict_popup(cx);
+                                        });
+                                    }
+                                })
+                                .child(icon(Icon::Check, 13.0, true, app_th.green_ink))
+                                .into_any_element(),
+                            WordKnownState::RemovableKnown => div()
+                                .id(("pop-unknown", id_base + gi))
+                                .w(app_th.sz(26.0))
+                                .h(app_th.sz(26.0))
+                                .rounded(px(6.0))
+                                .bg(with_alpha(app_th.red, 0.12))
+                                .border_1()
+                                .border_color(with_alpha(app_th.red, 0.30))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .cursor(CursorStyle::PointingHand)
+                                .tooltip(tip("Remove from known vocabulary (A)", app_th.dark))
+                                .on_click({
+                                    let app_c = pctx.app_ent.clone();
+                                    move |_, _, cx| {
+                                        app_c.update(cx, |this, cx| {
+                                            this.mark_word_unknown(
+                                                &word_for_unknown,
+                                                korean_for_word,
+                                                cx,
+                                            );
+                                            this.notify_dict_popup(cx);
+                                        });
+                                    }
+                                })
+                                .child(icon(Icon::Minus, 13.0, true, app_th.red_ink))
+                                .into_any_element(),
+                            WordKnownState::FromAnki(st) => div()
+                                .id(("pop-known-anki", id_base + gi))
+                                .w(app_th.sz(26.0))
+                                .h(app_th.sz(26.0))
+                                .rounded(px(6.0))
+                                .bg(with_alpha(app_th.green, 0.08))
+                                .border_1()
+                                .border_color(with_alpha(app_th.green, 0.22))
+                                .opacity(0.68)
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .tooltip(tip(
+                                    format!("Known in Anki ({})", st.label()),
+                                    app_th.dark,
+                                ))
+                                .child(icon(Icon::Check, 13.0, true, app_th.green_ink))
+                                .into_any_element(),
+                        })
+                        .child(
+                            div()
+                                .id(("pop-name", id_base + gi))
+                                .w(app_th.sz(26.0))
+                                .h(app_th.sz(26.0))
+                                .rounded(px(6.0))
+                                .bg(with_alpha(app_th.yellow, 0.14))
+                                .border_1()
+                                .border_color(with_alpha(app_th.yellow, 0.32))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .cursor(CursorStyle::PointingHand)
+                                .tooltip(tip(
+                                    "Force word as a character Name / proper term (N)",
+                                    app_th.dark,
+                                ))
+                                .on_click({
+                                    let app_c = pctx.app_ent.clone();
+                                    move |_, _, cx| {
+                                        app_c.update(cx, |this, cx| {
+                                            this.force_word_name(
+                                                &word_for_name,
+                                                korean_for_word,
+                                                cx,
+                                            );
+                                            this.notify_dict_popup(cx);
+                                        });
+                                    }
+                                })
+                                .child(icon(Icon::User, 13.0, false, app_th.yellow_ink)),
+                        )
+                        .when(pop_cfg.anki.enabled, |d| {
+                            let anki_state =
+                                app.popup_anki_state(&word_for_anki, &g.headword, korean_for_word);
+                            let w_browse = word_for_anki.clone();
+                            let app_c = pctx.app_ent.clone();
+                            d.child(match anki_state {
+                                PopupAnkiState::CanAdd => div()
+                                    .id(("pop-anki", id_base + gi))
+                                    .w(app_th.sz(26.0))
+                                    .h(app_th.sz(26.0))
+                                    .rounded(px(6.0))
+                                    .bg(with_alpha(app_th.mauve, 0.16))
+                                    .border_1()
+                                    .border_color(with_alpha(app_th.mauve, 0.38))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .cursor(CursorStyle::PointingHand)
+                                    .tooltip(tip("Add word to Anki via AnkiConnect", app_th.dark))
+                                    .on_click(move |_, _, cx| {
+                                        app_c.update(cx, |this, cx| {
+                                            let (final_reading, final_gloss) = if is_unlisted {
+                                                this.popup_unlisted_typed
+                                                    .get(&word_for_anki)
+                                                    .cloned()
+                                                    .unwrap_or_default()
+                                            } else {
+                                                (reading_for_anki.clone(), gloss_for_anki.clone())
+                                            };
+                                            this.anki_connect_add_lookup(
+                                                word_for_anki.clone(),
+                                                final_reading,
+                                                final_gloss,
+                                                sent_for_anki.clone(),
+                                                title_for_anki.clone(),
+                                                korean_for_word,
+                                                cx,
+                                            );
+                                        });
+                                    })
+                                    .child(icon(Icon::Cards, 13.0, false, app_th.mauve_ink))
+                                    .into_any_element(),
+                                PopupAnkiState::Adding => div()
+                                    .id(("pop-anki-adding", id_base + gi))
+                                    .w(app_th.sz(26.0))
+                                    .h(app_th.sz(26.0))
+                                    .rounded(px(6.0))
+                                    .bg(rth.desk())
+                                    .border_1()
+                                    .border_color(rth.border())
+                                    .opacity(0.55)
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .tooltip(tip("Adding to Anki…", app_th.dark))
+                                    .child(icon(Icon::Cards, 13.0, false, rth.muted()))
+                                    .into_any_element(),
+                                PopupAnkiState::Duplicate => div()
+                                    .id(("pop-anki-dup", id_base + gi))
+                                    .w(app_th.sz(26.0))
+                                    .h(app_th.sz(26.0))
+                                    .rounded(px(6.0))
+                                    .bg(rth.desk())
+                                    .border_1()
+                                    .border_color(rth.border())
+                                    .opacity(0.42)
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .tooltip(tip("Already in Anki", app_th.dark))
+                                    .child(icon(Icon::Cards, 13.0, true, rth.muted()))
+                                    .into_any_element(),
+                                PopupAnkiState::Added => div()
+                                    .id(("pop-anki-added", id_base + gi))
+                                    .w(app_th.sz(26.0))
+                                    .h(app_th.sz(26.0))
+                                    .rounded(px(6.0))
+                                    .bg(with_alpha(app_th.green, 0.16))
+                                    .border_1()
+                                    .border_color(with_alpha(app_th.green, 0.38))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .cursor(CursorStyle::PointingHand)
+                                    .tooltip(tip(
+                                        "Added to Anki — click to view in Anki Browser",
+                                        app_th.dark,
+                                    ))
+                                    .on_click(move |_, _, cx| {
+                                        app_c.update(cx, |this, cx| {
+                                            this.open_anki_gui_browse(w_browse.clone(), cx);
+                                        });
+                                    })
+                                    .child(icon(Icon::Cards, 13.0, true, app_th.green_ink))
+                                    .into_any_element(),
+                            })
+                        }),
+                );
+
+            let mut badges = div().flex().flex_wrap().items_center().gap(px(5.0));
+            let mut any_badge = false;
+            if pctx.korean {
+                if let Some(lvl) = hanstat::korean::curriculum_level(&g.headword) {
+                    badges = badges.child(
+                        div()
+                            .id(("pop-lvl", id_base + gi * 16))
+                            .tooltip(tip(
+                                "National Institute of Korean Language curriculum",
+                                rth.dark,
+                            ))
+                            .child(pill_badge(
+                                format!("NIKL {lvl}"),
+                                rth.accent(),
+                                rth.accent(),
+                                rth.dark,
+                            )),
+                    );
+                    any_badge = true;
+                }
+            } else {
+                for (li, ll) in level_lists.iter().enumerate() {
+                    if let Some(n) = ll.level(&g.headword) {
+                        let (list_name, lvl_str) = ll.parts(n);
+                        badges = badges.child(
+                            div()
+                                .id(("pop-lvl", id_base + gi * 16 + li))
+                                .tooltip(tip(ll.name(), rth.dark))
+                                .child(pill_badge(
+                                    format!("{list_name} {lvl_str}"),
+                                    rth.accent(),
+                                    rth.accent(),
+                                    rth.dark,
+                                )),
+                        );
+                        any_badge = true;
+                    }
+                }
+            }
+            if !g.trace.is_empty() {
+                badges = badges.child(pill_badge(
+                    g.trace.join(" ← "),
+                    rth.accent(),
+                    rth.accent(),
+                    rth.dark,
+                ));
+                any_badge = true;
+            }
+            if pop_cfg.show_freq && !g.freq_badges.is_empty() {
+                for (dtitle, val) in g.freq_badges.iter().take(4) {
+                    let txt = if dtitle.is_empty() {
+                        val.clone()
+                    } else {
+                        format!("{dtitle}: {val}")
+                    };
+                    badges = badges.child(pill_badge(txt, app_th.blue, app_th.blue_ink, rth.dark));
+                    any_badge = true;
+                }
+            }
+            let group_meta = lookup.meta.get(gi);
+            let counts_str = group_meta.and_then(|m| m.counts_line.clone()).or_else(|| {
+                pop_cfg
+                    .show_counts
+                    .then(|| {
+                        let in_book = book_counts.and_then(|c| c.get(&g.headword)).map(|c| c.0);
+                        let in_lib = lib_counts.and_then(|c| c.get(&g.headword));
+                        crate::dict_popup::counts_line(in_book, in_lib)
+                    })
+                    .flatten()
+            });
+            if let Some(cs) = counts_str {
+                badges = badges.child(
+                    div()
+                        .id(("pop-cnt", id_base + gi))
+                        .px(px(7.0))
+                        .py(px(2.0))
+                        .rounded(px(999.0))
+                        .bg(with_alpha(rth.muted(), if rth.dark { 0.16 } else { 0.12 }))
+                        .text_size(gpui::rems(11.0 / 16.0))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(rth.subtle())
+                        .tooltip(tip(
+                            "Occurrences in this book and across your Library",
+                            rth.dark,
+                        ))
+                        .child(cs),
+                );
+                any_badge = true;
+            }
+            if pop_cfg.show_lookups
+                && let Some((count, first, last)) = group_meta.and_then(|m| m.lookup_stats)
+                && count >= 2
+            {
+                let lu_tip = format!(
+                    "First looked up on {}, last on {}. Popups shown for 1s count.",
+                    rs::date_of(first),
+                    rs::date_of(last)
+                );
+                badges = badges.child(
+                    div()
+                        .id(("pop-lu", id_base + gi))
+                        .tooltip(tip(lu_tip, rth.dark))
+                        .child(pill_badge(
+                            format!("Looked up {}×", count),
+                            app_th.peach,
+                            app_th.peach_ink,
+                            rth.dark,
+                        )),
+                );
+                any_badge = true;
+            }
+            if !g.forms.is_empty() || any_badge {
+                let mut hdr_col = div().flex().flex_col().gap(px(5.0)).child(header);
+                if !g.forms.is_empty() {
+                    hdr_col = hdr_col.child(
+                        div()
+                            .id(("pop-forms", id_base + gi))
+                            .w_full()
+                            .text_size(px((pctx.pop_fs * 1.12).round()))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(rth.subtle())
+                            .tooltip(tip(
+                                "Other written forms (Traditional / Simplified / variants)",
+                                rth.dark,
+                            ))
+                            .child(g.forms.join(" · ")),
+                    );
+                }
+                if any_badge {
+                    hdr_col = hdr_col.child(badges);
+                }
+                header = hdr_col;
+            }
+
+            div()
+                .w_full()
+                .min_w_0()
+                .pb(px(6.0))
+                .when(gi > 0, |d| {
+                    d.mt(px(8.0))
+                        .pt(px(12.0))
+                        .border_t_1()
+                        .border_color(rth.border())
+                })
+                .child(header)
+                .into_any_element()
+        }
+
+        PopupRow::UnlistedBox { gi } => {
+            let Some(g) = lookup.groups.get(*gi) else {
+                return div().into_any_element();
+            };
+            let mut unlisted_box = div()
+                .w_full()
+                .p(px(10.0))
+                .rounded(px(8.0))
+                .bg(with_alpha(rth.muted(), if rth.dark { 0.12 } else { 0.08 }))
+                .border_1()
+                .border_color(rth.border())
+                .flex()
+                .flex_col()
+                .gap(px(6.0))
+                .child(
+                    div()
+                        .text_size(gpui::rems(11.5 / 16.0))
+                        .text_color(rth.subtle())
+                        .child(
+                            "Not in your dictionaries. Enter an optional reading & definition for Anki:",
+                        ),
+                );
+            if app.popup_unlisted_word == g.book_word {
+                unlisted_box = unlisted_box
+                    .child(app.popup_unlisted_reading_input.clone())
+                    .child(app.popup_unlisted_def_input.clone());
+            }
+            div()
+                .w_full()
+                .pb(px(6.0))
+                .child(unlisted_box)
+                .into_any_element()
+        }
+
+        PopupRow::DictHeader {
+            gi,
+            ei,
+            is_collapsed,
+        } => {
+            let Some(entry) = lookup.groups.get(*gi).and_then(|g| g.entries.get(*ei)) else {
+                return div().into_any_element();
+            };
+            let gi = *gi;
+            let ei = *ei;
+            let is_collapsed = *is_collapsed;
+            let dt_tog = entry.dict_title.clone();
+            let pill_lbl = format!(
+                "{} {}",
+                if is_collapsed { "▸" } else { "▾" },
+                entry.dict_title
+            );
+            let app_c = pctx.app_ent.clone();
+            div()
+                .w_full()
+                .min_w_0()
+                .pt(px(if ei == 0 { 2.0 } else { 6.0 }))
+                .pb(px(4.0))
+                .child(
+                    div()
+                        .id(("pop-dict-hdr", id_base + gi * 64 + ei))
+                        .flex()
+                        .cursor(CursorStyle::PointingHand)
+                        .on_click(move |_, _, cx| {
+                            app_c.update(cx, |this, cx| {
+                                this.toggle_popup_dict_collapsed(
+                                    level,
+                                    gi,
+                                    ei,
+                                    &dt_tog,
+                                    !is_collapsed,
+                                    cx,
+                                );
+                            });
+                        })
+                        .child(pill_badge(pill_lbl, rth.accent(), rth.accent(), rth.dark)),
+                )
+                .into_any_element()
+        }
+
+        PopupRow::GlossLine {
+            gi,
+            ei,
+            li,
+            is_summary,
+            open_now,
+            fold_key,
+        } => {
+            let Some(line) = lookup
+                .groups
+                .get(*gi)
+                .and_then(|g| g.entries.get(*ei))
+                .and_then(|e| e.lines.get(*li))
+            else {
+                return div().into_any_element();
+            };
+            let gi = *gi;
+            let ei = *ei;
+            let li = *li;
+            let is_summary = *is_summary;
+            let open_now = *open_now;
+
+            let mut buf = String::new();
+            let mut highlights: Vec<(Range<usize>, HighlightStyle)> = Vec::new();
+
+            if is_summary {
+                let start = buf.len();
+                buf.push_str(if open_now { "▾ " } else { "▸ " });
+                highlights.push((
+                    start..buf.len(),
+                    HighlightStyle {
+                        color: Some(rth.accent()),
+                        font_weight: Some(FontWeight::SEMIBOLD),
+                        ..HighlightStyle::default()
+                    },
+                ));
+            }
+
+            let mut spaced = true;
+            let mut si = 0usize;
+            let spans = &line.spans;
+            while si < spans.len() {
+                let first = &spans[si];
+                if first.pill == GlossPill::None {
+                    let start = buf.len();
+                    buf.push_str(&first.text);
+                    let end = buf.len();
+                    if end > start {
+                        let hl = gloss_span_highlight(first, is_summary, rth, app_th);
+                        if hl != HighlightStyle::default() {
+                            highlights.push((start..end, hl));
+                        }
+                        if let Some(last_ch) = first.text.chars().last() {
+                            spaced = last_ch.is_whitespace();
+                        }
+                    }
+                    si += 1;
+                    continue;
+                }
+                let mut sj = si;
+                while sj < spans.len()
+                    && spans[sj].pill == first.pill
+                    && spans[sj].pill_id == first.pill_id
+                {
+                    sj += 1;
+                }
+                if !spaced {
+                    buf.push('\u{2009}');
+                }
+                let pill_start = buf.len();
+                buf.push('\u{2009}');
+                for sp in &spans[si..sj] {
+                    buf.push_str(sp.text.trim());
+                }
+                buf.push('\u{2009}');
+                let pill_end = buf.len();
+                highlights.push((
+                    pill_start..pill_end,
+                    gloss_span_highlight(first, false, rth, app_th),
+                ));
+                spaced = false;
+                if sj < spans.len()
+                    && spans[sj].pill == GlossPill::None
+                    && spans[sj]
+                        .text
+                        .chars()
+                        .next()
+                        .is_some_and(|c| !c.is_whitespace())
+                {
+                    buf.push('\u{2009}');
+                    spaced = true;
+                }
+                si = sj;
+            }
+
+            if buf.trim().is_empty() {
+                return div().into_any_element();
+            }
+
+            let indent = if line.depth > 1 {
+                (line.depth - 1) as f32 * 14.0
+            } else {
+                0.0
+            };
+            let track_hover = !is_summary && level < 2;
+            let nested_text = if track_hover {
+                buf.clone()
+            } else {
+                String::new()
+            };
+            let styled = StyledText::new(SharedString::from(buf)).with_highlights(highlights);
+            let text_el = GlossTextElement {
+                styled,
+                targets: pctx.hover_targets.clone(),
+                level,
+                text: nested_text,
+                track_hover,
+            };
+
+            let mut row_div = div()
+                .id(("pop-gl", id_base + gi * 4096 + ei * 256 + li))
+                .w_full()
+                .min_w_0()
+                .pl(px(indent))
+                .pb(px(4.0))
+                .flex()
+                .items_start()
+                .gap(px(4.0))
+                .font_family(pctx.popup_font.clone())
+                .text_size(px(pctx.pop_fs))
+                .line_height(px(pctx.body_lh))
+                .text_color(rth.text());
+
+            if line.depth > 0 {
+                let marker_col = if line.marker == "•" {
+                    rth.muted()
+                } else {
+                    rth.accent()
+                };
+                row_div = row_div.child(
+                    div()
+                        .w(px(18.0))
+                        .flex_none()
+                        .font_weight(if line.marker == "•" {
+                            FontWeight::NORMAL
+                        } else {
+                            FontWeight::SEMIBOLD
+                        })
+                        .text_color(marker_col)
+                        .child(line.marker.clone()),
+                );
+            }
+
+            row_div = row_div.child(div().flex_1().min_w_0().child(text_el));
+
+            if let Some(fk) = fold_key.clone() {
+                let app_c = pctx.app_ent.clone();
+                row_div = row_div
+                    .cursor(CursorStyle::PointingHand)
+                    .hover(|s| s.bg(with_alpha(rth.accent(), 0.08)))
+                    .rounded(px(4.0))
+                    .on_click(move |_, _, cx| {
+                        app_c.update(cx, |this, cx| {
+                            this.popup_open_folds.insert(fk.clone(), !open_now);
+                            this.popup_layout_rev[level.min(2)] =
+                                this.popup_layout_rev[level.min(2)].wrapping_add(1);
+                            this.notify_dict_popup(cx);
+                        });
+                    });
+            }
+
+            row_div.into_any_element()
+        }
+
+        PopupRow::ShowMoreLines {
+            gi,
+            ei,
+            expand_key,
+            hidden_remaining,
+        } => {
+            let ek = expand_key.clone();
+            let hidden = *hidden_remaining;
+            let app_c = pctx.app_ent.clone();
+            div()
+                .w_full()
+                .pb(px(4.0))
+                .child(
+                    div()
+                        .id(("pop-more-lines", level * 4096 + *gi * 64 + *ei))
+                        .mt(px(2.0))
+                        .px(px(8.0))
+                        .py(px(3.0))
+                        .rounded(px(6.0))
+                        .bg(with_alpha(rth.muted(), 0.12))
+                        .hover(|s| s.bg(with_alpha(rth.muted(), 0.22)))
+                        .cursor(CursorStyle::PointingHand)
+                        .text_size(gpui::rems(11.0 / 16.0))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(rth.subtle())
+                        .on_click(move |_, _, cx| {
+                            app_c.update(cx, |this, cx| {
+                                this.popup_open_folds.insert(ek.clone(), true);
+                                this.popup_layout_rev[level.min(2)] =
+                                    this.popup_layout_rev[level.min(2)].wrapping_add(1);
+                                this.notify_dict_popup(cx);
+                            });
+                        })
+                        .child(format!(
+                            "Show {hidden} more {}",
+                            if hidden == 1 { "line" } else { "lines" }
+                        )),
+                )
+                .into_any_element()
+        }
+
+        PopupRow::ShowMoreGroups { more } => {
+            let more = *more;
+            let app_c = pctx.app_ent.clone();
+            div()
+                .w_full()
+                .pt(px(4.0))
+                .child(
+                    div()
+                        .id(("pop-show-more-groups", level))
+                        .w_full()
+                        .py(px(5.0))
+                        .rounded(px(7.0))
+                        .bg(with_alpha(rth.muted(), 0.12))
+                        .hover(|s| s.bg(with_alpha(rth.muted(), 0.22)))
+                        .cursor(CursorStyle::PointingHand)
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .text_size(gpui::rems(11.5 / 16.0))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(rth.subtle())
+                        .on_click(move |_, _, cx| {
+                            app_c.update(cx, |this, cx| {
+                                this.expand_all_popup_groups(cx);
+                            });
+                        })
+                        .child(format!(
+                            "Show {more} more {}",
+                            if more == 1 { "match" } else { "matches" }
+                        )),
+                )
+                .into_any_element()
+        }
     }
 }
 
@@ -6941,6 +8140,8 @@ fn render_lookup_popup(
     level: usize,
     lookup: &ActiveLookup,
     open: &crate::store::OpenBook,
+    rows: Arc<Vec<PopupRow>>,
+    list_state: gpui::ListState,
     viewport: gpui::Size<Pixels>,
     rth: &ReaderTheme,
     app_th: &YeduTheme,
@@ -6963,17 +8164,9 @@ fn render_lookup_popup(
     } else {
         app_th
     };
-    let level_lists = app.store.known.level_lists();
-    let lib_counts = if open.korean {
-        app.lib_word_counts_ko.as_ref()
-    } else {
-        app.lib_word_counts_zh.as_ref()
-    };
-    let book_counts = app.book_word_counts.as_ref();
 
     let saved_size = app.dict_engine.config.popup_size;
     let [base_w, base_h] = saved_size.unwrap_or([400.0, 340.0]);
-    // Child popups are slightly more compact so they cascade cleanly over their parent.
     let raw_w = if level == 0 {
         base_w
     } else {
@@ -7040,598 +8233,83 @@ fn render_lookup_popup(
             .unwrap_or_default()
     };
 
-    let id_base = level * 100_000;
-    let mut body = div()
-        .id(("lookup-body-scroll", level))
+    let popup_font = SharedString::from(crate::icons::popup_body_font(open.korean));
+    let pctx = PopupRenderCtx {
+        app_ent: app_ent.clone(),
+        level,
+        korean: open.korean,
+        book_title: open.title.clone(),
+        para_excerpt,
+        pop_fs,
+        head_fs,
+        read_fs,
+        body_lh,
+        rth: *rth,
+        app_th: *app_th,
+        popup_font: popup_font.clone(),
+        hover_targets: app.reader_hover_targets.clone(),
+    };
+
+    // Virtualize with `gpui::list` whenever the popup has a fixed height or >14 rows so
+    // off-screen dictionary entries cost zero DirectWrite shaping/layout time. Tiny auto-sized
+    // popups (<= 14 rows, no saved size) render directly so they shrink-wrap tightly to content.
+    let use_virtual_list = (saved_size.is_some() && level == 0) || rows.len() > 14;
+    let body_inner: AnyElement = if use_virtual_list {
+        let rows_c = Arc::clone(&rows);
+        let pctx_c = pctx.clone();
+        gpui::list(list_state, move |ix, _win, cx| {
+            let Some(row) = rows_c.get(ix) else {
+                return div().into_any_element();
+            };
+            let app_r = pctx_c.app_ent.read(cx);
+            let lookup_opt = if pctx_c.level == 0 {
+                app_r.active_lookup.as_ref()
+            } else {
+                app_r.popup_children.get(pctx_c.level - 1)
+            };
+            let Some(lk) = lookup_opt else {
+                return div().into_any_element();
+            };
+            render_popup_row(app_r, lk, row, &pctx_c)
+        })
         .flex_1()
         .w_full()
+        .h_full()
         .min_w_0()
         .min_h_0()
-        .overflow_y_scroll()
-        .flex()
-        .flex_col()
-        .gap(px(12.0));
-
-    let resolve_tone = |tone: u8, cfg: &crate::dict_popup::PopupConfig| -> Hsla {
-        if let Some(custom) = cfg.custom_tone_colors
-            && (1..=4).contains(&tone)
-        {
-            let [r, g, b] = custom[(tone - 1) as usize];
-            return hex(((r as u32) << 16) | ((g as u32) << 8) | (b as u32));
-        }
-        app_th.tone_color(tone)
-    };
-
-    let visible_group_limit = if level == 0 && app.popup_show_all_groups {
-        lookup.groups.len()
+        .into_any_element()
     } else {
-        lookup.groups.len().min(3)
-    };
-
-    for (gi, g) in lookup.groups.iter().take(visible_group_limit).enumerate() {
-        let word_for_anki = g.book_word.clone();
-        let is_unlisted = g.unlisted;
-        let reading_for_anki: String = g
-            .reading_tones
-            .iter()
-            .map(|(s, _)| s.as_str())
-            .collect::<Vec<_>>()
-            .join(" ");
-        let gloss_for_anki: String = g
-            .entries
-            .iter()
-            .flat_map(|e| e.definitions.iter().take(2))
-            .cloned()
-            .collect::<Vec<_>>()
-            .join("; ");
-        let sent_for_anki = para_excerpt.clone();
-        let title_for_anki = open.title.clone();
-        let known_state = app.word_known_state(&g.book_word, open.korean);
-        let word_for_known = g.book_word.clone();
-        let word_for_unknown = g.book_word.clone();
-        let word_for_name = g.book_word.clone();
-        let korean_for_word = open.korean;
-        let pop_cfg = &app.dict_engine.config;
-
-        let mut reading_row = div()
-            .flex()
-            .flex_wrap()
-            .items_baseline()
-            .gap(px(4.0))
-            .font_family(SharedString::from(FONT_UI))
-            .text_size(px(read_fs))
-            .font_weight(FontWeight::SEMIBOLD);
-
-        for (syl, tone) in &g.reading_tones {
-            let col = if pop_cfg.tone_colors {
-                resolve_tone(*tone, pop_cfg)
-            } else {
-                rth.subtle()
-            };
-            reading_row = reading_row.child(div().text_color(col).child(syl.clone()));
-        }
-        if !g.pron.is_empty() {
-            reading_row = reading_row.child(
-                div()
-                    .text_color(rth.subtle())
-                    .font_weight(FontWeight::NORMAL)
-                    .child(g.pron.join(" ")),
-            );
-        }
-
-        let headword_el = if pop_cfg.tone_colors_word && !g.reading_tones.is_empty() {
-            let mut hw = div()
-                .flex()
-                .items_baseline()
-                .font_family(SharedString::from(FONT_UI))
-                .text_size(px(head_fs))
-                .font_weight(FontWeight::SEMIBOLD);
-            for (ci, ch) in g.headword.chars().enumerate() {
-                let col = g
-                    .reading_tones
-                    .get(ci)
-                    .map(|(_, t)| resolve_tone(*t, pop_cfg))
-                    .unwrap_or_else(|| rth.text());
-                hw = hw.child(div().text_color(col).child(ch.to_string()));
-            }
-            hw
-        } else {
-            div()
-                .font_family(SharedString::from(FONT_UI))
-                .text_size(px(head_fs))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(rth.text())
-                .child(g.headword.clone())
-        };
-
-        let mut header = div()
-            .w_full()
-            .flex()
-            .items_center()
-            .justify_between()
-            .gap(px(8.0))
-            .child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .items_baseline()
-                    .gap(px(8.0))
-                    .min_w_0()
-                    .child(headword_el)
-                    .when(!g.reading_tones.is_empty() || !g.pron.is_empty(), |d| {
-                        d.child(reading_row)
-                    }),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .gap(px(4.0))
-                    .child(match known_state {
-                        WordKnownState::Unknown => div()
-                            .id(("pop-known", id_base + gi))
-                            .w(app_th.sz(26.0))
-                            .h(app_th.sz(26.0))
-                            .rounded(px(6.0))
-                            .bg(with_alpha(app_th.green, 0.14))
-                            .border_1()
-                            .border_color(with_alpha(app_th.green, 0.32))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .cursor(CursorStyle::PointingHand)
-                            .tooltip(tip("Mark word as Known (A)", app_th.dark))
-                            .on_click({
-                                let app_c = app_ent.clone();
-                                move |_, _, cx| {
-                                    app_c.update(cx, |this, cx| {
-                                        this.mark_word_known(&word_for_known, cx);
-                                        this.notify_dict_popup(cx);
-                                    });
-                                }
-                            })
-                            .child(icon(Icon::Check, 13.0, true, app_th.green_ink))
-                            .into_any_element(),
-                        WordKnownState::RemovableKnown => div()
-                            .id(("pop-unknown", id_base + gi))
-                            .w(app_th.sz(26.0))
-                            .h(app_th.sz(26.0))
-                            .rounded(px(6.0))
-                            .bg(with_alpha(app_th.red, 0.12))
-                            .border_1()
-                            .border_color(with_alpha(app_th.red, 0.30))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .cursor(CursorStyle::PointingHand)
-                            .tooltip(tip("Remove from known vocabulary (A)", app_th.dark))
-                            .on_click({
-                                let app_c = app_ent.clone();
-                                move |_, _, cx| {
-                                    app_c.update(cx, |this, cx| {
-                                        this.mark_word_unknown(
-                                            &word_for_unknown,
-                                            korean_for_word,
-                                            cx,
-                                        );
-                                        this.notify_dict_popup(cx);
-                                    });
-                                }
-                            })
-                            .child(icon(Icon::Minus, 13.0, true, app_th.red_ink))
-                            .into_any_element(),
-                        WordKnownState::FromAnki(st) => div()
-                            .id(("pop-known-anki", id_base + gi))
-                            .w(app_th.sz(26.0))
-                            .h(app_th.sz(26.0))
-                            .rounded(px(6.0))
-                            .bg(with_alpha(app_th.green, 0.08))
-                            .border_1()
-                            .border_color(with_alpha(app_th.green, 0.22))
-                            .opacity(0.68)
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .tooltip(tip(format!("Known in Anki ({})", st.label()), app_th.dark))
-                            .child(icon(Icon::Check, 13.0, true, app_th.green_ink))
-                            .into_any_element(),
-                    })
-                    .child(
-                        div()
-                            .id(("pop-name", id_base + gi))
-                            .w(app_th.sz(26.0))
-                            .h(app_th.sz(26.0))
-                            .rounded(px(6.0))
-                            .bg(with_alpha(app_th.yellow, 0.14))
-                            .border_1()
-                            .border_color(with_alpha(app_th.yellow, 0.32))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .cursor(CursorStyle::PointingHand)
-                            .tooltip(tip(
-                                "Force word as a character Name / proper term (N)",
-                                app_th.dark,
-                            ))
-                            .on_click({
-                                let app_c = app_ent.clone();
-                                move |_, _, cx| {
-                                    app_c.update(cx, |this, cx| {
-                                        this.force_word_name(&word_for_name, korean_for_word, cx);
-                                        this.notify_dict_popup(cx);
-                                    });
-                                }
-                            })
-                            .child(icon(Icon::User, 13.0, false, app_th.yellow_ink)),
-                    )
-                    .when(pop_cfg.anki.enabled, |d| {
-                        let anki_state =
-                            app.popup_anki_state(&word_for_anki, &g.headword, korean_for_word);
-                        let w_browse = word_for_anki.clone();
-                        let app_c = app_ent.clone();
-                        d.child(match anki_state {
-                            PopupAnkiState::CanAdd => div()
-                                .id(("pop-anki", id_base + gi))
-                                .w(app_th.sz(26.0))
-                                .h(app_th.sz(26.0))
-                                .rounded(px(6.0))
-                                .bg(with_alpha(app_th.mauve, 0.16))
-                                .border_1()
-                                .border_color(with_alpha(app_th.mauve, 0.38))
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .cursor(CursorStyle::PointingHand)
-                                .tooltip(tip("Add word to Anki via AnkiConnect", app_th.dark))
-                                .on_click(move |_, _, cx| {
-                                    app_c.update(cx, |this, cx| {
-                                        let (final_reading, final_gloss) = if is_unlisted {
-                                            this.popup_unlisted_typed
-                                                .get(&word_for_anki)
-                                                .cloned()
-                                                .unwrap_or_default()
-                                        } else {
-                                            (reading_for_anki.clone(), gloss_for_anki.clone())
-                                        };
-                                        this.anki_connect_add_lookup(
-                                            word_for_anki.clone(),
-                                            final_reading,
-                                            final_gloss,
-                                            sent_for_anki.clone(),
-                                            title_for_anki.clone(),
-                                            korean_for_word,
-                                            cx,
-                                        );
-                                    });
-                                })
-                                .child(icon(Icon::Cards, 13.0, false, app_th.mauve_ink))
-                                .into_any_element(),
-                            PopupAnkiState::Adding => div()
-                                .id(("pop-anki-adding", id_base + gi))
-                                .w(app_th.sz(26.0))
-                                .h(app_th.sz(26.0))
-                                .rounded(px(6.0))
-                                .bg(rth.desk())
-                                .border_1()
-                                .border_color(rth.border())
-                                .opacity(0.55)
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .tooltip(tip("Adding to Anki…", app_th.dark))
-                                .child(icon(Icon::Cards, 13.0, false, rth.muted()))
-                                .into_any_element(),
-                            PopupAnkiState::Duplicate => div()
-                                .id(("pop-anki-dup", id_base + gi))
-                                .w(app_th.sz(26.0))
-                                .h(app_th.sz(26.0))
-                                .rounded(px(6.0))
-                                .bg(rth.desk())
-                                .border_1()
-                                .border_color(rth.border())
-                                .opacity(0.42)
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .tooltip(tip("Already in Anki", app_th.dark))
-                                .child(icon(Icon::Cards, 13.0, true, rth.muted()))
-                                .into_any_element(),
-                            PopupAnkiState::Added => div()
-                                .id(("pop-anki-added", id_base + gi))
-                                .w(app_th.sz(26.0))
-                                .h(app_th.sz(26.0))
-                                .rounded(px(6.0))
-                                .bg(with_alpha(app_th.green, 0.16))
-                                .border_1()
-                                .border_color(with_alpha(app_th.green, 0.38))
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .cursor(CursorStyle::PointingHand)
-                                .tooltip(tip(
-                                    "Added to Anki — click to view in Anki Browser",
-                                    app_th.dark,
-                                ))
-                                .on_click(move |_, _, cx| {
-                                    app_c.update(cx, |this, cx| {
-                                        this.open_anki_gui_browse(w_browse.clone(), cx);
-                                    });
-                                })
-                                .child(icon(Icon::Cards, 13.0, true, app_th.green_ink))
-                                .into_any_element(),
-                        })
-                    }),
-            );
-
-        let mut badges = div().flex().flex_wrap().items_center().gap(px(5.0));
-        let mut any_badge = false;
-        // HSK / TOCFL / NIKL curriculum level badges
-        if open.korean {
-            if let Some(lvl) = hanstat::korean::curriculum_level(&g.headword) {
-                badges = badges.child(
-                    div()
-                        .id(("pop-lvl", id_base + gi * 16))
-                        .tooltip(tip(
-                            "National Institute of Korean Language curriculum",
-                            rth.dark,
-                        ))
-                        .child(pill_badge(
-                            format!("NIKL {lvl}"),
-                            rth.accent(),
-                            rth.accent(),
-                            rth.dark,
-                        )),
-                );
-                any_badge = true;
-            }
-        } else {
-            for (li, ll) in level_lists.iter().enumerate() {
-                if let Some(n) = ll.level(&g.headword) {
-                    let (list_name, lvl_str) = ll.parts(n);
-                    badges = badges.child(
-                        div()
-                            .id(("pop-lvl", id_base + gi * 16 + li))
-                            .tooltip(tip(ll.name(), rth.dark))
-                            .child(pill_badge(
-                                format!("{list_name} {lvl_str}"),
-                                rth.accent(),
-                                rth.accent(),
-                                rth.dark,
-                            )),
-                    );
-                    any_badge = true;
-                }
-            }
-        }
-        if !g.trace.is_empty() {
-            badges = badges.child(pill_badge(
-                g.trace.join(" ← "),
-                rth.accent(),
-                rth.accent(),
-                rth.dark,
-            ));
-            any_badge = true;
-        }
-        if pop_cfg.show_freq && !g.freq_badges.is_empty() {
-            for (dtitle, val) in g.freq_badges.iter().take(4) {
-                let txt = if dtitle.is_empty() {
-                    val.clone()
-                } else {
-                    format!("{dtitle}: {val}")
-                };
-                badges = badges.child(pill_badge(txt, app_th.blue, app_th.blue_ink, rth.dark));
-                any_badge = true;
-            }
-        }
-        // Precomputed word occurrences & lookup count (zero `reading_stats` lock / `fold_t2s` per frame)
-        let group_meta = lookup.meta.get(gi);
-        let counts_str = group_meta.and_then(|m| m.counts_line.clone()).or_else(|| {
-            pop_cfg
-                .show_counts
-                .then(|| {
-                    let in_book = book_counts.and_then(|c| c.get(&g.headword)).map(|c| c.0);
-                    let in_lib = lib_counts.and_then(|c| c.get(&g.headword));
-                    crate::dict_popup::counts_line(in_book, in_lib)
-                })
-                .flatten()
-        });
-        if let Some(cs) = counts_str {
-            badges = badges.child(
-                div()
-                    .id(("pop-cnt", id_base + gi))
-                    .px(px(7.0))
-                    .py(px(2.0))
-                    .rounded(px(999.0))
-                    .bg(with_alpha(rth.muted(), if rth.dark { 0.16 } else { 0.12 }))
-                    .text_size(gpui::rems(11.0 / 16.0))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(rth.subtle())
-                    .tooltip(tip(
-                        "Occurrences in this book and across your Library",
-                        rth.dark,
-                    ))
-                    .child(cs),
-            );
-            any_badge = true;
-        }
-        if pop_cfg.show_lookups
-            && let Some((count, first, last)) = group_meta.and_then(|m| m.lookup_stats)
-            && count >= 2
-        {
-            let lu_tip = format!(
-                "First looked up on {}, last on {}. Popups shown for 1s count.",
-                rs::date_of(first),
-                rs::date_of(last)
-            );
-            badges = badges.child(
-                div()
-                    .id(("pop-lu", id_base + gi))
-                    .tooltip(tip(lu_tip, rth.dark))
-                    .child(pill_badge(
-                        format!("Looked up {}×", count),
-                        app_th.peach,
-                        app_th.peach_ink,
-                        rth.dark,
-                    )),
-            );
-            any_badge = true;
-        }
-        if !g.forms.is_empty() || any_badge {
-            let mut hdr_col = div().flex().flex_col().gap(px(5.0)).child(header);
-            if !g.forms.is_empty() {
-                hdr_col = hdr_col.child(
-                    div()
-                        .id(("pop-forms", id_base + gi))
-                        .w_full()
-                        .font_family(SharedString::from(FONT_UI))
-                        .text_size(px((pop_fs * 1.12).round()))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(rth.subtle())
-                        .tooltip(tip(
-                            "Other written forms (Traditional / Simplified / variants)",
-                            rth.dark,
-                        ))
-                        .child(g.forms.join(" · ")),
-                );
-            }
-            if any_badge {
-                hdr_col = hdr_col.child(badges);
-            }
-            header = hdr_col;
-        }
-
-        let mut group_el = div()
+        let mut col = div()
+            .id(("lookup-body-scroll", level))
+            .flex_1()
             .w_full()
             .min_w_0()
+            .min_h_0()
+            .overflow_y_scroll()
             .flex()
-            .flex_col()
-            .gap(px(8.0))
-            .when(gi > 0, |d| {
-                d.pt(px(12.0)).border_t_1().border_color(rth.border())
-            })
-            .child(header);
-
-        if g.unlisted {
-            let mut unlisted_box = div()
-                .w_full()
-                .p(px(10.0))
-                .rounded(px(8.0))
-                .bg(with_alpha(rth.muted(), if rth.dark { 0.12 } else { 0.08 }))
-                .border_1()
-                .border_color(rth.border())
-                .flex()
-                .flex_col()
-                .gap(px(6.0))
-                .child(div().text_size(gpui::rems(11.5 / 16.0)).text_color(rth.subtle()).child(
-                    "Not in your dictionaries. Enter an optional reading & definition for Anki:",
-                ));
-            if app.popup_unlisted_word == g.book_word {
-                unlisted_box = unlisted_box
-                    .child(app.popup_unlisted_reading_input.clone())
-                    .child(app.popup_unlisted_def_input.clone());
-            }
-            group_el = group_el.child(unlisted_box);
+            .flex_col();
+        for row in rows.iter() {
+            col = col.child(render_popup_row(app, lookup, row, &pctx));
         }
+        col.into_any_element()
+    };
 
-        for (ei, entry) in g.entries.iter().enumerate() {
-            let is_collapsed = app
-                .popup_collapsed_overrides
-                .get(&entry.dict_title)
-                .copied()
-                .unwrap_or(entry.collapsed);
-            let dt_tog = entry.dict_title.clone();
-            let def_el = if !is_collapsed {
-                Some(render_gloss_lines(
-                    app,
-                    app_ent,
-                    level,
-                    &entry.lines,
-                    gi,
-                    ei,
-                    pop_fs,
-                    body_lh,
-                    rth,
-                    app_th,
-                ))
-            } else {
-                None
-            };
-            let pill_lbl = format!(
-                "{} {}",
-                if is_collapsed { "▸" } else { "▾" },
-                entry.dict_title
-            );
-            let app_c = app_ent.clone();
-            group_el = group_el.child(
-                div()
-                    .w_full()
-                    .min_w_0()
-                    .flex()
-                    .flex_col()
-                    .gap(px(5.0))
-                    .child(
-                        div()
-                            .id(("pop-dict-hdr", id_base + gi * 64 + ei))
-                            .flex()
-                            .cursor(CursorStyle::PointingHand)
-                            .on_click(move |_, _, cx| {
-                                app_c.update(cx, |this, cx| {
-                                    this.toggle_popup_dict_collapsed(
-                                        level,
-                                        gi,
-                                        ei,
-                                        &dt_tog,
-                                        !is_collapsed,
-                                        cx,
-                                    );
-                                });
-                            })
-                            .child(pill_badge(pill_lbl, rth.accent(), rth.accent(), rth.dark)),
-                    )
-                    .when_some(def_el, |d, el| d.child(el)),
-            );
-        }
-
-        body = body.child(group_el);
-    }
-
-    if level == 0 && lookup.groups.len() > visible_group_limit {
-        let more = lookup.groups.len() - visible_group_limit;
-        let app_c = app_ent.clone();
-        body = body.child(
-            div()
-                .id(("pop-show-more-groups", level))
-                .w_full()
-                .py(px(5.0))
-                .rounded(px(7.0))
-                .bg(with_alpha(rth.muted(), 0.12))
-                .hover(|s| s.bg(with_alpha(rth.muted(), 0.22)))
-                .cursor(CursorStyle::PointingHand)
-                .flex()
-                .items_center()
-                .justify_center()
-                .text_size(gpui::rems(11.5 / 16.0))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(rth.subtle())
-                .on_click(move |_, _, cx| {
-                    app_c.update(cx, |this, cx| {
-                        this.popup_show_all_groups = true;
-                        this.notify_dict_popup(cx);
-                    });
-                })
-                .child(format!(
-                    "Show {more} more {}",
-                    if more == 1 { "match" } else { "matches" }
-                )),
-        );
-    }
+    let body = PopupBodyTargetReset {
+        targets: app.reader_hover_targets.clone(),
+        level,
+        fill_height: use_virtual_list,
+        child: body_inner,
+    };
 
     let cur_size = [popup_w, actual_max_h];
     let grip_col = with_alpha(rth.muted(), 0.55);
 
     let app_dismiss = app_ent.clone();
     let app_hover = app_ent.clone();
+    let app_nested_move = app_ent.clone();
+    let targets_move = app.reader_hover_targets.clone();
+    let targets_down = app.reader_hover_targets.clone();
+
     let mut popup_el = div()
         .id(("reader-lookup-popup", level))
         .occlude()
@@ -7645,12 +8323,8 @@ fn render_lookup_popup(
         .top(px(top))
         .left(px(left))
         .w(px(popup_w))
-        .when(saved_size.is_some() && level == 0, |d| {
-            d.h(px(actual_max_h))
-        })
-        .when(saved_size.is_none() || level > 0, |d| {
-            d.max_h(px(actual_max_h))
-        })
+        .when(use_virtual_list, |d| d.h(px(actual_max_h)))
+        .when(!use_virtual_list, |d| d.max_h(px(actual_max_h)))
         .p(px(14.0))
         .rounded(px(12.0))
         .bg(rth.bar())
@@ -7661,17 +8335,44 @@ fn render_lookup_popup(
             rth.border()
         })
         .shadow(app_th.popover_shadow())
-        .font_family(SharedString::from(FONT_UI))
+        .font_family(popup_font)
         .map(|mut el| {
             el.style().text.get_or_insert_default().font_fallbacks =
-                Some(crate::icons::cjk_sans_fallbacks(open.korean));
+                Some(crate::icons::popup_body_fallbacks(open.korean));
             el
         })
         .flex()
         .flex_col()
-        .on_mouse_down(MouseButton::Left, move |_, _, cx| {
-            // Clicking inside a parent popup dismisses any child popups stacked above it.
+        .when(level < 2, |d| {
+            d.on_mouse_move(move |ev: &MouseMoveEvent, _, cx| {
+                let pos = ev.position;
+                let mods = ev.modifiers;
+                app_nested_move.update(cx, |this, cx| {
+                    if this.popup_resize_drag.is_some() || !this.dict_engine.modifier.is_held(&mods)
+                    {
+                        return;
+                    }
+                    if let Some((lv, text, idx)) =
+                        targets_move.hit_popup_gloss(Some(level), pos, false)
+                    {
+                        this.open_child_popup(lv, &text, idx, pos, cx);
+                    }
+                });
+            })
+        })
+        .on_mouse_down(MouseButton::Left, move |ev: &MouseDownEvent, _, cx| {
+            let pos = ev.position;
+            let mods = ev.modifiers;
             app_dismiss.update(cx, |this, cx| {
+                if level < 2
+                    && this.dict_engine.modifier.is_held(&mods)
+                    && let Some((lv, text, idx)) =
+                        targets_down.hit_popup_gloss(Some(level), pos, true)
+                {
+                    this.open_child_popup(lv, &text, idx, pos, cx);
+                    return;
+                }
+                // Clicking inside a parent popup dismisses any child popups stacked above it.
                 if this.popup_children.len() > level {
                     this.popup_children.truncate(level);
                     this.sync_unlisted_inputs(cx);
@@ -7907,312 +8608,6 @@ fn gloss_span_highlight(
         style.font_style = Some(FontStyle::Italic);
     }
     style
-}
-
-/// Render structured, CSS-styled `GlossLine`s with list indentation, hanging markers,
-/// inline theme-harmonised pills, CSS colours/bold/italic, clickable `<details>` folds,
-/// and Shift+hover cascading child popups.
-#[allow(clippy::too_many_arguments)]
-fn render_gloss_lines(
-    app: &YeduApp,
-    app_ent: &gpui::Entity<YeduApp>,
-    level: usize,
-    lines: &[GlossLine],
-    gi: usize,
-    ei: usize,
-    pop_fs: f32,
-    body_lh: f32,
-    rth: &ReaderTheme,
-    app_th: &YeduTheme,
-) -> Div {
-    let fold_prefix = format!("{level}/{gi}/{ei}");
-    let summary_defaults: std::collections::HashMap<u32, bool> = lines
-        .iter()
-        .filter(|l| l.summary != 0)
-        .map(|l| (l.summary, l.open))
-        .collect();
-
-    let is_fold_open = |fold_id: u32| -> bool {
-        let key = format!("{fold_prefix}/{fold_id}");
-        if let Some(&v) = app.popup_open_folds.get(&key) {
-            return v;
-        }
-        summary_defaults.get(&fold_id).copied().unwrap_or(true)
-    };
-
-    let mut col = div().w_full().min_w_0().flex().flex_col().gap(px(4.0));
-    // Cap initial visible StyledText lines per dictionary entry so hovering a polysemous word
-    // across many expanded dictionaries doesn't eagerly shape 300+ offscreen lines (~42 ms).
-    const INITIAL_LINES_PER_ENTRY: usize = 20;
-    let expand_key = format!("more/{level}/{gi}/{ei}");
-    let show_all_lines = app
-        .popup_open_folds
-        .get(&expand_key)
-        .copied()
-        .unwrap_or(false);
-    let mut visible_emitted = 0usize;
-    let mut hidden_remaining = 0usize;
-
-    for (li, line) in lines.iter().enumerate() {
-        if !line.folds.iter().all(|&f| is_fold_open(f)) {
-            continue;
-        }
-        if !show_all_lines && visible_emitted >= INITIAL_LINES_PER_ENTRY {
-            hidden_remaining += 1;
-            continue;
-        }
-        visible_emitted += 1;
-        let is_summary = line.summary != 0;
-        let open_now = if is_summary {
-            is_fold_open(line.summary)
-        } else {
-            false
-        };
-
-        let mut buf = String::new();
-        let mut highlights: Vec<(Range<usize>, HighlightStyle)> = Vec::new();
-
-        if is_summary {
-            let start = buf.len();
-            buf.push_str(if open_now { "▾ " } else { "▸ " });
-            highlights.push((
-                start..buf.len(),
-                HighlightStyle {
-                    color: Some(rth.accent()),
-                    font_weight: Some(FontWeight::SEMIBOLD),
-                    ..HighlightStyle::default()
-                },
-            ));
-        }
-
-        let mut spaced = true;
-        let mut si = 0usize;
-        let spans = &line.spans;
-        while si < spans.len() {
-            let first = &spans[si];
-            if first.pill == GlossPill::None {
-                let start = buf.len();
-                buf.push_str(&first.text);
-                let end = buf.len();
-                if end > start {
-                    let hl = gloss_span_highlight(first, is_summary, rth, app_th);
-                    if hl != HighlightStyle::default() {
-                        highlights.push((start..end, hl));
-                    }
-                    if let Some(last_ch) = first.text.chars().last() {
-                        spaced = last_ch.is_whitespace();
-                    }
-                }
-                si += 1;
-                continue;
-            }
-            // Group contiguous spans belonging to one inline pill, padded with thin spaces.
-            let mut sj = si;
-            while sj < spans.len()
-                && spans[sj].pill == first.pill
-                && spans[sj].pill_id == first.pill_id
-            {
-                sj += 1;
-            }
-            if !spaced {
-                buf.push('\u{2009}');
-            }
-            let pill_start = buf.len();
-            buf.push('\u{2009}');
-            for sp in &spans[si..sj] {
-                buf.push_str(sp.text.trim());
-            }
-            buf.push('\u{2009}');
-            let pill_end = buf.len();
-            highlights.push((
-                pill_start..pill_end,
-                gloss_span_highlight(first, false, rth, app_th),
-            ));
-            spaced = false;
-            if sj < spans.len()
-                && spans[sj].pill == GlossPill::None
-                && spans[sj]
-                    .text
-                    .chars()
-                    .next()
-                    .is_some_and(|c| !c.is_whitespace())
-            {
-                buf.push('\u{2009}');
-                spaced = true;
-            }
-            si = sj;
-        }
-
-        if buf.trim().is_empty() {
-            continue;
-        }
-
-        let indent = if line.depth > 1 {
-            (line.depth - 1) as f32 * 14.0
-        } else {
-            0.0
-        };
-        let nested_text = buf.clone();
-        let nested_text_hover = buf.clone();
-        let styled = StyledText::new(SharedString::from(buf)).with_highlights(highlights);
-        let text_layout_hover = styled.layout().clone();
-        let text_layout_click = styled.layout().clone();
-
-        let mut row = div()
-            .id(("pop-gl", level * 100_000 + gi * 4096 + ei * 256 + li))
-            .w_full()
-            .min_w_0()
-            .pl(px(indent))
-            .flex()
-            .items_start()
-            .gap(px(4.0))
-            .font_family(SharedString::from(FONT_UI))
-            .text_size(px(pop_fs))
-            .line_height(px(body_lh))
-            .text_color(rth.text());
-
-        if line.depth > 0 {
-            let marker_col = if line.marker == "•" {
-                rth.muted()
-            } else {
-                rth.accent()
-            };
-            row = row.child(
-                div()
-                    .w(px(18.0))
-                    .flex_none()
-                    .font_weight(if line.marker == "•" {
-                        FontWeight::NORMAL
-                    } else {
-                        FontWeight::SEMIBOLD
-                    })
-                    .text_color(marker_col)
-                    .child(line.marker.clone()),
-            );
-        }
-
-        row = row.child(div().flex_1().min_w_0().child(styled));
-
-        if is_summary {
-            let fold_key = format!("{fold_prefix}/{}", line.summary);
-            let app_c = app_ent.clone();
-            row = row
-                .cursor(CursorStyle::PointingHand)
-                .hover(|s| s.bg(with_alpha(rth.accent(), 0.08)))
-                .rounded(px(4.0))
-                .on_click(move |_, _, cx| {
-                    app_c.update(cx, |this, cx| {
-                        this.popup_open_folds.insert(fold_key.clone(), !open_now);
-                        this.notify_dict_popup(cx);
-                    });
-                });
-        } else if level < 2 {
-            let app_h = app_ent.clone();
-            let app_cl = app_ent.clone();
-            let probe_targets = app.reader_hover_targets.clone();
-            let probe_text = nested_text_hover.clone();
-            let probe_layout = text_layout_hover.clone();
-            row = row
-                .relative()
-                .child(
-                    gpui::canvas(
-                        move |bounds, window, _| {
-                            window.insert_hitbox(bounds, HitboxBehavior::Normal)
-                        },
-                        move |_bounds, hitbox, _window, _| {
-                            probe_targets.register_popup_gloss(
-                                hitbox,
-                                level,
-                                probe_text.clone(),
-                                probe_layout.clone(),
-                            );
-                        },
-                    )
-                    .absolute()
-                    .inset_0(),
-                )
-                .on_mouse_move(move |ev: &MouseMoveEvent, _, cx| {
-                    let pos = ev.position;
-                    let mods = ev.modifiers;
-                    app_h.update(cx, |this, cx| {
-                        if this.popup_resize_drag.is_some()
-                            || !this.dict_engine.modifier.is_held(&mods)
-                        {
-                            return;
-                        }
-                        let Ok(mut idx) = text_layout_hover.index_for_position(pos) else {
-                            return;
-                        };
-                        if idx >= nested_text_hover.len() {
-                            return;
-                        }
-                        while idx > 0 && !nested_text_hover.is_char_boundary(idx) {
-                            idx -= 1;
-                        }
-                        this.open_child_popup(level, &nested_text_hover, idx, pos, cx);
-                    });
-                })
-                .on_mouse_down(MouseButton::Left, move |ev: &MouseDownEvent, _, cx| {
-                    let pos = ev.position;
-                    let mods = ev.modifiers;
-                    let handled = app_cl.update(cx, |this, cx| {
-                        if this.dict_engine.modifier.is_held(&mods) {
-                            let mut idx = text_layout_click.index_for_position(pos).unwrap_or(0);
-                            if idx >= nested_text.len() {
-                                idx = 0;
-                            }
-                            while idx > 0 && !nested_text.is_char_boundary(idx) {
-                                idx -= 1;
-                            }
-                            this.open_child_popup(level, &nested_text, idx, pos, cx);
-                            true
-                        } else {
-                            false
-                        }
-                    });
-                    if handled {
-                        cx.stop_propagation();
-                    }
-                });
-        }
-
-        col = col.child(row);
-    }
-
-    if hidden_remaining > 0 {
-        let ek = expand_key;
-        let app_c = app_ent.clone();
-        col = col.child(
-            div()
-                .id(("pop-more-lines", level * 4096 + gi * 64 + ei))
-                .mt(px(2.0))
-                .px(px(8.0))
-                .py(px(3.0))
-                .rounded(px(6.0))
-                .bg(with_alpha(rth.muted(), 0.12))
-                .hover(|s| s.bg(with_alpha(rth.muted(), 0.22)))
-                .cursor(CursorStyle::PointingHand)
-                .text_size(gpui::rems(11.0 / 16.0))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(rth.subtle())
-                .on_click(move |_, _, cx| {
-                    app_c.update(cx, |this, cx| {
-                        this.popup_open_folds.insert(ek.clone(), true);
-                        this.notify_dict_popup(cx);
-                    });
-                })
-                .child(format!(
-                    "Show {hidden_remaining} more {}",
-                    if hidden_remaining == 1 {
-                        "line"
-                    } else {
-                        "lines"
-                    }
-                )),
-        );
-    }
-
-    col
 }
 
 /// Visual Novel Backlog overlay drawer: lists all slides read so far in the
