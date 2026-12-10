@@ -1,5 +1,12 @@
 # Changelog
 
+## [2026.12.10.08] - 2026-12-10
+
+### Fixed
+
+- **Desktop Home "Recently read" book titles & subtitles collapsing to `…`.** Gave each recent-shelf caption block and truncated line an explicit `card_w` width so Taffy's initial `MinContent` pass no longer clamps the available width to `0px` and caches a zero-width ellipsis in GPUI.
+- **Desktop Reading Path `Reading · %` badge alignment.** Moved the `Reading · %` pill out of the upper title line into the vertically centered right-hand badge/action group alongside the difficulty pill and action buttons.
+
 ## [2026.12.10.07] - 2026-12-10
 
 ### Added

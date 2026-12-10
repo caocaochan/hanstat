@@ -2681,56 +2681,20 @@ fn render_path_tab(
                                     .flex_col()
                                     .gap(px(3.0))
                                     .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(8.0))
-                                    .min_w_0()
-                                    .child(
                                         div()
-                                            .flex_1()
-                                            .min_w_0()
                                             .text_size(gpui::rems(14.0 / 16.0))
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .text_color(th.text)
                                             .truncate()
                                             .child(step.title.clone()),
                                     )
-                                    .when_some(step.from, |row, from_frac| {
-                                        let pct = (from_frac * 100.0).round().clamp(1.0, 99.0);
-                                        row.child(
-                                            div()
-                                                .id(("path-reading-badge", i))
-                                                .flex_none()
-                                                .tooltip(tip(
-                                                    if step.learned_so_far > 0 {
-                                                        format!(
-                                                            "Currently reading ({pct:.0}%) — pinned at the top of your reading path (~{} words already met in this book)",
-                                                            fmt_int(step.learned_so_far as u64)
-                                                        )
-                                                    } else {
-                                                        format!(
-                                                            "Currently reading ({pct:.0}%) — pinned at the top of your reading path from your saved place"
-                                                        )
-                                                    },
-                                                    th.dark,
-                                                ))
-                                                .child(pill_badge(
-                                                    format!("Reading · {pct:.0}%"),
-                                                    th.mauve,
-                                                    th.mauve_ink,
-                                                    th.dark,
-                                                )),
-                                        )
-                                    }),
-                            )
-                            .child(
-                                div()
-                                    .text_size(gpui::rems(12.0 / 16.0))
-                                    .text_color(th.subtext1)
-                                    .truncate()
-                                    .child(detail),
-                            ),
+                                    .child(
+                                        div()
+                                            .text_size(gpui::rems(12.0 / 16.0))
+                                            .text_color(th.subtext1)
+                                            .truncate()
+                                            .child(detail),
+                                    ),
                             ),
                     )
                     .child(
@@ -2739,6 +2703,33 @@ fn render_path_tab(
                             .flex_wrap()
                             .items_center()
                             .gap(th.sz(8.0))
+                            .when_some(step.from, |row, from_frac| {
+                                let pct = (from_frac * 100.0).round().clamp(1.0, 99.0);
+                                row.child(
+                                    div()
+                                        .id(("path-reading-badge", i))
+                                        .flex_none()
+                                        .tooltip(tip(
+                                            if step.learned_so_far > 0 {
+                                                format!(
+                                                    "Currently reading ({pct:.0}%) — pinned at the top of your reading path (~{} words already met in this book)",
+                                                    fmt_int(step.learned_so_far as u64)
+                                                )
+                                            } else {
+                                                format!(
+                                                    "Currently reading ({pct:.0}%) — pinned at the top of your reading path from your saved place"
+                                                )
+                                            },
+                                            th.dark,
+                                        ))
+                                        .child(pill_badge(
+                                            format!("Reading · {pct:.0}%"),
+                                            th.mauve,
+                                            th.mauve_ink,
+                                            th.dark,
+                                        )),
+                                )
+                            })
                             .child(difficulty_pill(diff, th))
                             .when(!learn_mode && has_study_words, |row| {
                                 row.child(

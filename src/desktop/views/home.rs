@@ -829,13 +829,13 @@ fn render_recent_shelf(
                 .child(progress_bar(book.progress, 3.0, th.mauve, th.lavender, th))
                 .child(
                     div()
-                        .w_full()
-                        .min_w_0()
+                        .w(px(card_w))
                         .flex()
                         .flex_col()
                         .gap(px(2.0))
                         .child(
                             div()
+                                .w(px(card_w))
                                 .text_size(gpui::rems(13.0 / 16.0))
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(th.text)
@@ -844,6 +844,7 @@ fn render_recent_shelf(
                         )
                         .child(
                             div()
+                                .w(px(card_w))
                                 .text_size(gpui::rems(11.5 / 16.0))
                                 .text_color(th.muted)
                                 .truncate()
