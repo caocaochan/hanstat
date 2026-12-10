@@ -53,6 +53,99 @@ internal enum class ImportFormat(val extension: String, val mime: String, val ma
     TXT("txt", "text/plain", 16),
 }
 
+internal data class DetectedSeries(val series: String, val indexTenths: Int)
+
+internal fun formatSeriesIndexTenths(tenths: Int): String =
+    if (tenths % 10 == 0) (tenths / 10).toString() else "${tenths / 10}.${tenths % 10}"
+
+internal fun parseSeriesIndexTenths(raw: String): Int? {
+    val clean = raw.trim()
+    if (clean.isEmpty()) return null
+    val d = clean.toDoubleOrNull() ?: return null
+    if (d <= 0.0 || d > 9999.0) return null
+    return (d * 10.0).roundToInt().coerceAtLeast(1)
+}
+
+/** Normalizes a book title for duplicate/conflict comparison. */
+internal fun normalizeTitleForConflict(title: String): String = title
+    .trim()
+    .removePrefix("《").removeSuffix("》")
+    .removePrefix("「").removeSuffix("」")
+    .replace(Regex("[\\s　]+"), " ")
+    .lowercase()
+
+private fun chineseSmallNumeral(s: String): Int? = when (s) {
+    "一" -> 1; "二" -> 2; "三" -> 3; "四" -> 4; "五" -> 5
+    "六" -> 6; "七" -> 7; "八" -> 8; "九" -> 9; "十" -> 10
+    "十一" -> 11; "十二" -> 12; "十三" -> 13; "十四" -> 14; "十五" -> 15
+    "十六" -> 16; "十七" -> 17; "十八" -> 18; "十九" -> 19; "二十" -> 20
+    else -> null
+}
+
+/**
+ * Extracts a series name and volume number (in tenths, e.g. 1.5 -> 15) from common
+ * Chinese, Korean, and English book titles (matching desktop `series_index_tenths`).
+ */
+internal fun detectSeriesFromTitle(rawTitle: String): DetectedSeries? {
+    val title = rawTitle.trim().removePrefix("《").removeSuffix("》").trim()
+    if (title.length < 3) return null
+
+    // 1. CJK volume markers anywhere with optional subtitle after colon/space:
+    //    e.g. "百鬼夜行卷1：林投劫", "三体第2部 黑暗森林", "某某 第3册"
+    val cjkMarker = Regex("""^(.+?)\s*(?:第\s*([0-9]+(?:\.[0-9])?|[一二三四五六七八九十]{1,2})\s*[卷部册冊集辑輯季]|([卷部册冊集辑輯])\s*([0-9]+(?:\.[0-9])?|[一二三四五六七八九十]{1,2}))(?:\s*[:：\-—·\s].*)?$""")
+    cjkMarker.matchEntire(title)?.let { m ->
+        val base = m.groupValues[1].trim().trimEnd('-', '—', '·', ':', '：', '(', '（')
+        val numToken = m.groupValues[2].ifEmpty { m.groupValues[4] }
+        val tenths = parseSeriesIndexTenths(numToken) ?: chineseSmallNumeral(numToken)?.times(10)
+        if (base.length >= 2 && tenths != null) return DetectedSeries(base, tenths)
+    }
+
+    // 2. Korean volume suffix: "404호 호러맨스 1권", "어린 왕자 2권"
+    val koVol = Regex("""^(.+?)\s+([0-9]+(?:\.[0-9])?)\s*권(?:\s*[:：\-—].*)?$""")
+    koVol.matchEntire(title)?.let { m ->
+        val base = m.groupValues[1].trim()
+        val tenths = parseSeriesIndexTenths(m.groupValues[2])
+        if (base.length >= 2 && tenths != null) return DetectedSeries(base, tenths)
+    }
+
+    // 3. Explicit Vol / Book / Part / # prefix: "Title Vol. 2", "Title Book 3", "Title #4"
+    val explicitVol = Regex("""^(.+?)[\s,:\-—]+(?:vol\.?|volume|book|part|no\.?|#)\s*([0-9]+(?:\.[0-9])?)$""", RegexOption.IGNORE_CASE)
+    explicitVol.matchEntire(title)?.let { m ->
+        val base = m.groupValues[1].trim().trimEnd('-', '—', ':', '：')
+        val tenths = parseSeriesIndexTenths(m.groupValues[2])
+        if (base.length >= 2 && tenths != null) return DetectedSeries(base, tenths)
+    }
+
+    // 4. Trailing parenthesized number or 上/中/下: "某某(2)", "某某（上）", "某某 上"
+    val parenNum = Regex("""^(.+?)\s*[(\[（【]\s*([0-9]+(?:\.[0-9])?)\s*[)\]）】]$""")
+    parenNum.matchEntire(title)?.let { m ->
+        val base = m.groupValues[1].trim()
+        val tenths = parseSeriesIndexTenths(m.groupValues[2])
+        if (base.length >= 2 && tenths != null) return DetectedSeries(base, tenths)
+    }
+    val shangXia = Regex("""^(.+?)(?:\s+|[(\[（【])([上中下])[)\]）】]?$""")
+    shangXia.matchEntire(title)?.let { m ->
+        val base = m.groupValues[1].trim()
+        val tenths = when (m.groupValues[2]) {
+            "上" -> 10
+            "中" -> 20
+            "下" -> 30
+            else -> null
+        }
+        if (base.length >= 2 && tenths != null) return DetectedSeries(base, tenths)
+    }
+
+    // 5. Trailing space + small volume number: "药师少女的独语 1", "404호 호러맨스 2" (ignore 4-digit years)
+    val trailingNum = Regex("""^(.+?)\s+([0-9]{1,3}(?:\.[0-9])?)$""")
+    trailingNum.matchEntire(title)?.let { m ->
+        val base = m.groupValues[1].trim()
+        val tenths = parseSeriesIndexTenths(m.groupValues[2])
+        if (base.length >= 2 && tenths != null && tenths <= 2000) return DetectedSeries(base, tenths)
+    }
+
+    return null
+}
+
 internal data class PendingImport(val uri: Uri, val filename: String, val format: ImportFormat)
 
 internal fun ContentResolver.describeBook(uri: Uri): PendingImport {
@@ -271,10 +364,14 @@ internal class PrivateLibrary(context: Context) {
                 else -> BookLanguage.Simplified
             }
             val displayName = filename.substringBeforeLast('.', filename).ifBlank { filename }
+            val resolvedTitle = info.title.ifBlank { displayName }
+            val detected = detectSeriesFromTitle(resolvedTitle)
             val record = ImportedBook(
-                directory, filename, format, options, info.title.ifBlank { displayName }, info.author,
+                directory, filename, format, options, resolvedTitle, info.author,
                 language, info.chapterCount.toInt(),
                 info.contents.distinctBy { it.spine }.associate { it.spine.toInt() to it.label },
+                series = detected?.series.orEmpty(),
+                seriesIndexTenths = detected?.indexTenths,
             )
             if (extractCover) native.cover()?.let { bytes ->
                 val written = record.coverFile.outputStream().use { writeBookImage(bytes, 384, it) }

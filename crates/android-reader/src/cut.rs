@@ -257,6 +257,7 @@ mod tests {
             anki_learning: vec![],
             anki_young: vec![],
             anki_mature: vec![],
+            skip_hapax: false,
         }
     }
 

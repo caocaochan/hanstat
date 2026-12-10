@@ -1,32 +1,28 @@
 //! Pure-Rust offscreen PNG renderer (`ab_glyph` + `image`, zero egui!) for:
 //! 1. Shareable Literary Quote Cards (`Square 1024×1024`, `Horizontal 1024×640`,
 //!    `Vertical 640×1024`) styled in any of the 11 Reader Themes.
-//! 2. Book Analysis Summary Cards (`1024×640`) styled in Catppuccin Mocha/Latte.
+//! 2. Book Analysis Summary Reports (implemented in `crate::book_report_export`).
 
-use crate::theme::{ReaderTheme, YeduTheme};
+pub use crate::book_report_export::{BookReportData, save_book_report_png};
+use crate::theme::ReaderTheme;
 use ab_glyph::{Font, FontRef, PxScale, ScaleFont};
 use gpui::RenderImage;
 use image::{Frame, Rgba, RgbaImage};
 use std::path::Path;
 use std::sync::{Arc, OnceLock};
 
-const WENKAI_TTF: &[u8] = include_bytes!("../../assets/fonts/LXGWWenKai-Medium.ttf");
-const INTER_SEMIBOLD_TTF: &[u8] = include_bytes!("../../assets/fonts/Inter-SemiBold.ttf");
-const INTER_REGULAR_TTF: &[u8] = include_bytes!("../../assets/fonts/Inter-Regular.ttf");
-
 fn wenkai() -> &'static FontRef<'static> {
     static F: OnceLock<FontRef<'static>> = OnceLock::new();
-    F.get_or_init(|| FontRef::try_from_slice(WENKAI_TTF).expect("bundled WenKai font"))
-}
-
-fn inter_sb() -> &'static FontRef<'static> {
-    static F: OnceLock<FontRef<'static>> = OnceLock::new();
-    F.get_or_init(|| FontRef::try_from_slice(INTER_SEMIBOLD_TTF).expect("bundled Inter SemiBold"))
+    F.get_or_init(|| {
+        FontRef::try_from_slice(crate::icons::LXGW_WENKAI).expect("bundled WenKai font")
+    })
 }
 
 fn inter_reg() -> &'static FontRef<'static> {
     static F: OnceLock<FontRef<'static>> = OnceLock::new();
-    F.get_or_init(|| FontRef::try_from_slice(INTER_REGULAR_TTF).expect("bundled Inter Regular"))
+    F.get_or_init(|| {
+        FontRef::try_from_slice(crate::icons::INTER_REGULAR).expect("bundled Inter Regular")
+    })
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -523,145 +519,6 @@ pub fn save_quote_card_png(
     rth: &ReaderTheme,
 ) -> Result<(), String> {
     let img = render_quote_card_rgba(quote, book_title, chapter_label, aspect, opts, rth);
-    img.save(path).map_err(|e| format!("PNG save failed: {e}"))
-}
-
-/// Pure-Rust offscreen Book Analysis Summary Card (`1024×640`) PNG export.
-#[allow(clippy::too_many_arguments)]
-pub fn save_book_report_png(
-    path: &Path,
-    title: &str,
-    difficulty_label: &str,
-    known_pct: f64,
-    total_words: u64,
-    unique_words: u64,
-    unique_chars: u64,
-    words_98: u64,
-    segments: &[(f32, u32)],
-    th: &YeduTheme,
-) -> Result<(), String> {
-    let (w, h) = (1024u32, 640u32);
-    let bg_hex = if th.dark { 0x181825 } else { 0xe6e9ef };
-    let card_hex = if th.dark { 0x1e1e2e } else { 0xeff1f5 };
-    let border_hex = if th.dark { 0x45475a } else { 0xbcc0cc };
-    let text_hex = if th.dark { 0xcdd6f4 } else { 0x4c4f69 };
-    let muted_hex = if th.dark { 0xa6adc8 } else { 0x6c6f85 };
-    let mauve_hex = if th.dark { 0xcba6f7 } else { 0x8839ef };
-
-    let mut img = RgbaImage::from_pixel(w, h, hex_rgba(bg_hex, 255));
-    fill_rect(&mut img, 40, 40, 944, 560, hex_rgba(card_hex, 255));
-    stroke_rect(&mut img, 40, 40, 944, 560, 2, hex_rgba(border_hex, 255));
-    fill_rect(&mut img, 40, 40, 944, 5, hex_rgba(mauve_hex, 230));
-
-    let wk = wenkai();
-    let isb = inter_sb();
-    let ireg = inter_reg();
-
-    draw_text(
-        &mut img,
-        isb,
-        16.0,
-        84.0,
-        96.0,
-        "BOOK VOCABULARY ANALYSIS",
-        hex_rgba(mauve_hex, 255),
-    );
-    draw_text(
-        &mut img,
-        wk,
-        40.0,
-        84.0,
-        152.0,
-        title,
-        hex_rgba(text_hex, 255),
-    );
-    draw_text(
-        &mut img,
-        isb,
-        20.0,
-        84.0,
-        192.0,
-        &format!("Difficulty: {difficulty_label}"),
-        hex_rgba(muted_hex, 255),
-    );
-
-    // 4 KPI tiles
-    let kpis = [
-        ("KNOWN COVERAGE", format!("{known_pct:.1}%")),
-        ("TOTAL WORDS", crate::store::fmt_int(total_words)),
-        ("UNIQUE WORDS", crate::store::fmt_int(unique_words)),
-        ("WORDS FOR 98%", crate::store::fmt_int(words_98)),
-    ];
-    for (i, (lbl, val)) in kpis.iter().enumerate() {
-        let kx = 84 + i as i32 * 222;
-        let ky = 236;
-        fill_rect(&mut img, kx, ky, 204, 118, hex_rgba(bg_hex, 255));
-        stroke_rect(&mut img, kx, ky, 204, 118, 1, hex_rgba(border_hex, 180));
-        draw_text(
-            &mut img,
-            isb,
-            13.0,
-            kx as f32 + 18.0,
-            ky as f32 + 34.0,
-            lbl,
-            hex_rgba(muted_hex, 255),
-        );
-        draw_text(
-            &mut img,
-            isb,
-            32.0,
-            kx as f32 + 18.0,
-            ky as f32 + 86.0,
-            val,
-            hex_rgba(text_hex, 255),
-        );
-    }
-
-    // Stacked comprehension bar
-    draw_text(
-        &mut img,
-        isb,
-        15.0,
-        84.0,
-        412.0,
-        "COMPREHENSION BREAKDOWN",
-        hex_rgba(muted_hex, 255),
-    );
-    let bar_x = 84;
-    let bar_y = 430;
-    let bar_w = 856;
-    let bar_h = 30;
-    fill_rect(&mut img, bar_x, bar_y, bar_w, bar_h, hex_rgba(bg_hex, 255));
-    let sum: f32 = segments.iter().map(|(v, _)| *v).sum::<f32>().max(0.001);
-    let mut cx = bar_x as f32;
-    for &(v, rgb) in segments {
-        let seg_w = (v / sum) * bar_w as f32;
-        if seg_w >= 1.0 {
-            fill_rect(
-                &mut img,
-                cx.round() as i32,
-                bar_y,
-                seg_w.round() as i32,
-                bar_h,
-                hex_rgba(rgb, 255),
-            );
-            cx += seg_w;
-        }
-    }
-
-    draw_text(
-        &mut img,
-        ireg,
-        18.0,
-        84.0,
-        544.0,
-        &format!(
-            "Unique characters: {}  ·  Generated with 夜读",
-            crate::store::fmt_int(unique_chars)
-        ),
-        hex_rgba(muted_hex, 230),
-    );
-
     img.save(path).map_err(|e| format!("PNG save failed: {e}"))
 }
 

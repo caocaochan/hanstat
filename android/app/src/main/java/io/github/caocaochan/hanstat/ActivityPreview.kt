@@ -75,12 +75,40 @@ internal fun dailyGoalProgress(seconds: Int, chars: Int, goalMinutes: Int, goalC
     return maxOf(timeProg, charProg)
 }
 
-internal fun dailyGoalMet(record: DailyReading?, goalMinutes: Int, goalChars: Int = 0): Boolean {
+internal fun dailyGoalMet(
+    record: DailyReading?,
+    goalMinutes: Int,
+    goalChars: Int = 0,
+    goalListening: Boolean = false,
+): Boolean {
     if (record == null) return false
-    val timeMet = goalMinutes > 0 && record.seconds >= goalMinutes * 60
-    val charMet = goalChars > 0 && record.chars >= goalChars
+    val secs = if (goalListening) record.seconds + record.listenSeconds else record.seconds
+    val chars = if (goalListening) record.chars + record.listenChars else record.chars
+    val timeMet = goalMinutes > 0 && secs >= goalMinutes * 60
+    val charMet = goalChars > 0 && chars >= goalChars
     return timeMet || charMet
 }
+
+internal data class DailySpeedPoint(
+    val dayEpoch: Long,
+    val cpm: Int,
+    val seconds: Int,
+    val chars: Int,
+)
+
+/** Computes per-day reading speed (CPM) for days with at least 60 s of reading and > 0 characters. */
+internal fun computeDailySpeedPoints(
+    allTime: Map<Long, DailyReading>,
+    speedAudio: Boolean = false,
+): List<DailySpeedPoint> = allTime.entries
+    .sortedBy { it.key }
+    .mapNotNull { (dayEpoch, rec) ->
+        val secs = rec.seconds.toDouble() + if (speedAudio) rec.audioSeconds else 0.0
+        val chars = rec.chars + if (speedAudio) rec.audioChars else 0
+        if (secs < 60.0 || chars <= 0) return@mapNotNull null
+        val cpm = ((chars * 60.0) / secs).toInt().coerceAtLeast(1)
+        DailySpeedPoint(dayEpoch, cpm, secs.toInt(), chars)
+    }
 
 @Composable
 internal fun ActivityPreview(
@@ -90,6 +118,8 @@ internal fun ActivityPreview(
     onOpenBookById: ((String) -> Boolean)? = null,
     readBooks: List<ReadBookRecord> = emptyList(),
     charGoal: Int = 0,
+    goalListening: Boolean = false,
+    speedAudio: Boolean = false,
 ) {
     val p = LocalYedu.current
     val locale = LocalConfiguration.current.locales[0]
@@ -144,9 +174,17 @@ internal fun ActivityPreview(
     val minutesOf: (LocalDate) -> Int = { d -> totals[d.toEpochDay()]?.minutes ?: 0 }
     val charsOf: (LocalDate) -> Int = { d -> totals[d.toEpochDay()]?.chars ?: 0 }
     val metricValueOf: (LocalDate) -> Int = if (metric == ActivityChartMetric.Time) minutesOf else charsOf
-    val totalSeconds = days.sumOf { totals[it.toEpochDay()]?.seconds ?: 0 }
+    val totalSeconds = days.sumOf {
+        val r = totals[it.toEpochDay()]
+        if (r == null) 0 else if (goalListening) r.seconds + r.listenSeconds else r.seconds
+    }
+    val totalReadSeconds = days.sumOf { totals[it.toEpochDay()]?.seconds ?: 0 }
+    val totalListenSeconds = days.sumOf { totals[it.toEpochDay()]?.listenSeconds ?: 0 }
+    val totalReadChars = days.sumOf { totals[it.toEpochDay()]?.chars ?: 0 }
+    val totalListenChars = days.sumOf { totals[it.toEpochDay()]?.listenChars ?: 0 }
+    val totalAudioSeconds = days.sumOf { totals[it.toEpochDay()]?.audioSeconds ?: 0.0 }
     val total = totalSeconds / 60
-    val totalChars = days.sumOf { totals[it.toEpochDay()]?.chars ?: 0 }
+    val totalChars = if (goalListening) totalReadChars + totalListenChars else totalReadChars
     val numberFormat = NumberFormat.getIntegerInstance(locale)
     val timeLabel = when {
         totalSeconds in 1..59 -> "${totalSeconds} s"
@@ -194,24 +232,34 @@ internal fun ActivityPreview(
                 Metric("$periodSpeed/m", "Reading speed", Modifier.weight(1f))
             } else if (hasGoal) {
                 Metric(
-                    days.count { d -> !d.isAfter(today) && dailyGoalMet(totals[d.toEpochDay()], goal, charGoal) }.toString(),
+                    days.count { d -> !d.isAfter(today) && dailyGoalMet(totals[d.toEpochDay()], goal, charGoal, goalListening) }.toString(),
                     "Goal days",
                     Modifier.weight(1f),
                 )
             } else {
                 Metric(
-                    days.count { d -> !d.isAfter(today) && heatLevel(totals[d.toEpochDay()]) > 0 }.toString(),
+                    days.count { d -> !d.isAfter(today) && heatLevel(totals[d.toEpochDay()], goalListening) > 0 }.toString(),
                     "Reading days",
                     Modifier.weight(1f),
                 )
             }
+        }
+        if (totalListenSeconds > 0 || totalAudioSeconds >= 1.0) {
+            ListeningVsReadingCard(
+                readSeconds = totalReadSeconds,
+                readChars = totalReadChars,
+                listenSeconds = totalListenSeconds,
+                listenChars = totalListenChars,
+                audioFollowSeconds = totalAudioSeconds.toInt(),
+                numberFormat = numberFormat,
+            )
         }
         when (period) {
             ActivityPeriod.Day -> Unit
             ActivityPeriod.Week -> ActivityWeek(days, day, today, metricValueOf, metric == ActivityChartMetric.Characters, locale) { selectedDay = it.toEpochDay() }
             ActivityPeriod.Month -> ActivityMonth(days, day, today, metricValueOf, locale) { selectedDay = it.toEpochDay() }
             ActivityPeriod.Year -> {
-                ActivityYearHeatmap(days, today, goal, charGoal, { d -> totals[d.toEpochDay()] }, dateTitle) {
+                ActivityYearHeatmap(days, today, goal, charGoal, { d -> totals[d.toEpochDay()] }, dateTitle, goalListening) {
                     selectedDay = it.toEpochDay()
                     period = ActivityPeriod.Week
                 }
@@ -294,6 +342,10 @@ internal fun ActivityPreview(
             }
         }
         CharactersOverTime(allTime, readBooks, korean, today, locale, onOpenBookById)
+        val speedPoints = remember(allTime, speedAudio) { computeDailySpeedPoints(allTime, speedAudio) }
+        if (speedPoints.isNotEmpty()) {
+            ReadingSpeedOverTime(speedPoints, locale)
+        }
         val booksRead = remember(allTime) { aggregateBooksReadInReader(allTime) }
         if (booksRead.isNotEmpty()) {
             SectionHeading("Books read in the reader")
@@ -329,11 +381,134 @@ internal fun aggregateBooksReadInReader(allTime: Map<Long, DailyReading>): List<
         .sortedByDescending { it.seconds }
 }
 
+@Composable
+private fun ListeningVsReadingCard(
+    readSeconds: Int,
+    readChars: Int,
+    listenSeconds: Int,
+    listenChars: Int,
+    audioFollowSeconds: Int,
+    numberFormat: NumberFormat,
+) {
+    val p = LocalYedu.current
+    val combinedSecs = (readSeconds + listenSeconds).coerceAtLeast(1)
+    val readFrac = (readSeconds.toFloat() / combinedSecs).coerceIn(0f, 1f)
+    val listenFrac = (listenSeconds.toFloat() / combinedSecs).coerceIn(0f, 1f)
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(p.mantle)
+            .padding(14.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Text("Reading vs listening", style = MaterialTheme.typography.titleSmall)
+        Row(Modifier.fillMaxWidth().height(8.dp).clip(RoundedCornerShape(4.dp)).background(p.border.copy(alpha = 0.4f))) {
+            if (readFrac > 0f) Box(Modifier.weight(readFrac).height(8.dp).background(p.teal))
+            if (listenFrac > 0f) Box(Modifier.weight(listenFrac).height(8.dp).background(p.accent))
+        }
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            Column(Modifier.weight(1f)) {
+                Text("Reading", style = MaterialTheme.typography.labelSmall, color = p.tealText)
+                Text(
+                    "${formatReadingDuration(readSeconds)} · ${numberFormat.format(readChars)} ch",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = p.text,
+                )
+            }
+            Column(Modifier.weight(1f)) {
+                Text("Listening", style = MaterialTheme.typography.labelSmall, color = p.accentText)
+                val listenDetail = if (listenSeconds > 0) {
+                    "${formatReadingDuration(listenSeconds)} · ${numberFormat.format(listenChars)} ch"
+                } else {
+                    "${formatReadingDuration(audioFollowSeconds)} read-along"
+                }
+                Text(listenDetail, style = MaterialTheme.typography.bodySmall, color = p.text)
+            }
+        }
+    }
+}
+
+@Composable
+private fun ReadingSpeedOverTime(
+    points: List<DailySpeedPoint>,
+    locale: Locale,
+) {
+    val p = LocalYedu.current
+    val recent = remember(points) { points.takeLast(30) }
+    val avgCpm = remember(recent) {
+        val totalSecs = recent.sumOf { it.seconds.toLong() }.coerceAtLeast(1L)
+        val totalChars = recent.sumOf { it.chars.toLong() }
+        ((totalChars * 60.0) / totalSecs.toDouble()).toInt().coerceAtLeast(1)
+    }
+    val peakCpm = remember(recent) { recent.maxOf { it.cpm } }
+    val dateFmt = remember(locale) { DateTimeFormatter.ofPattern("d MMM", locale) }
+    val firstDate = dateFmt.format(LocalDate.ofEpochDay(recent.first().dayEpoch))
+    val lastDate = dateFmt.format(LocalDate.ofEpochDay(recent.last().dayEpoch))
+
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .background(p.mantle)
+            .padding(14.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+            Text("Reading speed over time", style = MaterialTheme.typography.titleSmall)
+            Text("Avg $avgCpm/m · Peak $peakCpm/m", style = MaterialTheme.typography.labelSmall, color = p.tealText)
+        }
+        val maxY = (peakCpm * 1.15f).coerceAtLeast(100f)
+        Canvas(
+            Modifier
+                .fillMaxWidth()
+                .height(92.dp)
+                .semantics { contentDescription = "Reading speed chart: average $avgCpm characters per minute, peak $peakCpm" },
+        ) {
+            val padY = 8.dp.toPx()
+            val usableH = (size.height - padY * 2f).coerceAtLeast(1f)
+            // Average horizontal reference line
+            val avgY = padY + usableH * (1f - (avgCpm / maxY).coerceIn(0f, 1f))
+            drawLine(
+                color = p.border,
+                start = Offset(0f, avgY),
+                end = Offset(size.width, avgY),
+                strokeWidth = 1.dp.toPx(),
+            )
+            if (recent.size == 1) {
+                val y = padY + usableH * (1f - (recent[0].cpm / maxY).coerceIn(0f, 1f))
+                drawCircle(p.teal, radius = 4.dp.toPx(), center = Offset(size.width / 2f, y))
+            } else {
+                val stepX = size.width / (recent.size - 1).coerceAtLeast(1)
+                var prev: Offset? = null
+                recent.forEachIndexed { idx, pt ->
+                    val x = idx * stepX
+                    val y = padY + usableH * (1f - (pt.cpm / maxY).coerceIn(0f, 1f))
+                    val cur = Offset(x, y)
+                    prev?.let { from ->
+                        drawLine(p.teal, from, cur, strokeWidth = 2.dp.toPx())
+                    }
+                    drawCircle(p.accent, radius = 2.6.dp.toPx(), center = cur)
+                    prev = cur
+                }
+            }
+        }
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+            Text(firstDate, style = MaterialTheme.typography.labelSmall, color = p.muted)
+            Text("${recent.size} timed day${if (recent.size == 1) "" else "s"}", style = MaterialTheme.typography.labelSmall, color = p.muted)
+            Text(lastDate, style = MaterialTheme.typography.labelSmall, color = p.muted)
+        }
+    }
+}
+
 /** Desktop's shade steps (`library_reading::day_level`): none, <15, <30, <60, 60+ min. */
-private fun heatLevel(record: DailyReading?): Int {
-    val minutes = (record?.seconds ?: 0) / 60
+internal fun heatLevel(record: DailyReading?, goalListening: Boolean = false): Int {
+    if (record == null) return 0
+    val secs = if (goalListening) record.seconds + record.listenSeconds else record.seconds
+    val chars = if (goalListening) record.chars + record.listenChars else record.chars
+    val minutes = secs / 60
     return when {
-        record == null || (minutes < 1 && record.chars == 0) -> 0
+        minutes < 1 && chars == 0 -> 0
         minutes < 15 -> 1
         minutes < 30 -> 2
         minutes < 60 -> 3
@@ -346,13 +521,14 @@ private fun heatLevel(record: DailyReading?): Int {
  * the desktop Home activity. Goal days get a ring. Tapping a day opens its week.
  */
 @Composable
-private fun ActivityYearHeatmap(
+internal fun ActivityYearHeatmap(
     days: List<LocalDate>,
     today: LocalDate,
     goal: Int,
     charGoal: Int,
     recordOf: (LocalDate) -> DailyReading?,
     dateTitle: DateTimeFormatter,
+    goalListening: Boolean = false,
     onDay: (LocalDate) -> Unit,
 ) {
     val p = LocalYedu.current
@@ -361,8 +537,8 @@ private fun ActivityYearHeatmap(
     val weeks = (lead + days.size + 6) / 7
     val shades = listOf(p.border.copy(alpha = .55f), p.teal.copy(alpha = .28f), p.teal.copy(alpha = .5f), p.teal.copy(alpha = .75f), p.teal)
     val hasGoal = goal > 0 || charGoal > 0
-    val goalDays = if (hasGoal) days.count { d -> !d.isAfter(today) && dailyGoalMet(recordOf(d), goal, charGoal) } else 0
-    val active = days.count { !it.isAfter(today) && heatLevel(recordOf(it)) > 0 }
+    val goalDays = if (hasGoal) days.count { d -> !d.isAfter(today) && dailyGoalMet(recordOf(d), goal, charGoal, goalListening) } else 0
+    val active = days.count { !it.isAfter(today) && heatLevel(recordOf(it), goalListening) > 0 }
     val heatmapSummary = if (hasGoal) "$active reading days · $goalDays goal days" else "$active reading days"
     val measurer = rememberTextMeasurer()
     val labelStyle = MaterialTheme.typography.labelSmall.copy(color = p.muted)
@@ -405,10 +581,10 @@ private fun ActivityYearHeatmap(
                 val record = recordOf(day)
                 val future = day.isAfter(today)
                 drawRoundRect(
-                    if (future) shades[0].copy(alpha = .2f) else shades[heatLevel(record)],
+                    if (future) shades[0].copy(alpha = .2f) else shades[heatLevel(record, goalListening)],
                     topLeft, Size(c, c), radius,
                 )
-                if (!future && dailyGoalMet(record, goal, charGoal)) {
+                if (!future && dailyGoalMet(record, goal, charGoal, goalListening)) {
                     drawRoundRect(p.accent, topLeft, Size(c, c), radius, style = Stroke(width = 1.2.dp.toPx()))
                 }
                 if (day == today) {

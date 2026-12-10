@@ -34,6 +34,7 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -104,15 +105,35 @@ internal fun ShelfToolsPreview(
     largeShelf: Boolean,
     loadingSamples: Boolean,
     onLargeShelf: (Boolean) -> Unit,
+    onAutoDetectSeries: (suspend () -> Int)? = null,
     onOpen: (LibraryTool) -> Unit,
 ) {
     val p = LocalYedu.current
+    val scope = rememberCoroutineScope()
+    var seriesStatus by rememberSaveable { mutableStateOf<String?>(null) }
     var newColumnName by rememberSaveable { mutableStateOf("") }
     var newColumnType by rememberSaveable { mutableStateOf(CustomColumnType.Text) }
     PreviewPanel {
         ActionRow("Reading path", "Plan books and vocabulary study", Glyph.Open) { onOpen(LibraryTool.Path) }
         ActionRow("Catalogues", "DuChinese, Slow Chinese and 두루책방", Glyph.Search) { onOpen(LibraryTool.Catalogues) }
         ActionRow("Book audio", "Import or export .hbook packages and offline audio", Glyph.Play) { onOpen(LibraryTool.Audio) }
+        if (onAutoDetectSeries != null && hasImportedBooks) {
+            ActionRow(
+                "Auto-detect series & volumes",
+                "Fill series and volume numbers from book titles",
+                Glyph.Books,
+            ) {
+                scope.launch {
+                    val count = onAutoDetectSeries()
+                    seriesStatus = if (count > 0) {
+                        "Detected series for $count book${if (count == 1) "" else "s"}."
+                    } else {
+                        "No new series titles detected."
+                    }
+                }
+            }
+            seriesStatus?.let { OperationStatus(it, failed = false) }
+        }
         if (BuildConfig.SAMPLE_BOOKS && hasImportedBooks) {
             AnalysisCheckRow(
                 "Show sample books",
@@ -222,6 +243,12 @@ internal fun CollectionPreview(
     val analyzing = offlineLibrary.analysisProgress
     var showTopUnknown by rememberSaveable(group) { mutableStateOf(false) }
     var showAllLengths by rememberSaveable(group) { mutableStateOf(false) }
+    val readBooksInLang = remember(offlineLibrary.vocabulary.readBooks, isKorean) {
+        offlineLibrary.vocabulary.readBooks
+            .filter { it.korean == isKorean }
+            .sortedByDescending { it.finished ?: it.started ?: (it.markedAt / 86_400_000L) }
+    }
+    val booksById = remember(books) { books.associateBy { it.id } }
 
     LazyColumn(
         contentPadding = PaddingValues(22.dp),
@@ -274,7 +301,7 @@ internal fun CollectionPreview(
                     }
                 }
                 if (onActivity != null) ActionRow("Reading activity", glyph = Glyph.Today, onClick = onActivity)
-                CollectionImageExport(group, selected, report)
+                CollectionImageExport(group, selected, report, offlineLibrary.shelfSummaries)
             }
         }
         val wide = stats?.widespread
@@ -368,6 +395,54 @@ internal fun CollectionPreview(
                 }
             }
         }
+        if (readBooksInLang.isNotEmpty()) {
+            val totalReadChars = readBooksInLang.sumOf { rb ->
+                rb.han.takeIf { it > 0L } ?: offlineLibrary.shelfSummaries[rb.bookId]?.totalCharacters?.toLong() ?: 0L
+            }
+            val learnedUnique = offlineLibrary.vocabulary.learnedWords(isKorean).toSet().size
+            item(key = "booksread/head") {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    SectionHeading("Books read")
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Metric(formatCount(readBooksInLang.size), "Finished", Modifier.weight(1f), p.tealText)
+                        if (totalReadChars > 0L) {
+                            Metric(formatCompactCount(totalReadChars), "Characters", Modifier.weight(1f))
+                        }
+                        if (learnedUnique > 0) {
+                            Metric(formatCount(learnedUnique), "Words learned", Modifier.weight(1f))
+                        }
+                    }
+                }
+            }
+            items(readBooksInLang, key = { "read/${it.bookId}" }) { rb ->
+                val shelfBook = booksById[rb.bookId]
+                val fmt = remember { java.time.format.DateTimeFormatter.ofPattern("d MMM yyyy") }
+                val dateStr = when {
+                    rb.started != null && rb.finished != null && rb.started != rb.finished ->
+                        "${fmt.format(java.time.LocalDate.ofEpochDay(rb.started))} – ${fmt.format(java.time.LocalDate.ofEpochDay(rb.finished))}"
+                    rb.finished != null -> fmt.format(java.time.LocalDate.ofEpochDay(rb.finished))
+                    rb.started != null -> fmt.format(java.time.LocalDate.ofEpochDay(rb.started))
+                    else -> null
+                }
+                val chars = rb.han.takeIf { it > 0L } ?: offlineLibrary.shelfSummaries[rb.bookId]?.totalCharacters?.toLong() ?: 0L
+                val detail = listOfNotNull(
+                    dateStr,
+                    chars.takeIf { it > 0L }?.let { "${formatCompactCount(it)} ch" },
+                    when {
+                        rb.noWords -> "No words added"
+                        rb.words.isNotEmpty() -> "${formatCount(rb.words.size)} words"
+                        else -> null
+                    },
+                ).joinToString(" · ").ifBlank { "Marked as read" }
+                ActionRow(
+                    title = rb.title,
+                    detail = detail,
+                    glyph = Glyph.Check,
+                    showChevron = shelfBook != null,
+                    onClick = shelfBook?.let { b -> { onOpenBook(b) } },
+                )
+            }
+        }
         item { SectionHeading("In progress") }
         if (reading.isEmpty()) item { Text("No books in progress", color = p.muted) }
         items(reading, key = { it.id }) { book ->
@@ -438,37 +513,40 @@ internal fun ReadingPathPreview(
     var group by rememberSaveable {
         mutableStateOf(if (!hasChineseImported && hasKoreanImported) "Korean" else "Chinese")
     }
-    var mode by rememberSaveable { mutableStateOf("Learn while reading") }
-    var target by rememberSaveable { mutableStateOf("95%") }
-    var minMeetings by rememberSaveable { mutableIntStateOf(offlineLibrary.shelfPrefs.readMinCount) }
-    var retention by rememberSaveable { mutableIntStateOf(offlineLibrary.shelfPrefs.readPercent) }
+    var showAdvanced by rememberSaveable { mutableStateOf(false) }
     var expandedBook by rememberSaveable { mutableStateOf<String?>(null) }
     var pendingExportBook by rememberSaveable { mutableStateOf<String?>(null) }
     var exportStatus by rememberSaveable { mutableStateOf<String?>(null) }
     var exportFailed by rememberSaveable { mutableStateOf(false) }
 
+    val plan = offlineLibrary.readingPathPlan
     val isKorean = group == "Korean"
-    val studyFirst = mode == "Study before each book"
-    val targetFloat = target.removeSuffix("%").toFloatOrNull() ?: 95f
-    val unreadImported = remember(offlineLibrary.books, isKorean) {
+    val studyFirst = plan.studyBeforeBook
+    val excludedIds = plan.excluded(isKorean)
+    val manualOrder = plan.manualOrder(isKorean)
+    val targetLabel = if (plan.useFixedWords) "${plan.fixedWordsCount} words" else "${plan.targetPercent.roundToInt()}%"
+    val allUnreadInLang = remember(offlineLibrary.books, isKorean) {
         offlineLibrary.books.filter { (it.language == BookLanguage.Korean) == isKorean && !it.read }
+    }
+    val unreadImported = remember(allUnreadInLang, excludedIds) {
+        allUnreadInLang.filter { it.id !in excludedIds }
+    }
+    val excludedBooks = remember(allUnreadInLang, excludedIds) {
+        allUnreadInLang.filter { it.id in excludedIds }
     }
     val booksById = remember(books) { books.associateBy { it.id } }
     val vocabVersion = offlineLibrary.vocabVersion
     val analyzing = offlineLibrary.analysisProgress
 
     val realPath by produceState<ReadingPathResult?>(
-        null, unreadImported, isKorean, studyFirst, targetFloat, minMeetings, retention, vocabVersion,
+        null, unreadImported, isKorean, plan, vocabVersion,
     ) {
         value = if (unreadImported.isEmpty()) {
             null
         } else {
             offlineLibrary.computeReadingPathFor(
                 korean = isKorean,
-                studyBeforeBook = studyFirst,
-                targetPercent = targetFloat,
-                minCount = minMeetings,
-                readPercent = retention,
+                plan = plan,
             )
         }
     }
@@ -482,7 +560,7 @@ internal fun ReadingPathPreview(
         scope.launch {
             val result = withContext(Dispatchers.IO) {
                 runCatching {
-                    val tsv = offlineLibrary.exportReadingPathStudyTsv(isKorean, bookId, targetFloat)
+                    val tsv = offlineLibrary.exportReadingPathStudyTsv(isKorean, bookId, plan)
                     context.contentResolver.openOutputStream(uri)?.use { out ->
                         out.write(tsv.toByteArray(Charsets.UTF_8))
                     } ?: throw IOException("Could not write to the selected file.")
@@ -502,10 +580,19 @@ internal fun ReadingPathPreview(
         }
     }
 
-    val fallbackOrdered = remember(books, isKorean, studyFirst, current?.id, unreadImported) {
-        if (unreadImported.isNotEmpty()) emptyList()
+    val fallbackOrdered = remember(books, isKorean, studyFirst, current?.id, allUnreadInLang) {
+        if (allUnreadInLang.isNotEmpty()) emptyList()
         else books.filter { (it.language == BookLanguage.Korean) == isKorean && it.progress < 100 }
             .sortedWith(compareByDescending<LibraryBook> { !studyFirst && it.id == current?.id }.thenByDescending { it.coverageValue() })
+    }
+
+    fun moveStepInManualOrder(currentIds: List<String>, index: Int, delta: Int) {
+        val target = index + delta
+        if (target !in currentIds.indices) return
+        val next = currentIds.toMutableList()
+        val item = next.removeAt(index)
+        next.add(target, item)
+        offlineLibrary.updateReadingPathPlan { it.withManualOrder(isKorean, next) }
     }
 
     LazyColumn(contentPadding = PaddingValues(22.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -515,20 +602,172 @@ internal fun ReadingPathPreview(
                     group = it
                     expandedBook = null
                 }
-                AnalysisChoices("Plan", listOf("Learn while reading", "Study before each book"), mode) {
-                    mode = it
+                AnalysisChoices(
+                    "Plan",
+                    listOf("Learn while reading", "Study before each book"),
+                    if (studyFirst) "Study before each book" else "Learn while reading",
+                ) { chosen ->
+                    offlineLibrary.updateReadingPathPlan { it.copy(studyBeforeBook = chosen == "Study before each book") }
                     expandedBook = null
                 }
                 if (studyFirst) {
-                    AnalysisChoices("Target coverage", listOf("90%", "95%", "98%"), target) { target = it }
-                } else if (unreadImported.isNotEmpty()) {
-                    AnalysisChoices("Learn words met at least", listOf("5×", "10×", "15×", "20×"), "${minMeetings}×") {
-                        minMeetings = it.removeSuffix("×").toIntOrNull() ?: 10
+                    AnalysisChoices(
+                        "Study goal",
+                        listOf("Target coverage %", "Fixed words / book"),
+                        if (plan.useFixedWords) "Fixed words / book" else "Target coverage %",
+                    ) { chosen ->
+                        offlineLibrary.updateReadingPathPlan { it.copy(useFixedWords = chosen == "Fixed words / book") }
                     }
-                    AnalysisChoices("Share retained per book", listOf("80%", "90%", "100%"), "$retention%") {
-                        retention = it.removeSuffix("%").toIntOrNull() ?: 90
+                    if (plan.useFixedWords) {
+                        var fixedDraft by remember(plan.fixedWordsCount) { mutableFloatStateOf(plan.fixedWordsCount.toFloat()) }
+                        NumericSliderHeader(
+                            label = "Words to study per book",
+                            displayValue = "${fixedDraft.roundToInt()} words",
+                            initialInput = "${fixedDraft.roundToInt()}",
+                            rangeHint = "10–5000 words",
+                            min = 10f,
+                            max = 5000f,
+                            step = 10f,
+                            allowDecimal = false,
+                            onCommit = { v ->
+                                fixedDraft = v
+                                offlineLibrary.updateReadingPathPlan { it.copy(fixedWordsCount = v.roundToInt().coerceIn(10, 5000)) }
+                            },
+                        )
+                        Slider(
+                            value = fixedDraft.coerceIn(50f, 1000f),
+                            onValueChange = { fixedDraft = (kotlin.math.round(it / 25f) * 25f).coerceIn(50f, 1000f) },
+                            onValueChangeFinished = {
+                                offlineLibrary.updateReadingPathPlan { it.copy(fixedWordsCount = fixedDraft.roundToInt().coerceIn(10, 5000)) }
+                            },
+                            valueRange = 50f..1000f,
+                        )
+                    } else {
+                        var targetDraft by remember(plan.targetPercent) { mutableFloatStateOf(plan.targetPercent) }
+                        NumericSliderHeader(
+                            label = "Target coverage",
+                            displayValue = "${targetDraft.roundToInt()}%",
+                            initialInput = "${targetDraft.roundToInt()}",
+                            rangeHint = "50–100%",
+                            min = 50f,
+                            max = 100f,
+                            step = 1f,
+                            allowDecimal = false,
+                            onCommit = { v ->
+                                targetDraft = v
+                                offlineLibrary.updateReadingPathPlan { it.copy(targetPercent = v.coerceIn(50f, 100f)) }
+                            },
+                        )
+                        Slider(
+                            value = targetDraft.coerceIn(50f, 100f),
+                            onValueChange = { targetDraft = kotlin.math.round(it).coerceIn(50f, 100f) },
+                            onValueChangeFinished = {
+                                offlineLibrary.updateReadingPathPlan { it.copy(targetPercent = targetDraft.coerceIn(50f, 100f)) }
+                            },
+                            valueRange = 50f..100f,
+                        )
+                    }
+                } else if (allUnreadInLang.isNotEmpty()) {
+                    AnalysisChoices("Learn words met at least", listOf("5×", "10×", "15×", "20×"), "${plan.minMeetings}×") { chosen ->
+                        val v = chosen.removeSuffix("×").toIntOrNull() ?: 10
+                        offlineLibrary.updateReadingPathPlan { it.copy(minMeetings = v) }
+                    }
+                    var retDraft by remember(plan.retentionPercent) { mutableFloatStateOf(plan.retentionPercent.toFloat()) }
+                    NumericSliderHeader(
+                        label = "Share retained per book",
+                        displayValue = "${retDraft.roundToInt()}%",
+                        initialInput = "${retDraft.roundToInt()}",
+                        rangeHint = "10–100%",
+                        min = 10f,
+                        max = 100f,
+                        step = 5f,
+                        allowDecimal = false,
+                        onCommit = { v ->
+                            retDraft = v
+                            offlineLibrary.updateReadingPathPlan { it.copy(retentionPercent = v.roundToInt().coerceIn(10, 100)) }
+                        },
+                    )
+                    Slider(
+                        value = retDraft.coerceIn(10f, 100f),
+                        onValueChange = { retDraft = (kotlin.math.round(it / 5f) * 5f).coerceIn(10f, 100f) },
+                        onValueChangeFinished = {
+                            offlineLibrary.updateReadingPathPlan { it.copy(retentionPercent = retDraft.roundToInt().coerceIn(10, 100)) }
+                        },
+                        valueRange = 10f..100f,
+                    )
+                }
+
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    TextButton(onClick = { showAdvanced = !showAdvanced }) {
+                        Text(if (showAdvanced) "Hide path options" else "Optimisation & series options")
+                    }
+                    if (manualOrder.isNotEmpty()) {
+                        TextButton(onClick = {
+                            offlineLibrary.updateReadingPathPlan { it.withManualOrder(isKorean, emptyList()) }
+                        }) { Text("Auto order") }
                     }
                 }
+
+                if (showAdvanced) {
+                    Column(
+                        Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(p.mantle)
+                            .border(1.dp, p.border.copy(alpha = 0.6f), RoundedCornerShape(14.dp))
+                            .padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        AnalysisChoices(
+                            "Optimise",
+                            listOf("Peak (smoothest step)", "Total (fewest words/lookups)"),
+                            if (plan.optimizeTotal) "Total (fewest words/lookups)" else "Peak (smoothest step)",
+                        ) { chosen ->
+                            offlineLibrary.updateReadingPathPlan { it.copy(optimizeTotal = chosen.startsWith("Total")) }
+                        }
+                        AnalysisCheckRow(
+                            "Keep series in volume order",
+                            "Unlock Volume 2 only after Volume 1",
+                            plan.keepSeries,
+                        ) { keep -> offlineLibrary.updateReadingPathPlan { it.copy(keepSeries = keep) } }
+                        if (studyFirst) {
+                            AnalysisCheckRow(
+                                "Count incidental learning while reading",
+                                "Words met ${plan.minMeetings}×+ in a book carry into later books",
+                                plan.incidentalLearning,
+                            ) { inc -> offlineLibrary.updateReadingPathPlan { it.copy(incidentalLearning = inc) } }
+                            var laDraft by remember(plan.lookahead) { mutableFloatStateOf(plan.lookahead * 100f) }
+                            NumericSliderHeader(
+                                label = "Future-book lookahead",
+                                displayValue = "${laDraft.roundToInt()}%",
+                                initialInput = "${laDraft.roundToInt()}",
+                                rangeHint = "0–100%",
+                                min = 0f,
+                                max = 100f,
+                                step = 5f,
+                                allowDecimal = false,
+                                small = true,
+                                onCommit = { v ->
+                                    laDraft = v
+                                    offlineLibrary.updateReadingPathPlan { it.copy(lookahead = (v / 100f).coerceIn(0f, 1f)) }
+                                },
+                            )
+                            Slider(
+                                value = laDraft.coerceIn(0f, 100f),
+                                onValueChange = { laDraft = (kotlin.math.round(it / 5f) * 5f).coerceIn(0f, 100f) },
+                                onValueChangeFinished = {
+                                    offlineLibrary.updateReadingPathPlan { it.copy(lookahead = (laDraft / 100f).coerceIn(0f, 1f)) }
+                                },
+                                valueRange = 0f..100f,
+                            )
+                        }
+                    }
+                }
+
                 if (analyzing != null) {
                     Text(analyzing, color = p.muted, style = MaterialTheme.typography.bodySmall)
                     LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
@@ -537,17 +776,20 @@ internal fun ReadingPathPreview(
             }
         }
 
-        if (unreadImported.isNotEmpty()) {
+        if (allUnreadInLang.isNotEmpty()) {
             val path = realPath
-            if (path == null) {
+            if (unreadImported.isEmpty()) {
+                item { Text("All unread books in this language are excluded below.", color = p.muted) }
+            } else if (path == null) {
                 item { Text("Computing reading path…", color = p.muted) }
             } else {
+                val orderedIds = path.steps.map { it.bookId }
                 item {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                         Metric(path.steps.size.toString(), "Unread books", Modifier.weight(1f))
                         if (studyFirst) {
                             Metric(formatCount(path.totalWordsToStudy.toInt()), "Words to study", Modifier.weight(1f), p.accentText)
-                            Metric(target, "Target", Modifier.weight(1f), p.tealText)
+                            Metric(targetLabel, "Goal", Modifier.weight(1f), p.tealText)
                         } else {
                             Metric("${path.minStepCoverage.roundToInt()}%", "Lowest start", Modifier.weight(1f), p.accentText)
                             Metric("+${formatCount(path.totalWordsTaught.toInt())}", "Words taught", Modifier.weight(1f), p.tealText)
@@ -562,6 +804,7 @@ internal fun ReadingPathPreview(
                         val a = step.afterCoveragePercent.roundToInt()
                         listOfNotNull(
                             "$prefix · $b% → $a% · Study ${formatCount(step.wordsToStudy.toInt())} words",
+                            if (step.wordsTaught > 0u) "+${formatCount(step.wordsTaught.toInt())} learned" else null,
                             series[book.id],
                         ).joinToString(" · ")
                     } else {
@@ -572,12 +815,33 @@ internal fun ReadingPathPreview(
                             series[book.id],
                         ).joinToString(" · ")
                     }
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        ActionRow(book.title, detail, Glyph.Books) {
-                            if (studyFirst) {
-                                expandedBook = if (expandedBook == book.id) null else book.id
-                            } else {
-                                onOpenBook(book)
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                            Column(Modifier.weight(1f)) {
+                                ActionRow(book.title, detail, Glyph.Books) {
+                                    if (studyFirst) {
+                                        expandedBook = if (expandedBook == book.id) null else book.id
+                                    } else {
+                                        onOpenBook(book)
+                                    }
+                                }
+                            }
+                            if (path.steps.size > 1) {
+                                TextButton(
+                                    enabled = index > 0,
+                                    onClick = { moveStepInManualOrder(orderedIds, index, -1) },
+                                    contentPadding = PaddingValues(horizontal = 4.dp, vertical = 4.dp),
+                                ) { Text("↑") }
+                                TextButton(
+                                    enabled = index < path.steps.lastIndex,
+                                    onClick = { moveStepInManualOrder(orderedIds, index, 1) },
+                                    contentPadding = PaddingValues(horizontal = 4.dp, vertical = 4.dp),
+                                ) { Text("↓") }
+                            }
+                            GlyphButton(Glyph.Close, "Exclude ${book.title} from path") {
+                                offlineLibrary.updateReadingPathPlan {
+                                    it.withExcluded(isKorean, it.excluded(isKorean) + book.id)
+                                }
                             }
                         }
                         if (studyFirst && expandedBook == book.id) {
@@ -591,10 +855,10 @@ internal fun ReadingPathPreview(
                                 verticalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
                                 if (step.wordsToStudy == 0u) {
-                                    Text("Already at or above $target coverage!", color = p.tealText)
+                                    Text("Already at or above $targetLabel coverage!", color = p.tealText)
                                 } else {
                                     Text(
-                                        "Top words to study before reading (${formatCount(step.wordsToStudy.toInt())} needed for $target)",
+                                        "Top words to study before reading (${formatCount(step.wordsToStudy.toInt())} for $targetLabel)",
                                         style = MaterialTheme.typography.titleSmall,
                                     )
                                     step.studyWords.take(15).forEach { w ->
@@ -624,7 +888,8 @@ internal fun ReadingPathPreview(
                                             exportStatus = null
                                             pendingExportBook = book.id
                                             try {
-                                                exportLauncher.launch("${book.title.take(32).ifBlank { "book" }}-path-$target.tsv")
+                                                val safeGoal = targetLabel.replace(" ", "")
+                                                exportLauncher.launch("${book.title.take(32).ifBlank { "book" }}-path-$safeGoal.tsv")
                                             } catch (_: ActivityNotFoundException) {
                                                 pendingExportBook = null
                                                 exportFailed = true
@@ -642,6 +907,38 @@ internal fun ReadingPathPreview(
                     }
                 }
             }
+            if (excludedBooks.isNotEmpty()) {
+                item(key = "excluded-header") {
+                    Row(
+                        Modifier.fillMaxWidth().padding(top = 8.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text("Excluded from path (${excludedBooks.size})", style = MaterialTheme.typography.titleSmall, color = p.muted)
+                        TextButton(onClick = {
+                            offlineLibrary.updateReadingPathPlan { it.withExcluded(isKorean, emptySet()) }
+                        }) { Text("Restore all") }
+                    }
+                }
+                items(excludedBooks, key = { "excl-${it.id}" }) { exBook ->
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(p.mantle)
+                            .border(1.dp, p.border.copy(alpha = 0.5f), RoundedCornerShape(12.dp))
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(exBook.title, Modifier.weight(1f), color = p.muted)
+                        TextButton(onClick = {
+                            offlineLibrary.updateReadingPathPlan {
+                                it.withExcluded(isKorean, it.excluded(isKorean) - exBook.id)
+                            }
+                        }) { Text("Include") }
+                    }
+                }
+            }
         } else {
             if (fallbackOrdered.isEmpty()) item { Text("No unread books in this language", color = p.muted) }
             items(fallbackOrdered, key = { it.id }) { book ->
@@ -650,12 +947,12 @@ internal fun ReadingPathPreview(
                         if (studyFirst) expandedBook = book.id else onOpenBook(book)
                     }
                     if (studyFirst && expandedBook == book.id) {
-                        val upcoming = remember(book, known, target) {
+                        val upcoming = remember(book, known, plan.targetPercent) {
                             PreviewWords.filter {
                                 it.language == book.language && it.id !in known && book.chapters.any { section ->
                                     section.paragraphs.any { paragraph -> paragraph.contains(it.term) }
                                 }
-                            }.take(if (target == "90%") 2 else if (target == "95%") 4 else 6)
+                            }.take(if (plan.targetPercent <= 90f) 2 else if (plan.targetPercent <= 95f) 4 else 6)
                         }
                         Text("Sample study list", style = MaterialTheme.typography.titleSmall)
                         if (upcoming.isEmpty()) Text("No unmarked sample terms", color = p.muted)

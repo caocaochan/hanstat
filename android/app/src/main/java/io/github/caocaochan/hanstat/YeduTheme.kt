@@ -60,7 +60,7 @@ internal data class YeduPalette(
 }
 
 // Color tokens from https://catppuccin.com/palette/. Contrast comes from role choices.
-private val Mocha = YeduPalette(
+internal val Mocha = YeduPalette(
     true, Color(0xFF1E1E2E), Color(0xFF181825), Color(0xFF11111B),
     Color(0xFF313244), Color(0xFF45475A), Color(0xFFCDD6F4), Color(0xFFBAC2DE),
     Color(0xFF89B4FA), Color(0xFF11111B), Color(0xFF94E2D5), Color(0xFFCBA6F7),

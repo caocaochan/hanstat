@@ -7,9 +7,9 @@
 use gpui::{App, Div, Hsla, SharedString, div, prelude::*};
 use std::borrow::Cow;
 
-static INTER_REGULAR: &[u8] = include_bytes!("../../assets/fonts/Inter-Regular.ttf");
-static INTER_SEMIBOLD: &[u8] = include_bytes!("../../assets/fonts/Inter-SemiBold.ttf");
-static LXGW_WENKAI: &[u8] = include_bytes!("../../assets/fonts/LXGWWenKai-Medium.ttf");
+pub(crate) static INTER_REGULAR: &[u8] = include_bytes!("../../assets/fonts/Inter-Regular.ttf");
+pub(crate) static INTER_SEMIBOLD: &[u8] = include_bytes!("../../assets/fonts/Inter-SemiBold.ttf");
+pub(crate) static LXGW_WENKAI: &[u8] = include_bytes!("../../assets/fonts/LXGWWenKai-Medium.ttf");
 static PHOSPHOR_REGULAR: &[u8] = include_bytes!("../../assets/fonts/Phosphor.ttf");
 static PHOSPHOR_FILL: &[u8] = include_bytes!("../../assets/fonts/Phosphor-Fill.ttf");
 

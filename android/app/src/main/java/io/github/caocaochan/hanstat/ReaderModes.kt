@@ -174,6 +174,11 @@ internal fun ReadAloudPreview(
 @Composable
 internal fun LiveReadAloudSheet(
     state: ReadAloudState,
+    tapToJump: Boolean = false,
+    onTapToJump: ((Boolean) -> Unit)? = null,
+    voiceProfiles: List<io.github.caocaochan.hanstat.readerbridge.AudioProfileSummary> = emptyList(),
+    selectedProfileId: String? = null,
+    onSelectProfile: ((String?) -> Unit)? = null,
     onSpeed: (Float) -> Unit,
     onPlayPause: () -> Unit,
     onPrevious: () -> Unit,
@@ -198,6 +203,32 @@ internal fun LiveReadAloudSheet(
                 onClick = { onSpeed(rate) },
                 label = { Text("${rate.toString().removeSuffix(".0")}×") },
             )
+        }
+    }
+    if (onTapToJump != null) {
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FilterChip(
+                selected = tapToJump,
+                onClick = { onTapToJump(!tapToJump) },
+                label = { Text(if (tapToJump) "Tap text to jump: On" else "Tap text to jump") },
+            )
+        }
+    }
+    if (voiceProfiles.size > 1 && onSelectProfile != null) {
+        Text("Imported / cached book voices", style = MaterialTheme.typography.labelMedium, color = p.muted)
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FilterChip(
+                selected = selectedProfileId == null,
+                onClick = { onSelectProfile(null) },
+                label = { Text("Auto") },
+            )
+            voiceProfiles.forEach { profile ->
+                FilterChip(
+                    selected = selectedProfileId == profile.profileId,
+                    onClick = { onSelectProfile(profile.profileId) },
+                    label = { Text("${profile.label} (${profile.cachedClips})") },
+                )
+            }
         }
     }
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {

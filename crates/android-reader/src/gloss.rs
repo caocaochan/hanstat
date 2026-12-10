@@ -56,6 +56,8 @@ pub struct GlossSpan {
     pub pill_color: Option<u32>,
     /// Spans with the same non-zero id share one pill.
     pub pill_id: u32,
+    /// Cross-reference lookup target for internal Yomitan `?query=...` links.
+    pub link: Option<String>,
 }
 
 /// One drawn line.
@@ -508,6 +510,7 @@ struct Walker<'s> {
     summary: u32,
     open: bool,
     text_len: usize,
+    current_link: Option<String>,
 }
 
 impl Walker<'_> {
@@ -535,6 +538,7 @@ impl Walker<'_> {
                 pill: look.pill,
                 pill_color: look.pill_color,
                 pill_id: look.pill_id,
+                link: self.current_link.clone(),
             };
             match self.cur.last_mut() {
                 Some(last) if same_look(last, &span) => last.text.push_str(part),
@@ -619,7 +623,12 @@ impl Walker<'_> {
             list_none = d.list_none.or(list_none);
             look = self.paint_look(look, d, tag, display);
         }
-        if tag == "a" && o.contains_key("href") {
+        if tag == "a"
+            && o.get("href")
+                .and_then(Value::as_str)
+                .and_then(parse_yomitan_query_href)
+                .is_some()
+        {
             look.tone = GlossTone::Link;
             look.color = None;
             look.muted = false;
@@ -788,6 +797,14 @@ impl Walker<'_> {
                     | "blockquote"
             ),
         };
+        let saved_link = if tag == "a" {
+            o.get("href")
+                .and_then(Value::as_str)
+                .and_then(parse_yomitan_query_href)
+                .map(|query| self.current_link.replace(query))
+        } else {
+            None
+        };
         match tag {
             "ul" | "ol" => {
                 self.flush();
@@ -859,6 +876,9 @@ impl Walker<'_> {
             }
             _ => self.inner(content, &attrs, look),
         }
+        if let Some(prev) = saved_link {
+            self.current_link = prev;
+        }
     }
 
     /// `::before`, the content, `::after`.
@@ -898,6 +918,63 @@ fn same_look(a: &GlossSpan, b: &GlossSpan) -> bool {
         && a.pill == b.pill
         && a.pill_color == b.pill_color
         && a.pill_id == b.pill_id
+        && a.link == b.link
+}
+
+/// Extract the percent-decoded `query` term from a Yomitan internal link such as
+/// `?query=%E8%AF%B4&wildcards=off`. External URLs return `None`.
+fn parse_yomitan_query_href(href: &str) -> Option<String> {
+    let qs = href.trim().strip_prefix('?')?;
+    for pair in qs.split('&') {
+        let Some((k, v)) = pair.split_once('=') else {
+            continue;
+        };
+        if k == "query" {
+            let decoded = percent_decode_query(v);
+            let trimmed = decoded.trim();
+            if !trimmed.is_empty() && trimmed.chars().count() <= 64 {
+                return Some(trimmed.to_string());
+            }
+        }
+    }
+    None
+}
+
+fn percent_decode_query(raw: &str) -> String {
+    let bytes = raw.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'+' => {
+                out.push(b' ');
+                i += 1;
+            }
+            b'%' if i + 2 < bytes.len() => {
+                if let (Some(hi), Some(lo)) = (hex_val(bytes[i + 1]), hex_val(bytes[i + 2])) {
+                    out.push((hi << 4) | lo);
+                    i += 3;
+                } else {
+                    out.push(b'%');
+                    i += 1;
+                }
+            }
+            b => {
+                out.push(b);
+                i += 1;
+            }
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn hex_val(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    }
 }
 
 fn squeeze(s: &str) -> String {
@@ -1264,6 +1341,24 @@ mod tests {
             (one.len(), one[0].marker.as_str(), one[0].depth),
             (1, "", 0)
         );
+    }
+
+    #[test]
+    fn glossary_cross_reference_links_extract_query_only() {
+        let j = r#"[{"type":"structured-content","content":["see ",
+            {"tag":"a","href":"?query=%E8%AF%B4&wildcards=off","content":"说"},
+            " or ",
+            {"tag":"a","href":"https://example.org","content":"site"}]}]"#;
+        let lines = gloss_lines(j.as_bytes(), None);
+        assert_eq!(lines.len(), 1);
+        let spans = &lines[0].spans;
+        assert_eq!(spans.len(), 3);
+        assert_eq!(spans[0].link, None);
+        assert_eq!(spans[1].text, "说");
+        assert_eq!(spans[1].tone, GlossTone::Link);
+        assert_eq!(spans[1].link.as_deref(), Some("说"));
+        assert_eq!(spans[2].link, None);
+        assert_eq!(spans[2].tone, GlossTone::Plain);
     }
 
     #[test]

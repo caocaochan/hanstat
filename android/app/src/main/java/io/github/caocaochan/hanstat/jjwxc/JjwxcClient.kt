@@ -388,8 +388,18 @@ private fun decodeEntities(s: String): String = s
  */
 internal class JjwxcNovelStore(context: Context) {
     private val root = File(context.filesDir, "jjwxc/novels")
+    private val prefs = context.applicationContext.getSharedPreferences("jjwxc_prefs", Context.MODE_PRIVATE)
 
     fun dir(id: String) = File(root, id)
+
+    fun lastIncludeNotes(): Boolean = prefs.getBoolean("last_include_notes", false)
+
+    fun saveLastIncludeNotes(include: Boolean) {
+        prefs.edit().putBoolean("last_include_notes", include).apply()
+    }
+
+    fun stateModifiedMillis(id: String): Long =
+        runCatching { File(dir(id), "state.json").lastModified() }.getOrDefault(0L)
 
     fun chapter(id: String, number: Int): List<String>? = runCatching {
         val arr = JSONArray(File(dir(id), "ch_$number.json").readText())

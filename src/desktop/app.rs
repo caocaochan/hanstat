@@ -22,7 +22,9 @@ use crate::mascot::{
     load_custom_lines, play_goal_met_chime,
 };
 use crate::motion;
-use crate::quote_export::{QuoteAspect, QuoteOptions, save_book_report_png, save_quote_card_png};
+use crate::quote_export::{
+    BookReportData, QuoteAspect, QuoteOptions, save_book_report_png, save_quote_card_png,
+};
 use crate::reader_state::{
     BookmarksStore, BottomBarConfig, ContentsTab, PageSlice, ReaderSessionTimer, SearchHit,
     WordHighlightMode, paginate_chapter,
@@ -47,7 +49,7 @@ use gpui::{
     MouseUpEvent, RenderImage, ResizeEdge, SharedString, Stateful, Subscription, Window,
     WindowControlArea, div, prelude::*, px,
 };
-use hanstat::anki::{Difficulty, Status};
+use hanstat::anki::Difficulty;
 use hanstat::library_columns::FieldType;
 use hanstat::plan as plan_core;
 use hanstat::reading_stats as rs;
@@ -611,6 +613,7 @@ pub struct YeduApp {
     pub anki_field_inputs: Vec<(String, Entity<TextInput>)>,
     pub chart_hovered_bar: Option<(&'static str, usize)>,
     pub chart_hovered_dot: Option<usize>,
+    pub chart_hovered_cov: Option<(&'static str, usize)>,
     pub chart_hovered_running_book: Option<usize>,
     pub popup_resize_drag: Option<PopupResizeDrag>,
     pub reader_fonts: Vec<crate::fonts::ReaderFontFamily>,
@@ -1270,6 +1273,7 @@ impl YeduApp {
                                     || app.reader_tts_open;
                                 let idle_mins = rs::with(|st| st.settings.idle_mins);
                                 let prev_secs = app.reader_timer.active_secs as u64;
+                                let prev_cpm = app.reader_timer.cpm().map(|v| v.round() as u64);
                                 let prev_paused =
                                     app.reader_timer.paused || app.reader_timer.idle_paused;
                                 app.reader_timer.tick(
@@ -1278,14 +1282,20 @@ impl YeduApp {
                                     idle_mins,
                                 );
                                 let cur_secs = app.reader_timer.active_secs as u64;
+                                let cur_cpm = app.reader_timer.cpm().map(|v| v.round() as u64);
                                 let cur_paused =
                                     app.reader_timer.paused || app.reader_timer.idle_paused;
-                                // Only repaint Reader when pause state or displayed session time changes.
+                                // Only repaint Reader when pause state, displayed session time, or live CPM changes.
                                 let time_display_changed = cur_secs != prev_secs
                                     && (app.reader_stats_open
                                         || (app.bottom_bar.session_time
                                             && (cur_secs < 60 || cur_secs / 60 != prev_secs / 60)));
-                                if cur_paused != prev_paused || time_display_changed {
+                                let speed_display_changed =
+                                    app.bottom_bar.session_speed && cur_cpm != prev_cpm;
+                                if cur_paused != prev_paused
+                                    || time_display_changed
+                                    || speed_display_changed
+                                {
                                     changed = true;
                                 }
                             }
@@ -1497,6 +1507,7 @@ impl YeduApp {
             anki_field_inputs: Vec::new(),
             chart_hovered_bar: None,
             chart_hovered_dot: None,
+            chart_hovered_cov: None,
             chart_hovered_running_book: None,
             popup_resize_drag: None,
             reader_fonts,
@@ -2568,57 +2579,131 @@ impl YeduApp {
         let Some(a) = &self.full_analysis else {
             return;
         };
-        let title = a
-            .report
+        let r = &a.report;
+        let title = r
             .title
             .clone()
             .or_else(|| self.store.open_book.as_ref().map(|b| b.title.clone()))
             .unwrap_or_else(|| "Book Analysis".to_owned());
         let default_name = format!("{title}-analysis.png");
-        let cov = a.report.anki.as_ref();
-        let diff_label = cov.map(|k| k.difficulty.label()).unwrap_or("Unrated");
-        let known_pct = cov.map(|k| k.running_words.percent()).unwrap_or(0.0);
-        let mut counts = [0u64; 6];
-        if let Some(cov) = cov {
-            for ((_, c), st) in a.report.word_freq.iter().zip(cov.word_status.iter()) {
-                let idx = match st {
-                    Status::Mature => 0,
-                    Status::Young => 1,
-                    Status::Listed => 2,
-                    Status::Learning => 3,
-                    Status::New => 4,
-                    Status::NotInAnki => 5,
-                };
-                counts[idx] += *c as u64;
-            }
+
+        let korean = a.book.korean;
+        let cpm = if korean {
+            self.store.settings.ko_cpm.max(40.0) as f64
         } else {
-            counts[5] = a.report.words_total;
-        }
-        let th = self.theme();
-        let seg_colors = if th.dark {
-            [0xa6e3a1, 0x94e2d5, 0x89b4fa, 0xf9e2af, 0xfab387, 0x585b70]
-        } else {
-            [0x40a02b, 0x179299, 0x1e66f5, 0xdf8e1d, 0xfe640b, 0xacb0be]
+            self.store.settings.cpm.max(40.0) as f64
         };
-        let segments: Vec<(f32, u32)> = counts
+        let est_reading_secs = (r.han_total as f64 / cpm) * 60.0;
+
+        let cov = r.anki.as_ref();
+        let known_pct = cov.map(|k| k.running_words.percent());
+        let style_score = a.style_score;
+        let style_label = style_score.map(|sc| {
+            if korean {
+                "Korean prose".to_owned()
+            } else {
+                hanstat::style::label(sc).to_owned()
+            }
+        });
+        let style_offset = if self.store.settings.writing_style && !korean {
+            style_score
+                .map(|sc| hanstat::style::target_offset(sc, self.store.settings.style_weight))
+                .unwrap_or(0.0)
+        } else {
+            0.0
+        };
+        let difficulty =
+            known_pct.map(|p| hanstat::anki::Difficulty::from_percent(p - style_offset));
+        let style_adjusted = style_offset.abs() > 0.05 && difficulty.is_some();
+
+        let vocab_source = cov.and_then(|k| {
+            let mut parts = Vec::new();
+            if k.from_anki {
+                parts.push("Anki".to_owned());
+            }
+            if !k.listed.source.trim().is_empty() {
+                parts.push(k.listed.source.trim().to_owned());
+            }
+            (!parts.is_empty()).then(|| parts.join(" + "))
+        });
+
+        let char_milestones: Vec<(u32, u64)> = r
+            .char_coverage
             .iter()
-            .zip(seg_colors.iter())
-            .map(|(&c, &rgb)| (c as f32, rgb))
+            .filter_map(|c| {
+                let p = c.percent.round() as u32;
+                (p == 95 || p == 98).then_some((p, c.items as u64))
+            })
             .collect();
 
-        let target_98 = (a.report.words_total as f64 * 0.98).ceil() as u64;
-        let mut acc_98 = 0u64;
-        let mut words_98 = 0u64;
-        for &(_, c) in &a.report.word_freq {
-            acc_98 += c as u64;
-            words_98 += 1;
-            if acc_98 >= target_98 {
-                break;
-            }
-        }
-        let words_total = a.report.words_total;
-        let words_unique = a.report.words_unique as u64;
-        let han_unique = a.report.han_unique as u64;
+        let sections_total = a.book.sections.len();
+        let sections_included = if a.included.len() == sections_total && sections_total > 0 {
+            a.included.iter().filter(|&&b| b).count()
+        } else {
+            sections_total
+        };
+
+        let date_label = jiff::Zoned::now().strftime("%Y-%m-%d").to_string();
+
+        let mut report_data = BookReportData {
+            book_id: a.id.clone(),
+            title,
+            korean,
+            format: r.format.to_owned(),
+            segmenter: format!("{:?}", r.segmenter),
+            script_variant: format!("{:?}", r.variant),
+            date_label,
+            cover_bytes: a.book.cover.clone(),
+            han_total: r.han_total,
+            han_unique: r.han_unique as u64,
+            han_hapax: r.han_hapax as u64,
+            nonspace_total: r.nonspace_total,
+            words_total: r.words_total,
+            words_unique: r.words_unique as u64,
+            words_hapax: r.words_hapax as u64,
+            avg_word_len: r.avg_word_len,
+            sentences: r.sentences,
+            avg_sentence_han: r.avg_sentence_han,
+            paragraphs: r.paragraphs,
+            avg_paragraph_han: r.avg_paragraph_han,
+            sections_included,
+            sections_total,
+            hanja_total: r.hanja,
+            eojeol_total: r.eojeol,
+            cpm,
+            est_reading_secs,
+            style_score,
+            style_label,
+            style_adjusted,
+            has_knowledge: cov.is_some(),
+            difficulty,
+            running_words_known_pct: known_pct,
+            running_chars_known_pct: cov.map(|k| k.running_chars.percent()),
+            unique_words_known: cov.map(|k| (k.unique_words.known, k.unique_words.total)),
+            unique_chars_known: cov.map(|k| (k.unique_chars.known, k.unique_chars.total)),
+            status_counts: a.overview.status_counts,
+            name_tokens_excluded: cov.map(|k| k.name_tokens).unwrap_or(0),
+            hapax_excluded: self.store.settings.skip_hapax,
+            vocab_source,
+            folded_scripts: r.chars_folded,
+            word_milestones: a.overview.milestones,
+            char_milestones,
+            curve_pts: a.overview.curve_pts.clone(),
+            word_length_tokens: r.word_length_tokens,
+            top_unknown_words: cov
+                .map(|k| k.top_unknown_words.iter().take(12).cloned().collect())
+                .unwrap_or_default(),
+            top_frequent_words: r.word_freq.iter().take(12).cloned().collect(),
+            proper_names: r
+                .proper_names
+                .iter()
+                .take(6)
+                .map(|(w, _)| w.clone())
+                .collect(),
+            proper_names_total: r.proper_names.len(),
+        };
+
+        let th = self.theme();
 
         cx.spawn(async move |this, cx| {
             let picked = rfd::AsyncFileDialog::new()
@@ -2634,18 +2719,22 @@ impl YeduApp {
             let res = cx
                 .background_executor()
                 .spawn(async move {
-                    save_book_report_png(
-                        &path,
-                        &title,
-                        diff_label,
-                        known_pct,
-                        words_total,
-                        words_unique,
-                        han_unique,
-                        words_98,
-                        &segments,
-                        &th,
-                    )
+                    // Load cached cover image from disk if not embedded on `Book`
+                    if report_data.cover_bytes.is_none() {
+                        let large = hanstat::history::large_cover_path(&report_data.book_id);
+                        let small = hanstat::history::cover_path(&report_data.book_id);
+                        let cover_path = if large.is_file() {
+                            Some(large)
+                        } else if small.is_file() {
+                            Some(small)
+                        } else {
+                            None
+                        };
+                        if let Some(cp) = cover_path {
+                            report_data.cover_bytes = std::fs::read(cp).ok();
+                        }
+                    }
+                    save_book_report_png(&path, &report_data, &th)
                 })
                 .await;
             let _ = this.update(cx, |app, cx| match res {

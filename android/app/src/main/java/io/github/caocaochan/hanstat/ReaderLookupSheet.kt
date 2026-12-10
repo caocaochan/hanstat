@@ -37,6 +37,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -65,6 +66,13 @@ import io.github.caocaochan.hanstat.readerbridge.WordKnowledgeStatus
 import io.github.caocaochan.hanstat.readerbridge.pinyinToneSpans
 import io.github.caocaochan.hanstat.readerbridge.wordLevelBadges
 import kotlin.math.abs
+
+internal const val MAX_NESTED_LOOKUP_DEPTH = 3
+
+internal data class NestedLookupFrame(
+    val query: String,
+    val groups: List<DictionaryLookupGroup>?,
+)
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -99,13 +107,18 @@ internal fun ReaderLookupSheet(
     popupSettings: PopupSettings = PopupSettings(),
     dictionaries: List<InstalledDictionary> = emptyList(),
     appPalette: YeduPalette = LocalYedu.current,
+    /** Cross-reference lookup callback for clickable `?query=` glossary links (up to 3 nested levels). */
+    onLookupCrossRef: (suspend (String) -> List<DictionaryLookupGroup>)? = null,
 ) {
     val readerPalette = LocalYedu.current
     val palette = remember(popupSettings.popupThemeId, readerPalette, appPalette) {
         popupSettings.resolvePalette(readerPalette, appPalette)
     }
-    val orderedGroups = remember(groups, popupSettings.freqSortDictId, dictionaries) {
-        groups?.let { popupSettings.applyFreqSort(it, dictionaries) }
+    var nestedStack by remember(selectedText, visible) { mutableStateOf<List<NestedLookupFrame>>(emptyList()) }
+    val activeSelectedText = nestedStack.lastOrNull()?.query ?: selectedText
+    val activeGroups = if (nestedStack.isNotEmpty()) nestedStack.last().groups else groups
+    val orderedGroups = remember(activeGroups, popupSettings.freqSortDictId, dictionaries) {
+        activeGroups?.let { popupSettings.applyFreqSort(it, dictionaries) }
     }
     val korean = language == BookLanguage.Korean
     val maxHeight = (LocalConfiguration.current.screenHeightDp.dp * 0.50f).coerceIn(260.dp, 460.dp)
@@ -115,14 +128,32 @@ internal fun ReaderLookupSheet(
         else Density(baseDensity.density, baseDensity.fontScale * popupSettings.fontScale)
     }
     val dismissDrag = with(baseDensity) { 56.dp.toPx() }
-    var dragY by remember(selectedText) { mutableFloatStateOf(0f) }
-    BackHandler(enabled = visible, onBack = onDismiss)
-    val listState = rememberSaveable(visible, selectedText, saver = LazyListState.Saver) { LazyListState() }
+    var dragY by remember(activeSelectedText) { mutableFloatStateOf(0f) }
+    BackHandler(enabled = visible) {
+        if (nestedStack.isNotEmpty()) nestedStack = nestedStack.dropLast(1)
+        else onDismiss()
+    }
+    val listState = rememberSaveable(visible, activeSelectedText, saver = LazyListState.Saver) { LazyListState() }
     val openFolds = remember(orderedGroups) { androidx.compose.runtime.mutableStateMapOf<String, Boolean>() }
     val openDictBars = remember(orderedGroups) { androidx.compose.runtime.mutableStateMapOf<String, Boolean>() }
     val ankiDuplicates = remember(orderedGroups, ankiReady) { androidx.compose.runtime.mutableStateMapOf<String, Boolean>() }
     val sheetScope = rememberCoroutineScope()
     val sheetContext = androidx.compose.ui.platform.LocalContext.current
+    val handleCrossRef: ((String) -> Unit)? = if (onLookupCrossRef != null && nestedStack.size < MAX_NESTED_LOOKUP_DEPTH) {
+        { query ->
+            val trimmed = query.trim()
+            if (trimmed.isNotEmpty() && nestedStack.size < MAX_NESTED_LOOKUP_DEPTH) {
+                val targetDepth = nestedStack.size + 1
+                nestedStack = nestedStack + NestedLookupFrame(trimmed, null)
+                sheetScope.launch {
+                    val found = runCatching { onLookupCrossRef(trimmed) }.getOrDefault(emptyList())
+                    if (nestedStack.size == targetDepth && nestedStack.lastOrNull()?.query == trimmed) {
+                        nestedStack = nestedStack.dropLast(1) + NestedLookupFrame(trimmed, found)
+                    }
+                }
+            }
+        }
+    } else null
     if (visible && ankiReady && checkAnkiDuplicate != null && !orderedGroups.isNullOrEmpty()) {
         LaunchedEffect(orderedGroups, korean, ankiReady, vocabVersion) {
             val terms = orderedGroups.map { it.term }.distinct().take(6)
@@ -187,8 +218,39 @@ internal fun ReaderLookupSheet(
                 verticalArrangement = Arrangement.spacedBy(3.dp),
             ) {
                 item {
-                    Box(Modifier.padding(bottom = 6.dp)) {
-                        SectionHeading("Dictionary", if (onTools != null) "Tools" else null) { onTools?.invoke() }
+                    if (nestedStack.isNotEmpty()) {
+                        val parentLabel = if (nestedStack.size == 1) {
+                            groups?.firstOrNull()?.term ?: selectedText.take(10)
+                        } else {
+                            nestedStack[nestedStack.lastIndex - 1].query.take(10)
+                        }
+                        Row(
+                            Modifier
+                                .fillMaxWidth()
+                                .padding(bottom = 6.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(palette.surface.copy(alpha = 0.7f))
+                                .padding(horizontal = 8.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            TextButton(
+                                onClick = { nestedStack = nestedStack.dropLast(1) },
+                                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
+                            ) {
+                                Text("‹ Back to $parentLabel")
+                            }
+                            Text(
+                                "${nestedStack.size}/$MAX_NESTED_LOOKUP_DEPTH",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = palette.muted,
+                                modifier = Modifier.padding(end = 6.dp),
+                            )
+                        }
+                    } else {
+                        Box(Modifier.padding(bottom = 6.dp)) {
+                            SectionHeading("Dictionary", if (onTools != null) "Tools" else null) { onTools?.invoke() }
+                        }
                     }
                 }
                 when {
@@ -269,7 +331,7 @@ internal fun ReaderLookupSheet(
                                             visibleGlossLines(lines) { fold, open -> openFolds["$foldKey/$fold"] ?: open }.forEach { line ->
                                                 val id = "$foldKey/${line.summary}"
                                                 val open = openFolds[id] ?: line.open
-                                                GlossLineRow(line, open) { openFolds[id] = !open }
+                                                GlossLineRow(line, open, onLinkTap = handleCrossRef) { openFolds[id] = !open }
                                             }
                                         }
                                     }
@@ -290,7 +352,7 @@ internal fun ReaderLookupSheet(
                                     items(shown, contentType = { "gloss" }) { line ->
                                         val id = "$foldKey/${line.summary}"
                                         val open = openFolds[id] ?: line.open
-                                        GlossLineRow(line, open) { openFolds[id] = !open }
+                                        GlossLineRow(line, open, onLinkTap = handleCrossRef) { openFolds[id] = !open }
                                     }
                                 }
                             }
@@ -318,7 +380,7 @@ internal fun ReaderLookupSheet(
                     }
                     else -> {
                         item {
-                            val term = selectedText.trim().take(16)
+                            val term = activeSelectedText.trim().take(16)
                             val status = remember(term, korean, vocabVersion) { knowledgeStatus(term, korean) }
                             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                                 Text(

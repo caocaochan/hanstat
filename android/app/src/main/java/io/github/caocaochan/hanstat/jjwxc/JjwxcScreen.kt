@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
@@ -806,9 +807,22 @@ private fun BookIdCard(
     val p = LocalYedu.current
     var input by remember { mutableStateOf("") }
     val parsed = parseJjwxcNovelId(input)
-    val ids = remember(libraryBooks) { libraryBooks.map { it.id }.toSet() }
-    var mine by remember { mutableStateOf(emptyList<JjwxcBookState>()) }
-    LaunchedEffect(ids) { mine = withContext(Dispatchers.IO) { store.allStates().filter { it.bookId in ids } } }
+    val booksById = remember(libraryBooks) { libraryBooks.associateBy { it.id } }
+    val ids = remember(booksById) { booksById.keys }
+    var mine by remember { mutableStateOf(emptyList<Pair<JjwxcBookState, ImageBitmap?>>()) }
+    LaunchedEffect(ids) {
+        mine = withContext(Dispatchers.IO) {
+            store.allStates()
+                .filter { it.bookId in ids }
+                .sortedByDescending { store.stateModifiedMillis(it.novelId) }
+                .map { st ->
+                    val bytes = store.cover(st.novelId)
+                        ?: booksById[st.bookId]?.coverFile?.takeIf(File::isFile)?.let { runCatching { it.readBytes() }.getOrNull() }
+                    val bmp = bytes?.let { runCatching { BitmapFactory.decodeByteArray(it, 0, it.size)?.asImageBitmap() }.getOrNull() }
+                    st to bmp
+                }
+        }
+    }
     DialogCard(
         title = "Add from JJWXC",
         buttons = {
@@ -831,22 +845,57 @@ private fun BookIdCard(
             )
             error?.let { OperationStatus(it, failed = true) }
             if (mine.isNotEmpty()) {
-                Text("In your library", style = MaterialTheme.typography.labelLarge, color = p.muted, modifier = Modifier.padding(top = 6.dp))
-                mine.sortedBy { it.title }.forEach { book ->
-                    Row(
-                        Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(p.mantle)
-                            .clickable { onSubmit(book.novelId) }.padding(horizontal = 14.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Column(Modifier.weight(1f)) {
-                            Text(book.title, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            Text(
-                                "${book.author.ifBlank { "JJWXC" }} · ${book.chapters.size} chapter${if (book.chapters.size == 1) "" else "s"}",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = p.muted,
-                            )
+                Text(
+                    "Recent in your library",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = p.muted,
+                    modifier = Modifier.padding(top = 6.dp),
+                )
+                mine.chunked(3).forEach { row ->
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        row.forEach { (book, bmp) ->
+                            Column(
+                                Modifier
+                                    .weight(1f)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(p.mantle)
+                                    .clickable { onSubmit(book.novelId) }
+                                    .padding(6.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                Box(
+                                    Modifier
+                                        .fillMaxWidth()
+                                        .aspectRatio(0.68f)
+                                        .clip(RoundedCornerShape(6.dp))
+                                        .background(p.surface),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    if (bmp != null) {
+                                        Image(bmp, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+                                    } else {
+                                        Text(
+                                            book.title.take(4),
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = p.muted,
+                                            modifier = Modifier.padding(4.dp),
+                                        )
+                                    }
+                                }
+                                Text(
+                                    book.title,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Text(
+                                    "${book.chapters.size} ch",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = p.accentText,
+                                )
+                            }
                         }
-                        Text("Add chapters", style = MaterialTheme.typography.labelLarge, color = p.accentText)
+                        repeat(3 - row.size) { Spacer(Modifier.weight(1f)) }
                     }
                 }
             }
@@ -884,8 +933,8 @@ private fun ChapterScreen(
     var progress by remember { mutableStateOf<Progress?>(null) }
     var stopRequested by remember { mutableStateOf(false) }
     val inLibrary = state?.takeIf { it.bookId in libraryIds }
-    // The book's own choice when it's in the library.
-    var notes by remember(novel.id, inLibrary?.notes) { mutableStateOf(inLibrary?.notes ?: false) }
+    // The book's own choice when it's in the library, otherwise the user's last persisted preference.
+    var notes by remember(novel.id, inLibrary?.notes) { mutableStateOf(inLibrary?.notes ?: store.lastIncludeNotes()) }
     val notesChanged = inLibrary != null && inLibrary.notes != notes
 
     fun start() {
@@ -1014,7 +1063,11 @@ private fun ChapterScreen(
         HorizontalDivider(color = p.border)
         Row(
             Modifier.fillMaxWidth()
-                .clickable { notes = !notes }
+                .clickable {
+                    val next = !notes
+                    notes = next
+                    store.saveLastIncludeNotes(next)
+                }
                 .padding(start = 8.dp, end = 20.dp, top = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {

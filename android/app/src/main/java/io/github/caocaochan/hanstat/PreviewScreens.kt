@@ -39,6 +39,8 @@ internal fun SettingsPreview(
         SettingsGroup.Voices,
         SettingsGroup.Storage,
         SettingsGroup.Shortcuts,
+        SettingsGroup.HowAnalysisWorks,
+        SettingsGroup.SystemInfo,
     )
     PreviewPanel {
         SectionHeading("Appearance")

@@ -86,12 +86,22 @@ private sealed interface UpdateState {
     data class Failed(val message: String) : UpdateState
 }
 
+private const val PREF_AUTO_UPDATE = "auto_update_check"
+
+internal fun isAutoUpdateCheckEnabled(context: Context): Boolean =
+    context.getSharedPreferences("updates", Context.MODE_PRIVATE).getBoolean(PREF_AUTO_UPDATE, true)
+
+internal fun setAutoUpdateCheckEnabled(context: Context, enabled: Boolean) {
+    context.getSharedPreferences("updates", Context.MODE_PRIVATE).edit().putBoolean(PREF_AUTO_UPDATE, enabled).apply()
+}
+
 /**
  * The newer release on GitHub, or null (none, same or older, a test build,
- * or the check failed). Used by the start-up prompt; failures stay quiet.
+ * auto-check disabled, or the check failed). Used by the start-up prompt; failures stay quiet.
  */
-internal suspend fun startupUpdateCheck(): AndroidRelease? {
+internal suspend fun startupUpdateCheck(context: Context): AndroidRelease? {
     if (BuildConfig.DEBUG || BuildConfig.PERFORMANCE_BENCHMARK) return null
+    if (!isAutoUpdateCheckEnabled(context)) return null
     return try {
         withContext(Dispatchers.IO) { latestRelease() }?.takeIf { it.code > BuildConfig.VERSION_CODE }
     } catch (cancelled: CancellationException) {
@@ -195,6 +205,15 @@ internal fun UpdatesScreen(initial: AndroidRelease? = null) {
                 }) { Text("Install update") }
             }
         }
+        var autoUpdate by rememberSaveable { mutableStateOf(isAutoUpdateCheckEnabled(context)) }
+        AnalysisCheckRow(
+            "Check for updates automatically",
+            "Ask on start-up when a newer signed release is published on GitHub",
+            autoUpdate,
+        ) { enabled ->
+            autoUpdate = enabled
+            setAutoUpdateCheckEnabled(context, enabled)
+        }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             OutlinedButton(onClick = {
                 runCatching {
@@ -204,6 +223,51 @@ internal fun UpdatesScreen(initial: AndroidRelease? = null) {
         }
         HorizontalDivider(color = p.border)
         ChangelogSection()
+        HorizontalDivider(color = p.border)
+        LicenceNoticeSection()
+    }
+}
+
+@Composable
+private fun LicenceNoticeSection() {
+    val p = LocalYedu.current
+    var expanded by rememberSaveable { mutableStateOf(false) }
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(p.mantle)
+            .border(1.dp, p.border.copy(alpha = 0.6f), RoundedCornerShape(12.dp))
+            .padding(14.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+            Text("Licence & acknowledgements", style = MaterialTheme.typography.titleSmall)
+            TextButton(onClick = { expanded = !expanded }) {
+                Text(if (expanded) "Hide" else "Show")
+            }
+        }
+        Text(
+            "夜读 (Yedu) is open-source software. Built with Rust, Jetpack Compose, and open linguistic resources.",
+            color = p.muted,
+            style = MaterialTheme.typography.bodySmall,
+        )
+        if (expanded) {
+            val notices = listOf(
+                "• Catppuccin palette — MIT Licence",
+                "• Phosphor Icons — MIT Licence",
+                "• Jieba-rs & LTP (Language Technology Platform) — MIT / Apache-2.0",
+                "• Kiwi Korean Morphological Analyzer — LGPL-2.1",
+                "• OpenCC character conversion tables — Apache-2.0",
+                "• CC-CEDICT — CC BY-SA 4.0 (MDBG)",
+                "• KRDICT (National Institute of Korean Language) — CC BY-SA 2.0 KR",
+                "• 두루책방 (Enuma / Duru) graded readers — CC BY 4.0",
+                "• AndroidX, Jetpack Compose, Media3, CameraX, ZXing — Apache-2.0",
+            )
+            notices.forEach { line ->
+                Text(line, color = p.muted, style = MaterialTheme.typography.bodySmall)
+            }
+        }
     }
 }
 

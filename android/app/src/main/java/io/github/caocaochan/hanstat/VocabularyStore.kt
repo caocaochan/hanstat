@@ -30,6 +30,8 @@ internal data class ReadBookRecord(
     val finished: Long? = null,
     /** The book's characters when it was marked: a dated book spreads those the reader didn't time over its days. */
     val han: Long = 0,
+    /** True when the user marked the book read without adding words to learned-from-reading vocabulary. */
+    val noWords: Boolean = false,
 )
 
 internal data class VocabularyState(
@@ -66,7 +68,7 @@ internal data class VocabularyState(
         addAll(if (korean) acrossKo else acrossZh)
     }
 
-    fun toSnapshotInput(anki: AnkiCardSnapshot): VocabSnapshotInput = VocabSnapshotInput(
+    fun toSnapshotInput(anki: AnkiCardSnapshot, skipHapax: Boolean = false): VocabSnapshotInput = VocabSnapshotInput(
         hsk2025Levels = hsk2025Levels.sorted().map(Int::toByte).toByteArray(),
         hsk2021Levels = hsk2021Levels.sorted().map(Int::toByte).toByteArray(),
         hsk2Levels = hsk2Levels.sorted().map(Int::toByte).toByteArray(),
@@ -90,6 +92,7 @@ internal data class VocabularyState(
         ankiLearning = anki.learningWords,
         ankiYoung = anki.youngWords,
         ankiMature = anki.matureWords,
+        skipHapax = skipHapax,
     )
 }
 
@@ -471,6 +474,7 @@ internal class VocabularyStore(context: Context) {
                     book.started?.let { put("started", it) }
                     book.finished?.let { put("finished", it) }
                     if (book.han > 0) put("han", book.han)
+                    if (book.noWords) put("noWords", true)
                 })
             }
         })
@@ -562,6 +566,7 @@ internal class VocabularyStore(context: Context) {
                             started = if (obj.has("started")) obj.optLong("started") else null,
                             finished = if (obj.has("finished")) obj.optLong("finished") else null,
                             han = obj.optLong("han", 0L),
+                            noWords = obj.optBoolean("noWords", false),
                         ),
                     )
                 }

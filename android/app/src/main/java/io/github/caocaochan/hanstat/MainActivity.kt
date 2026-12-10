@@ -92,6 +92,7 @@ internal class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        CrashLogStore.install(applicationContext)
         intent?.data?.let { offlineLibrary.dropbox.handleAuthCallback(it) }
         ReaderTypefaces.init(this)
         val activityCallback = window.callback
@@ -254,7 +255,7 @@ private fun YeduApp(
     var updateToInstall by remember { mutableStateOf<AndroidRelease?>(null) }
     var whatsNewReleases by remember { mutableStateOf<List<ChangelogRelease>>(emptyList()) }
     LaunchedEffect(Unit) {
-        startupUpdate = startupUpdateCheck()
+        startupUpdate = startupUpdateCheck(appContext)
         whatsNewReleases = withContext(Dispatchers.IO) { checkUpgradeWhatsNew(appContext) }
     }
     if (whatsNewReleases.isNotEmpty() && startupUpdate == null) {
@@ -473,7 +474,13 @@ private fun YeduApp(
                     lookupWord = offlineLibrary::lookupWord,
                     loadChapterSpokenSentences = offlineLibrary::loadChapterSpokenSentences,
                     loadNativeChapterAudio = offlineLibrary::loadNativeChapterAudio,
-                    initialReadAloudSpeed = offlineLibrary.readAloudConfig.playbackSpeed,
+                    loadBookAudioProfiles = { imp -> offlineLibrary.scanBookAudioSummary(imp)?.profiles.orEmpty() },
+                    initialPreferredVoiceProfile = imported?.let { offlineLibrary.preferredBookVoiceProfile(it.id) },
+                    onSelectVoiceProfile = { profileId ->
+                        imported?.let { offlineLibrary.setBookPreferredVoiceProfile(it.id, profileId) }
+                    },
+                    preferNativeAudio = offlineLibrary.readAloudConfig.preferNativeAudio,
+                    initialReadAloudSpeed = offlineLibrary.readAloudConfig.speedFor(selectedBook.language),
                     isBookRead = imported?.read ?: false,
                     onMarkBookRead = imported?.let { target ->
                         {
@@ -568,9 +575,9 @@ private fun YeduApp(
                                         customColumns = offlineLibrary.customColumns,
                                         defaultReadMinCount = offlineLibrary.shelfPrefs.readMinCount,
                                         defaultReadPercent = offlineLibrary.shelfPrefs.readPercent,
-                                        onSeries = { value ->
+                                        onSeries = { value, volTenths ->
                                             if (imported != null) {
-                                                offlineLibrary.updateSeries(imported, value)
+                                                offlineLibrary.updateSeries(imported, value, volTenths)
                                             } else {
                                                 series = HashMap(series).apply {
                                                     if (value.isBlank()) remove(selectedBook.id) else put(selectedBook.id, value)
@@ -580,11 +587,22 @@ private fun YeduApp(
                                         onAnalysis = { detail = DetailScreen.Analysis },
                                         onRead = { openReader(selectedBook) },
                                         onOptions = { editingBook = selectedBook.id },
+                                        existingReadRecord = imported?.let { book ->
+                                            offlineLibrary.vocabulary.readBooks.firstOrNull { it.bookId == book.id }
+                                        },
+                                        loadBookReadingTotals = imported?.let { book ->
+                                            { offlineLibrary.loadBookTotals(book.id) }
+                                        },
                                         onPreviewMarkRead = imported?.let { book ->
                                             { pct, minCount -> offlineLibrary.previewMarkBookRead(book, pct, minCount) }
                                         },
+                                        onPreviewMarkReadFull = imported?.let { book ->
+                                            { pct, minCount -> offlineLibrary.previewMarkBookReadFull(book, pct, minCount) }
+                                        },
                                         onMarkRead = imported?.let { book ->
-                                            { pct, minCount, started, finished -> offlineLibrary.markBookRead(book, pct, minCount, started, finished) }
+                                            { pct, minCount, started, finished, noWords ->
+                                                offlineLibrary.markBookRead(book, pct, minCount, started, finished, noWords)
+                                            }
                                         },
                                         onUnmarkRead = imported?.let { book ->
                                             { offlineLibrary.unmarkBookRead(book) }
@@ -632,6 +650,7 @@ private fun YeduApp(
                                             largeShelf = largeShelf,
                                             loadingSamples = largeShelf && fixtureBooks.isEmpty(),
                                             onLargeShelf = { largeShelf = it },
+                                            onAutoDetectSeries = offlineLibrary::autoDetectMissingSeries,
                                             onOpen = { shelfTool = it },
                                         )
                                         LibraryTool.Path -> ReadingPathPreview(
@@ -671,6 +690,10 @@ private fun YeduApp(
                                         onToggleDictionary = offlineLibrary::setDictionaryEnabled,
                                         onMoveDictionary = offlineLibrary::moveDictionary,
                                         onRemoveDictionary = offlineLibrary::removeDictionary,
+                                        installingDefaultDictId = offlineLibrary.installingDefaultDictId,
+                                        defaultDictProgress = offlineLibrary.defaultDictProgress,
+                                        defaultDictError = offlineLibrary.defaultDictError,
+                                        onInstallDefaultDictionary = offlineLibrary::installDefaultDictionary,
                                         popupSettings = offlineLibrary.popupSettings,
                                         onUpdatePopupSettings = offlineLibrary::updatePopupSettings,
                                         readAloudConfig = offlineLibrary.readAloudConfig,
@@ -686,6 +709,10 @@ private fun YeduApp(
                                         onDownloadKiwi = offlineLibrary::downloadKiwiModel,
                                         onRemoveLtp = offlineLibrary::removeLtpModel,
                                         onRemoveKiwi = offlineLibrary::removeKiwiModel,
+                                        skipHapax = offlineLibrary.skipHapax,
+                                        onSkipHapax = offlineLibrary::updateSkipHapax,
+                                        preferJieba = offlineLibrary.preferJieba,
+                                        onPreferJieba = offlineLibrary::updatePreferJieba,
                                         loadStorageUsage = offlineLibrary::computeStorageUsage,
                                         onClearAnalysisCache = offlineLibrary::clearAnalysisCache,
                                         onClearAudioCache = offlineLibrary::clearAllBookAudio,
@@ -712,6 +739,11 @@ private fun YeduApp(
                                             allTimeTotals = offlineLibrary.allTimeTotals,
                                             places = offlineLibrary.places,
                                             hiddenRecentIds = offlineLibrary.hiddenRecentIds,
+                                            shelfSummaries = offlineLibrary.shelfSummaries,
+                                            measuredCpmZh = offlineLibrary.measuredCpmZh,
+                                            measuredCpmKo = offlineLibrary.measuredCpmKo,
+                                            statsVersion = offlineLibrary.statsVersion,
+                                            loadCombinedDailyTotals = offlineLibrary::loadCombinedDailyTotals,
                                             onToggleRead = { book ->
                                                 if (book.read) offlineLibrary.unmarkBookRead(book)
                                                 else offlineLibrary.markBookRead(
@@ -854,6 +886,28 @@ private fun YeduApp(
     }
     offlineLibrary.pendingImport?.let { file ->
         BookOptionsDialog(file.filename, file.format, null, offlineLibrary::add, offlineLibrary::cancelImport)
+    }
+    offlineLibrary.pendingImportConflict?.let { conflict ->
+        AlertDialog(
+            onDismissRequest = offlineLibrary::resolveImportConflictSkip,
+            title = { Text("Book already in library") },
+            text = {
+                Text(
+                    "“${conflict.existingBook.title}” is already on your shelf (${conflict.existingBook.format.name}). Replace it to carry over reading progress, stats, saved passages, read mark, and custom fields, or keep both editions.",
+                )
+            },
+            confirmButton = {
+                androidx.compose.material3.Button(onClick = offlineLibrary::resolveImportConflictReplace) {
+                    Text("Replace")
+                }
+            },
+            dismissButton = {
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    TextButton(onClick = offlineLibrary::resolveImportConflictSkip) { Text("Skip") }
+                    TextButton(onClick = offlineLibrary::resolveImportConflictKeepBoth) { Text("Keep both") }
+                }
+            },
+        )
     }
     offlineLibrary.books.firstOrNull { it.id == editingBook }?.let { book ->
         BookOptionsDialog(book.filename, book.format, book.options, { options ->

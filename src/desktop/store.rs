@@ -11,7 +11,7 @@ use hanstat::history::{Entry, History};
 use hanstat::known;
 use hanstat::reading_stats::{self as rs, Summary};
 use hanstat::settings::{self, Settings};
-use hanstat_reading_core::epub::Epub;
+use hanstat_reading_core::epub::{Epub, TocEntry};
 use hanstat_reading_core::extract::{EncodingChoice, LanguageChoice};
 use hanstat_reading_core::tree::{self, Block, BlockKind, Child, Inline, SheetCache};
 use image::Frame;
@@ -275,6 +275,23 @@ impl OpenBook {
             .unwrap_or_else(|| self.book_total_chars())
     }
 
+    /// Resolve which `self.toc` entry is active for chapter index `ch_idx`.
+    /// Prefers the first exact `spine == ch_idx` match; otherwise returns the
+    /// enclosing TOC entry (the last entry with the largest `spine < ch_idx`),
+    /// so continuation spine files inside a chapter still highlight that chapter.
+    pub fn active_toc_index(&self, ch_idx: usize) -> Option<usize> {
+        if let Some(exact) = self.toc.iter().position(|t| t.spine == ch_idx) {
+            return Some(exact);
+        }
+        let mut best: Option<(usize, usize)> = None;
+        for (i, t) in self.toc.iter().enumerate() {
+            if t.spine < ch_idx && best.is_none_or(|(_, best_spine)| t.spine >= best_spine) {
+                best = Some((i, t.spine));
+            }
+        }
+        best.map(|(i, _)| i)
+    }
+
     /// Collect missing embedded image paths for chapter `ch_idx` so they can be
     /// decoded on a background thread without blocking the UI thread.
     pub fn missing_chapter_image_paths(&self, ch_idx: usize) -> Option<(Arc<Epub>, Vec<String>)> {
@@ -333,17 +350,9 @@ impl OpenBook {
             return false;
         };
         let spine_idx = ch.spine_idx;
-        let existing_label = ch.label.clone();
         let korean = self.korean;
         let mut sheets = SheetCache::default();
-        let hydrated = build_epub_chapter_view(
-            &epub,
-            spine_idx,
-            &spine_href,
-            Some(existing_label.as_str()),
-            korean,
-            &mut sheets,
-        );
+        let hydrated = build_epub_chapter_view(&epub, spine_idx, &spine_href, korean, &mut sheets);
         let chapters_mut = Arc::make_mut(&mut self.chapters);
         if let Some(slot) = chapters_mut.get_mut(ch_idx) {
             *slot = hydrated;
@@ -356,17 +365,15 @@ impl OpenBook {
     #[allow(clippy::type_complexity)]
     pub fn unloaded_chapter_targets(
         &self,
-    ) -> Option<(Arc<Epub>, bool, Vec<(usize, usize, String, String)>)> {
+    ) -> Option<(Arc<Epub>, bool, Vec<(usize, usize, String)>)> {
         let epub = self.epub.clone()?;
-        let targets: Vec<(usize, usize, String, String)> = self
+        let targets: Vec<(usize, usize, String)> = self
             .chapters
             .iter()
             .enumerate()
             .filter_map(|(i, c)| {
                 if !c.loaded {
-                    c.spine_href
-                        .as_ref()
-                        .map(|h| (i, c.spine_idx, h.clone(), c.label.clone()))
+                    c.spine_href.as_ref().map(|h| (i, c.spine_idx, h.clone()))
                 } else {
                     None
                 }
@@ -421,7 +428,15 @@ pub fn decode_chapter_images_blocking(
 pub struct ChapterView {
     pub spine_idx: usize,
     pub spine_href: Option<String>,
+    /// Display label for chrome, bookmarks, search hits, and fallback TOC.
+    /// Continuation spine files inside an EPUB chapter inherit the enclosing
+    /// TOC chapter title instead of synthesizing `"Chapter {spine + 1}"`.
     pub label: String,
+    /// Optional synthetic chapter title banner rendered at the top of page 1
+    /// when a chapter starts a TOC/book section and its own DOM does not
+    /// already begin with a heading. `None` for mid-chapter continuation spine
+    /// files, image-only pages, and chapters with their own HTML heading.
+    pub page_header: Option<String>,
     pub paragraphs: Vec<String>,
     pub blocks: Vec<ChapterBlock>,
     /// Exact counted characters (Han characters for Chinese, Hangul syllables for Korean,
@@ -1042,11 +1057,7 @@ pub fn load_open_book_blocking(
 
         let saved_place = rs::left_at(&id);
         let mut sheets = SheetCache::default();
-        let mut spine_labels: HashMap<usize, String> = HashMap::new();
         for entry in &epub.toc {
-            spine_labels
-                .entry(entry.spine)
-                .or_insert_with(|| entry.label.clone());
             toc_items.push(TocItem {
                 label: entry.label.clone(),
                 depth: entry.depth,
@@ -1070,7 +1081,6 @@ pub fn load_open_book_blocking(
                         &epub,
                         probe,
                         &epub.spine[probe],
-                        spine_labels.get(&probe).map(String::as_str),
                         korean,
                         &mut sheets,
                     );
@@ -1093,19 +1103,18 @@ pub fn load_open_book_blocking(
                         &epub,
                         si,
                         spine_path,
-                        spine_labels.get(&si).map(String::as_str),
                         korean,
                         &mut sheets,
                     ));
                 } else {
-                    let label = spine_labels
-                        .get(&si)
-                        .cloned()
+                    let label = enclosing_toc_label(&epub.toc, si)
+                        .map(str::to_owned)
                         .unwrap_or_else(|| format!("Chapter {}", si + 1));
                     chapters.push(ChapterView {
                         spine_idx: si,
                         spine_href: Some(spine_path.clone()),
                         label,
+                        page_header: None,
                         paragraphs: Vec::new(),
                         blocks: Vec::new(),
                         char_count: 0,
@@ -1117,14 +1126,7 @@ pub fn load_open_book_blocking(
         } else {
             let mut spine_to_chapter: HashMap<usize, usize> = HashMap::new();
             for (si, spine_path) in epub.spine.iter().enumerate() {
-                let mut ch = build_epub_chapter_view(
-                    &epub,
-                    si,
-                    spine_path,
-                    spine_labels.get(&si).map(String::as_str),
-                    korean,
-                    &mut sheets,
-                );
+                let mut ch = build_epub_chapter_view(&epub, si, spine_path, korean, &mut sheets);
                 if ch.blocks.is_empty() {
                     continue;
                 }
@@ -1178,14 +1180,20 @@ pub fn load_open_book_blocking(
                     spoiler: false,
                 })
                 .collect();
+            let explicit_label = sec.label.trim();
+            let label = if explicit_label.is_empty() {
+                format!("Section {}", chapters.len() + 1)
+            } else {
+                explicit_label.to_owned()
+            };
+            let page_header = (!explicit_label.is_empty()
+                && !leading_paragraph_matches_label(explicit_label, &blocks, &sec.paragraphs))
+            .then(|| explicit_label.to_owned());
             chapters.push(ChapterView {
                 spine_idx: si,
                 spine_href: None,
-                label: if sec.label.trim().is_empty() {
-                    format!("Section {}", chapters.len() + 1)
-                } else {
-                    sec.label.clone()
-                },
+                label,
+                page_header,
                 paragraphs: sec.paragraphs.clone(),
                 blocks,
                 char_count,
@@ -1203,6 +1211,7 @@ pub fn load_open_book_blocking(
             spine_idx: 0,
             spine_href: None,
             label: "Chapter 1".to_owned(),
+            page_header: None,
             paragraphs: vec!["(No readable text sections found in this file.)".to_owned()],
             blocks: vec![ChapterBlock::Paragraph {
                 para_idx: 0,
@@ -1268,12 +1277,78 @@ pub fn load_open_book_blocking(
     Ok((open, cover_asset))
 }
 
+/// First non-empty TOC label attached directly to `spine_idx`.
+fn direct_toc_label(toc: &[TocEntry], spine_idx: usize) -> Option<&str> {
+    toc.iter()
+        .find(|e| e.spine == spine_idx && !e.label.trim().is_empty())
+        .map(|e| e.label.trim())
+}
+
+/// Enclosing TOC label for `spine_idx`: prefers a direct TOC match on `spine_idx`,
+/// otherwise inherits the nearest preceding TOC entry (largest `spine < spine_idx`,
+/// breaking ties by last occurrence in `toc`).
+fn enclosing_toc_label(toc: &[TocEntry], spine_idx: usize) -> Option<&str> {
+    if let Some(direct) = direct_toc_label(toc, spine_idx) {
+        return Some(direct);
+    }
+    let mut best: Option<(usize, &str)> = None;
+    for entry in toc {
+        let label = entry.label.trim();
+        if entry.spine < spine_idx
+            && !label.is_empty()
+            && best.is_none_or(|(best_spine, _)| entry.spine >= best_spine)
+        {
+            best = Some((entry.spine, label));
+        }
+    }
+    best.map(|(_, label)| label)
+}
+
+fn normalized_text_eq(a: &str, b: &str) -> bool {
+    let mut ai = a.chars().filter(|c| !c.is_whitespace());
+    let mut bi = b.chars().filter(|c| !c.is_whitespace());
+    loop {
+        match (ai.next(), bi.next()) {
+            (Some(x), Some(y)) if x == y => {}
+            (None, None) => return true,
+            _ => return false,
+        }
+    }
+}
+
+/// True when the chapter's first text paragraph (or first two paragraphs joined,
+/// for split `"第三章"` + `"雨停的憧憬"` titles) already spells out `toc_label`.
+fn leading_paragraph_matches_label(
+    toc_label: &str,
+    blocks: &[ChapterBlock],
+    paragraphs: &[String],
+) -> bool {
+    let mut first_two = blocks.iter().filter_map(|b| match b {
+        ChapterBlock::Paragraph { para_idx, .. } => paragraphs.get(*para_idx).map(String::as_str),
+        _ => None,
+    });
+    let Some(p0) = first_two.next() else {
+        return false;
+    };
+    if normalized_text_eq(p0, toc_label) {
+        return true;
+    }
+    if let Some(p1) = first_two.next() {
+        let mut combined = String::with_capacity(p0.len() + p1.len());
+        combined.push_str(p0);
+        combined.push_str(p1);
+        if normalized_text_eq(&combined, toc_label) {
+            return true;
+        }
+    }
+    false
+}
+
 /// Build one EPUB chapter's flattened `ChapterView` from the open `Epub`.
 pub fn build_epub_chapter_view(
     epub: &Epub,
     spine_idx: usize,
     spine_path: &str,
-    spine_label: Option<&str>,
     korean: bool,
     sheets: &mut SheetCache,
 ) -> ChapterView {
@@ -1304,21 +1379,42 @@ pub fn build_epub_chapter_view(
             .sum()
     };
 
-    let label = spine_label
-        .filter(|s| !s.trim().is_empty())
+    let direct_toc = direct_toc_label(&epub.toc, spine_idx);
+    let enclosing_toc = enclosing_toc_label(&epub.toc, spine_idx);
+    let first_heading = blocks.iter().find_map(|b| match b {
+        ChapterBlock::Heading { text, .. } if !text.trim().is_empty() => Some(text.trim()),
+        _ => None,
+    });
+    let has_leading_heading = blocks
+        .iter()
+        .take_while(|b| !matches!(b, ChapterBlock::Paragraph { .. }))
+        .any(|b| matches!(b, ChapterBlock::Heading { text, .. } if !text.trim().is_empty()));
+    let has_paragraph = blocks
+        .iter()
+        .any(|b| matches!(b, ChapterBlock::Paragraph { .. }));
+
+    let label = direct_toc
         .map(str::to_owned)
-        .or_else(|| {
-            blocks.iter().find_map(|b| match b {
-                ChapterBlock::Heading { text, .. } => Some(text.clone()),
-                _ => None,
-            })
-        })
+        .or_else(|| first_heading.map(str::to_owned))
+        .or_else(|| enclosing_toc.map(str::to_owned))
         .unwrap_or_else(|| format!("Chapter {}", spine_idx + 1));
+
+    let page_header = direct_toc.and_then(|toc_lbl| {
+        if !has_paragraph
+            || has_leading_heading
+            || leading_paragraph_matches_label(toc_lbl, &blocks, &paragraphs)
+        {
+            None
+        } else {
+            Some(toc_lbl.to_owned())
+        }
+    });
 
     ChapterView {
         spine_idx,
         spine_href: Some(spine_path.to_owned()),
         label,
+        page_header,
         paragraphs,
         blocks,
         char_count,
@@ -1330,19 +1426,12 @@ pub fn build_epub_chapter_view(
 pub fn hydrate_unloaded_chapters_blocking(
     epub: &Epub,
     korean: bool,
-    targets: Vec<(usize, usize, String, String)>,
+    targets: Vec<(usize, usize, String)>,
 ) -> Vec<(usize, ChapterView)> {
     let mut sheets = SheetCache::default();
     let mut out = Vec::with_capacity(targets.len());
-    for (idx, spine_idx, spine_href, existing_label) in targets {
-        let ch = build_epub_chapter_view(
-            epub,
-            spine_idx,
-            &spine_href,
-            Some(existing_label.as_str()),
-            korean,
-            &mut sheets,
-        );
+    for (idx, spine_idx, spine_href) in targets {
+        let ch = build_epub_chapter_view(epub, spine_idx, &spine_href, korean, &mut sheets);
         out.push((idx, ch));
     }
     out
@@ -1821,7 +1910,14 @@ pub fn greeting_and_date() -> (String, String) {
 
 #[cfg(test)]
 mod tests {
-    use super::compute_book_progress;
+    use super::{
+        ChapterBlock, OpenBook, TocItem, compute_book_progress, direct_toc_label,
+        enclosing_toc_label, leading_paragraph_matches_label, load_open_book_blocking,
+    };
+    use hanstat_reading_core::epub::TocEntry;
+    use std::collections::HashMap;
+    use std::io::Write;
+    use std::sync::Arc;
 
     #[test]
     fn book_progress_prefers_completed_then_place_then_read_and_listen_chars() {
@@ -1844,5 +1940,224 @@ mod tests {
         // Without saved place progress, falls back to combined read + listen chars.
         assert_eq!(compute_book_progress(false, None, 50_000, 200_000), 0.25);
         assert_eq!(compute_book_progress(false, None, 0, 200_000), 0.0);
+    }
+
+    #[test]
+    fn toc_resolution_inherits_enclosing_chapter_for_continuation_spines() {
+        let toc = vec![
+            TocEntry {
+                label: "书封".into(),
+                depth: 0,
+                spine: 0,
+                fragment: None,
+            },
+            TocEntry {
+                label: "第一章 单色的晴天".into(),
+                depth: 0,
+                spine: 2,
+                fragment: None,
+            },
+            TocEntry {
+                label: "第三章 雨停的憧憬".into(),
+                depth: 0,
+                spine: 10,
+                fragment: None,
+            },
+            TocEntry {
+                label: "第四章 少女的梦，少年的现实".into(),
+                depth: 0,
+                spine: 15,
+                fragment: None,
+            },
+        ];
+
+        assert_eq!(direct_toc_label(&toc, 10), Some("第三章 雨停的憧憬"));
+        assert_eq!(direct_toc_label(&toc, 12), None);
+        assert_eq!(enclosing_toc_label(&toc, 10), Some("第三章 雨停的憧憬"));
+        assert_eq!(enclosing_toc_label(&toc, 12), Some("第三章 雨停的憧憬"));
+        assert_eq!(
+            enclosing_toc_label(&toc, 15),
+            Some("第四章 少女的梦，少年的现实")
+        );
+
+        let open = OpenBook {
+            id: "test".into(),
+            title: "Test".into(),
+            path: std::path::PathBuf::new(),
+            korean: false,
+            format: "EPUB".into(),
+            epub: None,
+            toc: Arc::new(
+                toc.iter()
+                    .map(|e| TocItem {
+                        label: e.label.clone(),
+                        depth: e.depth,
+                        spine: e.spine,
+                    })
+                    .collect(),
+            ),
+            chapters: Arc::new(Vec::new()),
+            chapter_prefix_chars: Arc::new(vec![0]),
+            current_chapter: 0,
+            current_page: 0,
+            pending_restore_offset: None,
+            word_freq: Arc::new(Vec::new()),
+            char_freq: Arc::new(Vec::new()),
+            images: Arc::new(HashMap::new()),
+            image_lru: std::collections::VecDeque::new(),
+        };
+        assert_eq!(open.active_toc_index(10), Some(2));
+        assert_eq!(open.active_toc_index(12), Some(2));
+        assert_eq!(open.active_toc_index(14), Some(2));
+        assert_eq!(open.active_toc_index(15), Some(3));
+    }
+
+    #[test]
+    fn leading_paragraph_match_handles_fullwidth_spaces_and_split_titles() {
+        let blocks = vec![
+            ChapterBlock::Paragraph {
+                para_idx: 0,
+                uncounted: false,
+                spoiler: false,
+            },
+            ChapterBlock::Paragraph {
+                para_idx: 1,
+                uncounted: false,
+                spoiler: false,
+            },
+        ];
+        assert!(leading_paragraph_matches_label(
+            "第三章 雨停的憧憬",
+            &blocks,
+            &["第三章　雨停的憧憬".into(), "正文开始。".into()],
+        ));
+        assert!(leading_paragraph_matches_label(
+            "第三章 雨停的憧憬",
+            &blocks,
+            &["第三章".into(), "雨停的憧憬".into()],
+        ));
+        assert!(!leading_paragraph_matches_label(
+            "第三章 雨停的憧憬",
+            &blocks,
+            &[
+                "与花城联手的隔天放学后。".into(),
+                "等了超过三十分钟。".into()
+            ],
+        ));
+    }
+
+    #[test]
+    fn multi_spine_epub_continuation_never_synthesizes_chapter_number_header() {
+        let dir = std::env::temp_dir().join(format!(
+            "hanstat_multi_spine_toc_test_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::create_dir_all(&dir);
+        let epub_path = dir.join("novel.epub");
+
+        // Build a 14-spine EPUB (> 8 so lazy stubs + hydration run too) where Chapter 3
+        // starts at spine 9 and continues across spines 10..=12 without extra TOC entries.
+        let file = std::fs::File::create(&epub_path).unwrap();
+        let mut zip = zip::ZipWriter::new(file);
+        let opts = zip::write::SimpleFileOptions::default();
+
+        zip.start_file("META-INF/container.xml", opts).unwrap();
+        zip.write_all(
+            br#"<?xml version="1.0"?>
+<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
+  <rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles>
+</container>"#,
+        )
+        .unwrap();
+
+        let mut manifest_items = String::from(
+            r#"<item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>"#,
+        );
+        let mut spine_refs = String::new();
+        for i in 0..14 {
+            manifest_items.push_str(&format!(
+                r#"<item id="s{i}" href="s{i}.xhtml" media-type="application/xhtml+xml"/>"#
+            ));
+            spine_refs.push_str(&format!(r#"<itemref idref="s{i}"/>"#));
+        }
+
+        zip.start_file("OEBPS/content.opf", opts).unwrap();
+        zip.write_all(
+            format!(
+                r#"<?xml version="1.0" encoding="utf-8"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="3.0">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>隧道</dc:title></metadata>
+  <manifest>{manifest_items}</manifest>
+  <spine>{spine_refs}</spine>
+</package>"#
+            )
+            .as_bytes(),
+        )
+        .unwrap();
+
+        zip.start_file("OEBPS/nav.xhtml", opts).unwrap();
+        zip.write_all(
+            r#"<?xml version="1.0" encoding="utf-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops">
+<body><nav epub:type="toc"><ol>
+  <li><a href="s0.xhtml">第一章</a></li>
+  <li><a href="s5.xhtml">第二章</a></li>
+  <li><a href="s9.xhtml">第三章 雨停的憧憬</a></li>
+  <li><a href="s13.xhtml">第四章 少女的梦，少年的现实</a></li>
+</ol></nav></body></html>"#
+                .as_bytes(),
+        )
+        .unwrap();
+
+        for i in 0..14 {
+            let body = match i {
+                // Direct TOC chapter with its own <h1> -> no duplicate synthetic page_header
+                9 => "<h1>第三章 雨停的憧憬</h1><p>第三章正文第一段。</p>".to_owned(),
+                // Continuation spine inside Chapter 3 (spine 12 -> would previously be "Chapter 13")
+                12 => "<p>与花城联手的隔天放学后，我在浦岛隧道前等待花城。</p>".to_owned(),
+                // Direct TOC chapter with NO heading in HTML -> synthetic page_header shown
+                13 => "<p>第四章正文直接开始。</p>".to_owned(),
+                _ => format!("<p>段落内容{i}。</p>"),
+            };
+            zip.start_file(format!("OEBPS/s{i}.xhtml"), opts).unwrap();
+            zip.write_all(
+                format!(
+                    r#"<?xml version="1.0" encoding="utf-8"?><html xmlns="http://www.w3.org/1999/xhtml"><body>{body}</body></html>"#
+                )
+                .as_bytes(),
+            )
+            .unwrap();
+        }
+        zip.finish().unwrap();
+
+        let (mut open, _) =
+            load_open_book_blocking(&epub_path, Some("test-multi-spine-epub"), None, false)
+                .unwrap();
+
+        // Even before hydration, spine 12 inherits "第三章 雨停的憧憬" instead of "Chapter 13".
+        assert_eq!(open.chapters[12].label, "第三章 雨停的憧憬");
+        assert_eq!(open.chapters[12].page_header, None);
+
+        // Hydrate chapters 9, 12, and 13 and verify exact labels & page headers.
+        assert!(open.ensure_chapter_loaded(9));
+        assert!(open.ensure_chapter_loaded(12));
+        assert!(open.ensure_chapter_loaded(13));
+
+        assert_eq!(open.chapters[9].label, "第三章 雨停的憧憬");
+        assert_eq!(open.chapters[9].page_header, None);
+
+        assert_eq!(open.chapters[12].label, "第三章 雨停的憧憬");
+        assert_eq!(open.chapters[12].page_header, None);
+
+        assert_eq!(open.chapters[13].label, "第四章 少女的梦，少年的现实");
+        assert_eq!(
+            open.chapters[13].page_header.as_deref(),
+            Some("第四章 少女的梦，少年的现实")
+        );
+
+        assert_eq!(open.active_toc_index(12), Some(2));
+        assert_eq!(open.toc[2].label, "第三章 雨停的憧憬");
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

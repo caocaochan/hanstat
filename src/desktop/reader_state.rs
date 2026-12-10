@@ -661,7 +661,7 @@ impl ReaderSessionTimer {
     }
 
     pub fn cpm(&self) -> Option<f64> {
-        if self.active_secs >= 20.0 && self.chars_read > 0 {
+        if self.active_secs >= 15.0 && self.chars_read > 0 {
             Some(self.chars_read as f64 / (self.active_secs / 60.0))
         } else {
             None
@@ -995,10 +995,16 @@ pub fn paginate_chapter(
         }
     };
 
-    // Chapter title header on page 1
-    if !chapter.label.trim().is_empty() {
+    // Optional chapter title header on page 1 (only when the spine document
+    // starts a section whose own DOM does not already begin with a heading).
+    if let Some(header) = chapter
+        .page_header
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
         let title_h = font_size + 26.0;
-        cur_items.push(PageItem::ChapterTitle(chapter.label.clone()));
+        cur_items.push(PageItem::ChapterTitle(header.to_owned()));
         cur_h += title_h + para_gap;
     }
 
@@ -1224,6 +1230,7 @@ mod tests {
             spine_idx: 0,
             spine_href: None,
             label: "Chapter 1".to_owned(),
+            page_header: Some("Chapter 1".to_owned()),
             paragraphs: paras,
             blocks,
             char_count: 800,
@@ -1241,5 +1248,47 @@ mod tests {
         for w in pages.windows(2) {
             assert_eq!(w[1].chars_before, w[0].chars_before + w[0].chars_on_page);
         }
+    }
+
+    #[test]
+    fn paginator_omits_chapter_title_when_page_header_is_none() {
+        let ch = ChapterView {
+            spine_idx: 12,
+            spine_href: Some("OEBPS/s12.xhtml".to_owned()),
+            label: "第三章 雨停的憧憬".to_owned(),
+            page_header: None,
+            paragraphs: vec!["与花城联手的隔天放学后，我在浦岛隧道前等待花城。".to_owned()],
+            blocks: vec![ChapterBlock::Paragraph {
+                para_idx: 0,
+                uncounted: false,
+                spoiler: false,
+            }],
+            char_count: 20,
+            loaded: true,
+        };
+        let pages = paginate_chapter(&ch, false, 640.0, 560.0, 20.0, 1.75);
+        assert_eq!(pages.len(), 1);
+        assert!(
+            !pages[0]
+                .items
+                .iter()
+                .any(|item| matches!(item, PageItem::ChapterTitle(_))),
+            "continuation spine should not emit a synthetic ChapterTitle"
+        );
+    }
+
+    #[test]
+    fn session_timer_reports_cpm_after_warmup() {
+        let mut timer = ReaderSessionTimer::new();
+        timer.paused = false;
+        timer.active_secs = 10.0;
+        timer.chars_read = 50;
+        assert_eq!(timer.cpm(), None);
+
+        timer.active_secs = 15.0;
+        assert_eq!(timer.cpm(), Some(200.0));
+
+        timer.chars_read = 0;
+        assert_eq!(timer.cpm(), None);
     }
 }

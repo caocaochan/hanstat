@@ -188,7 +188,13 @@ internal object ReadAloudEngine {
     private var prefetchJob: Job? = null
     private var onChapterFinished: ((Int) -> Unit)? = null
     private var pausedByLookup = false
+    private var pausedByGoalSound = false
     @Volatile var onSentenceCompleted: ((CompletedSpokenSentence) -> Unit)? = null
+
+    private fun currentBookSpeed(): Float {
+        val book = activeBook
+        return if (book != null) activeConfig.speedFor(book.language) else activeConfig.playbackSpeed
+    }
 
     private fun reportCompletedSentence(book: ImportedBook, text: String, audioMs: Long, speed: Float) {
         if (audioMs <= 0L) return
@@ -262,7 +268,13 @@ internal object ReadAloudEngine {
         // Start foreground MediaSessionService for lock-screen & Bluetooth controls.
         runCatching { app.startService(Intent(app, ReadAloudService::class.java)) }
 
-        activeConfig = audioStore!!.loadConfig().copy(playbackSpeed = speed.coerceIn(0.5f, 2.5f))
+        val loaded = audioStore!!.loadConfig()
+        val clampedSpeed = speed.coerceIn(0.5f, 2.5f)
+        activeConfig = if (book.language == BookLanguage.Korean) {
+            loaded.copy(playbackSpeedKo = clampedSpeed)
+        } else {
+            loaded.copy(playbackSpeed = clampedSpeed)
+        }
         audioStore!!.saveConfig(activeConfig)
         activeBook = book
         activeSpine = spine
@@ -274,6 +286,7 @@ internal object ReadAloudEngine {
         preferredProfileId = preferredProfile
         onChapterFinished = onChapterEnd
         pausedByLookup = false
+        pausedByGoalSound = false
 
         if (chapterSentences.isEmpty()) {
             _state.value = ReadAloudState(
@@ -283,7 +296,7 @@ internal object ReadAloudEngine {
                 bookTitle = book.title,
                 chapterTitle = book.chapterTitle(spine),
                 spine = spine,
-                speed = activeConfig.playbackSpeed,
+                speed = clampedSpeed,
                 error = "No spoken sentences found in this chapter.",
             )
             return
@@ -305,7 +318,13 @@ internal object ReadAloudEngine {
         ensureInitialized(app)
         runCatching { app.startService(Intent(app, ReadAloudService::class.java)) }
 
-        activeConfig = audioStore!!.loadConfig().copy(playbackSpeed = speed.coerceIn(0.5f, 2.5f))
+        val loaded = audioStore!!.loadConfig()
+        val clampedSpeed = speed.coerceIn(0.5f, 2.5f)
+        activeConfig = if (book.language == BookLanguage.Korean) {
+            loaded.copy(playbackSpeedKo = clampedSpeed)
+        } else {
+            loaded.copy(playbackSpeed = clampedSpeed)
+        }
         audioStore!!.saveConfig(activeConfig)
         activeBook = book
         activeSpine = spine
@@ -318,6 +337,7 @@ internal object ReadAloudEngine {
         nativeTickerJob?.cancel()
         onChapterFinished = onChapterEnd
         pausedByLookup = false
+        pausedByGoalSound = false
 
         if (nativeClips.isEmpty()) {
             _state.value = ReadAloudState(
@@ -327,7 +347,7 @@ internal object ReadAloudEngine {
                 bookTitle = book.title,
                 chapterTitle = book.chapterTitle(spine),
                 spine = spine,
-                speed = activeConfig.playbackSpeed,
+                speed = clampedSpeed,
                 error = "No synchronized clips found in this chapter.",
             )
             return
@@ -345,6 +365,7 @@ internal object ReadAloudEngine {
         prefetchJob?.cancel()
         nativeTickerJob?.cancel()
 
+        val speedNow = currentBookSpeed()
         val spine = activeSpine
         val file = File(clip.audioPath)
         if (!file.isFile || file.length() == 0L) {
@@ -360,7 +381,7 @@ internal object ReadAloudEngine {
                 utf16Start = clip.utf16Start.toInt(),
                 utf16End = clip.utf16End.toInt(),
                 sentenceText = clip.text,
-                speed = activeConfig.playbackSpeed,
+                speed = speedNow,
                 sourceLabel = nativeSourceLabel,
                 error = "Audio file is missing for this chapter.",
             )
@@ -380,7 +401,7 @@ internal object ReadAloudEngine {
             utf16Start = clip.utf16Start.toInt(),
             utf16End = clip.utf16End.toInt(),
             sentenceText = clip.text,
-            speed = activeConfig.playbackSpeed,
+            speed = speedNow,
             sourceLabel = nativeSourceLabel,
             error = null,
         )
@@ -390,7 +411,7 @@ internal object ReadAloudEngine {
             exo.mediaItemCount > 0
         if (sameFile) {
             exo.seekTo(clip.beginMs.toLong())
-            exo.playbackParameters = PlaybackParameters(activeConfig.playbackSpeed)
+            exo.playbackParameters = PlaybackParameters(speedNow)
             exo.playWhenReady = autoPlay
         } else {
             val metadata = MediaMetadata.Builder()
@@ -404,7 +425,7 @@ internal object ReadAloudEngine {
                 .build()
             exo.stop()
             exo.setMediaItem(item, clip.beginMs.toLong())
-            exo.playbackParameters = PlaybackParameters(activeConfig.playbackSpeed)
+            exo.playbackParameters = PlaybackParameters(speedNow)
             exo.prepare()
             exo.playWhenReady = autoPlay
             nativeCurrentAudioPath = clip.audioPath
@@ -498,6 +519,7 @@ internal object ReadAloudEngine {
         loadJob?.cancel()
         prefetchJob?.cancel()
 
+        val speedNow = currentBookSpeed()
         val spine = activeSpine
         _state.value = ReadAloudState(
             active = true,
@@ -512,7 +534,7 @@ internal object ReadAloudEngine {
             utf16Start = sentence.utf16Start.toInt(),
             utf16End = sentence.utf16End.toInt(),
             sentenceText = sentence.text,
-            speed = activeConfig.playbackSpeed,
+            speed = speedNow,
             sourceLabel = _state.value.sourceLabel.ifBlank { "Preparing…" },
             error = null,
         )
@@ -543,7 +565,7 @@ internal object ReadAloudEngine {
                     .build()
                 exo.stop()
                 exo.setMediaItem(item)
-                exo.playbackParameters = PlaybackParameters(activeConfig.playbackSpeed)
+                exo.playbackParameters = PlaybackParameters(currentBookSpeed())
                 exo.prepare()
                 exo.playWhenReady = autoPlay
                 _state.value = _state.value.copy(
@@ -585,10 +607,11 @@ internal object ReadAloudEngine {
         val cfg = activeConfig
         if (cfg.hasAzure) {
             val voice = cfg.voiceFor(book.language)
-            val clipFile = store.azureClipFile(book.id, voice, cfg.azureRate, sentence.text)
+            val rate = cfg.rateFor(book.language)
+            val clipFile = store.azureClipFile(book.id, voice, rate, sentence.text)
             if (!clipFile.isFile || clipFile.length() == 0L) {
-                store.synthesizeAzureSentence(cfg.azureRegion, cfg.azureKey, voice, cfg.azureRate, sentence.text, clipFile)
-                store.recordAzureVoiceProfile(book.id, voice, cfg.azureRate, setPreferred = false)
+                store.synthesizeAzureSentence(cfg.azureRegion, cfg.azureKey, voice, rate, sentence.text, clipFile)
+                store.recordAzureVoiceProfile(book.id, voice, rate, setPreferred = false)
             }
             val shortVoice = voice.substringAfterLast('-').removeSuffix("Neural")
             return clipFile to "Azure · $shortVoice"
@@ -605,15 +628,16 @@ internal object ReadAloudEngine {
         val cfg = activeConfig
         if (!cfg.hasAzure) return
         val voice = cfg.voiceFor(book.language)
+        val rate = cfg.rateFor(book.language)
         val targets = (startIdx until (startIdx + 2).coerceAtMost(sentences.size)).map { sentences[it] }
         prefetchJob = scope.launch(Dispatchers.IO) {
             for (s in targets) {
                 if (s.clipPath != null && File(s.clipPath).isFile) continue
-                val dest = store.azureClipFile(book.id, voice, cfg.azureRate, s.text)
+                val dest = store.azureClipFile(book.id, voice, rate, s.text)
                 if (dest.isFile && dest.length() > 0L) continue
                 runCatching {
-                    store.synthesizeAzureSentence(cfg.azureRegion, cfg.azureKey, voice, cfg.azureRate, s.text, dest)
-                    store.recordAzureVoiceProfile(book.id, voice, cfg.azureRate, setPreferred = false)
+                    store.synthesizeAzureSentence(cfg.azureRegion, cfg.azureKey, voice, rate, s.text, dest)
+                    store.recordAzureVoiceProfile(book.id, voice, rate, setPreferred = false)
                 }
             }
         }
@@ -686,8 +710,45 @@ internal object ReadAloudEngine {
         val exo = player ?: return
         if (pausedByLookup && _state.value.active) {
             pausedByLookup = false
-            exo.play()
+            if (!pausedByGoalSound) exo.play()
         }
+    }
+
+    fun pauseForGoalSound() {
+        val exo = player ?: return
+        if (_state.value.active && exo.isPlaying) {
+            pausedByGoalSound = true
+            exo.pause()
+        }
+    }
+
+    fun resumeAfterGoalSound() {
+        val exo = player ?: return
+        if (pausedByGoalSound && _state.value.active) {
+            pausedByGoalSound = false
+            if (!pausedByLookup) exo.play()
+        }
+    }
+
+    /** Jump active playback within the current chapter to the sentence/clip at [utf16Offset]. */
+    fun jumpToOffset(utf16Offset: Int): Boolean {
+        val cur = _state.value
+        if (!cur.active) return false
+        if (nativeClips.isNotEmpty()) {
+            val idx = nativeClips.indexOfFirst { utf16Offset < it.utf16End.toInt() }.let {
+                if (it >= 0) it else nativeClips.lastIndex
+            }
+            playNativeClipAt(idx, autoPlay = true)
+            return true
+        }
+        if (sentences.isNotEmpty()) {
+            val idx = sentences.indexOfFirst { utf16Offset < it.utf16End.toInt() }.let {
+                if (it >= 0) it else sentences.lastIndex
+            }
+            playSentenceAt(idx, autoPlay = true)
+            return true
+        }
+        return false
     }
 
     fun nextSentence() {
@@ -729,7 +790,12 @@ internal object ReadAloudEngine {
 
     fun setSpeed(speed: Float) {
         val clamped = speed.coerceIn(0.5f, 2.5f)
-        activeConfig = activeConfig.copy(playbackSpeed = clamped)
+        val isKo = activeBook?.language == BookLanguage.Korean
+        activeConfig = if (isKo) {
+            activeConfig.copy(playbackSpeedKo = clamped)
+        } else {
+            activeConfig.copy(playbackSpeed = clamped)
+        }
         audioStore?.saveConfig(activeConfig)
         player?.playbackParameters = PlaybackParameters(clamped)
         if (_state.value.active) {
@@ -745,6 +811,7 @@ internal object ReadAloudEngine {
         nativeSourceLabel = ""
         nativeCurrentAudioPath = null
         pausedByLookup = false
+        pausedByGoalSound = false
         onChapterFinished = null
         player?.stop()
         player?.clearMediaItems()

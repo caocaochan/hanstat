@@ -517,6 +517,7 @@ mod tests {
             spine_idx: 0,
             spine_href: None,
             label: "第一章".to_owned(),
+            page_header: None,
             paragraphs,
             blocks,
             char_count: 100,

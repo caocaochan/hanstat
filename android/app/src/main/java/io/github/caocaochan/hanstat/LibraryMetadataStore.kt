@@ -69,6 +69,15 @@ internal data class CustomColumnsState(
     }
 }
 
+internal data class BookAnalysisOverrides(
+    val languageOverride: String? = null,
+    val segmenterOverride: String? = null,
+    val excludedSections: List<Int> = emptyList(),
+) {
+    val isEmpty: Boolean
+        get() = languageOverride == null && segmenterOverride == null && excludedSections.isEmpty()
+}
+
 internal data class ShelfPreferences(
     val sort: ShelfSort = ShelfSort.Recent,
     val columns: Set<ShelfColumn> = setOf(ShelfColumn.Language, ShelfColumn.Progress, ShelfColumn.Coverage),
@@ -117,6 +126,99 @@ internal class LibraryMetadataStore(context: Context) {
 
     fun saveSkipHapax(skip: Boolean) {
         prefs.edit { putBoolean("skip_hapax", skip) }
+    }
+
+    fun loadPreferJieba(): Boolean = prefs.getBoolean("prefer_jieba", false)
+
+    fun savePreferJieba(prefer: Boolean) {
+        prefs.edit { putBoolean("prefer_jieba", prefer) }
+    }
+
+    private val planFile = File(dir, "plan.json")
+    private val overridesFile = File(dir, "analysis_overrides.json")
+
+    fun loadAllBookAnalysisOverrides(): Map<String, BookAnalysisOverrides> = synchronized(lock) {
+        if (!overridesFile.isFile) return emptyMap()
+        val raw = runCatching { overridesFile.readText(Charsets.UTF_8) }.getOrNull() ?: return emptyMap()
+        val json = runCatching { JSONObject(raw) }.getOrNull() ?: return emptyMap()
+        val out = LinkedHashMap<String, BookAnalysisOverrides>()
+        val keys = json.keys()
+        while (keys.hasNext()) {
+            val bookId = keys.next()
+            val o = json.optJSONObject(bookId) ?: continue
+            val lang = o.optString("language").trim().ifEmpty { null }
+            val seg = o.optString("segmenter").trim().ifEmpty { null }
+            val exclArr = o.optJSONArray("excluded")
+            val excl = buildList {
+                if (exclArr != null) {
+                    for (i in 0 until exclArr.length()) add(exclArr.optInt(i))
+                }
+            }.distinct().sorted()
+            val item = BookAnalysisOverrides(lang, seg, excl)
+            if (!item.isEmpty) out[bookId] = item
+        }
+        out
+    }
+
+    fun loadBookAnalysisOverrides(bookId: String): BookAnalysisOverrides =
+        loadAllBookAnalysisOverrides()[bookId] ?: BookAnalysisOverrides()
+
+    fun saveBookAnalysisOverrides(bookId: String, overrides: BookAnalysisOverrides): Map<String, BookAnalysisOverrides> =
+        synchronized(lock) {
+            val cur = loadAllBookAnalysisOverrides().toMutableMap()
+            if (overrides.isEmpty) cur.remove(bookId) else cur[bookId] = overrides
+            persistBookAnalysisOverrides(cur)
+            cur
+        }
+
+    fun rekeyBookAnalysisOverrides(oldId: String, newId: String): Map<String, BookAnalysisOverrides> =
+        synchronized(lock) {
+            val cur = loadAllBookAnalysisOverrides().toMutableMap()
+            val existing = cur.remove(oldId) ?: return cur
+            cur[newId] = existing
+            persistBookAnalysisOverrides(cur)
+            cur
+        }
+
+    private fun persistBookAnalysisOverrides(map: Map<String, BookAnalysisOverrides>) {
+        dir.mkdirs()
+        val root = JSONObject()
+        map.forEach { (bookId, item) ->
+            val obj = JSONObject()
+            item.languageOverride?.let { obj.put("language", it) }
+            item.segmenterOverride?.let { obj.put("segmenter", it) }
+            if (item.excludedSections.isNotEmpty()) obj.put("excluded", JSONArray(item.excludedSections))
+            root.put(bookId, obj)
+        }
+        val payload = root.toString()
+        val tmp = File(dir, "analysis_overrides.json.tmp")
+        tmp.writeText(payload, Charsets.UTF_8)
+        if (!tmp.renameTo(overridesFile)) {
+            overridesFile.writeText(payload, Charsets.UTF_8)
+            tmp.delete()
+        }
+    }
+
+    fun loadReadingPathPlan(defaultMinCount: Int = 10, defaultPercent: Int = 90): ReadingPathPlanPrefs =
+        synchronized(lock) {
+            if (!planFile.isFile) {
+                return ReadingPathPlanPrefs(minMeetings = defaultMinCount, retentionPercent = defaultPercent)
+            }
+            val raw = runCatching { planFile.readText(Charsets.UTF_8) }.getOrNull()
+                ?: return ReadingPathPlanPrefs(minMeetings = defaultMinCount, retentionPercent = defaultPercent)
+            return runCatching { parseReadingPathPlan(JSONObject(raw), defaultMinCount, defaultPercent) }
+                .getOrDefault(ReadingPathPlanPrefs(minMeetings = defaultMinCount, retentionPercent = defaultPercent))
+        }
+
+    fun saveReadingPathPlan(plan: ReadingPathPlanPrefs) = synchronized(lock) {
+        dir.mkdirs()
+        val payload = serializeReadingPathPlan(plan).toString()
+        val tmp = File(dir, "plan.json.tmp")
+        tmp.writeText(payload, Charsets.UTF_8)
+        if (!tmp.renameTo(planFile)) {
+            planFile.writeText(payload, Charsets.UTF_8)
+            tmp.delete()
+        }
     }
 
     fun loadCustomColumns(): CustomColumnsState = synchronized(lock) {
@@ -383,6 +485,74 @@ internal class LibraryMetadataStore(context: Context) {
         }
         return CustomColumnsState(columns, values, updated)
     }
+
+    private fun serializeReadingPathPlan(p: ReadingPathPlanPrefs): JSONObject = JSONObject()
+        .put("study_before_book", p.studyBeforeBook)
+        .put("use_fixed_words", p.useFixedWords)
+        .put("fixed_words_count", p.fixedWordsCount)
+        .put("target_percent", p.targetPercent.toDouble())
+        .put("optimize_total", p.optimizeTotal)
+        .put("lookahead", p.lookahead.toDouble())
+        .put("incidental_learning", p.incidentalLearning)
+        .put("keep_series", p.keepSeries)
+        .put("min_meetings", p.minMeetings)
+        .put("retention_percent", p.retentionPercent)
+        .put("excluded_zh", JSONArray(p.excludedZh.toList()))
+        .put("excluded_ko", JSONArray(p.excludedKo.toList()))
+        .put("manual_order_zh", JSONArray(p.manualOrderZh))
+        .put("manual_order_ko", JSONArray(p.manualOrderKo))
+
+    private fun parseReadingPathPlan(
+        obj: JSONObject,
+        defaultMin: Int,
+        defaultPct: Int,
+    ): ReadingPathPlanPrefs {
+        fun strList(key: String): List<String> {
+            val arr = obj.optJSONArray(key) ?: return emptyList()
+            return List(arr.length()) { arr.optString(it) }.filter { it.isNotBlank() }
+        }
+        return ReadingPathPlanPrefs(
+            studyBeforeBook = obj.optBoolean("study_before_book", false),
+            useFixedWords = obj.optBoolean("use_fixed_words", false),
+            fixedWordsCount = obj.optInt("fixed_words_count", 250).coerceIn(10, 5000),
+            targetPercent = obj.optDouble("target_percent", 95.0).toFloat().coerceIn(50f, 100f),
+            optimizeTotal = obj.optBoolean("optimize_total", false),
+            lookahead = obj.optDouble("lookahead", 0.35).toFloat().coerceIn(0f, 1f),
+            incidentalLearning = obj.optBoolean("incidental_learning", false),
+            keepSeries = obj.optBoolean("keep_series", true),
+            minMeetings = obj.optInt("min_meetings", defaultMin).coerceIn(1, 50),
+            retentionPercent = obj.optInt("retention_percent", defaultPct).coerceIn(10, 100),
+            excludedZh = strList("excluded_zh").toSet(),
+            excludedKo = strList("excluded_ko").toSet(),
+            manualOrderZh = strList("manual_order_zh"),
+            manualOrderKo = strList("manual_order_ko"),
+        )
+    }
+}
+
+/** Persistent Reading Path plan settings (`filesDir/library/plan.json`). */
+internal data class ReadingPathPlanPrefs(
+    val studyBeforeBook: Boolean = false,
+    val useFixedWords: Boolean = false,
+    val fixedWordsCount: Int = 250,
+    val targetPercent: Float = 95f,
+    val optimizeTotal: Boolean = false,
+    val lookahead: Float = 0.35f,
+    val incidentalLearning: Boolean = false,
+    val keepSeries: Boolean = true,
+    val minMeetings: Int = 10,
+    val retentionPercent: Int = 90,
+    val excludedZh: Set<String> = emptySet(),
+    val excludedKo: Set<String> = emptySet(),
+    val manualOrderZh: List<String> = emptyList(),
+    val manualOrderKo: List<String> = emptyList(),
+) {
+    fun excluded(korean: Boolean): Set<String> = if (korean) excludedKo else excludedZh
+    fun manualOrder(korean: Boolean): List<String> = if (korean) manualOrderKo else manualOrderZh
+    fun withExcluded(korean: Boolean, next: Set<String>): ReadingPathPlanPrefs =
+        if (korean) copy(excludedKo = next) else copy(excludedZh = next)
+    fun withManualOrder(korean: Boolean, next: List<String>): ReadingPathPlanPrefs =
+        if (korean) copy(manualOrderKo = next) else copy(manualOrderZh = next)
 }
 
 internal fun formatCompactCount(count: Long): String = when {

@@ -3096,6 +3096,359 @@ class ReaderNativeTest {
         assertEquals(-2, zhGroup.items[0].globalIndex - zhGroup.items[1].globalIndex)
     }
 
+    @Test
+    fun batchDGlossaryLinksDefaultDictsKeystoreAzureAndAudioProfiles() {
+        val baseContext = InstrumentationRegistry.getInstrumentation().targetContext
+        val suffix = UUID.randomUUID().toString().replace("-", "").take(10)
+        val audioPrefsName = "read_aloud_d_$suffix"
+        try {
+            // 1. Starter default dictionary matching
+            val installed = listOf(
+                InstalledDictionary("d1", "CC-CEDICT [2026-10-30]", "2026", "MDBG", "", true, 0, 200_000, 0, 12, 18_000_000L),
+                InstalledDictionary("d2", "한국어기초사전 영어", "2026", "NIKL", "ko", true, 1, 60_000, 0, 10, 31_000_000L),
+            )
+            assertEquals(3, DefaultDictionaries.size)
+            assertTrue(isDefaultDictionaryInstalled(DefaultDictionaries[0], installed))
+            assertTrue(isDefaultDictionaryInstalled(DefaultDictionaries[1], installed))
+            assertFalse(isDefaultDictionaryInstalled(DefaultDictionaries[2], installed))
+
+            // 2. BookAudioStore Keystore AES-GCM encryption & legacy plaintext migration + per-language settings
+            val store = BookAudioStore(baseContext, audioPrefsName)
+            val rawPrefs = baseContext.getSharedPreferences(audioPrefsName, android.content.Context.MODE_PRIVATE)
+            val secret = "test-azure-subscription-key-987654321"
+            val cfg = ReadAloudConfig(
+                azureRegion = "eastus",
+                azureKey = secret,
+                azureRate = 10,
+                azureRateKo = -10,
+                playbackSpeed = 1.25f,
+                playbackSpeedKo = 0.75f,
+                pauseOnLookup = false,
+                preferNativeAudio = false,
+            )
+            store.saveConfig(cfg)
+            assertNull("Plaintext azure_key must be removed after Keystore encryption", rawPrefs.getString("azure_key", null))
+            val sealed = rawPrefs.getString("azure_key_enc", null)
+            assertNotNull("Encrypted azure_key_enc should be stored", sealed)
+            assertFalse("Sealed value must not contain plaintext key", sealed!!.contains(secret))
+
+            val loaded = store.loadConfig()
+            assertEquals("eastus", loaded.azureRegion)
+            assertEquals(secret, loaded.azureKey)
+            assertEquals(10, loaded.rateFor(BookLanguage.Simplified))
+            assertEquals(-10, loaded.rateFor(BookLanguage.Korean))
+            assertEquals(1.25f, loaded.speedFor(BookLanguage.Simplified), 0.001f)
+            assertEquals(0.75f, loaded.speedFor(BookLanguage.Korean), 0.001f)
+            assertFalse(loaded.pauseOnLookup)
+            assertFalse(loaded.preferNativeAudio)
+
+            // Legacy plaintext migration on loadConfig()
+            rawPrefs.edit().remove("azure_key_enc").putString("azure_key", "legacy-plain-key-123").commit()
+            val migrated = store.loadConfig()
+            assertEquals("legacy-plain-key-123", migrated.azureKey)
+            assertNull("Legacy plaintext azure_key must be cleared after migration", rawPrefs.getString("azure_key", null))
+            assertNotNull("Migrated azure_key_enc must be written", rawPrefs.getString("azure_key_enc", null))
+
+            // Per-book preferred voice profile persistence
+            assertNull(store.preferredVoiceProfile("book-abc"))
+            store.setPreferredVoiceProfile("book-abc", "azure_zh_xiaoxiao_0")
+            assertEquals("azure_zh_xiaoxiao_0", store.preferredVoiceProfile("book-abc"))
+            store.setPreferredVoiceProfile("book-abc", null)
+            assertNull(store.preferredVoiceProfile("book-abc"))
+        } finally {
+            baseContext.deleteSharedPreferences(audioPrefsName)
+        }
+    }
+
+    @Test
+    fun batchEReadingPathPlanSkipHapaxAndPreferJieba() {
+        val baseContext = InstrumentationRegistry.getInstrumentation().targetContext
+        val suffix = UUID.randomUUID().toString().replace("-", "").take(10)
+        val tempRoot = File(cacheDir, "batche_test_$suffix").apply { mkdirs() }
+        val libPrefsName = "lib_prefs_e_$suffix"
+        val isolated = object : android.content.ContextWrapper(baseContext) {
+            override fun getApplicationContext(): android.content.Context = this
+            override fun getFilesDir(): File = tempRoot
+            override fun getSharedPreferences(name: String?, mode: Int): android.content.SharedPreferences =
+                if (name == "library_prefs") baseContext.getSharedPreferences(libPrefsName, mode)
+                else super.getSharedPreferences(name, mode)
+        }
+        try {
+            val meta = LibraryMetadataStore(isolated)
+            val savedPlan = ReadingPathPlanPrefs(
+                studyBeforeBook = true,
+                useFixedWords = true,
+                fixedWordsCount = 150,
+                targetPercent = 92f,
+                optimizeTotal = true,
+                lookahead = 0.6f,
+                incidentalLearning = true,
+                keepSeries = false,
+                minMeetings = 12,
+                retentionPercent = 85,
+                excludedZh = setOf("book-x"),
+                excludedKo = setOf("book-ko-1"),
+                manualOrderZh = listOf("b2", "b1"),
+                manualOrderKo = listOf("k1"),
+            )
+            meta.saveReadingPathPlan(savedPlan)
+            assertEquals(savedPlan, meta.loadReadingPathPlan())
+
+            assertFalse(meta.loadSkipHapax())
+            meta.saveSkipHapax(true)
+            assertTrue(meta.loadSkipHapax())
+
+            assertFalse(meta.loadPreferJieba())
+            meta.savePreferJieba(true)
+            assertTrue(meta.loadPreferJieba())
+
+            io.github.caocaochan.hanstat.readerbridge.setPreferJieba(true)
+            assertTrue(io.github.caocaochan.hanstat.readerbridge.preferJieba())
+            assertEquals("jieba", io.github.caocaochan.hanstat.readerbridge.chineseSegmenterLabel())
+            io.github.caocaochan.hanstat.readerbridge.setPreferJieba(false)
+            assertFalse(io.github.caocaochan.hanstat.readerbridge.preferJieba())
+        } finally {
+            baseContext.deleteSharedPreferences(libPrefsName)
+            tempRoot.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun batchFHomeHeatmapSpeedMarkReadOverridesAndDiagnostics() {
+        val baseContext = InstrumentationRegistry.getInstrumentation().targetContext
+        val suffix = UUID.randomUUID().toString().replace("-", "").take(10)
+        val tempRoot = File(cacheDir, "batchf_test_$suffix").apply { mkdirs() }
+        val libPrefsName = "lib_prefs_batchf_$suffix"
+        val updatesPrefsName = "updates_batchf_$suffix"
+        val dbName = "stats_batchf_$suffix.db"
+        val isolated = object : android.content.ContextWrapper(baseContext) {
+            override fun getApplicationContext(): android.content.Context = this
+            override fun getFilesDir(): File = tempRoot
+            override fun getSharedPreferences(name: String?, mode: Int): android.content.SharedPreferences = when (name) {
+                "library_prefs" -> baseContext.getSharedPreferences(libPrefsName, mode)
+                "updates" -> baseContext.getSharedPreferences(updatesPrefsName, mode)
+                else -> super.getSharedPreferences(name, mode)
+            }
+        }
+        try {
+            // 1. Estimated time left on Home covers
+            assertEquals("~2h left", estimateBookTimeLeftLabel(24_000, 0, 200))
+            assertEquals("~1h 30m left", estimateBookTimeLeftLabel(36_000, 50, 200))
+            assertEquals("~45m left", estimateBookTimeLeftLabel(9_000, 0, 200))
+            assertNull(estimateBookTimeLeftLabel(10_000, 100, 200))
+            assertNull(estimateBookTimeLeftLabel(0, 10, 200))
+
+            // 2. Combined daily totals (zh + ko), listening breakdown, and reading speed over time
+            val statsDb = ReadingStatsStore(baseContext, dbName)
+            try {
+                val day1 = java.time.LocalDate.of(2026, 12, 8).toEpochDay()
+                val day2 = java.time.LocalDate.of(2026, 12, 9).toEpochDay()
+                statsDb.upsertSession(
+                    ReadingSessionRecord(
+                        id = "bf-zh-1",
+                        bookId = "b-zh",
+                        bookTitle = "雾渡",
+                        korean = false,
+                        dayEpoch = day1,
+                        startedMs = 1000L,
+                        endedMs = 121_000L,
+                        seconds = 120,
+                        chars = 400,
+                        pageTurns = 5,
+                        listenSeconds = 60,
+                        listenChars = 250,
+                        audioSeconds = 60.0,
+                        audioChars = 300,
+                    ),
+                )
+                statsDb.upsertSession(
+                    ReadingSessionRecord(
+                        id = "bf-ko-1",
+                        bookId = "b-ko",
+                        bookTitle = "바다",
+                        korean = true,
+                        dayEpoch = day1,
+                        startedMs = 200_000L,
+                        endedMs = 380_000L,
+                        seconds = 180,
+                        chars = 900,
+                        pageTurns = 8,
+                    ),
+                )
+                statsDb.upsertSession(
+                    ReadingSessionRecord(
+                        id = "bf-zh-2",
+                        bookId = "b-zh",
+                        bookTitle = "雾渡",
+                        korean = false,
+                        dayEpoch = day2,
+                        startedMs = 400_000L,
+                        endedMs = 430_000L,
+                        seconds = 30,
+                        chars = 100,
+                        pageTurns = 1,
+                    ),
+                )
+                val zhDaily = statsDb.dailyTotals(false, day1, day2)
+                assertEquals(120, zhDaily[day1]?.seconds)
+                assertEquals(60, zhDaily[day1]?.listenSeconds)
+                assertEquals(250, zhDaily[day1]?.listenChars)
+                assertEquals(300, zhDaily[day1]?.audioChars)
+
+                val combined = statsDb.combinedDailyTotals(day1, day2)
+                assertEquals(300, combined[day1]?.seconds)
+                assertEquals(1300, combined[day1]?.chars)
+                assertEquals(60, combined[day1]?.listenSeconds)
+                assertEquals(30, combined[day2]?.seconds)
+
+                val speedNoAudio = computeDailySpeedPoints(zhDaily, speedAudio = false)
+                assertEquals(1, speedNoAudio.size) // day2 has < 60s so skipped
+                assertEquals(200, speedNoAudio.single().cpm) // 400 chars / 2 min
+
+                val speedWithAudio = computeDailySpeedPoints(zhDaily, speedAudio = true)
+                assertEquals(233, speedWithAudio.single().cpm) // (400+300) chars / 3 min = 233
+            } finally {
+                statsDb.close()
+                baseContext.deleteDatabase(dbName)
+            }
+
+            // 3. Per-book analysis overrides persistence + Rust BookAnalysisSession.buildWithOptions
+            val meta = LibraryMetadataStore(isolated)
+            val overrides = BookAnalysisOverrides(
+                languageOverride = BookLanguage.Traditional.name,
+                segmenterOverride = "jieba",
+                excludedSections = listOf(0, 3),
+            )
+            meta.saveBookAnalysisOverrides("book-override-1", overrides)
+            assertEquals(overrides, meta.loadBookAnalysisOverrides("book-override-1"))
+
+            val epub = File(tempRoot, "override_test.epub")
+            writeEpub(epub)
+            ReaderBook.open(epub.absolutePath, TextEncoding.AUTO, TextLanguage.AUTO).use { book ->
+                val matcher = VocabMatcher(VocabularyState().toSnapshotInput(AnkiCardSnapshot()))
+                val session = BookAnalysisSession.buildWithOptions(book, matcher, false, "jieba")
+                val report = session.report(matcher, emptyList(), 0u)
+                assertTrue(report.totalCharacters > 0u)
+            }
+
+            // 4. ReadBookRecord.noWords persistence
+            val vocabStore = VocabularyStore(isolated)
+            val noWordsRec = ReadBookRecord(
+                bookId = "b-nowords",
+                title = "No Words Book",
+                korean = false,
+                minCount = 10,
+                percent = 90,
+                words = emptyList(),
+                markedAt = 123456L,
+                started = 20700L,
+                finished = 20705L,
+                han = 12000L,
+                noWords = true,
+            )
+            val savedVocab = vocabStore.recordReadBook(noWordsRec, emptyList())
+            assertTrue(savedVocab.readBooks.single().noWords)
+            assertTrue(vocabStore.load().readBooks.single().noWords)
+
+            // 5. CrashLogStore & Auto-update preference round-trip
+            assertNull(CrashLogStore.read(isolated))
+            CrashLogStore.writeSampleForTest(isolated, "SampleCrashException: test")
+            assertEquals("SampleCrashException: test", CrashLogStore.read(isolated))
+            val diag = CrashLogStore.buildDiagnosticsText(isolated, "jieba", "Kiwi", CrashLogStore.read(isolated))
+            assertTrue(diag.contains("SampleCrashException: test"))
+            assertTrue(diag.contains(BuildConfig.VERSION_NAME))
+            CrashLogStore.clear(isolated)
+            assertNull(CrashLogStore.read(isolated))
+
+            assertTrue(isAutoUpdateCheckEnabled(isolated))
+            setAutoUpdateCheckEnabled(isolated, false)
+            assertFalse(isAutoUpdateCheckEnabled(isolated))
+        } finally {
+            baseContext.deleteSharedPreferences(libPrefsName)
+            baseContext.deleteSharedPreferences(updatesPrefsName)
+            tempRoot.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun batchGSeriesDetectionTitleConflictPngExportsAndJjwxcPrefs() {
+        val baseContext = InstrumentationRegistry.getInstrumentation().targetContext
+        val suffix = UUID.randomUUID().toString().replace("-", "").take(10)
+        val tempRoot = File(cacheDir, "batchg_test_$suffix").apply { mkdirs() }
+        val jjwxcPrefsName = "jjwxc_prefs_test_$suffix"
+        val isolated = object : android.content.ContextWrapper(baseContext) {
+            override fun getApplicationContext(): android.content.Context = this
+            override fun getFilesDir(): File = tempRoot
+            override fun getSharedPreferences(name: String?, mode: Int): android.content.SharedPreferences = when (name) {
+                "jjwxc_prefs" -> baseContext.getSharedPreferences(jjwxcPrefsName, mode)
+                else -> super.getSharedPreferences(name, mode)
+            }
+        }
+        try {
+            // 1. Series & volume detection
+            assertEquals(DetectedSeries("百鬼夜行", 10), detectSeriesFromTitle("百鬼夜行卷1：林投劫"))
+            assertEquals(DetectedSeries("药师少女的独语", 10), detectSeriesFromTitle("药师少女的独语 1"))
+            assertEquals(DetectedSeries("三体", 20), detectSeriesFromTitle("三体第2部 黑暗森林"))
+            assertEquals(DetectedSeries("天官赐福", 30), detectSeriesFromTitle("天官赐福（下）"))
+            assertEquals(DetectedSeries("404호 호러맨스", 10), detectSeriesFromTitle("404호 호러맨스 1권"))
+            assertEquals(DetectedSeries("Dune", 15), detectSeriesFromTitle("Dune Vol. 1.5"))
+            assertNull(detectSeriesFromTitle("放学等我"))
+            assertEquals("1.5", formatSeriesIndexTenths(15))
+            assertEquals("2", formatSeriesIndexTenths(20))
+            assertEquals(15, parseSeriesIndexTenths("1.5"))
+
+            // 2. Title conflict normalization
+            assertEquals(normalizeTitleForConflict("《放学等我》"), normalizeTitleForConflict(" 放学等我 "))
+
+            // 3. Book Overview PNG & Library PNG rendering
+            val epub = File(tempRoot, "png_test.epub")
+            writeEpub(epub)
+            ReaderBook.open(epub.absolutePath, TextEncoding.AUTO, TextLanguage.AUTO).use { rb ->
+                val matcher = VocabMatcher(VocabularyState().toSnapshotInput(AnkiCardSnapshot()))
+                val session = BookAnalysisSession.build(rb, matcher, false)
+                val report = session.report(matcher, emptyList(), 0u)
+                val sampleBook = LibraryBook(
+                    id = "png-1",
+                    title = "雾渡",
+                    subtitle = "Author",
+                    language = BookLanguage.Simplified,
+                    format = "EPUB",
+                    coverName = "",
+                    coverTint = androidx.compose.ui.graphics.Color(0xFF415067),
+                    duration = "",
+                    progress = 42,
+                    coverage = "88%",
+                    chapters = listOf(ReaderChapter("Ch 1")),
+                )
+                val overviewBmp = renderBookOverviewImage(sampleBook, report, 220, Mocha)
+                try {
+                    assertEquals(1024, overviewBmp.width)
+                    assertTrue(overviewBmp.height >= 560)
+                } finally {
+                    overviewBmp.recycle()
+                }
+                val collectionBmp = renderCollectionImage("Chinese", listOf(sampleBook), null, emptyMap(), Mocha)
+                try {
+                    assertEquals(1024, collectionBmp.width)
+                    assertTrue(collectionBmp.height >= 300)
+                } finally {
+                    collectionBmp.recycle()
+                }
+            }
+
+            // 4. JJWXC persisted author's notes preference
+            val jjwxcStore = io.github.caocaochan.hanstat.jjwxc.JjwxcNovelStore(isolated)
+            assertFalse(jjwxcStore.lastIncludeNotes())
+            jjwxcStore.saveLastIncludeNotes(true)
+            assertTrue(jjwxcStore.lastIncludeNotes())
+            jjwxcStore.saveLastIncludeNotes(false)
+            assertFalse(jjwxcStore.lastIncludeNotes())
+        } finally {
+            baseContext.deleteSharedPreferences(jjwxcPrefsName)
+            tempRoot.deleteRecursively()
+        }
+    }
+
     private fun writeEpub(file: File) {
         val entries = mapOf(
             "META-INF/container.xml" to """<container xmlns="urn:oasis:names:tc:opendocument:xmlns:container">

@@ -168,6 +168,10 @@ internal fun ReaderScreen(
     bookWordAt: (suspend (String, Int) -> io.github.caocaochan.hanstat.readerbridge.BookWord?)? = null,
     loadChapterSpokenSentences: suspend (ImportedBook, Int) -> List<SpokenSentence> = { _, _ -> emptyList() },
     loadNativeChapterAudio: suspend (ImportedBook, Int) -> NativeChapterAudio? = { _, _ -> null },
+    loadBookAudioProfiles: suspend (ImportedBook) -> List<io.github.caocaochan.hanstat.readerbridge.AudioProfileSummary> = { emptyList() },
+    initialPreferredVoiceProfile: String? = null,
+    onSelectVoiceProfile: (String?) -> Unit = {},
+    preferNativeAudio: Boolean = true,
     initialReadAloudSpeed: Float = 1.0f,
     isBookRead: Boolean = false,
     onMarkBookRead: (() -> Unit)? = null,
@@ -204,7 +208,10 @@ internal fun ReaderScreen(
         val was = goalSeen?.takeIf { it.first == key }?.second
         if (was == false && met) {
             android.widget.Toast.makeText(context, "Daily reading goal met", android.widget.Toast.LENGTH_SHORT).show()
-            if (readerPrefs.getBoolean("goal_sound", true)) goalSound.play()
+            if (readerPrefs.getBoolean("goal_sound", true)) {
+                ReadAloudEngine.pauseForGoalSound()
+                goalSound.play(onComplete = { ReadAloudEngine.resumeAfterGoalSound() })
+            }
             if (readerPrefs.getBoolean("goal_glow", true)) glowStart = System.nanoTime()
         }
         goalSeen = key to (met || was == true)
@@ -418,8 +425,21 @@ internal fun ReaderScreen(
     val spoken = if (playbackStarted) sentences.getOrNull(playbackIndex) else null
     val liveAudio by ReadAloudEngine.state.collectAsState()
     val liveAudioActive = liveAudio.active && liveAudio.bookId == book.id
+    var tapToJumpAudio by rememberSaveable { mutableStateOf(false) }
+    var selectedVoiceProfile by rememberSaveable(book.id) { mutableStateOf(initialPreferredVoiceProfile) }
+    var bookVoiceProfiles by remember(book.id) {
+        mutableStateOf<List<io.github.caocaochan.hanstat.readerbridge.AudioProfileSummary>>(emptyList())
+    }
+    LaunchedEffect(liveAudioActive) {
+        if (!liveAudioActive) tapToJumpAudio = false
+    }
+    LaunchedEffect(panel, book.id) {
+        if (panel == ReaderPanel.Playback && book.imported != null) {
+            bookVoiceProfiles = loadBookAudioProfiles(book.imported)
+        }
+    }
     val audioScope = rememberCoroutineScope()
-    fun startLiveReadAloud(targetChapter: Int, targetOffset: Int) {
+    fun startLiveReadAloud(targetChapter: Int, targetOffset: Int, forceProfile: Boolean = false) {
         val imported = book.imported ?: return
         audioScope.launch {
             val speed = if (liveAudioActive) liveAudio.speed else initialReadAloudSpeed
@@ -431,7 +451,9 @@ internal fun ReaderScreen(
                     ReadAloudEngine.stop()
                 }
             }
-            val nativeAudio = loadNativeChapterAudio(imported, targetChapter)
+            val nativeAudio = if (preferNativeAudio && !forceProfile && selectedVoiceProfile == null) {
+                loadNativeChapterAudio(imported, targetChapter)
+            } else null
             if (nativeAudio != null && nativeAudio.clips.isNotEmpty()) {
                 val startClipIdx = nativeAudio.clips.indexOfFirst { targetOffset < it.utf16End.toInt() }.let { idx ->
                     if (idx >= 0) idx else (nativeAudio.clips.lastIndex).coerceAtLeast(0)
@@ -463,6 +485,7 @@ internal fun ReaderScreen(
                 chapterSentences = chapSentences,
                 startIndex = startIdx,
                 speed = speed,
+                preferredProfile = selectedVoiceProfile,
                 onChapterEnd = onEnd,
             )
         }
@@ -1058,7 +1081,13 @@ internal fun ReaderScreen(
                     else -> null
                 }
                 val handleWordTap: (ViewportSelection, Int?) -> Unit = { tapped, performanceId ->
-                    if (tapped.text.isNotBlank()) {
+                    if (liveAudioActive && tapToJumpAudio) {
+                        if (liveAudio.spine == visible.chapter) {
+                            ReadAloudEngine.jumpToOffset(tapped.offset)
+                        } else {
+                            startLiveReadAloud(visible.chapter, tapped.offset)
+                        }
+                    } else if (tapped.text.isNotBlank()) {
                         pendingLookupJob?.cancel()
                         val location = visible.copy(offset = tapped.offset)
                         fun showLookup(results: List<DictionaryLookupGroup>) {
@@ -1527,6 +1556,7 @@ internal fun ReaderScreen(
                 popupSettings = popupSettings,
                 dictionaries = dictionaries,
                 appPalette = p,
+                onLookupCrossRef = lookupWord,
                 onDismiss = {
                     lookupPerformance.cancel()
                     lookupPerformanceId = null
@@ -1918,6 +1948,15 @@ internal fun ReaderScreen(
                 ReaderPanel.Playback -> if (liveAudioActive) {
                     LiveReadAloudSheet(
                         state = liveAudio,
+                        tapToJump = tapToJumpAudio,
+                        onTapToJump = { tapToJumpAudio = it },
+                        voiceProfiles = bookVoiceProfiles,
+                        selectedProfileId = selectedVoiceProfile,
+                        onSelectProfile = { profileId ->
+                            selectedVoiceProfile = profileId
+                            onSelectVoiceProfile(profileId)
+                            startLiveReadAloud(liveAudio.spine, liveAudio.utf16Start, forceProfile = profileId != null)
+                        },
                         onSpeed = ReadAloudEngine::setSpeed,
                         onPlayPause = ReadAloudEngine::togglePlayPause,
                         onPrevious = ReadAloudEngine::previousSentence,

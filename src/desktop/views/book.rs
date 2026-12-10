@@ -4,7 +4,9 @@
 //! section checkboxes, and GPU charts.
 
 use crate::app::{BookTab, Route, WordFilter, YeduApp};
-use crate::charts::{BarItem, bar_chart_interactive, coverage_curve, stacked_bar};
+use crate::charts::{
+    BarItem, CoverageCurveProps, bar_chart_interactive, coverage_curve, stacked_bar,
+};
 use crate::components::{
     ButtonVariant, book_cover, button, card, difficulty_pill, kicker, pill_badge, progress_bar,
     rich_tip, segmented_item, segmented_track, sub_tab, tip,
@@ -887,7 +889,22 @@ fn render_full_overview(
                     .flex_col()
                     .gap(px(10.0))
                     .child(kicker("CUMULATIVE WORD COVERAGE", th.subtext1))
-                    .child(coverage_curve(curve_pts.clone(), 210.0, th.mauve, th)),
+                    .child(coverage_curve(
+                        CoverageCurveProps {
+                            chart_id: "book-cov",
+                            points: curve_pts.clone(),
+                            total_unique_words: r.word_freq.len() as u64,
+                            words_for_95: Some(a.overview.milestones[2].1).filter(|&w| w > 0),
+                            words_for_98: Some(a.overview.milestones[3].1).filter(|&w| w > 0),
+                            scope_label: "this book",
+                            height_px: 210.0,
+                            line_color: th.mauve,
+                        },
+                        app.chart_hovered_cov
+                            .and_then(|(cid, idx)| (cid == "book-cov").then_some(idx)),
+                        th,
+                        cx,
+                    )),
             )
             .child(
                 card(th)

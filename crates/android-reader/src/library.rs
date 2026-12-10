@@ -177,6 +177,26 @@ pub struct ReadingPathStep {
 }
 
 #[derive(Clone, Debug, uniffi::Record)]
+pub struct ReadingPathOptions {
+    pub study_before_book: bool,
+    pub target_percent: f32,
+    /// When `Some(n)`, study up to `n` highest-value words per book instead of targeting `target_percent`.
+    pub fixed_words: Option<u32>,
+    /// `false` = Peak (minimize worst step / maximize lowest start); `true` = Total.
+    pub optimize_total: bool,
+    /// Future-book lookahead weight (`0.0..=1.0`, default `0.35`).
+    pub lookahead: f32,
+    /// In Study mode, words met `>= min_count` while reading also carry into later books.
+    pub incidental_learning: bool,
+    /// Keep multi-volume series in volume order.
+    pub keep_series: bool,
+    pub min_count: u32,
+    pub read_percent: u8,
+    /// Explicit book order chosen by the user; when non-empty, books are evaluated in this order.
+    pub manual_order: Vec<String>,
+}
+
+#[derive(Clone, Debug, uniffi::Record)]
 pub struct ReadingPathResult {
     pub steps: Vec<ReadingPathStep>,
     pub total_words_to_study: u32,
@@ -235,6 +255,9 @@ fn summarize_profile(profile: &PersistedProfile, matcher: &VocabMatcher) -> Shel
     for (w, count) in &profile.words {
         let count = *count;
         if matcher.is_name(w, korean) {
+            continue;
+        }
+        if matcher.skip_hapax && count <= 1 {
             continue;
         }
         non_name_total = non_name_total.saturating_add(count);
@@ -694,6 +717,8 @@ fn eval_study_before_book(
     studied: &FxHashSet<String>,
     future_shares: &FxHashMap<String, f64>,
     target_percent: f32,
+    fixed_words: Option<u32>,
+    lookahead: f32,
 ) -> (f32, f32, Vec<(String, String, u32)>) {
     if book.non_name_total == 0 {
         return (100.0, 100.0, Vec::new());
@@ -701,6 +726,7 @@ fn eval_study_before_book(
     let mut known_occ = 0u64;
     let mut unknowns: Vec<(&str, &str, u32, f64)> = Vec::new();
     let inv_total = 1.0 / book.non_name_total as f64;
+    let la = (lookahead.clamp(0.0, 1.0)) as f64;
 
     for (key, display, count) in &book.words {
         if studied.contains(key) || matcher.status_of(display, book.korean).is_known() {
@@ -708,7 +734,7 @@ fn eval_study_before_book(
         } else {
             let here_share = (*count as f64) * inv_total;
             let future = future_shares.get(key).copied().unwrap_or(0.0);
-            let value = here_share + STUDY_LOOKAHEAD * future;
+            let value = here_share + la * future;
             unknowns.push((key.as_str(), display.as_str(), *count, value));
         }
     }
@@ -717,7 +743,7 @@ fn eval_study_before_book(
     let target_occ = ((book.non_name_total as f64)
         * (target_percent.clamp(50.0, 100.0) as f64 / 100.0))
         .ceil() as u64;
-    if known_occ >= target_occ {
+    if fixed_words.is_none() && known_occ >= target_occ {
         return (before_pct, before_pct, Vec::new());
     }
 
@@ -729,8 +755,13 @@ fn eval_study_before_book(
 
     let mut running = known_occ;
     let mut to_study = Vec::new();
+    let fixed_cap = fixed_words.map(|n| n as usize);
     for (key, display, count, _) in unknowns {
-        if running >= target_occ {
+        if let Some(cap) = fixed_cap {
+            if to_study.len() >= cap {
+                break;
+            }
+        } else if running >= target_occ {
             break;
         }
         running += count as u64;
@@ -749,8 +780,35 @@ pub fn compute_reading_path(
     min_count: u32,
     read_percent: u8,
 ) -> ReadingPathResult {
-    let effective_min = min_count.max(1);
-    let effective_pct = read_percent.clamp(10, 100);
+    compute_reading_path_v2(
+        inputs,
+        matcher,
+        ReadingPathOptions {
+            study_before_book,
+            target_percent,
+            fixed_words: None,
+            optimize_total: false,
+            lookahead: STUDY_LOOKAHEAD as f32,
+            incidental_learning: false,
+            keep_series: true,
+            min_count,
+            read_percent,
+            manual_order: Vec::new(),
+        },
+    )
+}
+
+#[uniffi::export]
+pub fn compute_reading_path_v2(
+    inputs: Vec<ReadingPathBookInput>,
+    matcher: Arc<VocabMatcher>,
+    options: ReadingPathOptions,
+) -> ReadingPathResult {
+    let effective_min = options.min_count.max(1);
+    let effective_pct = options.read_percent.clamp(10, 100);
+    let target_percent = options.target_percent.clamp(50.0, 100.0);
+    let lookahead = options.lookahead.clamp(0.0, 1.0);
+    let fixed_words = options.fixed_words.filter(|&n| n > 0);
     let books = load_path_books(inputs, &matcher, effective_min, effective_pct);
     if books.is_empty() {
         return ReadingPathResult {
@@ -761,7 +819,26 @@ pub fn compute_reading_path(
         };
     }
 
-    let mut remaining: Vec<usize> = (0..books.len()).collect();
+    let mut remaining: Vec<usize> = if options.manual_order.is_empty() {
+        (0..books.len()).collect()
+    } else {
+        let mut ordered = Vec::with_capacity(books.len());
+        let mut seen = FxHashSet::default();
+        for id in &options.manual_order {
+            if let Some(pos) = books.iter().position(|b| &b.input.book_id == id)
+                && seen.insert(pos)
+            {
+                ordered.push(pos);
+            }
+        }
+        for i in 0..books.len() {
+            if seen.insert(i) {
+                ordered.push(i);
+            }
+        }
+        ordered
+    };
+    let use_manual = !options.manual_order.is_empty();
     let mut learned: FxHashSet<String> = FxHashSet::default();
     let mut meetings: FxHashMap<String, u32> = FxHashMap::default();
     let mut steps = Vec::with_capacity(books.len());
@@ -769,16 +846,7 @@ pub fn compute_reading_path(
     let mut total_taught = 0u32;
     let mut min_cov = 100.0f32;
 
-    if !study_before_book {
-        // Learn while reading: started books come first (most recently opened first),
-        // then greedily choose the unlocked book with the highest effective coverage.
-        let mut started: Vec<usize> = remaining
-            .iter()
-            .copied()
-            .filter(|&i| (1..100).contains(&books[i].input.progress_percent))
-            .collect();
-        started.sort_by(|&a, &b| books[b].input.opened_at.cmp(&books[a].input.opened_at));
-
+    if !options.study_before_book {
         #[allow(clippy::too_many_arguments)]
         fn apply_lwr_step(
             chosen: usize,
@@ -815,74 +883,106 @@ pub fn compute_reading_path(
             });
         }
 
-        for idx in started {
-            apply_lwr_step(
-                idx,
-                &books,
-                &matcher,
-                effective_min,
-                &mut remaining,
-                &mut learned,
-                &mut meetings,
-                &mut steps,
-                &mut total_taught,
-                &mut min_cov,
-            );
-        }
-
-        while !remaining.is_empty() {
-            let candidates: Vec<usize> = remaining
+        if use_manual {
+            let seq = remaining.clone();
+            for idx in seq {
+                apply_lwr_step(
+                    idx,
+                    &books,
+                    &matcher,
+                    effective_min,
+                    &mut remaining,
+                    &mut learned,
+                    &mut meetings,
+                    &mut steps,
+                    &mut total_taught,
+                    &mut min_cov,
+                );
+            }
+        } else {
+            let mut started: Vec<usize> = remaining
                 .iter()
                 .copied()
-                .filter(|&i| is_series_unlocked(i, &books, &remaining))
+                .filter(|&i| (1..100).contains(&books[i].input.progress_percent))
                 .collect();
-            let pool = if candidates.is_empty() {
-                remaining.clone()
-            } else {
-                candidates
-            };
-            let best = pool
-                .into_iter()
-                .max_by(|&a, &b| {
-                    let ea = eval_learn_while_reading_book(
-                        &books[a],
-                        &matcher,
-                        &learned,
-                        &meetings,
-                        effective_min,
-                    );
-                    let eb = eval_learn_while_reading_book(
-                        &books[b],
-                        &matcher,
-                        &learned,
-                        &meetings,
-                        effective_min,
-                    );
-                    ea.before_pct
-                        .total_cmp(&eb.before_pct)
-                        .then_with(|| ea.after_pct.total_cmp(&eb.after_pct))
-                        .then_with(|| eb.lookups.cmp(&ea.lookups))
-                })
-                .unwrap();
-            apply_lwr_step(
-                best,
-                &books,
-                &matcher,
-                effective_min,
-                &mut remaining,
-                &mut learned,
-                &mut meetings,
-                &mut steps,
-                &mut total_taught,
-                &mut min_cov,
-            );
+            started.sort_by(|&a, &b| books[b].input.opened_at.cmp(&books[a].input.opened_at));
+
+            for idx in started {
+                apply_lwr_step(
+                    idx,
+                    &books,
+                    &matcher,
+                    effective_min,
+                    &mut remaining,
+                    &mut learned,
+                    &mut meetings,
+                    &mut steps,
+                    &mut total_taught,
+                    &mut min_cov,
+                );
+            }
+
+            while !remaining.is_empty() {
+                let pool: Vec<usize> = if options.keep_series {
+                    let candidates: Vec<usize> = remaining
+                        .iter()
+                        .copied()
+                        .filter(|&i| is_series_unlocked(i, &books, &remaining))
+                        .collect();
+                    if candidates.is_empty() {
+                        remaining.clone()
+                    } else {
+                        candidates
+                    }
+                } else {
+                    remaining.clone()
+                };
+                let best = pool
+                    .into_iter()
+                    .max_by(|&a, &b| {
+                        let ea = eval_learn_while_reading_book(
+                            &books[a],
+                            &matcher,
+                            &learned,
+                            &meetings,
+                            effective_min,
+                        );
+                        let eb = eval_learn_while_reading_book(
+                            &books[b],
+                            &matcher,
+                            &learned,
+                            &meetings,
+                            effective_min,
+                        );
+                        if options.optimize_total {
+                            eb.lookups
+                                .cmp(&ea.lookups)
+                                .then_with(|| ea.before_pct.total_cmp(&eb.before_pct))
+                                .then_with(|| ea.taught.cmp(&eb.taught))
+                        } else {
+                            ea.before_pct
+                                .total_cmp(&eb.before_pct)
+                                .then_with(|| ea.after_pct.total_cmp(&eb.after_pct))
+                                .then_with(|| eb.lookups.cmp(&ea.lookups))
+                        }
+                    })
+                    .unwrap();
+                apply_lwr_step(
+                    best,
+                    &books,
+                    &matcher,
+                    effective_min,
+                    &mut remaining,
+                    &mut learned,
+                    &mut meetings,
+                    &mut steps,
+                    &mut total_taught,
+                    &mut min_cov,
+                );
+            }
         }
     } else {
-        // Study before each book: greedily pick unlocked book needing the fewest
-        // words to reach `target_percent`, ranking study words with lookahead across
-        // remaining books.
         while !remaining.is_empty() {
-            // Precompute share of each word across all remaining books for lookahead.
             let mut total_future: FxHashMap<String, f64> = FxHashMap::default();
             for &i in &remaining {
                 if books[i].non_name_total == 0 {
@@ -894,42 +994,60 @@ pub fn compute_reading_path(
                 }
             }
 
-            let candidates: Vec<usize> = remaining
-                .iter()
-                .copied()
-                .filter(|&i| is_series_unlocked(i, &books, &remaining))
-                .collect();
-            let pool = if candidates.is_empty() {
-                remaining.clone()
+            let best = if use_manual {
+                remaining[0]
             } else {
-                candidates
-            };
+                let pool: Vec<usize> = if options.keep_series {
+                    let candidates: Vec<usize> = remaining
+                        .iter()
+                        .copied()
+                        .filter(|&i| is_series_unlocked(i, &books, &remaining))
+                        .collect();
+                    if candidates.is_empty() {
+                        remaining.clone()
+                    } else {
+                        candidates
+                    }
+                } else {
+                    remaining.clone()
+                };
 
-            // Fast frequency-only count for ordering candidates, then exact lookahead on winner.
-            let best = pool
-                .into_iter()
-                .min_by(|&a, &b| {
-                    let (ba, _, sa) = eval_study_before_book(
-                        &books[a],
-                        &matcher,
-                        &learned,
-                        &FxHashMap::default(),
-                        target_percent,
-                    );
-                    let (bb, _, sb) = eval_study_before_book(
-                        &books[b],
-                        &matcher,
-                        &learned,
-                        &FxHashMap::default(),
-                        target_percent,
-                    );
-                    sa.len().cmp(&sb.len()).then_with(|| bb.total_cmp(&ba))
-                })
-                .unwrap();
+                pool.into_iter()
+                    .min_by(|&a, &b| {
+                        let (ba, aa, sa) = eval_study_before_book(
+                            &books[a],
+                            &matcher,
+                            &learned,
+                            &FxHashMap::default(),
+                            target_percent,
+                            fixed_words,
+                            0.0,
+                        );
+                        let (bb, ab, sb) = eval_study_before_book(
+                            &books[b],
+                            &matcher,
+                            &learned,
+                            &FxHashMap::default(),
+                            target_percent,
+                            fixed_words,
+                            0.0,
+                        );
+                        if options.optimize_total {
+                            sa.len()
+                                .cmp(&sb.len())
+                                .then_with(|| ab.total_cmp(&aa))
+                                .then_with(|| bb.total_cmp(&ba))
+                        } else {
+                            bb.total_cmp(&ba)
+                                .then_with(|| sa.len().cmp(&sb.len()))
+                                .then_with(|| ab.total_cmp(&aa))
+                        }
+                    })
+                    .unwrap()
+            };
 
             remaining.retain(|&i| i != best);
             let book = &books[best];
-            // Subtract this book's own share from `total_future` so lookahead reflects strictly later books.
             let mut strictly_future = total_future;
             if book.non_name_total > 0 {
                 let inv = 1.0 / book.non_name_total as f64;
@@ -940,8 +1058,15 @@ pub fn compute_reading_path(
                 }
             }
 
-            let (before, after, to_study) =
-                eval_study_before_book(book, &matcher, &learned, &strictly_future, target_percent);
+            let (before, after, to_study) = eval_study_before_book(
+                book,
+                &matcher,
+                &learned,
+                &strictly_future,
+                target_percent,
+                fixed_words,
+                lookahead,
+            );
             let words_to_study = to_study.len() as u32;
             let mut preview_words = Vec::with_capacity(to_study.len().min(80));
             for (idx_w, (key, display, count)) in to_study.into_iter().enumerate() {
@@ -957,6 +1082,24 @@ pub fn compute_reading_path(
                     });
                 }
             }
+            let mut taught_here = 0u32;
+            if options.incidental_learning {
+                let ev = eval_learn_while_reading_book(
+                    book,
+                    &matcher,
+                    &learned,
+                    &meetings,
+                    effective_min,
+                );
+                for key in ev.newly_learned {
+                    learned.insert(key);
+                }
+                for (key, count) in ev.new_meetings {
+                    *meetings.entry(key).or_default() += count;
+                }
+                taught_here = ev.taught;
+                total_taught = total_taught.saturating_add(taught_here);
+            }
             total_study = total_study.saturating_add(words_to_study);
             min_cov = min_cov.min(before);
             steps.push(ReadingPathStep {
@@ -964,7 +1107,7 @@ pub fn compute_reading_path(
                 started_progress: book.input.progress_percent,
                 before_coverage_percent: before,
                 after_coverage_percent: after,
-                words_taught: 0,
+                words_taught: taught_here,
                 words_to_study,
                 lookups: 0,
                 study_words: preview_words,
@@ -987,9 +1130,60 @@ pub fn reading_path_step_study_tsv(
     target_book_id: String,
     target_percent: f32,
 ) -> String {
-    let books = load_path_books(inputs, &matcher, 10, 90);
-    let mut remaining: Vec<usize> = (0..books.len()).collect();
+    reading_path_step_study_tsv_v2(
+        inputs,
+        matcher,
+        target_book_id,
+        ReadingPathOptions {
+            study_before_book: true,
+            target_percent,
+            fixed_words: None,
+            optimize_total: false,
+            lookahead: STUDY_LOOKAHEAD as f32,
+            incidental_learning: false,
+            keep_series: true,
+            min_count: 10,
+            read_percent: 90,
+            manual_order: Vec::new(),
+        },
+    )
+}
+
+#[uniffi::export]
+pub fn reading_path_step_study_tsv_v2(
+    inputs: Vec<ReadingPathBookInput>,
+    matcher: Arc<VocabMatcher>,
+    target_book_id: String,
+    options: ReadingPathOptions,
+) -> String {
+    let effective_min = options.min_count.max(1);
+    let effective_pct = options.read_percent.clamp(10, 100);
+    let target_percent = options.target_percent.clamp(50.0, 100.0);
+    let lookahead = options.lookahead.clamp(0.0, 1.0);
+    let fixed_words = options.fixed_words.filter(|&n| n > 0);
+    let books = load_path_books(inputs, &matcher, effective_min, effective_pct);
+    let mut remaining: Vec<usize> = if options.manual_order.is_empty() {
+        (0..books.len()).collect()
+    } else {
+        let mut ordered = Vec::with_capacity(books.len());
+        let mut seen = FxHashSet::default();
+        for id in &options.manual_order {
+            if let Some(pos) = books.iter().position(|b| &b.input.book_id == id)
+                && seen.insert(pos)
+            {
+                ordered.push(pos);
+            }
+        }
+        for i in 0..books.len() {
+            if seen.insert(i) {
+                ordered.push(i);
+            }
+        }
+        ordered
+    };
+    let use_manual = !options.manual_order.is_empty();
     let mut learned: FxHashSet<String> = FxHashSet::default();
+    let mut meetings: FxHashMap<String, u32> = FxHashMap::default();
 
     while !remaining.is_empty() {
         let mut total_future: FxHashMap<String, f64> = FxHashMap::default();
@@ -1002,36 +1196,56 @@ pub fn reading_path_step_study_tsv(
                 *total_future.entry(key.clone()).or_default() += (*count as f64) * inv;
             }
         }
-        let candidates: Vec<usize> = remaining
-            .iter()
-            .copied()
-            .filter(|&i| is_series_unlocked(i, &books, &remaining))
-            .collect();
-        let pool = if candidates.is_empty() {
-            remaining.clone()
+        let best = if use_manual {
+            remaining[0]
         } else {
-            candidates
+            let pool: Vec<usize> = if options.keep_series {
+                let candidates: Vec<usize> = remaining
+                    .iter()
+                    .copied()
+                    .filter(|&i| is_series_unlocked(i, &books, &remaining))
+                    .collect();
+                if candidates.is_empty() {
+                    remaining.clone()
+                } else {
+                    candidates
+                }
+            } else {
+                remaining.clone()
+            };
+            pool.into_iter()
+                .min_by(|&a, &b| {
+                    let (ba, aa, sa) = eval_study_before_book(
+                        &books[a],
+                        &matcher,
+                        &learned,
+                        &FxHashMap::default(),
+                        target_percent,
+                        fixed_words,
+                        0.0,
+                    );
+                    let (bb, ab, sb) = eval_study_before_book(
+                        &books[b],
+                        &matcher,
+                        &learned,
+                        &FxHashMap::default(),
+                        target_percent,
+                        fixed_words,
+                        0.0,
+                    );
+                    if options.optimize_total {
+                        sa.len()
+                            .cmp(&sb.len())
+                            .then_with(|| ab.total_cmp(&aa))
+                            .then_with(|| bb.total_cmp(&ba))
+                    } else {
+                        bb.total_cmp(&ba)
+                            .then_with(|| sa.len().cmp(&sb.len()))
+                            .then_with(|| ab.total_cmp(&aa))
+                    }
+                })
+                .unwrap()
         };
-        let best = pool
-            .into_iter()
-            .min_by(|&a, &b| {
-                let (ba, _, sa) = eval_study_before_book(
-                    &books[a],
-                    &matcher,
-                    &learned,
-                    &FxHashMap::default(),
-                    target_percent,
-                );
-                let (bb, _, sb) = eval_study_before_book(
-                    &books[b],
-                    &matcher,
-                    &learned,
-                    &FxHashMap::default(),
-                    target_percent,
-                );
-                sa.len().cmp(&sb.len()).then_with(|| bb.total_cmp(&ba))
-            })
-            .unwrap();
 
         remaining.retain(|&i| i != best);
         let book = &books[best];
@@ -1044,8 +1258,15 @@ pub fn reading_path_step_study_tsv(
                 }
             }
         }
-        let (_, _, to_study) =
-            eval_study_before_book(book, &matcher, &learned, &strictly_future, target_percent);
+        let (_, _, to_study) = eval_study_before_book(
+            book,
+            &matcher,
+            &learned,
+            &strictly_future,
+            target_percent,
+            fixed_words,
+            lookahead,
+        );
         if book.input.book_id == target_book_id {
             let mut out = String::from("word\tcount\n");
             for (_, display, count) in to_study {
@@ -1059,6 +1280,16 @@ pub fn reading_path_step_study_tsv(
         for (key, _, _) in to_study {
             learned.insert(key);
         }
+        if options.incidental_learning {
+            let ev =
+                eval_learn_while_reading_book(book, &matcher, &learned, &meetings, effective_min);
+            for key in ev.newly_learned {
+                learned.insert(key);
+            }
+            for (key, count) in ev.new_meetings {
+                *meetings.entry(key).or_default() += count;
+            }
+        }
     }
     "word\tcount\n".to_owned()
 }
@@ -1068,7 +1299,7 @@ mod tests {
     use super::*;
     use crate::vocab::VocabSnapshotInput;
 
-    fn test_matcher(known_zh: Vec<&str>) -> Arc<VocabMatcher> {
+    fn test_matcher_with_hapax(known_zh: Vec<&str>, skip_hapax: bool) -> Arc<VocabMatcher> {
         VocabMatcher::new(VocabSnapshotInput {
             hsk2025_levels: vec![],
             hsk2021_levels: vec![],
@@ -1093,7 +1324,12 @@ mod tests {
             anki_learning: vec![],
             anki_young: vec![],
             anki_mature: vec![],
+            skip_hapax,
         })
+    }
+
+    fn test_matcher(known_zh: Vec<&str>) -> Arc<VocabMatcher> {
+        test_matcher_with_hapax(known_zh, false)
     }
 
     fn write_test_profile(dir: &Path, name: &str, words: &[(&str, u32)]) -> String {
@@ -1248,6 +1484,86 @@ mod tests {
         let tsv = reading_path_step_study_tsv(inputs, matcher, "easy".into(), 95.0);
         assert!(tsv.starts_with("word\tcount\n"));
         assert!(tsv.contains("灯笼"));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn reading_path_v2_options_skip_hapax_and_prefer_jieba() {
+        let dir = std::env::temp_dir().join(format!("yedu_lib_v2_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+
+        let p_a = write_test_profile(
+            &dir,
+            "a",
+            &[("渡口", 10), ("灯笼", 12), ("竹篙", 12), ("罕见", 1)],
+        );
+        let p_b = write_test_profile(&dir, "b", &[("渡口", 5), ("石阶", 20), ("灯笼", 10)]);
+
+        // 1. skip_hapax raises shelf coverage by excluding count==1 words from denominator
+        let m_normal = test_matcher_with_hapax(vec!["渡口"], false);
+        let m_skip = test_matcher_with_hapax(vec!["渡口"], true);
+        let sum_normal = summarize_cached_profiles(vec![p_a.clone()], m_normal.clone())[0]
+            .clone()
+            .unwrap();
+        let sum_skip = summarize_cached_profiles(vec![p_a.clone()], m_skip)[0]
+            .clone()
+            .unwrap();
+        assert!(sum_skip.coverage_percent > sum_normal.coverage_percent);
+
+        // 2. Fixed(N) caps words_to_study per step; manual_order forces exact sequence; incidental_learning carries over
+        let inputs = vec![
+            ReadingPathBookInput {
+                book_id: "a".into(),
+                profile_path: p_a,
+                series: "".into(),
+                series_index_tenths: None,
+                progress_percent: 0,
+                opened_at: 0,
+            },
+            ReadingPathBookInput {
+                book_id: "b".into(),
+                profile_path: p_b,
+                series: "".into(),
+                series_index_tenths: None,
+                progress_percent: 0,
+                opened_at: 0,
+            },
+        ];
+        let res = compute_reading_path_v2(
+            inputs,
+            m_normal,
+            ReadingPathOptions {
+                study_before_book: true,
+                target_percent: 95.0,
+                fixed_words: Some(1),
+                optimize_total: true,
+                lookahead: 0.5,
+                incidental_learning: true,
+                keep_series: false,
+                min_count: 10,
+                read_percent: 100,
+                manual_order: vec!["b".into(), "a".into()],
+            },
+        );
+        assert_eq!(
+            res.steps
+                .iter()
+                .map(|s| s.book_id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["b", "a"]
+        );
+        assert_eq!(res.steps[0].words_to_study, 1);
+        assert_eq!(res.steps[1].words_to_study, 1);
+        assert!(res.total_words_taught > 0);
+
+        // 3. prefer_jieba toggle
+        crate::analysis::set_prefer_jieba(true);
+        assert!(crate::analysis::prefer_jieba());
+        assert_eq!(crate::analysis::chinese_segmenter_label(), "jieba");
+        crate::analysis::set_prefer_jieba(false);
+        assert!(!crate::analysis::prefer_jieba());
 
         let _ = fs::remove_dir_all(&dir);
     }

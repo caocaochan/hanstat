@@ -133,6 +133,8 @@ pub struct VocabSnapshotInput {
     pub anki_learning: Vec<String>,
     pub anki_young: Vec<String>,
     pub anki_mature: Vec<String>,
+    /// Leave out words that occur only once from coverage calculations (matches desktop `skip_hapax`).
+    pub skip_hapax: bool,
 }
 
 #[derive(uniffi::Record)]
@@ -303,6 +305,7 @@ pub struct VocabMatcher {
     pub(crate) seg_user_zh: Vec<String>,
     pub(crate) seg_user_ko: Vec<String>,
     pub(crate) seg_known_zh: Vec<String>,
+    pub(crate) skip_hapax: bool,
 }
 
 #[uniffi::export]
@@ -537,6 +540,7 @@ impl VocabMatcher {
             seg_user_zh: input.names_zh.clone(),
             seg_user_ko: input.names_ko.clone(),
             seg_known_zh: input.list_words_zh.clone(),
+            skip_hapax: input.skip_hapax,
         })
     }
 
@@ -1098,9 +1102,24 @@ impl BookAnalysisSession {
         matcher: Arc<VocabMatcher>,
         korean_override: Option<bool>,
     ) -> Arc<Self> {
+        Self::build_with_options(book, matcher, korean_override, None)
+    }
+
+    #[uniffi::constructor]
+    pub fn build_with_options(
+        book: Arc<ReaderBook>,
+        matcher: Arc<VocabMatcher>,
+        korean_override: Option<bool>,
+        segmenter_override: Option<String>,
+    ) -> Arc<Self> {
         let info = book.info();
         let korean = korean_override.unwrap_or(info.korean);
-        let full = crate::analysis::book_sections_full(&book, korean, &matcher);
+        let full = crate::analysis::book_sections_full_with_segmenter(
+            &book,
+            korean,
+            &matcher,
+            segmenter_override.as_deref(),
+        );
         Arc::new(Self {
             korean,
             sections: full.sections,
@@ -1327,6 +1346,8 @@ impl BookAnalysisSession {
 
         let mut known_word_occurrences = 0u32;
         let mut known_unique_words = 0u32;
+        let mut counted_total_words = 0u32;
+        let mut counted_unique_words = 0u32;
         let limit = if max_rows == 0 {
             usize::MAX
         } else {
@@ -1343,33 +1364,39 @@ impl BookAnalysisSession {
                 word_length_counts[(char_len - 1).min(3)] += 1;
             }
             let status = matcher.status_of(&w, self.korean);
-            match status {
-                WordKnowledgeStatus::AnkiMature => {
-                    anki_breakdown.mature_unique += 1;
-                    anki_breakdown.mature_occ = anki_breakdown.mature_occ.saturating_add(count);
+            let counted = !matcher.skip_hapax || count > 1;
+            if counted {
+                counted_total_words = counted_total_words.saturating_add(count);
+                counted_unique_words += 1;
+                match status {
+                    WordKnowledgeStatus::AnkiMature => {
+                        anki_breakdown.mature_unique += 1;
+                        anki_breakdown.mature_occ = anki_breakdown.mature_occ.saturating_add(count);
+                    }
+                    WordKnowledgeStatus::AnkiYoung => {
+                        anki_breakdown.young_unique += 1;
+                        anki_breakdown.young_occ = anki_breakdown.young_occ.saturating_add(count);
+                    }
+                    WordKnowledgeStatus::AnkiLearning => {
+                        anki_breakdown.learning_unique += 1;
+                        anki_breakdown.learning_occ =
+                            anki_breakdown.learning_occ.saturating_add(count);
+                    }
+                    WordKnowledgeStatus::AnkiNew => {
+                        anki_breakdown.new_unique += 1;
+                        anki_breakdown.new_occ = anki_breakdown.new_occ.saturating_add(count);
+                    }
+                    WordKnowledgeStatus::Unknown | WordKnowledgeStatus::KnownListed => {
+                        anki_breakdown.unseen_unique += 1;
+                        anki_breakdown.unseen_occ = anki_breakdown.unseen_occ.saturating_add(count);
+                    }
                 }
-                WordKnowledgeStatus::AnkiYoung => {
-                    anki_breakdown.young_unique += 1;
-                    anki_breakdown.young_occ = anki_breakdown.young_occ.saturating_add(count);
+                if status.is_known() {
+                    known_word_occurrences = known_word_occurrences.saturating_add(count);
+                    known_unique_words += 1;
+                } else {
+                    unknown_counts.push(count);
                 }
-                WordKnowledgeStatus::AnkiLearning => {
-                    anki_breakdown.learning_unique += 1;
-                    anki_breakdown.learning_occ = anki_breakdown.learning_occ.saturating_add(count);
-                }
-                WordKnowledgeStatus::AnkiNew => {
-                    anki_breakdown.new_unique += 1;
-                    anki_breakdown.new_occ = anki_breakdown.new_occ.saturating_add(count);
-                }
-                WordKnowledgeStatus::Unknown | WordKnowledgeStatus::KnownListed => {
-                    anki_breakdown.unseen_unique += 1;
-                    anki_breakdown.unseen_occ = anki_breakdown.unseen_occ.saturating_add(count);
-                }
-            }
-            if status.is_known() {
-                known_word_occurrences = known_word_occurrences.saturating_add(count);
-                known_unique_words += 1;
-            } else {
-                unknown_counts.push(count);
             }
             if word_rows.len() < limit {
                 let badges = vocab::word_level_badges(&w, self.korean);
@@ -1382,8 +1409,18 @@ impl BookAnalysisSession {
             }
         }
 
+        let eff_total_words = if matcher.skip_hapax {
+            counted_total_words
+        } else {
+            total_words
+        };
+        let eff_unique_words = if matcher.skip_hapax {
+            counted_unique_words
+        } else {
+            unique_words
+        };
         let coverage_milestones =
-            compute_coverage_milestones(total_words, known_word_occurrences, &unknown_counts);
+            compute_coverage_milestones(eff_total_words, known_word_occurrences, &unknown_counts);
 
         let char_rows = char_vec
             .into_iter()
@@ -1398,8 +1435,8 @@ impl BookAnalysisSession {
             korean: self.korean,
             total_characters,
             unique_characters,
-            total_words,
-            unique_words,
+            total_words: eff_total_words,
+            unique_words: eff_unique_words,
             known_word_occurrences,
             known_unique_words,
             included_sections,
@@ -1799,6 +1836,7 @@ mod tests {
             anki_learning: vec![],
             anki_young: vec!["灯笼".to_owned()],
             anki_mature: vec![],
+            skip_hapax: false,
         }
     }
 
@@ -1952,6 +1990,7 @@ mod tests {
             anki_learning: vec![],
             anki_young: vec!["灯笼".into()],
             anki_mature: vec![],
+            skip_hapax: false,
         });
         let book = ReaderBook::open(
             txt.to_string_lossy().into_owned(),
@@ -2017,6 +2056,7 @@ mod word_ends_bench {
             anki_learning: e(),
             anki_young: e(),
             anki_mature: e(),
+            skip_hapax: false,
         });
         m.word_ends("渡口".into());
         let t = std::time::Instant::now();

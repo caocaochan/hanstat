@@ -1584,7 +1584,7 @@ fn render_settings_reader(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduAp
         ("bb-bt", "Book time left", bb.book_time_left, |b| {
             b.book_time_left = !b.book_time_left
         }),
-        ("bb-sp", "Reading speed", bb.session_speed, |b| {
+        ("bb-sp", "Reading speed (cpm)", bb.session_speed, |b| {
             b.session_speed = !b.session_speed
         }),
         ("bb-cc", "Chapter characters", bb.chapter_chars, |b| {

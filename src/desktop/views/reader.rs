@@ -1086,13 +1086,15 @@ fn render_reader_footer(
             left_parts.push(dur);
         }
     }
-    if bb.session_chars && app.reader_timer.chars_read > 0 {
+    if bb.session_chars {
         left_parts.push(format!("{} ch", fmt_int(app.reader_timer.chars_read)));
     }
-    if bb.session_speed
-        && let Some(spd) = app.reader_timer.cpm()
-    {
-        left_parts.push(format!("{spd:.0}/min"));
+    if bb.session_speed {
+        if let Some(spd) = app.reader_timer.cpm() {
+            left_parts.push(format!("{} cpm", fmt_int(spd.round() as u64)));
+        } else {
+            left_parts.push("— cpm".to_owned());
+        }
     }
     let left_text = left_parts.join(" · ");
 
@@ -1651,7 +1653,12 @@ fn render_stage(
             let chapters_arc = Arc::clone(&open.chapters);
             let images_arc = Arc::clone(&open.images);
             let is_korean = open.korean;
-            let ch_label = chapter.label.clone();
+            let page_header = chapter
+                .page_header
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned);
             let block_count = chapter.blocks.len();
             let rth_c = *rth;
             let reader_font_c = reader_font.clone();
@@ -1666,18 +1673,22 @@ fn render_stage(
             let vp_h = f32::from(viewport.height);
             let list_el = gpui::list(list_state, move |ix, _win, _cx| {
                 let item_el: AnyElement = if ix == 0 {
-                    div()
-                        .pt(px(28.0))
-                        .pb(px(10.0))
-                        .mb(px(para_gap))
-                        .border_b_1()
-                        .border_color(rth_c.border())
-                        .font_family(reader_font_c.clone())
-                        .text_size(px(font_size + 4.0))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(rth_c.text())
-                        .child(ch_label.clone())
-                        .into_any_element()
+                    if let Some(header) = &page_header {
+                        div()
+                            .pt(px(28.0))
+                            .pb(px(10.0))
+                            .mb(px(para_gap))
+                            .border_b_1()
+                            .border_color(rth_c.border())
+                            .font_family(reader_font_c.clone())
+                            .text_size(px(font_size + 4.0))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(rth_c.text())
+                            .child(header.clone())
+                            .into_any_element()
+                    } else {
+                        div().h(px(28.0)).into_any_element()
+                    }
                 } else if ix <= block_count {
                     let blk = &chapters_arc[ch_idx].blocks[ix - 1];
                     match blk {
@@ -3669,6 +3680,7 @@ fn render_contents_drawer(
         // Virtualized TOC: renders only visible rows even for 3,000-chapter web novels.
         let toc_arc = Arc::clone(&open.toc);
         let toc_len = toc_arc.len();
+        let active_toc_idx = open.active_toc_index(active_ch);
         let ent = cx.entity().clone();
         let accent = rth.accent();
         let text_col = rth.text();
@@ -3679,7 +3691,7 @@ fn render_contents_drawer(
             for i in range {
                 let toc_item = &toc_arc[i];
                 let target_ch = toc_item.spine;
-                let selected = target_ch == active_ch;
+                let selected = active_toc_idx == Some(i);
                 let bg = if selected {
                     with_alpha(accent, 0.16)
                 } else {
@@ -3753,6 +3765,11 @@ fn render_contents_drawer(
                 } else {
                     for (i, bm) in items.iter().enumerate() {
                         let target = bm.chapter;
+                        let bm_label = open
+                            .chapters
+                            .get(target)
+                            .map(|c| c.label.clone())
+                            .unwrap_or_else(|| bm.chapter_label.clone());
                         list_inner = list_inner.child(
                             div()
                                 .id(("bm-row", i))
@@ -3780,7 +3797,7 @@ fn render_contents_drawer(
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(rth.accent())
                                         .truncate()
-                                        .child(bm.chapter_label.clone()),
+                                        .child(bm_label),
                                 )
                                 .child(
                                     div()
@@ -3814,6 +3831,11 @@ fn render_contents_drawer(
                 } else {
                     for (i, ps) in items.iter().enumerate() {
                         let target = ps.chapter;
+                        let ps_label = open
+                            .chapters
+                            .get(target)
+                            .map(|c| c.label.clone())
+                            .unwrap_or_else(|| ps.chapter_label.clone());
                         let bid_del = book_id.clone();
                         list_inner = list_inner.child(
                             div()
@@ -3848,7 +3870,7 @@ fn render_contents_drawer(
                                                     this.reader_contents_open = false;
                                                     cx.notify();
                                                 }))
-                                                .child(ps.chapter_label.clone()),
+                                                .child(ps_label),
                                         )
                                         .child(
                                             div()
@@ -4258,10 +4280,22 @@ fn render_stats_popover(
                             div()
                                 .text_size(gpui::rems(12.0 / 16.0))
                                 .text_color(rth.subtle())
-                                .child(format!(
-                                    "Session: {}",
-                                    fmt_duration(app.reader_timer.active_secs)
-                                )),
+                                .child({
+                                    let mut parts = vec![format!(
+                                        "Session: {}",
+                                        fmt_duration(app.reader_timer.active_secs)
+                                    )];
+                                    if app.reader_timer.chars_read > 0 {
+                                        parts.push(format!(
+                                            "{} ch",
+                                            fmt_int(app.reader_timer.chars_read)
+                                        ));
+                                    }
+                                    if let Some(spd) = app.reader_timer.cpm() {
+                                        parts.push(format!("{} cpm", fmt_int(spd.round() as u64)));
+                                    }
+                                    parts.join(" · ")
+                                }),
                         )
                         .child(
                             div()
@@ -4336,14 +4370,21 @@ fn render_stats_popover(
                             )),
                         )
                         .child(
-                            chip("bb-spd", "Speed", bb.session_speed).on_click(cx.listener(
-                                |this, _, _, cx| {
-                                    this.bottom_bar.session_speed = !this.bottom_bar.session_speed;
+                            chip("bb-ses-c", "Session chars", bb.session_chars).on_click(
+                                cx.listener(|this, _, _, cx| {
+                                    this.bottom_bar.session_chars = !this.bottom_bar.session_chars;
                                     this.bottom_bar.save();
                                     cx.notify();
-                                },
-                            )),
+                                }),
+                            ),
                         )
+                        .child(chip("bb-spd", "Speed (cpm)", bb.session_speed).on_click(
+                            cx.listener(|this, _, _, cx| {
+                                this.bottom_bar.session_speed = !this.bottom_bar.session_speed;
+                                this.bottom_bar.save();
+                                cx.notify();
+                            }),
+                        ))
                         .child(chip("bb-ch", "Chapter ETA", bb.chapter_time_left).on_click(
                             cx.listener(|this, _, _, cx| {
                                 this.bottom_bar.chapter_time_left =

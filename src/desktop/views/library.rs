@@ -8,9 +8,9 @@ use crate::app::{
     HomeCoverMenu, LibrarySort, LibraryStatsSub, LibraryTab, ReadingMeasure, ReadingUnit, YeduApp,
 };
 use crate::charts::{
-    BarItem, RunningTotalBook, RunningTotalData, ScatterDot, activity_heatmap_interactive,
-    bar_chart_interactive, coverage_curve, running_total_chart, scatter_plot_interactive,
-    speed_trend_chart, stacked_bar,
+    BarItem, CoverageCurveProps, RunningTotalBook, RunningTotalData, ScatterDot,
+    activity_heatmap_interactive, bar_chart_interactive, coverage_curve, running_total_chart,
+    scatter_plot_interactive, speed_trend_chart, stacked_bar,
 };
 use crate::components::{
     ButtonVariant, bind_nested_uniform_list_scroll, book_cover, button, card, difficulty_pill,
@@ -4557,10 +4557,20 @@ fn render_vocabulary_stats(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduA
                         .gap(px(10.0))
                         .child(kicker("LIBRARY COVERAGE CURVE", th.subtext1))
                         .child(coverage_curve(
-                            stats.coverage_curve.clone(),
-                            210.0,
-                            th.mauve,
+                            CoverageCurveProps {
+                                chart_id: "lib-cov",
+                                points: stats.coverage_curve.clone(),
+                                total_unique_words: stats.unique_words as u64,
+                                words_for_95: Some(stats.cover_at[2] as u64).filter(|&w| w > 0),
+                                words_for_98: Some(stats.cover_at[3] as u64).filter(|&w| w > 0),
+                                scope_label: "your library",
+                                height_px: 210.0,
+                                line_color: th.mauve,
+                            },
+                            app.chart_hovered_cov
+                                .and_then(|(cid, idx)| (cid == "lib-cov").then_some(idx)),
                             th,
+                            cx,
                         )),
                 )
                 .child(

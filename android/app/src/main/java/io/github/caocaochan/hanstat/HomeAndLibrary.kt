@@ -22,7 +22,10 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -35,8 +38,12 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.ui.semantics.Role
+import java.time.LocalDate
+import java.time.format.DateTimeFormatter
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -77,12 +84,35 @@ internal fun HomeScreen(
     allTimeTotals: AllTimeReadingTotals = AllTimeReadingTotals(),
     places: Map<String, ImportedPlace> = emptyMap(),
     hiddenRecentIds: Set<String> = emptySet(),
+    shelfSummaries: Map<String, ShelfBookSummary> = emptyMap(),
+    measuredCpmZh: Int? = null,
+    measuredCpmKo: Int? = null,
+    statsVersion: Int = 0,
+    loadCombinedDailyTotals: (suspend (Long, Long) -> Map<Long, DailyReading>)? = null,
     onToggleRead: ((ImportedBook) -> Unit)? = null,
     onHideRecent: ((String) -> Unit)? = null,
     onResetBookData: ((ImportedBook) -> Unit)? = null,
     onDeleteBook: ((ImportedBook) -> Unit)? = null,
 ) {
     var confirmResetBook by remember { mutableStateOf<ImportedBook?>(null) }
+    val todayDate = remember { LocalDate.now() }
+    val yearDays = remember(todayDate.year) {
+        List(todayDate.lengthOfYear()) { LocalDate.ofYearDay(todayDate.year, it + 1) }
+    }
+    val combinedYearTotals by produceState(emptyMap<Long, DailyReading>(), statsVersion, loadCombinedDailyTotals) {
+        value = loadCombinedDailyTotals?.invoke(yearDays.first().toEpochDay(), yearDays.last().toEpochDay()) ?: emptyMap()
+    }
+    fun effectiveCpmFor(book: LibraryBook): Int {
+        val isKo = book.language == BookLanguage.Korean
+        val manual = trackerSettings.manualCpm(isKo)
+        val measured = if (isKo) measuredCpmKo else measuredCpmZh
+        return (manual.takeIf { it > 0 } ?: measured ?: if (isKo) 250 else 200).coerceAtLeast(30)
+    }
+    fun timeLeftFor(book: LibraryBook): String? {
+        if (book.imported?.read == true) return null
+        val totalChars = shelfSummaries[book.id]?.totalCharacters?.toInt() ?: return null
+        return estimateBookTimeLeftLabel(totalChars, book.progress, effectiveCpmFor(book))
+    }
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val wide = maxWidth >= 740.dp
         val visibleBooks = library.books.filterNot { it.id in hiddenRecentIds }
@@ -114,12 +144,14 @@ internal fun HomeScreen(
             if (current != null) {
                 item {
                     val lastReadLabel = places[current.id]?.openedAt?.takeIf { it > 0L }?.let(::formatRelativeReadAge)
+                    val timeLeft = timeLeftFor(current)
                     if (wide) {
                         Row(horizontalArrangement = Arrangement.spacedBy(20.dp)) {
                             ContinueCard(
                                 book = current,
                                 chapter = chapter,
                                 lastReadLabel = lastReadLabel,
+                                timeLeftLabel = timeLeft,
                                 onContinue = { onContinue(current) },
                                 onOverview = { onBook(current) },
                                 onToggleRead = current.imported?.let { imp -> onToggleRead?.let { fn -> { fn(imp) } } },
@@ -134,6 +166,7 @@ internal fun HomeScreen(
                         book = current,
                         chapter = chapter,
                         lastReadLabel = lastReadLabel,
+                        timeLeftLabel = timeLeft,
                         onContinue = { onContinue(current) },
                         onOverview = { onBook(current) },
                         onToggleRead = current.imported?.let { imp -> onToggleRead?.let { fn -> { fn(imp) } } },
@@ -200,9 +233,11 @@ internal fun HomeScreen(
                                         }
                                     }
                                     Text(book.title, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    val timeLeft = timeLeftFor(book)
                                     val sub = buildString {
                                         if (imp?.read == true) append("✓ Read") else append("${book.progress}%")
-                                        if (ageLabel != null) append(" · $ageLabel")
+                                        if (timeLeft != null) append(" · $timeLeft")
+                                        else if (ageLabel != null) append(" · $ageLabel")
                                     }
                                     Text(sub, color = LocalYedu.current.muted, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 }
@@ -222,6 +257,19 @@ internal fun HomeScreen(
                         chars = effChars,
                         booksFinished = finishedCount,
                         readingDays = allTimeTotals.readingDays,
+                        onActivity = onActivity,
+                    )
+                }
+            }
+            if (loadCombinedDailyTotals != null && (combinedYearTotals.isNotEmpty() || effSecs > 0)) {
+                item {
+                    HomeYearHeatmapCard(
+                        days = yearDays,
+                        today = todayDate,
+                        goal = readingGoal,
+                        charGoal = trackerSettings.dailyGoalChars,
+                        goalListening = trackerSettings.goalListening,
+                        totals = combinedYearTotals,
                         onActivity = onActivity,
                     )
                 }
@@ -253,6 +301,55 @@ internal fun formatRelativeReadAge(openedAtMillis: Long, nowMillis: Long = Syste
         diffHours < 48L -> "yesterday"
         diffHours < 24L * 30L -> "${diffHours / 24L}d ago"
         else -> "${diffHours / (24L * 30L)}mo ago"
+    }
+}
+
+/** Estimates remaining reading time for a book cover ("~2h 15m left", "~35m left"), or null if complete/empty. */
+internal fun estimateBookTimeLeftLabel(totalChars: Int, progressPercent: Int, cpm: Int): String? {
+    if (totalChars <= 0 || progressPercent >= 100 || cpm <= 0) return null
+    val remFrac = (100 - progressPercent.coerceIn(0, 99)) / 100.0
+    val remChars = totalChars * remFrac
+    val remMinutes = (remChars / cpm.toDouble()).roundToInt().coerceAtLeast(1)
+    return when {
+        remMinutes < 60 -> "~${remMinutes}m left"
+        remMinutes % 60 == 0 -> "~${remMinutes / 60}h left"
+        else -> "~${remMinutes / 60}h ${remMinutes % 60}m left"
+    }
+}
+
+@Composable
+private fun HomeYearHeatmapCard(
+    days: List<LocalDate>,
+    today: LocalDate,
+    goal: Int,
+    charGoal: Int,
+    goalListening: Boolean,
+    totals: Map<Long, DailyReading>,
+    onActivity: () -> Unit,
+) {
+    val p = LocalYedu.current
+    val shape = RoundedCornerShape(18.dp)
+    val dateTitle = remember { DateTimeFormatter.ofPattern("d MMM") }
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .clip(shape)
+            .background(p.mantle)
+            .border(1.dp, p.border.copy(alpha = 0.65f), shape)
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        SectionHeading("${today.year} reading · All languages", "Activity", onActivity)
+        ActivityYearHeatmap(
+            days = days,
+            today = today,
+            goal = goal,
+            charGoal = charGoal,
+            recordOf = { d -> totals[d.toEpochDay()] },
+            dateTitle = dateTitle,
+            goalListening = goalListening,
+            onDay = { onActivity() },
+        )
     }
 }
 
@@ -327,6 +424,7 @@ private fun ContinueCard(
     book: LibraryBook,
     chapter: String?,
     lastReadLabel: String? = null,
+    timeLeftLabel: String? = null,
     onContinue: () -> Unit,
     onOverview: (() -> Unit)? = null,
     onToggleRead: (() -> Unit)? = null,
@@ -379,6 +477,7 @@ private fun ContinueCard(
                     }
                 }
                 val metaLine = listOfNotNull(
+                    timeLeftLabel,
                     book.duration.takeIf(String::isNotBlank),
                     lastReadLabel?.let { "last read $it" },
                 ).joinToString(" · ")
@@ -753,12 +852,15 @@ internal fun BookScreen(
     customColumns: CustomColumnsState,
     defaultReadMinCount: Int,
     defaultReadPercent: Int,
-    onSeries: (String) -> Unit,
+    onSeries: (String, Int?) -> Unit,
     onAnalysis: () -> Unit,
     onRead: () -> Unit,
     onOptions: () -> Unit,
+    existingReadRecord: ReadBookRecord? = null,
+    loadBookReadingTotals: (suspend () -> BookReadingTotals)? = null,
     onPreviewMarkRead: (suspend (Int, Int) -> MarkReadPreview?)? = null,
-    onMarkRead: ((Int, Int, Long?, Long?) -> Unit)? = null,
+    onPreviewMarkReadFull: (suspend (Int, Int) -> MarkReadFullPreview?)? = null,
+    onMarkRead: ((Int, Int, Long?, Long?, Boolean) -> Unit)? = null,
     onUnmarkRead: (() -> Unit)? = null,
     onSetCustomValue: (String, String) -> Unit = { _, _ -> },
     onResetReadingData: (() -> Unit)? = null,
@@ -767,15 +869,28 @@ internal fun BookScreen(
     val p = LocalYedu.current
     var editingSeries by rememberSaveable(book.id) { mutableStateOf(false) }
     var seriesDraft by rememberSaveable(book.id) { mutableStateOf("") }
+    var volumeDraft by rememberSaveable(book.id) { mutableStateOf("") }
     var editingColumnId by rememberSaveable(book.id) { mutableStateOf<String?>(null) }
     var columnDraft by rememberSaveable(book.id) { mutableStateOf("") }
     var confirmingReset by rememberSaveable(book.id) { mutableStateOf(false) }
     var confirmingDelete by rememberSaveable(book.id) { mutableStateOf(false) }
     var markReadOpen by rememberSaveable(book.id) { mutableStateOf(false) }
-    var readMinCount by rememberSaveable(book.id) { mutableIntStateOf(defaultReadMinCount) }
-    var readPercent by rememberSaveable(book.id) { mutableIntStateOf(defaultReadPercent) }
-    var readStarted by rememberSaveable(book.id) { mutableStateOf<Long?>(null) }
-    var readFinished by rememberSaveable(book.id) { mutableStateOf<Long?>(null) }
+    var readMinCount by rememberSaveable(book.id) { mutableIntStateOf(existingReadRecord?.minCount ?: defaultReadMinCount) }
+    var readPercent by rememberSaveable(book.id) { mutableIntStateOf(existingReadRecord?.percent ?: defaultReadPercent) }
+    var readNoWords by rememberSaveable(book.id) { mutableStateOf(existingReadRecord?.noWords ?: false) }
+    var readStarted by rememberSaveable(book.id) { mutableStateOf<Long?>(existingReadRecord?.started) }
+    var readFinished by rememberSaveable(book.id) { mutableStateOf<Long?>(existingReadRecord?.finished) }
+    val readerBookTotals by produceState<BookReadingTotals?>(null, book.id, markReadOpen) {
+        value = if (markReadOpen && loadBookReadingTotals != null) loadBookReadingTotals() else null
+    }
+    fun openMarkReadDialog() {
+        readMinCount = existingReadRecord?.minCount ?: defaultReadMinCount
+        readPercent = existingReadRecord?.percent ?: defaultReadPercent
+        readNoWords = existingReadRecord?.noWords ?: false
+        readStarted = existingReadRecord?.started
+        readFinished = existingReadRecord?.finished
+        markReadOpen = true
+    }
     val isMarkedRead = book.imported?.read == true
     val koreanText = book.imported?.takeIf { it.isKoreanTxt }
     val headingCount by produceState<Int?>(null, koreanText) {
@@ -810,14 +925,21 @@ internal fun BookScreen(
                 Button(onRead, Modifier.fillMaxWidth(), shape = RoundedCornerShape(12.dp)) { Text("Continue reading") }
                 if (book.imported != null && onMarkRead != null && onUnmarkRead != null) {
                     if (isMarkedRead) {
-                        OutlinedButton(
-                            onClick = onUnmarkRead,
-                            modifier = Modifier.fillMaxWidth(),
-                            shape = RoundedCornerShape(12.dp),
-                        ) { Text("Marked as read ✓ · Undo") }
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedButton(
+                                onClick = ::openMarkReadDialog,
+                                modifier = Modifier.weight(1f),
+                                shape = RoundedCornerShape(12.dp),
+                            ) { Text("Edit read mark") }
+                            OutlinedButton(
+                                onClick = onUnmarkRead,
+                                modifier = Modifier.weight(1f),
+                                shape = RoundedCornerShape(12.dp),
+                            ) { Text("Unmark read") }
+                        }
                     } else {
                         OutlinedButton(
-                            onClick = { markReadOpen = true },
+                            onClick = ::openMarkReadDialog,
                             modifier = Modifier.fillMaxWidth(),
                             shape = RoundedCornerShape(12.dp),
                         ) { Text("Mark as read (learn words)") }
@@ -858,17 +980,35 @@ internal fun BookScreen(
             }
         }
         item {
+            val currentVolTenths = book.imported?.seriesIndexTenths
             if (editingSeries) {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     AnalysisSearch("Series", seriesDraft, { seriesDraft = it })
+                    AnalysisSearch("Volume # (optional, e.g. 1 or 1.5)", volumeDraft, { volumeDraft = it })
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Button(onClick = { onSeries(seriesDraft.trim()); editingSeries = false }) { Text("Save series") }
+                        Button(onClick = {
+                            onSeries(seriesDraft.trim(), parseSeriesIndexTenths(volumeDraft))
+                            editingSeries = false
+                        }) { Text("Save series") }
+                        val detected = remember(book.title) { detectSeriesFromTitle(book.title) }
+                        if (detected != null) {
+                            OutlinedButton(onClick = {
+                                seriesDraft = detected.series
+                                volumeDraft = formatSeriesIndexTenths(detected.indexTenths)
+                            }) { Text("Detect") }
+                        }
                         TextButton(onClick = { editingSeries = false }) { Text("Cancel") }
                     }
                 }
             } else {
-                ActionRow("Series", series.takeIf { it.isNotEmpty() } ?: "Add to a series") {
+                val seriesLabel = when {
+                    series.isEmpty() -> "Add to a series"
+                    currentVolTenths != null -> "$series · Vol. ${formatSeriesIndexTenths(currentVolTenths)}"
+                    else -> series
+                }
+                ActionRow("Series", seriesLabel) {
                     seriesDraft = series
+                    volumeDraft = currentVolTenths?.let(::formatSeriesIndexTenths).orEmpty()
                     editingSeries = true
                 }
             }
@@ -955,48 +1095,125 @@ internal fun BookScreen(
         )
     }
 
-    if (markReadOpen && onPreviewMarkRead != null && onMarkRead != null) {
-        val preview by produceState<MarkReadPreview?>(null, book.id, readMinCount, readPercent) {
-            value = onPreviewMarkRead(readPercent, readMinCount)
+    if (markReadOpen && (onPreviewMarkReadFull != null || onPreviewMarkRead != null) && onMarkRead != null) {
+        val effectiveStarted = readStarted ?: readerBookTotals?.firstDayEpoch
+        val effectiveFinished = readFinished ?: readerBookTotals?.lastDayEpoch
+        val fullPreview by produceState<MarkReadFullPreview?>(null, book.id, readMinCount, readPercent, readNoWords) {
+            if (readNoWords) {
+                value = null
+            } else {
+                value = onPreviewMarkReadFull?.invoke(readPercent, readMinCount)
+                    ?: onPreviewMarkRead?.invoke(readPercent, readMinCount)?.let { MarkReadFullPreview(it) }
+            }
         }
         AlertDialog(
             onDismissRequest = { markReadOpen = false },
-            title = { Text("Mark “${book.title}” as read") },
+            title = { Text(if (isMarkedRead) "Edit read mark" else "Mark “${book.title}” as read") },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Text("Words met frequently in this book will be added to your learned-from-reading vocabulary.", color = p.muted)
-                    AnalysisChoices("Met at least", listOf("5×", "10×", "15×", "20×"), "${readMinCount}×") {
-                        readMinCount = it.removeSuffix("×").toIntOrNull() ?: 10
+                Column(
+                    Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(8.dp))
+                            .toggleable(readNoWords, role = Role.Checkbox) { readNoWords = it }
+                            .padding(vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Checkbox(checked = readNoWords, onCheckedChange = null)
+                        Column(Modifier.weight(1f)) {
+                            Text("Don't add words to my vocabulary", style = MaterialTheme.typography.titleSmall)
+                            Text("Just mark this book finished without learning words", color = p.muted, style = MaterialTheme.typography.bodySmall)
+                        }
                     }
-                    AnalysisChoices("Share retained", listOf("80%", "90%", "100%"), "$readPercent%") {
-                        readPercent = it.removeSuffix("%").toIntOrNull() ?: 90
-                    }
-                    val currentPreview = preview
-                    if (currentPreview == null) {
-                        Text("Calculating words learned…", color = p.muted)
-                    } else {
-                        Text(
-                            "${formatCount(currentPreview.newlyLearnedCount.toInt())} new words will be learned (${formatCount(currentPreview.selectedWords.size)} of ${formatCount(currentPreview.totalEligible.toInt())} frequent words selected).",
-                            color = p.tealText,
-                            style = MaterialTheme.typography.bodyMedium,
+                    if (!readNoWords) {
+                        NumericSliderHeader(
+                            label = "Met at least",
+                            displayValue = "${readMinCount}×",
+                            initialInput = readMinCount.toString(),
+                            rangeHint = "1–50×",
+                            min = 1f,
+                            max = 50f,
+                            step = 1f,
+                            allowDecimal = false,
+                            small = true,
+                            onCommit = { v -> readMinCount = v.roundToInt().coerceIn(1, 50) },
                         )
+                        Slider(
+                            value = readMinCount.toFloat(),
+                            onValueChange = { readMinCount = it.roundToInt().coerceIn(1, 50) },
+                            valueRange = 1f..50f,
+                        )
+                        NumericSliderHeader(
+                            label = "Share retained",
+                            displayValue = "$readPercent%",
+                            initialInput = readPercent.toString(),
+                            rangeHint = "10–100%",
+                            min = 10f,
+                            max = 100f,
+                            step = 1f,
+                            allowDecimal = false,
+                            small = true,
+                            onCommit = { v -> readPercent = v.roundToInt().coerceIn(10, 100) },
+                        )
+                        Slider(
+                            value = readPercent.toFloat(),
+                            onValueChange = { readPercent = it.roundToInt().coerceIn(10, 100) },
+                            valueRange = 10f..100f,
+                        )
+                        val fp = fullPreview
+                        if (fp == null) {
+                            Text("Calculating words learned…", color = p.muted, style = MaterialTheme.typography.bodySmall)
+                        } else {
+                            val base = fp.base
+                            Text(
+                                "${formatCount(base.newlyLearnedCount.toInt())} new word${if (base.newlyLearnedCount == 1u) "" else "s"} will be learned (${formatCount(base.selectedWords.size)} of ${formatCount(base.totalEligible.toInt())} frequent words selected).",
+                                color = p.tealText,
+                                style = MaterialTheme.typography.bodyMedium,
+                            )
+                            if (fp.acrossNewWords.isNotEmpty()) {
+                                Text(
+                                    "+${formatCount(fp.acrossNewWords.size)} across-books word${if (fp.acrossNewWords.size == 1) "" else "s"}: ${fp.acrossNewWords.take(8).joinToString(" · ")}",
+                                    color = p.accentText,
+                                    style = MaterialTheme.typography.bodySmall,
+                                )
+                            }
+                            if (fp.newlyLearnedWords.isNotEmpty()) {
+                                val sample = fp.newlyLearnedWords.take(12).joinToString(" · ")
+                                val more = if (fp.newlyLearnedWords.size > 12) " …" else ""
+                                Text(
+                                    "New words: $sample$more",
+                                    color = p.muted,
+                                    style = MaterialTheme.typography.bodySmall,
+                                )
+                            }
+                        }
                     }
-                    Text("Reading dates (optional, for Stats › Characters read over time)", style = MaterialTheme.typography.labelMedium)
+                    Text("Reading dates (optional, auto-filled from reader sessions)", style = MaterialTheme.typography.labelMedium)
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        DayButton("Started", readStarted, Modifier.weight(1f)) { readStarted = it }
-                        DayButton("Finished", readFinished, Modifier.weight(1f)) { readFinished = it }
+                        DayButton("Started", effectiveStarted, Modifier.weight(1f)) { readStarted = it }
+                        DayButton("Finished", effectiveFinished, Modifier.weight(1f)) { readFinished = it }
                     }
                 }
             },
             confirmButton = {
                 Button(
-                    enabled = preview != null,
+                    enabled = readNoWords || fullPreview != null,
                     onClick = {
                         markReadOpen = false
-                        val (s, f) = readStarted to readFinished
-                        onMarkRead(readPercent, readMinCount, if (s != null && f != null) minOf(s, f) else s, if (s != null && f != null) maxOf(s, f) else f)
+                        val (s, f) = effectiveStarted to effectiveFinished
+                        onMarkRead(
+                            readPercent,
+                            readMinCount,
+                            if (s != null && f != null) minOf(s, f) else s,
+                            if (s != null && f != null) maxOf(s, f) else f,
+                            readNoWords,
+                        )
                     },
-                ) { Text("Mark read") }
+                ) { Text(if (isMarkedRead) "Save" else "Mark read") }
             },
             dismissButton = {
                 TextButton(onClick = { markReadOpen = false }) { Text("Cancel") }
@@ -1025,10 +1242,23 @@ internal fun BookScreen(
 @OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
 @Composable
 private fun DayButton(label: String, day: Long?, modifier: Modifier = Modifier, onDay: (Long?) -> Unit) {
+    val p = LocalYedu.current
     var open by remember { mutableStateOf(false) }
     val fmt = remember { java.time.format.DateTimeFormatter.ofPattern("d MMM yyyy") }
-    androidx.compose.material3.OutlinedButton(onClick = { open = true }, modifier = modifier) {
-        Text("$label: ${day?.let { fmt.format(java.time.LocalDate.ofEpochDay(it)) } ?: "—"}", maxLines = 1)
+    androidx.compose.material3.OutlinedButton(
+        onClick = { open = true },
+        modifier = modifier,
+        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+    ) {
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            Text(label, style = MaterialTheme.typography.labelSmall, color = p.muted, maxLines = 1)
+            Text(
+                day?.let { fmt.format(java.time.LocalDate.ofEpochDay(it)) } ?: "—",
+                style = MaterialTheme.typography.bodySmall,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
     }
     if (open) {
         val today = java.time.LocalDate.now().toEpochDay()

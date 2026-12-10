@@ -72,21 +72,29 @@ internal class GoalClipStore(context: Context) {
 internal class GoalSound(private val context: Context) {
     private val clip = GoalClipStore(context)
     private var player: MediaPlayer? = null
+    private var activeOnComplete: (() -> Unit)? = null
 
     fun stop() {
         val old = player
         player = null
+        val done = activeOnComplete
+        activeOnComplete = null
         old?.release()
+        done?.invoke()
     }
 
-    fun play(useCustom: Boolean = clip.hasCustom) {
+    fun play(useCustom: Boolean = clip.hasCustom, onComplete: (() -> Unit)? = null) {
         stop()
         val next = MediaPlayer()
         player = next
+        activeOnComplete = onComplete
         fun failed() {
             if (player !== next) return
+            val savedComplete = activeOnComplete
+            activeOnComplete = null
             stop()
-            if (useCustom) play(false)
+            if (useCustom) play(false, savedComplete)
+            else savedComplete?.invoke()
         }
         try {
             next.setAudioAttributes(

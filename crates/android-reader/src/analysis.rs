@@ -17,7 +17,9 @@ use hanstat_reading_core::script;
 use rayon::prelude::*;
 use rustc_hash::FxHashMap;
 use std::path::Path;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+static PREFER_JIEBA: AtomicBool = AtomicBool::new(false);
 
 /// The LTP model the desktop downloads (`models::LTP`): the same pinned file.
 #[derive(Clone, Debug, uniffi::Record)]
@@ -57,17 +59,39 @@ pub fn ltp_model_loaded() -> bool {
     segment::loaded_ltp().is_some()
 }
 
-/// The segmenter Chinese analysis uses now: LTP once loaded, else jieba.
+/// Force Jieba instead of LTP for Chinese segmentation (`false` = Auto / LTP when loaded).
+#[uniffi::export]
+pub fn set_prefer_jieba(prefer: bool) {
+    PREFER_JIEBA.store(prefer, Ordering::Relaxed);
+}
+
+#[uniffi::export]
+pub fn prefer_jieba() -> bool {
+    PREFER_JIEBA.load(Ordering::Relaxed)
+}
+
+/// The segmenter Chinese analysis uses now: LTP once loaded (unless Jieba is forced), else jieba.
 #[uniffi::export]
 pub fn chinese_segmenter_label() -> String {
     current_kind().label().to_owned()
 }
 
 pub(crate) fn current_kind() -> SegmenterKind {
-    if segment::loaded_ltp().is_some() {
+    if !PREFER_JIEBA.load(Ordering::Relaxed) && segment::loaded_ltp().is_some() {
         SegmenterKind::Ltp
     } else {
         SegmenterKind::Jieba
+    }
+}
+
+pub(crate) fn resolve_segmenter_kind(override_name: Option<&str>) -> SegmenterKind {
+    match override_name
+        .map(|s| s.trim().to_ascii_lowercase())
+        .as_deref()
+    {
+        Some("jieba") => SegmenterKind::Jieba,
+        Some("ltp") if segment::loaded_ltp().is_some() => SegmenterKind::Ltp,
+        _ => current_kind(),
     }
 }
 
@@ -92,7 +116,16 @@ pub(crate) fn book_sections_full(
     korean: bool,
     matcher: &VocabMatcher,
 ) -> BookSections {
-    if !korean && let Ok(full) = chinese_sections(book, matcher) {
+    book_sections_full_with_segmenter(book, korean, matcher, None)
+}
+
+pub(crate) fn book_sections_full_with_segmenter(
+    book: &ReaderBook,
+    korean: bool,
+    matcher: &VocabMatcher,
+    segmenter_override: Option<&str>,
+) -> BookSections {
+    if !korean && let Ok(full) = chinese_sections(book, matcher, segmenter_override) {
         return full;
     }
     if korean
@@ -142,12 +175,16 @@ pub(crate) fn book_sections_full(
 /// extraction's (as on the desktop) without the navigation document, which
 /// the desktop leaves out by default; each is matched to the reader's
 /// chapter where it can be.
-fn chinese_sections(book: &ReaderBook, matcher: &VocabMatcher) -> Result<BookSections, String> {
+fn chinese_sections(
+    book: &ReaderBook,
+    matcher: &VocabMatcher,
+    segmenter_override: Option<&str>,
+) -> Result<BookSections, String> {
     let (path, encoding, _) = &book.source;
     let parsed = extract::load_for_language(path, *encoding, LanguageChoice::Chinese)?;
     let (tr, si) = analyze::detect_variant(&parsed);
     let variant = script::classify(tr, si);
-    let kind = current_kind();
+    let kind = resolve_segmenter_kind(segmenter_override);
     let never = AtomicBool::new(false);
     let (stats, auto_names) = analyze::analyze_chinese(
         &parsed,

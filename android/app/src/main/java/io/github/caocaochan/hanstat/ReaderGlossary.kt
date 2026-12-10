@@ -1,6 +1,7 @@
 package io.github.caocaochan.hanstat
 
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -19,6 +20,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
@@ -29,6 +31,7 @@ import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
@@ -50,7 +53,12 @@ internal fun visibleGlossLines(lines: List<GlossLine>, isOpen: (UInt, Boolean) -
 
 /** One glossary line: indent, list marker, then the styled text. Summary lines fold and unfold. */
 @Composable
-internal fun GlossLineRow(line: GlossLine, open: Boolean, onToggle: () -> Unit) {
+internal fun GlossLineRow(
+    line: GlossLine,
+    open: Boolean,
+    onLinkTap: ((String) -> Unit)? = null,
+    onToggle: () -> Unit,
+) {
     val palette = LocalYedu.current
     val depth = line.depth.toInt()
     val indent = (if (depth > 1) (depth - 1) * 16 else 0).dp
@@ -72,16 +80,26 @@ internal fun GlossLineRow(line: GlossLine, open: Boolean, onToggle: () -> Unit) 
                 color = if (line.marker == "•") palette.muted else palette.accentText,
             )
         }
-        val text = remember(line, open, palette) { glossText(line, open, palette) }
-        PillText(text.first, text.second)
+        val built = remember(line, open, palette) { glossText(line, open, palette) }
+        PillText(built.text, built.pills, built.links, onLinkTap)
     }
 }
 
 /** A pill: its text range and colour. */
 private data class Pill(val start: Int, val end: Int, val color: Color)
 
-private fun glossText(line: GlossLine, open: Boolean, p: YeduPalette): Pair<AnnotatedString, List<Pill>> {
+/** A clickable cross-reference link range inside a glossary line. */
+internal data class GlossLinkRange(val start: Int, val end: Int, val query: String)
+
+private data class BuiltGlossText(
+    val text: AnnotatedString,
+    val pills: List<Pill>,
+    val links: List<GlossLinkRange>,
+)
+
+private fun glossText(line: GlossLine, open: Boolean, p: YeduPalette): BuiltGlossText {
     val pills = mutableListOf<Pill>()
+    val links = mutableListOf<GlossLinkRange>()
     val text = buildAnnotatedString {
         if (line.summary != 0u) {
             withStyle(SpanStyle(color = p.accentText)) { append(if (open) "▾ " else "▸ ") }
@@ -93,7 +111,12 @@ private fun glossText(line: GlossLine, open: Boolean, p: YeduPalette): Pair<Anno
         while (i < spans.size) {
             val first = spans[i]
             if (first.pill == GlossPill.NONE) {
+                val start = length
                 withStyle(spanStyle(first, p, line.summary != 0u)) { append(first.text) }
+                val q = first.link?.trim()?.takeIf { it.isNotEmpty() }
+                if (q != null && length > start) {
+                    links += GlossLinkRange(start, length, q)
+                }
                 spaced = first.text.lastOrNull()?.isWhitespace() ?: spaced
                 i++
                 continue
@@ -104,7 +127,14 @@ private fun glossText(line: GlossLine, open: Boolean, p: YeduPalette): Pair<Anno
             if (!spaced) append('\u2009')
             val start = length
             append('\u2009')
-            for (k in i until j) withStyle(spanStyle(spans[k], p, false)) { append(spans[k].text.trim()) }
+            for (k in i until j) {
+                val spanStart = length
+                withStyle(spanStyle(spans[k], p, false)) { append(spans[k].text.trim()) }
+                val q = spans[k].link?.trim()?.takeIf { it.isNotEmpty() }
+                if (q != null && length > spanStart) {
+                    links += GlossLinkRange(spanStart, length, q)
+                }
+            }
             append('\u2009')
             pills += Pill(start, length, pillBackground(first, p))
             spaced = false
@@ -115,13 +145,15 @@ private fun glossText(line: GlossLine, open: Boolean, p: YeduPalette): Pair<Anno
             i = j
         }
     }
-    return text to pills
+    return BuiltGlossText(text, pills, links)
 }
 
 private fun spanStyle(s: GlossSpan, p: YeduPalette, summary: Boolean): SpanStyle {
+    val hasLink = !s.link.isNullOrBlank()
     val color = when {
         s.pill != GlossPill.NONE && s.pill != GlossPill.OWN -> pillInk(s.pill, p)
         s.pill == GlossPill.OWN -> s.color?.let { Color(it.toInt()) } ?: p.text
+        hasLink -> p.accentText
         s.muted -> p.muted
         s.tone != GlossTone.PLAIN -> toneColor(s.tone, p)
         s.color != null -> Color(s.color!!.toInt())
@@ -133,6 +165,7 @@ private fun spanStyle(s: GlossSpan, p: YeduPalette, summary: Boolean): SpanStyle
         fontWeight = if (s.bold) FontWeight.Bold else null,
         fontStyle = if (s.italic) FontStyle.Italic else null,
         fontSize = if (s.small) 0.84.em else androidx.compose.ui.unit.TextUnit.Unspecified,
+        textDecoration = if (hasLink) TextDecoration.Underline else null,
     )
 }
 
@@ -172,11 +205,16 @@ private fun pillBackground(s: GlossSpan, p: YeduPalette): Color {
     }
 }
 
-/** Text with rounded pills drawn behind ranges, one box per text line a pill spans. */
+/** Text with rounded pills drawn behind ranges, one box per text line a pill spans, plus clickable links. */
 @Composable
-private fun PillText(text: AnnotatedString, pills: List<Pill>) {
+private fun PillText(
+    text: AnnotatedString,
+    pills: List<Pill>,
+    links: List<GlossLinkRange>,
+    onLinkTap: ((String) -> Unit)?,
+) {
     var layout by remember { mutableStateOf<TextLayoutResult?>(null) }
-    val modifier = if (pills.isEmpty()) Modifier else Modifier.drawBehind {
+    var modifier: Modifier = if (pills.isEmpty()) Modifier else Modifier.drawBehind {
         val l = layout ?: return@drawBehind
         if (l.layoutInput.text != text) return@drawBehind
         val inset = 1.5.dp.toPx()
@@ -193,6 +231,16 @@ private fun PillText(text: AnnotatedString, pills: List<Pill>) {
                 if (right > left) {
                     drawRoundRect(pill.color, Offset(left, top), Size(right - left, bottom - top), radius)
                 }
+            }
+        }
+    }
+    if (links.isNotEmpty() && onLinkTap != null) {
+        modifier = modifier.pointerInput(links, onLinkTap) {
+            detectTapGestures { pos ->
+                val l = layout ?: return@detectTapGestures
+                val idx = l.getOffsetForPosition(pos)
+                val hit = links.firstOrNull { idx in it.start until it.end }
+                if (hit != null) onLinkTap(hit.query)
             }
         }
     }

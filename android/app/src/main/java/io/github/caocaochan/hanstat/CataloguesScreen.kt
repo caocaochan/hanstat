@@ -15,6 +15,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.LinearProgressIndicator
@@ -62,6 +63,9 @@ internal fun CataloguesScreen(
 
     // DuChinese options & state
     var duLevelFilter by rememberSaveable { mutableStateOf("All") }
+    var duKindFilter by rememberSaveable { mutableStateOf("All") }
+    var duSort by rememberSaveable { mutableStateOf("Level") }
+    var duHideImported by rememberSaveable { mutableStateOf(false) }
     var duTraditional by rememberSaveable { mutableStateOf(false) }
     var duTranslations by rememberSaveable { mutableStateOf(false) }
     var duIncludeAudio by rememberSaveable { mutableStateOf(true) }
@@ -78,6 +82,8 @@ internal fun CataloguesScreen(
 
     // 두루책방 state (bundled verified catalogue of 124 Korean editions)
     var duruTierFilter by rememberSaveable { mutableIntStateOf(0) }
+    var duruHideImported by rememberSaveable { mutableStateOf(false) }
+    var selectedDuruIds by remember { mutableStateOf<Set<UInt>>(emptySet()) }
     val duruEntries = remember { offlineLibrary.duruEntries() }
 
     // Shared active download state
@@ -171,14 +177,30 @@ internal fun CataloguesScreen(
 
     val cleanQuery = query.trim()
 
-    val filteredDu = remember(duCourses, cleanQuery, duLevelFilter) {
-        duCourses.filter { c ->
+    val filteredDu = remember(duCourses, cleanQuery, duLevelFilter, duKindFilter, duSort, duHideImported, duTraditional, editions, importedIds) {
+        val base = duCourses.filter { c ->
             val levelMatch = duLevelFilter == "All" || c.level.label.equals(duLevelFilter, ignoreCase = true)
+            val kindMatch = when (duKindFilter) {
+                "Stories" -> c.groupLabel.contains("Story", ignoreCase = true) || c.groupLabel.contains("Stories", ignoreCase = true)
+                "Courses" -> c.groupLabel.contains("Course", ignoreCase = true)
+                "Articles" -> c.articleLessonId != null || c.groupLabel.contains("Article", ignoreCase = true) || c.groupLabel.contains("Lesson", ignoreCase = true)
+                else -> true
+            }
+            val importedMatch = if (!duHideImported) true else {
+                val rec = editions[c.catalogueKey(duTraditional)]
+                rec == null || rec.bookId !in importedIds
+            }
             val queryMatch = cleanQuery.isEmpty() ||
                 c.title.contains(cleanQuery, ignoreCase = true) ||
                 c.description.contains(cleanQuery, ignoreCase = true) ||
                 c.groupLabel.contains(cleanQuery, ignoreCase = true)
-            levelMatch && queryMatch
+            levelMatch && kindMatch && importedMatch && queryMatch
+        }
+        when (duSort) {
+            "Title" -> base.sortedBy { it.title.lowercase() }
+            "Chapters" -> base.sortedWith(compareByDescending<DuChineseCourse> { it.lessonCount }.thenBy { it.title.lowercase() })
+            "Newest" -> base.sortedByDescending { it.id }
+            else -> base.sortedWith(compareBy<DuChineseCourse> { it.level.ordinal }.thenBy { it.title.lowercase() })
         }
     }
 
@@ -190,13 +212,15 @@ internal fun CataloguesScreen(
         }
     }
 
-    val filteredDuru = remember(duruEntries, cleanQuery, duruTierFilter) {
+    val filteredDuru = remember(duruEntries, cleanQuery, duruTierFilter, duruHideImported, editions, importedIds) {
         duruEntries.filter { entry ->
             val tierMatch = duruTierFilter == 0 || entry.tier.toInt() == duruTierFilter
+            val isImp = entry.sha256 in importedIds || editions["duru:${entry.id}"]?.bookId in importedIds
+            val impMatch = !duruHideImported || !isImp
             val queryMatch = cleanQuery.isEmpty() ||
                 entry.title.contains(cleanQuery, ignoreCase = true) ||
                 entry.credits.contains(cleanQuery, ignoreCase = true)
-            tierMatch && queryMatch
+            tierMatch && impMatch && queryMatch
         }
     }
 
@@ -298,6 +322,23 @@ internal fun CataloguesScreen(
                                 }
                         }
 
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            listOf("All", "Stories", "Courses", "Articles").forEach { kind ->
+                                FilterChip(
+                                    selected = duKindFilter == kind,
+                                    onClick = { duKindFilter = kind },
+                                    label = { Text(kind) },
+                                )
+                            }
+                            FilterChip(
+                                selected = duHideImported,
+                                onClick = { duHideImported = !duHideImported },
+                                label = { Text("Hide imported") },
+                            )
+                        }
+
+                        AnalysisChoices("Sort by", listOf("Level", "Newest", "Title", "Chapters"), duSort) { duSort = it }
+
                         AnalysisCheckRow(
                             "Include native narration audio",
                             "Downloads DuChinese MP3s with sentence-level timing",
@@ -366,8 +407,61 @@ internal fun CataloguesScreen(
                                     label = { Text("${tier}단계") },
                                 )
                             }
+                            FilterChip(
+                                selected = duruHideImported,
+                                onClick = { duruHideImported = !duruHideImported },
+                                label = { Text("Hide imported") },
+                            )
                         }
-                        Text("${filteredDuru.size} books", color = p.muted, style = MaterialTheme.typography.bodySmall)
+                        val selectableShown = filteredDuru.filter { entry ->
+                            entry.sha256 !in importedIds && editions["duru:${entry.id}"]?.bookId !in importedIds
+                        }
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text("${filteredDuru.size} books", color = p.muted, style = MaterialTheme.typography.bodySmall, modifier = Modifier.align(Alignment.CenterVertically))
+                            if (selectableShown.isNotEmpty()) {
+                                TextButton(
+                                    enabled = activeJob == null,
+                                    onClick = { selectedDuruIds = selectedDuruIds + selectableShown.map { it.id } },
+                                ) { Text("Select shown (${selectableShown.size})") }
+                            }
+                            if (selectedDuruIds.isNotEmpty()) {
+                                TextButton(
+                                    enabled = activeJob == null,
+                                    onClick = { selectedDuruIds = emptySet() },
+                                ) { Text("Clear (${selectedDuruIds.size})") }
+                                Button(
+                                    enabled = activeJob == null,
+                                    onClick = {
+                                        val batch = duruEntries.filter { it.id in selectedDuruIds }
+                                        if (batch.isNotEmpty()) {
+                                            startImport("duru:batch", "Downloading ${batch.size} books…") { onProgress ->
+                                                var okCount = 0
+                                                val failures = mutableListOf<String>()
+                                                batch.forEachIndexed { idx, item ->
+                                                    onProgress("(${idx + 1}/${batch.size}) ${item.title}…")
+                                                    try {
+                                                        offlineLibrary.importDuruEdition(item) { step ->
+                                                            onProgress("(${idx + 1}/${batch.size}) $step")
+                                                        }
+                                                        okCount++
+                                                        selectedDuruIds = selectedDuruIds - item.id
+                                                    } catch (cancelled: CancellationException) {
+                                                        throw cancelled
+                                                    } catch (err: Exception) {
+                                                        failures += "${item.title}: ${err.localizedMessage ?: "failed"}"
+                                                    }
+                                                }
+                                                if (failures.isEmpty()) {
+                                                    "Imported $okCount 두루책방 books (verified SHA-256)."
+                                                } else {
+                                                    "Imported $okCount of ${batch.size} books (${failures.size} failed)."
+                                                }
+                                            }
+                                        }
+                                    },
+                                ) { Text("Download selected (${selectedDuruIds.size})") }
+                            }
+                        }
                     }
                 }
             }
@@ -378,7 +472,7 @@ internal fun CataloguesScreen(
                 if (filteredDu.isEmpty() && !duLoading) {
                     item(key = "du-empty") { Text("No matching DuChinese readings.", color = p.muted) }
                 }
-                items(filteredDu.take(250), key = { "du-${it.id}" }) { course ->
+                items(filteredDu, key = { "du-${it.id}" }) { course ->
                     val editionKey = course.catalogueKey(duTraditional)
                     val record = editions[editionKey]?.takeIf { it.bookId in importedIds }
                     val isBusy = activeKey == editionKey
@@ -452,6 +546,10 @@ internal fun CataloguesScreen(
                     DuruEditionRow(
                         entry = entry,
                         isImported = importedBookId != null,
+                        selected = entry.id in selectedDuruIds,
+                        onToggleSelected = { checked ->
+                            selectedDuruIds = if (checked) selectedDuruIds + entry.id else selectedDuruIds - entry.id
+                        },
                         busy = isBusy,
                         anyBusy = activeJob != null,
                         onOpen = { importedBookId?.let(::openImportedById) },
@@ -570,6 +668,8 @@ private fun SlowChineseEpisodeRow(
 private fun DuruEditionRow(
     entry: DuruEditionEntry,
     isImported: Boolean,
+    selected: Boolean,
+    onToggleSelected: (Boolean) -> Unit,
     busy: Boolean,
     anyBusy: Boolean,
     onOpen: () -> Unit,
@@ -586,13 +686,24 @@ private fun DuruEditionRow(
         Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(12.dp))
-            .background(p.mantle)
-            .border(1.dp, p.border.copy(alpha = 0.5f), RoundedCornerShape(12.dp))
+            .background(if (selected) p.accent.copy(alpha = 0.08f) else p.mantle)
+            .border(1.dp, if (selected) p.accent.copy(alpha = 0.55f) else p.border.copy(alpha = 0.5f), RoundedCornerShape(12.dp))
             .padding(14.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        Text(entry.title, style = MaterialTheme.typography.titleMedium)
-        Text(meta, color = p.muted, style = MaterialTheme.typography.bodySmall)
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            if (!isImported) {
+                Checkbox(
+                    checked = selected,
+                    enabled = !anyBusy,
+                    onCheckedChange = onToggleSelected,
+                )
+            }
+            Column(Modifier.weight(1f)) {
+                Text(entry.title, style = MaterialTheme.typography.titleMedium)
+                Text(meta, color = p.muted, style = MaterialTheme.typography.bodySmall)
+            }
+        }
         if (entry.credits.isNotBlank()) {
             Text(entry.credits, color = p.muted, style = MaterialTheme.typography.bodySmall, maxLines = 2)
         }

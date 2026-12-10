@@ -1,7 +1,15 @@
 package io.github.caocaochan.hanstat
 
 import android.content.Context
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyProperties
+import android.util.Base64
 import androidx.core.content.edit
+import java.security.KeyStore
+import javax.crypto.Cipher
+import javax.crypto.KeyGenerator
+import javax.crypto.SecretKey
+import javax.crypto.spec.GCMParameterSpec
 import io.github.caocaochan.hanstat.readerbridge.BookAudioSummary
 import io.github.caocaochan.hanstat.readerbridge.HbookImportResult
 import io.github.caocaochan.hanstat.readerbridge.HbookInspectInfo
@@ -49,8 +57,11 @@ internal data class ReadAloudConfig(
     val voiceZhTrad: String = "zh-TW-HsiaoChenNeural",
     val voiceKo: String = "ko-KR-SunHiNeural",
     val azureRate: Int = 0,
+    val azureRateKo: Int = 0,
     val playbackSpeed: Float = 1.0f,
+    val playbackSpeedKo: Float = 1.0f,
     val pauseOnLookup: Boolean = true,
+    val preferNativeAudio: Boolean = true,
 ) {
     val hasAzure: Boolean
         get() = validAzureRegion(azureRegion) && azureKey.trim().isNotEmpty()
@@ -60,6 +71,12 @@ internal data class ReadAloudConfig(
         BookLanguage.Traditional -> voiceZhTrad.ifBlank { "zh-TW-HsiaoChenNeural" }
         BookLanguage.Korean -> voiceKo.ifBlank { "ko-KR-SunHiNeural" }
     }
+
+    fun rateFor(language: BookLanguage): Int =
+        if (language == BookLanguage.Korean) azureRateKo.coerceIn(-30, 50) else azureRate.coerceIn(-30, 50)
+
+    fun speedFor(language: BookLanguage): Float =
+        if (language == BookLanguage.Korean) playbackSpeedKo.coerceIn(0.5f, 2.5f) else playbackSpeed.coerceIn(0.5f, 2.5f)
 }
 
 internal fun validAzureRegion(region: String): Boolean {
@@ -75,29 +92,113 @@ internal class BookAudioStore(context: Context, prefsName: String = "read_aloud"
 
     fun bookAudioDir(bookId: String): File = File(audioRoot, bookId)
 
-    fun loadConfig(): ReadAloudConfig = ReadAloudConfig(
-        azureRegion = prefs.getString("azure_region", "").orEmpty(),
-        azureKey = prefs.getString("azure_key", "").orEmpty(),
-        voiceZhSimp = prefs.getString("voice_zh_simp", "zh-CN-XiaoxiaoNeural").orEmpty().ifBlank { "zh-CN-XiaoxiaoNeural" },
-        voiceZhTrad = prefs.getString("voice_zh_trad", "zh-TW-HsiaoChenNeural").orEmpty().ifBlank { "zh-TW-HsiaoChenNeural" },
-        voiceKo = prefs.getString("voice_ko", "ko-KR-SunHiNeural").orEmpty().ifBlank { "ko-KR-SunHiNeural" },
-        azureRate = prefs.getInt("azure_rate", 0).coerceIn(-30, 50),
-        playbackSpeed = prefs.getFloat("playback_speed", 1.0f).coerceIn(0.5f, 2.5f),
-        pauseOnLookup = prefs.getBoolean("pause_on_lookup", true),
-    )
+    fun loadConfig(): ReadAloudConfig {
+        val sealedKey = prefs.getString("azure_key_enc", null)
+        val decryptedKey = if (!sealedKey.isNullOrBlank()) {
+            unsealAzureKey(sealedKey)
+        } else {
+            val legacy = prefs.getString("azure_key", "").orEmpty().trim()
+            if (legacy.isNotEmpty()) {
+                // Transparently migrate legacy plaintext Azure key into Android Keystore AES-GCM.
+                val sealed = sealAzureKey(legacy)
+                prefs.edit {
+                    if (sealed != null) {
+                        putString("azure_key_enc", sealed)
+                        remove("azure_key")
+                    }
+                }
+            }
+            legacy
+        }
+        val baseRate = prefs.getInt("azure_rate", 0).coerceIn(-30, 50)
+        val koRate = if (prefs.contains("azure_rate_ko")) prefs.getInt("azure_rate_ko", baseRate).coerceIn(-30, 50) else baseRate
+        val baseSpeed = prefs.getFloat("playback_speed", 1.0f).coerceIn(0.5f, 2.5f)
+        val koSpeed = if (prefs.contains("playback_speed_ko")) prefs.getFloat("playback_speed_ko", baseSpeed).coerceIn(0.5f, 2.5f) else baseSpeed
+        return ReadAloudConfig(
+            azureRegion = prefs.getString("azure_region", "").orEmpty(),
+            azureKey = decryptedKey,
+            voiceZhSimp = prefs.getString("voice_zh_simp", "zh-CN-XiaoxiaoNeural").orEmpty().ifBlank { "zh-CN-XiaoxiaoNeural" },
+            voiceZhTrad = prefs.getString("voice_zh_trad", "zh-TW-HsiaoChenNeural").orEmpty().ifBlank { "zh-TW-HsiaoChenNeural" },
+            voiceKo = prefs.getString("voice_ko", "ko-KR-SunHiNeural").orEmpty().ifBlank { "ko-KR-SunHiNeural" },
+            azureRate = baseRate,
+            azureRateKo = koRate,
+            playbackSpeed = baseSpeed,
+            playbackSpeedKo = koSpeed,
+            pauseOnLookup = prefs.getBoolean("pause_on_lookup", true),
+            preferNativeAudio = prefs.getBoolean("prefer_native_audio", true),
+        )
+    }
 
     fun saveConfig(config: ReadAloudConfig) {
+        val cleanKey = config.azureKey.trim()
+        val sealedKey = if (cleanKey.isNotEmpty()) sealAzureKey(cleanKey) else null
         prefs.edit {
             putString("azure_region", config.azureRegion.trim().lowercase())
-            putString("azure_key", config.azureKey.trim())
+            remove("azure_key")
+            if (sealedKey != null) {
+                putString("azure_key_enc", sealedKey)
+            } else {
+                remove("azure_key_enc")
+                if (cleanKey.isNotEmpty()) putString("azure_key", cleanKey)
+            }
             putString("voice_zh_simp", config.voiceZhSimp.trim())
             putString("voice_zh_trad", config.voiceZhTrad.trim())
             putString("voice_ko", config.voiceKo.trim())
             putInt("azure_rate", config.azureRate.coerceIn(-30, 50))
+            putInt("azure_rate_ko", config.azureRateKo.coerceIn(-30, 50))
             putFloat("playback_speed", config.playbackSpeed.coerceIn(0.5f, 2.5f))
+            putFloat("playback_speed_ko", config.playbackSpeedKo.coerceIn(0.5f, 2.5f))
             putBoolean("pause_on_lookup", config.pauseOnLookup)
+            putBoolean("prefer_native_audio", config.preferNativeAudio)
         }
     }
+
+    fun preferredVoiceProfile(bookId: String): String? =
+        prefs.getString("preferred_profile_$bookId", null)?.takeIf { it.isNotBlank() }
+
+    fun setPreferredVoiceProfile(bookId: String, profileId: String?) {
+        prefs.edit {
+            if (profileId.isNullOrBlank()) remove("preferred_profile_$bookId")
+            else putString("preferred_profile_$bookId", profileId)
+        }
+    }
+
+    private fun azureKeystoreSecret(): SecretKey? = runCatching {
+        val ks = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+        (ks.getKey(AZURE_KEY_ALIAS, null) as? SecretKey)?.let { return@runCatching it }
+        val gen = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore")
+        gen.init(
+            KeyGenParameterSpec.Builder(
+                AZURE_KEY_ALIAS,
+                KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT,
+            )
+                .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+                .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+                .setKeySize(256)
+                .build(),
+        )
+        gen.generateKey()
+    }.getOrNull()
+
+    private fun sealAzureKey(plain: String): String? = runCatching {
+        val key = azureKeystoreSecret() ?: return null
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.ENCRYPT_MODE, key)
+        val iv = Base64.encodeToString(cipher.iv, Base64.NO_WRAP)
+        val ct = Base64.encodeToString(cipher.doFinal(plain.toByteArray(Charsets.UTF_8)), Base64.NO_WRAP)
+        "v1:$iv:$ct"
+    }.getOrNull()
+
+    private fun unsealAzureKey(sealed: String): String = runCatching {
+        val parts = sealed.split(':')
+        if (parts.size != 3 || parts[0] != "v1") return ""
+        val key = azureKeystoreSecret() ?: return ""
+        val iv = Base64.decode(parts[1], Base64.NO_WRAP)
+        val ct = Base64.decode(parts[2], Base64.NO_WRAP)
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(128, iv))
+        String(cipher.doFinal(ct), Charsets.UTF_8)
+    }.getOrDefault("")
 
     fun inspectPackage(bundleFile: File): HbookInspectInfo =
         inspectHbook(bundleFile.absolutePath)
@@ -346,6 +447,8 @@ internal class BookAudioStore(context: Context, prefsName: String = "read_aloud"
     }
 
     companion object {
+        private const val AZURE_KEY_ALIAS = "yedu-azure-tts-key"
+
         private fun localeRank(locale: String): Int = when (locale) {
             "zh-CN" -> 0
             "zh-TW" -> 1

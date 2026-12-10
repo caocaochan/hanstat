@@ -49,6 +49,51 @@ private fun inferDictionaryLanguageFromTitle(title: String): String {
     return "Chinese"
 }
 
+/** One-click starter dictionaries matching desktop `src/dict/jobs.rs`. */
+internal data class DefaultDictionarySpec(
+    val id: String,
+    val title: String,
+    val languageLabel: String,
+    val subtitle: String,
+    val url: String,
+    val matchTokens: List<String>,
+)
+
+internal val DefaultDictionaries: List<DefaultDictionarySpec> = listOf(
+    DefaultDictionarySpec(
+        id = "cc-cedict",
+        title = "CC-CEDICT",
+        languageLabel = "Chinese",
+        subtitle = "Chinese–English · MarvNC (CC BY-SA 4.0)",
+        url = "https://github.com/MarvNC/cc-cedict-yomitan/releases/latest/download/CC-CEDICT.zip",
+        matchTokens = listOf("cc-cedict", "cedict"),
+    ),
+    DefaultDictionarySpec(
+        id = "krdict-en",
+        title = "KRDICT EN",
+        languageLabel = "Korean",
+        subtitle = "Korean–English with examples · Lyroxide v2.0.0",
+        url = "https://github.com/Lyroxide/yomitan-ko-dic/releases/download/2.0.0/KO-EN.KRDICT.261203.zip",
+        matchTokens = listOf("krdict", "한국어기초사전"),
+    ),
+    DefaultDictionarySpec(
+        id = "ko-ipa",
+        title = "Korean Pronunciation",
+        languageLabel = "Korean",
+        subtitle = "Korean IPA pronunciations · Lyroxide v2.0.0",
+        url = "https://github.com/Lyroxide/yomitan-ko-dic/releases/download/2.0.0/IPA.Korean.Pronunciation.261203.zip",
+        matchTokens = listOf("pronunciation", "발음", "ipa"),
+    ),
+)
+
+internal fun isDefaultDictionaryInstalled(
+    spec: DefaultDictionarySpec,
+    installed: List<InstalledDictionary>,
+): Boolean = installed.any { dict ->
+    val lower = dict.title.lowercase()
+    spec.matchTokens.any { token -> lower.contains(token) }
+}
+
 internal data class DictionarySense(
     val dictionaryId: String,
     val dictionaryTitle: String,

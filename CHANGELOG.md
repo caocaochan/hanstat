@@ -1,5 +1,19 @@
 # Changelog
 
+## [2026.12.10.05] - 2026-12-10
+
+### Added
+
+- **Android Dictionary cross-references, starter dictionaries & Audio/TTS polish.** Tapping internal Yomitan glossary cross-reference links now opens nested lookup popups up to 3 levels deep with a `‹ Back` breadcrumb bar and Android Back unwinding. **Settings › Dictionaries** adds one-click installer cards for **CC-CEDICT**, **KRDICT EN**, and **Korean Pronunciation**. **Read Aloud** now encrypts the Azure Speech key with Android Keystore AES-GCM, separates Chinese vs. Korean playback speed and Azure synthesis rate profiles, adds **Prefer DuChinese / EPUB chapter audio**, pauses/resumes around the daily goal cheer, supports **Tap text to jump**, and switches between per-book imported/cached voice profiles.
+- **Android Reading Path v2, Analysis rules & Catalogues upgrades.** **Reading Path** persists settings to `plan.json` and adds `Peak` vs. `Total` optimisation, `Fixed(N)` words/book and continuous target coverage (50–100%), future-book lookahead, incidental learning in Study mode, `Keep series in volume order`, per-book exclusions/restore, manual `↑`/`↓` reordering, and direct numeric entry pills. **Settings › Analysis options** adds **Leave out words that occur only once** (`skip_hapax`) and **Default Chinese segmenter** (`Auto (LTP)` / `Jieba`). **DuChinese** removes the 250-item cap and adds Stories/Courses/Articles, Hide imported, and Sort filters; **두루책방** adds Hide imported, multi-select checkboxes, and batch **Download selected (N)**.
+- **Android Home, Activity, Mark Read, Per-book overrides & Diagnostics parity.** **Home** adds a combined-language year heatmap and estimated reading time left on the Continue card and Recent covers. **Reading Activity** adds a **Reading speed over time** chart and **Reading vs listening** breakdown. **Mark as read** supports **Don't add words to my vocabulary** (`no_words`), **Edit read mark**, continuous sliders with direct numeric entry, live previews of newly learned and across-books words, and auto-filled reader dates. **Book Analysis** persists per-book language, Chinese segmenter (`Auto | LTP | Jieba`), and excluded-chapter overrides. **Settings** adds **How analysis works**, **System info & crash log**, **Check for updates automatically**, and **Licence & acknowledgements**.
+- **Android Series detection, Import conflict prompt, Books Read, PNG cards & JJWXC polish.** Imports now auto-detect series and volume numbers (`series_index_tenths`, plus Volume # editing and one-tap **Auto-detect series & volumes** in Library tools) and show a **Replace / Keep both / Skip** prompt on title conflicts (carrying reading place, stats, read mark, saved passages, custom columns, and overrides on Replace). **Stats › Collection** adds a **Books read** summary section; **Book Analysis › Export…** adds **Book overview card (.png)** alongside an upgraded **Export library PNG** (cover thumbnails, difficulty mix bar, and coverage). **JJWXC** adds a 3-column **Recent in your library** cover-card grid and persists the **Include the author's notes** toggle across new books.
+- **Desktop high-resolution Book Analysis Report PNG & interactive coverage curve.** Added a `1600px` pure-Rust Book Analysis Report PNG renderer (`src/desktop/book_report_export.rs`) with cover compositing, comprehension gauge, stacked breakdown bar, milestones, cumulative coverage curve, word-length distribution, and Hangul fallback font, plus an interactive GPU-painted cumulative word coverage curve with 95%/98% threshold markers and hover tooltips in Library and Book views.
+
+### Fixed
+
+- **Desktop Reader chapter title duplication & session speed warmup.** Stopped emitting synthetic `ChapterTitle` headers on continuation spine documents (`page_header: None`) and reported live session reading speed (CPM) after a 15-second warmup.
+
 ## [2026.12.10.04] - 2026-12-10
 
 ### Added

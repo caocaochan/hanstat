@@ -61,6 +61,8 @@ internal enum class SettingsGroup(val title: String, val detail: String) {
     Voices("Read-aloud voices", "Azure Speech, offline .hbook, and device TTS"),
     Storage("Storage & models", "Manage models, disk usage and caches"),
     Shortcuts("Shortcuts", "Reader keyboard controls"),
+    HowAnalysisWorks("How analysis works", "Segmentation, coverage, difficulty bands and reading speed"),
+    SystemInfo("System info & crash log", "App version, device diagnostics and crash log"),
 }
 
 @Composable
@@ -83,6 +85,10 @@ internal fun SettingsDetail(
     onToggleDictionary: (String, Boolean) -> Unit,
     onMoveDictionary: (String, Int) -> Unit,
     onRemoveDictionary: (String) -> Unit,
+    installingDefaultDictId: String? = null,
+    defaultDictProgress: Float? = null,
+    defaultDictError: String? = null,
+    onInstallDefaultDictionary: (DefaultDictionarySpec) -> Unit = {},
     popupSettings: PopupSettings,
     onUpdatePopupSettings: ((PopupSettings) -> PopupSettings) -> Unit,
     readAloudConfig: ReadAloudConfig,
@@ -98,6 +104,10 @@ internal fun SettingsDetail(
     onDownloadKiwi: () -> Unit,
     onRemoveLtp: () -> Unit = {},
     onRemoveKiwi: () -> Unit = {},
+    skipHapax: Boolean = false,
+    onSkipHapax: (Boolean) -> Unit = {},
+    preferJieba: Boolean = false,
+    onPreferJieba: (Boolean) -> Unit = {},
     loadStorageUsage: suspend () -> StorageUsageSnapshot = { StorageUsageSnapshot() },
     onClearAnalysisCache: suspend () -> Int = { 0 },
     onClearAudioCache: suspend () -> Int = { 0 },
@@ -130,6 +140,10 @@ internal fun SettingsDetail(
                     },
                     onMove = onMoveDictionary,
                     onRemove = onRemoveDictionary,
+                    installingDefaultDictId = installingDefaultDictId,
+                    defaultDictProgress = defaultDictProgress,
+                    defaultDictError = defaultDictError,
+                    onInstallDefault = onInstallDefaultDictionary,
                 )
                 PopupDictionarySettingsSection(
                     settings = popupSettings,
@@ -147,7 +161,19 @@ internal fun SettingsDetail(
                     onResetAllStats = onResetAllStats,
                 )
             }
-            SettingsGroup.Analysis -> AnalysisSettings(ltpState, ltpSizeBytes, onDownloadLtp, kiwiState, kiwiSizeBytes, kiwiUnpackedBytes, onDownloadKiwi)
+            SettingsGroup.Analysis -> AnalysisSettings(
+                state = ltpState,
+                sizeBytes = ltpSizeBytes,
+                onDownload = onDownloadLtp,
+                kiwiState = kiwiState,
+                kiwiSizeBytes = kiwiSizeBytes,
+                kiwiUnpackedBytes = kiwiUnpackedBytes,
+                onDownloadKiwi = onDownloadKiwi,
+                skipHapax = skipHapax,
+                onSkipHapax = onSkipHapax,
+                preferJieba = preferJieba,
+                onPreferJieba = onPreferJieba,
+            )
             SettingsGroup.Voices -> VoiceSettingsScreen(
                 config = readAloudConfig,
                 voices = azureVoices,
@@ -169,6 +195,8 @@ internal fun SettingsDetail(
                 onClearAudioCache = onClearAudioCache,
             )
             SettingsGroup.Shortcuts -> ReaderShortcutSettings(shortcuts, onShortcuts)
+            SettingsGroup.HowAnalysisWorks -> HowAnalysisWorksScreen()
+            SettingsGroup.SystemInfo -> SystemInfoScreen(ltpState = ltpState, kiwiState = kiwiState)
         }
     }
 }
@@ -519,6 +547,10 @@ private fun DictionarySettings(
     onToggleCollapsed: (String, Boolean) -> Unit,
     onMove: (String, Int) -> Unit,
     onRemove: (String) -> Unit,
+    installingDefaultDictId: String? = null,
+    defaultDictProgress: Float? = null,
+    defaultDictError: String? = null,
+    onInstallDefault: (DefaultDictionarySpec) -> Unit = {},
 ) {
     val p = LocalYedu.current
     var confirmRemoveDict by remember { mutableStateOf<InstalledDictionary?>(null) }
@@ -641,6 +673,60 @@ private fun DictionarySettings(
         Text("Import Yomitan dictionary")
     }
 
+    SectionHeading("Starter dictionaries")
+    Text(
+        "Install recommended open-source Yomitan dictionaries with one tap.",
+        style = MaterialTheme.typography.bodySmall,
+        color = p.muted,
+    )
+    defaultDictError?.let { err ->
+        OperationStatus(err, failed = true)
+    }
+    val starterShape = RoundedCornerShape(14.dp)
+    DefaultDictionaries.forEach { spec ->
+        val installed = isDefaultDictionaryInstalled(spec, dictionaries)
+        val busyThis = installingDefaultDictId == spec.id
+        val busyAny = installingDefaultDictId != null
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .clip(starterShape)
+                .background(p.mantle)
+                .border(1.dp, p.border.copy(alpha = 0.6f), starterShape)
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(Modifier.weight(1f).padding(end = 8.dp)) {
+                    Text("${spec.title} · ${spec.languageLabel}", style = MaterialTheme.typography.titleSmall, color = p.text)
+                    Text(spec.subtitle, style = MaterialTheme.typography.bodySmall, color = p.muted)
+                }
+                if (installed && !busyThis) {
+                    Text("✓ Installed", style = MaterialTheme.typography.labelMedium, color = p.green)
+                } else {
+                    TextButton(
+                        enabled = !busyAny,
+                        onClick = { onInstallDefault(spec) },
+                    ) {
+                        Text(if (busyThis) "Installing…" else "Install")
+                    }
+                }
+            }
+            if (busyThis) {
+                val frac = defaultDictProgress
+                if (frac != null && frac > 0f) {
+                    LinearProgressIndicator(progress = { frac }, modifier = Modifier.fillMaxWidth())
+                } else {
+                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                }
+            }
+        }
+    }
+
     confirmRemoveDict?.let { target ->
         androidx.compose.material3.AlertDialog(
             onDismissRequest = { confirmRemoveDict = null },
@@ -671,14 +757,27 @@ private fun AnalysisSettings(
     kiwiSizeBytes: Long,
     kiwiUnpackedBytes: Long,
     onDownloadKiwi: () -> Unit,
-    onRemoveLtp: () -> Unit = {},
-    onRemoveKiwi: () -> Unit = {},
-    loadStorageUsage: suspend () -> StorageUsageSnapshot = { StorageUsageSnapshot() },
-    onClearAnalysisCache: suspend () -> Int = { 0 },
-    onClearAudioCache: suspend () -> Int = { 0 },
+    skipHapax: Boolean = false,
+    onSkipHapax: (Boolean) -> Unit = {},
+    preferJieba: Boolean = false,
+    onPreferJieba: (Boolean) -> Unit = {},
 ) {
+    SectionHeading("Coverage rules")
+    AnalysisCheckRow(
+        "Leave out words that occur only once",
+        "Skip hapax legomena (count = 1) when computing book coverage and difficulty, matching desktop",
+        skipHapax,
+        onSkipHapax,
+    )
+    HorizontalDivider(color = LocalYedu.current.border.copy(alpha = 0.6f))
     SectionHeading("Chinese segmenter")
+    AnalysisChoices(
+        "Default Chinese segmenter",
+        listOf("Auto (LTP)", "Jieba"),
+        if (preferJieba) "Jieba" else "Auto (LTP)",
+    ) { chosen -> onPreferJieba(chosen == "Jieba") }
     LtpModelPanel(state, sizeBytes, onDownload)
+    HorizontalDivider(color = LocalYedu.current.border.copy(alpha = 0.6f))
     SectionHeading("Korean morphology")
     KiwiModelPanel(kiwiState, kiwiSizeBytes, kiwiUnpackedBytes, onDownloadKiwi)
 }
@@ -767,14 +866,26 @@ private fun VoiceSettingsScreen(
     SectionHeading("Playback")
     val speeds = listOf(0.75f, 1.0f, 1.25f, 1.5f, 1.75f, 2.0f)
     AnalysisChoices(
-        "Default playback speed",
+        "Chinese playback speed",
         speeds.map { "${it.toString().removeSuffix(".0")}×" },
         "${config.playbackSpeed.toString().removeSuffix(".0")}×",
     ) { label ->
         val speed = label.removeSuffix("×").toFloatOrNull() ?: 1.0f
         onUpdate { it.copy(playbackSpeed = speed) }
-        ReadAloudEngine.setSpeed(speed)
     }
+    AnalysisChoices(
+        "Korean playback speed",
+        speeds.map { "${it.toString().removeSuffix(".0")}×" },
+        "${config.playbackSpeedKo.toString().removeSuffix(".0")}×",
+    ) { label ->
+        val speed = label.removeSuffix("×").toFloatOrNull() ?: 1.0f
+        onUpdate { it.copy(playbackSpeedKo = speed) }
+    }
+    AnalysisCheckRow(
+        "Prefer DuChinese / EPUB chapter audio",
+        "Use native synced recordings (DuChinese, Slow Chinese, SMIL) before TTS",
+        config.preferNativeAudio,
+    ) { enabled -> onUpdate { it.copy(preferNativeAudio = enabled) } }
     AnalysisCheckRow(
         "Pause when opening dictionary lookup",
         "Automatically resumes when you close the dictionary popup",
@@ -794,7 +905,7 @@ private fun VoiceSettingsScreen(
     OutlinedTextField(
         value = keyDraft,
         onValueChange = { keyDraft = it },
-        label = { Text("Subscription key (stays on this device)") },
+        label = { Text("Subscription key (encrypted with Android Keystore)") },
         singleLine = true,
         visualTransformation = PasswordVisualTransformation(),
         modifier = Modifier.fillMaxWidth(),
@@ -887,12 +998,20 @@ private fun VoiceSettingsScreen(
     }
     val rates = listOf(-20, -10, 0, 10, 20)
     AnalysisChoices(
-        "Azure synthesis rate",
+        "Chinese Azure synthesis rate",
         rates.map { if (it > 0) "+$it%" else "$it%" },
         if (config.azureRate > 0) "+${config.azureRate}%" else "${config.azureRate}%",
     ) { label ->
         val parsed = label.removeSuffix("%").toIntOrNull() ?: 0
         onUpdate { it.copy(azureRate = parsed) }
+    }
+    AnalysisChoices(
+        "Korean Azure synthesis rate",
+        rates.map { if (it > 0) "+$it%" else "$it%" },
+        if (config.azureRateKo > 0) "+${config.azureRateKo}%" else "${config.azureRateKo}%",
+    ) { label ->
+        val parsed = label.removeSuffix("%").toIntOrNull() ?: 0
+        onUpdate { it.copy(azureRateKo = parsed) }
     }
 }
 
@@ -1269,4 +1388,208 @@ private fun MinuteButton(label: String, minutes: Int, onPick: (Int) -> Unit) {
     androidx.compose.material3.OutlinedButton(onClick = {
         android.app.TimePickerDialog(context, { _, h, min -> onPick(h * 60 + min) }, minutes / 60, minutes % 60, true).show()
     }) { Text("$label %02d:%02d".format(minutes / 60, minutes % 60)) }
+}
+
+internal object CrashLogStore {
+    @Volatile
+    private var installed = false
+
+    private fun logFile(context: android.content.Context): java.io.File =
+        java.io.File(java.io.File(context.applicationContext.filesDir, "logs"), "last_crash.txt")
+
+    fun install(context: android.content.Context) {
+        if (installed) return
+        installed = true
+        val appCtx = context.applicationContext
+        val previous = Thread.getDefaultUncaughtExceptionHandler()
+        Thread.setDefaultUncaughtExceptionHandler { thread, throwable ->
+            runCatching {
+                val file = logFile(appCtx)
+                file.parentFile?.mkdirs()
+                val sw = java.io.StringWriter()
+                throwable.printStackTrace(java.io.PrintWriter(sw))
+                val ts = java.time.Instant.now().toString()
+                val text = buildString {
+                    appendLine("Timestamp: $ts")
+                    appendLine("Version: ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})")
+                    appendLine("Android: ${android.os.Build.VERSION.RELEASE} (SDK ${android.os.Build.VERSION.SDK_INT})")
+                    appendLine("Device: ${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL}")
+                    appendLine("Thread: ${thread.name}")
+                    appendLine()
+                    append(sw.toString())
+                }
+                file.writeText(text, Charsets.UTF_8)
+            }
+            previous?.uncaughtException(thread, throwable)
+        }
+    }
+
+    fun read(context: android.content.Context): String? {
+        val f = logFile(context)
+        if (!f.isFile) return null
+        return runCatching { f.readText(Charsets.UTF_8).trim().ifEmpty { null } }.getOrNull()
+    }
+
+    fun writeSampleForTest(context: android.content.Context, content: String) {
+        val f = logFile(context)
+        f.parentFile?.mkdirs()
+        f.writeText(content, Charsets.UTF_8)
+    }
+
+    fun clear(context: android.content.Context) {
+        runCatching { logFile(context).delete() }
+    }
+
+    fun buildDiagnosticsText(
+        context: android.content.Context,
+        ltpLabel: String,
+        kiwiLabel: String,
+        crashLog: String?,
+    ): String = buildString {
+        appendLine("夜读 (Yedu) for Android Diagnostics")
+        appendLine("Version: ${BuildConfig.VERSION_NAME} (code ${BuildConfig.VERSION_CODE})")
+        appendLine("Package: ${BuildConfig.APPLICATION_ID}")
+        appendLine("Android: ${android.os.Build.VERSION.RELEASE} (API ${android.os.Build.VERSION.SDK_INT})")
+        appendLine("Device: ${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL}")
+        appendLine("ABIs: ${android.os.Build.SUPPORTED_ABIS.joinToString(", ")}")
+        appendLine("Chinese segmenter: $ltpLabel")
+        appendLine("Korean morphology: $kiwiLabel")
+        if (!crashLog.isNullOrBlank()) {
+            appendLine()
+            appendLine("--- Last crash log ---")
+            appendLine(crashLog)
+        }
+    }.trimEnd()
+}
+
+@Composable
+private fun HowAnalysisWorksScreen() {
+    val p = LocalYedu.current
+    @Composable
+    fun InfoCard(title: String, body: String) {
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(14.dp))
+                .background(p.mantle)
+                .border(1.dp, p.border.copy(alpha = 0.65f), RoundedCornerShape(14.dp))
+                .padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Text(title, style = MaterialTheme.typography.titleSmall)
+            Text(body, color = p.muted, style = MaterialTheme.typography.bodySmall)
+        }
+    }
+
+    SectionHeading("How analysis works")
+    Text(
+        "夜读 analyses every book locally on your device using the same Rust pipeline as the desktop app.",
+        color = p.muted,
+    )
+    InfoCard(
+        "1. Segmentation & morphology",
+        "Chinese books are split into words using the LTP neural segmenter (once downloaded in Storage & models) or Jieba as a fast built-in fallback. You can switch the default in Analysis options or override it per book. Korean books use Kiwi morphology to lemmatise verbs/adjectives and separate particles and grammar endings. Names and custom word lists are applied before counting so character names stay whole.",
+    )
+    InfoCard(
+        "2. Vocabulary coverage & difficulty bands",
+        "Coverage is the share of all word occurrences in a book that you already know (from curriculum levels, manual marks, word lists, books marked read, and Anki young/mature cards). Difficulty bands map directly to coverage: Easy (98%+), Comfortable (95–98%), Moderate (90–95%), Challenging (85–90%), Hard (80–85%), and Very hard (<80%).",
+    )
+    InfoCard(
+        "3. Hapax exclusion & milestones",
+        "Enable “Leave out words that occur only once” in Analysis options if you want one-off names and rare words excluded from coverage percentages and milestones. Coverage milestones show how many of the book’s most frequent unknown words you would need to learn to reach 80%, 90%, 95%, 98%, and 99%.",
+    )
+    InfoCard(
+        "4. Learning from reading & Reading path",
+        "Marking a book as read estimates which frequent words you absorbed (controlled by minimum meetings and share retained) and also tracks words repeated across multiple finished books. You can also mark a book read without adding words, or take back individual words in Vocabulary › Learned. Reading path uses these counts to suggest the smoothest reading order across your shelf.",
+    )
+    InfoCard(
+        "5. Reading speed & time estimates",
+        "Active reading speed (characters per minute) is measured automatically from timed sessions over the last 30 days. You can set a manual speed per language in Reading goal & speed, and choose whether read-along audio counts toward speed or your daily goal.",
+    )
+}
+
+@Composable
+private fun SystemInfoScreen(
+    ltpState: LtpModelState,
+    kiwiState: LtpModelState,
+) {
+    val p = LocalYedu.current
+    val context = LocalContext.current
+    var crashLog by remember { mutableStateOf(CrashLogStore.read(context)) }
+    var status by remember { mutableStateOf<String?>(null) }
+    val zhSeg = remember(ltpState) {
+        runCatching { io.github.caocaochan.hanstat.readerbridge.chineseSegmenterLabel() }.getOrDefault("Jieba")
+    }
+    val koSeg = when (kiwiState) {
+        LtpModelState.Ready -> "Kiwi (loaded)"
+        is LtpModelState.Downloading -> "Kiwi (downloading)"
+        LtpModelState.Loading -> "Kiwi (loading)"
+        is LtpModelState.Failed -> "Kiwi (failed)"
+        LtpModelState.Missing -> "Eojeol fallback (Kiwi not downloaded)"
+    }
+
+    SectionHeading("System info")
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .background(p.mantle)
+            .border(1.dp, p.border.copy(alpha = 0.65f), RoundedCornerShape(14.dp))
+            .padding(14.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        val rows = listOf(
+            "Version" to "${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})",
+            "Package" to BuildConfig.APPLICATION_ID,
+            "Android" to "${android.os.Build.VERSION.RELEASE} (API ${android.os.Build.VERSION.SDK_INT})",
+            "Device" to "${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL}",
+            "ABIs" to android.os.Build.SUPPORTED_ABIS.joinToString(", "),
+            "Chinese segmenter" to zhSeg,
+            "Korean analyser" to koSeg,
+        )
+        rows.forEach { (k, v) ->
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                Text(k, color = p.muted, style = MaterialTheme.typography.bodySmall)
+                Text(v, style = MaterialTheme.typography.bodySmall)
+            }
+        }
+    }
+
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Button(onClick = {
+            val diag = CrashLogStore.buildDiagnosticsText(context, zhSeg, koSeg, crashLog)
+            val cm = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager
+            cm?.setPrimaryClip(android.content.ClipData.newPlainText("Yedu diagnostics", diag))
+            status = "Copied diagnostics to clipboard."
+        }) { Text("Copy diagnostics") }
+        if (!crashLog.isNullOrBlank()) {
+            androidx.compose.material3.OutlinedButton(onClick = {
+                CrashLogStore.clear(context)
+                crashLog = null
+                status = "Crash log cleared."
+            }) { Text("Clear crash log") }
+        }
+    }
+    status?.let { OperationStatus(it, failed = false) }
+
+    HorizontalDivider(color = p.border.copy(alpha = 0.6f))
+    SectionHeading("Last crash log")
+    if (crashLog.isNullOrBlank()) {
+        Text("No crashes recorded on this device.", color = p.muted)
+    } else {
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(12.dp))
+                .background(p.mantle)
+                .border(1.dp, p.red.copy(alpha = 0.45f), RoundedCornerShape(12.dp))
+                .padding(12.dp),
+        ) {
+            Text(
+                crashLog!!,
+                style = MaterialTheme.typography.bodySmall,
+                fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
+            )
+        }
+    }
 }

@@ -25,10 +25,10 @@ pub use fonts::{
     FontDownload, FontDownloadFile, FontFaceInfo, FontFamilyInfo, font_downloads, scan_font_files,
 };
 pub use library::{
-    CollectionReport, MarkReadPreview, ReadingPathBookInput, ReadingPathResult, ReadingPathStep,
-    ShelfBookSummary, build_and_save_book_profile, compute_across_books_learned,
-    compute_collection_report, compute_reading_path, preview_mark_read,
-    reading_path_step_study_tsv, summarize_cached_profiles,
+    CollectionReport, MarkReadPreview, ReadingPathBookInput, ReadingPathOptions, ReadingPathResult,
+    ReadingPathStep, ShelfBookSummary, build_and_save_book_profile, compute_across_books_learned,
+    compute_collection_report, compute_reading_path, compute_reading_path_v2, preview_mark_read,
+    reading_path_step_study_tsv, reading_path_step_study_tsv_v2, summarize_cached_profiles,
 };
 pub use vocab::{
     AnalyzedCharRow, AnalyzedGrammarRow, AnalyzedSectionRow, AnalyzedWordRow, BookAnalysisReport,

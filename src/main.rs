@@ -2,6 +2,8 @@
 
 #[path = "desktop/app.rs"]
 mod app;
+#[path = "desktop/book_report_export.rs"]
+mod book_report_export;
 #[path = "desktop/catalogues_backend.rs"]
 mod catalogues_backend;
 #[path = "desktop/charts.rs"]

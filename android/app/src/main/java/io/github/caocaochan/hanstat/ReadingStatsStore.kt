@@ -515,7 +515,8 @@ internal class ReadingStatsStore(context: Context, name: String = "reading_stats
         val booksByDay = HashMap<Long, MutableList<BookDayReading>>()
         readableDatabase.rawQuery(
             """
-            SELECT day_epoch, book_id, MAX(book_title), SUM(seconds), SUM(chars), SUM(page_turns)
+            SELECT day_epoch, book_id, MAX(book_title), SUM(seconds), SUM(chars), SUM(page_turns),
+                   SUM(listen_secs), SUM(listen_chars), SUM(audio_secs), SUM(audio_chars)
             FROM sessions
             WHERE korean = ? AND day_epoch >= ? AND day_epoch <= ?
             GROUP BY day_epoch, book_id
@@ -530,17 +531,56 @@ internal class ReadingStatsStore(context: Context, name: String = "reading_stats
                 val secs = cursor.getInt(3)
                 val chars = cursor.getInt(4)
                 val turns = cursor.getInt(5)
+                val listenSecs = cursor.getInt(6)
+                val listenChars = cursor.getInt(7)
+                val audioSecs = cursor.getDouble(8)
+                val audioChars = cursor.getInt(9)
                 booksByDay.getOrPut(day, ::mutableListOf).add(BookDayReading(bookId, title, secs, chars))
                 val prev = result[day] ?: DailyReading(day)
                 result[day] = prev.copy(
                     seconds = prev.seconds + secs,
                     chars = prev.chars + chars,
                     pageTurns = prev.pageTurns + turns,
+                    listenSeconds = prev.listenSeconds + listenSecs,
+                    listenChars = prev.listenChars + listenChars,
+                    audioSeconds = prev.audioSeconds + audioSecs,
+                    audioChars = prev.audioChars + audioChars,
                 )
             }
         }
         for ((day, list) in booksByDay) {
             result[day]?.let { result[day] = it.copy(books = list) }
+        }
+        return result
+    }
+
+    /** Combined daily totals across all languages (Chinese + Korean), for the Home year heatmap. */
+    fun combinedDailyTotals(startEpoch: Long, endEpoch: Long): Map<Long, DailyReading> {
+        val result = LinkedHashMap<Long, DailyReading>()
+        readableDatabase.rawQuery(
+            """
+            SELECT day_epoch, SUM(seconds), SUM(chars), SUM(page_turns),
+                   SUM(listen_secs), SUM(listen_chars), SUM(audio_secs), SUM(audio_chars)
+            FROM sessions
+            WHERE day_epoch >= ? AND day_epoch <= ?
+            GROUP BY day_epoch
+            ORDER BY day_epoch ASC
+            """.trimIndent(),
+            arrayOf(startEpoch.toString(), endEpoch.toString()),
+        ).use { cursor ->
+            while (cursor.moveToNext()) {
+                val day = cursor.getLong(0)
+                result[day] = DailyReading(
+                    dayEpoch = day,
+                    seconds = cursor.getInt(1),
+                    chars = cursor.getInt(2),
+                    pageTurns = cursor.getInt(3),
+                    listenSeconds = cursor.getInt(4),
+                    listenChars = cursor.getInt(5),
+                    audioSeconds = cursor.getDouble(6),
+                    audioChars = cursor.getInt(7),
+                )
+            }
         }
         return result
     }

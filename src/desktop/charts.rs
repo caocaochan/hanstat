@@ -384,22 +384,350 @@ pub fn bar_chart_interactive(
     wrapper
 }
 
-/// GPU-painted smooth coverage curve (`points` in normalized `(0..1, 0..1)` coordinates)
-/// with translucent area fill and 95% / 98% guide hairlines.
+/// Compact axis formatter for unique-word counts (e.g. `0`, `420`, `1.6k`, `12.4k`).
+fn fmt_axis_words(n: u64) -> String {
+    if n == 0 {
+        "0".to_owned()
+    } else if n >= 10_000 {
+        format!("{:.1}k", n as f64 / 1000.0)
+    } else if n >= 1_000 {
+        let k = n as f64 / 1000.0;
+        if ((k * 10.0).round() as u64).is_multiple_of(10) {
+            format!("{k:.0}k")
+        } else {
+            format!("{k:.1}k")
+        }
+    } else {
+        n.to_string()
+    }
+}
+
+/// Configuration for the interactive cumulative word coverage curve.
+pub struct CoverageCurveProps {
+    pub chart_id: &'static str,
+    /// Normalized `(unique_words_fraction, cumulative_coverage_fraction)` points in `0..=1`.
+    pub points: Vec<(f32, f32)>,
+    pub total_unique_words: u64,
+    pub words_for_95: Option<u64>,
+    pub words_for_98: Option<u64>,
+    pub scope_label: &'static str,
+    pub height_px: f32,
+    pub line_color: Hsla,
+}
+
+/// Interactive GPU-painted cumulative word coverage curve with full X/Y axis labels,
+/// non-overlapping 95%/98% threshold legend & curve markers, live hover crosshair,
+/// and rich tooltips showing exact word count and comprehension coverage.
 pub fn coverage_curve(
-    points: Vec<(f32, f32)>,
-    height_px: f32,
-    line_color: Hsla,
+    props: CoverageCurveProps,
+    hovered_idx: Option<usize>,
     th: &YeduTheme,
+    cx: &mut Context<crate::app::YeduApp>,
 ) -> Div {
+    let CoverageCurveProps {
+        chart_id,
+        points,
+        total_unique_words,
+        words_for_95,
+        words_for_98,
+        scope_label,
+        height_px,
+        line_color,
+    } = props;
+
     let grid_c = with_alpha(th.surface1, 0.55);
-    let target95 = with_alpha(th.teal, 0.48);
-    let target98 = with_alpha(th.green, 0.48);
+    let vgrid_c = with_alpha(th.surface1, 0.32);
+    let target95 = with_alpha(th.teal, 0.50);
+    let target98 = with_alpha(th.green, 0.50);
+    let drop95 = with_alpha(th.teal, 0.34);
+    let drop98 = with_alpha(th.green, 0.34);
+    let cross_v = with_alpha(line_color, 0.65);
+    let cross_h = with_alpha(line_color, 0.42);
     let fill_c = with_alpha(line_color, if th.dark { 0.18 } else { 0.14 });
 
-    let pad_l = (38.0 * th.ui_scale).round();
-    let pad_b = (22.0 * th.ui_scale).round();
-    div()
+    let total_f = total_unique_words.max(1) as f64;
+    let x95 = words_for_95
+        .filter(|&w| w > 0 && total_unique_words > 0)
+        .map(|w| (w as f64 / total_f).clamp(0.0, 1.0) as f32);
+    let x98 = words_for_98
+        .filter(|&w| w > 0 && total_unique_words > 0)
+        .map(|w| (w as f64 / total_f).clamp(0.0, 1.0) as f32);
+
+    let pad_l = (42.0 * th.ui_scale).round();
+    let pad_r = 14.0_f32;
+    let pad_t = 10.0_f32;
+    let pad_b = (36.0 * th.ui_scale).round();
+
+    let active_pt = hovered_idx.and_then(|i| points.get(i).copied());
+    let legend_98 = match words_for_98.filter(|&w| w > 0) {
+        Some(w) => format!("— 98% Easy ({})", fmt_int(w)),
+        None => "— 98% Easy".to_owned(),
+    };
+    let legend_95 = match words_for_95.filter(|&w| w > 0) {
+        Some(w) => format!("— 95% Comfort ({})", fmt_int(w)),
+        None => "— 95% Comfort".to_owned(),
+    };
+
+    // Header bar above the canvas: threshold legend on the left, live hover readout on the right.
+    let top_bar = div()
+        .w_full()
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .justify_between()
+        .gap(px(8.0))
+        .child(
+            div()
+                .id((chart_id, 99_999usize))
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap(px(12.0))
+                .text_size(gpui::rems(11.0 / 16.0))
+                .font_weight(FontWeight::MEDIUM)
+                .tooltip(rich_tip(
+                    "Reading comprehension thresholds",
+                    vec![
+                        "98% (Easy): ~1 unknown word every 50 words — effortless flow".to_owned(),
+                        "95% (Moderate / Comfort): ~1 unknown word per sentence — ideal extensive reading".to_owned(),
+                    ],
+                    None,
+                    th.dark,
+                ))
+                .child(div().text_color(th.green_ink).child(legend_98))
+                .child(div().text_color(th.teal_ink).child(legend_95)),
+        )
+        .child(if let Some((nx, ny)) = active_pt {
+            let words = (nx.clamp(0.0, 1.0) as f64 * total_unique_words as f64).round() as u64;
+            let cov_pct = (ny.clamp(0.0, 1.0) as f64 * 100.0).clamp(0.0, 100.0);
+            div()
+                .px(px(8.0))
+                .py(px(2.0))
+                .rounded(px(6.0))
+                .bg(with_alpha(line_color, if th.dark { 0.20 } else { 0.13 }))
+                .border_1()
+                .border_color(with_alpha(line_color, 0.45))
+                .text_size(gpui::rems(11.0 / 16.0))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(th.text)
+                .child(format!("Top {} words · {cov_pct:.1}%", fmt_int(words)))
+        } else {
+            div()
+                .text_size(gpui::rems(10.5 / 16.0))
+                .text_color(th.muted)
+                .child("Hover curve to inspect")
+        });
+
+    // Plot-area overlay: milestone dots, active hover halo/dot, and Voronoi hover slices.
+    let mut overlay = div()
+        .absolute()
+        .left(px(pad_l))
+        .right(px(pad_r))
+        .top(px(pad_t))
+        .bottom(px(pad_b));
+
+    if let Some(mx) = x95 {
+        overlay = overlay.child(
+            div()
+                .absolute()
+                .left(relative(mx))
+                .top(relative(1.0 - 0.95))
+                .ml(px(-3.5))
+                .mt(px(-3.5))
+                .w(px(7.0))
+                .h(px(7.0))
+                .rounded_full()
+                .bg(th.teal)
+                .border_1()
+                .border_color(th.card_bg),
+        );
+    }
+    if let Some(mx) = x98 {
+        overlay = overlay.child(
+            div()
+                .absolute()
+                .left(relative(mx))
+                .top(relative(1.0 - 0.98))
+                .ml(px(-3.5))
+                .mt(px(-3.5))
+                .w(px(7.0))
+                .h(px(7.0))
+                .rounded_full()
+                .bg(th.green)
+                .border_1()
+                .border_color(th.card_bg),
+        );
+    }
+
+    if let Some((nx, ny)) = active_pt {
+        let hx = nx.clamp(0.0, 1.0);
+        let hy = 1.0 - ny.clamp(0.0, 1.0);
+        overlay = overlay
+            .child(
+                div()
+                    .absolute()
+                    .left(relative(hx))
+                    .top(relative(hy))
+                    .ml(px(-9.0))
+                    .mt(px(-9.0))
+                    .w(px(18.0))
+                    .h(px(18.0))
+                    .rounded_full()
+                    .bg(with_alpha(line_color, 0.24)),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .left(relative(hx))
+                    .top(relative(hy))
+                    .ml(px(-4.5))
+                    .mt(px(-4.5))
+                    .w(px(9.0))
+                    .h(px(9.0))
+                    .rounded_full()
+                    .bg(line_color)
+                    .border_2()
+                    .border_color(th.card_bg),
+            );
+    }
+
+    // Interactive Voronoi vertical slices across the curve so hovering anywhere snaps cleanly.
+    let n_pts = points.len();
+    if n_pts >= 2 {
+        for i in 0..n_pts {
+            let (nx, ny) = points[i];
+            let left_frac = if i == 0 {
+                0.0
+            } else {
+                ((points[i - 1].0 + nx) * 0.5).clamp(0.0, 1.0)
+            };
+            let right_frac = if i + 1 == n_pts {
+                1.0
+            } else {
+                ((nx + points[i + 1].0) * 0.5).clamp(0.0, 1.0)
+            };
+            let width_frac = (right_frac - left_frac).max(0.005);
+
+            let words = (nx.clamp(0.0, 1.0) as f64 * total_unique_words as f64).round() as u64;
+            let cov_pct = (ny.clamp(0.0, 1.0) as f64 * 100.0).clamp(0.0, 100.0);
+            let vocab_pct = (nx.clamp(0.0, 1.0) as f64 * 100.0).clamp(0.0, 100.0);
+            let mut tip_lines = Vec::new();
+            if total_unique_words > 0 {
+                tip_lines.push(format!(
+                    "{vocab_pct:.1}% of unique words in {scope_label} ({} / {})",
+                    fmt_int(words),
+                    fmt_int(total_unique_words)
+                ));
+            }
+            if cov_pct >= 99.95 {
+                tip_lines.push("Covers virtually all running words".to_owned());
+            } else if cov_pct > 0.0 {
+                let gap = (100.0 / (100.0 - cov_pct)).round().max(1.0) as u64;
+                tip_lines.push(format!(
+                    "~1 unknown word every {} running words",
+                    fmt_int(gap)
+                ));
+            }
+
+            overlay = overlay.child(
+                div()
+                    .id((chart_id, i))
+                    .absolute()
+                    .top_0()
+                    .bottom_0()
+                    .left(relative(left_frac))
+                    .w(relative(width_frac))
+                    .cursor(CursorStyle::Crosshair)
+                    .tooltip(rich_tip(
+                        format!("Top {} words → {cov_pct:.1}% coverage", fmt_int(words)),
+                        tip_lines,
+                        None,
+                        th.dark,
+                    ))
+                    .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+                        let target = if *hovered {
+                            Some((chart_id, i))
+                        } else if this.chart_hovered_cov == Some((chart_id, i)) {
+                            None
+                        } else {
+                            return;
+                        };
+                        if this.chart_hovered_cov != target {
+                            this.chart_hovered_cov = target;
+                            cx.notify();
+                        }
+                    })),
+            );
+        }
+    }
+
+    // Y-axis tick labels aligned to exact percentage lines inside the plot vertical span.
+    let y_axis = div()
+        .absolute()
+        .left_0()
+        .w(px((pad_l - 6.0).max(24.0)))
+        .top(px(pad_t))
+        .bottom(px(pad_b))
+        .children(
+            [(1.0_f32, "100%"), (0.80, "80%"), (0.50, "50%"), (0.0, "0%")]
+                .into_iter()
+                .map(|(pct, lbl)| {
+                    div()
+                        .absolute()
+                        .right_0()
+                        .top(relative(1.0 - pct))
+                        .mt(px(-6.0 * th.ui_scale))
+                        .text_size(gpui::rems(10.0 / 16.0))
+                        .text_color(th.muted)
+                        .child(lbl)
+                }),
+        );
+
+    // X-axis tick labels (0, 25%, 50%, 75%, 100% of unique words) + axis caption below.
+    let x_ticks = if total_unique_words > 0 {
+        let t25 = fmt_axis_words((total_unique_words as f64 * 0.25).round() as u64);
+        let t50 = fmt_axis_words((total_unique_words as f64 * 0.50).round() as u64);
+        let t75 = fmt_axis_words((total_unique_words as f64 * 0.75).round() as u64);
+        let t100 = fmt_axis_words(total_unique_words);
+        div()
+            .absolute()
+            .left(px(pad_l))
+            .right(px(pad_r))
+            .bottom(px((15.0 * th.ui_scale).round()))
+            .flex()
+            .items_center()
+            .justify_between()
+            .text_size(gpui::rems(10.0 / 16.0))
+            .text_color(th.muted)
+            .child("0")
+            .child(t25)
+            .child(t50)
+            .child(t75)
+            .child(t100)
+    } else {
+        div()
+    };
+
+    let x_caption = div()
+        .absolute()
+        .left(px(pad_l))
+        .right(px(pad_r))
+        .bottom_0()
+        .flex()
+        .justify_center()
+        .text_size(gpui::rems(10.0 / 16.0))
+        .text_color(th.muted)
+        .child(if total_unique_words > 0 {
+            format!(
+                "Unique words ranked by frequency ({} total)",
+                fmt_int(total_unique_words)
+            )
+        } else {
+            "Unique words ranked by frequency".to_owned()
+        });
+
+    let points_canvas = points;
+    let plot_box = div()
         .relative()
         .w_full()
         .h(px(height_px))
@@ -411,17 +739,27 @@ pub fn coverage_curve(
                     let oy: f32 = bounds.origin.y.into();
                     let w: f32 = bounds.size.width.into();
                     let h: f32 = bounds.size.height.into();
-                    let pad_r = 12.0;
-                    let pad_t = 12.0;
                     let pw = (w - pad_l - pad_r).max(10.0);
                     let ph = (h - pad_t - pad_b).max(10.0);
+                    let base_y = oy + pad_t + ph;
 
-                    // Horizontal reference lines (50%, 80%, 95%, 98%)
+                    // Vertical quarter gridlines (25%, 50%, 75%)
+                    for frac in [0.25_f32, 0.50, 0.75] {
+                        let x = ox + pad_l + frac * pw;
+                        window.paint_quad(fill(
+                            Bounds::new(point(px(x), px(oy + pad_t)), size(px(1.0), px(ph))),
+                            vgrid_c,
+                        ));
+                    }
+
+                    // Horizontal reference lines (0%, 50%, 80%, 95%, 98%, 100%)
                     for (pct, col) in [
-                        (0.50_f32, grid_c),
-                        (0.80_f32, grid_c),
-                        (0.95_f32, target95),
-                        (0.98_f32, target98),
+                        (0.0_f32, grid_c),
+                        (0.50, grid_c),
+                        (0.80, grid_c),
+                        (0.95, target95),
+                        (0.98, target98),
+                        (1.00, vgrid_c),
                     ] {
                         let y = oy + pad_t + ph * (1.0 - pct);
                         window.paint_quad(fill(
@@ -430,11 +768,35 @@ pub fn coverage_curve(
                         ));
                     }
 
-                    if points.len() < 2 {
+                    // Vertical drop lines from 95% & 98% intersections to X-axis
+                    if let Some(mx) = x95 {
+                        let x = ox + pad_l + mx * pw;
+                        let y = oy + pad_t + ph * (1.0 - 0.95);
+                        window.paint_quad(fill(
+                            Bounds::new(
+                                point(px(x), px(y)),
+                                size(px(1.0), px((base_y - y).max(1.0))),
+                            ),
+                            drop95,
+                        ));
+                    }
+                    if let Some(mx) = x98 {
+                        let x = ox + pad_l + mx * pw;
+                        let y = oy + pad_t + ph * (1.0 - 0.98);
+                        window.paint_quad(fill(
+                            Bounds::new(
+                                point(px(x), px(y)),
+                                size(px(1.0), px((base_y - y).max(1.0))),
+                            ),
+                            drop98,
+                        ));
+                    }
+
+                    if points_canvas.len() < 2 {
                         return;
                     }
 
-                    let screen_pts: Vec<Point<Pixels>> = points
+                    let screen_pts: Vec<Point<Pixels>> = points_canvas
                         .iter()
                         .map(|&(nx, ny)| {
                             point(
@@ -446,12 +808,11 @@ pub fn coverage_curve(
 
                     // Translucent area under curve
                     let mut area = PathBuilder::fill();
-                    let base_y = px(oy + pad_t + ph);
-                    area.move_to(point(screen_pts[0].x, base_y));
+                    area.move_to(point(screen_pts[0].x, px(base_y)));
                     for &pt in &screen_pts {
                         area.line_to(pt);
                     }
-                    area.line_to(point(screen_pts[screen_pts.len() - 1].x, base_y));
+                    area.line_to(point(screen_pts[screen_pts.len() - 1].x, px(base_y)));
                     area.close();
                     if let Ok(path) = area.build() {
                         window.paint_path(path, fill_c);
@@ -469,50 +830,41 @@ pub fn coverage_curve(
                     if let Ok(path) = stroke.build() {
                         window.paint_path(path, line_color);
                     }
+
+                    // Active hover crosshair + horizontal guide to Y-axis
+                    if let Some(hi) = hovered_idx
+                        && let Some(&pt) = screen_pts.get(hi)
+                    {
+                        let hx: f32 = pt.x.into();
+                        let hy: f32 = pt.y.into();
+                        window.paint_quad(fill(
+                            Bounds::new(point(px(hx - 0.5), px(oy + pad_t)), size(px(1.2), px(ph))),
+                            cross_v,
+                        ));
+                        window.paint_quad(fill(
+                            Bounds::new(
+                                point(px(ox + pad_l), px(hy - 0.5)),
+                                size(px((hx - (ox + pad_l)).max(0.0)), px(1.0)),
+                            ),
+                            cross_h,
+                        ));
+                    }
                 },
             )
             .size_full(),
         )
-        .child(
-            div()
-                .absolute()
-                .top(px(6.0))
-                .left(px(4.0))
-                .text_size(gpui::rems(10.0 / 16.0))
-                .text_color(th.muted)
-                .child("100%"),
-        )
-        .child(
-            div()
-                .absolute()
-                .bottom(px(pad_b - 2.0))
-                .left(px(8.0))
-                .text_size(gpui::rems(10.0 / 16.0))
-                .text_color(th.muted)
-                .child("0%"),
-        )
-        .child(
-            div()
-                .id("cov-legend-tip")
-                .absolute()
-                .top(px(12.0))
-                .right(px(14.0))
-                .flex()
-                .gap(px(10.0))
-                .text_size(gpui::rems(10.5 / 16.0))
-                .font_weight(FontWeight::MEDIUM)
-                .tooltip(rich_tip(
-                    "Reading comprehension thresholds",
-                    vec![
-                        "98% (Easy): ~1 unknown word every 50 words — effortless flow".to_owned(),
-                        "95% (Moderate / Comfort): ~1 unknown word per sentence — ideal extensive reading".to_owned(),
-                    ],
-                    None,
-                    th.dark,
-                ))
-                .child(div().text_color(th.green_ink).child("— 98% Easy"))
-                .child(div().text_color(th.teal_ink).child("— 95% Comfort")),
-        )
+        .child(y_axis)
+        .child(x_ticks)
+        .child(x_caption)
+        .child(overlay);
+
+    div()
+        .w_full()
+        .flex()
+        .flex_col()
+        .gap(px(6.0))
+        .child(top_bar)
+        .child(plot_box)
 }
 
 /// Scatter plot dot (`x` normalized length `0..1`, `y` coverage `0..100`).

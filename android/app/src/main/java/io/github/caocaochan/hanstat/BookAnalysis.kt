@@ -105,6 +105,7 @@ private enum class AnalysisWordFilter(val label: String) {
 }
 
 private enum class AnalysisExportKind(val label: String, val mime: String, val ext: String) {
+    OverviewPng("Book overview card (.png)", "image/png", "overview.png"),
     StudyTsv("Study list (.tsv)", "text/tab-separated-values", "study.tsv"),
     WordsCsv("Words (.csv)", "text/csv", "words.csv"),
     CharsCsv("Characters (.csv)", "text/csv", "characters.csv"),
@@ -163,17 +164,36 @@ private fun RealBookAnalysisScreen(
     val vocabVersion = offlineLibrary.vocabVersion
     val vocabState = offlineLibrary.vocabulary
 
+    val savedOverrides = remember(imported.id) { offlineLibrary.analysisOverridesFor(imported.id) }
     var tab by rememberSaveable { mutableStateOf(AnalysisTab.Overview) }
     var query by rememberSaveable { mutableStateOf("") }
     var wordFilter by rememberSaveable { mutableStateOf(AnalysisWordFilter.All) }
-    var excluded by rememberSaveable { mutableStateOf(intArrayOf()) }
+    var excluded by rememberSaveable(imported.id) { mutableStateOf(savedOverrides.excludedSections.toIntArray()) }
     var optionsOpen by rememberSaveable { mutableStateOf(false) }
     var exportOpen by rememberSaveable { mutableStateOf(false) }
     var pendingExport by remember { mutableStateOf<AnalysisExportKind?>(null) }
-    var override by rememberSaveable { mutableStateOf<BookLanguage?>(null) }
+    var override by rememberSaveable(imported.id) {
+        mutableStateOf(savedOverrides.languageOverride?.let { name -> BookLanguage.entries.firstOrNull { it.name == name } })
+    }
+    var segmenterOverride by rememberSaveable(imported.id) { mutableStateOf(savedOverrides.segmenterOverride) }
     var reanalyzeNonce by remember { mutableIntStateOf(0) }
     var exportStatus by rememberSaveable { mutableStateOf<String?>(null) }
     var exportFailed by rememberSaveable { mutableStateOf(false) }
+
+    fun persistOverrides(
+        nextLang: BookLanguage? = override,
+        nextSeg: String? = segmenterOverride,
+        nextExcluded: IntArray = excluded,
+    ) {
+        offlineLibrary.updateBookAnalysisOverrides(
+            imported.id,
+            BookAnalysisOverrides(
+                languageOverride = nextLang?.name,
+                segmenterOverride = nextSeg,
+                excludedSections = nextExcluded.toList().distinct().sorted(),
+            ),
+        )
+    }
 
     val koreanOverride = override?.let { it == BookLanguage.Korean }
     val ltpState = offlineLibrary.ltpState
@@ -182,8 +202,18 @@ private fun RealBookAnalysisScreen(
     val kiwiReady = kiwiState == LtpModelState.Ready
     // Names and word lists change the cut; known marks don't.
     val segmentationDigest = remember(vocabVersion) { offlineLibrary.currentVocabMatcher()?.segmentationDigest() }
-    val session by produceState<BookAnalysisSession?>(null, imported.positionKey, koreanOverride, ltpReady, kiwiReady, segmentationDigest, reanalyzeNonce) {
-        value = offlineLibrary.openBookAnalysis(imported, koreanOverride)
+    val session by produceState<BookAnalysisSession?>(
+        null,
+        imported.positionKey,
+        koreanOverride,
+        segmenterOverride,
+        offlineLibrary.preferJieba,
+        ltpReady,
+        kiwiReady,
+        segmentationDigest,
+        reanalyzeNonce,
+    ) {
+        value = offlineLibrary.openBookAnalysis(imported, koreanOverride, segmenterOverride)
     }
     // Word discovery: seconds on a novel, so separate from the report.
     val suggestions by produceState<List<SuggestedWord>?>(null, session, excluded) {
@@ -234,7 +264,22 @@ private fun RealBookAnalysisScreen(
             val result = withContext(Dispatchers.IO) {
                 runCatching {
                     val excl = excluded.map(Int::toUInt)
-                    if (kind == AnalysisExportKind.EpubCopy) {
+                    if (kind == AnalysisExportKind.OverviewPng) {
+                        val rep = report ?: throw IOException("Analysis report is not ready yet.")
+                        val ts = offlineLibrary.trackerSettings
+                        val manualCpm = ts.manualCpm(rep.korean)
+                        val measuredCpm = languageTotals?.measuredCpm30d ?: languageTotals?.speedCpm(ts.speedAudio)
+                        val cpm = (manualCpm.takeIf { it > 0 } ?: measuredCpm ?: if (rep.korean) 250 else 200).coerceAtLeast(30)
+                        val bmp = withContext(Dispatchers.Default) {
+                            renderBookOverviewImage(book, rep, cpm, p)
+                        }
+                        try {
+                            writePng(context.contentResolver, uri, bmp)
+                        } finally {
+                            bmp.recycle()
+                        }
+                        "Exported Book overview PNG."
+                    } else if (kind == AnalysisExportKind.EpubCopy) {
                         imported.document.inputStream().use { input ->
                             context.contentResolver.openOutputStream(uri)?.use { out ->
                                 input.copyTo(out)
@@ -248,7 +293,7 @@ private fun RealBookAnalysisScreen(
                             AnalysisExportKind.CharsCsv -> activeSession.charactersCsv(matcher, excl)
                             AnalysisExportKind.UnknownTxt -> activeSession.unknownWordsTxt(matcher, excl)
                             AnalysisExportKind.ReportJson -> activeSession.fullReportJson(book.title, matcher, excl)
-                            AnalysisExportKind.EpubCopy -> ""
+                            AnalysisExportKind.OverviewPng, AnalysisExportKind.EpubCopy -> ""
                         }
                         context.contentResolver.openOutputStream(uri)?.use { out ->
                             out.write(content.toByteArray(Charsets.UTF_8))
@@ -466,7 +511,7 @@ private fun RealBookAnalysisScreen(
                 }
                 item { ActionRow("Review words", "${formatCount(current.words.size)} unique words") { tab = AnalysisTab.Words } }
                 item {
-                    ActionRow("Export…", "CSV, TSV, TXT, JSON, EPUB copy & clipboard", Glyph.Export) {
+                    ActionRow("Export…", "PNG card, CSV, TSV, TXT, JSON, EPUB copy & clipboard", Glyph.Export) {
                         exportOpen = true
                     }
                 }
@@ -568,7 +613,9 @@ private fun RealBookAnalysisScreen(
                         detail = "${formatCount(section.characters.toInt())} characters · ${formatCount(section.words.toInt())} words",
                         checked = spine !in excluded,
                     ) { checked ->
-                        excluded = if (checked) excluded.filter { it != spine }.toIntArray() else excluded + spine
+                        val next = if (checked) excluded.filter { it != spine }.toIntArray() else excluded + spine
+                        excluded = next
+                        persistOverrides(nextExcluded = next)
                     }
                 }
             }
@@ -634,8 +681,11 @@ private fun RealBookAnalysisScreen(
                     val segmenter = when {
                         isKorean && kiwiReady -> "Kiwi"
                         isKorean -> "eojeol count (Kiwi not downloaded)"
-                        ltpReady -> "LTP"
-                        else -> "jieba (LTP not downloaded)"
+                        segmenterOverride == "jieba" -> "Jieba (book override)"
+                        segmenterOverride == "ltp" && ltpReady -> "LTP (book override)"
+                        !offlineLibrary.preferJieba && ltpReady -> "LTP"
+                        offlineLibrary.preferJieba -> "Jieba (default setting)"
+                        else -> "Jieba (LTP not downloaded)"
                     }
                     Text("${book.format} · $segmenter", color = p.muted)
                 }
@@ -726,13 +776,39 @@ private fun RealBookAnalysisScreen(
                 SectionHeading("Analysis options", "Done") { optionsOpen = false }
                 Text("Language", style = MaterialTheme.typography.titleSmall)
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-                    FilterChip(override == null, { override = null }, { Text("Auto") })
+                    FilterChip(override == null, { override = null; persistOverrides(nextLang = null) }, { Text("Auto") })
                     BookLanguage.entries.forEach { choice ->
-                        FilterChip(override == choice, { override = choice }, { Text(choice.label) })
+                        FilterChip(override == choice, { override = choice; persistOverrides(nextLang = choice) }, { Text(choice.label) })
+                    }
+                }
+                val bookIsKorean = report?.korean ?: (override == BookLanguage.Korean || (override == null && book.language == BookLanguage.Korean))
+                if (!bookIsKorean) {
+                    Text("Chinese segmenter (this book)", style = MaterialTheme.typography.titleSmall)
+                    val segChoices = listOf(null to "Auto", "ltp" to "LTP", "jieba" to "Jieba")
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                        segChoices.forEach { (key, label) ->
+                            val enabled = key != "ltp" || ltpReady
+                            FilterChip(
+                                selected = segmenterOverride == key,
+                                onClick = {
+                                    segmenterOverride = key
+                                    persistOverrides(nextSeg = key)
+                                },
+                                label = { Text(label) },
+                                enabled = enabled,
+                            )
+                        }
+                    }
+                    if (!ltpReady) {
+                        Text(
+                            "Download the LTP model in Settings › Storage & models to enable per-book LTP override.",
+                            color = p.muted,
+                            style = MaterialTheme.typography.bodySmall,
+                        )
                     }
                 }
                 Text(
-                    "Sections are cached per book so toggling chapters re-merges counts immediately.",
+                    "Language, segmenter, and excluded-section choices are saved for this book.",
                     color = p.muted,
                     style = MaterialTheme.typography.bodySmall,
                 )
@@ -758,6 +834,9 @@ private fun RealBookAnalysisScreen(
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 SectionHeading("Export book analysis", "Close") { exportOpen = false }
+                ActionRow("Book overview card (.png)", "Shareable card with cover, coverage, milestones, and breakdown", Glyph.Export) {
+                    launchExport(AnalysisExportKind.OverviewPng)
+                }
                 ActionRow("Unknown study list (.tsv)", "Frequency-ranked unknown words for Anki or study", Glyph.Export) {
                     launchExport(AnalysisExportKind.StudyTsv)
                 }
