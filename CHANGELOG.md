@@ -1,5 +1,11 @@
 # Changelog
 
+## [2026.12.11.00] - 2026-12-11
+
+### Fixed
+
+- **Desktop credential storage & menu responsiveness polish.** Fixed a minor credential service-name mismatch on desktop and tightened menu state refreshes across Home, Library, and Reader views.
+
 ## [2026.12.10.11] - 2026-12-10
 
 ### Changed
