@@ -186,7 +186,7 @@ jobs:
   linux:
     name: Linux
     needs: version
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
 
@@ -415,7 +415,7 @@ jobs:
     name: Publish Flatpak repo
     needs: [version, windows, macos, linux, flatpak, android]
     if: needs.version.outputs.release == 'true'
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
 
