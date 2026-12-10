@@ -23,6 +23,8 @@ pub mod gpu;
 pub mod history;
 pub mod known;
 pub mod korean;
+#[cfg(feature = "lastingtales")]
+pub mod lastingtales;
 pub use hanstat_analysis::lexicon;
 pub mod library_columns;
 pub mod llm;

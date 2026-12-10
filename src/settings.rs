@@ -75,6 +75,9 @@ pub struct Settings {
     pub reader_shortcuts: BTreeMap<String, Vec<String>>,
     /// Importing DuChinese stories (the app's `duchinese` module).
     pub duchinese: DuChinese,
+    /// LastingTales reading-log integration (compiled only with `--features lastingtales`).
+    #[cfg(feature = "lastingtales")]
+    pub lastingtales: LastingTales,
     /// Wait for the screen's refresh before showing a frame. Off, a burst of
     /// redraws (a hover animation) runs at thousands of frames a second, which
     /// can make a GPU whine. Read at startup only (the app's `startup` module).
@@ -188,6 +191,30 @@ impl DuChinese {
     }
 }
 
+/// When Yedu posts progress updates to LastingTales.
+#[cfg(feature = "lastingtales")]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LastingTalesPostMode {
+    /// Only post when the user explicitly clicks Post progress.
+    #[default]
+    Manual,
+    /// Automatically post once when closing the reader if the chapter changed.
+    OnBookClose,
+    /// Automatically post when moving to a new chapter.
+    OnChapterFinish,
+}
+
+/// Settings for the LastingTales reading-log integration.
+#[cfg(feature = "lastingtales")]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct LastingTales {
+    pub post_mode: LastingTalesPostMode,
+    /// Fetch open journeys once when Yedu starts (never polled on a timer).
+    pub fetch_journeys_on_start: bool,
+}
+
 impl Default for Settings {
     fn default() -> Self {
         Settings {
@@ -215,6 +242,8 @@ impl Default for Settings {
             shortcuts: BTreeMap::new(),
             reader_shortcuts: BTreeMap::new(),
             duchinese: DuChinese::default(),
+            #[cfg(feature = "lastingtales")]
+            lastingtales: LastingTales::default(),
             vsync: true,
         }
     }

@@ -306,6 +306,34 @@ pub fn render_book(
                         this.navigate(Route::Reader, cx);
                     })),
                 )
+                .when(cfg!(feature = "lastingtales"), |d| {
+                    #[cfg(feature = "lastingtales")]
+                    {
+                        let lt_id = open.id.clone();
+                        let lt_path = open.path.clone();
+                        let summary = app.lt_book_summary(&lt_id);
+                        let active = app.lt_book_has_active_journey(&lt_id);
+                        d.child(
+                            crate::lastingtales::lt_action_button(
+                                "book-lastingtales-btn",
+                                summary,
+                                active,
+                                &th,
+                            )
+                            .tooltip(tip(
+                                "Link to LastingTales, edit chapter counts, or post reading progress",
+                                th.dark,
+                            ))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.lt_open_book(&lt_id, &lt_path, None, cx);
+                            })),
+                        )
+                    }
+                    #[cfg(not(feature = "lastingtales"))]
+                    {
+                        d
+                    }
+                })
                 .child(
                     button(
                         "book-export-menu",

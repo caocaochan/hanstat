@@ -10,6 +10,7 @@ use crate::secret::Slot;
 /// Where builds before [`crate::secret`] kept it: these names stay.
 const AZURE: Slot = Slot {
     what: "key",
+    target: "Yedu/AzureSpeech",
     file: "azure-speech.key",
     entropy: b"hanstat azure speech key",
     service: "hanstat: Azure Speech",

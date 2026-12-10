@@ -18,6 +18,8 @@ mod fonts;
 mod gloss;
 #[path = "desktop/icons.rs"]
 mod icons;
+#[path = "desktop/lastingtales.rs"]
+mod lastingtales;
 #[path = "desktop/mascot.rs"]
 mod mascot;
 #[path = "desktop/motion.rs"]

@@ -175,6 +175,8 @@ pub enum ActiveModal {
     CustomThemeEditor,
     VoiceDesigner,
     ResetBookConfirm,
+    #[cfg(feature = "lastingtales")]
+    LastingTales,
 }
 
 #[derive(Clone, Debug)]
@@ -219,6 +221,8 @@ pub enum SettingsPage {
     Analysis,
     Path,
     Shortcuts,
+    #[cfg(feature = "lastingtales")]
+    LastingTales,
     Storage,
     System,
     About,
@@ -693,6 +697,10 @@ pub struct YeduApp {
     pub lan_error: Option<String>,
     pub dropbox_status: Option<String>,
     pub dropbox_syncing: bool,
+    #[cfg(feature = "lastingtales")]
+    pub lt: crate::lastingtales::LtState,
+    #[cfg(feature = "lastingtales")]
+    pub lt_last_reader_pos: Option<(String, u32)>,
     pub sync_conflicts: Vec<SyncConflict>,
     pub catalogue_tab: CatalogueTab,
     pub du_entries: Vec<DuEntry>,
@@ -1306,6 +1314,24 @@ impl YeduApp {
                         if subtick.is_multiple_of(2) && app.poll_lan_sync(cx) {
                             changed = true;
                         }
+                        if subtick.is_multiple_of(2) && app.poll_lastingtales(cx) {
+                            changed = true;
+                        }
+                        #[cfg(feature = "lastingtales")]
+                        if app.route == Route::Reader
+                            && app.reader_peek_return.is_none()
+                            && let Some(b) = &app.store.open_book
+                        {
+                            let cur = (b.id.clone(), b.current_chapter as u32);
+                            if let Some((prev_id, prev_sp)) = &app.lt_last_reader_pos
+                                && prev_id == &cur.0
+                                && *prev_sp != cur.1
+                            {
+                                let (bid, sp) = (cur.0.clone(), cur.1);
+                                app.lt_on_chapter_change(&bid, sp);
+                            }
+                            app.lt_last_reader_pos = Some(cur);
+                        }
                         if is_second {
                             if app.route == Route::Reader {
                                 let menus = app.active_modal.is_some()
@@ -1615,6 +1641,10 @@ impl YeduApp {
             lan_error: None,
             dropbox_status: None,
             dropbox_syncing: false,
+            #[cfg(feature = "lastingtales")]
+            lt: crate::lastingtales::LtState::new(cx),
+            #[cfg(feature = "lastingtales")]
+            lt_last_reader_pos: None,
             sync_conflicts: Vec::new(),
             catalogue_tab: CatalogueTab::DuChinese,
             du_entries: Vec::new(),
@@ -6676,6 +6706,14 @@ impl YeduApp {
         self.open_menu = None;
         self.home_cover_menu = None;
         if self.route == Route::Reader && route != Route::Reader {
+            if let Some(b) = &self.store.open_book {
+                let (bid, sp) = (b.id.clone(), b.current_chapter as u32);
+                self.lt_on_reader_close(&bid, sp);
+            }
+            #[cfg(feature = "lastingtales")]
+            {
+                self.lt_last_reader_pos = None;
+            }
             self.tts.stop();
             self.tts.clear_error();
             self.reader_tts_playing = false;
@@ -9224,52 +9262,85 @@ impl YeduApp {
             .max(min_top);
 
         let id_ov = book_id.clone();
+        #[cfg(feature = "lastingtales")]
+        let id_lt = book_id.clone();
         let id_mark = book_id.clone();
         let id_hide = book_id.clone();
         let id_reset = book_id.clone();
         let id_del = book_id.clone();
 
-        let mut pop = popover_surface(&th)
-            .w(px(menu_w))
-            .child(
-                menu_row("hc-overview", "Overview", Some(Icon::BookOpen), None, &th).on_click(
-                    cx.listener(move |this, _, _, cx| {
-                        this.home_cover_menu = None;
-                        this.open_book_in_analysis(&id_ov, cx);
-                    }),
-                ),
-            )
-            .child(
-                menu_row(
-                    "hc-mark",
-                    if marked_read {
-                        "Unmark as read"
-                    } else {
-                        "Mark as read"
-                    },
-                    Some(if marked_read {
-                        Icon::CheckCircle
-                    } else {
-                        Icon::Check
-                    }),
-                    None,
-                    &th,
-                )
-                .on_click(cx.listener(move |this, _, _, cx| {
+        let mut pop = popover_surface(&th).w(px(menu_w)).child(
+            menu_row("hc-overview", "Overview", Some(Icon::BookOpen), None, &th).on_click(
+                cx.listener(move |this, _, _, cx| {
                     this.home_cover_menu = None;
-                    if let Some((t, st)) = this.store.toggle_book_read(&id_mark) {
-                        this.trigger_library_recompute(cx);
-                        this.push_toast(
-                            if st {
-                                format!("Marked “{t}” read")
-                            } else {
-                                format!("Unmarked “{t}”")
-                            },
-                            cx,
-                        );
-                    }
-                })),
+                    this.open_book_in_analysis(&id_ov, cx);
+                }),
+            ),
+        );
+        #[cfg(feature = "lastingtales")]
+        {
+            let lt_sum = self.lt_book_summary(&id_lt);
+            let lt_label = match lt_sum {
+                Some(s) => format!("LastingTales · {s}"),
+                None => "LastingTales…".to_owned(),
+            };
+            let lt_active = self.lt_book_has_active_journey(&id_lt);
+            let lt_fg = if lt_active { th.mauve_ink } else { th.text };
+            let lt_hover = th.hover_fill;
+            pop = pop.child(
+                div()
+                    .id("hc-lastingtales")
+                    .flex()
+                    .items_center()
+                    .gap(th.sz(9.0))
+                    .h(th.sz(30.0))
+                    .px(th.sz(10.0))
+                    .rounded(px(7.0))
+                    .cursor(CursorStyle::PointingHand)
+                    .text_size(gpui::rems(12.5 / 16.0))
+                    .text_color(lt_fg)
+                    .hover(move |s| s.bg(lt_hover))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.home_cover_menu = None;
+                        if let Some(entry) = this.store.history.find(&id_lt).cloned() {
+                            this.lt_open_book(&entry.id, &entry.path, None, cx);
+                        }
+                    }))
+                    .child(crate::lastingtales::lt_icon(14.0, lt_fg))
+                    .child(lt_label),
             );
+        }
+        pop = pop.child(
+            menu_row(
+                "hc-mark",
+                if marked_read {
+                    "Unmark as read"
+                } else {
+                    "Mark as read"
+                },
+                Some(if marked_read {
+                    Icon::CheckCircle
+                } else {
+                    Icon::Check
+                }),
+                None,
+                &th,
+            )
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.home_cover_menu = None;
+                if let Some((t, st)) = this.store.toggle_book_read(&id_mark) {
+                    this.trigger_library_recompute(cx);
+                    this.push_toast(
+                        if st {
+                            format!("Marked “{t}” read")
+                        } else {
+                            format!("Unmarked “{t}”")
+                        },
+                        cx,
+                    );
+                }
+            })),
+        );
 
         if show_recent_opt || show_reset_opt {
             pop = pop.child(divider_h(&th));
