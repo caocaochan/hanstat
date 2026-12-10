@@ -68,7 +68,7 @@ pub const REFRESH_TOKEN_SLOT: Slot = Slot {
     target: "Yedu/LastingTales",
     file: "",
     entropy: b"",
-    service: "hanstat: LastingTales",
+    service: "Yedu: LastingTales",
     account: "lastingtales-refresh",
     purpose: "lastingtales-refresh",
     label: "Yedu: LastingTales refresh token",
