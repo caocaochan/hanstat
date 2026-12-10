@@ -1,4 +1,4 @@
-//! Typed HTTP client for the six LastingTales API endpoints.
+//! Typed HTTP client for the LastingTales API endpoints.
 //!
 //! All requests target `https://lastingtales.vercel.app/api/v1` with
 //! `Authorization: Bearer <access_token>`. Programmatic branching uses
@@ -13,6 +13,8 @@ use std::time::Duration;
 
 pub const MAX_PROGRESS: u32 = 100_000;
 pub const MAX_COMMENT_CHARS: usize = 5_000;
+pub const MAX_REVIEW_CHARS: usize = 10_000;
+pub const MAX_FINISH_BODY_BYTES: usize = 64 * 1024;
 pub const MAX_TITLE_CHARS: usize = 300;
 pub const MAX_AUTHOR_CHARS: usize = 200;
 pub const MAX_COUNT_VALUE: u32 = i32::MAX as u32;
@@ -188,6 +190,19 @@ pub struct SuggestionResponse {
     pub image_error: Option<String>,
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct FinishJourneyRequest {
+    /// Whole number `0..=100_000`. Leave `None` to omit from JSON so the
+    /// server records `max(latest_progress, main_chapter_count)`.
+    pub progress: Option<u32>,
+    /// Optional note on the Finished event (at most 5,000 characters).
+    pub comment: Option<String>,
+    /// Optional rating in half-star increments (`1..=10` -> `0.5..=5.0`).
+    pub rating_half_stars: Option<u8>,
+    /// Optional review saved on the journey (at most 10,000 characters).
+    pub review: Option<String>,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProgressResponse {
@@ -200,6 +215,7 @@ pub enum ApiErrorCode {
     JourneyNotFound,
     MediaNotFound,
     JourneyNotOpen,
+    ProgressAboveTotal { total: Option<u32> },
     CountBelowProgress { progress: Option<u32> },
     ExtraCountUnknown { progress: Option<u32> },
     ExtrasRequired { progress: Option<u32> },
@@ -328,6 +344,8 @@ struct ErrorBody {
     journey_id: Option<String>,
     #[serde(default)]
     progress: Option<u32>,
+    #[serde(default)]
+    total: Option<u32>,
 }
 
 #[derive(Deserialize)]
@@ -399,6 +417,7 @@ impl Client {
                 "journey_not_found" => ApiErrorCode::JourneyNotFound,
                 "media_not_found" => ApiErrorCode::MediaNotFound,
                 "journey_not_open" => ApiErrorCode::JourneyNotOpen,
+                "progress_above_total" => ApiErrorCode::ProgressAboveTotal { total: e.total },
                 "count_below_progress" => ApiErrorCode::CountBelowProgress {
                     progress: e.progress,
                 },
@@ -587,6 +606,91 @@ impl Client {
         let resp = self.call_with_auth("POST", &path, Some("application/json"), &body)?;
         serde_json::from_str(&resp.body).map_err(|_| {
             ApiError::Network("Unexpected progress response from LastingTales.".to_owned())
+        })
+    }
+
+    /// `POST /api/v1/journeys/{id}/finish`
+    pub fn finish_journey(
+        &self,
+        journey_id: &str,
+        req: &FinishJourneyRequest,
+    ) -> Result<ProgressResponse, ApiError> {
+        let journey_id = journey_id.trim();
+        if journey_id.is_empty() {
+            return Err(ApiError::Validation("Missing journey ID.".to_owned()));
+        }
+        if let Some(p) = req.progress
+            && p > MAX_PROGRESS
+        {
+            return Err(ApiError::Validation(format!(
+                "Progress must be between 0 and {MAX_PROGRESS}."
+            )));
+        }
+        let clean_comment = req
+            .comment
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        if let Some(c) = clean_comment
+            && c.chars().count() > MAX_COMMENT_CHARS
+        {
+            return Err(ApiError::Validation(format!(
+                "Comment must be at most {MAX_COMMENT_CHARS} characters."
+            )));
+        }
+        if let Some(half_stars) = req.rating_half_stars
+            && !(1..=10).contains(&half_stars)
+        {
+            return Err(ApiError::Validation(
+                "Rating must be between 0.5 and 5 in half-star steps.".to_owned(),
+            ));
+        }
+        let clean_review = req
+            .review
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        if let Some(r) = clean_review
+            && r.chars().count() > MAX_REVIEW_CHARS
+        {
+            return Err(ApiError::Validation(format!(
+                "Review must be at most {MAX_REVIEW_CHARS} characters."
+            )));
+        }
+
+        let mut obj = serde_json::Map::new();
+        if let Some(p) = req.progress {
+            obj.insert("progress".to_owned(), serde_json::Value::from(p));
+        }
+        if let Some(c) = clean_comment {
+            obj.insert(
+                "comment".to_owned(),
+                serde_json::Value::String(c.to_owned()),
+            );
+        }
+        if let Some(half_stars) = req.rating_half_stars {
+            let rating_val = if half_stars.is_multiple_of(2) {
+                serde_json::Value::from(half_stars / 2)
+            } else {
+                serde_json::Value::from(f64::from(half_stars) * 0.5)
+            };
+            obj.insert("rating".to_owned(), rating_val);
+        }
+        if let Some(r) = clean_review {
+            obj.insert("review".to_owned(), serde_json::Value::String(r.to_owned()));
+        }
+
+        let body = serde_json::to_vec(&serde_json::Value::Object(obj))
+            .map_err(|e| ApiError::Validation(e.to_string()))?;
+        if body.len() > MAX_FINISH_BODY_BYTES {
+            return Err(ApiError::Validation(
+                "Finish note and review together exceed the 64 KB limit.".to_owned(),
+            ));
+        }
+        let path = format!("/journeys/{}/finish", encode_query_component(journey_id));
+        let resp = self.call_with_auth("POST", &path, Some("application/json"), &body)?;
+        serde_json::from_str(&resp.body).map_err(|_| {
+            ApiError::Network("Unexpected finish-journey response from LastingTales.".to_owned())
         })
     }
 
@@ -917,6 +1021,11 @@ mod tests {
             ),
             (
                 409,
+                r#"{"error":{"code":"progress_above_total","message":"Too high","total":1440}}"#,
+                ApiErrorCode::ProgressAboveTotal { total: Some(1440) },
+            ),
+            (
+                409,
                 r#"{"error":{"code":"journey_already_open","message":"Open","journeyId":"jid-99"}}"#,
                 ApiErrorCode::JourneyAlreadyOpen {
                     journey_id: "jid-99".to_owned(),
@@ -1030,5 +1139,121 @@ mod tests {
         assert!(text.contains("name=\"type\"\r\n\r\nweb_novel"));
         assert!(text.contains("name=\"language\"\r\n\r\nzh-Hans"));
         assert!(text.contains("name=\"image\"; filename=\"cover.jpg\""));
+    }
+
+    #[test]
+    fn finish_journey_sends_empty_object_when_fields_omitted() {
+        let (client, _, _, tr) = make_client(
+            vec![HttpResponse {
+                status: 201,
+                body: r#"{"eventId":"ev-empty"}"#.to_owned(),
+            }],
+            false,
+        );
+        let resp = client
+            .finish_journey(
+                "jid-1",
+                &FinishJourneyRequest {
+                    progress: None,
+                    comment: Some("   ".to_owned()),
+                    rating_half_stars: None,
+                    review: Some("\n\t".to_owned()),
+                },
+            )
+            .unwrap();
+        assert_eq!(resp.event_id, "ev-empty");
+        let bodies = tr.seen_bodies.lock().unwrap();
+        let (ct, raw) = &bodies[0];
+        assert_eq!(ct.as_deref(), Some("application/json"));
+        let sent: serde_json::Value = serde_json::from_slice(raw).unwrap();
+        assert_eq!(sent, serde_json::json!({}));
+    }
+
+    #[test]
+    fn finish_journey_serializes_all_fields_and_half_star_rating() {
+        let (client, _, _, tr) = make_client(
+            vec![
+                HttpResponse {
+                    status: 201,
+                    body: r#"{"eventId":"ev-1"}"#.to_owned(),
+                },
+                HttpResponse {
+                    status: 201,
+                    body: r#"{"eventId":"ev-2"}"#.to_owned(),
+                },
+            ],
+            false,
+        );
+        let resp = client
+            .finish_journey(
+                "jid-1",
+                &FinishJourneyRequest {
+                    progress: Some(1440),
+                    comment: Some("What an ending".to_owned()),
+                    rating_half_stars: Some(9),
+                    review: Some("Loved it.".to_owned()),
+                },
+            )
+            .unwrap();
+        assert_eq!(resp.event_id, "ev-1");
+
+        let _ = client
+            .finish_journey(
+                "jid-1",
+                &FinishJourneyRequest {
+                    rating_half_stars: Some(10),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+
+        let bodies = tr.seen_bodies.lock().unwrap();
+        let sent1: serde_json::Value = serde_json::from_slice(&bodies[0].1).unwrap();
+        assert_eq!(
+            sent1,
+            serde_json::json!({
+                "progress": 1440,
+                "comment": "What an ending",
+                "rating": 4.5,
+                "review": "Loved it."
+            })
+        );
+        let sent2: serde_json::Value = serde_json::from_slice(&bodies[1].1).unwrap();
+        assert_eq!(sent2, serde_json::json!({ "rating": 5 }));
+    }
+
+    #[test]
+    fn finish_journey_validates_rating_and_review_length() {
+        let (client, _, _, _) = make_client(vec![], false);
+        assert!(matches!(
+            client.finish_journey(
+                "jid-1",
+                &FinishJourneyRequest {
+                    rating_half_stars: Some(0),
+                    ..Default::default()
+                }
+            ),
+            Err(ApiError::Validation(_))
+        ));
+        assert!(matches!(
+            client.finish_journey(
+                "jid-1",
+                &FinishJourneyRequest {
+                    rating_half_stars: Some(11),
+                    ..Default::default()
+                }
+            ),
+            Err(ApiError::Validation(_))
+        ));
+        assert!(matches!(
+            client.finish_journey(
+                "jid-1",
+                &FinishJourneyRequest {
+                    review: Some("a".repeat(MAX_REVIEW_CHARS + 1)),
+                    ..Default::default()
+                }
+            ),
+            Err(ApiError::Validation(_))
+        ));
     }
 }

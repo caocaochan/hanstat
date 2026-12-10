@@ -3,8 +3,8 @@
 //! thumbnail downloads — all off the UI thread.
 
 use super::api::{
-    ApiError, ApiErrorCode, Client, Journey, JourneyDetail, PatchJourneyRequest, ProgressResponse,
-    SearchResponse, SuggestionRequest, SuggestionResponse,
+    ApiError, ApiErrorCode, Client, FinishJourneyRequest, Journey, JourneyDetail,
+    PatchJourneyRequest, ProgressResponse, SearchResponse, SuggestionRequest, SuggestionResponse,
 };
 use super::auth::{
     AuthFailure, CallbackOutcome, PkcePair, SIGN_IN_TIMEOUT, TokenManager, bind_loopback,
@@ -46,6 +46,11 @@ pub enum Task {
         progress: u32,
         comment: Option<String>,
         automatic: bool,
+    },
+    FinishJourney {
+        book_id: Option<String>,
+        journey_id: String,
+        request: FinishJourneyRequest,
     },
     SuggestTitle {
         book_id: Option<String>,
@@ -95,6 +100,12 @@ pub enum Event {
         journey_id: String,
         progress: u32,
         automatic: bool,
+        result: Result<ProgressResponse, ApiError>,
+    },
+    JourneyFinished {
+        book_id: Option<String>,
+        journey_id: String,
+        progress: Option<u32>,
         result: Result<ProgressResponse, ApiError>,
     },
     TitleSuggested {
@@ -373,6 +384,29 @@ fn run_worker(
                         journey_id,
                         progress,
                         automatic,
+                        result: res,
+                    },
+                );
+            }
+            Task::FinishJourney {
+                book_id,
+                journey_id,
+                request,
+            } => {
+                let progress = request.progress;
+                let res = client.finish_journey(&journey_id, &request);
+                note_result(
+                    &mut consecutive_500s,
+                    &mut backoff_until,
+                    &res.as_ref().map(|_| ()),
+                );
+                send_ev(
+                    &tx,
+                    &repaint,
+                    Event::JourneyFinished {
+                        book_id,
+                        journey_id,
+                        progress,
                         result: res,
                     },
                 );

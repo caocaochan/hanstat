@@ -158,6 +158,8 @@ fn render_hero_card(
 
     let book_id_read = book.id.clone();
     let book_id_overview = book.id.clone();
+    #[cfg(feature = "lastingtales")]
+    let book_id_lt = book.id.clone();
     let book_id_hide = book.id.clone();
     let book_id_mark = book.id.clone();
     let is_marked = book.marked_read;
@@ -315,6 +317,43 @@ fn render_hero_card(
                                         this.open_book_in_analysis(&book_id_overview, cx);
                                     })),
                                 )
+                                .when(cfg!(feature = "lastingtales"), |d| {
+                                    #[cfg(feature = "lastingtales")]
+                                    {
+                                        let summary = app.lt_book_summary(&book_id_lt);
+                                        let active = app.lt_book_has_active_journey(&book_id_lt);
+                                        d.child(
+                                            crate::lastingtales::lt_action_button(
+                                                "hero-lastingtales-btn",
+                                                summary,
+                                                active,
+                                                th,
+                                            )
+                                            .tooltip(tip(
+                                                "Link to LastingTales, post progress, or finish journey",
+                                                th.dark,
+                                            ))
+                                            .on_click(cx.listener(
+                                                move |this, _, _, cx| {
+                                                    if let Some(entry) =
+                                                        this.store.history.find(&book_id_lt).cloned()
+                                                    {
+                                                        this.lt_open_book(
+                                                            &entry.id,
+                                                            &entry.path,
+                                                            None,
+                                                            cx,
+                                                        );
+                                                    }
+                                                },
+                                            )),
+                                        )
+                                    }
+                                    #[cfg(not(feature = "lastingtales"))]
+                                    {
+                                        d
+                                    }
+                                })
                                 .child(
                                     button(
                                         "hero-mark-read",

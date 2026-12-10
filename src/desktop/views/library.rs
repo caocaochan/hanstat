@@ -1014,7 +1014,11 @@ fn render_books_tab(
         .collect();
     let w_est = col_w(HistCol::Time, None);
     let w_read = col_w(HistCol::Read, None);
-    let w_actions = 74.0_f32;
+    let w_actions = if cfg!(feature = "lastingtales") {
+        108.0_f32
+    } else {
+        74.0_f32
+    };
 
     let other_cols_base = 28.0
         + w_len
@@ -1457,6 +1461,8 @@ fn render_books_tab(
     for (idx, book) in filtered.iter().take(limit).enumerate() {
         let id_open = book.id.clone();
         let id_read = book.id.clone();
+        #[cfg(feature = "lastingtales")]
+        let id_lt = book.id.clone();
         let id_mark = book.id.clone();
         let id_sel = book.id.clone();
         let id_del = book.id.clone();
@@ -2044,6 +2050,60 @@ fn render_books_tab(
                                 this.open_book_in_reader(&id_read, cx);
                             }))
                             .child(icon(Icon::Play, 13.5, false, th.text))
+                    })
+                    .when(cfg!(feature = "lastingtales"), |d| {
+                        #[cfg(feature = "lastingtales")]
+                        {
+                            let lt_active = app.lt_book_has_active_journey(&id_lt);
+                            let lt_summary = app.lt_book_summary(&id_lt);
+                            let lt_tip = match lt_summary {
+                                Some(s) => format!("LastingTales · {s}"),
+                                None => "Link to LastingTales".to_owned(),
+                            };
+                            let lt_bg = if lt_active {
+                                with_alpha(th.mauve, if th.dark { 0.20 } else { 0.14 })
+                            } else {
+                                with_alpha(th.surface0, 0.55)
+                            };
+                            let lt_border = if lt_active {
+                                with_alpha(th.mauve, 0.45)
+                            } else {
+                                th.hairline
+                            };
+                            let lt_fg = if lt_active { th.mauve_ink } else { th.subtext1 };
+                            let lt_hover = with_alpha(th.mauve, if th.dark { 0.28 } else { 0.20 });
+                            let lt_hover_border = with_alpha(th.mauve, 0.52);
+                            d.child(
+                                div()
+                                    .id(("lib-lt-btn", idx))
+                                    .w(th.sz(28.0))
+                                    .h(th.sz(28.0))
+                                    .flex_shrink_0()
+                                    .rounded(px(7.0))
+                                    .bg(lt_bg)
+                                    .border_1()
+                                    .border_color(lt_border)
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .cursor(CursorStyle::PointingHand)
+                                    .hover(move |s| s.bg(lt_hover).border_color(lt_hover_border))
+                                    .tooltip(tip(lt_tip, th.dark))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        cx.stop_propagation();
+                                        if let Some(entry) =
+                                            this.store.history.find(&id_lt).cloned()
+                                        {
+                                            this.lt_open_book(&entry.id, &entry.path, None, cx);
+                                        }
+                                    }))
+                                    .child(crate::lastingtales::lt_icon(14.0, lt_fg)),
+                            )
+                        }
+                        #[cfg(not(feature = "lastingtales"))]
+                        {
+                            d
+                        }
                     })
                     .child({
                         let del_hover = with_alpha(th.red, 0.18);

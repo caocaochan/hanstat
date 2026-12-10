@@ -22,9 +22,10 @@ mod imp {
     };
     use hanstat::lastingtales::INTEGRATION_URL;
     use hanstat::lastingtales::api::{
-        ApiError, ApiErrorCode, Journey, MAX_AUTHOR_CHARS, MAX_COMMENT_CHARS, MAX_COUNT_VALUE,
-        MAX_PROGRESS, MAX_TITLE_CHARS, MediaType, PatchJourneyRequest, SUGGESTION_LANGUAGES,
-        SUGGESTION_REGIONS, SearchResponse, SuggestionRequest, SuggestionResponse,
+        ApiError, ApiErrorCode, FinishJourneyRequest, Journey, MAX_AUTHOR_CHARS, MAX_COMMENT_CHARS,
+        MAX_COUNT_VALUE, MAX_PROGRESS, MAX_REVIEW_CHARS, MAX_TITLE_CHARS, MediaType,
+        PatchJourneyRequest, SUGGESTION_LANGUAGES, SUGGESTION_REGIONS, SearchResponse,
+        SuggestionRequest, SuggestionResponse,
     };
     use hanstat::lastingtales::auth::SIGN_IN_TIMEOUT;
     use hanstat::lastingtales::cover::{MAX_COVER_BYTES, PreparedCover};
@@ -101,6 +102,7 @@ mod imp {
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     pub enum ModalTab {
         Overview,
+        Finish,
         Link,
         EditCounts,
         Suggest,
@@ -111,6 +113,9 @@ mod imp {
         pub search_author: Entity<TextInput>,
         pub progress_num: Entity<TextInput>,
         pub progress_comment: Entity<TextInput>,
+        pub finish_progress: Entity<TextInput>,
+        pub finish_comment: Entity<TextInput>,
+        pub finish_review: Entity<TextInput>,
         pub edit_chars: Entity<TextInput>,
         pub edit_main: Entity<TextInput>,
         pub edit_extra: Entity<TextInput>,
@@ -139,6 +144,13 @@ mod imp {
                     Some(Icon::Pencil),
                     cx,
                 ),
+                finish_progress: mk("Leave blank for server default", None, cx),
+                finish_comment: mk(
+                    "Optional note on your Finished event…",
+                    Some(Icon::Pencil),
+                    cx,
+                ),
+                finish_review: mk("Optional review saved on this journey…", None, cx),
                 edit_chars: mk("Catalog default (null)", None, cx),
                 edit_main: mk("Catalog default (null)", None, cx),
                 edit_extra: mk("Catalog default (null)", None, cx),
@@ -154,6 +166,9 @@ mod imp {
     pub struct BookModalState {
         pub book_id: String,
         pub book_title: String,
+        /// Populated when opening the modal directly from an unlinked open
+        /// journey in `Settings → LastingTales` (so `book_id` is empty).
+        pub standalone_journey: Option<Journey>,
         pub current_spine: Option<u32>,
         pub default_offset: i32,
         pub tab: ModalTab,
@@ -171,12 +186,25 @@ mod imp {
         // Progress posting
         pub posting_progress: bool,
         pub progress_feedback: Option<Result<String, String>>,
+        pub progress_cap_total: Option<u32>,
+
+        // Finish journey
+        /// Exact prefilled chapter string; if left unchanged (or blank), we
+        /// omit `progress` from JSON so the server's never-backwards default applies.
+        pub finish_initial_progress: String,
+        /// Rating in half-star steps (`1..=10` -> `0.5..=5.0`).
+        pub finish_rating_half: Option<u8>,
+        pub finish_busy: bool,
+        pub finish_error: Option<String>,
+        pub finish_cap_total: Option<u32>,
+        pub finish_done: Option<String>,
 
         // Edit counts
         pub edit_include_extras: bool,
         pub edit_busy: bool,
         pub edit_error: Option<String>,
         pub edit_conflict_progress: Option<u32>,
+        pub edit_return_tab: ModalTab,
 
         // Suggest title
         pub suggest_type: MediaType,
@@ -370,10 +398,14 @@ mod imp {
                 .and_then(|l| l.include_extras)
                 .unwrap_or(false);
             self.lt_populate_edit_inputs(existing.as_ref(), cx);
+            let finish_initial =
+                finish_prefill_for_link(existing.as_ref(), &self.lt.store.journeys);
+            self.lt_reset_finish_inputs(&finish_initial, cx);
 
             self.lt.modal = Some(BookModalState {
                 book_id: book_id.to_owned(),
                 book_title: book_title.clone(),
+                standalone_journey: None,
                 current_spine: spine,
                 default_offset,
                 tab,
@@ -391,10 +423,18 @@ mod imp {
                 thumbs_asked: HashSet::new(),
                 posting_progress: false,
                 progress_feedback: None,
+                progress_cap_total: None,
+                finish_initial_progress: finish_initial,
+                finish_rating_half: None,
+                finish_busy: false,
+                finish_error: None,
+                finish_cap_total: None,
+                finish_done: None,
                 edit_include_extras,
                 edit_busy: false,
                 edit_error: None,
                 edit_conflict_progress: None,
+                edit_return_tab: ModalTab::Overview,
                 suggest_type: MediaType::WebNovel,
                 suggest_language: "zh-Hans".to_owned(),
                 suggest_region: String::new(),
@@ -431,6 +471,136 @@ mod imp {
             self.book_export_open = false;
             self.active_modal = Some(ActiveModal::LastingTales);
             self.modal_epoch += 1;
+            cx.notify();
+        }
+
+        /// Open the Finish Journey flow directly from an open journey in Settings
+        /// (linked or unlinked).
+        pub fn lt_open_finish_for_journey(
+            &mut self,
+            journey: Journey,
+            linked: Option<(String, std::path::PathBuf)>,
+            cx: &mut Context<Self>,
+        ) {
+            if let Some((bid, path)) = linked {
+                self.lt_open_book(&bid, &path, None, cx);
+                self.lt_switch_to_finish_tab(cx);
+                return;
+            }
+            self.lt_ensure_ready();
+            let finish_initial = finish_prefill_for_journey(&journey);
+            self.lt_reset_finish_inputs(&finish_initial, cx);
+            self.lt_populate_edit_inputs(None, cx);
+
+            self.lt.modal = Some(BookModalState {
+                book_id: String::new(),
+                book_title: journey.title.clone(),
+                standalone_journey: Some(journey),
+                current_spine: None,
+                default_offset: 1,
+                tab: ModalTab::Finish,
+                preparing: false,
+                metadata: BookMetadata::default(),
+                search_page: 1,
+                search_busy: false,
+                search_result: None,
+                search_error: None,
+                thumbs: HashMap::new(),
+                thumbs_asked: HashSet::new(),
+                posting_progress: false,
+                progress_feedback: None,
+                progress_cap_total: None,
+                finish_initial_progress: finish_initial,
+                finish_rating_half: None,
+                finish_busy: false,
+                finish_error: None,
+                finish_cap_total: None,
+                finish_done: None,
+                edit_include_extras: false,
+                edit_busy: false,
+                edit_error: None,
+                edit_conflict_progress: None,
+                edit_return_tab: ModalTab::Finish,
+                suggest_type: MediaType::WebNovel,
+                suggest_language: "zh-Hans".to_owned(),
+                suggest_region: String::new(),
+                suggest_include_cover: false,
+                prepared_cover: None,
+                cover_preview: None,
+                cover_error: None,
+                suggest_busy: false,
+                suggest_error: None,
+                suggest_done: None,
+                starting_media_id: None,
+                start_error: None,
+                confirm_unlink: false,
+            });
+            self.open_menu = None;
+            self.home_cover_menu = None;
+            self.book_export_open = false;
+            self.active_modal = Some(ActiveModal::LastingTales);
+            self.modal_epoch += 1;
+            cx.notify();
+        }
+
+        fn lt_reset_finish_inputs(&mut self, initial_progress: &str, cx: &mut Context<Self>) {
+            self.lt
+                .inputs
+                .finish_progress
+                .update(cx, |i, _| i.set_value(initial_progress.to_owned()));
+            self.lt
+                .inputs
+                .finish_comment
+                .update(cx, |i, _| i.set_value(""));
+            self.lt
+                .inputs
+                .finish_review
+                .update(cx, |i, _| i.set_value(""));
+        }
+
+        fn lt_switch_to_finish_tab(&mut self, cx: &mut Context<Self>) {
+            let prefill = {
+                let Some(m) = &self.lt.modal else {
+                    return;
+                };
+                if let Some(j) = &m.standalone_journey {
+                    finish_prefill_for_journey(j)
+                } else {
+                    let link = self.lt.store.link(&m.book_id);
+                    finish_prefill_for_link(link, &self.lt.store.journeys)
+                }
+            };
+            self.lt_reset_finish_inputs(&prefill, cx);
+            if let Some(m) = &mut self.lt.modal {
+                m.finish_initial_progress = prefill;
+                m.finish_rating_half = None;
+                m.finish_busy = false;
+                m.finish_error = None;
+                m.finish_cap_total = None;
+                m.finish_done = None;
+                m.tab = ModalTab::Finish;
+            }
+            cx.notify();
+        }
+
+        fn lt_switch_to_edit_counts_tab(&mut self, return_tab: ModalTab, cx: &mut Context<Self>) {
+            let link = self
+                .lt
+                .modal
+                .as_ref()
+                .filter(|m| !m.book_id.is_empty())
+                .and_then(|m| self.lt.store.link(&m.book_id).cloned());
+            self.lt_populate_edit_inputs(link.as_ref(), cx);
+            if let Some(m) = &mut self.lt.modal {
+                m.edit_include_extras = link
+                    .as_ref()
+                    .and_then(|l| l.include_extras)
+                    .unwrap_or(false);
+                m.edit_error = None;
+                m.edit_conflict_progress = None;
+                m.edit_return_tab = return_tab;
+                m.tab = ModalTab::EditCounts;
+            }
             cx.notify();
         }
 
@@ -779,21 +949,36 @@ mod imp {
                             } else {
                                 None
                             };
+                            let j = detail.into_journey();
                             if let Some((bid, link)) = updated_link {
                                 self.lt_populate_edit_inputs(Some(&link), cx);
                                 if let Some(m) = &mut self.lt.modal
                                     && m.book_id == bid
                                 {
-                                    m.tab = ModalTab::Overview;
+                                    let target_tab = m.edit_return_tab;
+                                    m.tab = target_tab;
                                     m.edit_include_extras = link.include_extras.unwrap_or(false);
                                     m.edit_error = None;
                                     m.edit_conflict_progress = None;
+                                    m.progress_cap_total = None;
+                                    m.finish_cap_total = None;
+                                    m.finish_error = None;
                                     m.progress_feedback = Some(Ok(
                                         "Updated edition counts on LastingTales.".to_owned(),
                                     ));
                                 }
+                            } else if let Some(m) = &mut self.lt.modal
+                                && m.standalone_journey
+                                    .as_ref()
+                                    .is_some_and(|sj| sj.journey_id == journey_id)
+                            {
+                                m.standalone_journey = Some(j.clone());
+                                m.tab = ModalTab::Finish;
+                                m.edit_error = None;
+                                m.edit_conflict_progress = None;
+                                m.finish_cap_total = None;
+                                m.finish_error = None;
                             }
-                            let j = detail.into_journey();
                             if let Some(slot) = self
                                 .lt
                                 .store
@@ -858,11 +1043,28 @@ mod imp {
                             if let Some(m) = &mut self.lt.modal
                                 && m.book_id == book_id
                             {
+                                m.progress_cap_total = None;
                                 m.progress_feedback = Some(Ok(msg));
                                 self.lt
                                     .inputs
                                     .progress_comment
                                     .update(cx, |i, _| i.set_value(""));
+                            }
+                        }
+                        Err(ApiError::Remote {
+                            code: ApiErrorCode::ProgressAboveTotal { total },
+                            message,
+                            ..
+                        }) => {
+                            if !automatic {
+                                self.lt.error = Some(message.clone());
+                                self.push_toast("Chapter exceeds journey total", cx);
+                            }
+                            if let Some(m) = &mut self.lt.modal
+                                && m.book_id == book_id
+                            {
+                                m.progress_cap_total = total;
+                                m.progress_feedback = Some(Err(message));
                             }
                         }
                         Err(ApiError::Remote {
@@ -877,6 +1079,7 @@ mod imp {
                             if let Some(m) = &mut self.lt.modal
                                 && m.book_id == book_id
                             {
+                                m.progress_cap_total = None;
                                 m.progress_feedback = Some(Err(msg));
                             }
                         }
@@ -889,7 +1092,96 @@ mod imp {
                             if let Some(m) = &mut self.lt.modal
                                 && m.book_id == book_id
                             {
+                                m.progress_cap_total = None;
                                 m.progress_feedback = Some(Err(msg));
+                            }
+                        }
+                    }
+                }
+                Event::JourneyFinished {
+                    book_id,
+                    journey_id,
+                    progress,
+                    result,
+                } => {
+                    if let Some(m) = &mut self.lt.modal {
+                        m.finish_busy = false;
+                    }
+                    match result {
+                        Ok(_) => {
+                            if let Some(p) = progress {
+                                for link in self.lt.store.links.values_mut() {
+                                    if link.journey_id.as_deref() == Some(journey_id.as_str()) {
+                                        link.last_posted_progress = Some(p);
+                                    }
+                                }
+                            }
+                            let title = book_id
+                                .as_deref()
+                                .and_then(|bid| self.lt.store.link(bid))
+                                .map(|l| l.title.clone())
+                                .or_else(|| {
+                                    self.lt
+                                        .store
+                                        .journeys
+                                        .iter()
+                                        .find(|j| j.journey_id == journey_id)
+                                        .map(|j| j.title.clone())
+                                })
+                                .or_else(|| {
+                                    self.lt
+                                        .modal
+                                        .as_ref()
+                                        .and_then(|m| m.standalone_journey.as_ref())
+                                        .map(|j| j.title.clone())
+                                })
+                                .unwrap_or_else(|| "Journey".to_owned());
+                            self.lt.store.clear_journey_id(&journey_id);
+                            let _ = self.lt.store.save();
+                            let msg = format!("Marked \"{title}\" as finished on LastingTales.");
+                            self.lt.status = Some(msg.clone());
+                            self.lt.error = None;
+                            self.push_toast("Journey marked as finished", cx);
+                            if let Some(m) = &mut self.lt.modal {
+                                m.finish_error = None;
+                                m.finish_cap_total = None;
+                                m.finish_done = Some(msg);
+                                m.progress_cap_total = None;
+                            }
+                        }
+                        Err(ApiError::Remote {
+                            code: ApiErrorCode::ProgressAboveTotal { total },
+                            message,
+                            ..
+                        }) => {
+                            self.lt.error = Some(message.clone());
+                            if let Some(m) = &mut self.lt.modal {
+                                m.finish_error = Some(message);
+                                m.finish_cap_total = total;
+                            }
+                        }
+                        Err(ApiError::Remote {
+                            code: ApiErrorCode::JourneyNotOpen,
+                            message,
+                            ..
+                        }) => {
+                            self.lt.store.clear_journey_id(&journey_id);
+                            let _ = self.lt.store.save();
+                            self.lt.error = Some(message.clone());
+                            self.push_toast("Journey was already closed", cx);
+                            if let Some(m) = &mut self.lt.modal {
+                                m.finish_error = Some(message);
+                                m.finish_cap_total = None;
+                            }
+                            self.lt_refresh_journeys(cx);
+                        }
+                        Err(err) => {
+                            self.lt_handle_api_error(&err);
+                            let msg = err.user_message();
+                            self.lt.error = Some(msg.clone());
+                            if let Some(m) = &mut self.lt.modal {
+                                m.finish_error = Some(msg);
+                                m.finish_cap_total = None;
                             }
                         }
                     }
@@ -1245,6 +1537,7 @@ mod imp {
             if let Some(m) = &mut self.lt.modal {
                 m.posting_progress = true;
                 m.progress_feedback = None;
+                m.progress_cap_total = None;
             }
             if let Some(worker) = &self.lt.worker {
                 worker.send(Task::PostProgress {
@@ -1258,23 +1551,134 @@ mod imp {
             cx.notify();
         }
 
+        pub fn lt_submit_finish(&mut self, cx: &mut Context<Self>) {
+            let raw_prog = self
+                .lt
+                .inputs
+                .finish_progress
+                .read(cx)
+                .value
+                .trim()
+                .to_owned();
+            let comment_raw = self
+                .lt
+                .inputs
+                .finish_comment
+                .read(cx)
+                .value
+                .trim()
+                .to_owned();
+            let review_raw = self
+                .lt
+                .inputs
+                .finish_review
+                .read(cx)
+                .value
+                .trim()
+                .to_owned();
+
+            let Some((book_id, journey_id, initial_prog, rating_half)) =
+                self.lt.modal.as_ref().and_then(|m| {
+                    let jid = if let Some(sj) = &m.standalone_journey {
+                        Some(sj.journey_id.clone())
+                    } else {
+                        self.lt
+                            .store
+                            .link(&m.book_id)
+                            .and_then(|l| l.journey_id.clone())
+                    }?;
+                    let bid = (!m.book_id.is_empty()).then(|| m.book_id.clone());
+                    Some((
+                        bid,
+                        jid,
+                        m.finish_initial_progress.clone(),
+                        m.finish_rating_half,
+                    ))
+                })
+            else {
+                return;
+            };
+
+            // Omit `progress` when left blank or unchanged from the prefill so
+            // LastingTales's "never moves backwards" default applies.
+            let progress = if raw_prog.is_empty() || raw_prog == initial_prog.trim() {
+                None
+            } else {
+                match raw_prog.parse::<u32>() {
+                    Ok(n) if n <= MAX_PROGRESS => Some(n),
+                    _ => {
+                        if let Some(m) = &mut self.lt.modal {
+                            m.finish_error = Some(format!(
+                                "Final chapter must be a whole number from 0 to {MAX_PROGRESS}."
+                            ));
+                            m.finish_cap_total = None;
+                        }
+                        cx.notify();
+                        return;
+                    }
+                }
+            };
+
+            if comment_raw.chars().count() > MAX_COMMENT_CHARS {
+                if let Some(m) = &mut self.lt.modal {
+                    m.finish_error = Some(format!(
+                        "Note must be at most {MAX_COMMENT_CHARS} characters."
+                    ));
+                    m.finish_cap_total = None;
+                }
+                cx.notify();
+                return;
+            }
+            if review_raw.chars().count() > MAX_REVIEW_CHARS {
+                if let Some(m) = &mut self.lt.modal {
+                    m.finish_error = Some(format!(
+                        "Review must be at most {MAX_REVIEW_CHARS} characters."
+                    ));
+                    m.finish_cap_total = None;
+                }
+                cx.notify();
+                return;
+            }
+
+            let request = FinishJourneyRequest {
+                progress,
+                comment: (!comment_raw.is_empty()).then_some(comment_raw),
+                rating_half_stars: rating_half,
+                review: (!review_raw.is_empty()).then_some(review_raw),
+            };
+
+            if let Some(m) = &mut self.lt.modal {
+                m.finish_busy = true;
+                m.finish_error = None;
+                m.finish_cap_total = None;
+            }
+            if let Some(worker) = &self.lt.worker {
+                worker.send(Task::FinishJourney {
+                    book_id,
+                    journey_id,
+                    request,
+                });
+            }
+            cx.notify();
+        }
+
         pub fn lt_submit_patch(&mut self, cx: &mut Context<Self>) {
             let chars = self.lt.inputs.edit_chars.read(cx).value.clone();
             let main = self.lt.inputs.edit_main.read(cx).value.clone();
             let extra = self.lt.inputs.edit_extra.read(cx).value.clone();
-            let Some((book_id, include_extras)) = self
-                .lt
-                .modal
-                .as_ref()
-                .map(|m| (m.book_id.clone(), m.edit_include_extras))
-            else {
-                return;
-            };
-            let Some(journey_id) = self
-                .lt
-                .store
-                .link(&book_id)
-                .and_then(|l| l.journey_id.clone())
+            let Some((book_id, journey_id, include_extras)) =
+                self.lt.modal.as_ref().and_then(|m| {
+                    let jid = if let Some(sj) = &m.standalone_journey {
+                        Some(sj.journey_id.clone())
+                    } else {
+                        self.lt
+                            .store
+                            .link(&m.book_id)
+                            .and_then(|l| l.journey_id.clone())
+                    }?;
+                    let bid = (!m.book_id.is_empty()).then(|| m.book_id.clone());
+                    Some((bid, jid, m.edit_include_extras))
+                })
             else {
                 return;
             };
@@ -1295,7 +1699,7 @@ mod imp {
             }
             if let Some(worker) = &self.lt.worker {
                 worker.send(Task::PatchJourney {
-                    book_id: Some(book_id),
+                    book_id,
                     journey_id,
                     patch,
                 });
@@ -1935,38 +2339,62 @@ mod imp {
                                 .child(format!("Started {}", j.started_on)),
                         );
 
+                    let mut right_actions = div().flex().items_center().gap(px(6.0));
+                    let j_finish = j.clone();
+                    let linked_for_finish = linked_entry
+                        .as_ref()
+                        .map(|(bid, path, _)| (bid.clone(), path.clone()));
+
                     if let Some((bid, path, btitle)) = linked_entry {
-                        footer = footer.child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap(px(8.0))
-                                .child(pill_badge(
-                                    format!("Linked · {btitle}"),
-                                    th.green,
-                                    th.green_ink,
-                                    th.dark,
-                                ))
-                                .child(
-                                    button(
-                                        ("lt-open-linked", ji),
-                                        "Manage",
-                                        None,
-                                        ButtonVariant::Secondary,
-                                        false,
-                                        th,
-                                    )
-                                    .h(th.sz(24.0))
-                                    .px(px(9.0))
-                                    .text_size(gpui::rems(11.0 / 16.0))
-                                    .on_click(cx.listener(
-                                        move |this, _, _, cx| {
-                                            this.lt_open_book(&bid, &path, None, cx);
-                                        },
-                                    )),
-                                ),
-                        );
+                        right_actions = right_actions
+                            .child(pill_badge(
+                                format!("Linked · {btitle}"),
+                                th.green,
+                                th.green_ink,
+                                th.dark,
+                            ))
+                            .child(
+                                button(
+                                    ("lt-open-linked", ji),
+                                    "Manage",
+                                    None,
+                                    ButtonVariant::Secondary,
+                                    false,
+                                    th,
+                                )
+                                .h(th.sz(24.0))
+                                .px(px(9.0))
+                                .text_size(gpui::rems(11.0 / 16.0))
+                                .on_click(cx.listener(
+                                    move |this, _, _, cx| {
+                                        this.lt_open_book(&bid, &path, None, cx);
+                                    },
+                                )),
+                            );
                     }
+
+                    right_actions = right_actions.child(
+                        button(
+                            ("lt-finish-open", ji),
+                            "Finish",
+                            Some(Icon::CheckCircle),
+                            ButtonVariant::Secondary,
+                            rate_limited,
+                            th,
+                        )
+                        .h(th.sz(24.0))
+                        .px(px(9.0))
+                        .text_size(gpui::rems(11.0 / 16.0))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.lt_open_finish_for_journey(
+                                j_finish.clone(),
+                                linked_for_finish.clone(),
+                                cx,
+                            );
+                        })),
+                    );
+
+                    footer = footer.child(right_actions);
 
                     row = row.child(footer);
                     j_card = j_card.child(row);
@@ -1990,13 +2418,24 @@ mod imp {
         let Some(m) = &app.lt.modal else {
             return div();
         };
-        let existing_link = app.lt.store.link(&m.book_id).cloned();
+        let existing_link = (!m.book_id.is_empty())
+            .then(|| app.lt.store.link(&m.book_id).cloned())
+            .flatten();
+        let is_standalone = m.standalone_journey.is_some();
         let has_link = existing_link
             .as_ref()
             .is_some_and(|l| l.journey_id.is_some() || !l.media_id.is_empty());
-        let has_active_journey = existing_link
-            .as_ref()
-            .is_some_and(|l| l.journey_id.is_some());
+        let has_active_journey = if let Some(sj) = &m.standalone_journey {
+            app.lt
+                .store
+                .journeys
+                .iter()
+                .any(|j| j.journey_id == sj.journey_id)
+        } else {
+            existing_link
+                .as_ref()
+                .is_some_and(|l| l.journey_id.is_some())
+        };
 
         // Modal Header with bespoke LastingTales icon
         let header = div()
@@ -2093,99 +2532,109 @@ mod imp {
             );
 
         // Mode switcher bar when connected
-        let tab_bar = app.lt.connected.then(|| {
-            let mut track = segmented_track(th);
-            if has_link {
-                track = track.child(
-                    segmented_item(
-                        "lt-tab-overview",
-                        "Journey & Progress",
-                        m.tab == ModalTab::Overview,
-                        th,
-                    )
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        if let Some(m) = &mut this.lt.modal {
-                            m.tab = ModalTab::Overview;
-                        }
-                        cx.notify();
-                    })),
-                );
-            }
-            if has_active_journey {
-                track = track.child(
-                    segmented_item(
-                        "lt-tab-counts",
-                        "Edit Counts",
-                        m.tab == ModalTab::EditCounts,
-                        th,
-                    )
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        let link = this
-                            .lt
-                            .modal
-                            .as_ref()
-                            .and_then(|m| this.lt.store.link(&m.book_id).cloned());
-                        this.lt_populate_edit_inputs(link.as_ref(), cx);
-                        if let Some(m) = &mut this.lt.modal {
-                            m.edit_include_extras = link
-                                .as_ref()
-                                .and_then(|l| l.include_extras)
-                                .unwrap_or(false);
-                            m.edit_error = None;
-                            m.edit_conflict_progress = None;
-                            m.tab = ModalTab::EditCounts;
-                        }
-                        cx.notify();
-                    })),
-                );
-            }
-            track = track
-                .child(
-                    segmented_item(
-                        "lt-tab-link",
-                        if has_link {
-                            "Change Link"
-                        } else {
-                            "Search & Link"
-                        },
-                        m.tab == ModalTab::Link,
-                        th,
-                    )
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        if let Some(m) = &mut this.lt.modal {
-                            m.tab = ModalTab::Link;
-                        }
-                        cx.notify();
-                    })),
-                )
-                .child(
-                    segmented_item(
-                        "lt-tab-suggest",
-                        "Suggest Title",
-                        m.tab == ModalTab::Suggest,
-                        th,
-                    )
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        if let Some(m) = &mut this.lt.modal {
-                            m.tab = ModalTab::Suggest;
-                            m.suggest_done = None;
-                            m.suggest_error = None;
-                        }
-                        cx.notify();
-                    })),
-                );
+        let tab_bar =
+            (app.lt.connected && !(is_standalone && m.finish_done.is_some())).then(|| {
+                let mut track = segmented_track(th);
+                if !is_standalone && has_link {
+                    track = track.child(
+                        segmented_item(
+                            "lt-tab-overview",
+                            "Journey",
+                            m.tab == ModalTab::Overview,
+                            th,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            if let Some(m) = &mut this.lt.modal {
+                                m.tab = ModalTab::Overview;
+                            }
+                            cx.notify();
+                        })),
+                    );
+                }
+                if has_active_journey || m.tab == ModalTab::Finish {
+                    track = track.child(
+                        segmented_item("lt-tab-finish", "Finish", m.tab == ModalTab::Finish, th)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                if this
+                                    .lt
+                                    .modal
+                                    .as_ref()
+                                    .is_some_and(|m| m.tab != ModalTab::Finish)
+                                {
+                                    this.lt_switch_to_finish_tab(cx);
+                                }
+                            })),
+                    );
+                }
+                if has_active_journey && m.finish_done.is_none() {
+                    track = track.child(
+                        segmented_item(
+                            "lt-tab-counts",
+                            "Edit Counts",
+                            m.tab == ModalTab::EditCounts,
+                            th,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            let ret = this.lt.modal.as_ref().map_or(ModalTab::Overview, |m| {
+                                if m.standalone_journey.is_some() || m.tab == ModalTab::Finish {
+                                    ModalTab::Finish
+                                } else {
+                                    ModalTab::Overview
+                                }
+                            });
+                            this.lt_switch_to_edit_counts_tab(ret, cx);
+                        })),
+                    );
+                }
+                if !is_standalone {
+                    track = track
+                        .child(
+                            segmented_item(
+                                "lt-tab-link",
+                                if has_link {
+                                    "Change Link"
+                                } else {
+                                    "Search & Link"
+                                },
+                                m.tab == ModalTab::Link,
+                                th,
+                            )
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                if let Some(m) = &mut this.lt.modal {
+                                    m.tab = ModalTab::Link;
+                                }
+                                cx.notify();
+                            })),
+                        )
+                        .child(
+                            segmented_item(
+                                "lt-tab-suggest",
+                                "Suggest Title",
+                                m.tab == ModalTab::Suggest,
+                                th,
+                            )
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                if let Some(m) = &mut this.lt.modal {
+                                    m.tab = ModalTab::Suggest;
+                                    m.suggest_done = None;
+                                    m.suggest_error = None;
+                                }
+                                cx.notify();
+                            })),
+                        );
+                }
 
-            div()
-                .px(px(20.0))
-                .py(px(10.0))
-                .bg(th.base)
-                .border_b_1()
-                .border_color(th.hairline)
-                .flex()
-                .items_center()
-                .justify_between()
-                .child(track)
-        });
+                div()
+                    .px(px(20.0))
+                    .py(px(10.0))
+                    .bg(th.base)
+                    .border_b_1()
+                    .border_color(th.hairline)
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(track)
+            });
 
         let body = if !app.lt.connected {
             render_not_connected_body(th, cx)
@@ -2216,6 +2665,9 @@ mod imp {
                 ModalTab::Overview => {
                     inner =
                         inner.child(render_overview_tab(app, m, existing_link.as_ref(), th, cx));
+                }
+                ModalTab::Finish => {
+                    inner = inner.child(render_finish_tab(app, m, existing_link.as_ref(), th, cx));
                 }
                 ModalTab::EditCounts => {
                     inner = inner.child(render_edit_counts_tab(
@@ -2508,21 +2960,44 @@ mod imp {
                         .justify_between()
                         .gap(px(8.0))
                         .child(
-                            button(
-                                "lt-post-progress-btn",
-                                if m.posting_progress {
-                                    "Posting…"
-                                } else {
-                                    "Post Progress"
-                                },
-                                Some(Icon::Check),
-                                ButtonVariant::Primary,
-                                m.posting_progress || rate_limited || over_limit,
-                                th,
-                            )
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.lt_submit_progress(cx);
-                            })),
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(8.0))
+                                .child(
+                                    button(
+                                        "lt-post-progress-btn",
+                                        if m.posting_progress {
+                                            "Posting…"
+                                        } else {
+                                            "Post Progress"
+                                        },
+                                        Some(Icon::Check),
+                                        ButtonVariant::Primary,
+                                        m.posting_progress || rate_limited || over_limit,
+                                        th,
+                                    )
+                                    .on_click(cx.listener(
+                                        |this, _, _, cx| {
+                                            this.lt_submit_progress(cx);
+                                        },
+                                    )),
+                                )
+                                .child(
+                                    button(
+                                        "lt-overview-finish-btn",
+                                        "Finish Journey…",
+                                        Some(Icon::CheckCircle),
+                                        ButtonVariant::Secondary,
+                                        rate_limited,
+                                        th,
+                                    )
+                                    .on_click(cx.listener(
+                                        |this, _, _, cx| {
+                                            this.lt_switch_to_finish_tab(cx);
+                                        },
+                                    )),
+                                ),
                         )
                         .child(if m.confirm_unlink {
                             div()
@@ -2602,8 +3077,24 @@ mod imp {
                             post_card.child(status_banner(msg, th.green, th.green_ink, th.dark));
                     }
                     Err(msg) => {
-                        post_card =
-                            post_card.child(status_banner(msg, th.yellow, th.yellow_ink, th.dark));
+                        if let Some(cap) = m.progress_cap_total {
+                            post_card = post_card.child(cap_recovery_banner(
+                                "lt-prog-cap",
+                                msg,
+                                cap,
+                                false,
+                                ModalTab::Overview,
+                                th,
+                                cx,
+                            ));
+                        } else {
+                            post_card = post_card.child(status_banner(
+                                msg,
+                                th.yellow,
+                                th.yellow_ink,
+                                th.dark,
+                            ));
+                        }
                     }
                 }
             }
@@ -2774,6 +3265,561 @@ mod imp {
         col
     }
 
+    fn render_finish_tab(
+        app: &YeduApp,
+        m: &BookModalState,
+        link: Option<&BookLink>,
+        th: &YeduTheme,
+        cx: &mut Context<YeduApp>,
+    ) -> Div {
+        let rate_limited = app.lt.store.is_rate_limited_now();
+        let is_standalone = m.standalone_journey.is_some();
+
+        // Celebratory finished state after 201
+        if let Some(done_msg) = &m.finish_done {
+            let mut done_card = card(th)
+                .p(px(26.0))
+                .flex()
+                .flex_col()
+                .items_center()
+                .gap(px(14.0))
+                .child(
+                    div()
+                        .w(th.sz(54.0))
+                        .h(th.sz(54.0))
+                        .rounded(px(16.0))
+                        .bg(with_alpha(th.green, if th.dark { 0.20 } else { 0.14 }))
+                        .border_1()
+                        .border_color(with_alpha(th.green, 0.38))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(icon(Icon::Confetti, 26.0, true, th.green_ink)),
+                )
+                .child(
+                    div()
+                        .text_size(th.sz(16.0))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(th.text)
+                        .child("Journey Finished!"),
+                )
+                .child(
+                    div()
+                        .max_w(px(460.0))
+                        .text_center()
+                        .text_size(gpui::rems(13.0 / 16.0))
+                        .text_color(th.subtext1)
+                        .child(done_msg.clone()),
+                );
+
+            if let Some(half) = m.finish_rating_half {
+                done_card = done_card.child(pill_badge(
+                    format!("★ {} / 5", format_half_stars(half)),
+                    th.yellow,
+                    th.yellow_ink,
+                    th.dark,
+                ));
+            }
+
+            let mut actions = div().pt(px(4.0)).flex().items_center().gap(px(8.0));
+            if !is_standalone {
+                actions = actions.child(
+                    button(
+                        "lt-finish-done-overview",
+                        "Back to Journey",
+                        None,
+                        ButtonVariant::Secondary,
+                        false,
+                        th,
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        if let Some(m) = &mut this.lt.modal {
+                            m.tab = ModalTab::Overview;
+                            m.finish_done = None;
+                        }
+                        cx.notify();
+                    })),
+                );
+            }
+            actions = actions.child(
+                button(
+                    "lt-finish-done-close",
+                    "Done",
+                    Some(Icon::Check),
+                    ButtonVariant::Primary,
+                    false,
+                    th,
+                )
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.active_modal = None;
+                    cx.notify();
+                })),
+            );
+            return done_card.child(actions);
+        }
+
+        let (title, media_type, current_prog, current_total) =
+            if let Some(sj) = &m.standalone_journey {
+                (sj.title.clone(), sj.media_type, sj.progress, sj.total)
+            } else if let Some(l) = link {
+                (
+                    l.title.clone(),
+                    l.media_type,
+                    l.last_posted_progress,
+                    l.cached_total,
+                )
+            } else {
+                return div();
+            };
+
+        let prog_str = app.lt.inputs.finish_progress.read(cx).value.clone();
+        let prog_trimmed = prog_str.trim();
+        let using_server_default =
+            prog_trimmed.is_empty() || prog_trimmed == m.finish_initial_progress.trim();
+        let cur_num = prog_trimmed.parse::<u32>().unwrap_or(0);
+
+        let comment_chars = app.lt.inputs.finish_comment.read(cx).value.chars().count();
+        let review_chars = app.lt.inputs.finish_review.read(cx).value.chars().count();
+        let comment_over = comment_chars > MAX_COMMENT_CHARS;
+        let review_over = review_chars > MAX_REVIEW_CHARS;
+
+        let summary_text = match (current_prog, current_total) {
+            (Some(p), Some(t)) => {
+                format!("Ch. {} / {}", fmt_int(u64::from(p)), fmt_int(u64::from(t)))
+            }
+            (Some(p), None) => format!("Ch. {}", fmt_int(u64::from(p))),
+            (None, Some(t)) => format!("0 / {}", fmt_int(u64::from(t))),
+            (None, None) => "No progress yet".to_owned(),
+        };
+
+        // Compact journey context header
+        let header_card = card(th)
+            .p(px(14.0))
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(px(10.0))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.0))
+                    .min_w_0()
+                    .child(
+                        div()
+                            .text_size(th.sz(14.5))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(th.text)
+                            .truncate()
+                            .child(title),
+                    )
+                    .child(pill_badge(
+                        media_type.label(),
+                        th.blue,
+                        th.blue_ink,
+                        th.dark,
+                    )),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.0))
+                    .child(
+                        div()
+                            .text_size(gpui::rems(12.0 / 16.0))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(th.subtext1)
+                            .child(summary_text),
+                    )
+                    .child(pill_badge("Date: Today", th.teal, th.teal_ink, th.dark)),
+            );
+
+        // Final chapter stepper + server-default indicator
+        let mut chapter_row = div()
+            .flex()
+            .items_center()
+            .gap(px(6.0))
+            .child(finish_step_btn(
+                "lt-fin-m10",
+                "−10",
+                cur_num.saturating_sub(10),
+                th,
+                cx,
+            ))
+            .child(finish_step_btn(
+                "lt-fin-m1",
+                "−1",
+                cur_num.saturating_sub(1),
+                th,
+                cx,
+            ))
+            .child(
+                div()
+                    .w(px(118.0))
+                    .child(app.lt.inputs.finish_progress.clone()),
+            )
+            .child(finish_step_btn(
+                "lt-fin-p1",
+                "+1",
+                cur_num.saturating_add(1).min(MAX_PROGRESS),
+                th,
+                cx,
+            ))
+            .child(finish_step_btn(
+                "lt-fin-p10",
+                "+10",
+                cur_num.saturating_add(10).min(MAX_PROGRESS),
+                th,
+                cx,
+            ));
+
+        if using_server_default {
+            chapter_row = chapter_row.child(pill_badge(
+                "Server default · never backwards",
+                th.green,
+                th.green_ink,
+                th.dark,
+            ));
+        } else {
+            let initial = m.finish_initial_progress.clone();
+            chapter_row = chapter_row.child(
+                button(
+                    "lt-fin-reset-default",
+                    "Use server default",
+                    None,
+                    ButtonVariant::Ghost,
+                    false,
+                    th,
+                )
+                .h(th.sz(28.0))
+                .px(px(10.0))
+                .text_size(gpui::rems(11.5 / 16.0))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.lt
+                        .inputs
+                        .finish_progress
+                        .update(cx, |i, _| i.set_value(initial.clone()));
+                    if let Some(m) = &mut this.lt.modal {
+                        m.finish_cap_total = None;
+                    }
+                    cx.notify();
+                })),
+            );
+        }
+
+        // Half-star rating selector (0.5 .. 5.0 in 0.5 steps)
+        let mut rating_track = div()
+            .flex()
+            .items_center()
+            .gap(px(4.0))
+            .p(px(4.0))
+            .rounded(px(9.0))
+            .bg(th.mantle)
+            .border_1()
+            .border_color(th.hairline);
+
+        for half in 1u8..=10 {
+            let is_filled = m.finish_rating_half.is_some_and(|sel| half <= sel);
+            let is_exact = m.finish_rating_half == Some(half);
+            let label = format_half_stars(half);
+            let hover_bg = with_alpha(th.yellow, if th.dark { 0.30 } else { 0.24 });
+            let bg = if is_exact {
+                with_alpha(th.yellow, if th.dark { 0.34 } else { 0.26 })
+            } else if is_filled {
+                with_alpha(th.yellow, if th.dark { 0.18 } else { 0.14 })
+            } else {
+                th.base
+            };
+            let border = if is_exact {
+                with_alpha(th.yellow, 0.70)
+            } else if is_filled {
+                with_alpha(th.yellow, 0.38)
+            } else {
+                th.hairline
+            };
+            let fg = if is_filled { th.yellow_ink } else { th.muted };
+            rating_track = rating_track.child(
+                div()
+                    .id(("lt-rating-step", usize::from(half)))
+                    .flex_1()
+                    .h(th.sz(28.0))
+                    .rounded(px(6.0))
+                    .bg(bg)
+                    .border_1()
+                    .border_color(border)
+                    .cursor(CursorStyle::PointingHand)
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .text_size(gpui::rems(11.5 / 16.0))
+                    .font_weight(if is_exact {
+                        FontWeight::BOLD
+                    } else if is_filled {
+                        FontWeight::SEMIBOLD
+                    } else {
+                        FontWeight::NORMAL
+                    })
+                    .text_color(fg)
+                    .hover(move |s| s.bg(hover_bg).text_color(th.yellow_ink))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if let Some(m) = &mut this.lt.modal {
+                            m.finish_rating_half = if m.finish_rating_half == Some(half) {
+                                None
+                            } else {
+                                Some(half)
+                            };
+                        }
+                        cx.notify();
+                    }))
+                    .child(label),
+            );
+        }
+
+        let rating_header_right = if let Some(half) = m.finish_rating_half {
+            div()
+                .flex()
+                .items_center()
+                .gap(px(6.0))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(4.0))
+                        .px(px(8.0))
+                        .py(px(2.0))
+                        .rounded(px(999.0))
+                        .bg(with_alpha(th.yellow, if th.dark { 0.22 } else { 0.16 }))
+                        .child(icon(Icon::Star, 12.0, true, th.yellow_ink))
+                        .child(
+                            div()
+                                .text_size(gpui::rems(11.5 / 16.0))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(th.yellow_ink)
+                                .child(format!("{} / 5", format_half_stars(half))),
+                        ),
+                )
+                .child(
+                    button(
+                        "lt-rating-clear",
+                        "Clear",
+                        None,
+                        ButtonVariant::Ghost,
+                        false,
+                        th,
+                    )
+                    .h(th.sz(22.0))
+                    .px(px(7.0))
+                    .text_size(gpui::rems(11.0 / 16.0))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        if let Some(m) = &mut this.lt.modal {
+                            m.finish_rating_half = None;
+                        }
+                        cx.notify();
+                    })),
+                )
+        } else {
+            div()
+                .text_size(gpui::rems(11.5 / 16.0))
+                .text_color(th.muted)
+                .child("Optional · click a star step")
+        };
+
+        let mut form_card = card(th)
+            .p(px(16.0))
+            .flex()
+            .flex_col()
+            .gap(px(14.0))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.0))
+                    .child(kicker("FINISH JOURNEY", th.muted))
+                    .child(
+                        div()
+                            .text_size(gpui::rems(12.0 / 16.0))
+                            .text_color(th.muted)
+                            .child("All fields are optional. Saved all-or-nothing under today's date in your time zone."),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(6.0))
+                    .child(
+                        div()
+                            .text_size(gpui::rems(12.0 / 16.0))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(th.subtext1)
+                            .child("Final chapter (optional)"),
+                    )
+                    .child(chapter_row),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(6.0))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                div()
+                                    .text_size(gpui::rems(12.0 / 16.0))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(th.subtext1)
+                                    .child("Rating (0.5 – 5 stars)"),
+                            )
+                            .child(rating_header_right),
+                    )
+                    .child(rating_track),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(6.0))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                div()
+                                    .text_size(gpui::rems(12.0 / 16.0))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(th.subtext1)
+                                    .child("Finished note (optional)"),
+                            )
+                            .child(
+                                div()
+                                    .text_size(gpui::rems(11.0 / 16.0))
+                                    .text_color(if comment_over { th.red_ink } else { th.muted })
+                                    .child(format!("{comment_chars} / {MAX_COMMENT_CHARS}")),
+                            ),
+                    )
+                    .child(app.lt.inputs.finish_comment.clone()),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(6.0))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                div()
+                                    .text_size(gpui::rems(12.0 / 16.0))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(th.subtext1)
+                                    .child("Review (optional)"),
+                            )
+                            .child(
+                                div()
+                                    .text_size(gpui::rems(11.0 / 16.0))
+                                    .text_color(if review_over { th.red_ink } else { th.muted })
+                                    .child(format!("{review_chars} / {MAX_REVIEW_CHARS}")),
+                            ),
+                    )
+                    .child(app.lt.inputs.finish_review.clone()),
+            );
+
+        if let Some(err) = &m.finish_error {
+            if let Some(cap) = m.finish_cap_total {
+                form_card = form_card.child(cap_recovery_banner(
+                    "lt-fin-cap",
+                    err,
+                    cap,
+                    true,
+                    ModalTab::Finish,
+                    th,
+                    cx,
+                ));
+            } else {
+                form_card = form_card.child(status_banner(err, th.yellow, th.yellow_ink, th.dark));
+            }
+        }
+
+        let journey_still_open = if let Some(sj) = &m.standalone_journey {
+            app.lt
+                .store
+                .journeys
+                .iter()
+                .any(|j| j.journey_id == sj.journey_id)
+        } else {
+            link.is_some_and(|l| l.journey_id.is_some())
+        };
+
+        let mut footer_btns = div().pt(px(2.0)).flex().items_center().gap(px(8.0)).child(
+            button(
+                "lt-submit-finish-btn",
+                if m.finish_busy {
+                    "Finishing…"
+                } else {
+                    "Finish Journey"
+                },
+                Some(Icon::CheckCircle),
+                ButtonVariant::Primary,
+                !journey_still_open || m.finish_busy || rate_limited || comment_over || review_over,
+                th,
+            )
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.lt_submit_finish(cx);
+            })),
+        );
+
+        if is_standalone {
+            footer_btns = footer_btns.child(
+                button(
+                    "lt-finish-cancel",
+                    "Cancel",
+                    None,
+                    ButtonVariant::Secondary,
+                    false,
+                    th,
+                )
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.active_modal = None;
+                    cx.notify();
+                })),
+            );
+        } else {
+            footer_btns = footer_btns.child(
+                button(
+                    "lt-finish-back",
+                    "Back",
+                    None,
+                    ButtonVariant::Secondary,
+                    false,
+                    th,
+                )
+                .on_click(cx.listener(|this, _, _, cx| {
+                    if let Some(m) = &mut this.lt.modal {
+                        m.tab = ModalTab::Overview;
+                    }
+                    cx.notify();
+                })),
+            );
+        }
+
+        form_card = form_card.child(footer_btns);
+
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(12.0))
+            .child(header_card)
+            .child(form_card)
+    }
+
     fn render_edit_counts_tab(
         app: &YeduApp,
         m: &BookModalState,
@@ -2781,7 +3827,10 @@ mod imp {
         th: &YeduTheme,
         cx: &mut Context<YeduApp>,
     ) -> Div {
-        let Some(link) = link else {
+        let Some(title) = link
+            .map(|l| l.title.clone())
+            .or_else(|| m.standalone_journey.as_ref().map(|j| j.title.clone()))
+        else {
             return div();
         };
         let rate_limited = app.lt.store.is_rate_limited_now();
@@ -2811,7 +3860,7 @@ mod imp {
                                     .text_size(gpui::rems(13.5 / 16.0))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(th.text)
-                                    .child(link.title.clone()),
+                                    .child(title),
                             )
                             .child(
                                 div()
@@ -2948,7 +3997,7 @@ mod imp {
                     )
                     .on_click(cx.listener(|this, _, _, cx| {
                         if let Some(m) = &mut this.lt.modal {
-                            m.tab = ModalTab::Overview;
+                            m.tab = m.edit_return_tab;
                         }
                         cx.notify();
                     })),
@@ -3818,6 +4867,183 @@ mod imp {
             .text_color(if active { th.mauve_ink } else { th.subtext1 })
             .hover(move |s| s.bg(hover_bg).text_color(hover_fg))
             .child(label.into())
+    }
+
+    fn finish_prefill_for_journey(j: &Journey) -> String {
+        match (j.progress, j.total) {
+            (Some(p), Some(t)) => p.max(t).to_string(),
+            (Some(p), None) => p.to_string(),
+            (None, Some(t)) => t.to_string(),
+            (None, None) => String::new(),
+        }
+    }
+
+    fn finish_prefill_for_link(link: Option<&BookLink>, journeys: &[Journey]) -> String {
+        let Some(link) = link else {
+            return String::new();
+        };
+        let live_journey = link
+            .journey_id
+            .as_deref()
+            .and_then(|jid| journeys.iter().find(|j| j.journey_id == jid));
+        let prog = live_journey
+            .and_then(|j| j.progress)
+            .or(link.last_posted_progress);
+        let count = link
+            .main_chapter_count
+            .or_else(|| live_journey.and_then(|j| j.total))
+            .or(link.cached_total);
+        match (prog, count) {
+            (Some(p), Some(c)) => p.max(c).to_string(),
+            (Some(p), None) => p.to_string(),
+            (None, Some(c)) => c.to_string(),
+            (None, None) => String::new(),
+        }
+    }
+
+    fn format_half_stars(half_stars: u8) -> String {
+        if half_stars.is_multiple_of(2) {
+            format!("{}", half_stars / 2)
+        } else {
+            format!("{}.5", half_stars / 2)
+        }
+    }
+
+    fn finish_step_btn(
+        id: &'static str,
+        label: &'static str,
+        target: u32,
+        th: &YeduTheme,
+        cx: &mut Context<YeduApp>,
+    ) -> gpui::Stateful<Div> {
+        button(id, label, None, ButtonVariant::Secondary, false, th)
+            .h(th.sz(30.0))
+            .px(px(10.0))
+            .text_size(gpui::rems(12.0 / 16.0))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.lt
+                    .inputs
+                    .finish_progress
+                    .update(cx, |i, _| i.set_value(target.to_string()));
+                if let Some(m) = &mut this.lt.modal {
+                    m.finish_cap_total = None;
+                }
+                cx.notify();
+            }))
+    }
+
+    fn cap_recovery_banner(
+        id_prefix: &'static str,
+        msg: &str,
+        cap_total: u32,
+        for_finish: bool,
+        return_tab: ModalTab,
+        th: &YeduTheme,
+        cx: &mut Context<YeduApp>,
+    ) -> Div {
+        let mut actions = div().flex().items_center().flex_wrap().gap(px(8.0)).child(
+            button(
+                (id_prefix, 1usize),
+                format!("Set to Ch. {cap_total}"),
+                None,
+                ButtonVariant::Secondary,
+                false,
+                th,
+            )
+            .h(th.sz(26.0))
+            .px(px(10.0))
+            .text_size(gpui::rems(11.5 / 16.0))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                if for_finish {
+                    this.lt
+                        .inputs
+                        .finish_progress
+                        .update(cx, |i, _| i.set_value(cap_total.to_string()));
+                    if let Some(m) = &mut this.lt.modal {
+                        m.finish_error = None;
+                        m.finish_cap_total = None;
+                    }
+                } else {
+                    this.lt
+                        .inputs
+                        .progress_num
+                        .update(cx, |i, _| i.set_value(cap_total.to_string()));
+                    if let Some(m) = &mut this.lt.modal {
+                        m.progress_feedback = None;
+                        m.progress_cap_total = None;
+                    }
+                }
+                cx.notify();
+            })),
+        );
+
+        if for_finish {
+            actions = actions.child(
+                button(
+                    (id_prefix, 2usize),
+                    "Use server default",
+                    None,
+                    ButtonVariant::Ghost,
+                    false,
+                    th,
+                )
+                .h(th.sz(26.0))
+                .px(px(10.0))
+                .text_size(gpui::rems(11.5 / 16.0))
+                .on_click(cx.listener(|this, _, _, cx| {
+                    let initial = this
+                        .lt
+                        .modal
+                        .as_ref()
+                        .map(|m| m.finish_initial_progress.clone())
+                        .unwrap_or_default();
+                    this.lt
+                        .inputs
+                        .finish_progress
+                        .update(cx, |i, _| i.set_value(initial));
+                    if let Some(m) = &mut this.lt.modal {
+                        m.finish_error = None;
+                        m.finish_cap_total = None;
+                    }
+                    cx.notify();
+                })),
+            );
+        }
+
+        actions = actions.child(
+            button(
+                (id_prefix, 3usize),
+                "Edit chapter counts…",
+                Some(Icon::Pencil),
+                ButtonVariant::Secondary,
+                false,
+                th,
+            )
+            .h(th.sz(26.0))
+            .px(px(10.0))
+            .text_size(gpui::rems(11.5 / 16.0))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.lt_switch_to_edit_counts_tab(return_tab, cx);
+            })),
+        );
+
+        div()
+            .px(px(12.0))
+            .py(px(10.0))
+            .rounded(px(9.0))
+            .bg(with_alpha(th.yellow, if th.dark { 0.14 } else { 0.10 }))
+            .border_1()
+            .border_color(with_alpha(th.yellow, if th.dark { 0.36 } else { 0.28 }))
+            .flex()
+            .flex_col()
+            .gap(px(8.0))
+            .child(
+                div()
+                    .text_size(gpui::rems(12.0 / 16.0))
+                    .text_color(th.yellow_ink)
+                    .child(msg.to_owned()),
+            )
+            .child(actions)
     }
 
     fn status_banner(msg: &str, tint: Hsla, ink: Hsla, dark: bool) -> Div {
