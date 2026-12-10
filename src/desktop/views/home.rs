@@ -491,7 +491,12 @@ fn render_today_card(
                                         .text_color(th.text)
                                         .child(format!("{mins}")),
                                 )
-                                .child(div().text_size(gpui::rems(11.0 / 16.0)).text_color(th.muted).child("min")),
+                                .child(
+                                    div()
+                                        .text_size(gpui::rems(11.0 / 16.0))
+                                        .text_color(th.muted)
+                                        .child("min"),
+                                ),
                         )),
                 )
                 .child(
@@ -908,7 +913,12 @@ fn render_activity_and_totals(app: &YeduApp, th: &YeduTheme, cx: &mut Context<Ye
             .flex()
             .flex_col()
             .gap(px(4.0))
-            .child(div().text_size(gpui::rems(11.5 / 16.0)).text_color(th.muted).child(label))
+            .child(
+                div()
+                    .text_size(gpui::rems(11.5 / 16.0))
+                    .text_color(th.muted)
+                    .child(label),
+            )
             .child(
                 div()
                     .text_size(gpui::rems(18.0 / 16.0))

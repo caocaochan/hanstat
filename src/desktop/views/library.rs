@@ -454,31 +454,27 @@ fn render_books_tab(
                 )),
         )
         .child(
-            div()
-                .flex()
-                .items_center()
-                .gap(px(8.0))
-                .child(
-                    button(
-                        "lib-cols-btn",
-                        "Columns",
-                        Some(Icon::Columns),
-                        if app.lib_columns_open {
-                            ButtonVariant::Primary
-                        } else {
-                            ButtonVariant::Secondary
-                        },
-                        false,
-                        th,
-                    )
-                    .h(px(28.0))
-                    .px(px(10.0))
-                    .text_size(gpui::rems(12.0 / 16.0))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.lib_columns_open = !this.lib_columns_open;
-                        cx.notify();
-                    })),
-                ),
+            div().flex().items_center().gap(px(8.0)).child(
+                button(
+                    "lib-cols-btn",
+                    "Columns",
+                    Some(Icon::Columns),
+                    if app.lib_columns_open {
+                        ButtonVariant::Primary
+                    } else {
+                        ButtonVariant::Secondary
+                    },
+                    false,
+                    th,
+                )
+                .h(px(28.0))
+                .px(px(10.0))
+                .text_size(gpui::rems(12.0 / 16.0))
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.lib_columns_open = !this.lib_columns_open;
+                    cx.notify();
+                })),
+            ),
         );
 
     let show_progress = app.store.columns.is_shown(HistCol::Progress);
@@ -828,9 +824,14 @@ fn render_books_tab(
                         .text_color(th.text)
                         .child("No books match this filter"),
                 )
-                .child(div().text_size(gpui::rems(13.0 / 16.0)).text_color(th.muted).child(
-                    "Clear the search or difficulty filter, switch language, or add books.",
-                )),
+                .child(
+                    div()
+                        .text_size(gpui::rems(13.0 / 16.0))
+                        .text_color(th.muted)
+                        .child(
+                            "Clear the search or difficulty filter, switch language, or add books.",
+                        ),
+                ),
         );
     }
 
@@ -1018,7 +1019,13 @@ fn render_books_tab(
             .w(px(88.0))
             .flex_shrink_0(),
         )
-        .child(div().w(px(192.0)).flex_shrink_0().text_right().child("ACTIONS"));
+        .child(
+            div()
+                .w(px(192.0))
+                .flex_shrink_0()
+                .text_right()
+                .child("ACTIONS"),
+        );
 
     let mut table = div().min_w_full().flex().flex_col().child(header_row);
     let limit = app.lib_books_limit.max(200);
@@ -1359,7 +1366,10 @@ fn render_books_tab(
                         .child(if yes {
                             pill_badge("Yes", th.green, th.green_ink, th.dark)
                         } else {
-                            div().text_size(gpui::rems(12.0 / 16.0)).text_color(th.muted).child("—")
+                            div()
+                                .text_size(gpui::rems(12.0 / 16.0))
+                                .text_color(th.muted)
+                                .child("—")
                         })
                         .into_any_element()
                 }
@@ -1722,7 +1732,12 @@ fn render_path_tab(
                         .text_color(col)
                         .child(val),
                 )
-                .child(div().text_size(gpui::rems(12.0 / 16.0)).text_color(th.muted).child(label))
+                .child(
+                    div()
+                        .text_size(gpui::rems(12.0 / 16.0))
+                        .text_color(th.muted)
+                        .child(label),
+                )
         };
         let stats_strip = if learn_mode {
             div()
@@ -3495,11 +3510,13 @@ fn render_reading_activity_stats(
             "TIME READ",
             fmt_duration(counted_period.read_secs),
             match unit {
-                ReadingUnit::Day => if tracker_settings.goal_listening {
-                    "including listening".to_owned()
-                } else {
-                    "listening left out".to_owned()
-                },
+                ReadingUnit::Day => {
+                    if tracker_settings.goal_listening {
+                        "including listening".to_owned()
+                    } else {
+                        "listening left out".to_owned()
+                    }
+                }
                 _ => format!(
                     "on {} {}",
                     fmt_int(active_days as u64),
@@ -3593,28 +3610,26 @@ fn render_reading_activity_stats(
                 th.green_ink,
                 th,
             )),
-            Some((s, _, _)) if unit == ReadingUnit::Day => {
-                match rs::goal_in(&summary.goals, *s) {
-                    Some(g) => kpi_row.child(kpi_tile(
-                        "DAILY GOAL",
-                        if met(*s) {
-                            "Met ✓".to_owned()
-                        } else {
-                            "Not met".to_owned()
-                        },
-                        goal_words(&g),
-                        if met(*s) { th.green_ink } else { th.muted },
-                        th,
-                    )),
-                    None => kpi_row.child(kpi_tile(
-                        "DAILY GOAL",
-                        "—".to_owned(),
-                        "no goal that day".to_owned(),
-                        th.muted,
-                        th,
-                    )),
-                }
-            }
+            Some((s, _, _)) if unit == ReadingUnit::Day => match rs::goal_in(&summary.goals, *s) {
+                Some(g) => kpi_row.child(kpi_tile(
+                    "DAILY GOAL",
+                    if met(*s) {
+                        "Met ✓".to_owned()
+                    } else {
+                        "Not met".to_owned()
+                    },
+                    goal_words(&g),
+                    if met(*s) { th.green_ink } else { th.muted },
+                    th,
+                )),
+                None => kpi_row.child(kpi_tile(
+                    "DAILY GOAL",
+                    "—".to_owned(),
+                    "no goal that day".to_owned(),
+                    th.muted,
+                    th,
+                )),
+            },
             Some((s, e, _)) => {
                 let upto = (*e).min(summary.today + 1);
                 let n = (*s..upto)
@@ -3732,7 +3747,10 @@ fn render_reading_activity_stats(
                             ))
                             .when(!rt_sub.is_empty(), |row| {
                                 row.child(
-                                    div().text_size(gpui::rems(12.0 / 16.0)).text_color(th.muted).child(rt_sub),
+                                    div()
+                                        .text_size(gpui::rems(12.0 / 16.0))
+                                        .text_color(th.muted)
+                                        .child(rt_sub),
                                 )
                             }),
                     )
@@ -3929,9 +3947,27 @@ fn render_reading_activity_stats(
                         .text_right()
                         .child(if korean { "SYLLABLES" } else { "CHARS" }),
                 )
-                .child(div().w(px(76.0)).flex_shrink_0().text_right().child("SPEED"))
-                .child(div().w(px(88.0)).flex_shrink_0().text_right().child("STARTED"))
-                .child(div().w(px(88.0)).flex_shrink_0().text_right().child("FINISHED"))
+                .child(
+                    div()
+                        .w(px(76.0))
+                        .flex_shrink_0()
+                        .text_right()
+                        .child("SPEED"),
+                )
+                .child(
+                    div()
+                        .w(px(88.0))
+                        .flex_shrink_0()
+                        .text_right()
+                        .child("STARTED"),
+                )
+                .child(
+                    div()
+                        .w(px(88.0))
+                        .flex_shrink_0()
+                        .text_right()
+                        .child("FINISHED"),
+                )
                 .child(div().w(px(58.0)).flex_shrink_0().text_right().child("READ")),
         );
         for (i, (id, br, counted, spd)) in reader_rows.iter().take(40).enumerate() {

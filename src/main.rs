@@ -44,9 +44,7 @@ mod views;
 mod vn;
 
 use crate::app::{Route, YeduApp};
-use crate::store::{
-    MIN_WINDOW_H, MIN_WINDOW_W, load_window_geometry, persist_window_bounds,
-};
+use crate::store::{MIN_WINDOW_H, MIN_WINDOW_W, load_window_geometry, persist_window_bounds};
 use gpui::{
     App, Application, Bounds, TitlebarOptions, WindowBounds, WindowDecorations, WindowOptions,
     point, prelude::*, px, size,

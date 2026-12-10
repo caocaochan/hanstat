@@ -6,8 +6,8 @@
 use crate::motion;
 use crate::theme::{YeduTheme, with_alpha};
 use gpui::{
-    AnimationExt, Bounds, CursorStyle, Div, FontWeight, MouseButton, ObjectFit,
-    PathBuilder, Pixels, RenderImage, Window, canvas, div, img, point, prelude::*, px,
+    AnimationExt, Bounds, CursorStyle, Div, FontWeight, MouseButton, ObjectFit, PathBuilder,
+    Pixels, RenderImage, Window, canvas, div, img, point, prelude::*, px,
 };
 use hanstat::settings::{MascotDesign, Settings};
 use image::{Frame, RgbaImage};

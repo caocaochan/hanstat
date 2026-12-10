@@ -643,7 +643,12 @@ fn render_full_overview(
                     .text_color(col)
                     .child(val),
             )
-            .child(div().text_size(gpui::rems(12.0 / 16.0)).text_color(th.muted).child(sub))
+            .child(
+                div()
+                    .text_size(gpui::rems(12.0 / 16.0))
+                    .text_color(th.muted)
+                    .child(sub),
+            )
     };
 
     // Real cumulative word coverage curve

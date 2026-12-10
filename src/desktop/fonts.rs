@@ -143,11 +143,7 @@ pub fn ensure_reader_font_loaded(
 }
 
 /// Ensure all currently configured fonts in `ReaderPrefs` are registered in GPUI.
-pub fn ensure_prefs_fonts_loaded(
-    prefs: &ReaderPrefs,
-    families: &mut [ReaderFontFamily],
-    cx: &App,
-) {
+pub fn ensure_prefs_fonts_loaded(prefs: &ReaderPrefs, families: &mut [ReaderFontFamily], cx: &App) {
     for name in [
         prefs.serif.as_deref(),
         prefs.sans.as_deref(),
@@ -538,7 +534,9 @@ fn families_of(files: Vec<PathBuf>) -> Vec<ReaderFontFamily> {
                 entry.local = names.local.filter(|l| l != &entry.name);
             }
             if entry.legacy_name.is_none() {
-                entry.legacy_name = names.legacy.filter(|l| !l.eq_ignore_ascii_case(&entry.name));
+                entry.legacy_name = names
+                    .legacy
+                    .filter(|l| !l.eq_ignore_ascii_case(&entry.name));
             }
             entry.chinese |= scripts.0;
             entry.hangul |= scripts.1;
@@ -823,12 +821,14 @@ mod tests {
         let fams = scan_disk_cjk_fonts();
         assert!(fams.iter().any(|f| f.name == FONT_LITERARY));
         assert!(fams.iter().all(|f| f.chinese || f.hangul));
-        assert!(fams.iter().all(|f| !f.name.eq_ignore_ascii_case("DejaVu Sans")));
+        assert!(
+            fams.iter()
+                .all(|f| !f.name.eq_ignore_ascii_case("DejaVu Sans"))
+        );
         assert!(fams.iter().all(|f| !f.name.eq_ignore_ascii_case("Ubuntu")));
         if Path::new("/usr/share/fonts/truetype/droid/DroidSansFallbackFull.ttf").exists() {
             assert!(
-                fams.iter()
-                    .any(|f| f.name.to_lowercase().contains("droid")),
+                fams.iter().any(|f| f.name.to_lowercase().contains("droid")),
                 "expected Droid Sans Fallback from /usr/share/fonts, got: {:?}",
                 fams.iter().map(|f| &f.name).collect::<Vec<_>>()
             );

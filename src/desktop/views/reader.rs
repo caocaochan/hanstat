@@ -1431,13 +1431,16 @@ fn render_stage(
                             .text_color(rth.text())
                             .child("End of Book"),
                     )
-                    .child(div().text_size(gpui::rems(11.5 / 16.0)).text_color(rth.subtle()).child(
-                        if book_already_read {
-                            "Marked finished in your reading history."
-                        } else {
-                            "Record completion and update your reading stats."
-                        },
-                    )),
+                    .child(
+                        div()
+                            .text_size(gpui::rems(11.5 / 16.0))
+                            .text_color(rth.subtle())
+                            .child(if book_already_read {
+                                "Marked finished in your reading history."
+                            } else {
+                                "Record completion and update your reading stats."
+                            }),
+                    ),
             )
             .child(
                 div()
@@ -4390,13 +4393,16 @@ fn render_aa_popover(
                             .items_center()
                             .justify_between()
                             .gap(px(6.0))
-                            .child(div().text_size(gpui::rems(12.0 / 16.0)).text_color(rth.text()).child(
-                                if vn.typewriter {
-                                    format!("Typewriter · {cps}/s")
-                                } else {
-                                    "Typewriter reveal".to_owned()
-                                },
-                            ))
+                            .child(
+                                div()
+                                    .text_size(gpui::rems(12.0 / 16.0))
+                                    .text_color(rth.text())
+                                    .child(if vn.typewriter {
+                                        format!("Typewriter · {cps}/s")
+                                    } else {
+                                        "Typewriter reveal".to_owned()
+                                    }),
+                            )
                             .child(
                                 div()
                                     .flex()
@@ -4730,52 +4736,48 @@ fn render_aa_popover(
                 ReaderFontSlot::Sans,
                 ReaderFontSlot::Kai,
             ];
-            let mut font_section = div()
-                .flex()
-                .flex_col()
-                .gap(px(7.0))
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .child(
-                            div()
-                                .text_size(gpui::rems(11.0 / 16.0))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(rth.muted())
-                                .child("FONTS"),
-                        )
-                        .child(
-                            r_track()
-                                .child(
-                                    r_seg("rfont-body-serif", "Serif", !app.reader_prefs.sans_default)
-                                        .px(px(8.0))
-                                        .h(px(22.0))
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            if this.reader_prefs.sans_default {
-                                                this.reader_prefs.sans_default = false;
-                                                this.save_reader_prefs();
-                                                this.reader_pages_cache_key.clear();
-                                                cx.notify();
-                                            }
-                                        })),
-                                )
-                                .child(
-                                    r_seg("rfont-body-sans", "Sans", app.reader_prefs.sans_default)
-                                        .px(px(8.0))
-                                        .h(px(22.0))
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            if !this.reader_prefs.sans_default {
-                                                this.reader_prefs.sans_default = true;
-                                                this.save_reader_prefs();
-                                                this.reader_pages_cache_key.clear();
-                                                cx.notify();
-                                            }
-                                        })),
-                                ),
-                        ),
-                );
+            let mut font_section = div().flex().flex_col().gap(px(7.0)).child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .text_size(gpui::rems(11.0 / 16.0))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(rth.muted())
+                            .child("FONTS"),
+                    )
+                    .child(
+                        r_track()
+                            .child(
+                                r_seg("rfont-body-serif", "Serif", !app.reader_prefs.sans_default)
+                                    .px(px(8.0))
+                                    .h(px(22.0))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        if this.reader_prefs.sans_default {
+                                            this.reader_prefs.sans_default = false;
+                                            this.save_reader_prefs();
+                                            this.reader_pages_cache_key.clear();
+                                            cx.notify();
+                                        }
+                                    })),
+                            )
+                            .child(
+                                r_seg("rfont-body-sans", "Sans", app.reader_prefs.sans_default)
+                                    .px(px(8.0))
+                                    .h(px(22.0))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        if !this.reader_prefs.sans_default {
+                                            this.reader_prefs.sans_default = true;
+                                            this.save_reader_prefs();
+                                            this.reader_pages_cache_key.clear();
+                                            cx.notify();
+                                        }
+                                    })),
+                            ),
+                    ),
+            );
 
             for slot in slots {
                 let is_open = app.reader_font_dropdown == Some(slot);
@@ -4946,10 +4948,7 @@ fn render_aa_popover(
                         menu = menu.child(
                             div()
                                 .id((
-                                    SharedString::from(format!(
-                                        "rfont-opt-{}",
-                                        slot.id_suffix()
-                                    )),
+                                    SharedString::from(format!("rfont-opt-{}", slot.id_suffix())),
                                     fi,
                                 ))
                                 .px(px(8.0))
@@ -4980,7 +4979,11 @@ fn render_aa_popover(
                                         } else {
                                             FontWeight::NORMAL
                                         })
-                                        .text_color(if selected { rth.accent() } else { rth.text() })
+                                        .text_color(if selected {
+                                            rth.accent()
+                                        } else {
+                                            rth.text()
+                                        })
                                         .child(fam_label),
                                 )
                                 .when(selected, |d| {
@@ -5114,23 +5117,26 @@ fn render_tts_popover(
                         .text_color(rth.muted())
                         .child("READ ALOUD"),
                 )
-                .child(div().text_size(gpui::rems(11.0 / 16.0)).text_color(rth.accent()).child(
-                    if src == crate::tts_engine::TtsSource::Local {
-                        if let Some(ref did) = app.tts.config.local_designed {
-                            app.tts
-                                .config
-                                .saved_local_voices
-                                .iter()
-                                .find(|v| &v.id == did)
-                                .map(|v| v.name.clone())
-                                .unwrap_or_else(|| "Custom voice".to_owned())
+                .child(
+                    div()
+                        .text_size(gpui::rems(11.0 / 16.0))
+                        .text_color(rth.accent())
+                        .child(if src == crate::tts_engine::TtsSource::Local {
+                            if let Some(ref did) = app.tts.config.local_designed {
+                                app.tts
+                                    .config
+                                    .saved_local_voices
+                                    .iter()
+                                    .find(|v| &v.id == did)
+                                    .map(|v| v.name.clone())
+                                    .unwrap_or_else(|| "Custom voice".to_owned())
+                            } else {
+                                format!("Qwen3 · {}", app.tts.config.local_speaker)
+                            }
                         } else {
-                            format!("Qwen3 · {}", app.tts.config.local_speaker)
-                        }
-                    } else {
-                        app.tts.config.active_azure_voice().to_owned()
-                    },
-                )),
+                            app.tts.config.active_azure_voice().to_owned()
+                        }),
+                ),
         )
         // Transport controls
         .child(
@@ -6994,12 +7000,15 @@ fn render_vn_backlog_drawer(
                                         .text_color(rth.text())
                                         .child("Backlog"),
                                 )
-                                .child(div().text_size(gpui::rems(11.5 / 16.0)).text_color(rth.muted()).child(
-                                    format!(
-                                        "{total_shown} {} · click any line to jump",
-                                        if total_shown == 1 { "line" } else { "lines" }
-                                    ),
-                                )),
+                                .child(
+                                    div()
+                                        .text_size(gpui::rems(11.5 / 16.0))
+                                        .text_color(rth.muted())
+                                        .child(format!(
+                                            "{total_shown} {} · click any line to jump",
+                                            if total_shown == 1 { "line" } else { "lines" }
+                                        )),
+                                ),
                         )
                         .child(
                             div()

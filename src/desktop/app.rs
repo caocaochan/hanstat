@@ -6295,24 +6295,21 @@ impl YeduApp {
                         .window_control_area(WindowControlArea::Drag),
                 )
         } else {
-            div()
-                .flex_1()
-                .h_full()
-                .child(
-                    div()
-                        .id("titlebar-drag")
-                        .size_full()
-                        .on_mouse_down(MouseButton::Left, |ev, window, _| {
-                            if ev.click_count == 2 {
-                                window.zoom_window();
-                            } else {
-                                window.start_window_move();
-                            }
-                        })
-                        .on_mouse_down(MouseButton::Right, |ev, window, _| {
-                            window.show_window_menu(ev.position);
-                        }),
-                )
+            div().flex_1().h_full().child(
+                div()
+                    .id("titlebar-drag")
+                    .size_full()
+                    .on_mouse_down(MouseButton::Left, |ev, window, _| {
+                        if ev.click_count == 2 {
+                            window.zoom_window();
+                        } else {
+                            window.start_window_move();
+                        }
+                    })
+                    .on_mouse_down(MouseButton::Right, |ev, window, _| {
+                        window.show_window_menu(ev.position);
+                    }),
+            )
         };
 
         // Right utility buttons (Theme toggle + Settings gear + Windows caption controls)
