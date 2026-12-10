@@ -16,8 +16,10 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.gestures.ScrollableDefaults
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -227,10 +229,18 @@ internal fun VocabularyScreen(
         val parsedBatchNames = remember(termInput) { parseBatchNamesInput(termInput) }
         val newBatchNames = remember(parsedBatchNames, activeNamesList) { parsedBatchNames.filterNot { it in activeNamesList } }
 
+        val vocabListState = rememberLazyListState()
+        val vocabJumpScroll = BuildConfig.EREADER_BUILD && LocalEInkSettings.current.paginatedLists
         LazyColumn(
-            modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(horizontal = 22.dp, vertical = 16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+            modifier = Modifier.fillMaxSize().einkPageJumpScroll(vocabListState, enabled = vocabJumpScroll),
+            state = vocabListState,
+            userScrollEnabled = !vocabJumpScroll,
+            flingBehavior = if (BuildConfig.EREADER_BUILD) EInkZeroFling else ScrollableDefaults.flingBehavior(),
+            contentPadding = PaddingValues(
+                horizontal = if (BuildConfig.EREADER_BUILD) 14.dp else 22.dp,
+                vertical = if (BuildConfig.EREADER_BUILD) 10.dp else 16.dp,
+            ),
+            verticalArrangement = Arrangement.spacedBy(if (BuildConfig.EREADER_BUILD) 6.dp else 12.dp),
         ) {
             when (tab) {
                 VocabularyTab.Known -> {

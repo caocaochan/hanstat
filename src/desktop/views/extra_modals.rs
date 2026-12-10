@@ -432,12 +432,20 @@ pub fn render_sync_modal(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduApp
     let tab = app.sync_tab;
     let body: Div = match tab {
         SyncTab::AndroidLan => {
-            let (pairing_uri, status_line, pin_str, fp_str) = if let Some(srv) = &app.lan_server {
+            let (pairing_uri, status_line, word_code, fp_str, ip_hint) = if let Some(srv) =
+                &app.lan_server
+            {
+                let hint = if srv.pairing_port == hanstat_reading_core::lan::DEFAULT_PAIRING_PORT {
+                    srv.ip.to_string()
+                } else {
+                    format!("{}:{}", srv.ip, srv.pairing_port)
+                };
                 (
                     srv.pairing_uri.clone(),
                     srv.status_text(),
-                    srv.pin.clone(),
+                    srv.word_code.clone(),
                     srv.cert_fingerprint.clone(),
+                    hint,
                 )
             } else {
                 let ip = first_lan_ipv4().unwrap_or_else(|| "127.0.0.1".to_owned());
@@ -446,14 +454,18 @@ pub fn render_sync_modal(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduApp
                     app.lan_error
                         .clone()
                         .unwrap_or_else(|| format!("Ready on {ip}")),
+                    String::new(),
                     "—".to_owned(),
-                    "—".to_owned(),
+                    ip,
                 )
             };
             let has_live_qr = app
                 .lan_server
                 .as_ref()
                 .is_some_and(|s| s.pairing.is_some() && !s.pairing_uri.is_empty());
+            let word_code_display = (!word_code.is_empty())
+                .then(|| hanstat_reading_core::lan::display_danmei_code(&word_code));
+            let word_code_copy = word_code.replace('-', " ");
             let qr_el = if has_live_qr {
                 render_qr_canvas(&pairing_uri, 224.0, th)
             } else {
@@ -476,12 +488,12 @@ pub fn render_sync_modal(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduApp
                         div()
                             .text_size(gpui::rems(12.0 / 16.0))
                             .text_color(th.subtext1)
-                            .child("Click Refresh QR to pair a device"),
+                            .child("Click Refresh to pair a device"),
                     )
                     .child(
                         button(
                             "lan-qr-restart",
-                            "New QR code",
+                            "New pairing code",
                             Some(Icon::ArrowClockwise),
                             ButtonVariant::Secondary,
                             false,
@@ -514,7 +526,7 @@ pub fn render_sync_modal(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduApp
                         d.child(
                             button(
                                 "lan-refresh-qr",
-                                "Refresh QR",
+                                "Refresh code",
                                 Some(Icon::ArrowClockwise),
                                 ButtonVariant::Secondary,
                                 false,
@@ -788,7 +800,7 @@ pub fn render_sync_modal(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduApp
                                 .flex()
                                 .flex_col()
                                 .gap(px(8.0))
-                                .child(kicker("SCAN WITH 夜读 FOR ANDROID", th.mauve_ink))
+                                .child(kicker("PAIR WITH 夜读 FOR ANDROID", th.mauve_ink))
                                 .child(
                                     div()
                                         .text_size(gpui::rems(1.0))
@@ -801,7 +813,72 @@ pub fn render_sync_modal(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduApp
                                         .text_size(gpui::rems(12.5 / 16.0))
                                         .line_height(th.sz(19.0))
                                         .text_color(th.subtext1)
-                                        .child("Syncs reading positions, reading time & streak sessions, bookmarks, looked-up words, and books directly over your LAN with zero cloud middleman."),
+                                        .child("Scan the QR code with a phone camera, or type the 3-word pairing code below on e-readers and devices without a camera."),
+                                )
+                                .when_some(
+                                    has_live_qr.then_some(word_code_display).flatten(),
+                                    |d, display| {
+                                        let copy_text = word_code_copy.clone();
+                                        d.child(
+                                            div()
+                                                .px(px(12.0))
+                                                .py(px(9.0))
+                                                .rounded(px(9.0))
+                                                .bg(th.mantle)
+                                                .border_1()
+                                                .border_color(with_alpha(
+                                                    th.mauve,
+                                                    if th.dark { 0.45 } else { 0.35 },
+                                                ))
+                                                .flex()
+                                                .items_center()
+                                                .justify_between()
+                                                .gap(px(10.0))
+                                                .child(
+                                                    div()
+                                                        .flex()
+                                                        .flex_col()
+                                                        .gap(px(2.0))
+                                                        .child(kicker(
+                                                            format!(
+                                                                "NO CAMERA? TYPE THIS CODE · {ip_hint}"
+                                                            ),
+                                                            th.muted,
+                                                        ))
+                                                        .child(
+                                                            div()
+                                                                .text_size(gpui::rems(15.5 / 16.0))
+                                                                .font_weight(FontWeight::SEMIBOLD)
+                                                                .text_color(th.text)
+                                                                .child(display),
+                                                        ),
+                                                )
+                                                .child(
+                                                    button(
+                                                        "lan-copy-words",
+                                                        "Copy",
+                                                        Some(Icon::Copy),
+                                                        ButtonVariant::Secondary,
+                                                        false,
+                                                        th,
+                                                    )
+                                                    .h(th.sz(26.0))
+                                                    .px(px(9.0))
+                                                    .text_size(gpui::rems(11.0 / 16.0))
+                                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                                        cx.write_to_clipboard(
+                                                            gpui::ClipboardItem::new_string(
+                                                                copy_text.clone(),
+                                                            ),
+                                                        );
+                                                        this.push_toast(
+                                                            "Copied 3-word pairing code",
+                                                            cx,
+                                                        );
+                                                    })),
+                                                ),
+                                        )
+                                    },
                                 )
                                 .child(
                                     div()
@@ -809,12 +886,6 @@ pub fn render_sync_modal(app: &YeduApp, th: &YeduTheme, cx: &mut Context<YeduApp
                                         .flex_wrap()
                                         .gap(px(6.0))
                                         .child(pill_badge(status_line, th.green, th.green_ink, th.dark))
-                                        .child(pill_badge(
-                                            format!("PIN: {pin_str}"),
-                                            th.mauve,
-                                            th.mauve_ink,
-                                            th.dark,
-                                        ))
                                         .child(pill_badge(
                                             format!("TLS: {}", &fp_str[..fp_str.len().min(12)]),
                                             th.blue,

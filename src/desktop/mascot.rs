@@ -4,16 +4,17 @@
 //! when clicked.
 
 use crate::motion;
-use crate::theme::{YeduTheme, with_alpha};
+use crate::theme::{YeduTheme, hex_a, with_alpha};
 use gpui::{
-    AnimationExt, Bounds, CursorStyle, Div, FontWeight, MouseButton, ObjectFit, PathBuilder,
-    Pixels, RenderImage, Window, canvas, div, img, point, prelude::*, px,
+    AnimationExt, Bounds, CursorStyle, Div, FontWeight, Hsla, MouseButton, ObjectFit, PathBuilder,
+    Pixels, RenderImage, Window, canvas, div, fill, img, point, prelude::*, px, size,
 };
 use hanstat::settings::{MascotDesign, Settings};
 use image::{Frame, RgbaImage};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -46,6 +47,8 @@ pub fn sprite_logical_size(settings: &Settings, scale_factor: f32) -> (f32, f32)
     ((FRAME_W * ps) as f32 / dpr, (FRAME_H * ps) as f32 / dpr)
 }
 
+/// Built-in goal-met speech text matching `assets/goal-met.opus`.
+pub const GOAL_MET_TEXT: &str = "宝贝！你好厉害哦！你完成今天的目标啦！";
 const GOAL_MET_OPUS: &[u8] = include_bytes!("../../assets/goal-met.opus");
 
 macro_rules! day_lines {
@@ -354,33 +357,192 @@ pub fn delete_custom_line(id: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// Decode and play an Ogg Opus clip asynchronously on a detached thread,
-/// cancelling any previously playing mascot voice clip first so lines never overlap.
-pub fn play_opus_bytes_bg(bytes: Vec<u8>) {
-    use std::sync::atomic::{AtomicBool, Ordering};
+/// Loudness samples per second for lip-sync (20 ms RMS windows, matching the legacy UI).
+const LEVELS: usize = 50;
+
+/// A mascot voice clip currently playing: exposes normalized real-time loudness
+/// (`0.0..=1.0`) for volume-driven mouth animation, plus cancellation and completion.
+#[derive(Default)]
+pub struct MascotVoice {
+    levels: Mutex<Option<(Instant, Vec<f32>)>>,
+    stop: Arc<AtomicBool>,
+    done: AtomicBool,
+}
+
+impl MascotVoice {
+    /// Current normalized loudness (`0.0..=1.0`), or `None` before playback
+    /// begins, once stopped, or once the clip has ended.
+    pub fn level(&self) -> Option<f32> {
+        if self.stop.load(Ordering::Relaxed) || self.done.load(Ordering::Relaxed) {
+            return None;
+        }
+        let l = self.levels.lock().ok()?;
+        let (start, levels) = l.as_ref()?;
+        let i = (start.elapsed().as_secs_f32() * LEVELS as f32) as usize;
+        levels.get(i).copied()
+    }
+
+    /// Stop playback immediately.
+    pub fn stop(&self) {
+        self.stop.store(true, Ordering::Relaxed);
+    }
+
+    /// Whether playback finished, was stopped, or failed to start.
+    pub fn done(&self) -> bool {
+        self.done.load(Ordering::Relaxed)
+    }
+}
+
+/// Compute normalized RMS loudness (`0.0..=1.0`) of `pcm` at [`LEVELS`] Hz.
+fn compute_levels(pcm: &[f32], rate: u32) -> Vec<f32> {
+    if pcm.is_empty() {
+        return Vec::new();
+    }
+    let n = (rate as usize / LEVELS).max(1);
+    let mut out: Vec<f32> = pcm
+        .chunks(n)
+        .map(|c| (c.iter().map(|x| x * x).sum::<f32>() / c.len() as f32).sqrt())
+        .collect();
+    let top = out.iter().copied().fold(0.0f32, f32::max);
+    if top > 0.0 {
+        out.iter_mut().for_each(|x| *x /= top);
+    }
+    out
+}
+
+/// Mouth row offset (`0` = closed, `1` = half open, `2` = wide open) for a voice loudness.
+fn mouth_for_level(level: f32) -> usize {
+    match level {
+        l if l < 0.2 => 0,
+        l if l < 0.5 => 1,
+        _ => 2,
+    }
+}
+
+/// Duration in seconds of a mono Ogg Opus clip, read from its last Ogg page's
+/// 48 kHz granule position minus `OpusHead` pre-skip (zero audio decoding).
+pub fn clip_secs(clip: &[u8]) -> f64 {
+    let find = |pat: &[u8], last: bool| {
+        let mut at = clip.windows(pat.len());
+        if last {
+            at.rposition(|w| w == pat)
+        } else {
+            at.position(|w| w == pat)
+        }
+    };
+    let end = find(b"OggS", true)
+        .and_then(|i| clip.get(i + 6..i + 14))
+        .map_or(0, |b| u64::from_le_bytes(b.try_into().unwrap()));
+    let skip = find(b"OpusHead", false)
+        .and_then(|i| clip.get(i + 10..i + 12))
+        .map_or(0, |b| u16::from_le_bytes(b.try_into().unwrap()));
+    end.saturating_sub(skip.into()) as f64 / 48_000.0
+}
+
+fn spawn_voice<F>(decode_fn: F) -> Arc<MascotVoice>
+where
+    F: FnOnce() -> Option<(Vec<f32>, u32)> + Send + 'static,
+{
     static ACTIVE_STOP: OnceLock<Mutex<Option<Arc<AtomicBool>>>> = OnceLock::new();
+    let voice = Arc::new(MascotVoice {
+        levels: Mutex::new(None),
+        stop: Arc::new(AtomicBool::new(false)),
+        done: AtomicBool::new(false),
+    });
     let slot = ACTIVE_STOP.get_or_init(|| Mutex::new(None));
-    let my_stop = Arc::new(AtomicBool::new(false));
     if let Ok(mut guard) = slot.lock() {
         if let Some(prev) = guard.take() {
             prev.store(true, Ordering::Relaxed);
         }
-        *guard = Some(my_stop.clone());
+        *guard = Some(voice.stop.clone());
     }
-    std::thread::spawn(move || {
-        if my_stop.load(Ordering::Relaxed) {
-            return;
-        }
-        if let Ok((samples, rate)) = hanstat::tts_core::opus::decode(bytes) {
-            if my_stop.load(Ordering::Relaxed) {
-                return;
+    if cfg!(test) {
+        return voice;
+    }
+    let v = voice.clone();
+    let spawned = std::thread::Builder::new()
+        .name("mascot-voice".into())
+        .spawn(move || {
+            if !v.stop.load(Ordering::Relaxed)
+                && let Some((samples, rate)) = decode_fn()
+                && !samples.is_empty()
+                && !v.stop.load(Ordering::Relaxed)
+            {
+                let lvls = compute_levels(&samples, rate);
+                let v_start = v.clone();
+                let _ = crate::tts_engine::play_f32_samples_with_start(
+                    &samples,
+                    rate,
+                    &v.stop,
+                    move || {
+                        if let Ok(mut g) = v_start.levels.lock() {
+                            *g = Some((Instant::now(), lvls));
+                        }
+                    },
+                );
             }
-            let _ = crate::tts_engine::play_f32_samples_cancellable(&samples, rate, &my_stop);
-        }
-    });
+            v.done.store(true, Ordering::Relaxed);
+        });
+    if spawned.is_err() {
+        voice.done.store(true, Ordering::Relaxed);
+    }
+    voice
 }
 
-/// Play the bundled goal-met celebratory chime (`assets/goal-met.opus`).
+/// Decode and play an Ogg Opus clip asynchronously on a detached thread,
+/// cancelling any previously playing mascot voice clip first, and returning
+/// a [`MascotVoice`] handle for real-time volume-driven lip-sync.
+pub fn play_opus_bytes_voice(bytes: Vec<u8>) -> Arc<MascotVoice> {
+    spawn_voice(move || hanstat::tts_core::opus::decode(bytes).ok())
+}
+
+/// Decode and play an Ogg Opus clip from disk asynchronously, returning a
+/// [`MascotVoice`] handle for real-time volume-driven lip-sync.
+pub fn play_opus_file_voice(path: PathBuf) -> Arc<MascotVoice> {
+    spawn_voice(move || {
+        let bytes = std::fs::read(path).ok()?;
+        hanstat::tts_core::opus::decode(bytes).ok()
+    })
+}
+
+/// Decode and play an Ogg Opus clip asynchronously on a detached thread,
+/// cancelling any previously playing mascot voice clip first so lines never overlap.
+pub fn play_opus_bytes_bg(bytes: Vec<u8>) {
+    let _ = play_opus_bytes_voice(bytes);
+}
+
+/// Resolve the goal-met message and play its voice clip (custom `goal-sound.opus`
+/// if made for the current settings, otherwise built-in `assets/goal-met.opus`),
+/// returning `(spoken_text, duration_secs, voice)`.
+pub fn play_goal_met_voice(
+    goal_sound_voice: Option<&str>,
+    goal_sound_text: &str,
+    goal_sound_made: &str,
+    play_sound: bool,
+) -> (String, f64, Option<Arc<MascotVoice>>) {
+    let trimmed = goal_sound_text.trim();
+    let custom_text = if trimmed.is_empty() {
+        GOAL_MET_TEXT
+    } else {
+        trimmed
+    };
+    let custom_key = goal_sound_voice.map(|v| format!("{v}\n{custom_text}"));
+    let use_made = custom_key.as_deref() == Some(goal_sound_made) && !goal_sound_made.is_empty();
+    let custom_path = hanstat::models::app_dir().join("goal-sound.opus");
+
+    if use_made && let Ok(bytes) = hanstat::saver::read(&custom_path) {
+        let secs = clip_secs(&bytes).clamp(1.5, 8.0);
+        let voice = play_sound.then(|| play_opus_bytes_voice(bytes));
+        return (custom_text.to_owned(), secs, voice);
+    }
+
+    let secs = clip_secs(GOAL_MET_OPUS).clamp(2.5, 6.0);
+    let voice = play_sound.then(|| play_opus_bytes_voice(GOAL_MET_OPUS.to_vec()));
+    (GOAL_MET_TEXT.to_owned(), secs, voice)
+}
+
+/// Play the bundled goal-met celebratory clip (`assets/goal-met.opus`).
+#[allow(dead_code)]
 pub fn play_goal_met_chime() {
     play_opus_bytes_bg(GOAL_MET_OPUS.to_vec());
 }
@@ -490,47 +652,293 @@ pub fn preview_image(design: MascotDesign, night: bool) -> Option<Arc<RenderImag
     Some(render_img)
 }
 
+/// Sprite sheet row bases (each row has `FRAMES` = 12 frames of 70×78).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Row {
+    Idle = 0,
+    Blink = 1,
+    /// Three mouths (rows 2, 3, 4), closed to wide open.
+    Talk = 2,
+    /// Three mouths (rows 5, 6, 7), arms up.
+    Cheer = 5,
+    Flute = 8,
+}
+
+/// Idle cycle: sway once at 5 FPS, then stand and blink twice (0.16 s each).
+const CYCLE: f64 = 8.0;
+const SWAY_FPS: f64 = 5.0;
+const BLINKS: [f64; 2] = [4.2, 6.7];
+const BLINK: f64 = 0.16;
+/// Faster animation base while speaking, cheering, or playing the flute.
+const FAST_FPS: f64 = 10.0;
+/// After 2 quiet minutes, play the flute / meditate for 7 seconds.
+const FLUTE_AFTER: f64 = 120.0;
+const FLUTE_FOR: f64 = 7.0;
+/// Bubble stays visible briefly after the voice ends (with mouth closed).
+const LINGER: f64 = 1.4;
+/// Day/night and design transition hop duration, plus firefly rise duration.
+const TURN: f64 = 0.4;
+const RISE: f64 = 1.6;
+/// Firefly motion rate.
+const FLY_FPS: f64 = 8.0;
+
+/// Idle pose `t` seconds into quiet time: `(row, frame, seconds_until_next_change)`.
+fn idle_at(t: f64) -> (Row, usize, f64) {
+    let t = t.rem_euclid(CYCLE);
+    let sway = FRAMES as f64 / SWAY_FPS;
+    if t < sway {
+        let f = (t * SWAY_FPS) as usize;
+        let next = (f + 1) as f64 / SWAY_FPS;
+        return (Row::Idle, f.min(FRAMES - 1), next - t);
+    }
+    for b in BLINKS {
+        if t < b {
+            return (Row::Idle, 0, b - t);
+        }
+        if t < b + BLINK {
+            return (Row::Blink, 0, b + BLINK - t);
+        }
+    }
+    (Row::Idle, 0, CYCLE - t)
+}
+
+fn is_female(design: MascotDesign) -> bool {
+    matches!(
+        design,
+        MascotDesign::Design2 | MascotDesign::Design6 | MascotDesign::Design7
+    )
+}
+
+fn is_wanglin(design: MascotDesign) -> bool {
+    matches!(
+        design,
+        MascotDesign::Design8
+            | MascotDesign::Design9
+            | MascotDesign::Design10
+            | MascotDesign::Design11
+    )
+}
+
+fn bundled_line(design: MascotDesign, i: usize) -> (&'static str, &'static [u8]) {
+    let (day, night) = if is_female(design) {
+        (FEMALE_DAY, FEMALE_NIGHT)
+    } else {
+        (MALE_DAY, MALE_NIGHT)
+    };
+    let exclusive: &[(&str, &[u8])] = if is_wanglin(design) {
+        WANGLIN_LINES
+    } else {
+        &[]
+    };
+    day.iter()
+        .chain(night)
+        .chain(exclusive)
+        .nth(i)
+        .copied()
+        .unwrap_or(day[0])
+}
+
+struct Speech {
+    id: u64,
+    text: String,
+    since: Instant,
+    /// Upper bound on when the voice ends; pulled forward as soon as `voice.done()` is true.
+    until: Instant,
+    voice: Option<Arc<MascotVoice>>,
+    /// Today's reading goal met: arms up, hopping repeatedly.
+    cheer: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct RenderKey {
+    row: usize,
+    frame: usize,
+    up: i32,
+    speech_id: u64,
+    particle_tick: u64,
+    night: bool,
+    design: u8,
+}
+
 pub struct MascotState {
     loaded_key: Option<(MascotDesign, bool, u32)>,
     sheet: Option<RgbaImage>,
     idle_frames: Vec<Arc<RenderImage>>,
     blink_frames: Option<Vec<Arc<RenderImage>>>,
-    talk_frames: Option<Vec<Arc<RenderImage>>>,
-    cheer_frames: Option<Vec<Arc<RenderImage>>>,
+    talk_rows: Option<[Vec<Arc<RenderImage>>; 3]>,
+    cheer_rows: Option<[Vec<Arc<RenderImage>>; 3]>,
     flute_frames: Option<Vec<Arc<RenderImage>>>,
+    row: usize,
     pub frame: usize,
-    tick_count: usize,
-    pub bubble: Option<(String, Instant)>,
-    pub cheer_until: Option<Instant>,
-    line_cursor: usize,
+    up: i32,
+    flies_amount: f32,
+    epoch: Instant,
+    anim_time: f64,
+    quiet_since: Instant,
+    quiet_secs: f64,
+    speech: Option<Speech>,
+    speech_elapsed: f64,
+    next_speech_id: u64,
+    design_seen: Option<MascotDesign>,
+    night_active: Option<bool>,
+    turned: Option<Instant>,
+    dragging: bool,
+    bags: [Vec<usize>; 3],
+    last_line: Option<usize>,
+    custom_bag: Vec<String>,
+    custom_bag_for: Option<MascotDesign>,
+    last_custom: Option<String>,
+    seed: u64,
+    last_render_key: Option<RenderKey>,
 }
 
 impl MascotState {
     pub fn new() -> Self {
+        let now = Instant::now();
         Self {
             loaded_key: None,
             sheet: None,
             idle_frames: Vec::new(),
             blink_frames: None,
-            talk_frames: None,
-            cheer_frames: None,
+            talk_rows: None,
+            cheer_rows: None,
             flute_frames: None,
+            row: Row::Idle as usize,
             frame: 0,
-            tick_count: 0,
-            bubble: None,
-            cheer_until: None,
-            line_cursor: 0,
+            up: 0,
+            flies_amount: 0.0,
+            epoch: now,
+            anim_time: 0.0,
+            quiet_since: now,
+            quiet_secs: 0.0,
+            speech: None,
+            speech_elapsed: 0.0,
+            next_speech_id: 1,
+            design_seen: None,
+            night_active: None,
+            turned: None,
+            dragging: false,
+            bags: [Vec::new(), Vec::new(), Vec::new()],
+            last_line: None,
+            custom_bag: Vec::new(),
+            custom_bag_for: None,
+            last_custom: None,
+            seed: 0,
+            last_render_key: None,
         }
+    }
+
+    pub fn is_cheering(&self) -> bool {
+        self.speech.as_ref().is_some_and(|s| s.cheer)
+    }
+
+    pub fn set_dragging(&mut self, dragging: bool) {
+        if dragging && !self.dragging {
+            self.quiet_since = Instant::now();
+        }
+        self.dragging = dragging;
+    }
+
+    /// Stop non-cheer speech when the mascot is hidden (e.g., entering Reader with mascot off).
+    pub fn hush(&mut self) {
+        if let Some(s) = &self.speech
+            && !s.cheer
+        {
+            if let Some(v) = &s.voice {
+                v.stop();
+            }
+            self.speech = None;
+            self.last_render_key = None;
+        }
+    }
+
+    fn random(&mut self) -> u64 {
+        if self.seed == 0 {
+            use std::hash::{BuildHasher, Hasher};
+            let s = std::collections::hash_map::RandomState::new();
+            self.seed = s.build_hasher().finish() | 1;
+        }
+        self.seed ^= self.seed << 13;
+        self.seed ^= self.seed >> 7;
+        self.seed ^= self.seed << 17;
+        self.seed
+    }
+
+    /// Non-repeating randomized bag per line category (day / night / Wang Lin).
+    fn next_line_for(&mut self, design: MascotDesign, night: bool) -> usize {
+        let own = if is_wanglin(design) && (self.random() >> 33).is_multiple_of(3) {
+            2
+        } else if night && (self.random() >> 33).is_multiple_of(2) {
+            1
+        } else {
+            0
+        };
+        if self.bags[own].is_empty() {
+            let day = MALE_DAY.len();
+            let night_end = day + MALE_NIGHT.len();
+            let mut bag: Vec<usize> = match own {
+                1 => (day..night_end).collect(),
+                2 => (night_end..night_end + WANGLIN_LINES.len()).collect(),
+                _ => (0..day).collect(),
+            };
+            for i in (1..bag.len()).rev() {
+                let j = (self.random() % (i as u64 + 1)) as usize;
+                bag.swap(i, j);
+            }
+            if bag.len() > 1 && bag.last() == self.last_line.as_ref() {
+                let n = bag.len();
+                bag.swap(0, n - 1);
+            }
+            self.bags[own] = bag;
+        }
+        let i = self.bags[own].pop().unwrap_or(0);
+        self.last_line = Some(i);
+        i
+    }
+
+    fn next_custom_for<'a>(
+        &mut self,
+        design: MascotDesign,
+        custom_lines: &'a [CustomMascotLine],
+    ) -> Option<&'a CustomMascotLine> {
+        let mine: Vec<&CustomMascotLine> = custom_lines
+            .iter()
+            .filter(|cl| cl.mascots.is_empty() || cl.mascots.contains(&design))
+            .collect();
+        if mine.is_empty() || (self.random() >> 33).is_multiple_of(2) {
+            return None;
+        }
+        // Drop any stale ids removed since the bag was built.
+        self.custom_bag
+            .retain(|id| mine.iter().any(|cl| cl.id == *id));
+        if self.custom_bag_for != Some(design) || self.custom_bag.is_empty() {
+            let mut bag: Vec<String> = mine.iter().map(|cl| cl.id.clone()).collect();
+            for i in (1..bag.len()).rev() {
+                let j = (self.random() % (i as u64 + 1)) as usize;
+                bag.swap(i, j);
+            }
+            if bag.len() > 1 && bag.last() == self.last_custom.as_ref() {
+                let n = bag.len();
+                bag.swap(0, n - 1);
+            }
+            self.custom_bag = bag;
+            self.custom_bag_for = Some(design);
+        }
+        let id = self.custom_bag.pop()?;
+        self.last_custom = Some(id.clone());
+        mine.into_iter().find(|cl| cl.id == id)
     }
 
     fn clear_frames(&mut self, window: &mut Window) {
         self.sheet = None;
+        let talk_iter = self.talk_rows.take().into_iter().flatten().flatten();
+        let cheer_iter = self.cheer_rows.take().into_iter().flatten().flatten();
         for img in self
             .idle_frames
             .drain(..)
             .chain(self.blink_frames.take().into_iter().flatten())
-            .chain(self.talk_frames.take().into_iter().flatten())
-            .chain(self.cheer_frames.take().into_iter().flatten())
+            .chain(talk_iter)
+            .chain(cheer_iter)
             .chain(self.flute_frames.take().into_iter().flatten())
         {
             let _ = window.drop_image(img);
@@ -539,7 +947,7 @@ impl MascotState {
 
     pub fn ensure_loaded(&mut self, settings: &Settings, window: &mut Window) -> bool {
         let phys_scale = physical_scale(settings, window.scale_factor());
-        let night = is_night_now(settings);
+        let night = self.night_active.unwrap_or_else(|| is_night_now(settings));
         let key = (settings.mascot_design, night, phys_scale);
         if self.loaded_key == Some(key) {
             return night;
@@ -553,176 +961,331 @@ impl MascotState {
         let sheet = decoded.to_rgba8();
         // Lazy row decoding: slice only Row 0 (Idle, 12 frames) upfront so first-frame
         // mascot setup is ~9x faster; Rows 1..=8 are sliced on first animation use.
-        self.idle_frames = slice_row(&sheet, 0, phys_scale);
+        self.idle_frames = slice_row(&sheet, Row::Idle as u32, phys_scale);
         self.sheet = Some(sheet);
         night
     }
 
     fn maybe_drop_sheet(&mut self) {
         if self.blink_frames.is_some()
-            && self.talk_frames.is_some()
-            && self.cheer_frames.is_some()
+            && self.talk_rows.is_some()
+            && self.cheer_rows.is_some()
             && self.flute_frames.is_some()
         {
             self.sheet = None;
         }
     }
 
-    pub fn tick(&mut self) {
-        self.frame = (self.frame + 1) % (FRAMES * 3);
-        self.tick_count = self.tick_count.wrapping_add(1);
+    /// Advance animation state to `now`, returning `(visual_changed, next_wait)`.
+    pub fn advance(&mut self, settings: &Settings) -> (bool, Duration) {
         let now = Instant::now();
-        if let Some((_, until)) = &self.bubble
-            && now >= *until
-        {
-            self.bubble = None;
-        }
-        if let Some(until) = self.cheer_until
-            && now >= until
-        {
-            self.cheer_until = None;
-        }
+        let dark = is_night_now(settings);
+        self.advance_at(now, settings.mascot_design, dark)
     }
 
-    pub fn trigger_cheer(&mut self, text: String) {
-        let until = Instant::now() + Duration::from_secs(6);
-        self.cheer_until = Some(until);
-        self.bubble = Some((text, until));
+    fn advance_at(&mut self, now: Instant, design: MascotDesign, dark: bool) -> (bool, Duration) {
+        // 1. Speech completion & post-voice bubble linger.
+        if let Some(s) = &mut self.speech {
+            if s.voice.as_ref().is_some_and(|v| v.done()) {
+                if now < s.until {
+                    s.until = now;
+                }
+                s.voice = None;
+            }
+            if now > s.until + Duration::from_secs_f64(LINGER) {
+                self.speech = None;
+                self.quiet_since = now;
+            }
+        }
+
+        // 2. Design switch triggers a crisp hop (`TURN`).
+        if let Some(prev) = self.design_seen
+            && prev != design
+        {
+            self.turned = Some(now);
+            self.quiet_since = now;
+        }
+        self.design_seen = Some(design);
+
+        // 3. Day/night switch never interrupts speech or dragging; flips mid-hop.
+        let night = match self.night_active {
+            None => dark,
+            Some(n) if n == dark || self.speech.is_some() || self.dragging => n,
+            Some(n) => {
+                let since = match self.turned {
+                    Some(t) if now.saturating_duration_since(t).as_secs_f64() < TURN => t,
+                    _ => {
+                        self.turned = Some(now);
+                        now
+                    }
+                };
+                if now.saturating_duration_since(since).as_secs_f64() < TURN / 2.0 {
+                    n
+                } else {
+                    dark
+                }
+            }
+        };
+        self.night_active = Some(night);
+
+        // 4. Evaluate current pose (row, frame, hop height) and ideal wait.
+        let quiet = now
+            .saturating_duration_since(self.quiet_since)
+            .as_secs_f64();
+        let fast = 1.0 / FAST_FPS;
+        let mut up = 0i32;
+        let mut speech_elapsed = 0.0_f64;
+        let mut speech_id = 0u64;
+        let mut cheering = false;
+
+        let (row, frame, mut wait) = if let Some(s) = &self.speech {
+            let t = now.saturating_duration_since(s.since).as_secs_f64();
+            speech_elapsed = t;
+            speech_id = s.id;
+            cheering = s.cheer;
+            let m = s
+                .voice
+                .as_ref()
+                .and_then(|v| v.level())
+                .map_or(0, mouth_for_level);
+            let row = if s.cheer {
+                Row::Cheer as usize + m
+            } else {
+                Row::Talk as usize + m
+            };
+            let frame = (t * FAST_FPS * 0.8) as usize % FRAMES;
+            let (hops, high) = if s.cheer { (5.0, 4.0) } else { (1.0, 3.0) };
+            let h = t / 0.8;
+            let wait = if h < hops {
+                up = ((h.fract() * std::f64::consts::PI).sin() * high).round() as i32;
+                0.033
+            } else {
+                // Poll volume levels at ~25 FPS so syllables open/close the mouth cleanly.
+                fast * 0.4
+            };
+            (row, frame, wait)
+        } else if quiet > FLUTE_AFTER {
+            if quiet > FLUTE_AFTER + FLUTE_FOR {
+                self.quiet_since = now;
+                let (r, f, w) = idle_at(0.0);
+                (r as usize, f, w)
+            } else {
+                (
+                    Row::Flute as usize,
+                    (quiet * FAST_FPS * 0.8) as usize % FRAMES,
+                    fast,
+                )
+            }
+        } else {
+            let (r, f, w) = idle_at(quiet);
+            (
+                r as usize,
+                f,
+                w.min((FLUTE_AFTER - quiet).max(0.02)).max(0.02),
+            )
+        };
+
+        // 5. Turn hop & night firefly fade-in.
+        let turned_secs = self.turned.map_or(f64::INFINITY, |t| {
+            now.saturating_duration_since(t).as_secs_f64()
+        });
+        if turned_secs < TURN {
+            if self.speech.is_none() {
+                up = ((turned_secs / TURN * std::f64::consts::PI).sin() * 4.0).round() as i32;
+            }
+            wait = wait.min(0.03);
+        }
+        let flies = if night {
+            ((turned_secs - TURN / 2.0) / RISE).clamp(0.0, 1.0) as f32
+        } else {
+            0.0
+        };
+        if night {
+            wait = wait.min(1.0 / FLY_FPS);
+        }
+
+        let anim_time = now.saturating_duration_since(self.epoch).as_secs_f64();
+        let particle_tick = if night {
+            (anim_time * FLY_FPS) as u64
+        } else if row == Row::Flute as usize || cheering {
+            (anim_time * FAST_FPS) as u64
+        } else {
+            0
+        };
+
+        self.row = row;
+        self.frame = frame;
+        self.up = up;
+        self.flies_amount = flies;
+        self.anim_time = anim_time;
+        self.quiet_secs = quiet;
+        self.speech_elapsed = speech_elapsed;
+
+        let key = RenderKey {
+            row,
+            frame,
+            up,
+            speech_id,
+            particle_tick,
+            night,
+            design: design as u8,
+        };
+        let dirty = self.last_render_key != Some(key);
+        self.last_render_key = Some(key);
+
+        // Cap sleep at 80 ms so clicks/settings changes respond promptly even while resting
+        // (zero GPUI repaints happen when `dirty == false`).
+        let sleep = Duration::from_secs_f64(wait.clamp(0.02, 0.08));
+        (dirty, sleep)
+    }
+
+    pub fn trigger_cheer(
+        &mut self,
+        text: String,
+        secs: f64,
+        voice: Option<Arc<MascotVoice>>,
+        settings: &Settings,
+    ) {
+        if let Some(prev) = self.speech.take()
+            && let Some(v) = prev.voice
+        {
+            v.stop();
+        }
+        let now = Instant::now();
+        let id = self.next_speech_id;
+        self.next_speech_id = self.next_speech_id.wrapping_add(1).max(1);
+        self.speech = Some(Speech {
+            id,
+            text,
+            since: now,
+            until: now + Duration::from_secs_f64(secs.max(1.5) + 0.6),
+            voice,
+            cheer: true,
+        });
+        self.quiet_since = now;
+        let _ = self.advance(settings);
     }
 
     pub fn on_click_for(&mut self, settings: &Settings, custom_lines: &[CustomMascotLine]) {
+        if let Some(prev) = self.speech.take()
+            && let Some(v) = prev.voice
+        {
+            v.stop();
+        }
         let design = settings.mascot_design;
-        let night = is_night_now(settings);
-        let female = matches!(
-            design,
-            MascotDesign::Design2 | MascotDesign::Design6 | MascotDesign::Design7
-        );
-        let wanglin = matches!(
-            design,
-            MascotDesign::Design8
-                | MascotDesign::Design9
-                | MascotDesign::Design10
-                | MascotDesign::Design11
-        );
+        let night = self.night_active.unwrap_or_else(|| is_night_now(settings));
 
-        enum PoolEntry<'a> {
-            Custom(&'a CustomMascotLine),
-            Bundled(&'static str, &'static [u8]),
-        }
-        let mut pool: Vec<PoolEntry<'_>> = Vec::with_capacity(48);
-        for cl in custom_lines {
-            if cl.mascots.is_empty() || cl.mascots.contains(&design) {
-                pool.push(PoolEntry::Custom(cl));
+        let (text, secs, voice) = if let Some(cl) = self.next_custom_for(design, custom_lines) {
+            if cl.voice == "silent" {
+                let est = (cl.text.chars().count() as f64 * 0.22).clamp(1.6, 4.0);
+                (cl.text.clone(), est, None)
+            } else {
+                let est = if cl.secs > 0.1 { cl.secs } else { 3.0 };
+                (
+                    cl.text.clone(),
+                    est,
+                    Some(play_opus_file_voice(cl.clip_path())),
+                )
             }
-        }
-        let (day_src, night_src) = if female {
-            (FEMALE_DAY, FEMALE_NIGHT)
         } else {
-            (MALE_DAY, MALE_NIGHT)
+            let idx = self.next_line_for(design, night);
+            let (t, bytes) = bundled_line(design, idx);
+            let secs = clip_secs(bytes).clamp(0.4, 6.0);
+            (
+                t.to_owned(),
+                secs,
+                Some(play_opus_bytes_voice(bytes.to_vec())),
+            )
         };
-        if night {
-            for &(t, b) in night_src {
-                pool.push(PoolEntry::Bundled(t, b));
-            }
-        }
-        if wanglin {
-            for &(t, b) in WANGLIN_LINES {
-                pool.push(PoolEntry::Bundled(t, b));
-            }
-        }
-        for &(t, b) in day_src {
-            pool.push(PoolEntry::Bundled(t, b));
-        }
 
-        if pool.is_empty() {
-            return;
-        }
-        let idx = self.line_cursor % pool.len();
-        self.line_cursor = self.line_cursor.wrapping_add(1);
-        let text = match pool[idx] {
-            PoolEntry::Custom(cl) => {
-                let clip_path = cl.clip_path();
-                std::thread::spawn(move || {
-                    if let Ok(bytes) = std::fs::read(clip_path) {
-                        play_opus_bytes_bg(bytes);
-                    }
-                });
-                cl.text.clone()
-            }
-            PoolEntry::Bundled(t, b) => {
-                play_opus_bytes_bg(b.to_vec());
-                t.to_owned()
-            }
-        };
-        self.bubble = Some((text, Instant::now() + Duration::from_secs(4)));
+        let now = Instant::now();
+        let id = self.next_speech_id;
+        self.next_speech_id = self.next_speech_id.wrapping_add(1).max(1);
+        self.speech = Some(Speech {
+            id,
+            text,
+            since: now,
+            until: now + Duration::from_secs_f64(secs + 0.6),
+            voice,
+            cheer: false,
+        });
+        self.quiet_since = now;
+        let _ = self.advance(settings);
     }
 
     pub fn current_image(&mut self) -> Option<Arc<RenderImage>> {
-        let cheering = self.cheer_until.is_some_and(|u| Instant::now() < u);
-        let talking = self.bubble.is_some();
         let phys_scale = self.loaded_key.map(|k| k.2).unwrap_or(1);
-
-        let row: &[Arc<RenderImage>] = if cheering {
-            if self.cheer_frames.is_none()
-                && let Some(sheet) = &self.sheet
-            {
-                let mut cheer = Vec::new();
-                for r in 5..=7 {
-                    cheer.extend(slice_row(sheet, r, phys_scale));
+        let row_frames: &[Arc<RenderImage>] = match self.row {
+            1 => {
+                if self.blink_frames.is_none()
+                    && let Some(sheet) = &self.sheet
+                {
+                    self.blink_frames = Some(slice_row(sheet, Row::Blink as u32, phys_scale));
+                    self.maybe_drop_sheet();
                 }
-                self.cheer_frames = Some(cheer);
-                self.maybe_drop_sheet();
+                self.blink_frames
+                    .as_deref()
+                    .filter(|r| !r.is_empty())
+                    .unwrap_or(&self.idle_frames)
             }
-            match self.cheer_frames.as_deref() {
-                Some(r) if !r.is_empty() => r,
-                _ => &self.idle_frames,
-            }
-        } else if talking {
-            if self.talk_frames.is_none()
-                && let Some(sheet) = &self.sheet
-            {
-                let mut talk = Vec::new();
-                for r in 2..=4 {
-                    talk.extend(slice_row(sheet, r, phys_scale));
+            2..=4 => {
+                let mouth_idx = self.row - Row::Talk as usize;
+                if self.talk_rows.is_none()
+                    && let Some(sheet) = &self.sheet
+                {
+                    let rows = [
+                        slice_row(sheet, Row::Talk as u32, phys_scale),
+                        slice_row(sheet, Row::Talk as u32 + 1, phys_scale),
+                        slice_row(sheet, Row::Talk as u32 + 2, phys_scale),
+                    ];
+                    self.talk_rows = Some(rows);
+                    self.maybe_drop_sheet();
                 }
-                self.talk_frames = Some(talk);
-                self.maybe_drop_sheet();
+                self.talk_rows
+                    .as_ref()
+                    .and_then(|rows| rows.get(mouth_idx))
+                    .map(Vec::as_slice)
+                    .filter(|r| !r.is_empty())
+                    .unwrap_or(&self.idle_frames)
             }
-            match self.talk_frames.as_deref() {
-                Some(r) if !r.is_empty() => r,
-                _ => &self.idle_frames,
+            5..=7 => {
+                let mouth_idx = self.row - Row::Cheer as usize;
+                if self.cheer_rows.is_none()
+                    && let Some(sheet) = &self.sheet
+                {
+                    let rows = [
+                        slice_row(sheet, Row::Cheer as u32, phys_scale),
+                        slice_row(sheet, Row::Cheer as u32 + 1, phys_scale),
+                        slice_row(sheet, Row::Cheer as u32 + 2, phys_scale),
+                    ];
+                    self.cheer_rows = Some(rows);
+                    self.maybe_drop_sheet();
+                }
+                self.cheer_rows
+                    .as_ref()
+                    .and_then(|rows| rows.get(mouth_idx))
+                    .map(Vec::as_slice)
+                    .filter(|r| !r.is_empty())
+                    .unwrap_or(&self.idle_frames)
             }
-        } else if (self.tick_count % 720) >= 672 {
-            // Periodic flute flourish when resting quietly
-            if self.flute_frames.is_none()
-                && let Some(sheet) = &self.sheet
-            {
-                self.flute_frames = Some(slice_row(sheet, 8, phys_scale));
-                self.maybe_drop_sheet();
+            8 => {
+                if self.flute_frames.is_none()
+                    && let Some(sheet) = &self.sheet
+                {
+                    self.flute_frames = Some(slice_row(sheet, Row::Flute as u32, phys_scale));
+                    self.maybe_drop_sheet();
+                }
+                self.flute_frames
+                    .as_deref()
+                    .filter(|r| !r.is_empty())
+                    .unwrap_or(&self.idle_frames)
             }
-            match self.flute_frames.as_deref() {
-                Some(r) if !r.is_empty() => r,
-                _ => &self.idle_frames,
-            }
-        } else if (self.tick_count % 60) < FRAMES {
-            // Periodic natural blink cycle
-            if self.blink_frames.is_none()
-                && let Some(sheet) = &self.sheet
-            {
-                self.blink_frames = Some(slice_row(sheet, 1, phys_scale));
-                self.maybe_drop_sheet();
-            }
-            match self.blink_frames.as_deref() {
-                Some(r) if !r.is_empty() => r,
-                _ => &self.idle_frames,
-            }
-        } else {
-            &self.idle_frames
+            _ => &self.idle_frames,
         };
-        if row.is_empty() {
+        if row_frames.is_empty() {
             None
         } else {
-            Some(row[self.frame % row.len()].clone())
+            Some(row_frames[self.frame % row_frames.len()].clone())
         }
     }
 }
@@ -976,6 +1539,216 @@ impl gpui::Render for MascotOverlayView {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Flight {
+    Around,
+    Out,
+    Past,
+}
+
+const FLIES: usize = 11;
+
+fn fly_pos(n: usize, t: f64, flight: Flight) -> ([f32; 2], f32) {
+    use std::f64::consts::{PI, TAU};
+    const HOMES: [[f64; 2]; FLIES] = [
+        [-4.0, 28.0],
+        [8.0, 8.0],
+        [68.0, 48.0],
+        [74.0, 66.0],
+        [-8.0, 50.0],
+        [62.0, 78.0],
+        [72.0, 26.0],
+        [18.0, -4.0],
+        [2.0, 76.0],
+        [48.0, -6.0],
+        [-6.0, 68.0],
+    ];
+    let k = n as f64;
+    let p = k * 1.618 * TAU;
+    let breath = 0.5 + 0.5 * (t * (1.1 + k * 0.13) + p).sin();
+    let (x, y, b) = match flight {
+        Flight::Around => {
+            let [x, y] = HOMES[n];
+            let x = x + (t * (0.35 + k * 0.05) + p).sin() * 5.0;
+            let y = y + (t * (0.28 + k * 0.04) + p * 1.3).cos() * 6.0;
+            (x, y, breath)
+        }
+        Flight::Out => {
+            let q = (t * 0.3 + k / FLIES as f64).fract();
+            let x = 9.0 + p.cos() * (6.0 + q * 40.0) + q * 10.0;
+            let y = 44.0 - q * 54.0 + (p * 2.0 + t).sin() * 7.0;
+            (x, y, (q * PI).sin())
+        }
+        Flight::Past => {
+            let q = (t * 0.13 + k / FLIES as f64).fract();
+            let x = -6.0 + q * 82.0 + (p + t * 0.8).sin() * 5.0;
+            let y = 40.0 - (q * PI).sin() * 44.0 + (p * 1.7 + t).cos() * 9.0;
+            (x, y, (0.35 + 0.65 * breath) * (q * PI).sin())
+        }
+    };
+    ([x as f32, y as f32], b.clamp(0.0, 1.0) as f32)
+}
+
+fn paint_sprite_dot(
+    window: &mut Window,
+    ox: f32,
+    oy: f32,
+    sprite_px: f32,
+    x: f32,
+    y: f32,
+    color: Hsla,
+) {
+    if color.a <= 0.004 {
+        return;
+    }
+    let bounds = Bounds::new(
+        point(px(ox + x * sprite_px), px(oy + y * sprite_px)),
+        size(px(sprite_px), px(sprite_px)),
+    );
+    window.paint_quad(fill(bounds, color));
+}
+
+fn paint_sprite_stamp(
+    window: &mut Window,
+    ox: f32,
+    oy: f32,
+    sprite_px: f32,
+    (x, y): (f32, f32),
+    rows: &[&str],
+    color: Hsla,
+) {
+    let rx = x.round();
+    let ry = y.round();
+    for (j, row) in rows.iter().enumerate() {
+        for (i, c) in row.bytes().enumerate() {
+            if c == b'x' {
+                paint_sprite_dot(
+                    window,
+                    ox,
+                    oy,
+                    sprite_px,
+                    rx + i as f32,
+                    ry + j as f32,
+                    color,
+                );
+            }
+        }
+    }
+}
+
+fn paint_fireflies(
+    window: &mut Window,
+    (ox, oy): (f32, f32),
+    sprite_px: f32,
+    t: f64,
+    flight: Flight,
+    amount: f32,
+    on_dark: bool,
+) {
+    let (core_hex, glow_hex) = if on_dark {
+        (0xFFFBD0, 0xFFD45E)
+    } else {
+        (0xB86A00, 0xF2A90E)
+    };
+    for n in 0..FLIES {
+        let ([x, y], b) = fly_pos(n, t, flight);
+        let (x, y) = (x.round(), y.round());
+        let a = b * amount;
+        for j in -3i32..=3 {
+            for i in -3i32..=3 {
+                let light = match i.abs() + j.abs() {
+                    1 => 0.6,
+                    2 => 0.24,
+                    3 => 0.1,
+                    _ => continue,
+                };
+                paint_sprite_dot(
+                    window,
+                    ox,
+                    oy,
+                    sprite_px,
+                    x + i as f32,
+                    y + j as f32,
+                    hex_a(glow_hex, a * light),
+                );
+            }
+        }
+        paint_sprite_dot(
+            window,
+            ox,
+            oy,
+            sprite_px,
+            x,
+            y,
+            hex_a(core_hex, (0.35 + b).min(1.0) * amount),
+        );
+    }
+}
+
+fn paint_notes(window: &mut Window, ox: f32, oy: f32, sprite_px: f32, t: f64, color: Hsla) {
+    const NOTE: [&str; 5] = ["..xx.", "..x.x", "..x..", "xxx..", "xxx.."];
+    for n in 0..3 {
+        let q = (t * 0.28 + n as f64 / 3.0).fract() as f32;
+        if q < 0.86 {
+            let x = 8.0 - q * 5.0 + (q * 9.0 + n as f32).sin() * 2.0;
+            paint_sprite_stamp(
+                window,
+                ox,
+                oy,
+                sprite_px,
+                (x, 36.0 - q * 32.0),
+                &NOTE,
+                color,
+            );
+        }
+    }
+}
+
+fn paint_glints(window: &mut Window, ox: f32, oy: f32, sprite_px: f32, t: f64, colors: [Hsla; 3]) {
+    const SMALL: [&str; 3] = [".x.", "xxx", ".x."];
+    const TINY: [&str; 1] = ["x"];
+    for n in 0..4 {
+        let q = (t * 0.32 + n as f64 / 4.0).fract() as f32;
+        if q < 0.86 {
+            let x = 14.0 + (n as f32) * 12.0 + (q * 7.0 + n as f32).sin() * 3.0;
+            let y = 55.0 - q * 24.0;
+            let rows: &[&str] = if q > 0.18 && q < 0.65 { &SMALL } else { &TINY };
+            paint_sprite_stamp(
+                window,
+                ox,
+                oy,
+                sprite_px,
+                (x, y),
+                rows,
+                colors[n % colors.len()],
+            );
+        }
+    }
+}
+
+fn paint_sparks(window: &mut Window, ox: f32, oy: f32, sprite_px: f32, t: f64, colors: [Hsla; 4]) {
+    const SMALL: [&str; 3] = [".x.", "xxx", ".x."];
+    const BIG: [&str; 5] = ["..x..", "..x..", "xxxxx", "..x..", "..x.."];
+    for n in 0..8 {
+        let q = (t * 0.5 + n as f64 * 0.618).fract() as f32;
+        if q < 0.85 {
+            let a = n as f32 * 2.4;
+            let d = 25.0 + q * 5.0;
+            let at = (33.0 + a.cos() * d, 36.0 + a.sin() * d);
+            let rows: &[&str] = if q > 0.2 && q < 0.6 { &BIG } else { &SMALL };
+            paint_sprite_stamp(
+                window,
+                ox,
+                oy,
+                sprite_px,
+                at,
+                rows,
+                colors[n % colors.len()],
+            );
+        }
+    }
+}
+
 fn render_mascot_overlay_inner(
     mascot: &mut MascotState,
     settings: &Settings,
@@ -985,19 +1758,17 @@ fn render_mascot_overlay_inner(
     th: &YeduTheme,
     parent: gpui::WeakEntity<crate::app::YeduApp>,
 ) -> Option<Div> {
-    let cheering = mascot.cheer_until.is_some_and(|u| Instant::now() < u);
+    let cheering = mascot.is_cheering();
     if !settings.mascot || (in_reader && !settings.mascot_in_reader && !cheering) {
         return None;
     }
     let night = mascot.ensure_loaded(settings, window);
     let image = mascot.current_image()?;
-    let bubble = mascot
-        .bubble
-        .as_ref()
-        .filter(|(_, until)| Instant::now() < *until)
-        .map(|(text, _)| text.clone());
+    let bubble = mascot.speech.as_ref().map(|s| (s.id, s.text.clone()));
 
     let dpr = window.scale_factor().max(0.5);
+    let phys_scale = physical_scale(settings, dpr);
+    let sprite_px = phys_scale as f32 / dpr;
     let (sprite_w, sprite_h) = sprite_logical_size(settings, dpr);
 
     let vp = window.viewport_size();
@@ -1012,7 +1783,9 @@ fn render_mascot_overlay_inner(
     // Snap origin to physical device pixels so the pixel-art sprite renders
     // 1:1 on the pixel grid with zero resampling softness.
     let left_px = ((pad_x + fx.clamp(0.0, 1.0) * room_x) * dpr).round() / dpr;
-    let top_px = ((top_min + fy.clamp(0.0, 1.0) * room_y) * dpr).round() / dpr;
+    let base_top_px = ((top_min + fy.clamp(0.0, 1.0) * room_y) * dpr).round() / dpr;
+    let hop_dy = -(mascot.up as f32) * sprite_px;
+    let top_px = base_top_px + hop_dy;
 
     let mut container = div()
         .absolute()
@@ -1021,7 +1794,7 @@ fn render_mascot_overlay_inner(
         .w(px(sprite_w))
         .h(px(sprite_h));
 
-    if let Some(text) = bubble {
+    if let Some((speech_id, text)) = bubble {
         let bubble_w = estimate_bubble_width(&text);
         let tail_h = 12.0_f32;
         let place_above = top_px >= 106.0;
@@ -1104,7 +1877,7 @@ fn render_mascot_overlay_inner(
         }
 
         container = container.child(b.with_animation(
-            "mascot-bubble",
+            ("mascot-bubble", speech_id as usize),
             motion::snappy(reduce_motion),
             |el, t| el.opacity(t),
         ));
@@ -1136,41 +1909,202 @@ fn render_mascot_overlay_inner(
             let _ = p_up.update(cx, |this, cx| {
                 this.finish_mascot_drag(cx);
             });
-        })
-        .child(
-            img(image)
-                .w(px(sprite_w))
-                .h(px(sprite_h))
-                .object_fit(ObjectFit::Fill),
-        );
+        });
 
-    // Subtle animated firefly glints around the night mascot (囊萤夜读)
-    if night {
-        let phase = (mascot.frame as f32 / FRAMES as f32) * std::f32::consts::TAU;
-        let f1_y = 14.0 + phase.sin() * 5.0;
-        let f2_y = 32.0 + (phase + 2.1).cos() * 6.0;
-        sprite_box = sprite_box
-            .child(
-                div()
-                    .absolute()
-                    .left(px(8.0))
-                    .top(px(f1_y))
-                    .w(px(5.0))
-                    .h(px(5.0))
-                    .rounded_full()
-                    .bg(with_alpha(th.yellow, 0.88)),
-            )
-            .child(
-                div()
-                    .absolute()
-                    .right(px(6.0))
-                    .top(px(f2_y))
-                    .w(px(4.0))
-                    .h(px(4.0))
-                    .rounded_full()
-                    .bg(with_alpha(th.peach, 0.78)),
-            );
+    // Night fireflies (囊萤夜读) painted behind the sprite, anchored to the resting position.
+    if night && mascot.flies_amount > 0.0 {
+        let flies_amount = mascot.flies_amount;
+        let anim_time = mascot.anim_time;
+        let on_dark = th.dark;
+        let flight = match mascot.row {
+            r if r == Row::Flute as usize => Flight::Past,
+            r if r >= Row::Cheer as usize => Flight::Out,
+            _ => Flight::Around,
+        };
+        let back_fx = canvas(
+            |_, _, _| (),
+            move |bounds, _, window, _| {
+                let ox: f32 = bounds.origin.x.into();
+                let oy: f32 = f32::from(bounds.origin.y) - hop_dy;
+                paint_fireflies(
+                    window,
+                    (ox, oy),
+                    sprite_px,
+                    anim_time,
+                    flight,
+                    flies_amount,
+                    on_dark,
+                );
+            },
+        )
+        .absolute()
+        .inset_0();
+        sprite_box = sprite_box.child(back_fx);
+    }
+
+    sprite_box = sprite_box.child(
+        img(image)
+            .w(px(sprite_w))
+            .h(px(sprite_h))
+            .object_fit(ObjectFit::Fill),
+    );
+
+    // Daytime flute notes / weapon glints and cheer celebration sparks in front of the sprite.
+    let show_flute_fx = mascot.row == Row::Flute as usize && !night;
+    let show_cheer_fx = cheering && !night;
+    if show_flute_fx || show_cheer_fx {
+        let design = settings.mascot_design;
+        let quiet_secs = mascot.quiet_secs;
+        let speech_elapsed = mascot.speech_elapsed;
+        let accent = th.mauve;
+        let glint_colors = [th.teal, th.sapphire, th.yellow];
+        let spark_colors = [th.red, th.yellow, th.mauve, th.teal];
+        let front_fx = canvas(
+            |_, _, _| (),
+            move |bounds, _, window, _| {
+                let ox: f32 = bounds.origin.x.into();
+                let oy: f32 = f32::from(bounds.origin.y) - hop_dy;
+                if show_flute_fx {
+                    match design {
+                        MascotDesign::Design1 | MascotDesign::Design2 | MascotDesign::Design6 => {
+                            paint_notes(window, ox, oy, sprite_px, quiet_secs, accent);
+                        }
+                        _ => {
+                            paint_glints(window, ox, oy, sprite_px, quiet_secs, glint_colors);
+                        }
+                    }
+                }
+                if show_cheer_fx {
+                    paint_sparks(window, ox, oy, sprite_px, speech_elapsed, spark_colors);
+                }
+            },
+        )
+        .absolute()
+        .inset_0();
+        sprite_box = sprite_box.child(front_fx);
     }
 
     Some(container.child(sprite_box))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn volume_levels_map_to_mouth_openings() {
+        assert_eq!(mouth_for_level(0.0), 0);
+        assert_eq!(mouth_for_level(0.19), 0);
+        assert_eq!(mouth_for_level(0.20), 1);
+        assert_eq!(mouth_for_level(0.49), 1);
+        assert_eq!(mouth_for_level(0.50), 2);
+        assert_eq!(mouth_for_level(1.0), 2);
+
+        // 1 second of 1000 Hz PCM: 0.2 s silent, 0.2 s medium (0.3), 0.2 s loud (1.0), rest silent.
+        let rate = 1000u32;
+        let mut pcm = vec![0.0f32; 1000];
+        pcm[200..400].fill(0.3);
+        pcm[400..600].fill(1.0);
+        let lvls = compute_levels(&pcm, rate);
+        assert_eq!(lvls.len(), LEVELS);
+        assert_eq!(mouth_for_level(lvls[0]), 0);
+        assert_eq!(mouth_for_level(lvls[12]), 1);
+        assert_eq!(mouth_for_level(lvls[25]), 2);
+        assert_eq!(mouth_for_level(lvls[40]), 0);
+    }
+
+    #[test]
+    fn idle_cycle_sways_at_5fps_then_blinks_briefly() {
+        // 0.0..2.4s: 12 sway frames at 5 FPS
+        assert_eq!(idle_at(0.0).0, Row::Idle);
+        assert_eq!(idle_at(0.0).1, 0);
+        assert_eq!(idle_at(1.0).0, Row::Idle);
+        assert_eq!(idle_at(1.0).1, 5);
+        assert_eq!(idle_at(2.39).1, 11);
+        // Resting on frame 0
+        assert_eq!(idle_at(3.0).0, Row::Idle);
+        assert_eq!(idle_at(3.0).1, 0);
+        // Two 0.16s blinks at 4.2s and 6.7s
+        assert_eq!(idle_at(4.25).0, Row::Blink);
+        assert_eq!(idle_at(4.25).1, 0);
+        assert_eq!(idle_at(4.40).0, Row::Idle);
+        assert_eq!(idle_at(6.75).0, Row::Blink);
+        assert_eq!(idle_at(6.90).0, Row::Idle);
+    }
+
+    #[test]
+    fn mouth_follows_voice_volume_and_closes_when_done() {
+        let mut st = MascotState::new();
+        let t0 = st.epoch;
+        let voice = Arc::new(MascotVoice {
+            // 50 Hz buckets: 0.0..0.2s quiet, 0.2..0.4s medium, 0.4..0.6s loud
+            levels: Mutex::new(Some((Instant::now() - Duration::from_millis(450), {
+                let mut v = vec![0.0; 30];
+                v[10..20].fill(0.35);
+                v[20..30].fill(0.9);
+                v
+            }))),
+            stop: Arc::new(AtomicBool::new(false)),
+            done: AtomicBool::new(false),
+        });
+        st.speech = Some(Speech {
+            id: 1,
+            text: "加油！".into(),
+            since: t0,
+            until: t0 + Duration::from_secs(2),
+            voice: Some(voice.clone()),
+            cheer: false,
+        });
+
+        // At elapsed 450 ms inside levels -> loud (0.9) -> Talk mouth 2 (row 4).
+        st.advance_at(t0 + Duration::from_millis(50), MascotDesign::Design1, false);
+        assert_eq!(st.row, Row::Talk as usize + 2);
+
+        // Switch levels clock to 250 ms -> medium (0.35) -> Talk mouth 1 (row 3).
+        voice.levels.lock().unwrap().as_mut().unwrap().0 =
+            Instant::now() - Duration::from_millis(250);
+        st.advance_at(
+            t0 + Duration::from_millis(100),
+            MascotDesign::Design1,
+            false,
+        );
+        assert_eq!(st.row, Row::Talk as usize + 1);
+
+        // Voice finishes -> mouth closes immediately (row 2), bubble lingers for LINGER (1.4s).
+        voice.done.store(true, Ordering::Relaxed);
+        st.advance_at(
+            t0 + Duration::from_millis(500),
+            MascotDesign::Design1,
+            false,
+        );
+        assert_eq!(st.row, Row::Talk as usize);
+        assert!(st.speech.is_some());
+
+        // Past LINGER -> speech ends and mascot returns to idle.
+        st.advance_at(
+            t0 + Duration::from_millis(2100),
+            MascotDesign::Design1,
+            false,
+        );
+        assert!(st.speech.is_none());
+        assert_eq!(st.row, Row::Idle as usize);
+    }
+
+    #[test]
+    fn clip_secs_reads_bundled_opus_durations() {
+        assert!((3.0..=5.0).contains(&clip_secs(GOAL_MET_OPUS)));
+        for &(text, clip) in MALE_DAY
+            .iter()
+            .chain(MALE_NIGHT)
+            .chain(FEMALE_DAY)
+            .chain(FEMALE_NIGHT)
+        {
+            let s = clip_secs(clip);
+            assert!((0.3..=3.2).contains(&s), "{text}: {s}s");
+        }
+        for &(text, clip) in WANGLIN_LINES {
+            let s = clip_secs(clip);
+            assert!((0.3..=5.2).contains(&s), "{text}: {s}s");
+        }
+    }
 }

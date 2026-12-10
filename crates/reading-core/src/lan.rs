@@ -7,7 +7,10 @@ use std::collections::{BTreeMap, BTreeSet};
 
 pub const PROTOCOL_VERSION: u32 = 1;
 pub const DEFAULT_PERSISTENT_PORT: u16 = 41835;
+pub const DEFAULT_PAIRING_PORT: u16 = 41836;
 pub const MDNS_SERVICE_TYPE: &str = "_yedu._tcp.local.";
+pub const MDNS_PAIR_SERVICE_TYPE: &str = "_yedu-pair._tcp.local.";
+pub const MAX_PAKE_ATTEMPTS: usize = 5;
 pub const MAX_FRAME: usize = 8 * 1024 * 1024;
 pub const MAX_BOOKS: usize = 500;
 pub const MAX_SAVED_ITEMS_PER_BOOK: usize = 2_000;
@@ -901,6 +904,135 @@ pub struct Hello {
     pub auto_sync: bool,
     /// True when Android is notifying the desktop that the user tapped "Forget".
     pub forget: bool,
+    /// Optional 512-hex SPEKE public value (`A = g^a mod p`) for short-code manual pairing.
+    pub pake_pub: Option<String>,
+}
+
+/// Server SPEKE public value (`B = g^b mod p`) sent in response to a manual-code `Hello`.
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[serde(default)]
+pub struct PakeServerHello {
+    pub pake_pub: String,
+}
+
+/// Client key-confirmation MAC (`HMAC-SHA256(session_key, "client-confirm")`).
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[serde(default)]
+pub struct PakeConfirm {
+    pub mac: String,
+}
+
+/// Server key-confirmation verdict & MAC (`HMAC-SHA256(session_key, "server-confirm")`).
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[serde(default)]
+pub struct PakeVerify {
+    pub ok: bool,
+    pub mac: String,
+    pub remaining: u8,
+}
+
+/// 256 short (3–6 letter) danmei-themed words for manual LAN pairing codes (3 words = 24 bits).
+/// Must stay byte-for-byte identical to `LanPairingWords.WORDS` on Android.
+pub const DANMEI_WORDS: [&str; 256] = [
+    // Iconic danmei & relationship terms (32)
+    "shizun", "gege", "didi", "shidi", "shifu", "gong", "shou", "baobei", "ship", "canon", "trope",
+    "angst", "fluff", "sweet", "knife", "candy", "sugar", "honey", "blush", "smile", "kiss", "hug",
+    "gaze", "vow", "oath", "fate", "bond", "trust", "wish", "secret", "dream", "heart",
+    // Xianxia & cultivation (32)
+    "jade", "lotus", "sword", "dao", "sect", "peak", "cloud", "mist", "crane", "pill", "core",
+    "aura", "soul", "spirit", "realm", "abyss", "void", "seal", "charm", "robe", "sleeve",
+    "ribbon", "veil", "elder", "master", "demon", "ghost", "fox", "dragon", "sage", "array",
+    "elixir", // Flora, nature & weather (32)
+    "plum", "peach", "peony", "orchid", "pine", "bamboo", "willow", "cassia", "petal", "bloom",
+    "rose", "lily", "iris", "maple", "thorn", "vine", "moss", "snow", "frost", "dew", "rain",
+    "wind", "storm", "flame", "ember", "ash", "moon", "star", "dawn", "dusk", "night", "spring",
+    // Music, arts, scholarly & objects (32)
+    "guqin", "flute", "lute", "zither", "bell", "drum", "song", "tune", "brush", "ink", "scroll",
+    "paper", "poem", "verse", "letter", "fan", "silk", "gauze", "pearl", "amber", "coral", "ivory",
+    "agate", "mirror", "comb", "pin", "sash", "cloak", "mask", "lamp", "candle", "smoke",
+    // Historical, court & wuxia (32)
+    "prince", "duke", "king", "lord", "heir", "envoy", "guard", "knight", "rogue", "hero", "bandit",
+    "spy", "monk", "noble", "court", "throne", "crown", "edict", "banner", "palace", "manor",
+    "inn", "tavern", "gate", "wall", "steed", "horse", "camp", "truce", "honor", "mercy", "blade",
+    // Weapons, places & tea/wine (32)
+    "spear", "bow", "arrow", "whip", "dagger", "chain", "cage", "scar", "knot", "tassel", "pouch",
+    "token", "coin", "tael", "gold", "silver", "bronze", "wine", "tea", "cup", "jar", "bowl",
+    "cake", "bun", "soup", "pear", "cave", "cliff", "grove", "lake", "river", "ferry",
+    // Landmarks, creatures & animals (32)
+    "boat", "bridge", "tower", "shrine", "temple", "altar", "garden", "alley", "roof", "tiger",
+    "deer", "koi", "carp", "rabbit", "bunny", "cat", "kitten", "wolf", "hound", "crow", "raven",
+    "swan", "dove", "moth", "cicada", "snake", "bird", "wing", "plume", "fang", "claw", "tail",
+    // Quick transmigration, unlimited flow, modern, ABO & interstellar (32)
+    "system", "host", "quest", "task", "plot", "arc", "extra", "novel", "book", "page", "tale",
+    "story", "boss", "actor", "idol", "stage", "script", "film", "campus", "dorm", "bike",
+    "coffee", "scarf", "coat", "key", "train", "neon", "alpha", "omega", "scent", "mecha", "orbit",
+];
+
+/// Format 3 random byte indices into a canonical hyphenated danmei pairing code (`word1-word2-word3`).
+pub fn format_danmei_code(bytes: [u8; 3]) -> String {
+    format!(
+        "{}-{}-{}",
+        DANMEI_WORDS[bytes[0] as usize],
+        DANMEI_WORDS[bytes[1] as usize],
+        DANMEI_WORDS[bytes[2] as usize]
+    )
+}
+
+/// Format a canonical pairing code for human display (`word1 · word2 · word3`).
+pub fn display_danmei_code(canonical: &str) -> String {
+    canonical.split('-').collect::<Vec<_>>().join(" · ")
+}
+
+/// Normalize and validate a user-entered 3-word danmei pairing code into canonical `w1-w2-w3`.
+pub fn parse_danmei_code(input: &str) -> Result<String, String> {
+    let words: Vec<String> = input
+        .split(|c: char| !c.is_ascii_alphabetic())
+        .filter(|s| !s.is_empty())
+        .map(str::to_ascii_lowercase)
+        .collect();
+    if words.len() != 3 {
+        return Err("Enter all 3 words from the pairing code on desktop.".to_owned());
+    }
+    for word in &words {
+        if !DANMEI_WORDS.contains(&word.as_str()) {
+            if let Some(hint) = closest_danmei_word(word) {
+                return Err(format!(
+                    "Unknown word \"{word}\" — did you mean \"{hint}\"?"
+                ));
+            }
+            return Err(format!(
+                "Unknown word \"{word}\" — check the 3-word code on desktop."
+            ));
+        }
+    }
+    Ok(words.join("-"))
+}
+
+fn closest_danmei_word(word: &str) -> Option<&'static str> {
+    let mut best: Option<(&'static str, usize)> = None;
+    for &candidate in &DANMEI_WORDS {
+        let dist = levenshtein(word, candidate);
+        if dist <= 2 && best.is_none_or(|(_, d)| dist < d) {
+            best = Some((candidate, dist));
+        }
+    }
+    best.map(|(w, _)| w)
+}
+
+fn levenshtein(a: &str, b: &str) -> usize {
+    let a = a.as_bytes();
+    let b = b.as_bytes();
+    let mut prev: Vec<usize> = (0..=b.len()).collect();
+    let mut curr = vec![0; b.len() + 1];
+    for (i, &ac) in a.iter().enumerate() {
+        curr[0] = i + 1;
+        for (j, &bc) in b.iter().enumerate() {
+            let cost = usize::from(ac != bc);
+            curr[j + 1] = (prev[j + 1] + 1).min(curr[j] + 1).min(prev[j] + cost);
+        }
+        std::mem::swap(&mut prev, &mut curr);
+    }
+    prev[b.len()]
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
@@ -1361,5 +1493,32 @@ mod tests {
         assert_eq!((m.count, m.first, m.last, m.book.as_str()), (3, 5, 60, "y"));
         assert_eq!(m.merged(&b), m);
         assert_eq!(b.merged(&a), m);
+    }
+
+    #[test]
+    fn danmei_wordlist_and_code_parsing() {
+        assert_eq!(DANMEI_WORDS.len(), 256);
+        let mut seen = BTreeSet::new();
+        for &w in &DANMEI_WORDS {
+            assert!(
+                (3..=6).contains(&w.len()),
+                "word {w:?} outside 3..=6 letter bound"
+            );
+            assert!(
+                w.bytes().all(|b| b.is_ascii_lowercase()),
+                "word {w:?} is not lowercase ASCII"
+            );
+            assert!(seen.insert(w), "duplicate danmei word: {w}");
+        }
+        let canonical = format_danmei_code([32, 33, 0]);
+        assert_eq!(canonical, "jade-lotus-shizun");
+        assert_eq!(display_danmei_code(&canonical), "jade · lotus · shizun");
+        assert_eq!(
+            parse_danmei_code("  JADE   lotus · Shizun ").unwrap(),
+            "jade-lotus-shizun"
+        );
+        let typo = parse_danmei_code("jade louts shizun").unwrap_err();
+        assert!(typo.contains("lotus"), "expected suggestion, got: {typo}");
+        assert!(parse_danmei_code("jade lotus").is_err());
     }
 }

@@ -1,6 +1,6 @@
 [package]
 name = "hanstat"
-version = "2026.1210.6"
+version = "2026.1210.7"
 edition = "2024"
 description = "Reading and vocabulary analysis for Chinese and Korean EPUB and TXT files"
 license = "MIT OR Apache-2.0"
@@ -42,6 +42,7 @@ jiff = { version = "0.2.46", default-features = false, features = ["std"] }
 libloading = "0.9.1"
 ltp = { version = "0.1.9", features = ["serialization", "near-char-type"] }
 memmap2 = "0.9"
+num-bigint = "0.4.8"
 percent-encoding = "2.3.2"
 qrcodegen = "1.8.0"
 rayon = "1.11"

@@ -86,7 +86,8 @@ pub struct LanSyncServer {
     pub ip: Ipv4Addr,
     pub cert_fingerprint: String,
     pub pairing_uri: String,
-    pub pin: String,
+    pub word_code: String,
+    pub pairing_port: u16,
     pub status: String,
     revisions: Revisions,
     active_auto: Option<ActiveSyncCtx>,
@@ -113,7 +114,8 @@ impl LanSyncServer {
             ip,
             cert_fingerprint,
             pairing_uri: String::new(),
-            pin: "------".to_owned(),
+            word_code: String::new(),
+            pairing_port: lan::DEFAULT_PAIRING_PORT,
             status: format!("Ready on {ip}"),
             revisions: Revisions::load(),
             active_auto: None,
@@ -202,20 +204,12 @@ impl LanSyncServer {
             hanstat::noop_repaint(),
         )?;
         self.pairing_uri = pairing.code.clone();
-        self.pin = self
-            .pairing_uri
-            .split("token=")
-            .nth(1)
-            .and_then(|s| s.split('&').next())
-            .map(|t| t.chars().take(6).collect::<String>())
-            .unwrap_or_else(|| "------".to_owned());
+        self.word_code = pairing.word_code.clone();
+        self.pairing_port = pairing.port;
         self.status = if let Some(ps) = &self.persistent {
-            format!(
-                "QR ready on {} · auto-sync listening on port {}",
-                self.ip, ps.port
-            )
+            format!("Pairing ready on {} · auto-sync port {}", self.ip, ps.port)
         } else {
-            format!("QR ready on {} — scan from Android to pair", self.ip)
+            format!("Pairing ready on {}", self.ip)
         };
         self.pairing = Some(pairing);
         Ok(())
@@ -444,6 +438,7 @@ impl LanSyncServer {
                 }
                 PairingEvent::Done => {
                     self.pairing = None;
+                    self.word_code.clear();
                     if let Some(ps) = &self.persistent {
                         self.status = format!(
                             "Paired & synced! Listening on {}:{} for automatic sync",
@@ -455,18 +450,20 @@ impl LanSyncServer {
                 }
                 PairingEvent::Error(err) => {
                     self.pairing = None;
+                    self.word_code.clear();
                     self.status = format!("LAN sync error: {err}");
                     out.toast = Some(format!("LAN sync: {err}"));
                 }
             }
         }
 
-        // Refresh expired QR automatically if pairing timed out without connecting
+        // Refresh expired QR/code automatically if pairing timed out without connecting
         if let Some(p) = &self.pairing
             && Instant::now() >= p.expires
         {
             self.pairing = None;
-            self.status = "QR code expired — click Refresh QR to generate a new one".to_owned();
+            self.word_code.clear();
+            self.status = "Pairing code expired — click Refresh to generate a new one".to_owned();
             out.changed = true;
         }
 

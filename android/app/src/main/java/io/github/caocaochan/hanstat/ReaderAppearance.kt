@@ -936,7 +936,12 @@ internal fun ReadingAppearancePanel(
     }
     if (showFineLayout) {
         Column(
-            Modifier.fillMaxWidth().background(p.crust, RoundedCornerShape(12.dp)).padding(14.dp),
+            Modifier.fillMaxWidth()
+                .let { m ->
+                    if (BuildConfig.EREADER_BUILD) m.border(1.dp, p.border, RoundedCornerShape(12.dp))
+                    else m.background(p.crust, RoundedCornerShape(12.dp))
+                }
+                .padding(14.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             var lineDraft by remember(layout.effectiveLineSpacing) { mutableStateOf(layout.effectiveLineSpacing) }
@@ -1111,7 +1116,9 @@ internal fun ReadingAppearancePanel(
         }
     }
     ReaderSwitch("Tap blank space to show or hide controls", tapToToggle, onTapToToggle)
-    ActionRow("Page colours", theme.title, Glyph.Layout, onClick = onTheme)
+    if (!BuildConfig.EREADER_BUILD) {
+        ActionRow("Page colours", theme.title, Glyph.Layout, onClick = onTheme)
+    }
 }
 
 @Composable
@@ -1373,7 +1380,7 @@ private fun ReaderSwitch(label: String, checked: Boolean, onChange: (Boolean) ->
     val p = LocalYedu.current
     Row(
         Modifier.fillMaxWidth().toggleable(checked, enabled = enabled, role = Role.Switch, onValueChange = onChange)
-            .padding(vertical = 8.dp),
+            .padding(vertical = if (BuildConfig.EREADER_BUILD) 2.dp else 8.dp),
         horizontalArrangement = Arrangement.spacedBy(12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {

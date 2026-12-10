@@ -10,7 +10,9 @@ import org.json.JSONObject
 
 internal const val LanVersion = 1
 internal const val LanDefaultPersistentPort = 41835
+internal const val LanDefaultPairingPort = 41836
 internal const val LanMdnsServiceType = "_yedu._tcp."
+internal const val LanMdnsPairServiceType = "_yedu-pair._tcp."
 internal const val MaxLanFrame = 8 * 1024 * 1024
 internal const val MaxLanBooks = 500
 internal const val MaxLanSavedItemsPerBook = 2_000

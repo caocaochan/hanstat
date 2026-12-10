@@ -1510,7 +1510,8 @@ internal fun AnalysisChoices(title: String, choices: List<String>, selected: Str
 internal fun AnalysisCheckRow(title: String, detail: String?, checked: Boolean, onChange: (Boolean) -> Unit) {
     val p = LocalYedu.current
     Row(
-        Modifier.fillMaxWidth().toggleable(checked, role = Role.Checkbox, onValueChange = onChange).padding(vertical = 10.dp),
+        Modifier.fillMaxWidth().toggleable(checked, role = Role.Checkbox, onValueChange = onChange)
+            .padding(vertical = if (BuildConfig.EREADER_BUILD) 4.dp else 10.dp),
         horizontalArrangement = Arrangement.spacedBy(12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {

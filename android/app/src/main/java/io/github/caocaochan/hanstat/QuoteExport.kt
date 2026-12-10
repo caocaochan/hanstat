@@ -139,6 +139,7 @@ internal fun resolveQuotePalette(
     app: YeduPalette,
     savedThemes: List<SavedReaderTheme>,
 ): YeduPalette {
+    if (BuildConfig.EREADER_BUILD) return readerPage
     if (themeId == null) return readerPage
     if (themeId.startsWith("saved:")) {
         val name = themeId.removePrefix("saved:")
@@ -286,22 +287,24 @@ internal fun QuoteExportPanel(
             changeOptions(options.copy(direction = QuoteDirection.entries.first { it.label == label }))
         }
 
-        // All 17 built-in themes + saved custom themes + Reader page
-        val themeEntries: List<Pair<String, String?>> = buildList {
-            add("Reader page" to null)
-            for (t in ReaderTheme.builtIn) add(t.title to t.id)
-            for (s in savedThemes) add("${s.name} (saved)" to "saved:${s.name}")
+        if (!BuildConfig.EREADER_BUILD) {
+            // All 17 built-in themes + saved custom themes + Reader page
+            val themeEntries: List<Pair<String, String?>> = buildList {
+                add("Reader page" to null)
+                for (t in ReaderTheme.builtIn) add(t.title to t.id)
+                for (s in savedThemes) add("${s.name} (saved)" to "saved:${s.name}")
+            }
+            val selectedThemeLabel = themeEntries.firstOrNull { it.second == options.themeId }?.first ?: "Reader page"
+            YeduDropdown(
+                label = "Card theme",
+                options = themeEntries.map { it.first },
+                selected = selectedThemeLabel,
+                onSelect = { label ->
+                    val id = themeEntries.firstOrNull { it.first == label }?.second
+                    changeOptions(options.copy(themeId = id))
+                },
+            )
         }
-        val selectedThemeLabel = themeEntries.firstOrNull { it.second == options.themeId }?.first ?: "Reader page"
-        YeduDropdown(
-            label = "Card theme",
-            options = themeEntries.map { it.first },
-            selected = selectedThemeLabel,
-            onSelect = { label ->
-                val id = themeEntries.firstOrNull { it.first == label }?.second
-                changeOptions(options.copy(themeId = id))
-            },
-        )
 
         val scriptFonts = installedFonts
             .filter { fitsScript(it.info, book.language == BookLanguage.Korean) }

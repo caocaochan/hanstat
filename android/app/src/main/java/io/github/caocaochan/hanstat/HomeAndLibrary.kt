@@ -20,8 +20,10 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.gestures.ScrollableDefaults
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -135,13 +137,20 @@ internal fun HomeScreen(
         val mascotBottomClearance = if (showMascot) {
             mascotHeightDp(MascotPrefs.load(homeContext).scaleStep) + 22.dp
         } else 22.dp
+        val homeListState = rememberLazyListState()
+        val homeJumpScroll = BuildConfig.EREADER_BUILD && LocalEInkSettings.current.paginatedLists
         LazyColumn(
-            Modifier.fillMaxSize(),
+            Modifier.fillMaxSize().einkPageJumpScroll(homeListState, enabled = homeJumpScroll),
+            state = homeListState,
+            userScrollEnabled = !homeJumpScroll,
+            flingBehavior = if (BuildConfig.EREADER_BUILD) EInkZeroFling else ScrollableDefaults.flingBehavior(),
             contentPadding = PaddingValues(
-                start = 22.dp, end = 22.dp, top = 13.dp,
-                bottom = mascotBottomClearance,
+                start = if (BuildConfig.EREADER_BUILD) 14.dp else 22.dp,
+                end = if (BuildConfig.EREADER_BUILD) 14.dp else 22.dp,
+                top = if (BuildConfig.EREADER_BUILD) 8.dp else 13.dp,
+                bottom = if (BuildConfig.EREADER_BUILD) 12.dp else mascotBottomClearance,
             ),
-            verticalArrangement = Arrangement.spacedBy(20.dp),
+            verticalArrangement = Arrangement.spacedBy(if (BuildConfig.EREADER_BUILD) 10.dp else 20.dp),
         ) {
             if (current != null) {
                 item {
@@ -610,7 +619,7 @@ internal fun LibraryScreen(
         selectedSet.mapNotNull { importedById[it] }
     }
     val eink = LocalEInkSettings.current
-    val libPageSize = 10
+    val libPageSize = if (BuildConfig.EREADER_BUILD) 12 else 10
     val allVisible = visible.orEmpty()
     val totalLibPages = if (eink.paginatedLists && allVisible.size > libPageSize) {
         (allVisible.size + libPageSize - 1) / libPageSize
@@ -627,10 +636,19 @@ internal fun LibraryScreen(
         allVisible
     }
 
+    val libListState = rememberLazyListState()
+    val libJumpScroll = BuildConfig.EREADER_BUILD && eink.paginatedLists
     LazyColumn(
-        Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(22.dp, 12.dp, 22.dp, 20.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
+        Modifier.fillMaxSize().einkPageJumpScroll(libListState, enabled = libJumpScroll),
+        state = libListState,
+        userScrollEnabled = !libJumpScroll,
+        flingBehavior = if (BuildConfig.EREADER_BUILD) EInkZeroFling else ScrollableDefaults.flingBehavior(),
+        contentPadding = if (BuildConfig.EREADER_BUILD) {
+            PaddingValues(14.dp, 8.dp, 14.dp, 12.dp)
+        } else {
+            PaddingValues(22.dp, 12.dp, 22.dp, 20.dp)
+        },
+        verticalArrangement = Arrangement.spacedBy(if (BuildConfig.EREADER_BUILD) 6.dp else 12.dp),
     ) {
         if (onImport != null && library.books.none { it.imported != null }) {
             // Only the built-in samples so far: lead with importing a real book.
@@ -843,7 +861,7 @@ internal fun LibraryScreen(
             }
         }
         items(displayedBooks, key = { it.id }) { book ->
-            val shape = RoundedCornerShape(14.dp)
+            val shape = RoundedCornerShape(if (BuildConfig.EREADER_BUILD) 8.dp else 14.dp)
             val summary = summaries[book.id]
             val secs = bookSeconds[book.id] ?: 0
             val imp = book.imported
@@ -856,7 +874,13 @@ internal fun LibraryScreen(
                 Modifier
                     .fillMaxWidth()
                     .clip(shape)
-                    .background(if (selecting && isChecked) p.accent.copy(alpha = 0.14f) else p.mantle)
+                    .let { m ->
+                        if (BuildConfig.EREADER_BUILD) {
+                            m.border(if (selecting && isChecked) 2.dp else 1.dp, p.border, shape).background(p.base)
+                        } else {
+                            m.background(if (selecting && isChecked) p.accent.copy(alpha = 0.14f) else p.mantle)
+                        }
+                    }
                     .combinedClickable(
                         onClick = { if (selecting && imp != null) toggleSelect() else onBook(book) },
                         onLongClick = {
@@ -866,9 +890,9 @@ internal fun LibraryScreen(
                             }
                         },
                     )
-                    .padding(12.dp),
+                    .padding(if (BuildConfig.EREADER_BUILD) 8.dp else 12.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                horizontalArrangement = Arrangement.spacedBy(if (BuildConfig.EREADER_BUILD) 10.dp else 12.dp),
             ) {
                 if (selecting) {
                     Checkbox(
@@ -877,8 +901,8 @@ internal fun LibraryScreen(
                         onCheckedChange = { toggleSelect() },
                     )
                 }
-                Cover(book, Modifier.width(53.dp))
-                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Cover(book, Modifier.width(if (BuildConfig.EREADER_BUILD) 40.dp else 53.dp))
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(if (BuildConfig.EREADER_BUILD) 2.dp else 4.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text(book.title, style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f, fill = false))
                         if (imp?.read == true) {
@@ -1069,7 +1093,16 @@ internal fun BookScreen(
     }
     val chapterCount = if (koreanText != null) headingCount else book.chapters.size
 
-    LazyColumn(contentPadding = PaddingValues(22.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+    val bookListState = rememberLazyListState()
+    val bookJumpScroll = BuildConfig.EREADER_BUILD && LocalEInkSettings.current.paginatedLists
+    LazyColumn(
+        Modifier.einkPageJumpScroll(bookListState, enabled = bookJumpScroll),
+        state = bookListState,
+        userScrollEnabled = !bookJumpScroll,
+        flingBehavior = if (BuildConfig.EREADER_BUILD) EInkZeroFling else ScrollableDefaults.flingBehavior(),
+        contentPadding = PaddingValues(if (BuildConfig.EREADER_BUILD) 14.dp else 22.dp),
+        verticalArrangement = Arrangement.spacedBy(if (BuildConfig.EREADER_BUILD) 8.dp else 16.dp),
+    ) {
         item {
             Row(horizontalArrangement = Arrangement.spacedBy(18.dp), verticalAlignment = Alignment.CenterVertically) {
                 Cover(book, Modifier.width(100.dp))

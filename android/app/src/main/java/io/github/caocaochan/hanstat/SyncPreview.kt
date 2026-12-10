@@ -329,7 +329,7 @@ private fun SyncSelectionPanel(
         }
         SectionHeading("What to sync")
         SharedData.entries.forEach { category ->
-            if (!individualUploads || category != SharedData.Files) {
+            if ((!individualUploads || category != SharedData.Files) && (!BuildConfig.EREADER_BUILD || category != SharedData.Theme)) {
                 SyncCheckbox(category.label, category in selection.data) { checked ->
                     onChange(selection.copy(data = selection.data.withSelection(category, checked)))
                 }

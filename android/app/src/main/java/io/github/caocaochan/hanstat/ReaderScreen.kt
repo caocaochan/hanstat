@@ -24,9 +24,11 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.systemBarsIgnoringVisibility
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.gestures.ScrollableDefaults
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
@@ -60,6 +62,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.layout.Layout
@@ -215,7 +218,7 @@ internal fun ReaderScreen(
                 ReadAloudEngine.pauseForGoalSound()
                 goalSound.play(onComplete = { ReadAloudEngine.resumeAfterGoalSound() })
             }
-            if (readerPrefs.getBoolean("goal_glow", true)) glowStart = System.nanoTime()
+            if (!BuildConfig.EREADER_BUILD && readerPrefs.getBoolean("goal_glow", true)) glowStart = System.nanoTime()
             if (mascotEnabled(context) && MascotPrefs.load(context).inReader) mascotCheerVisible = true
         }
         goalSeen = key to (met || was == true)
@@ -226,7 +229,7 @@ internal fun ReaderScreen(
     var textColor by rememberSaveable { mutableStateOf(initialDisplay?.ink ?: "#302723") }
     var customColors by remember { mutableStateOf(initialDisplay?.customColors) }
     val saveDisplay = { onDisplay(ReaderDisplay(layout, theme, pageColor, textColor, customColors)) }
-    val pagePalette = theme.palette(p, pageColor, textColor, customColors)
+    val pagePalette = if (BuildConfig.EREADER_BUILD) p else theme.palette(p, pageColor, textColor, customColors)
     val saved = rememberReaderSavedItems(book.imported?.positionKey ?: book.id)
     var savedQuery by rememberSaveable { mutableStateOf("") }
     var savedPreviewLabel by rememberSaveable { mutableStateOf<String?>(null) }
@@ -1599,6 +1602,18 @@ internal fun ReaderScreen(
     ModalBottomSheet(
         onDismissRequest = dismissPanel,
         sheetState = rememberBottomSheetState(SheetValue.Hidden, setOf(SheetValue.Hidden, SheetValue.Expanded)),
+        containerColor = if (BuildConfig.EREADER_BUILD) p.base else BottomSheetDefaults.ContainerColor,
+        scrimColor = if (BuildConfig.EREADER_BUILD) Color.Transparent else BottomSheetDefaults.ScrimColor,
+        dragHandle = {
+            if (BuildConfig.EREADER_BUILD) {
+                Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
+                    HorizontalDivider(thickness = 1.5.dp, color = p.border)
+                    BottomSheetDefaults.DragHandle(color = p.border)
+                }
+            } else {
+                BottomSheetDefaults.DragHandle()
+            }
+        },
     ) {
         when (activePanel) {
             ReaderPanel.Contents -> {
@@ -1656,10 +1671,23 @@ internal fun ReaderScreen(
             }
             else -> Unit
         }
+        val sheetScroll = rememberScrollState()
+        val sheetJumpScroll = BuildConfig.EREADER_BUILD && einkSettings.paginatedLists
         Column(
-            Modifier.fillMaxWidth().verticalScroll(rememberScrollState())
-                .padding(start = 22.dp, end = 22.dp, bottom = 22.dp),
-            verticalArrangement = Arrangement.spacedBy(9.dp),
+            Modifier
+                .fillMaxWidth()
+                .einkPageJumpScroll(sheetScroll, enabled = sheetJumpScroll)
+                .verticalScroll(
+                    state = sheetScroll,
+                    enabled = !sheetJumpScroll,
+                    flingBehavior = if (BuildConfig.EREADER_BUILD) EInkZeroFling else ScrollableDefaults.flingBehavior(),
+                )
+                .padding(
+                    start = if (BuildConfig.EREADER_BUILD) 14.dp else 22.dp,
+                    end = if (BuildConfig.EREADER_BUILD) 14.dp else 22.dp,
+                    bottom = if (BuildConfig.EREADER_BUILD) 14.dp else 22.dp,
+                ),
+            verticalArrangement = Arrangement.spacedBy(if (BuildConfig.EREADER_BUILD) 4.dp else 9.dp),
         ) {
             if (activePanel in listOf(ReaderPanel.Novel, ReaderPanel.Backlog, ReaderPanel.Translation) ||
                 (activePanel == ReaderPanel.Playback && !liveAudioActive)
@@ -1715,25 +1743,29 @@ internal fun ReaderScreen(
                 ReaderPanel.Fonts -> ReaderFontPanel(
                     layout, { layout = it; saveDisplay() }, book.language,
                 ) { panel = ReaderPanel.Appearance }
-                ReaderPanel.Theme -> ReaderThemePanel(
-                    theme, pageColor, textColor, entry.paragraphs.firstOrNull()?.take(65) ?: entry.title, { theme = it; saveDisplay() },
-                    onColors = { paper, ink ->
-                        theme = ReaderTheme.Custom
-                        pageColor = paper
-                        textColor = ink
-                        saveDisplay()
-                    },
-                    onBack = { panel = ReaderPanel.Appearance },
-                    app = appPalette,
-                    customColors = customColors,
-                    onCustomColors = { cc ->
-                        theme = ReaderTheme.Custom
-                        pageColor = cc.page
-                        textColor = cc.ink
-                        customColors = cc
-                        saveDisplay()
-                    },
-                )
+                ReaderPanel.Theme -> if (!BuildConfig.EREADER_BUILD) {
+                    ReaderThemePanel(
+                        theme, pageColor, textColor, entry.paragraphs.firstOrNull()?.take(65) ?: entry.title, { theme = it; saveDisplay() },
+                        onColors = { paper, ink ->
+                            theme = ReaderTheme.Custom
+                            pageColor = paper
+                            textColor = ink
+                            saveDisplay()
+                        },
+                        onBack = { panel = ReaderPanel.Appearance },
+                        app = appPalette,
+                        customColors = customColors,
+                        onCustomColors = { cc ->
+                            theme = ReaderTheme.Custom
+                            pageColor = cc.page
+                            textColor = cc.ink
+                            customColors = cc
+                            saveDisplay()
+                        },
+                    )
+                } else {
+                    panel = ReaderPanel.Appearance
+                }
                 ReaderPanel.Actions -> {
                     SectionHeading("Reading tools")
                     ActionRow("Find in book", glyph = Glyph.Search) { panel = ReaderPanel.Find }

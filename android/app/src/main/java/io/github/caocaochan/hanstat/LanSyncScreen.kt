@@ -47,7 +47,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
@@ -189,7 +195,11 @@ private fun SyncHomeScreen(
         item(key = "pair-card") {
             PairComputerCard(
                 compact = paired.isNotEmpty(),
-                onCode = model::pair,
+                pairingDesktops = model.pairingDesktops,
+                onScanCode = { scanned -> model.pair(scanned) },
+                onManualConnect = { codeText, manualHost, chosenDesktop ->
+                    model.pair(codeText, manualHost = manualHost, selectedDesktop = chosenDesktop)
+                },
                 onPreview = onPreview,
             )
         }
@@ -330,7 +340,9 @@ private fun PairedDesktopCard(
                     SyncOptionChip("Dictionaries", prefs.dictOrder) { onUpdatePrefs { it.copy(dictOrder = !it.dictOrder) } }
                     SyncOptionChip("Goals & timer", prefs.tracker) { onUpdatePrefs { it.copy(tracker = !it.tracker) } }
                     SyncOptionChip("Custom columns", prefs.customColumns) { onUpdatePrefs { it.copy(customColumns = !it.customColumns) } }
-                    SyncOptionChip("Reader theme", prefs.theme) { onUpdatePrefs { it.copy(theme = !it.theme) } }
+                    if (!BuildConfig.EREADER_BUILD) {
+                        SyncOptionChip("Reader theme", prefs.theme) { onUpdatePrefs { it.copy(theme = !it.theme) } }
+                    }
                 }
 
                 Text("Files", style = MaterialTheme.typography.labelMedium, color = p.muted)
@@ -397,24 +409,63 @@ private fun ConflictCard(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun PairComputerCard(
     compact: Boolean,
-    onCode: (String) -> Unit,
+    pairingDesktops: List<PairingDesktop>,
+    onScanCode: (String) -> Unit,
+    onManualConnect: (code: String, manualHost: String?, chosenDesktop: PairingDesktop?) -> Unit,
     onPreview: () -> Unit,
 ) {
     val context = LocalContext.current
     val p = LocalYedu.current
+    val hasCamera = remember(context) {
+        !BuildConfig.EREADER_BUILD &&
+            context.packageManager.hasSystemFeature(PackageManager.FEATURE_CAMERA_ANY)
+    }
     var camera by rememberSaveable { mutableStateOf(false) }
     var cameraMessage by rememberSaveable { mutableStateOf<String?>(null) }
-    var manual by rememberSaveable { mutableStateOf(BuildConfig.EREADER_BUILD) }
-    var code by remember { mutableStateOf("") }
+    var manual by rememberSaveable(hasCamera) { mutableStateOf(!hasCamera) }
+    var codeField by rememberSaveable(stateSaver = TextFieldValue.Saver) {
+        mutableStateOf(TextFieldValue(""))
+    }
+    val code = codeField.text
+    var showIpField by rememberSaveable { mutableStateOf(false) }
+    var manualHost by rememberSaveable { mutableStateOf("") }
+    var selectedDesktopId by rememberSaveable { mutableStateOf<String?>(null) }
+    var ipHintMessage by rememberSaveable { mutableStateOf<String?>(null) }
     val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { allowed ->
         camera = allowed
         if (!allowed) {
-            cameraMessage = "Camera access was denied. Allow it in Android Settings or paste the pairing code."
+            cameraMessage = "Camera access was denied. Allow it in Android Settings or enter the 3-word pairing code."
             manual = true
         }
+    }
+
+    val chosenDesktop = remember(pairingDesktops, selectedDesktopId) {
+        pairingDesktops.firstOrNull { it.desktopId == selectedDesktopId } ?: pairingDesktops.firstOrNull()
+    }
+    val trimmedCode = code.trim()
+    val isUriInput = trimmedCode.startsWith("yedu://", ignoreCase = true)
+    val wordTokens = remember(trimmedCode) { LanPairingWords.splitTokens(trimmedCode) }
+    val wordParse = remember(trimmedCode, isUriInput) {
+        if (trimmedCode.isEmpty() || isUriInput) null else LanPairingWords.parse(trimmedCode)
+    }
+    val suggestions = remember(code) { LanPairingWords.suggestionsForInput(code) }
+
+    fun submitManual() {
+        ipHintMessage = null
+        if (isUriInput) {
+            onManualConnect(trimmedCode, null, null)
+            return
+        }
+        if (manualHost.isBlank() && chosenDesktop == null) {
+            showIpField = true
+            ipHintMessage = "Desktop not found automatically on Wi-Fi. Enter the IP address shown next to the pairing code on desktop."
+            return
+        }
+        onManualConnect(trimmedCode, manualHost.trim().ifEmpty { null }, chosenDesktop)
     }
 
     SyncCard {
@@ -425,24 +476,24 @@ private fun PairComputerCard(
         )
         Text(
             when {
-                BuildConfig.EREADER_BUILD ->
-                    "Open Settings → System → Pair phone on desktop, copy the pairing code, and paste it below. Future changes sync automatically whenever both apps are open on the same Wi-Fi."
+                !hasCamera ->
+                    "Open Sync → Android LAN on desktop, then type the 3-word pairing code below. Future changes sync automatically whenever both apps are open on the same Wi-Fi."
                 compact ->
-                    "Scan a QR code from desktop Settings → System to add another computer or transfer specific book files."
+                    "Scan the QR code from desktop Sync → Android LAN, or enter the 3-word pairing code to add another computer."
                 else ->
-                    "Open Settings → System → Pair phone on desktop, then scan the QR code once. Future changes sync automatically whenever both apps are open on the same Wi-Fi."
+                    "Open Sync → Android LAN on desktop, then scan the QR code or enter the 3-word pairing code. Future changes sync automatically whenever both apps are open on the same Wi-Fi."
             },
             style = MaterialTheme.typography.bodySmall,
             color = p.muted,
         )
-        if (!BuildConfig.EREADER_BUILD && camera) {
-            PairingCamera(onCode) { message ->
+        if (hasCamera && camera) {
+            PairingCamera(onScanCode) { message ->
                 camera = false
                 cameraMessage = message
                 manual = true
             }
             TextButton(onClick = { camera = false }) { Text("Close camera") }
-        } else if (!BuildConfig.EREADER_BUILD) {
+        } else if (hasCamera) {
             Row(
                 Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -468,20 +519,168 @@ private fun PairComputerCard(
                     }) { Text("Scan QR code") }
                 }
                 TextButton(onClick = { manual = !manual; if (manual) camera = false }) {
-                    Text(if (manual) "Hide code field" else "Paste code")
+                    Text(if (manual) "Hide code" else "Enter code")
                 }
             }
         }
         cameraMessage?.let { OperationStatus(it, failed = true) }
         if (manual) {
+            if (!isUriInput) {
+                when {
+                    pairingDesktops.size == 1 -> {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            StatusBadge(label = "On Wi-Fi", active = true)
+                            Text(
+                                "Found ${pairingDesktops[0].desktopName}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = p.muted,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                    pairingDesktops.size > 1 -> {
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text(
+                                "Choose desktop on Wi-Fi",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = p.muted,
+                            )
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                for (desk in pairingDesktops) {
+                                    FilterChip(
+                                        selected = chosenDesktop?.desktopId == desk.desktopId,
+                                        onClick = { selectedDesktopId = desk.desktopId },
+                                        label = { Text(desk.desktopName) },
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    !showIpField -> {
+                        Text(
+                            "Looking for desktop on Wi-Fi…",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = p.muted,
+                        )
+                    }
+                }
+            }
+
             OutlinedTextField(
-                value = code,
-                onValueChange = { code = it.take(1024) },
+                value = codeField,
+                onValueChange = { next ->
+                    codeField = if (next.text.length <= 1024) {
+                        next
+                    } else {
+                        val clipped = next.text.take(1024)
+                        next.copy(
+                            text = clipped,
+                            selection = TextRange(
+                                next.selection.start.coerceAtMost(clipped.length),
+                                next.selection.end.coerceAtMost(clipped.length),
+                            ),
+                        )
+                    }
+                    ipHintMessage = null
+                },
                 modifier = Modifier.fillMaxWidth(),
                 singleLine = true,
-                label = { Text("Pairing code") },
+                label = { Text("3-word pairing code") },
+                placeholder = { Text("e.g. jade lotus shizun") },
+                keyboardOptions = KeyboardOptions(
+                    keyboardType = KeyboardType.Ascii,
+                    autoCorrectEnabled = false,
+                    imeAction = ImeAction.Done,
+                ),
+                keyboardActions = KeyboardActions(
+                    onDone = {
+                        if (trimmedCode.isNotEmpty()) submitManual()
+                    },
+                ),
             )
-            Button(onClick = { onCode(code) }, enabled = code.isNotBlank()) { Text("Connect") }
+
+            if (suggestions.isNotEmpty()) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    for (word in suggestions) {
+                        FilterChip(
+                            selected = false,
+                            onClick = {
+                                val updated = LanPairingWords.applySuggestion(code, word)
+                                codeField = TextFieldValue(updated, selection = TextRange(updated.length))
+                                ipHintMessage = null
+                            },
+                            label = { Text(word) },
+                        )
+                    }
+                }
+            }
+
+            if (wordParse is LanPairingWords.ParseResult.Valid) {
+                Text(
+                    "3/3 words ready",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = p.green,
+                )
+            } else if (wordParse is LanPairingWords.ParseResult.Invalid && wordTokens.size >= 3) {
+                Text(
+                    wordParse.message,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error,
+                )
+            }
+
+            if (showIpField) {
+                OutlinedTextField(
+                    value = manualHost,
+                    onValueChange = {
+                        manualHost = it.take(64)
+                        ipHintMessage = null
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = true,
+                    label = { Text("Desktop IP address") },
+                    placeholder = { Text("e.g. 192.168.1.42") },
+                    keyboardOptions = KeyboardOptions(
+                        keyboardType = KeyboardType.Ascii,
+                        autoCorrectEnabled = false,
+                        imeAction = ImeAction.Done,
+                    ),
+                    keyboardActions = KeyboardActions(
+                        onDone = {
+                            if (trimmedCode.isNotEmpty()) submitManual()
+                        },
+                    ),
+                )
+            }
+
+            ipHintMessage?.let { OperationStatus(it, failed = false) }
+
+            Row(
+                Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Button(
+                    onClick = ::submitManual,
+                    enabled = trimmedCode.isNotEmpty() &&
+                        (isUriInput || wordParse is LanPairingWords.ParseResult.Valid),
+                ) { Text("Connect") }
+                if (!isUriInput) {
+                    TextButton(onClick = { showIpField = !showIpField; ipHintMessage = null }) {
+                        Text(if (showIpField) "Hide IP" else "Enter IP")
+                    }
+                }
+            }
         }
         if (!compact && BuildConfig.SAMPLE_BOOKS) {
             TextButton(onClick = onPreview) { Text("Try sample sync") }
@@ -723,7 +922,7 @@ private fun ReviewTransfer(
                             SyncOptionChip("Goals & timer", syncTracker) { syncTracker = !syncTracker }
                         }
                         SyncOptionChip("Custom columns", syncColumns) { syncColumns = !syncColumns }
-                        if (remoteSettings.theme != null) {
+                        if (!BuildConfig.EREADER_BUILD && remoteSettings.theme != null) {
                             SyncOptionChip("Reader theme", syncTheme) { syncTheme = !syncTheme }
                         }
                     }

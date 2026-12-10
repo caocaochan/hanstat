@@ -76,6 +76,7 @@ internal data class PopupSettings(
 ) {
     /** Resolve the effective palette for the dictionary popup. */
     fun resolvePalette(readerPalette: YeduPalette, appPalette: YeduPalette): YeduPalette {
+        if (BuildConfig.EREADER_BUILD) return readerPalette
         val theme = popupThemeId.takeIf { it.isNotBlank() }?.let(ReaderTheme::byId) ?: return readerPalette
         return theme.palette(appPalette)
     }
@@ -227,100 +228,102 @@ internal fun PopupDictionarySettingsSection(
         settings.showFreq,
     ) { on -> onUpdate { it.copy(showFreq = on) } }
 
-    AnalysisCheckRow(
-        "Colour pinyin by tone",
-        "The headword's reading in the colours for tones 1–4 below",
-        settings.toneColors,
-    ) { on -> onUpdate { it.copy(toneColors = on) } }
+    if (!BuildConfig.EREADER_BUILD) {
+        AnalysisCheckRow(
+            "Colour pinyin by tone",
+            "The headword's reading in the colours for tones 1–4 below",
+            settings.toneColors,
+        ) { on -> onUpdate { it.copy(toneColors = on) } }
 
-    AnalysisCheckRow(
-        "Colour the word by tone",
-        "Each character of the headword in its syllable's tone colour",
-        settings.toneColorsWord,
-    ) { on -> onUpdate { it.copy(toneColorsWord = on) } }
+        AnalysisCheckRow(
+            "Colour the word by tone",
+            "Each character of the headword in its syllable's tone colour",
+            settings.toneColorsWord,
+        ) { on -> onUpdate { it.copy(toneColorsWord = on) } }
 
-    // Tone colours 1–4 swatches + live preview + Reset to default
-    Column(
-        Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(14.dp))
-            .background(previewPalette.base)
-            .border(1.dp, appPalette.border.copy(alpha = 0.6f), RoundedCornerShape(14.dp))
-            .padding(14.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
-    ) {
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) {
-                Text("Tone colours", style = MaterialTheme.typography.titleSmall, color = previewPalette.text)
-                Text(
-                    "Tap a tone to customise. The neutral tone keeps the usual text colour.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = previewPalette.muted,
-                )
-            }
-            if (settings.customToneColors != null) {
-                TextButton(onClick = { onUpdate { it.copy(customToneColors = null) } }) {
-                    Text("Reset to default")
-                }
-            }
-        }
-        // Live preview line
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
-            for ((hanzi, pinyin, tone) in TonePreviewSamples) {
-                val wordCol = if (settings.toneColorsWord) {
-                    settings.toneColor(tone, previewPalette, previewPalette.text)
-                } else {
-                    previewPalette.text
-                }
-                val pyCol = if (settings.toneColors) {
-                    settings.toneColor(tone, previewPalette, previewPalette.muted)
-                } else {
-                    previewPalette.muted
-                }
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    Text(hanzi, style = MaterialTheme.typography.titleMedium, color = wordCol)
-                    Text(pinyin, style = MaterialTheme.typography.bodySmall, color = pyCol)
-                }
-            }
-        }
-        // 4 tone buttons
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            for (tone in 1..4) {
-                val color = settings.toneColor(tone, previewPalette)
-                val shape = RoundedCornerShape(10.dp)
-                Row(
-                    Modifier
-                        .weight(1f)
-                        .clip(shape)
-                        .background(previewPalette.mantle)
-                        .border(1.dp, previewPalette.border.copy(alpha = 0.6f), shape)
-                        .clickable(role = Role.Button) { editingTone = tone }
-                        .padding(horizontal = 8.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.Center,
-                ) {
-                    Box(
-                        Modifier
-                            .size(16.dp)
-                            .clip(CircleShape)
-                            .background(color)
-                            .border(1.dp, previewPalette.text.copy(alpha = 0.25f), CircleShape),
+        // Tone colours 1–4 swatches + live preview + Reset to default
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(14.dp))
+                .background(previewPalette.base)
+                .border(1.dp, appPalette.border.copy(alpha = 0.6f), RoundedCornerShape(14.dp))
+                .padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("Tone colours", style = MaterialTheme.typography.titleSmall, color = previewPalette.text)
+                    Text(
+                        "Tap a tone to customise. The neutral tone keeps the usual text colour.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = previewPalette.muted,
                     )
-                    Spacer(Modifier.size(6.dp))
-                    Text("$tone", style = MaterialTheme.typography.labelLarge, color = previewPalette.text)
+                }
+                if (settings.customToneColors != null) {
+                    TextButton(onClick = { onUpdate { it.copy(customToneColors = null) } }) {
+                        Text("Reset to default")
+                    }
+                }
+            }
+            // Live preview line
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
+                for ((hanzi, pinyin, tone) in TonePreviewSamples) {
+                    val wordCol = if (settings.toneColorsWord) {
+                        settings.toneColor(tone, previewPalette, previewPalette.text)
+                    } else {
+                        previewPalette.text
+                    }
+                    val pyCol = if (settings.toneColors) {
+                        settings.toneColor(tone, previewPalette, previewPalette.muted)
+                    } else {
+                        previewPalette.muted
+                    }
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text(hanzi, style = MaterialTheme.typography.titleMedium, color = wordCol)
+                        Text(pinyin, style = MaterialTheme.typography.bodySmall, color = pyCol)
+                    }
+                }
+            }
+            // 4 tone buttons
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                for (tone in 1..4) {
+                    val color = settings.toneColor(tone, previewPalette)
+                    val shape = RoundedCornerShape(10.dp)
+                    Row(
+                        Modifier
+                            .weight(1f)
+                            .clip(shape)
+                            .background(previewPalette.mantle)
+                            .border(1.dp, previewPalette.border.copy(alpha = 0.6f), shape)
+                            .clickable(role = Role.Button) { editingTone = tone }
+                            .padding(horizontal = 8.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.Center,
+                    ) {
+                        Box(
+                            Modifier
+                                .size(16.dp)
+                                .clip(CircleShape)
+                                .background(color)
+                                .border(1.dp, previewPalette.text.copy(alpha = 0.25f), CircleShape),
+                        )
+                        Spacer(Modifier.size(6.dp))
+                        Text("$tone", style = MaterialTheme.typography.labelLarge, color = previewPalette.text)
+                    }
                 }
             }
         }
-    }
 
-    // Popup theme & font size
-    val activePopupTheme = settings.popupThemeId.takeIf { it.isNotBlank() }?.let(ReaderTheme::byId)
-    ActionRow(
-        title = "Popup theme",
-        detail = activePopupTheme?.title ?: "Match reader",
-        glyph = Glyph.Layout,
-        onClick = { pickTheme = true },
-    )
+        // Popup theme
+        val activePopupTheme = settings.popupThemeId.takeIf { it.isNotBlank() }?.let(ReaderTheme::byId)
+        ActionRow(
+            title = "Popup theme",
+            detail = activePopupTheme?.title ?: "Match reader",
+            glyph = Glyph.Layout,
+            onClick = { pickTheme = true },
+        )
+    }
 
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -361,7 +364,7 @@ internal fun PopupDictionarySettingsSection(
         settings.showLookups,
     ) { on -> onUpdate { it.copy(showLookups = on) } }
 
-    if (editingTone in 1..4) {
+    if (!BuildConfig.EREADER_BUILD && editingTone in 1..4) {
         val initial = settings.toneColor(editingTone, previewPalette)
         ToneColorPickerDialog(
             tone = editingTone,
@@ -382,7 +385,8 @@ internal fun PopupDictionarySettingsSection(
         )
     }
 
-    if (pickTheme) {
+    if (!BuildConfig.EREADER_BUILD && pickTheme) {
+        val activePopupTheme = settings.popupThemeId.takeIf { it.isNotBlank() }?.let(ReaderTheme::byId)
         ModalBottomSheet(
             onDismissRequest = { pickTheme = false },
             sheetState = rememberBottomSheetState(SheetValue.Hidden, setOf(SheetValue.Hidden, SheetValue.Expanded)),

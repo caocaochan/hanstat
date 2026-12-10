@@ -10,6 +10,6 @@ import androidx.compose.runtime.LaunchedEffect
 @Composable
 internal fun PairingCamera(onCode: (String) -> Unit, onError: (String) -> Unit) {
     LaunchedEffect(Unit) {
-        onError("QR camera scanning is disabled in the E-Ink build. Paste or type the pairing code instead.")
+        onError("QR camera scanning is disabled in the E-Ink build. Type the 3-word pairing code instead.")
     }
 }

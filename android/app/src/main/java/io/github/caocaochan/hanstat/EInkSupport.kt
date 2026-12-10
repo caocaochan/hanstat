@@ -6,8 +6,15 @@ import android.graphics.ColorMatrixColorFilter
 import android.view.KeyEvent
 import android.view.View
 import androidx.compose.foundation.IndicationNodeFactory
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.FlingBehavior
+import androidx.compose.foundation.gestures.ScrollScope
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.interaction.InteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -17,31 +24,38 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.ColorMatrix as ComposeColorMatrix
 import androidx.compose.ui.graphics.drawscope.ContentDrawScope
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.node.DelegatableNode
 import androidx.compose.ui.node.DrawModifierNode
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import androidx.core.content.edit
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlin.math.abs
 
 /** Pure high-contrast E-Ink daylight palette: #FFFFFF paper, #000000 ink, crisp solid borders. */
 internal val EInkLight = YeduPalette(
@@ -107,6 +121,165 @@ internal object NoIndication : IndicationNodeFactory {
 
     override fun equals(other: Any?): Boolean = other === this
     override fun hashCode(): Int = 0
+}
+
+/** Zero-inertia fling behavior for E-Ink builds so scrolls never animate deceleration frames. */
+internal object EInkZeroFling : FlingBehavior {
+    override suspend fun ScrollScope.performFling(initialVelocity: Float): Float = 0f
+}
+
+/**
+ * Computes a single discrete viewport page-jump scroll delta in pixels (~85% of viewport height)
+ * so E-Ink lists step cleanly in one frame while keeping ~1–2 lines of visual context.
+ */
+internal fun computeEInkJumpDelta(
+    viewportPx: Int,
+    directionDown: Boolean,
+    overlapFraction: Float = 0.15f,
+): Float {
+    val usable = (viewportPx * (1f - overlapFraction.coerceIn(0f, 0.4f))).coerceAtLeast(120f)
+    return if (directionDown) usable else -usable
+}
+
+/**
+ * Intercepts vertical swipes on E-Ink builds so dragging does not smooth-scroll pixel-by-pixel;
+ * instead, lifting after a vertical swipe triggers a single instant page jump.
+ * Taps, horizontal drags (e.g. sliders), and boundary overswipes (e.g. sheet dismiss) pass through.
+ */
+internal fun Modifier.einkPageJumpScroll(
+    enabled: Boolean,
+    canScrollBackward: () -> Boolean,
+    canScrollForward: () -> Boolean,
+    onJump: (directionDown: Boolean) -> Unit,
+): Modifier = if (!enabled) this else pointerInput(onJump) {
+    val touchSlop = viewConfiguration.touchSlop
+    val jumpThresholdPx = 32.dp.toPx().coerceAtLeast(touchSlop * 1.5f)
+    awaitEachGesture {
+        val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+        val pointerId = down.id
+        val start = down.position
+        var dragging = false
+        var totalDy = 0f
+        while (true) {
+            val event = awaitPointerEvent(PointerEventPass.Initial)
+            val change = event.changes.firstOrNull { it.id == pointerId } ?: break
+            if (!change.pressed) {
+                if (dragging) {
+                    change.consume()
+                    if (abs(totalDy) >= jumpThresholdPx) {
+                        onJump(totalDy < 0f)
+                    }
+                }
+                break
+            }
+            val dx = change.position.x - start.x
+            val dy = change.position.y - start.y
+            if (!dragging) {
+                if (abs(dx) > touchSlop && abs(dx) >= abs(dy)) {
+                    break
+                }
+                if (abs(dy) > touchSlop && abs(dy) > abs(dx) * 1.15f) {
+                    val wantsDown = dy < 0f
+                    val canMove = if (wantsDown) canScrollForward() else canScrollBackward()
+                    if (!canMove) break
+                    dragging = true
+                    totalDy = dy
+                    change.consume()
+                }
+            } else {
+                totalDy = dy
+                change.consume()
+            }
+        }
+    }
+}
+
+@Composable
+internal fun Modifier.einkPageJumpScroll(
+    state: LazyListState,
+    enabled: Boolean,
+    overlapFraction: Float = 0.15f,
+): Modifier {
+    if (!enabled) return this
+    val scope = rememberCoroutineScope()
+    return einkPageJumpScroll(
+        enabled = true,
+        canScrollBackward = { state.canScrollBackward },
+        canScrollForward = { state.canScrollForward },
+    ) { directionDown ->
+        val delta = computeEInkJumpDelta(state.layoutInfo.viewportSize.height, directionDown, overlapFraction)
+        scope.launch { state.scrollBy(delta) }
+    }
+}
+
+@Composable
+internal fun Modifier.einkPageJumpScroll(
+    state: ScrollState,
+    enabled: Boolean,
+    overlapFraction: Float = 0.15f,
+): Modifier {
+    if (!enabled) return this
+    val scope = rememberCoroutineScope()
+    return einkPageJumpScroll(
+        enabled = true,
+        canScrollBackward = { state.canScrollBackward },
+        canScrollForward = { state.canScrollForward },
+    ) { directionDown ->
+        val delta = computeEInkJumpDelta(state.viewportSize, directionDown, overlapFraction)
+        scope.launch { state.scrollBy(delta) }
+    }
+}
+
+@Composable
+private fun EInkCompactButton(
+    label: String,
+    enabled: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val p = LocalYedu.current
+    val shape = RoundedCornerShape(6.dp)
+    val ink = if (enabled) p.text else p.muted.copy(alpha = 0.45f)
+    val stroke = if (enabled) p.border else p.border.copy(alpha = 0.35f)
+    Box(
+        modifier = modifier
+            .clip(shape)
+            .border(1.dp, stroke, shape)
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+            .padding(horizontal = 10.dp, vertical = 4.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(label, style = MaterialTheme.typography.labelSmall, color = ink, maxLines = 1)
+    }
+}
+
+/**
+ * Crisp monochrome Page Up / Page Down jump bar for overflowing E-Ink panels (such as long
+ * dictionary definitions), stepping one viewport page at a time in a single frame.
+ */
+@Composable
+internal fun EInkScrollJumpBar(
+    canScrollUp: Boolean,
+    canScrollDown: Boolean,
+    onPageUp: () -> Unit,
+    onPageDown: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    if (!canScrollUp && !canScrollDown) return
+    val p = LocalYedu.current
+    Column(modifier.fillMaxWidth().background(p.base)) {
+        HorizontalDivider(color = p.border)
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 5.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            EInkCompactButton("▲ Up", enabled = canScrollUp, onClick = onPageUp, modifier = Modifier.weight(1f))
+            EInkCompactButton("▼ Down", enabled = canScrollDown, onClick = onPageDown, modifier = Modifier.weight(1f))
+        }
+    }
 }
 
 internal enum class EInkTapZonePreset(val title: String, val detail: String) {
@@ -415,25 +588,26 @@ internal fun EInkPagerBar(
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .border(1.5.dp, p.border, RoundedCornerShape(8.dp))
-            .background(p.base, RoundedCornerShape(8.dp))
-            .padding(horizontal = 8.dp, vertical = 6.dp),
+            .padding(vertical = 2.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        OutlinedButton(
-            onClick = { onPage((safePage - 1).coerceAtLeast(0)) },
+        EInkCompactButton(
+            label = "‹ Prev",
             enabled = safePage > 0,
-        ) { Text("‹ Prev") }
-        Text(
-            "Page ${safePage + 1} / $pageCount ($totalItems $itemLabel)",
-            style = MaterialTheme.typography.labelMedium,
-            color = p.text,
+            onClick = { onPage((safePage - 1).coerceAtLeast(0)) },
         )
-        OutlinedButton(
-            onClick = { onPage((safePage + 1).coerceAtMost(pageCount - 1)) },
+        Text(
+            "${safePage + 1} / $pageCount · $totalItems $itemLabel",
+            style = MaterialTheme.typography.labelSmall,
+            color = p.text,
+            maxLines = 1,
+        )
+        EInkCompactButton(
+            label = "Next ›",
             enabled = safePage < pageCount - 1,
-        ) { Text("Next ›") }
+            onClick = { onPage((safePage + 1).coerceAtMost(pageCount - 1)) },
+        )
     }
 }
 
@@ -472,8 +646,12 @@ internal fun EInkSettingsScreen(
         onCheckedChange = { v -> onUpdate { it.copy(grayscaleImages = v) } },
     )
     EInkToggleRow(
-        title = "Paginated list controls",
-        detail = "Show Prev / Next page buttons in Library, Table of Contents, Saved items, and Dictionary lookup",
+        title = if (BuildConfig.EREADER_BUILD) "Page-jump scrolling & pagination" else "Paginated list controls",
+        detail = if (BuildConfig.EREADER_BUILD) {
+            "Jump one screen at a time instead of smooth scrolling, and show Prev / Next page buttons in lists and dictionary lookup"
+        } else {
+            "Show Prev / Next page buttons in Library, Table of Contents, Saved items, and Dictionary lookup"
+        },
         checked = settings.paginatedLists,
         onCheckedChange = { v -> onUpdate { it.copy(paginatedLists = v) } },
     )
@@ -576,7 +754,7 @@ private fun EInkToggleRow(
 ) {
     val p = LocalYedu.current
     Row(
-        Modifier.fillMaxWidth().padding(vertical = 4.dp),
+        Modifier.fillMaxWidth().padding(vertical = if (BuildConfig.EREADER_BUILD) 1.dp else 4.dp),
         horizontalArrangement = Arrangement.spacedBy(12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {

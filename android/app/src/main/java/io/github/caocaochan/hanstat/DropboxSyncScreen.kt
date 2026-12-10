@@ -352,7 +352,9 @@ internal fun DropboxSyncScreen(
                             FilterChip(prefs.vocabulary, { model.updatePrefs { it.copy(vocabulary = !it.vocabulary) } }, { Text("Vocabulary") })
                             FilterChip(prefs.direction, { model.updatePrefs { it.copy(direction = !it.direction) } }, { Text("Direction") })
                             FilterChip(prefs.typography, { model.updatePrefs { it.copy(typography = !it.typography) } }, { Text("Typography") })
-                            FilterChip(prefs.theme, { model.updatePrefs { it.copy(theme = !it.theme) } }, { Text("Reader theme") })
+                            if (!BuildConfig.EREADER_BUILD) {
+                                FilterChip(prefs.theme, { model.updatePrefs { it.copy(theme = !it.theme) } }, { Text("Reader theme") })
+                            }
                             FilterChip(prefs.dictOrder, { model.updatePrefs { it.copy(dictOrder = !it.dictOrder) } }, { Text("Dict order") })
                             FilterChip(prefs.dictEnabled, { model.updatePrefs { it.copy(dictEnabled = !it.dictEnabled) } }, { Text("Dict enabled") })
                             FilterChip(prefs.tracker, { model.updatePrefs { it.copy(tracker = !it.tracker) } }, { Text("Goals & timer") })

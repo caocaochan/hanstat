@@ -162,6 +162,22 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
         private set
     var addedBook by mutableStateOf<String?>(null)
         private set
+    private val trackerStore = ReadingTrackerSettingsStore(application)
+    var trackerSettings by mutableStateOf(trackerStore.load())
+        private set
+    var bottomBarSettings by mutableStateOf(trackerStore.loadBottomBar())
+        private set
+    private val popupStore = PopupSettingsStore(application)
+    var popupSettings by mutableStateOf(popupStore.load())
+        private set
+    /** Bumped when lookups are recorded or forgotten. */
+    var lookupsVersion by mutableIntStateOf(0)
+        private set
+    /** Bumped when the Library or book word counts are rebuilt. */
+    var wordCountsVersion by mutableIntStateOf(0)
+        private set
+    var dictAutoCheckUpdates by mutableStateOf(dictStore.loadAutoCheckUpdates())
+        private set
     internal val lan = LanSyncModel(this, appContext, viewModelScope)
     internal val dropbox = DropboxSyncModel(this, appContext, viewModelScope)
 
@@ -1721,14 +1737,6 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
 
     // ----- Reading tracker, goals, speed & reader bottom-bar settings -----
 
-    private val trackerStore = ReadingTrackerSettingsStore(application)
-
-    var trackerSettings by mutableStateOf(trackerStore.load())
-        private set
-
-    var bottomBarSettings by mutableStateOf(trackerStore.loadBottomBar())
-        private set
-
     fun updateTrackerSettings(transform: (ReadingTrackerSettings) -> ReadingTrackerSettings) {
         val prev = trackerSettings
         val rawNext = transform(prev)
@@ -1758,11 +1766,6 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
 
     // ----- Popup dictionary settings, header counts and lookup history (desktop popup_info / PopupSettings) -----
 
-    private val popupStore = PopupSettingsStore(application)
-
-    var popupSettings by mutableStateOf(popupStore.load())
-        private set
-
     /** Popup header toggles (desktop `show_counts` / `show_lookups`). */
     val popupShowCounts: Boolean get() = popupSettings.showCounts
     val popupShowLookups: Boolean get() = popupSettings.showLookups
@@ -1779,14 +1782,6 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
     fun setPopupInfo(showCounts: Boolean, showLookups: Boolean) {
         updatePopupSettings { it.copy(showCounts = showCounts, showLookups = showLookups) }
     }
-
-    /** Bumped when lookups are recorded or forgotten. */
-    var lookupsVersion by mutableIntStateOf(0)
-        private set
-
-    /** Bumped when the Library or book word counts are rebuilt. */
-    var wordCountsVersion by mutableIntStateOf(0)
-        private set
 
     @Volatile private var libraryWordCounts: WordCounts? = null
     private var libraryWordCountsKey: List<String>? = null
@@ -2322,9 +2317,6 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
     var checkingDictUpdates by mutableStateOf(false)
         private set
     var dictUpdateStatus by mutableStateOf<String?>(null)
-        private set
-
-    var dictAutoCheckUpdates by mutableStateOf(dictStore.loadAutoCheckUpdates())
         private set
 
     fun updateDictAutoCheckUpdates(enabled: Boolean) {
@@ -2947,7 +2939,7 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
                 marginsHundredths = marginsHundredths,
             )
         } else null
-        val theme = if (choice.theme) {
+        val theme = if (!BuildConfig.EREADER_BUILD && choice.theme) {
             val builtIn = current.theme.colors
             if (builtIn != null) {
                 LanThemeSettings(current.theme.id!!, current.theme.dark, builtIn.page.toHex(), builtIn.ink.toHex())
@@ -3075,7 +3067,7 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
             }
             appliedTypography = true
         }
-        if (choice.theme && incoming.theme != null) {
+        if (!BuildConfig.EREADER_BUILD && choice.theme && incoming.theme != null) {
             val th = incoming.theme
             val builtIn = ReaderTheme.byId(th.id)
             val (theme, paper, ink, desktopId) = when {

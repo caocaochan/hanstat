@@ -293,7 +293,7 @@ internal fun ReaderSavedItemsList(
     }
     if (matching.isEmpty()) Text("No matching saved items", color = p.muted)
     val eink = LocalEInkSettings.current
-    val pageSize = 8
+    val pageSize = if (BuildConfig.EREADER_BUILD) 12 else 8
     val totalPages = if (eink.paginatedLists && matching.size > pageSize) {
         (matching.size + pageSize - 1) / pageSize
     } else {

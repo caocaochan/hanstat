@@ -128,7 +128,9 @@ internal fun VocabularyHighlightPanel(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
-                            Box(Modifier.size(8.dp).background(dot, CircleShape))
+                            if (!BuildConfig.EREADER_BUILD) {
+                                Box(Modifier.size(8.dp).background(dot, CircleShape))
+                            }
                             Text(mark.label)
                         }
                     },

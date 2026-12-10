@@ -9,11 +9,13 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -129,9 +131,19 @@ internal fun SectionHeading(title: String, action: String? = null, onAction: () 
         Text(
             title,
             Modifier.weight(1f).semantics { heading() },
-            style = MaterialTheme.typography.titleLarge,
+            style = if (BuildConfig.EREADER_BUILD) MaterialTheme.typography.titleMedium else MaterialTheme.typography.titleLarge,
         )
-        if (action != null) TextButton(onClick = onAction) { Text(action) }
+        if (action != null) {
+            if (BuildConfig.EREADER_BUILD) {
+                TextButton(
+                    onClick = onAction,
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                    modifier = Modifier.heightIn(min = 30.dp),
+                ) { Text(action, style = MaterialTheme.typography.labelMedium) }
+            } else {
+                TextButton(onClick = onAction) { Text(action) }
+            }
+        }
     }
 }
 
@@ -227,19 +239,23 @@ internal fun ActionRow(
     onClick: (() -> Unit)? = null,
 ) {
     val p = LocalYedu.current
-    val base = Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
+    val compact = BuildConfig.EREADER_BUILD
+    val base = Modifier.fillMaxWidth().clip(RoundedCornerShape(if (compact) 8.dp else 12.dp))
     val clickableMod = if (onClick != null) base.clickable(role = Role.Button, onClick = onClick) else base
     Row(
-        clickableMod.padding(horizontal = 14.dp, vertical = 13.dp),
-        horizontalArrangement = Arrangement.spacedBy(14.dp),
+        clickableMod.padding(
+            horizontal = if (compact) 10.dp else 14.dp,
+            vertical = if (compact) 6.dp else 13.dp,
+        ),
+        horizontalArrangement = Arrangement.spacedBy(if (compact) 10.dp else 14.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        if (glyph != null) Symbol(glyph, p.accent, 21)
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+        if (glyph != null) Symbol(glyph, p.accent, if (compact) 18 else 21)
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(if (compact) 1.dp else 3.dp)) {
             Text(title, style = MaterialTheme.typography.titleSmall)
             if (detail != null) Text(detail, color = p.muted, style = MaterialTheme.typography.bodySmall)
         }
-        if (showChevron && onClick != null) Symbol(Glyph.Next, p.muted, 17)
+        if (showChevron && onClick != null) Symbol(Glyph.Next, p.muted, if (compact) 15 else 17)
     }
 }
 

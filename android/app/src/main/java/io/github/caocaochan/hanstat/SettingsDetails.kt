@@ -54,7 +54,11 @@ import kotlin.math.roundToInt
 
 internal enum class SettingsGroup(val title: String, val detail: String) {
     EInk("E-Ink display & controls", "Monochrome theme, tap zones, hardware keys and full refresh"),
-    Reader("Reader", "Default text size, layout, page colours and fullscreen controls"),
+    Reader(
+        "Reader",
+        if (BuildConfig.EREADER_BUILD) "Default text size, layout and fullscreen controls"
+        else "Default text size, layout, page colours and fullscreen controls",
+    ),
     Dictionary("Dictionaries", "Import, enable and order Yomitan dictionaries"),
     Goals("Reading goal & speed", "Daily goals, reading speed, listening and timer"),
     Mascot("Mascot", "Design, switching at random and night look"),
@@ -276,7 +280,7 @@ private fun ReaderDefaultSettings(
             }
         }
     }
-    if (colours) {
+    if (!BuildConfig.EREADER_BUILD && colours) {
         ModalBottomSheet(
             onDismissRequest = { colours = false },
             sheetState = rememberBottomSheetState(SheetValue.Hidden, setOf(SheetValue.Hidden, SheetValue.Expanded)),
@@ -388,10 +392,12 @@ private fun ReadingGoalAndSpeedSettings(
         goalSound = it
         prefs.edit().putBoolean("goal_sound", it).apply()
     }
-    var goalGlow by rememberSaveable { mutableStateOf(prefs.getBoolean("goal_glow", true)) }
-    AnalysisCheckRow("Glow round the screen when it's met", "A rainbow round the edge for a few seconds", goalGlow) {
-        goalGlow = it
-        prefs.edit().putBoolean("goal_glow", it).apply()
+    if (!BuildConfig.EREADER_BUILD) {
+        var goalGlow by rememberSaveable { mutableStateOf(prefs.getBoolean("goal_glow", true)) }
+        AnalysisCheckRow("Glow round the screen when it's met", "A rainbow round the edge for a few seconds", goalGlow) {
+            goalGlow = it
+            prefs.edit().putBoolean("goal_glow", it).apply()
+        }
     }
     if (goalSound) GoalClipSettings()
 

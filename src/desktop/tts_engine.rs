@@ -1383,7 +1383,31 @@ pub fn play_f32_samples_cancellable(
     let paused = Arc::new(AtomicBool::new(false));
     let skip = Arc::new(AtomicIsize::new(0));
     let speed = Arc::new(AtomicU32::new(1.0_f32.to_bits()));
-    play_samples_blocking(samples, rate, stop, &paused, &skip, &speed)
+    play_samples_blocking_with_start(samples, rate, stop, &paused, &skip, &speed, None, false)
+}
+
+/// Play `samples` like [`play_f32_samples_cancellable`], invoking `on_start`
+/// right after the OS audio stream begins playing and keeping the stream alive
+/// until the final output buffer drains (for accurate lip-sync and zero tail clip).
+pub fn play_f32_samples_with_start(
+    samples: &[f32],
+    rate: u32,
+    stop: &Arc<AtomicBool>,
+    on_start: impl FnOnce() + Send + 'static,
+) -> Result<(), String> {
+    let paused = Arc::new(AtomicBool::new(false));
+    let skip = Arc::new(AtomicIsize::new(0));
+    let speed = Arc::new(AtomicU32::new(1.0_f32.to_bits()));
+    play_samples_blocking_with_start(
+        samples,
+        rate,
+        stop,
+        &paused,
+        &skip,
+        &speed,
+        Some(Box::new(on_start)),
+        true,
+    )
 }
 
 pub fn save_designed_voice_blocking(
@@ -1782,6 +1806,22 @@ fn play_samples_blocking(
     skip_req: &Arc<AtomicIsize>,
     speed_bits: &Arc<AtomicU32>,
 ) -> Result<(), String> {
+    play_samples_blocking_with_start(
+        samples, src_rate, stop, paused, skip_req, speed_bits, None, false,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn play_samples_blocking_with_start(
+    samples: &[f32],
+    src_rate: u32,
+    stop: &Arc<AtomicBool>,
+    paused: &Arc<AtomicBool>,
+    skip_req: &Arc<AtomicIsize>,
+    speed_bits: &Arc<AtomicU32>,
+    mut on_start: Option<Box<dyn FnOnce() + Send>>,
+    drain_tail: bool,
+) -> Result<(), String> {
     if samples.is_empty() {
         return Ok(());
     }
@@ -1854,12 +1894,34 @@ fn play_samples_blocking(
             return Err(format!("Audio play failed: {e}"));
         }
 
+        let play_started_at = std::time::Instant::now();
+        if let Some(cb) = on_start.take() {
+            cb();
+        }
+
         while !finished.load(Ordering::Relaxed)
             && !stream_lost.load(Ordering::Relaxed)
             && !stop.load(Ordering::Relaxed)
             && skip_req.load(Ordering::Relaxed) == 0
         {
             std::thread::sleep(Duration::from_millis(25));
+        }
+
+        if drain_tail
+            && finished.load(Ordering::Relaxed)
+            && !stream_lost.load(Ordering::Relaxed)
+            && !stop.load(Ordering::Relaxed)
+            && skip_req.load(Ordering::Relaxed) == 0
+        {
+            let clip_dur = Duration::from_secs_f64(ready_len as f64 / out_rate.max(1) as f64);
+            let drain_end = play_started_at + clip_dur + Duration::from_millis(80);
+            while std::time::Instant::now() < drain_end
+                && !stop.load(Ordering::Relaxed)
+                && !stream_lost.load(Ordering::Relaxed)
+                && skip_req.load(Ordering::Relaxed) == 0
+            {
+                std::thread::sleep(Duration::from_millis(15));
+            }
         }
 
         if !stream_lost.load(Ordering::Relaxed)

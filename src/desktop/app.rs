@@ -19,7 +19,7 @@ use crate::dict_popup::{
 use crate::icons::{FONT_UI, Icon, icon};
 use crate::mascot::{
     CustomMascotLine, MascotOverlayView, add_custom_line_blocking, delete_custom_line,
-    load_custom_lines, play_goal_met_chime,
+    load_custom_lines, play_goal_met_voice,
 };
 use crate::motion;
 use crate::quote_export::{
@@ -669,6 +669,7 @@ pub struct YeduApp {
     pub model_downloading: Option<String>,
     pub update_status: Option<String>,
     pub pending_update: Option<hanstat::update::Release>,
+    pub installed_update: Option<(hanstat::update::Version, String)>,
     pub update_installing: bool,
     pub whats_new_since: Option<hanstat::update::Version>,
     pub capturing_shortcut: Option<String>,
@@ -1208,8 +1209,39 @@ impl YeduApp {
         let dict_popup_view =
             cx.new(|_| crate::views::reader::DictPopupOverlay::new(parent_for_popup));
 
-        // Background 8 FPS sprite ticker: mascot ticks ONLY notify `mascot_view` so the
-        // full `YeduApp` tree does not re-render 8 times per second.
+        // Dedicated adaptive mascot animation loop: polls at ~25–30 FPS during
+        // voice lip-sync and hops, and idles with zero repaints when static,
+        // notifying ONLY `mascot_view` so `YeduApp::render` never re-runs.
+        cx.spawn(async move |this, cx| {
+            while let Ok(wait) = this.update(cx, |app, cx| {
+                let cheering = app.mascot_view.read(cx).state.is_cheering();
+                let in_settings = app.active_modal == Some(ActiveModal::Settings);
+                let visible = app.store.settings.mascot
+                    && (in_settings
+                        || app.route != Route::Reader
+                        || app.store.settings.mascot_in_reader
+                        || cheering);
+                if !visible {
+                    app.mascot_view.update(cx, |mv, _| {
+                        mv.state.hush();
+                    });
+                    return Duration::from_millis(200);
+                }
+                let settings = app.store.settings.clone();
+                app.mascot_view.update(cx, |mv, cx| {
+                    let (dirty, next_wait) = mv.state.advance(&settings);
+                    if dirty {
+                        cx.notify();
+                    }
+                    next_wait
+                })
+            }) {
+                cx.background_executor().timer(wait).await;
+            }
+        })
+        .detach();
+
+        // Background 8 Hz reader/TTS/LAN/timer ticker.
         cx.spawn(async move |this, cx| {
             let mut subtick: u8 = 0;
             loop {
@@ -1221,28 +1253,15 @@ impl YeduApp {
                 let keep_going = this
                     .update(cx, |app, cx| {
                         let mut changed = false;
-                        let cheering = app
-                            .mascot_view
-                            .read(cx)
-                            .state
-                            .cheer_until
-                            .is_some_and(|u| Instant::now() < u);
                         let celebrating =
                             app.goal_celebrate_until.is_some_and(|u| Instant::now() < u);
-                        let in_settings = app.active_modal == Some(ActiveModal::Settings);
-                        let visible = app.store.settings.mascot
-                            && (in_settings
-                                || app.route != Route::Reader
-                                || app.store.settings.mascot_in_reader
-                                || cheering);
-                        if visible || celebrating {
-                            app.mascot_view.update(cx, |mv, cx| {
-                                mv.state.tick();
-                                cx.notify();
-                            });
-                            if celebrating {
-                                changed = true;
+                        if celebrating {
+                            if !app.store.settings.mascot {
+                                app.mascot_view.update(cx, |mv, _| {
+                                    mv.state.frame = mv.state.frame.wrapping_add(1);
+                                });
                             }
+                            changed = true;
                         }
                         if app.route == Route::Reader {
                             let active = app.tts.is_playing();
@@ -1563,6 +1582,7 @@ impl YeduApp {
             model_downloading: None,
             update_status: None,
             pending_update: None,
+            installed_update: None,
             update_installing: false,
             whats_new_since: None,
             capturing_shortcut: None,
@@ -5359,6 +5379,9 @@ impl YeduApp {
     }
 
     fn check_for_updates_inner(&mut self, silent: bool, cx: &mut Context<Self>) {
+        if self.update_installing {
+            return;
+        }
         if !silent {
             self.update_status = Some("Checking GitHub Releases…".to_owned());
             self.pending_update = None;
@@ -5372,21 +5395,36 @@ impl YeduApp {
             let _ = this.update(cx, |app, cx| {
                 match res {
                     Ok(Some(rel)) => {
-                        app.update_status = Some(format!(
-                            "Update available: {} (current {}) — {:.1} MB",
-                            rel.tag,
-                            hanstat::update::version_string(),
-                            rel.size as f64 / (1024.0 * 1024.0)
-                        ));
-                        app.pending_update = Some(rel);
+                        if let Some((installed_ver, installed_tag)) = &app.installed_update
+                            && rel.version <= *installed_ver
+                        {
+                            app.pending_update = None;
+                            app.update_status = Some(format!(
+                                "Installed {installed_tag}! Restart 夜读 to launch the new version."
+                            ));
+                        } else {
+                            app.update_status = Some(format!(
+                                "Update available: {} (current {}) — {:.1} MB",
+                                rel.tag,
+                                hanstat::update::version_string(),
+                                rel.size as f64 / (1024.0 * 1024.0)
+                            ));
+                            app.pending_update = Some(rel);
+                        }
                     }
                     Ok(None) => {
                         app.pending_update = None;
                         if !silent {
-                            app.update_status = Some(format!(
-                                "Up to date ({})",
-                                hanstat::update::version_string()
-                            ));
+                            if let Some((_, installed_tag)) = &app.installed_update {
+                                app.update_status = Some(format!(
+                                    "Installed {installed_tag}! Restart 夜读 to launch the new version."
+                                ));
+                            } else {
+                                app.update_status = Some(format!(
+                                    "Up to date ({})",
+                                    hanstat::update::version_string()
+                                ));
+                            }
                         }
                     }
                     Err(e) => {
@@ -5417,6 +5455,7 @@ impl YeduApp {
         self.update_status = Some(format!("Downloading & verifying {}…", rel.tag));
         cx.notify();
         cx.spawn(async move |this, cx| {
+            let rel_version = rel.version;
             let tag = rel.tag.clone();
             let res = cx
                 .background_executor()
@@ -5430,6 +5469,7 @@ impl YeduApp {
                 match res {
                     Ok(()) => {
                         app.pending_update = None;
+                        app.installed_update = Some((rel_version, tag.clone()));
                         app.update_status = Some(format!(
                             "Installed {tag}! Restart 夜读 to launch the new version."
                         ));
@@ -5624,16 +5664,24 @@ impl YeduApp {
 
         if now_met && !self.goal_was_met {
             self.goal_was_met = true;
-            let (glow, sound) = rs::with(|st| (st.settings.goal_glow, st.settings.goal_sound));
+            let (glow, sound, gs_voice, gs_text, gs_made) = rs::with(|st| {
+                (
+                    st.settings.goal_glow,
+                    st.settings.goal_sound,
+                    st.settings.goal_sound_voice.clone(),
+                    st.settings.goal_sound_text.clone(),
+                    st.settings.goal_sound_made.clone(),
+                )
+            });
             if glow {
                 self.goal_celebrate_until = Some(Instant::now() + Duration::from_secs(5));
             }
-            if sound {
-                play_goal_met_chime();
-            }
+            let (cheer_text, cheer_secs, cheer_voice) =
+                play_goal_met_voice(gs_voice.as_deref(), &gs_text, &gs_made, sound);
+            let settings = self.store.settings.clone();
             self.mascot_view.update(cx, |mv, cx| {
                 mv.state
-                    .trigger_cheer("今日阅读目标达成！太棒啦！".to_owned());
+                    .trigger_cheer(cheer_text, cheer_secs, cheer_voice, &settings);
                 cx.notify();
             });
             return true;
@@ -7966,7 +8014,10 @@ impl YeduApp {
                 let nx = (drag.start_pos[0] + dx / room_x).clamp(0.0, 1.0);
                 let ny = (drag.start_pos[1] + dy / room_y).clamp(0.0, 1.0);
                 self.store.settings.mascot_pos = Some([nx, ny]);
-                self.mascot_view.update(cx, |_, cx| cx.notify());
+                self.mascot_view.update(cx, |mv, cx| {
+                    mv.state.set_dragging(true);
+                    cx.notify();
+                });
             }
         }
     }
@@ -7974,11 +8025,15 @@ impl YeduApp {
     pub fn finish_mascot_drag(&mut self, cx: &mut Context<Self>) {
         if let Some(drag) = self.mascot_drag.take() {
             if drag.moved {
+                self.mascot_view.update(cx, |mv, _| {
+                    mv.state.set_dragging(false);
+                });
                 let _ = self.store.settings.save();
             } else {
                 let settings = self.store.settings.clone();
                 let custom_lines = self.mascot_custom_lines.clone();
                 self.mascot_view.update(cx, |mv, cx| {
+                    mv.state.set_dragging(false);
                     mv.state.on_click_for(&settings, &custom_lines);
                     cx.notify();
                 });

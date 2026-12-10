@@ -19,6 +19,7 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.semantics.Role
@@ -151,6 +152,10 @@ private fun glossText(line: GlossLine, open: Boolean, p: YeduPalette): BuiltGlos
 private fun spanStyle(s: GlossSpan, p: YeduPalette, summary: Boolean): SpanStyle {
     val hasLink = !s.link.isNullOrBlank()
     val color = when {
+        BuildConfig.EREADER_BUILD -> when {
+            s.muted -> p.muted
+            else -> p.text
+        }
         s.pill != GlossPill.NONE && s.pill != GlossPill.OWN -> pillInk(s.pill, p)
         s.pill == GlossPill.OWN -> s.color?.let { Color(it.toInt()) } ?: p.text
         hasLink -> p.accentText
@@ -213,14 +218,17 @@ private fun PillText(
     links: List<GlossLinkRange>,
     onLinkTap: ((String) -> Unit)?,
 ) {
+    val borderColor = LocalYedu.current.border
     var layout by remember { mutableStateOf<TextLayoutResult?>(null) }
     var modifier: Modifier = if (pills.isEmpty()) Modifier else Modifier.drawBehind {
         val l = layout ?: return@drawBehind
         if (l.layoutInput.text != text) return@drawBehind
         val inset = 1.5.dp.toPx()
         val radius = CornerRadius(4.dp.toPx())
+        val einkStroke = if (BuildConfig.EREADER_BUILD) Stroke(width = 1.dp.toPx()) else null
         for (pill in pills) {
             if (pill.end <= pill.start || pill.end > text.length) continue
+            if (pill.color == Color.Transparent) continue
             val firstLine = l.getLineForOffset(pill.start)
             val lastLine = l.getLineForOffset(pill.end - 1)
             for (line in firstLine..lastLine) {
@@ -229,7 +237,11 @@ private fun PillText(
                 val top = l.getLineTop(line) + inset
                 val bottom = l.getLineBottom(line) - inset
                 if (right > left) {
-                    drawRoundRect(pill.color, Offset(left, top), Size(right - left, bottom - top), radius)
+                    if (einkStroke != null) {
+                        drawRoundRect(borderColor, Offset(left, top), Size(right - left, bottom - top), radius, style = einkStroke)
+                    } else {
+                        drawRoundRect(pill.color, Offset(left, top), Size(right - left, bottom - top), radius)
+                    }
                 }
             }
         }

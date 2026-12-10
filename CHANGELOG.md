@@ -1,5 +1,21 @@
 # Changelog
 
+## [2026.12.10.07] - 2026-12-10
+
+### Added
+
+- **Short 3-word danmei LAN pairing codes (alongside QR codes).** Devices without cameras and E-Ink e-readers can now pair with desktop over local Wi-Fi by entering a short 3-word danmei pairing code (e.g. `jade · lotus · shizun` from a 256-word 3–6 letter wordlist) instead of scanning a QR code, while devices with cameras keep **Scan QR code** as the primary option. Desktop displays the 3-word code with a **Copy** button and IP hint alongside the QR code, advertises active pairing windows on `_yedu-pair._tcp.local.` via mDNS so no IP entry is normally needed (with an optional **Enter IP** fallback), and authenticates the short code with **SPEKE PAKE** (RFC 3526 Group 14) bound to the desktop's TLS 1.3 leaf certificate SHA-256 fingerprint (5-attempt cap, 3-minute expiry) before issuing the same persistent TLS pairing grant. Android adds live danmei word autocomplete chips and typo suggestions for fast typing on slow e-ink keyboards.
+- **Android print-grade East Asian typography engine.** Added `EastAsianTypography` (matching desktop CLREQ/JLREQ/KLREQ typesetting) with a backward dynamic-programming paragraph composer (`planLines`), full East Asian kinsoku line-breaking (`NO_START`/`NO_END`, unbreakable paired marks `——`/`……`/`──`, and Korean Auto/Syllables/Words modes), font-measured optical punctuation compression and margin alignment, quarter-em CJK–Latin/digit spacing, and full horizontal and vertical (`vertical-rl`) justification.
+
+### Changed
+
+- **Android E-Ink scrolling, Table of Contents & lookup polish.** Replaced inertial fling scrolling on E-Ink builds with discrete page-jump scrolling (`EInkZeroFling`, `einkPageJumpScroll`, `EInkScrollJumpBar`) across reader sheets and lists, added compact TOC rows, and refined E-Ink lookup sheet and popup settings ergonomics.
+- **Desktop mascot real-time lip-sync & adaptive animation loop.** Upgraded the desktop mascot to 50 Hz RMS volume-driven mouth animation (`MascotVoice`) with zero-clip audio tail draining, natural idle sway/blink/flute meditation states, and an adaptive animation loop that runs at ~25–30 FPS during speech/hops and idles with zero repaints when static.
+
+### Fixed
+
+- **Desktop repeated in-app updates without restarting.** Gave `.hanstat-old` update backups unique suffixes per install attempt so installing a second update in the same process no longer fails with `ENOTEMPTY` on macOS or Windows, and tracked the installed pending update cleanly in the UI.
+
 ## [2026.12.10.06] - 2026-12-10
 
 ### Added

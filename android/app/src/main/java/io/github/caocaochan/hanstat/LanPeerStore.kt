@@ -43,6 +43,14 @@ internal data class DiscoveredDesktop(
     val port: Int,
 )
 
+internal data class PairingDesktop(
+    val desktopId: String,
+    val desktopName: String,
+    val serviceName: String,
+    val host: String,
+    val port: Int,
+)
+
 internal class LanPeerStore(context: Context) {
     private val appContext = context.applicationContext
     private val prefs = appContext.getSharedPreferences("lan_sync_identity", Context.MODE_PRIVATE)
@@ -203,12 +211,14 @@ internal fun isPrivateIpv4(address: String): Boolean {
 }
 
 /**
- * Foreground-only mDNS/DNS-SD browser for `_yedu._tcp.` desktop listeners.
+ * Foreground-only mDNS/DNS-SD browser for `_yedu._tcp.` persistent desktop listeners
+ * and `_yedu-pair._tcp.` active pairing windows.
  * Acquires the Wi-Fi multicast lock only while started and releases everything on [stop].
  */
 internal class NsdDiscovery(
     context: Context,
     private val onUpdate: (Map<String, DiscoveredDesktop>) -> Unit,
+    private val onPairingUpdate: (List<PairingDesktop>) -> Unit = {},
 ) {
     private val appContext = context.applicationContext
     private val nsd = appContext.getSystemService(Context.NSD_SERVICE) as? NsdManager
@@ -216,9 +226,11 @@ internal class NsdDiscovery(
     private val mainExecutor: Executor = ContextCompat.getMainExecutor(appContext)
     private val lock = Any()
     private val foundByService = ConcurrentHashMap<String, DiscoveredDesktop>()
+    private val foundPairingByService = ConcurrentHashMap<String, PairingDesktop>()
     private val api34Callbacks = ConcurrentHashMap<String, Any>()
     private var multicastLock: WifiManager.MulticastLock? = null
     private var listener: NsdManager.DiscoveryListener? = null
+    private var pairListener: NsdManager.DiscoveryListener? = null
     private var running = false
 
     fun start() {
@@ -236,29 +248,49 @@ internal class NsdDiscovery(
                 override fun onDiscoveryStarted(regType: String) = Unit
                 override fun onServiceFound(serviceInfo: NsdServiceInfo) {
                     if (!serviceInfo.serviceType.contains("_yedu._tcp")) return
-                    resolve(serviceInfo)
+                    resolve(serviceInfo, isPairing = false)
                 }
 
                 override fun onServiceLost(serviceInfo: NsdServiceInfo) {
-                    unregisterCallback(serviceInfo.serviceName)
+                    unregisterCallback("sync:${serviceInfo.serviceName}")
                     if (foundByService.remove(serviceInfo.serviceName) != null) {
                         publish()
                     }
                 }
 
                 override fun onDiscoveryStopped(serviceType: String) = Unit
-                override fun onStartDiscoveryFailed(serviceType: String, errorCode: Int) {
-                    stop()
+                override fun onStartDiscoveryFailed(serviceType: String, errorCode: Int) = Unit
+                override fun onStopDiscoveryFailed(serviceType: String, errorCode: Int) = Unit
+            }
+            val pl = object : NsdManager.DiscoveryListener {
+                override fun onDiscoveryStarted(regType: String) = Unit
+                override fun onServiceFound(serviceInfo: NsdServiceInfo) {
+                    if (!serviceInfo.serviceType.contains("_yedu-pair._tcp")) return
+                    resolve(serviceInfo, isPairing = true)
                 }
 
-                override fun onStopDiscoveryFailed(serviceType: String, errorCode: Int) {
-                    stop()
+                override fun onServiceLost(serviceInfo: NsdServiceInfo) {
+                    unregisterCallback("pair:${serviceInfo.serviceName}")
+                    if (foundPairingByService.remove(serviceInfo.serviceName) != null) {
+                        publishPairing()
+                    }
                 }
+
+                override fun onDiscoveryStopped(serviceType: String) = Unit
+                override fun onStartDiscoveryFailed(serviceType: String, errorCode: Int) = Unit
+                override fun onStopDiscoveryFailed(serviceType: String, errorCode: Int) = Unit
             }
             listener = dl
-            runCatching {
+            pairListener = pl
+            val syncOk = runCatching {
                 manager.discoverServices(LanMdnsServiceType, NsdManager.PROTOCOL_DNS_SD, dl)
-            }.onFailure {
+            }.isSuccess
+            val pairOk = runCatching {
+                manager.discoverServices(LanMdnsPairServiceType, NsdManager.PROTOCOL_DNS_SD, pl)
+            }.isSuccess
+            if (!syncOk) listener = null
+            if (!pairOk) pairListener = null
+            if (!syncOk && !pairOk) {
                 stop()
             }
         }
@@ -267,12 +299,15 @@ internal class NsdDiscovery(
     fun stop() {
         val toUnregister: List<Any>
         val dl: NsdManager.DiscoveryListener?
+        val pl: NsdManager.DiscoveryListener?
         val mLock: WifiManager.MulticastLock?
         synchronized(lock) {
-            if (!running && listener == null) return
+            if (!running && listener == null && pairListener == null) return
             running = false
             dl = listener
             listener = null
+            pl = pairListener
+            pairListener = null
             mLock = multicastLock
             multicastLock = null
             toUnregister = api34Callbacks.values.toList()
@@ -281,6 +316,9 @@ internal class NsdDiscovery(
         val manager = nsd
         if (manager != null && dl != null) {
             runCatching { manager.stopServiceDiscovery(dl) }
+        }
+        if (manager != null && pl != null) {
+            runCatching { manager.stopServiceDiscovery(pl) }
         }
         if (Build.VERSION.SDK_INT >= 34 && manager != null) {
             for (cb in toUnregister) {
@@ -295,35 +333,39 @@ internal class NsdDiscovery(
         }
     }
 
-    private fun resolve(serviceInfo: NsdServiceInfo) {
+    private fun resolve(serviceInfo: NsdServiceInfo, isPairing: Boolean) {
         val manager = nsd ?: return
+        val key = "${if (isPairing) "pair" else "sync"}:${serviceInfo.serviceName}"
         if (Build.VERSION.SDK_INT >= 34) {
-            val name = serviceInfo.serviceName
-            unregisterCallback(name)
+            unregisterCallback(key)
             @Suppress("NewApi")
             val cb = object : NsdManager.ServiceInfoCallback {
                 override fun onServiceInfoCallbackRegistrationFailed(errorCode: Int) {
-                    api34Callbacks.remove(name)
+                    api34Callbacks.remove(key)
                 }
 
                 override fun onServiceUpdated(info: NsdServiceInfo) {
-                    recordResolved(info)
+                    if (isPairing) recordPairingResolved(info) else recordResolved(info)
                 }
 
                 override fun onServiceLost() {
-                    if (foundByService.remove(name) != null) publish()
+                    if (isPairing) {
+                        if (foundPairingByService.remove(serviceInfo.serviceName) != null) publishPairing()
+                    } else {
+                        if (foundByService.remove(serviceInfo.serviceName) != null) publish()
+                    }
                 }
 
                 override fun onServiceInfoCallbackUnregistered() {
-                    api34Callbacks.remove(name)
+                    api34Callbacks.remove(key)
                 }
             }
-            api34Callbacks[name] = cb
+            api34Callbacks[key] = cb
             runCatching {
                 @Suppress("NewApi")
                 manager.registerServiceInfoCallback(serviceInfo, mainExecutor, cb)
             }.onFailure {
-                api34Callbacks.remove(name)
+                api34Callbacks.remove(key)
             }
         } else {
             @Suppress("DEPRECATION")
@@ -333,7 +375,7 @@ internal class NsdDiscovery(
                     object : NsdManager.ResolveListener {
                         override fun onResolveFailed(info: NsdServiceInfo, errorCode: Int) = Unit
                         override fun onServiceResolved(info: NsdServiceInfo) {
-                            recordResolved(info)
+                            if (isPairing) recordPairingResolved(info) else recordResolved(info)
                         }
                     },
                 )
@@ -341,8 +383,8 @@ internal class NsdDiscovery(
         }
     }
 
-    private fun unregisterCallback(serviceName: String) {
-        val existing = api34Callbacks.remove(serviceName) ?: return
+    private fun unregisterCallback(key: String) {
+        val existing = api34Callbacks.remove(key) ?: return
         val manager = nsd ?: return
         if (Build.VERSION.SDK_INT >= 34) {
             runCatching {
@@ -367,6 +409,24 @@ internal class NsdDiscovery(
         publish()
     }
 
+    private fun recordPairingResolved(info: NsdServiceInfo) {
+        val idBytes = info.attributes["id"] ?: return
+        val desktopId = String(idBytes, Charsets.UTF_8).trim()
+        if (desktopId.isEmpty()) return
+        val name = info.attributes["name"]?.let { String(it, Charsets.UTF_8).trim() }
+            ?.takeIf { it.isNotEmpty() } ?: "Desktop"
+        val hostAddress = pickIpv4(info) ?: return
+        val port = info.port.takeIf { it in 1..65535 } ?: return
+        foundPairingByService[info.serviceName] = PairingDesktop(
+            desktopId = desktopId,
+            desktopName = name.take(64),
+            serviceName = info.serviceName,
+            host = hostAddress,
+            port = port,
+        )
+        publishPairing()
+    }
+
     private fun pickIpv4(info: NsdServiceInfo): String? {
         if (Build.VERSION.SDK_INT >= 34) {
             @Suppress("NewApi")
@@ -389,5 +449,14 @@ internal class NsdDiscovery(
             byId[entry.desktopId] = entry
         }
         mainExecutor.execute { onUpdate(byId) }
+    }
+
+    private fun publishPairing() {
+        val byId = LinkedHashMap<String, PairingDesktop>()
+        for (entry in foundPairingByService.values) {
+            byId[entry.desktopId] = entry
+        }
+        val list = byId.values.toList()
+        mainExecutor.execute { onPairingUpdate(list) }
     }
 }

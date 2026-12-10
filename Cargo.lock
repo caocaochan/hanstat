@@ -3302,7 +3302,7 @@ dependencies = [
 
 [[package]]
 name = "hanstat"
-version = "2026.1210.6"
+version = "2026.1210.7"
 dependencies = [
  "ab_glyph",
  "aho-corasick",
@@ -3327,6 +3327,7 @@ dependencies = [
  "ltp",
  "md-5 0.11.0",
  "memmap2",
+ "num-bigint",
  "ogg",
  "opus",
  "percent-encoding",

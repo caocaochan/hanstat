@@ -1012,7 +1012,10 @@ internal class NativePageView(context: Context) : View(context) {
                     }
                     if (lookupHl != null && lookupHl.last + 1 > line.utf16Start && lookupHl.first < line.utf16End) {
                         if (BuildConfig.EREADER_BUILD) {
-                            drawMonochromeBoxHighlight(canvas, line, lookupHl.first, lookupHl.last + 1, strokeDp = 2.0f, dashed = false)
+                            einkPatternPaint.color = textArgb
+                            einkPatternPaint.pathEffect = null
+                            einkPatternPaint.strokeWidth = 2.2f * density
+                            drawRangeHighlight(canvas, line, lookupHl.first, lookupHl.last + 1, einkPatternPaint, true)
                         } else {
                             fillPaint.color = withAlpha(accentArgb, 0.34f)
                             drawRangeHighlight(canvas, line, lookupHl.first, lookupHl.last + 1, fillPaint, false)
@@ -1147,27 +1150,53 @@ internal class NativePageView(context: Context) : View(context) {
                     drawLinksForLine(canvas, line)
                 }
                 if (hasSaved) {
-                    fillPaint.color = withAlpha(tealArgb, 0.28f)
-                    for (span in savedHighlights) {
-                        if (span.last + 1 <= line.utf16Start || span.first >= line.utf16End) continue
-                        drawRangeHighlight(canvas, line, span.first, span.last + 1, fillPaint, false)
+                    if (BuildConfig.EREADER_BUILD) {
+                        for (span in savedHighlights) {
+                            if (span.last + 1 <= line.utf16Start || span.first >= line.utf16End) continue
+                            drawMonochromeDoubleUnderline(canvas, line, span.first, span.last + 1)
+                        }
+                    } else {
+                        fillPaint.color = withAlpha(tealArgb, 0.28f)
+                        for (span in savedHighlights) {
+                            if (span.last + 1 <= line.utf16Start || span.first >= line.utf16End) continue
+                            drawRangeHighlight(canvas, line, span.first, span.last + 1, fillPaint, false)
+                        }
                     }
                 }
                 if (spoken != null && spoken.last + 1 > line.utf16Start && spoken.first < line.utf16End) {
-                    fillPaint.color = withAlpha(mauveArgb, 0.34f)
-                    drawRangeHighlight(canvas, line, spoken.first, spoken.last + 1, fillPaint, false)
+                    if (BuildConfig.EREADER_BUILD) {
+                        drawMonochromeBoxHighlight(canvas, line, spoken.first, spoken.last + 1, strokeDp = 1.4f, dashed = true)
+                    } else {
+                        fillPaint.color = withAlpha(mauveArgb, 0.34f)
+                        drawRangeHighlight(canvas, line, spoken.first, spoken.last + 1, fillPaint, false)
+                    }
                 }
                 if (match != null && match.last + 1 > line.utf16Start && match.first < line.utf16End) {
-                    fillPaint.color = withAlpha(accentArgb, 0.28f)
-                    drawRangeHighlight(canvas, line, match.first, match.last + 1, fillPaint, false)
+                    if (BuildConfig.EREADER_BUILD) {
+                        drawMonochromeBoxHighlight(canvas, line, match.first, match.last + 1, strokeDp = 1.6f, dashed = false)
+                    } else {
+                        fillPaint.color = withAlpha(accentArgb, 0.28f)
+                        drawRangeHighlight(canvas, line, match.first, match.last + 1, fillPaint, false)
+                    }
                 }
                 if (lookupHl != null && lookupHl.last + 1 > line.utf16Start && lookupHl.first < line.utf16End) {
-                    fillPaint.color = withAlpha(accentArgb, 0.34f)
-                    drawRangeHighlight(canvas, line, lookupHl.first, lookupHl.last + 1, fillPaint, false)
+                    if (BuildConfig.EREADER_BUILD) {
+                        einkPatternPaint.color = textArgb
+                        einkPatternPaint.pathEffect = null
+                        einkPatternPaint.strokeWidth = 2.2f * density
+                        drawRangeHighlight(canvas, line, lookupHl.first, lookupHl.last + 1, einkPatternPaint, true)
+                    } else {
+                        fillPaint.color = withAlpha(accentArgb, 0.34f)
+                        drawRangeHighlight(canvas, line, lookupHl.first, lookupHl.last + 1, fillPaint, false)
+                    }
                 }
                 if (activeSel && selectionEnd > line.utf16Start && selectionStart < line.utf16End) {
-                    fillPaint.color = withAlpha(accentArgb, 0.32f)
-                    drawRangeHighlight(canvas, line, selectionStart, selectionEnd, fillPaint, false)
+                    if (BuildConfig.EREADER_BUILD) {
+                        drawMonochromeBoxHighlight(canvas, line, selectionStart, selectionEnd, strokeDp = 2.0f, dashed = false)
+                    } else {
+                        fillPaint.color = withAlpha(accentArgb, 0.32f)
+                        drawRangeHighlight(canvas, line, selectionStart, selectionEnd, fillPaint, false)
+                    }
                 }
             }
         }
@@ -1318,6 +1347,9 @@ internal class NativePageView(context: Context) : View(context) {
     }
 
     private fun resolveBookTextColor(colorArgb: Int?, muted: Boolean, alpha: Float): Int {
+        if (BuildConfig.EREADER_BUILD) {
+            return if (muted) mutedArgb else textArgb
+        }
         val raw = colorArgb?.let { BookColors.bookText(it, baseArgb, darkTheme) }
             ?: if (muted) mutedArgb else textArgb
         return faded(raw, alpha)
@@ -1332,17 +1364,29 @@ internal class NativePageView(context: Context) : View(context) {
 
     private fun drawBlockBox(canvas: Canvas, b: NativeBlockBox) {
         tmpRect.set(b.left, b.top, b.right, b.bottom)
-        b.backgroundArgb?.let { bg ->
-            fillPaint.color = BookColors.bookFill(bg, darkTheme)
-            if (b.radius > 0.5f) {
-                canvas.drawRoundRect(tmpRect, b.radius, b.radius, fillPaint)
-            } else {
-                canvas.drawRect(tmpRect, fillPaint)
+        val maxB = maxOf(b.borderTop, b.borderRight, b.borderBottom, b.borderLeft)
+        if (BuildConfig.EREADER_BUILD) {
+            if (b.backgroundArgb != null && maxB <= 0f) {
+                rulePaint.color = borderArgb
+                rulePaint.strokeWidth = 1f * density
+                if (b.radius > 0.5f) {
+                    canvas.drawRoundRect(tmpRect, b.radius, b.radius, rulePaint)
+                } else {
+                    canvas.drawRect(tmpRect, rulePaint)
+                }
+            }
+        } else {
+            b.backgroundArgb?.let { bg ->
+                fillPaint.color = BookColors.bookFill(bg, darkTheme)
+                if (b.radius > 0.5f) {
+                    canvas.drawRoundRect(tmpRect, b.radius, b.radius, fillPaint)
+                } else {
+                    canvas.drawRect(tmpRect, fillPaint)
+                }
             }
         }
-        val maxB = maxOf(b.borderTop, b.borderRight, b.borderBottom, b.borderLeft)
         if (maxB > 0f) {
-            val col = b.borderColorArgb?.let { BookColors.bookText(it, baseArgb, darkTheme) } ?: borderArgb
+            val col = if (BuildConfig.EREADER_BUILD) borderArgb else b.borderColorArgb?.let { BookColors.bookText(it, baseArgb, darkTheme) } ?: borderArgb
             rulePaint.color = col
             val uniform = b.borderTop == b.borderRight && b.borderRight == b.borderBottom && b.borderBottom == b.borderLeft
             if (uniform && b.radius > 0.5f) {
@@ -1427,7 +1471,7 @@ internal class NativePageView(context: Context) : View(context) {
         if (mark.isNotEmpty()) {
             rubyPaint.textSize = fontSize * 0.38f
             rubyPaint.typeface = NativeReaderLayoutEngine.typefaceFor(font, bold = false, language)
-            rubyPaint.color = emphasisColorArgb?.let { BookColors.bookText(it, baseArgb, darkTheme) } ?: inkColor
+            rubyPaint.color = if (BuildConfig.EREADER_BUILD) inkColor else emphasisColorArgb?.let { BookColors.bookText(it, baseArgb, darkTheme) } ?: inkColor
             val ey = if (emphasisUnder) baseline + fontSize * 0.34f else baseline - fontSize * 0.94f
             var i = start
             while (i < end) {
@@ -1478,10 +1522,12 @@ internal class NativePageView(context: Context) : View(context) {
             if (run.end <= run.start) continue
             val runLeft = line.x + line.charOffsets[run.start]
             val runRight = line.x + line.charOffsets[run.end]
-            run.backgroundArgb?.let { bg ->
-                fillPaint.color = BookColors.bookFill(bg, darkTheme)
-                tmpRect.set(runLeft, line.baseline - run.fontSize * 0.92f, runRight, line.baseline + run.fontSize * 0.22f)
-                canvas.drawRoundRect(tmpRect, highlightRadius, highlightRadius, fillPaint)
+            if (!BuildConfig.EREADER_BUILD) {
+                run.backgroundArgb?.let { bg ->
+                    fillPaint.color = BookColors.bookFill(bg, darkTheme)
+                    tmpRect.set(runLeft, line.baseline - run.fontSize * 0.92f, runRight, line.baseline + run.fontSize * 0.22f)
+                    canvas.drawRoundRect(tmpRect, highlightRadius, highlightRadius, fillPaint)
+                }
             }
             val isLinked = links.any { it.start < line.utf16Start + run.end && it.end > line.utf16Start + run.start }
             textPaint.textSize = run.fontSize
@@ -1497,7 +1543,7 @@ internal class NativePageView(context: Context) : View(context) {
                 2 -> line.fontSize * 0.22f
                 else -> 0f
             }
-            canvas.drawText(line.text, run.start, run.end, runLeft, line.baseline + yShift, textPaint)
+            line.drawHorizontalRange(canvas, textPaint, run.start, run.end, line.baseline + yShift)
             if (run.underline || run.strike || run.emphasis.isNotEmpty()) {
                 drawHorizontalDecorations(
                     canvas, line, run.start, run.end, line.baseline + yShift, run.fontSize, textPaint.color,
@@ -1547,11 +1593,12 @@ internal class NativePageView(context: Context) : View(context) {
             val fm = textPaint.fontMetrics
             val centerOffset = -(fm.ascent + fm.descent) * 0.5f
 
+            val centerOffsets = line.verticalCenterOffsets
             // Tate-chu-yoko (`text-combine-upright`): draw short run upright horizontally in one cell.
             if (run != null && run.combine && run.start == i && run.end - run.start in 1..4) {
                 val top = line.y + line.charOffsets[run.start]
                 val bot = line.y + line.charOffsets[run.end]
-                val midY = (top + bot) * 0.5f
+                val midY = if (centerOffsets != null) top + centerOffsets[run.start] else (top + bot) * 0.5f
                 val sub = text.substring(run.start, run.end)
                 val combinedSize = (effFontSize * (if (sub.length <= 2) 0.72f else 0.54f)).coerceAtLeast(8f)
                 textPaint.textSize = combinedSize
@@ -1566,8 +1613,12 @@ internal class NativePageView(context: Context) : View(context) {
             val len = Character.charCount(cp)
             val top = line.y + line.charOffsets[i]
             val bot = line.y + line.charOffsets[i + len]
-            val midY = (top + bot) * 0.5f
+            val midY = if (centerOffsets != null) top + centerOffsets[i] else (top + bot) * 0.5f
+            val vertForm = verticalPresentationForm(cp, textPaint)
             when {
+                vertForm != null -> {
+                    canvas.drawText(vertForm, line.x, midY + centerOffset, textPaint)
+                }
                 shouldRotateVertical(cp) -> {
                     canvas.save()
                     canvas.translate(line.x, midY)
@@ -1604,7 +1655,7 @@ internal class NativePageView(context: Context) : View(context) {
             if (mark.isNotEmpty() && !Character.isWhitespace(cp)) {
                 rubyPaint.textSize = effFontSize * 0.38f
                 rubyPaint.typeface = NativeReaderLayoutEngine.typefaceFor(font, bold = false, language)
-                rubyPaint.color = effEmphasisColor?.let { BookColors.bookText(it, baseArgb, darkTheme) } ?: textPaint.color
+                rubyPaint.color = if (BuildConfig.EREADER_BUILD) textPaint.color else effEmphasisColor?.let { BookColors.bookText(it, baseArgb, darkTheme) } ?: textPaint.color
                 val rfm = rubyPaint.fontMetrics
                 val rCenter = -(rfm.ascent + rfm.descent) * 0.5f
                 canvas.drawText(mark, line.x + effFontSize * 0.66f, midY + rCenter, rubyPaint)
@@ -2491,12 +2542,39 @@ internal class NativePageView(context: Context) : View(context) {
             return best
         }
 
+        private fun verticalPresentationForm(cp: Int, paint: Paint): String? {
+            val form = when (cp) {
+                '「'.code, '“'.code -> "﹁"
+                '」'.code, '”'.code -> "﹂"
+                '『'.code, '‘'.code -> "﹃"
+                '』'.code, '’'.code -> "﹄"
+                '《'.code -> "︽"
+                '》'.code -> "︾"
+                '〈'.code -> "︿"
+                '〉'.code -> "﹀"
+                '（'.code -> "︵"
+                '）'.code -> "︶"
+                '【'.code -> "︻"
+                '】'.code -> "︼"
+                '〔'.code -> "︹"
+                '〕'.code -> "︺"
+                '—'.code -> "︱"
+                '…'.code -> "︙"
+                '：'.code -> "︰"
+                else -> return null
+            }
+            return if (paint.hasGlyph(form)) form else null
+        }
+
         private fun shouldRotateVertical(cp: Int): Boolean =
             cp in 0x21..0x7E || cp == '「'.code || cp == '」'.code || cp == '『'.code || cp == '』'.code ||
                 cp == '（'.code || cp == '）'.code || cp == '【'.code || cp == '】'.code ||
                 cp == '《'.code || cp == '》'.code || cp == '〈'.code || cp == '〉'.code ||
-                cp == '〔'.code || cp == '〕'.code || cp == '—'.code || cp == '…'.code ||
-                cp == '－'.code || cp == '～'.code || cp == '–'.code
+                cp == '〔'.code || cp == '〕'.code || cp == '［'.code || cp == '］'.code ||
+                cp == '｛'.code || cp == '｝'.code || cp == '〖'.code || cp == '〗'.code ||
+                cp == '〘'.code || cp == '〙'.code || cp == '—'.code || cp == '…'.code ||
+                cp == '‥'.code || cp == '─'.code || cp == '―'.code || cp == '⋯'.code ||
+                cp == '－'.code || cp == '～'.code || cp == '〜'.code || cp == '–'.code
 
         private fun isCornerPunctuation(cp: Int): Boolean =
             cp == '，'.code || cp == '。'.code || cp == '、'.code || cp == '：'.code || cp == '；'.code

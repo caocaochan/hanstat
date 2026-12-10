@@ -20,25 +20,36 @@ import javax.net.ssl.SSLSocket
 import javax.net.ssl.X509TrustManager
 import org.json.JSONObject
 
-/** One pinned TLS connection. Closing the raw socket also interrupts an outstanding read. */
+/** One TLS 1.3 connection (pinned cert or PAKE-bound cert capture). Closing the raw socket interrupts reads. */
 internal class LanClient(
     private val host: String,
     private val port: Int,
-    private val pin: ByteArray,
+    private val pin: ByteArray?,
     private val token: String = "",
     private val pinLabel: String = "QR code",
 ) : Closeable {
     constructor(code: LanCode) : this(code.host, code.port, code.pin, code.token, "QR code")
 
+    companion object {
+        fun forManualCode(host: String, port: Int): LanClient =
+            LanClient(host, port, pin = null, token = "", pinLabel = "pairing code")
+    }
+
     private val raw = Socket()
     private lateinit var connection: SSLSocket
     private lateinit var input: DataInputStream
     private lateinit var output: DataOutputStream
+    @Volatile
+    private var capturedCertFpHex: String? = null
 
     private fun openTls(connectTimeoutMs: Int) {
         raw.connect(InetSocketAddress(host, port), connectTimeoutMs)
         raw.soTimeout = connectTimeoutMs
-        val trust = PinnedPeer(pin, pinLabel)
+        val trust: X509TrustManager = if (pin != null) {
+            PinnedPeer(pin, pinLabel)
+        } else {
+            CapturingPeer { fp -> capturedCertFpHex = fp }
+        }
         val context = SSLContext.getInstance("TLS")
         context.init(null, arrayOf(trust), null)
         connection = (context.socketFactory.createSocket(raw, host, port, true) as SSLSocket)
@@ -46,6 +57,63 @@ internal class LanClient(
         connection.startHandshake()
         input = DataInputStream(BufferedInputStream(connection.inputStream))
         output = DataOutputStream(BufferedOutputStream(connection.outputStream))
+    }
+
+    /**
+     * Authenticate using a short 3-word danmei pairing code via SPEKE PAKE bound to the
+     * desktop's TLS 1.3 leaf certificate fingerprint. Zero offline brute force, zero MITM.
+     */
+    fun connectWithCode(
+        canonicalCode: String,
+        deviceId: String? = null,
+        deviceName: String? = null,
+        wantPersistent: Boolean = true,
+    ): LanManifest {
+        // Compute client SPEKE ephemeral key before opening socket so server timeout isn't spent on modPow.
+        val hs = LanPake.startClient(canonicalCode)
+        openTls(8_000)
+        val seenFp = capturedCertFpHex
+            ?: throw javax.net.ssl.SSLException("The desktop did not present a certificate.")
+        val hello = JSONObject()
+            .put("version", LanVersion)
+            .put("token", "")
+            .put("pake_pub", hs.clientPubHex)
+            .put("want_persistent", wantPersistent)
+        if (!deviceId.isNullOrBlank()) hello.put("device_id", deviceId)
+        if (!deviceName.isNullOrBlank()) hello.put("device_name", deviceName)
+        write(hello)
+
+        val serverHello = read()
+        val serverPub = serverHello.optString("pake_pub", "")
+        val (clientMac, expectedServerMac) = try {
+            hs.finish(seenFp, serverPub)
+        } catch (e: IllegalArgumentException) {
+            throw javax.net.ssl.SSLException(e.message ?: "Invalid pairing response from desktop.")
+        }
+        write(JSONObject().put("mac", clientMac))
+
+        val verify = read()
+        if (!verify.optBoolean("ok", false)) {
+            val remaining = verify.optInt("remaining", -1)
+            if (remaining == 0) {
+                throw IOException("Too many wrong pairing codes. Click Refresh on desktop for a new code.")
+            }
+            throw IOException("Wrong pairing code. Check the 3 words on desktop and try again.")
+        }
+        val serverMac = verify.optString("mac", "")
+        if (!LanPake.constantTimeEqualsHex(serverMac, expectedServerMac)) {
+            throw javax.net.ssl.SSLException(
+                "Could not verify the desktop pairing code. Show a new code on desktop and try again.",
+            )
+        }
+
+        val manifest = read().manifest()
+        val grant = manifest.persistent
+        if (grant != null && !grant.certPin.equals(seenFp, ignoreCase = true)) {
+            throw javax.net.ssl.SSLException("The desktop certificate did not match the verified connection.")
+        }
+        connection.soTimeout = 240_000
+        return manifest
     }
 
     fun connect(
@@ -186,5 +254,26 @@ private class PinnedPeer(
         leaf.checkValidity()
         val digest = MessageDigest.getInstance("SHA-256").digest(leaf.encoded)
         if (!MessageDigest.isEqual(pin, digest)) throw CertificateException("The desktop certificate did not match the $label.")
+    }
+}
+
+/**
+ * Captures the server's leaf certificate SHA-256 fingerprint during TLS handshake so SPEKE PAKE
+ * can cryptographically bind key confirmation to that exact certificate (preventing MITM).
+ */
+private class CapturingPeer(
+    private val onFingerprint: (String) -> Unit,
+) : X509TrustManager {
+    override fun getAcceptedIssuers(): Array<X509Certificate> = emptyArray()
+
+    override fun checkClientTrusted(chain: Array<out X509Certificate>?, authType: String?) {
+        throw CertificateException("Client authentication is not supported.")
+    }
+
+    override fun checkServerTrusted(chain: Array<out X509Certificate>?, authType: String?) {
+        val leaf = chain?.firstOrNull() ?: throw CertificateException("The desktop did not present a certificate.")
+        leaf.checkValidity()
+        val digest = MessageDigest.getInstance("SHA-256").digest(leaf.encoded)
+        onFingerprint(digest.toHexString())
     }
 }

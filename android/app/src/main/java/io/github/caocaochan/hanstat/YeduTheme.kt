@@ -2,6 +2,7 @@ package io.github.caocaochan.hanstat
 
 import android.app.Activity
 import androidx.compose.foundation.LocalIndication
+import androidx.compose.foundation.LocalOverscrollFactory
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.LocalRippleConfiguration
@@ -143,6 +144,7 @@ internal fun ReaderChrome(palette: YeduPalette, content: @Composable () -> Unit)
                     LocalContentColor provides effective.text,
                     LocalIndication provides NoIndication,
                     LocalRippleConfiguration provides null,
+                    LocalOverscrollFactory provides null,
                     content = content,
                 )
             } else {
@@ -189,19 +191,19 @@ private fun colorScheme(p: YeduPalette) =
         onError = p.onAccent,
         errorContainer = p.surface,
         onErrorContainer = p.text,
-        scrim = Mocha.crust,
-        primaryFixed = Mocha.accent,
-        primaryFixedDim = Mocha.accent,
-        onPrimaryFixed = Mocha.crust,
-        onPrimaryFixedVariant = Mocha.base,
-        secondaryFixed = Mocha.teal,
-        secondaryFixedDim = Mocha.teal,
-        onSecondaryFixed = Mocha.crust,
-        onSecondaryFixedVariant = Mocha.base,
-        tertiaryFixed = Mocha.mauve,
-        tertiaryFixedDim = Mocha.mauve,
-        onTertiaryFixed = Mocha.crust,
-        onTertiaryFixedVariant = Mocha.base,
+        scrim = if (BuildConfig.EREADER_BUILD) Color.Transparent else Mocha.crust,
+        primaryFixed = if (BuildConfig.EREADER_BUILD) p.accent else Mocha.accent,
+        primaryFixedDim = if (BuildConfig.EREADER_BUILD) p.accent else Mocha.accent,
+        onPrimaryFixed = if (BuildConfig.EREADER_BUILD) p.onAccent else Mocha.crust,
+        onPrimaryFixedVariant = if (BuildConfig.EREADER_BUILD) p.onAccent else Mocha.base,
+        secondaryFixed = if (BuildConfig.EREADER_BUILD) p.teal else Mocha.teal,
+        secondaryFixedDim = if (BuildConfig.EREADER_BUILD) p.teal else Mocha.teal,
+        onSecondaryFixed = if (BuildConfig.EREADER_BUILD) p.onAccent else Mocha.crust,
+        onSecondaryFixedVariant = if (BuildConfig.EREADER_BUILD) p.onAccent else Mocha.base,
+        tertiaryFixed = if (BuildConfig.EREADER_BUILD) p.mauve else Mocha.mauve,
+        tertiaryFixedDim = if (BuildConfig.EREADER_BUILD) p.mauve else Mocha.mauve,
+        onTertiaryFixed = if (BuildConfig.EREADER_BUILD) p.onAccent else Mocha.crust,
+        onTertiaryFixedVariant = if (BuildConfig.EREADER_BUILD) p.onAccent else Mocha.base,
     )
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -212,7 +214,7 @@ internal fun YeduTheme(
     content: @Composable () -> Unit,
 ) {
     val dark = if (BuildConfig.EREADER_BUILD) {
-        einkSettings.invertNight || appearance == Appearance.Dark
+        einkSettings.invertNight
     } else {
         when (appearance) {
             Appearance.System -> isSystemInDarkTheme()
@@ -240,6 +242,7 @@ internal fun YeduTheme(
                     LocalContentColor provides p.text,
                     LocalIndication provides NoIndication,
                     LocalRippleConfiguration provides null,
+                    LocalOverscrollFactory provides null,
                     content = content,
                 )
             } else {

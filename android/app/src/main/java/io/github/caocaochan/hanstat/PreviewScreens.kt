@@ -1,5 +1,6 @@
 package io.github.caocaochan.hanstat
 
+import androidx.compose.foundation.gestures.ScrollableDefaults
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -16,9 +17,22 @@ import androidx.compose.ui.unit.dp
 
 @Composable
 internal fun PreviewPanel(content: @Composable () -> Unit) {
+    val scrollState = rememberScrollState()
+    val jumpScroll = BuildConfig.EREADER_BUILD && LocalEInkSettings.current.paginatedLists
     Column(
-        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(22.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp),
+        Modifier
+            .fillMaxSize()
+            .einkPageJumpScroll(scrollState, enabled = jumpScroll)
+            .verticalScroll(
+                state = scrollState,
+                enabled = !jumpScroll,
+                flingBehavior = if (BuildConfig.EREADER_BUILD) EInkZeroFling else ScrollableDefaults.flingBehavior(),
+            )
+            .padding(
+                horizontal = if (BuildConfig.EREADER_BUILD) 14.dp else 22.dp,
+                vertical = if (BuildConfig.EREADER_BUILD) 10.dp else 22.dp,
+            ),
+        verticalArrangement = Arrangement.spacedBy(if (BuildConfig.EREADER_BUILD) 6.dp else 16.dp),
         content = { content() },
     )
 }

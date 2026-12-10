@@ -5,8 +5,10 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.Orientation
+import androidx.compose.foundation.gestures.ScrollableDefaults
 import androidx.compose.foundation.gestures.draggable
 import androidx.compose.foundation.gestures.rememberDraggableState
+import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -174,7 +176,7 @@ internal fun ReaderLookupSheet(
     }) {
         Box(
             Modifier.matchParentSize()
-                .background(MaterialTheme.colorScheme.scrim.copy(alpha = 0.32f))
+                .background(if (BuildConfig.EREADER_BUILD) Color.Transparent else MaterialTheme.colorScheme.scrim.copy(alpha = 0.32f))
                 .semantics { contentDescription = "Close sheet" }
                 .clickable(interactionSource = null, indication = null, onClick = onDismiss),
         )
@@ -189,7 +191,7 @@ internal fun ReaderLookupSheet(
                     LocalDensity provides popupDensity,
                 ) {
                 val eink = LocalEInkSettings.current
-                val lookupPageSize = 2
+                val lookupPageSize = if (BuildConfig.EREADER_BUILD) 3 else 2
                 val totalLookupGroups = orderedGroups?.size ?: 0
                 val totalLookupPages = if (eink.paginatedLists && totalLookupGroups > lookupPageSize) {
                     (totalLookupGroups + lookupPageSize - 1) / lookupPageSize
@@ -200,6 +202,12 @@ internal fun ReaderLookupSheet(
                     androidx.compose.runtime.mutableIntStateOf(0)
                 }
                 val safeLookupPage = lookupPage.coerceIn(0, (totalLookupPages - 1).coerceAtLeast(0))
+                val jumpScroll = BuildConfig.EREADER_BUILD && eink.paginatedLists
+                LaunchedEffect(safeLookupPage) {
+                    if (BuildConfig.EREADER_BUILD && totalLookupPages > 1) {
+                        listState.scrollToItem(0)
+                    }
+                }
                 Surface(
                     Modifier.widthIn(max = 640.dp).fillMaxWidth()
                         .let { m ->
@@ -216,7 +224,7 @@ internal fun ReaderLookupSheet(
                     Column {
                         // The handle: a swipe up or down closes the panel.
                         Box(
-                            Modifier.fillMaxWidth().height(22.dp).draggable(
+                            Modifier.fillMaxWidth().height(if (BuildConfig.EREADER_BUILD) 14.dp else 22.dp).draggable(
                                 rememberDraggableState { dragY += it },
                                 Orientation.Vertical,
                                 onDragStopped = {
@@ -226,13 +234,29 @@ internal fun ReaderLookupSheet(
                             ),
                             contentAlignment = Alignment.Center,
                         ) {
-                            Box(Modifier.size(32.dp, 4.dp).background(palette.muted.copy(alpha = 0.4f), RoundedCornerShape(2.dp)))
+                            Box(
+                                Modifier
+                                    .size(32.dp, 4.dp)
+                                    .background(
+                                        if (BuildConfig.EREADER_BUILD) palette.border else palette.muted.copy(alpha = 0.4f),
+                                        RoundedCornerShape(2.dp),
+                                    ),
+                            )
                         }
             LazyColumn(
-                Modifier.fillMaxWidth().heightIn(max = maxHeight),
+                Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = maxHeight)
+                    .einkPageJumpScroll(listState, enabled = jumpScroll),
                 state = listState,
-                contentPadding = PaddingValues(start = 22.dp, end = 22.dp, bottom = 22.dp),
-                verticalArrangement = Arrangement.spacedBy(3.dp),
+                userScrollEnabled = !jumpScroll,
+                flingBehavior = if (BuildConfig.EREADER_BUILD) EInkZeroFling else ScrollableDefaults.flingBehavior(),
+                contentPadding = if (BuildConfig.EREADER_BUILD) {
+                    PaddingValues(start = 14.dp, end = 14.dp, bottom = 12.dp)
+                } else {
+                    PaddingValues(start = 22.dp, end = 22.dp, bottom = 22.dp)
+                },
+                verticalArrangement = Arrangement.spacedBy(if (BuildConfig.EREADER_BUILD) 2.dp else 3.dp),
             ) {
                 item {
                     if (nestedStack.isNotEmpty()) {
@@ -241,12 +265,16 @@ internal fun ReaderLookupSheet(
                         } else {
                             nestedStack[nestedStack.lastIndex - 1].query.take(10)
                         }
+                        val backShape = RoundedCornerShape(10.dp)
                         Row(
                             Modifier
                                 .fillMaxWidth()
                                 .padding(bottom = 6.dp)
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(palette.surface.copy(alpha = 0.7f))
+                                .clip(backShape)
+                                .let { m ->
+                                    if (BuildConfig.EREADER_BUILD) m.border(1.dp, palette.border, backShape)
+                                    else m.background(palette.surface.copy(alpha = 0.7f))
+                                }
                                 .padding(horizontal = 8.dp, vertical = 4.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.SpaceBetween,
@@ -339,19 +367,24 @@ internal fun ReaderLookupSheet(
                             val barOpen = openDictBars[dictBarKey] ?: defaultOpen
                             item(contentType = "dictionary") {
                                 val header = listOf(sense.dictionaryTitle, sense.tags).filter { it.isNotBlank() }.joinToString(" · ")
+                                val barShape = RoundedCornerShape(6.dp)
+                                val labelColor = if (BuildConfig.EREADER_BUILD) palette.text else palette.muted
                                 Row(
                                     Modifier
                                         .fillMaxWidth()
                                         .padding(top = 4.dp, bottom = 2.dp)
-                                        .clip(RoundedCornerShape(6.dp))
-                                        .background(palette.surface.copy(alpha = 0.55f))
+                                        .clip(barShape)
+                                        .let { m ->
+                                            if (BuildConfig.EREADER_BUILD) m.border(1.dp, palette.border, barShape)
+                                            else m.background(palette.surface.copy(alpha = 0.55f))
+                                        }
                                         .clickable { openDictBars[dictBarKey] = !barOpen }
                                         .padding(horizontal = 8.dp, vertical = 4.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                                 ) {
-                                    Text(if (barOpen) "▾" else "▸", style = MaterialTheme.typography.labelSmall, color = palette.muted)
-                                    Text(header, style = MaterialTheme.typography.labelSmall, color = palette.muted, modifier = Modifier.weight(1f))
+                                    Text(if (barOpen) "▾" else "▸", style = MaterialTheme.typography.labelSmall, color = labelColor)
+                                    Text(header, style = MaterialTheme.typography.labelSmall, color = labelColor, modifier = Modifier.weight(1f))
                                 }
                             }
                             if (barOpen) {
@@ -395,7 +428,7 @@ internal fun ReaderLookupSheet(
                             }
                         }
                         item(contentType = "divider") {
-                            HorizontalDivider(Modifier.padding(vertical = 6.dp), color = palette.border)
+                            HorizontalDivider(Modifier.padding(vertical = if (BuildConfig.EREADER_BUILD) 3.dp else 6.dp), color = palette.border)
                         }
                         }
                         if (totalLookupPages > 1) {
@@ -460,6 +493,20 @@ internal fun ReaderLookupSheet(
                     }
                 }
             }
+                        if (jumpScroll) {
+                            EInkScrollJumpBar(
+                                canScrollUp = listState.canScrollBackward,
+                                canScrollDown = listState.canScrollForward,
+                                onPageUp = {
+                                    val delta = computeEInkJumpDelta(listState.layoutInfo.viewportSize.height, directionDown = false)
+                                    sheetScope.launch { listState.scrollBy(delta) }
+                                },
+                                onPageDown = {
+                                    val delta = computeEInkJumpDelta(listState.layoutInfo.viewportSize.height, directionDown = true)
+                                    sheetScope.launch { listState.scrollBy(delta) }
+                                },
+                            )
+                        }
                     }
                 }
                 }
@@ -571,7 +618,7 @@ private fun LookupTerm(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                if (!korean && popupSettings.toneColorsWord && group.readings.isNotEmpty()) {
+                if (!BuildConfig.EREADER_BUILD && !korean && popupSettings.toneColorsWord && group.readings.isNotEmpty()) {
                     val coloredWord = remember(group.term, group.readings.first(), palette, popupSettings.customToneColors) {
                         toneColoredHeadword(group.term, group.readings.first(), palette, popupSettings)
                     }
@@ -580,11 +627,11 @@ private fun LookupTerm(
                     Text(group.term, termModifier, style = MaterialTheme.typography.titleMedium, color = palette.text)
                 }
                 if (group.readings.isNotEmpty()) {
-                    if (korean || !popupSettings.toneColors) {
+                    if (BuildConfig.EREADER_BUILD || korean || !popupSettings.toneColors) {
                         Text(
                             group.readings.joinToString(" · "),
                             style = MaterialTheme.typography.bodyMedium,
-                            color = if (korean) palette.accentText else palette.muted,
+                            color = if (BuildConfig.EREADER_BUILD || korean) palette.accentText else palette.muted,
                         )
                     } else {
                         val colored = remember(group.term, group.readings, palette, popupSettings.customToneColors) {
@@ -660,11 +707,15 @@ private fun LookupActions(
     Row(verticalAlignment = Alignment.CenterVertically) {
         if (ankiStudied) {
             val badgeColor = if (status == WordKnowledgeStatus.ANKI_MATURE) palette.green else palette.teal
+            val badgeShape = RoundedCornerShape(6.dp)
             Box(
                 Modifier
                     .padding(end = 4.dp)
-                    .clip(RoundedCornerShape(6.dp))
-                    .background(badgeColor.copy(alpha = 0.16f))
+                    .clip(badgeShape)
+                    .let { m ->
+                        if (BuildConfig.EREADER_BUILD) m.border(1.dp, palette.border, badgeShape)
+                        else m.background(badgeColor.copy(alpha = 0.16f))
+                    }
                     .padding(horizontal = 7.dp, vertical = 3.dp)
                     .semantics {
                         contentDescription = if (status == WordKnowledgeStatus.ANKI_MATURE) "Anki Mature" else "Anki Young"

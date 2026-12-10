@@ -111,6 +111,7 @@ pub mod tts_core {
 #[path = "android_lan"]
 pub mod android_lan_core {
     pub mod mdns;
+    pub mod pake;
     pub mod peers;
     pub mod revisions;
     pub mod saved;

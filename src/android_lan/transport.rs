@@ -1,7 +1,10 @@
+use super::mdns;
+use super::pake;
 use super::peers::{self, DesktopIdentity};
 use hanstat_reading_core::lan::{
-    self, BookOptions, Hello, Manifest, Offer, PairingGrant, Passage, Place, PortableSettings,
-    Proposal, Receipt, SavedItem, SettingsChoice, ShelfMeta, SyncSession, TransferPlan,
+    self, BookOptions, Hello, Manifest, Offer, PairingGrant, PakeConfirm, PakeServerHello,
+    PakeVerify, Passage, Place, PortableSettings, Proposal, Receipt, SavedItem, SettingsChoice,
+    ShelfMeta, SyncSession, TransferPlan,
 };
 use qrcodegen::{QrCode, QrCodeEcc};
 use serde::{Serialize, de::DeserializeOwned};
@@ -15,8 +18,8 @@ use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use subtle::ConstantTimeEq;
 
-const QR_LIFETIME: Duration = Duration::from_secs(120);
-const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
+const QR_LIFETIME: Duration = Duration::from_secs(180);
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(8);
 const TRANSFER_TIMEOUT: Duration = Duration::from_secs(90);
 const REVIEW_TIMEOUT: Duration = Duration::from_secs(240);
 
@@ -70,10 +73,14 @@ pub struct SessionInput {
 pub struct Pairing {
     pub qr: QrCode,
     pub code: String,
+    /// Canonical 3-word danmei pairing code (`word1-word2-word3`) for manual PAKE entry.
+    pub word_code: String,
+    pub port: u16,
     pub expires: Instant,
     pub events: mpsc::Receiver<Event>,
     pub review: mpsc::Sender<TransferPlan>,
     pub applied: mpsc::Sender<Receipt>,
+    _mdns_pair: mdns::PairingAdvertiser,
     control: Arc<Control>,
 }
 
@@ -122,8 +129,9 @@ impl Pairing {
         books_dir: PathBuf,
         repaint: crate::Repaint,
     ) -> Result<Self, String> {
-        let listener =
-            TcpListener::bind((ip, 0)).map_err(|e| format!("Cannot listen on {ip}: {e}"))?;
+        let listener = TcpListener::bind((ip, lan::DEFAULT_PAIRING_PORT))
+            .or_else(|_| TcpListener::bind((ip, 0)))
+            .map_err(|e| format!("Cannot listen on {ip}: {e}"))?;
         listener.set_nonblocking(true).map_err(|e| e.to_string())?;
         let port = listener.local_addr().map_err(|e| e.to_string())?.port();
         let fingerprint = identity.fingerprint.clone();
@@ -131,6 +139,15 @@ impl Pairing {
         let desktop_id = identity.device_id.clone();
         let desktop_name = identity.device_name.clone();
         let token = peers::random_hex(32)?;
+        let word_code = pake::random_danmei_code()?;
+        let session_tag = peers::random_hex(4)?;
+        let mdns_pair = mdns::PairingAdvertiser::start(
+            ip,
+            desktop_id.clone(),
+            desktop_name.clone(),
+            port,
+            session_tag,
+        );
         let expires = Instant::now() + QR_LIFETIME;
         let expires_unix = (SystemTime::now() + QR_LIFETIME)
             .duration_since(UNIX_EPOCH)
@@ -146,6 +163,7 @@ impl Pairing {
         let (review, approved) = mpsc::channel();
         let (applied, receive_applied) = mpsc::channel();
         let worker_control = Arc::clone(&control);
+        let worker_word_code = word_code.clone();
         std::thread::Builder::new()
             .name("android-lan-sync".into())
             .spawn(move || {
@@ -155,8 +173,15 @@ impl Pairing {
                     }
                 };
                 let result = (|| {
-                    let (mut stream, hello, peer_addr) =
-                        authenticate(listener, tls, &token, expires, &worker_control)?;
+                    let (mut stream, hello, peer_addr) = authenticate(
+                        listener,
+                        tls,
+                        &token,
+                        &worker_word_code,
+                        &fingerprint,
+                        expires,
+                        &worker_control,
+                    )?;
                     report(Event::Connected);
                     let grant = if allow_persistent
                         && hello.want_persistent
@@ -213,10 +238,13 @@ impl Pairing {
         Ok(Self {
             qr,
             code,
+            word_code,
+            port,
             expires,
             events,
             review,
             applied,
+            _mdns_pair: mdns_pair,
             control,
         })
     }
@@ -224,22 +252,35 @@ impl Pairing {
 
 pub type Tls = rustls::StreamOwned<rustls::ServerConnection, TcpStream>;
 
+fn is_allowed_lan_ip(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => v4.is_private() || v4.is_link_local() || v4.is_loopback(),
+        IpAddr::V6(v6) => v6.is_loopback(),
+    }
+}
+
 fn authenticate(
     listener: TcpListener,
     config: Arc<rustls::ServerConfig>,
     token: &str,
+    word_code: &str,
+    cert_fingerprint: &str,
     expires: Instant,
     control: &Control,
 ) -> io::Result<(Tls, Hello, String)> {
-    // Close the listening socket as soon as the first valid QR is redeemed.
+    let mut pake_attempts: usize = 0;
+    // Close the listening socket as soon as the first valid QR or word-code pairing succeeds.
     while Instant::now() < expires && !control.cancelled.load(Ordering::Relaxed) {
         match listener.accept() {
             Ok((socket, peer)) => {
+                if !is_allowed_lan_ip(peer.ip()) {
+                    continue;
+                }
                 // Winsock can inherit the listener's nonblocking mode.
                 socket.set_nonblocking(false)?;
                 socket.set_read_timeout(Some(CONNECT_TIMEOUT))?;
                 socket.set_write_timeout(Some(CONNECT_TIMEOUT))?;
-                // Use a single wall-clock deadline across the complete handshake and hello,
+                // Use a single wall-clock deadline across the complete handshake, hello, and PAKE,
                 // including a peer that trickles data within each individual read timeout.
                 let cancellation = socket.try_clone()?;
                 let shutdown = cancellation.try_clone()?;
@@ -257,20 +298,96 @@ fn authenticate(
                 let conn =
                     rustls::ServerConnection::new(config.clone()).map_err(io::Error::other)?;
                 let mut stream = Tls::new(conn, socket);
-                let hello = read_frame::<Hello>(&mut stream);
-                finished.store(true, Ordering::Release);
-                let _ = finished_tx.send(());
-                if let Ok(hello) = hello
+                let mut authenticated = None;
+                let mut too_many_pake = false;
+
+                if let Ok(hello) = read_frame::<Hello>(&mut stream)
                     && hello.version == lan::PROTOCOL_VERSION
                     && Instant::now() < expires
-                    && bool::from(token.as_bytes().ct_eq(hello.token.as_bytes()))
                     && !control.cancelled.load(Ordering::Relaxed)
                 {
+                    if !hello.token.is_empty() {
+                        if bool::from(token.as_bytes().ct_eq(hello.token.as_bytes())) {
+                            authenticated = Some(hello);
+                        }
+                    } else if let Some(client_pub) = hello.pake_pub.as_deref()
+                        && pake_attempts < lan::MAX_PAKE_ATTEMPTS
+                    {
+                        match pake::ServerHandshake::respond(
+                            word_code,
+                            cert_fingerprint,
+                            client_pub,
+                        ) {
+                            Ok(hs) => {
+                                if write_frame(
+                                    &mut stream,
+                                    &PakeServerHello {
+                                        pake_pub: hs.server_pub_hex.clone(),
+                                    },
+                                )
+                                .is_ok()
+                                    && let Ok(confirm) = read_frame::<PakeConfirm>(&mut stream)
+                                {
+                                    if hs.verify_client_mac(&confirm.mac)
+                                        && Instant::now() < expires
+                                        && !control.cancelled.load(Ordering::Relaxed)
+                                    {
+                                        if write_frame(
+                                            &mut stream,
+                                            &PakeVerify {
+                                                ok: true,
+                                                mac: hs.server_mac,
+                                                remaining: 0,
+                                            },
+                                        )
+                                        .is_ok()
+                                        {
+                                            authenticated = Some(hello);
+                                        }
+                                    } else {
+                                        pake_attempts += 1;
+                                        let remaining = lan::MAX_PAKE_ATTEMPTS
+                                            .saturating_sub(pake_attempts)
+                                            as u8;
+                                        let _ = write_frame(
+                                            &mut stream,
+                                            &PakeVerify {
+                                                ok: false,
+                                                mac: String::new(),
+                                                remaining,
+                                            },
+                                        );
+                                        stream.conn.send_close_notify();
+                                        let _ = stream.flush();
+                                        if pake_attempts >= lan::MAX_PAKE_ATTEMPTS {
+                                            too_many_pake = true;
+                                        }
+                                    }
+                                }
+                            }
+                            Err(_) => {
+                                pake_attempts += 1;
+                                if pake_attempts >= lan::MAX_PAKE_ATTEMPTS {
+                                    too_many_pake = true;
+                                }
+                            }
+                        }
+                    }
+                }
+
+                finished.store(true, Ordering::Release);
+                let _ = finished_tx.send(());
+                if let Some(hello) = authenticated {
                     stream.sock.set_read_timeout(Some(REVIEW_TIMEOUT))?;
                     stream.sock.set_write_timeout(Some(TRANSFER_TIMEOUT))?;
                     return Ok((stream, hello, peer.ip().to_string()));
                 }
                 *control.socket.lock().unwrap() = None;
+                if too_many_pake {
+                    return Err(io::Error::other(
+                        "Too many wrong pairing codes. Generate a new code and try again.",
+                    ));
+                }
             }
             Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
                 std::thread::sleep(Duration::from_millis(50));
@@ -1174,6 +1291,198 @@ mod tests {
             }
         }
         assert!(got_applying);
+        assert!(got_paired);
+        client.join().unwrap();
+    }
+
+    #[derive(Debug)]
+    struct CapturingVerifier {
+        captured: Arc<Mutex<Option<String>>>,
+    }
+
+    impl ServerCertVerifier for CapturingVerifier {
+        fn verify_server_cert(
+            &self,
+            end_entity: &CertificateDer<'_>,
+            _intermediates: &[CertificateDer<'_>],
+            _server_name: &ServerName<'_>,
+            _ocsp_response: &[u8],
+            _now: UnixTime,
+        ) -> Result<ServerCertVerified, rustls::Error> {
+            let digest = hex(&Sha256::digest(end_entity.as_ref()));
+            *self.captured.lock().unwrap() = Some(digest);
+            Ok(ServerCertVerified::assertion())
+        }
+
+        fn verify_tls12_signature(
+            &self,
+            _message: &[u8],
+            _cert: &CertificateDer<'_>,
+            _dss: &DigitallySignedStruct,
+        ) -> Result<HandshakeSignatureValid, rustls::Error> {
+            Ok(HandshakeSignatureValid::assertion())
+        }
+
+        fn verify_tls13_signature(
+            &self,
+            _message: &[u8],
+            _cert: &CertificateDer<'_>,
+            _dss: &DigitallySignedStruct,
+        ) -> Result<HandshakeSignatureValid, rustls::Error> {
+            Ok(HandshakeSignatureValid::assertion())
+        }
+
+        fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
+            vec![
+                SignatureScheme::ECDSA_NISTP256_SHA256,
+                SignatureScheme::ECDSA_NISTP384_SHA384,
+                SignatureScheme::ED25519,
+                SignatureScheme::RSA_PSS_SHA256,
+            ]
+        }
+    }
+
+    #[test]
+    fn manual_danmei_code_pake_round_trip_and_attempt_cap() {
+        let dir = tempfile::tempdir().unwrap();
+        let books_dir = dir.path().join("books");
+        std::fs::create_dir_all(&books_dir).unwrap();
+        let identity = DesktopIdentity::load_or_create_in(dir.path()).unwrap();
+
+        let pairing = Pairing::start(
+            Ipv4Addr::LOCALHOST,
+            &identity,
+            lan::DEFAULT_PERSISTENT_PORT,
+            true,
+            Vec::new(),
+            PortableSettings::default(),
+            Vec::new(),
+            BTreeMap::new(),
+            books_dir.clone(),
+            crate::noop_repaint(),
+        )
+        .unwrap();
+
+        let port = pairing.port;
+        let word_code = pairing.word_code.clone();
+        assert_eq!(lan::parse_danmei_code(&word_code).unwrap(), word_code);
+
+        // Pick a guaranteed different valid 3-word code for a negative attempt.
+        let wrong_code = if word_code == "jade-lotus-shizun" {
+            "plum-peach-gege".to_owned()
+        } else {
+            "jade-lotus-shizun".to_owned()
+        };
+
+        let expected_fp = identity.fingerprint.clone();
+        let client = std::thread::spawn(move || {
+            let connect_pake = |code: &str,
+                                cert_override: Option<&str>|
+             -> (
+                rustls::StreamOwned<rustls::ClientConnection, TcpStream>,
+                PakeVerify,
+                String,
+                String,
+            ) {
+                let captured = Arc::new(Mutex::new(None));
+                let config = rustls::ClientConfig::builder_with_protocol_versions(&[
+                    &rustls::version::TLS13,
+                ])
+                .dangerous()
+                .with_custom_certificate_verifier(Arc::new(CapturingVerifier {
+                    captured: Arc::clone(&captured),
+                }))
+                .with_no_client_auth();
+                let tcp = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).unwrap();
+                let conn = rustls::ClientConnection::new(
+                    Arc::new(config),
+                    ServerName::IpAddress(IpAddr::V4(Ipv4Addr::LOCALHOST).into()),
+                )
+                .unwrap();
+                let mut stream = rustls::StreamOwned::new(conn, tcp);
+                let hs = pake::ClientHandshake::start(code).unwrap();
+                write_frame(
+                    &mut stream,
+                    &Hello {
+                        version: lan::PROTOCOL_VERSION,
+                        token: String::new(),
+                        device_id: Some("boox-ereader-0001".into()),
+                        device_name: Some("Boox Leaf 2".into()),
+                        want_persistent: true,
+                        pake_pub: Some(hs.client_pub_hex.clone()),
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+                let server_hello: PakeServerHello = read_frame(&mut stream).unwrap();
+                let seen_fp = captured.lock().unwrap().clone().unwrap();
+                let fp_for_mac = cert_override.unwrap_or(&seen_fp);
+                let (c_mac, expected_s_mac) =
+                    hs.finish(fp_for_mac, &server_hello.pake_pub).unwrap();
+                write_frame(&mut stream, &PakeConfirm { mac: c_mac }).unwrap();
+                let verify: PakeVerify = read_frame(&mut stream).unwrap();
+                (stream, verify, expected_s_mac, seen_fp)
+            };
+
+            // 1. Wrong danmei word code must be rejected and decrement remaining attempts.
+            let (_s1, v1, _, _) = connect_pake(&wrong_code, None);
+            assert!(!v1.ok);
+            assert_eq!(v1.remaining, (lan::MAX_PAKE_ATTEMPTS - 1) as u8);
+
+            // 2. Simulated MITM with mismatched cert fingerprint must be rejected even with right code.
+            let fake_fp = "ff".repeat(32);
+            let (_s2, v2, _, _) = connect_pake(&word_code, Some(&fake_fp));
+            assert!(!v2.ok);
+            assert_eq!(v2.remaining, (lan::MAX_PAKE_ATTEMPTS - 2) as u8);
+
+            // 3. Valid 3-word danmei code + real TLS cert succeeds and receives PairingGrant.
+            let (mut stream, v3, expected_s_mac, seen_fp) = connect_pake(&word_code, None);
+            assert!(v3.ok);
+            assert_eq!(v3.mac, expected_s_mac);
+            assert_eq!(seen_fp, expected_fp);
+
+            let manifest: Manifest = read_frame(&mut stream).unwrap();
+            let grant = manifest.persistent.expect("expected persistent grant");
+            assert_eq!(grant.cert_pin, seen_fp);
+            assert_eq!(grant.secret.len(), 64);
+
+            // Send empty proposal to finish the session cleanly.
+            write_frame(
+                &mut stream,
+                &Proposal {
+                    download: Vec::new(),
+                    upload: Vec::new(),
+                    download_settings: SettingsChoice::default(),
+                    upload_settings: PortableSettings::default(),
+                    download_sessions: false,
+                    upload_sessions: Vec::new(),
+                },
+            )
+            .unwrap();
+            let _plan: TransferPlan = read_frame(&mut stream).unwrap();
+            write_frame(&mut stream, &Receipt::default()).unwrap();
+            let _desktop_receipt: Receipt = read_frame(&mut stream).unwrap();
+        });
+
+        let mut got_paired = false;
+        while let Ok(event) = pairing.events.recv_timeout(Duration::from_secs(10)) {
+            match event {
+                Event::Connected => {}
+                Event::Paired(p) => {
+                    assert_eq!(p.id, "boox-ereader-0001");
+                    assert_eq!(p.name, "Boox Leaf 2");
+                    got_paired = true;
+                }
+                Event::Review { .. } => {
+                    pairing.review.send(TransferPlan::default()).unwrap();
+                }
+                Event::Applying(_) => {
+                    pairing.applied.send(Receipt::default()).unwrap();
+                }
+                Event::Done => break,
+                Event::Error(err) => panic!("unexpected manual pairing error: {err}"),
+            }
+        }
         assert!(got_paired);
         client.join().unwrap();
     }

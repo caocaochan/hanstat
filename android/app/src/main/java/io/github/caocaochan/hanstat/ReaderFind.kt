@@ -5,7 +5,9 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.widget.Toast
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.ScrollableDefaults
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -37,12 +39,14 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import java.text.NumberFormat
@@ -98,7 +102,7 @@ internal fun ReaderContents(
     }
     val unitLabel = if (book.language == BookLanguage.Korean) "syl" else "chars"
     val eink = LocalEInkSettings.current
-    val tocPageSize = 12
+    val tocPageSize = if (BuildConfig.EREADER_BUILD) 16 else 12
     val totalTocItems = if (contents.isEmpty()) book.chapters.size else contents.size
     val totalTocPages = if (eink.paginatedLists && totalTocItems > tocPageSize) {
         (totalTocItems + tocPageSize - 1) / tocPageSize
@@ -140,11 +144,18 @@ internal fun ReaderContents(
         Toast.makeText(context, "Table of contents copied", Toast.LENGTH_SHORT).show()
     }
 
+    val tocJumpScroll = BuildConfig.EREADER_BUILD && eink.paginatedLists
     LazyColumn(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier.fillMaxWidth().einkPageJumpScroll(listState, enabled = tocJumpScroll),
         state = listState,
-        contentPadding = PaddingValues(start = 22.dp, end = 22.dp, bottom = 22.dp),
-        verticalArrangement = Arrangement.spacedBy(9.dp),
+        userScrollEnabled = !tocJumpScroll,
+        flingBehavior = if (BuildConfig.EREADER_BUILD) EInkZeroFling else ScrollableDefaults.flingBehavior(),
+        contentPadding = if (BuildConfig.EREADER_BUILD) {
+            PaddingValues(start = 14.dp, end = 14.dp, bottom = 12.dp)
+        } else {
+            PaddingValues(start = 22.dp, end = 22.dp, bottom = 22.dp)
+        },
+        verticalArrangement = Arrangement.spacedBy(if (BuildConfig.EREADER_BUILD) 2.dp else 9.dp),
     ) {
         item { SectionHeading("Contents", "Copy", ::copyToc) }
         if (error != null) item { Text(error, color = p.red) }
@@ -164,15 +175,25 @@ internal fun ReaderContents(
                 val index = tocStart + offset
                 val isCurrent = index == currentChapter
                 val count = charCounts.getOrNull(index)?.takeIf { it > 0 }
-                val detail = listOfNotNull(
-                    if (isCurrent) "Current chapter" else null,
-                    count?.let { "${nf.format(it)} $unitLabel" },
-                ).joinToString(" · ").ifEmpty { null }
-                Box(
-                    if (isCurrent) Modifier.fillMaxWidth().background(p.accent.copy(alpha = 0.12f), RoundedCornerShape(12.dp))
-                    else Modifier.fillMaxWidth(),
-                ) {
-                    ActionRow(book.chapters[index].title, detail) { onOpen(index, null) }
+                if (BuildConfig.EREADER_BUILD) {
+                    CompactTocRow(
+                        title = book.chapters[index].title,
+                        countLabel = count?.let { nf.format(it) },
+                        isCurrent = isCurrent,
+                        indentDp = 0,
+                        onClick = { onOpen(index, null) },
+                    )
+                } else {
+                    val detail = listOfNotNull(
+                        if (isCurrent) "Current chapter" else null,
+                        count?.let { "${nf.format(it)} $unitLabel" },
+                    ).joinToString(" · ").ifEmpty { null }
+                    Box(
+                        if (isCurrent) Modifier.fillMaxWidth().background(p.accent.copy(alpha = 0.12f), RoundedCornerShape(12.dp))
+                        else Modifier.fillMaxWidth(),
+                    ) {
+                        ActionRow(book.chapters[index].title, detail) { onOpen(index, null) }
+                    }
                 }
             }
         } else {
@@ -182,20 +203,30 @@ internal fun ReaderContents(
                 val index = entry.spine.toInt()
                 val isCurrent = entryIndex == currentEntry
                 val count = charCounts.getOrNull(index)?.takeIf { it > 0 }
-                val detail = listOfNotNull(
-                    if (isCurrent) "Current chapter" else null,
-                    count?.let { "${nf.format(it)} $unitLabel" },
-                ).joinToString(" · ").ifEmpty { null }
-                Box(
-                    Modifier
-                        .fillMaxWidth()
-                        .padding(start = (14 * entry.depth.toInt().coerceIn(0, 4)).dp)
-                        .let {
-                            if (isCurrent) it.background(p.accent.copy(alpha = 0.12f), RoundedCornerShape(12.dp)) else it
-                        },
-                ) {
-                    ActionRow(entry.label, detail) {
-                        onOpen(index, entry.fragment)
+                if (BuildConfig.EREADER_BUILD) {
+                    CompactTocRow(
+                        title = entry.label,
+                        countLabel = count?.let { nf.format(it) },
+                        isCurrent = isCurrent,
+                        indentDp = 12 * entry.depth.toInt().coerceIn(0, 4),
+                        onClick = { onOpen(index, entry.fragment) },
+                    )
+                } else {
+                    val detail = listOfNotNull(
+                        if (isCurrent) "Current chapter" else null,
+                        count?.let { "${nf.format(it)} $unitLabel" },
+                    ).joinToString(" · ").ifEmpty { null }
+                    Box(
+                        Modifier
+                            .fillMaxWidth()
+                            .padding(start = (14 * entry.depth.toInt().coerceIn(0, 4)).dp)
+                            .let {
+                                if (isCurrent) it.background(p.accent.copy(alpha = 0.12f), RoundedCornerShape(12.dp)) else it
+                            },
+                    ) {
+                        ActionRow(entry.label, detail) {
+                            onOpen(index, entry.fragment)
+                        }
                     }
                 }
             }
@@ -211,6 +242,45 @@ internal fun ReaderContents(
                 )
             }
         }
+    }
+}
+
+/** Single-line high-density TOC row for E-Ink screens (fits 14–16 chapters per screen with zero gray fills). */
+@Composable
+private fun CompactTocRow(
+    title: String,
+    countLabel: String?,
+    isCurrent: Boolean,
+    indentDp: Int,
+    onClick: () -> Unit,
+) {
+    val p = LocalYedu.current
+    val shape = RoundedCornerShape(6.dp)
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .padding(start = indentDp.dp)
+            .clip(shape)
+            .let { m -> if (isCurrent) m.border(1.5.dp, p.border, shape) else m }
+            .clickable(role = Role.Button, onClick = onClick)
+            .padding(horizontal = 8.dp, vertical = 7.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            if (isCurrent) "▸ $title" else title,
+            Modifier.weight(1f),
+            style = MaterialTheme.typography.titleSmall.copy(
+                fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Normal,
+            ),
+            color = p.text,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        if (countLabel != null) {
+            Text(countLabel, style = MaterialTheme.typography.labelSmall, color = p.muted, maxLines = 1)
+        }
+        Symbol(Glyph.Next, p.muted, 14)
     }
 }
 
@@ -254,13 +324,24 @@ internal fun ReaderFind(
     val current = results?.takeIf { it.bookId == book.id && it.term == term }
     val trace = performance.pendingId.takeIf { current != null }
     val statusModifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite }
+    val findListState = rememberLazyListState()
+    val findJumpScroll = BuildConfig.EREADER_BUILD && LocalEInkSettings.current.paginatedLists
     LazyColumn(
-        Modifier.fillMaxWidth().drawWithContent {
-            drawContent()
-            trace?.let(performance::finish)
+        Modifier.fillMaxWidth()
+            .einkPageJumpScroll(findListState, enabled = findJumpScroll)
+            .drawWithContent {
+                drawContent()
+                trace?.let(performance::finish)
+            },
+        state = findListState,
+        userScrollEnabled = !findJumpScroll,
+        flingBehavior = if (BuildConfig.EREADER_BUILD) EInkZeroFling else ScrollableDefaults.flingBehavior(),
+        contentPadding = if (BuildConfig.EREADER_BUILD) {
+            PaddingValues(start = 14.dp, end = 14.dp, bottom = 12.dp)
+        } else {
+            PaddingValues(start = 22.dp, end = 22.dp, bottom = 22.dp)
         },
-        contentPadding = PaddingValues(start = 22.dp, end = 22.dp, bottom = 22.dp),
-        verticalArrangement = Arrangement.spacedBy(9.dp),
+        verticalArrangement = Arrangement.spacedBy(if (BuildConfig.EREADER_BUILD) 4.dp else 9.dp),
     ) {
         item { SectionHeading("Find in book") }
         item {
@@ -313,15 +394,21 @@ internal fun ReaderFind(
                     val highlighted = remember(hit.excerpt, term, p.accentText, p.accent) {
                         highlightExcerpt(hit.excerpt, term, p)
                     }
-                    val shape = RoundedCornerShape(12.dp)
+                    val shape = RoundedCornerShape(if (BuildConfig.EREADER_BUILD) 8.dp else 12.dp)
                     Column(
                         Modifier
                             .fillMaxWidth()
                             .clip(shape)
-                            .background(p.mantle)
+                            .let { m ->
+                                if (BuildConfig.EREADER_BUILD) m.border(1.dp, p.border, shape)
+                                else m.background(p.mantle)
+                            }
                             .clickable { onResult(visibleHits, idx, keepOpen) }
-                            .padding(horizontal = 14.dp, vertical = 10.dp),
-                        verticalArrangement = Arrangement.spacedBy(3.dp),
+                            .padding(
+                                horizontal = if (BuildConfig.EREADER_BUILD) 10.dp else 14.dp,
+                                vertical = if (BuildConfig.EREADER_BUILD) 6.dp else 10.dp,
+                            ),
+                        verticalArrangement = Arrangement.spacedBy(if (BuildConfig.EREADER_BUILD) 1.dp else 3.dp),
                     ) {
                         Text(
                             book.chapters.getOrNull(hit.position.chapter)?.title ?: "Chapter ${hit.position.chapter + 1}",
@@ -356,11 +443,19 @@ private fun highlightExcerpt(excerpt: String, term: String, p: YeduPalette): Ann
         while (start >= 0) {
             val end = (start + term.length).coerceAtMost(excerpt.length)
             addStyle(
-                SpanStyle(
-                    color = p.accentText,
-                    fontWeight = FontWeight.SemiBold,
-                    background = p.accent.copy(alpha = 0.16f),
-                ),
+                if (BuildConfig.EREADER_BUILD) {
+                    SpanStyle(
+                        color = p.text,
+                        fontWeight = FontWeight.Bold,
+                        textDecoration = TextDecoration.Underline,
+                    )
+                } else {
+                    SpanStyle(
+                        color = p.accentText,
+                        fontWeight = FontWeight.SemiBold,
+                        background = p.accent.copy(alpha = 0.16f),
+                    )
+                },
                 start,
                 end,
             )

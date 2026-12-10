@@ -430,17 +430,50 @@ fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
     PathBuf::from(s)
 }
 
+fn path_exists_no_follow(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_ok()
+}
+
+/// Pick a `<path>.<pid>[.<n>].hanstat-old` backup path that does not already
+/// exist. A second update in the same process (before restarting) or a PID
+/// collision with a leftover backup would otherwise try to rename onto a
+/// non-empty directory (macOS `ENOTEMPTY`, os error 66) or a locked running
+/// executable (Windows access denied).
+fn unused_old_path(path: &Path, pid: u32) -> PathBuf {
+    let first = with_suffix(path, &format!("{pid}.{OLD_SUFFIX}"));
+    if !path_exists_no_follow(&first) {
+        return first;
+    }
+    for n in 1u32.. {
+        let candidate = with_suffix(path, &format!("{pid}.{n}.{OLD_SUFFIX}"));
+        if !path_exists_no_follow(&candidate) {
+            return candidate;
+        }
+    }
+    unreachable!()
+}
+
 /// Install the release zip's files into `dir`. The zip's `hanstat.exe` is
 /// written as `gui_name` (the running exe's file name, in case it was renamed).
 #[cfg(any(not(target_os = "macos"), test))]
 fn install(zip: &[u8], dir: &Path, gui_name: &str) -> Result<(), String> {
+    let pid = std::process::id();
+    install_with_old(zip, dir, gui_name, |dest| unused_old_path(dest, pid))
+}
+
+#[cfg(any(not(target_os = "macos"), test))]
+fn install_with_old(
+    zip: &[u8],
+    dir: &Path,
+    gui_name: &str,
+    mut old_for: impl FnMut(&Path) -> PathBuf,
+) -> Result<(), String> {
     let mut files = release_files(zip)?;
     for (name, _) in &mut files {
         if name.eq_ignore_ascii_case("hanstat.exe") {
             *name = gui_name.to_owned();
         }
     }
-    let pid = std::process::id();
     let err = |what: &str, p: &Path, e: std::io::Error| format!("{what} {}: {e}", p.display());
 
     // Stage every file first so a full disk or a permissions problem stops the
@@ -468,7 +501,7 @@ fn install(zip: &[u8], dir: &Path, gui_name: &str) -> Result<(), String> {
     for (name, _) in &files {
         let dest = dir.join(name);
         let new = with_suffix(&dest, NEW_SUFFIX);
-        let old = with_suffix(&dest, &format!("{pid}.{OLD_SUFFIX}"));
+        let old = old_for(&dest);
         let moved = if dest.exists() {
             if let Err(e) = std::fs::rename(&dest, &old) {
                 result = Err(err("Cannot move aside", &dest, e));
@@ -557,14 +590,24 @@ fn release_app_files(zip: &[u8]) -> Result<Vec<(PathBuf, Vec<u8>, u32)>, String>
 /// [`clean_up`] removes.
 #[cfg(any(target_os = "macos", test))]
 fn install_app(zip: &[u8], bundle: &Path) -> Result<(), String> {
+    let old = unused_old_path(bundle, std::process::id());
+    install_app_with_old(zip, bundle, &old)
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn install_app_with_old(zip: &[u8], bundle: &Path, old: &Path) -> Result<(), String> {
     let files = release_app_files(zip)?;
     let err = |what: &str, p: &Path, e: std::io::Error| format!("{what} {}: {e}", p.display());
     let new = with_suffix(bundle, NEW_SUFFIX);
-    let old = with_suffix(bundle, &format!("{}.{OLD_SUFFIX}", std::process::id()));
 
     let unpack = || -> Result<(), String> {
-        if new.exists() {
-            std::fs::remove_dir_all(&new).map_err(|e| err("Cannot remove", &new, e))?;
+        if let Ok(meta) = std::fs::symlink_metadata(&new) {
+            let rm = if meta.file_type().is_dir() {
+                std::fs::remove_dir_all(&new)
+            } else {
+                std::fs::remove_file(&new)
+            };
+            rm.map_err(|e| err("Cannot remove", &new, e))?;
         }
         for (rel, data, mode) in &files {
             let dest = new.join(rel);
@@ -587,12 +630,12 @@ fn install_app(zip: &[u8], bundle: &Path) -> Result<(), String> {
         let _ = std::fs::remove_dir_all(&new);
         return Err(e);
     }
-    if let Err(e) = std::fs::rename(bundle, &old) {
+    if let Err(e) = std::fs::rename(bundle, old) {
         let _ = std::fs::remove_dir_all(&new);
         return Err(err("Cannot move aside", bundle, e));
     }
     if let Err(e) = std::fs::rename(&new, bundle) {
-        let _ = std::fs::rename(&old, bundle);
+        let _ = std::fs::rename(old, bundle);
         let _ = std::fs::remove_dir_all(&new);
         return Err(err("Cannot replace", bundle, e));
     }
@@ -864,13 +907,19 @@ mod tests {
         let dir = temp_dir("fail");
         std::fs::write(dir.join("hanstat.exe"), b"old gui").unwrap();
         std::fs::write(dir.join("README.md"), b"old readme").unwrap();
-        // A non-empty folder where README.md would be moved aside makes the
-        // second swap fail after the first succeeded.
-        let blocker = dir.join(format!("README.md.{}.{OLD_SUFFIX}", std::process::id()));
+        // A non-empty folder at the fixed backup path makes the second swap
+        // fail after the first succeeded.
+        let pid = std::process::id();
+        let blocker = dir.join(format!("README.md.{pid}.{OLD_SUFFIX}"));
         std::fs::create_dir(&blocker).unwrap();
         std::fs::write(blocker.join("x"), b"x").unwrap();
         let zip = make_zip(&[("t/hanstat.exe", b"new gui"), ("t/README.md", b"readme")]);
-        assert!(install(&zip, &dir, "hanstat.exe").is_err());
+        assert!(
+            install_with_old(&zip, &dir, "hanstat.exe", |dest| {
+                with_suffix(dest, &format!("{pid}.{OLD_SUFFIX}"))
+            })
+            .is_err()
+        );
         assert_eq!(std::fs::read(dir.join("hanstat.exe")).unwrap(), b"old gui");
         assert_eq!(std::fs::read(dir.join("README.md")).unwrap(), b"old readme");
         std::fs::remove_dir_all(&blocker).unwrap();
@@ -880,6 +929,33 @@ mod tests {
             .collect();
         names.sort();
         assert_eq!(names, ["README.md", "hanstat.exe"]);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn install_succeeds_twice_in_same_process() {
+        let dir = temp_dir("twice");
+        std::fs::write(dir.join("hanstat.exe"), b"v1").unwrap();
+        let zip2 = make_zip(&[("t/hanstat.exe", b"v2")]);
+        let zip3 = make_zip(&[("t/hanstat.exe", b"v3")]);
+        install(&zip2, &dir, "hanstat.exe").unwrap();
+        install(&zip3, &dir, "hanstat.exe").unwrap();
+        let pid = std::process::id();
+        assert_eq!(std::fs::read(dir.join("hanstat.exe")).unwrap(), b"v3");
+        assert_eq!(
+            std::fs::read(dir.join(format!("hanstat.exe.{pid}.{OLD_SUFFIX}"))).unwrap(),
+            b"v1"
+        );
+        assert_eq!(
+            std::fs::read(dir.join(format!("hanstat.exe.{pid}.1.{OLD_SUFFIX}"))).unwrap(),
+            b"v2"
+        );
+        clean_up(&dir);
+        let names: Vec<String> = std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(names, ["hanstat.exe"]);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -973,15 +1049,61 @@ mod tests {
     fn install_app_rolls_back_on_failure() {
         let dir = temp_dir("app-fail");
         let app = make_bundle(&dir, b"old gui");
-        // A non-empty folder where the bundle would be moved aside.
+        // A non-empty folder at the fixed backup path makes moving aside fail.
         let blocker = dir.join(format!("hanstat.app.{}.{OLD_SUFFIX}", std::process::id()));
         std::fs::create_dir_all(blocker.join("x")).unwrap();
-        assert!(install_app(&app_zip(), &app).is_err());
+        assert!(install_app_with_old(&app_zip(), &app, &blocker).is_err());
         assert_eq!(
             std::fs::read(app.join("Contents/MacOS/hanstat")).unwrap(),
             b"old gui"
         );
         assert!(!dir.join(format!("hanstat.app.{NEW_SUFFIX}")).exists());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn install_app_succeeds_twice_in_same_process() {
+        let dir = temp_dir("app-twice");
+        let app = make_bundle(&dir, b"v1 gui");
+        let zip2 = make_app_zip(&[
+            ("hanstat.app/Contents/Info.plist", b"v2 plist", 0o644),
+            ("hanstat.app/Contents/MacOS/hanstat", b"v2 gui", 0o755),
+        ]);
+        let zip3 = make_app_zip(&[
+            ("hanstat.app/Contents/Info.plist", b"v3 plist", 0o644),
+            ("hanstat.app/Contents/MacOS/hanstat", b"v3 gui", 0o755),
+        ]);
+        install_app(&zip2, &app).unwrap();
+        // A second install without restarting must not collide with
+        // `hanstat.app.<pid>.hanstat-old` (ENOTEMPTY / os error 66 on macOS).
+        install_app(&zip3, &app).unwrap();
+        let pid = std::process::id();
+        assert_eq!(
+            std::fs::read(app.join("Contents/MacOS/hanstat")).unwrap(),
+            b"v3 gui"
+        );
+        assert_eq!(
+            std::fs::read(
+                dir.join(format!("hanstat.app.{pid}.{OLD_SUFFIX}"))
+                    .join("Contents/MacOS/hanstat")
+            )
+            .unwrap(),
+            b"v1 gui"
+        );
+        assert_eq!(
+            std::fs::read(
+                dir.join(format!("hanstat.app.{pid}.1.{OLD_SUFFIX}"))
+                    .join("Contents/MacOS/hanstat")
+            )
+            .unwrap(),
+            b"v2 gui"
+        );
+        clean_up(&dir);
+        let names: Vec<String> = std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(names, ["hanstat.app"]);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

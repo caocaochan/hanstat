@@ -66,6 +66,8 @@ internal class LanSyncModel(
         private set
     var discoveredDesktops by mutableStateOf<Map<String, DiscoveredDesktop>>(emptyMap())
         private set
+    var pairingDesktops by mutableStateOf<List<PairingDesktop>>(emptyList())
+        private set
     var syncingDesktopIds by mutableStateOf<Set<String>>(emptySet())
         private set
     var peerStatus by mutableStateOf<Map<String, String>>(emptyMap())
@@ -99,18 +101,24 @@ internal class LanSyncModel(
         if (foregrounded) return
         foregrounded = true
         if (nsd == null) {
-            nsd = NsdDiscovery(appContext) { found ->
-                val previous = discoveredDesktops
-                discoveredDesktops = found
-                for ((id, info) in found) {
-                    if (id !in previous) {
-                        val peer = pairedDesktops.firstOrNull { it.desktopId == id }
-                        if (peer != null && peer.autoSync) {
-                            maybeAutoSync(peer, force = true)
+            nsd = NsdDiscovery(
+                context = appContext,
+                onUpdate = { found ->
+                    val previous = discoveredDesktops
+                    discoveredDesktops = found
+                    for ((id, info) in found) {
+                        if (id !in previous) {
+                            val peer = pairedDesktops.firstOrNull { it.desktopId == id }
+                            if (peer != null && peer.autoSync) {
+                                maybeAutoSync(peer, force = true)
+                            }
                         }
                     }
-                }
-            }
+                },
+                onPairingUpdate = { found ->
+                    pairingDesktops = found
+                },
+            )
         }
         nsd?.start()
         scope.launch {
@@ -154,21 +162,104 @@ internal class LanSyncModel(
         notice = null
     }
 
-    fun pair(raw: String) {
+    fun pair(
+        raw: String,
+        manualHost: String? = null,
+        selectedDesktop: PairingDesktop? = null,
+    ) {
         if (state != LanState.Scan) return
-        val code = try {
-            LanCode.parse(raw)
-        } catch (failure: Exception) {
-            state = LanState.Failed(bookError(failure))
+        val trimmed = raw.trim()
+        if (trimmed.startsWith("yedu://", ignoreCase = true)) {
+            val code = try {
+                LanCode.parse(trimmed)
+            } catch (failure: Exception) {
+                state = LanState.Failed(bookError(failure))
+                return
+            }
+            val session = LanClient(code)
+            connection = session
+            state = LanState.Connecting
+            operation = scope.launch {
+                try {
+                    val (manifest, localSessionsCount, localSavedCounts) = withContext(Dispatchers.IO) {
+                        val m = session.connect(
+                            deviceId = peerStore.deviceId(),
+                            deviceName = peerStore.deviceName(),
+                            wantPersistent = true,
+                        )
+                        val sessionsCount = library.exportSyncSessions().size
+                        val booksSnapshot = withContext(Dispatchers.Main) { library.books }
+                        val savedCounts = booksSnapshot.associate { book ->
+                            book.id to library.exportSavedItems(book).size
+                        }
+                        Triple(m, sessionsCount, savedCounts)
+                    }
+                    state = LanState.Review(
+                        offers = manifest.offers,
+                        settings = manifest.settings,
+                        sessions = manifest.sessions,
+                        localSessionsCount = localSessionsCount,
+                        localSavedCounts = localSavedCounts,
+                        host = code.host,
+                        grant = manifest.persistent,
+                    )
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (failure: Exception) {
+                    fail(session, failure)
+                }
+            }
             return
         }
-        val session = LanClient(code)
+
+        val canonicalCode = when (val parsed = LanPairingWords.parse(trimmed)) {
+            is LanPairingWords.ParseResult.Valid -> parsed.canonical
+            is LanPairingWords.ParseResult.Invalid -> {
+                state = LanState.Failed(parsed.message)
+                return
+            }
+        }
+
+        val endpoint: Pair<String, Int> = run {
+            val explicit = manualHost?.trim().orEmpty()
+            if (explicit.isNotEmpty()) {
+                val parts = explicit.split(':')
+                if (parts.size > 2) {
+                    state = LanState.Failed("Enter a local IPv4 address like 192.168.1.42.")
+                    return
+                }
+                val ip = parts[0].trim()
+                val port = if (parts.size == 2) {
+                    parts[1].trim().toIntOrNull()?.takeIf { it in 1..65535 }
+                } else {
+                    LanDefaultPairingPort
+                }
+                if (!isPrivateIpv4(ip) || port == null) {
+                    state = LanState.Failed("Enter a local IPv4 address like 192.168.1.42.")
+                    return
+                }
+                ip to port
+            } else {
+                val chosen = selectedDesktop ?: pairingDesktops.firstOrNull()
+                if (chosen == null) {
+                    state = LanState.Failed(
+                        "No desktop found on Wi-Fi yet. Open Sync → Android LAN on desktop, or tap \"Enter IP\" to type its address.",
+                    )
+                    return
+                }
+                chosen.host to chosen.port
+            }
+        }
+
+        val (host, port) = endpoint
+        val session = LanClient.forManualCode(host, port)
         connection = session
         state = LanState.Connecting
         operation = scope.launch {
             try {
                 val (manifest, localSessionsCount, localSavedCounts) = withContext(Dispatchers.IO) {
-                    val m = session.connect(
+                    val m = session.connectWithCode(
+                        canonicalCode = canonicalCode,
                         deviceId = peerStore.deviceId(),
                         deviceName = peerStore.deviceName(),
                         wantPersistent = true,
@@ -186,7 +277,7 @@ internal class LanSyncModel(
                     sessions = manifest.sessions,
                     localSessionsCount = localSessionsCount,
                     localSavedCounts = localSavedCounts,
-                    host = code.host,
+                    host = host,
                     grant = manifest.persistent,
                 )
             } catch (cancelled: CancellationException) {
@@ -773,7 +864,8 @@ internal class LanSyncModel(
         closeSession()
         val message = when (error) {
             is SocketTimeoutException -> "The desktop did not respond. Check the network and show a new pairing code."
-            is SSLException -> "Could not verify the desktop connection. Show a new code and scan it again."
+            is SSLException -> error.message?.takeIf { it.isNotBlank() }
+                ?: "Could not verify the desktop connection. Show a new code and try again."
             is EOFException -> "The desktop closed the connection. Show a new code and try again."
             else -> bookError(error)
         }

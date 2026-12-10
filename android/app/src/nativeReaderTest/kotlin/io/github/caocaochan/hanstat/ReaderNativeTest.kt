@@ -3938,11 +3938,16 @@ class ReaderNativeTest {
             assertTrue(refresh.recordTurn(refreshCfg, chapterChanged = false, leftIllustration = true, view = null))
             assertEquals(3, refresh.flashNonce)
 
-            // 6. Flavor-specific dependency stripping & low-RAM dictionary cache cap
+            // 6. Flavor-specific dependency stripping, color lockout & low-RAM dictionary cache cap
             if (BuildConfig.EREADER_BUILD) {
                 assertFalse("E-Reader flavor must strip Kiwi native library", KiwiModelStore(isolated).isSupported())
                 assertFalse("E-Reader flavor must disable animated mascot", mascotEnabled(isolated))
+                assertEquals(EInkLight, PopupSettings(popupThemeId = "nord").resolvePalette(EInkLight, EInkLight))
+                assertEquals(EInkLight, resolveQuotePalette("tokyo-night", EInkLight, EInkLight, emptyList()))
             }
+            assertEquals(850f, computeEInkJumpDelta(1000, directionDown = true), 0.1f)
+            assertEquals(-850f, computeEInkJumpDelta(1000, directionDown = false), 0.1f)
+            assertEquals(120f, computeEInkJumpDelta(80, directionDown = true), 0.1f)
             val dictDir = File(tempRoot, "dicts_eink").apply { mkdirs() }
             val engine = io.github.caocaochan.hanstat.readerbridge.DictionaryEngine.open(dictDir.path)
             engine.setGlossCacheCap(64u)
@@ -3952,6 +3957,292 @@ class ReaderNativeTest {
             tempRoot.deleteRecursively()
             baseContext.deleteSharedPreferences(einkPrefs)
         }
+    }
+
+    @Test
+    fun desktopParityTypographyDpJustifyVerticalSqueezeAndLineGrid() {
+        val body = 20f
+        val layoutCfg = ReaderLayout(fontSize = body, lineSpacing = 1.75f, marginH = 20, marginV = 20)
+
+        // 1. Desktop-parity kinsoku sweep across 31 column widths (10..40em): NO_START never starts a line,
+        // NO_END never ends a line, and wrapped non-final lines justify cleanly to the right edge.
+        val sentence = "池唐抬眼看了她一眼，没有动弹，连到了她该下车的那一站她也没动，等到那大妈下车了，她才跟着下车，然后甩着包慢吞吞往回走，走了两个站回去。"
+        val zhChapter = ReaderChapter("排版", listOf(sentence), source = ImportedChapter(listOf(0), sentence, null))
+        for (cols in 10..40) {
+            val widthPx = cols * body.toInt() + 40
+            val laid = NativeReaderLayoutEngine.layout(
+                language = BookLanguage.Simplified,
+                chapter = zhChapter,
+                fullPageBitmap = null,
+                widthPx = widthPx,
+                heightPx = 2400,
+                density = 1f,
+                fontScale = 1f,
+                layout = layoutCfg,
+            )
+            val lines = laid.pages.flatMap { it.lines }
+            assertEquals("width=${cols}em must preserve exact paragraph text", sentence, lines.joinToString("") { it.text })
+            for (i in lines.indices) {
+                val t = lines[i].text
+                assertFalse(
+                    "width=${cols}em started line $i with NO_START '${t.first()}'",
+                    EastAsianTypography.isNoStart(t.codePointAt(0)),
+                )
+                val lastCp = t.codePointBefore(t.length)
+                assertFalse(
+                    "width=${cols}em ended line $i with NO_END '${String(Character.toChars(lastCp))}'",
+                    EastAsianTypography.isNoEnd(lastCp),
+                )
+                // Wrapped non-final Chinese lines justify cleanly to the page right edge whenever
+                // remaining room fits within desktop's MAX_GAP (0.125em) per legal gap (all widths >= 14em).
+                if (i < lines.lastIndex) {
+                    val rightEdge = lines[i].x + lines[i].width
+                    if (cols >= 14) {
+                        assertEquals(
+                            "width=${cols}em line $i should justify to pageWidth=${laid.pageWidth}",
+                            laid.pageWidth,
+                            rightEdge,
+                            2.5f,
+                        )
+                    } else {
+                        assertTrue("width=${cols}em line $i should not overflow measure", rightEdge <= laid.pageWidth + 2.5f)
+                    }
+                }
+            }
+            // Global DP avoids a lonely 1-character orphan on the final line when multi-line.
+            if (lines.size >= 2) {
+                val lastText = lines.last().text
+                val alnumCount = lastText.codePoints().filter { Character.isLetterOrDigit(it) }.count()
+                assertTrue(
+                    "width=${cols}em left 1-char orphan last line: '$lastText'",
+                    alnumCount != 1L,
+                )
+            }
+        }
+
+        // 2. Pure English text stays ragged-right (never stretched with CJK inter-letter gaps).
+        val enText = "The quick brown fox jumps over the lazy dog in a quiet library near the river at twilight."
+        val enChapter = ReaderChapter("EN", listOf(enText), source = ImportedChapter(listOf(0), enText, null))
+        val enLaid = NativeReaderLayoutEngine.layout(
+            language = BookLanguage.Simplified,
+            chapter = enChapter,
+            fullPageBitmap = null,
+            widthPx = 360,
+            heightPx = 1200,
+            density = 1f,
+            fontScale = 1f,
+            layout = layoutCfg,
+        )
+        val enLines = enLaid.pages.flatMap { it.lines }
+        assertTrue("Expected wrapped English lines", enLines.size >= 2)
+        assertNull("Pure English should not inject CJK justification pieces", enLines.first().squeezeStarts)
+
+        // 3. Inline CSS styled runs still receive punctuation squeeze and CJK-Latin quarter-em spacing.
+        val styledEpub = File.createTempFile("typo-styled-", ".epub", cacheDir)
+        try {
+            ZipOutputStream(styledEpub.outputStream()).use { zip ->
+                val entries = mapOf(
+                    "META-INF/container.xml" to """<container xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
+                      <rootfiles><rootfile full-path="package.opf" media-type="application/oebps-package+xml"/></rootfiles></container>""",
+                    "package.opf" to """<package xmlns="http://www.idpf.org/2007/opf" version="3.0">
+                      <metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>混排</dc:title><dc:language>zh-Hans</dc:language></metadata>
+                      <manifest><item id="c1" href="c1.xhtml" media-type="application/xhtml+xml"/></manifest>
+                      <spine><itemref idref="c1"/></spine></package>""",
+                    "c1.xhtml" to """<html xmlns="http://www.w3.org/1999/xhtml"><body>
+                      <h1>第一章　网格与混排</h1><hr/>
+                      <p>他说「好。」<b>（走）</b>看了123本书，然后慢慢往回走去，心里一直想着这件事。</p>
+                      <p>第二段正文，检查行网格对齐是否精确落在行高整数倍上。</p>
+                      </body></html>""",
+                )
+                entries.forEach { (name, content) ->
+                    zip.putNextEntry(ZipEntry(name))
+                    zip.write(content.toByteArray(Charsets.UTF_8))
+                    zip.closeEntry()
+                }
+            }
+            ReaderBook.open(styledEpub.path, TextEncoding.AUTO, TextLanguage.AUTO).use { rb ->
+                val ch = NativeBookSession(rb).chapter("第一章", 0)
+                val gridLayout = ReaderLayout(
+                    fontSize = body,
+                    lineSpacing = 1.75f,
+                    paragraphSpacing = -1f, // Book default: full line-grid lock
+                    marginH = 20,
+                    marginV = 20,
+                )
+                val laid = NativeReaderLayoutEngine.layout(
+                    language = BookLanguage.Simplified,
+                    chapter = ch,
+                    fullPageBitmap = null,
+                    widthPx = 420,
+                    heightPx = 2400,
+                    density = 1f,
+                    fontScale = 1f,
+                    layout = gridLayout,
+                )
+                val pageLines = laid.pages.first().lines
+                val styledLine = pageLines.first { "123" in it.text }
+                assertNotNull("Inline styled line should preserve styled runs", styledLine.runs)
+                assertNotNull("Inline styled line should apply squeeze/latinGap/justification pieces", styledLine.squeezeStarts)
+
+                // Strict CSS line grid: body paragraph after off-grid <h1> + <hr> lands on exact multiple of baseLineHeight.
+                val pitch = body * gridLayout.effectiveLineSpacing
+                val body1 = pageLines.first { "他说" in it.text }
+                val body2 = pageLines.first { "第二段正文" in it.text }
+                val mod1 = body1.y % pitch
+                val dist1 = minOf(mod1, pitch - mod1)
+                assertTrue("Body after h1+hr should snap to CSS line grid (y=${body1.y}, pitch=$pitch)", dist1 < 0.5f)
+                val mod2 = body2.y % pitch
+                val dist2 = minOf(mod2, pitch - mod2)
+                assertTrue("Second body para in Book-default spacing should stay on line grid (y=${body2.y}, pitch=$pitch)", dist2 < 0.5f)
+            }
+        } finally {
+            styledEpub.delete()
+        }
+
+        // 4. KLREQ Korean justification + Auto / Words / Syllables line breaking.
+        val koText = "어느 겨울 아침 작은 항구 마을의 부두 끝에서 사람들은 천천히 배를 기다리며 조용히 이야기를 나누고 있었다."
+        val koChapter = ReaderChapter("한국어", listOf(koText), source = ImportedChapter(listOf(0), koText, null))
+        for (mode in listOf(KoreanLineBreaks.Auto, KoreanLineBreaks.Words, KoreanLineBreaks.Syllables)) {
+            val koLaid = NativeReaderLayoutEngine.layout(
+                language = BookLanguage.Korean,
+                chapter = koChapter,
+                fullPageBitmap = null,
+                widthPx = 380,
+                heightPx = 1800,
+                density = 1f,
+                fontScale = 1f,
+                layout = layoutCfg.copy(koBreaks = mode),
+            )
+            val koLines = koLaid.pages.flatMap { it.lines }
+            assertEquals("Korean $mode must preserve text", koText, koLines.joinToString("") { it.text })
+            assertTrue("Korean $mode should wrap into multiple lines", koLines.size >= 2)
+            if (mode == KoreanLineBreaks.Words) {
+                for (i in 0 until koLines.lastIndex) {
+                    val endCh = koLines[i].text.last()
+                    val nextCh = koLines[i + 1].text.first()
+                    assertFalse(
+                        "Words mode should not break mid-eojeol: '${koLines[i].text}' | '${koLines[i + 1].text}'",
+                        EastAsianTypography.isHangulSyllable(endCh.code) && EastAsianTypography.isHangulSyllable(nextCh.code),
+                    )
+                }
+            }
+            // Non-final Korean lines justify cleanly.
+            val rightEdge = koLines.first().x + koLines.first().width
+            assertTrue(
+                "Korean $mode first line should justify close to measure (right=$rightEdge, pageWidth=${koLaid.pageWidth})",
+                rightEdge >= koLaid.pageWidth - body * 1.5f,
+            )
+        }
+
+        // 5. Vertical-axis punctuation squeeze + vertical column justification + kinsoku.
+        val vertText = "说「好。」（走）。池唐抬眼看了她一眼，没有动弹，然后慢吞吞往回走去。"
+        val vertChapter = ReaderChapter("竖排", listOf(vertText), source = ImportedChapter(listOf(0), vertText, null))
+        val vertSqueezed = NativeReaderLayoutEngine.layout(
+            language = BookLanguage.Simplified,
+            chapter = vertChapter,
+            fullPageBitmap = null,
+            widthPx = 600,
+            heightPx = 900,
+            density = 1f,
+            fontScale = 1f,
+            layout = layoutCfg.copy(vertical = true, squeezePunct = true),
+        )
+        val vertUnsqueezed = NativeReaderLayoutEngine.layout(
+            language = BookLanguage.Simplified,
+            chapter = vertChapter,
+            fullPageBitmap = null,
+            widthPx = 600,
+            heightPx = 900,
+            density = 1f,
+            fontScale = 1f,
+            layout = layoutCfg.copy(vertical = true, squeezePunct = false),
+        )
+        val sqCol = vertSqueezed.pages.first().lines.first()
+        val unsqCol = vertUnsqueezed.pages.first().lines.first()
+        assertNotNull("Vertical squeezed column should provide verticalCenterOffsets", sqCol.verticalCenterOffsets)
+        assertTrue(
+            "Vertical punctuation squeeze must shorten column height (squeezed=${sqCol.height}, unsqueezed=${unsqCol.height})",
+            sqCol.height < unsqCol.height - body * 0.5f,
+        )
+        // Wrapped vertical columns justify cleanly and respect kinsoku.
+        val vertWrapped = NativeReaderLayoutEngine.layout(
+            language = BookLanguage.Simplified,
+            chapter = vertChapter,
+            fullPageBitmap = null,
+            widthPx = 600,
+            heightPx = 300,
+            density = 1f,
+            fontScale = 1f,
+            layout = layoutCfg.copy(vertical = true, squeezePunct = true),
+        )
+        val vCols = vertWrapped.pages.flatMap { it.lines }
+        assertTrue("Expected multiple vertical columns", vCols.size >= 2)
+        assertEquals(vertText, vCols.joinToString("") { it.text })
+        for (i in vCols.indices) {
+            assertFalse(EastAsianTypography.isNoStart(vCols[i].text.codePointAt(0)))
+            assertFalse(EastAsianTypography.isNoEnd(vCols[i].text.codePointBefore(vCols[i].text.length)))
+        }
+        val firstColBottom = vCols.first().y + vCols.first().height
+        assertEquals("Wrapped vertical column should justify to pageHeight", vertWrapped.pageHeight, firstColBottom, 2.5f)
+        // Upright full-height ！ / ？ must keep their full vertical cell advance (never collide with following ﹂).
+        val exclamChapter = ReaderChapter("竖排叹号", listOf("别弄破！”"), source = ImportedChapter(listOf(0), "别弄破！”", null))
+        val exclamCol = NativeReaderLayoutEngine.layout(
+            language = BookLanguage.Simplified,
+            chapter = exclamChapter,
+            fullPageBitmap = null,
+            widthPx = 600,
+            heightPx = 900,
+            density = 1f,
+            fontScale = 1f,
+            layout = layoutCfg.copy(vertical = true, squeezePunct = true),
+        ).pages.first().lines.first()
+        val bangAdv = exclamCol.charOffsets[4] - exclamCol.charOffsets[3]
+        assertEquals("Upright ！ in vertical mode must retain full cell height", body * 1.04f, bangAdv, 0.5f)
+    }
+
+    @Test
+    fun danmeiPairingWordlistAndPakeCrossPlatformVector() {
+        assertEquals(256, LanPairingWords.WORDS.size)
+        assertEquals(256, LanPairingWords.WORDS.toSet().size)
+        for (w in LanPairingWords.WORDS) {
+            assertTrue("word $w outside 3..6 length", w.length in 3..6)
+            assertTrue("word $w not lowercase ASCII", w.all { it in 'a'..'z' })
+        }
+        val wordlistHash = java.security.MessageDigest.getInstance("SHA-256")
+            .digest(LanPairingWords.WORDS.joinToString(",").toByteArray(Charsets.UTF_8))
+            .toHexString()
+        assertEquals(
+            "9dcb171c9b9eeebd5b5db50b07fb6e3cd9f70d3562bb631f266590c70d7cdaf8",
+            wordlistHash,
+        )
+
+        val parsed = LanPairingWords.parse("  JADE   lotus · Shizun ")
+        assertTrue(parsed is LanPairingWords.ParseResult.Valid)
+        assertEquals("jade-lotus-shizun", (parsed as LanPairingWords.ParseResult.Valid).canonical)
+
+        val typo = LanPairingWords.parse("jade louts shizun")
+        assertTrue(typo is LanPairingWords.ParseResult.Invalid)
+        assertTrue((typo as LanPairingWords.ParseResult.Invalid).message.contains("lotus"))
+
+        val suggestions = LanPairingWords.suggestionsForInput("jade lo")
+        assertTrue(suggestions.contains("lotus"))
+        assertEquals("jade lotus ", LanPairingWords.applySuggestion("jade lo", "lotus"))
+        assertEquals("jade lotus shizun", LanPairingWords.applySuggestion("jade lotus shi", "shizun"))
+
+        // Deterministic SPEKE PAKE vector matching Rust `android_lan_core::pake::tests::cross_platform_test_vector`.
+        val code = "jade-lotus-shizun"
+        val cert = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+        val a = java.math.BigInteger("123456789abcdef0", 16)
+        val b = java.math.BigInteger("fedcba9876543210", 16)
+        val client = LanPake.startClientWithExponent(code, a)
+        val server = LanPake.startClientWithExponent(code, b)
+        val (cMac, sMac) = client.finish(cert, server.clientPubHex)
+        assertEquals("f0365a751ca3c990e1c53d922457a0863dac4c334abc0a24b80d8a3c3eb7020b", cMac)
+        assertEquals("23e81442707bdc0954347458e0a2df459fc258256181fbb4eee487d4371deb6d", sMac)
+
+        // Mismatched cert fingerprint (MITM) produces different MACs.
+        val (mitmC, mitmS) = client.finish("ff".repeat(32), server.clientPubHex)
+        assertTrue(mitmC != cMac && mitmS != sMac)
     }
 
     private fun writeEpub(file: File) {
