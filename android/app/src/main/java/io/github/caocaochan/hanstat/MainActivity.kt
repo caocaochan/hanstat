@@ -416,7 +416,7 @@ private fun YeduApp(
     Column(Modifier.fillMaxSize().background(p.base).windowInsetsPadding(drawingInsets)) {
         if (detail == DetailScreen.Reader && selectedBook != null) {
             val imported = selectedBook.imported
-            screenState.SaveableStateProvider("reader/${imported?.positionKey ?: selectedBook.id}/${offlineLibrary.settingsVersion}") {
+            screenState.SaveableStateProvider("reader/${imported?.positionKey ?: selectedBook.id}") {
                 val read: @Composable (
                     NativeBookSession?, ReaderPosition, (ReaderPosition) -> Unit, (SourcePosition, Int, Boolean) -> Unit,
                     ReaderDisplay?, (ReaderDisplay) -> Unit,
@@ -429,6 +429,7 @@ private fun YeduApp(
                     tapToToggle = tapToToggle,
                     defaultVertical = defaultVertical,
                     initialDisplay = display,
+                    displayVersion = offlineLibrary.settingsVersion,
                     onDisplay = changeDisplay,
                     keyInput = readerKeyInput,
                     shortcuts = shortcuts,
@@ -498,7 +499,7 @@ private fun YeduApp(
                 if (imported == null) {
                     read(null, positions[selectedBook.id] ?: ReaderPosition(0), { positions = positions + (selectedBook.id to it) }, { _, _, _ -> }, null, {})
                 } else {
-                    OfflineReader(imported, offlineLibrary.places[imported.id], defaultVertical, offlineLibrary::cachedSession, offlineLibrary::openSession, back, { position, progress, openedAt, immediate ->
+                    OfflineReader(imported, offlineLibrary.places[imported.id], defaultVertical, offlineLibrary.settingsVersion, offlineLibrary::cachedSession, offlineLibrary::openSession, back, { position, progress, openedAt, immediate ->
                         offlineLibrary.savePosition(imported, position, progress, openedAt, immediate)
                     }) { session, position, move, save, display, changeDisplay ->
                         read(session, position, move, save, display, changeDisplay)

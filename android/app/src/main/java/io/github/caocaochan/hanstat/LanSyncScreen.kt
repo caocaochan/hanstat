@@ -337,7 +337,7 @@ private fun PairedDesktopCard(
                             it.copy(direction = next, typography = next)
                         }
                     }
-                    SyncOptionChip("Dictionaries", prefs.dictOrder) { onUpdatePrefs { it.copy(dictOrder = !it.dictOrder) } }
+                    SyncOptionChip("Dictionary order", prefs.dictOrder) { onUpdatePrefs { it.copy(dictOrder = !it.dictOrder) } }
                     SyncOptionChip("Goals & timer", prefs.tracker) { onUpdatePrefs { it.copy(tracker = !it.tracker) } }
                     SyncOptionChip("Custom columns", prefs.customColumns) { onUpdatePrefs { it.copy(customColumns = !it.customColumns) } }
                     if (!BuildConfig.EREADER_BUILD) {
@@ -916,7 +916,7 @@ private fun ReviewTransfer(
                             SyncOptionChip("Reader layout", syncLayout) { syncLayout = !syncLayout }
                         }
                         if (remoteSettings.dictionaries != null) {
-                            SyncOptionChip("Dictionaries", syncDicts) { syncDicts = !syncDicts }
+                            SyncOptionChip("Dictionary order", syncDicts) { syncDicts = !syncDicts }
                         }
                         if (remoteSettings.tracker != null) {
                             SyncOptionChip("Goals & timer", syncTracker) { syncTracker = !syncTracker }

@@ -989,10 +989,52 @@ pub fn parse_word_list(text: &str) -> Vec<String> {
     out
 }
 
+/// Format a word list as UTF-8 CSV (with BOM so Excel detects UTF-8), one
+/// `word` per row. Re-importable via [`read_word_list`] / [`read_korean_list`].
+pub fn format_word_list_csv(words: &[String]) -> String {
+    let mut s = String::from("\u{FEFF}word\n");
+    for w in words {
+        if w.contains([',', '"', '\n', '\r']) {
+            s.push('"');
+            s.push_str(&w.replace('"', "\"\""));
+            s.push_str("\"\n");
+        } else {
+            s.push_str(w);
+            s.push('\n');
+        }
+    }
+    s
+}
+
+/// Format a word list as plain UTF-8 text, one word per line.
+pub fn format_word_list_txt(words: &[String]) -> String {
+    words.join("\n")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::anki::Status;
+
+    #[test]
+    fn word_list_export_csv_and_txt_round_trip() {
+        let words = vec![
+            "没".to_owned(),
+            "看到".to_owned(),
+            "a,b".to_owned(),
+            "say \"hi\"".to_owned(),
+        ];
+        let csv = format_word_list_csv(&words);
+        assert!(csv.starts_with("\u{FEFF}word\n"));
+        assert!(csv.contains("没\n看到\n\"a,b\"\n\"say \"\"hi\"\"\"\n"));
+
+        let txt = format_word_list_txt(&words);
+        assert_eq!(txt, "没\n看到\na,b\nsay \"hi\"");
+
+        let zh_words = vec!["没".to_owned(), "看到".to_owned(), "身上".to_owned()];
+        assert_eq!(parse_word_list(&format_word_list_csv(&zh_words)), zh_words);
+        assert_eq!(parse_word_list(&format_word_list_txt(&zh_words)), zh_words);
+    }
 
     #[test]
     fn hsk_data_matches_the_syllabus() {

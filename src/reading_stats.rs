@@ -1121,6 +1121,22 @@ pub fn update_place_progress(id: &str, spine: u32, offset: u64, progress: f32) -
     true
 }
 
+/// Backfill portable `source` offset for an existing saved place whose
+/// `(spine, offset)` still matches, preserving its `saved` timestamp and `progress`.
+pub fn update_place_source(id: &str, spine: u32, offset: u64, source: u32) -> bool {
+    let mut s = store();
+    let Some(existing) = s.stats.places.get_mut(id) else {
+        return false;
+    };
+    if existing.spine != spine || existing.offset != offset || existing.source == Some(source) {
+        return false;
+    }
+    existing.source = Some(source);
+    s.places_dirty.insert(id.to_owned());
+    s.places_removed.remove(id);
+    true
+}
+
 /// The Chinese reading speed measured in the reader (characters a minute
 /// over the last [`SPEED_DAYS`] days), once there is enough reading; kept
 /// until the stats or the day change, so it is cheap to ask every frame.
@@ -2911,6 +2927,16 @@ mod tests {
         // Re-saving the same location with `None` progress preserves the cached progress.
         set_left_at(id, 8, 100, None);
         assert_eq!(left_at(id).and_then(|p| p.progress), Some(0.62));
+
+        // Backfilling source preserves saved timestamp and progress.
+        let before_src = left_at(id).expect("saved before source");
+        assert!(update_place_source(id, 8, 100, 142));
+        let with_src = left_at(id).expect("saved with source");
+        assert_eq!(with_src.source, Some(142));
+        assert_eq!(with_src.saved, before_src.saved);
+        assert_eq!(with_src.progress, Some(0.62));
+        assert!(!update_place_source(id, 8, 100, 142));
+        assert!(!update_place_source(id, 9, 100, 200));
 
         reset_book(id);
     }

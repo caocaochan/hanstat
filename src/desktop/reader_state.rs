@@ -1235,6 +1235,8 @@ mod tests {
             blocks,
             char_count: 800,
             loaded: true,
+            counted_to_source: Vec::new(),
+            source_len: 0,
         };
         let pages = paginate_chapter(&ch, false, 640.0, 560.0, 20.0, 1.75);
         assert!(
@@ -1265,6 +1267,8 @@ mod tests {
             }],
             char_count: 20,
             loaded: true,
+            counted_to_source: Vec::new(),
+            source_len: 0,
         };
         let pages = paginate_chapter(&ch, false, 640.0, 560.0, 20.0, 1.75);
         assert_eq!(pages.len(), 1);

@@ -522,6 +522,8 @@ mod tests {
             blocks,
             char_count: 100,
             loaded: true,
+            counted_to_source: Vec::new(),
+            source_len: 0,
         }
     }
 

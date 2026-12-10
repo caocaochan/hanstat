@@ -1,5 +1,23 @@
 # Changelog
 
+## [2026.12.10.10] - 2026-12-10
+
+### Added
+
+- **Desktop manually marked vocabulary export (`.csv` and `.txt`).** Added **Export .csv** (UTF-8 with BOM, re-importable) and **Export .txt** buttons to both the **Manually marked known** and **Marked unknown** sections in **Vocabulary → Manual** (`src/known.rs`, `src/desktop/views/vocab_modal.rs`, `src/desktop/app.rs`).
+
+### Changed
+
+- **Desktop background cover loading during book analysis & import.** Loaded newly extracted or updated book covers off the UI thread during single-book analysis, batch import, and library re-analysis instead of dropping cached covers or decoding synchronously on the UI thread (`src/desktop/app.rs`, `src/desktop/store.rs`).
+- **Clearer Android LAN sync dictionary toggle.** Renamed the LAN sync `"Dictionaries"` chip to `"Dictionary order"` so it clearly reflects that sync transfers dictionary priority order rather than dictionary archive files (`LanSyncScreen.kt`).
+
+### Fixed
+
+- **Android Reader panels closing & position resetting during background auto-sync.** Stopped background LAN and Dropbox auto-sync from incrementing `settingsVersion` when no display setting changed, and applied genuine synced layout/theme changes in place instead of unmounting and recreating `OfflineReader` and `ReaderScreen`. Table of Contents and Font settings sheets no longer close automatically after a few seconds, and chapter jumps via ToC no longer snap back to the start of the book (`OfflineLibraryModel.kt`, `MainActivity.kt`, `OfflineReader.kt`, `ReaderScreen.kt`).
+- **Android paginated page turns saving one page behind.** Fixed `saveMeasured` so synchronous `turnImmediate()` page turns persist the new page's offset instead of the previous page's `visible.offset`, eliminating the "flip two pages, jump back one" regression and off-by-one resume offsets (`ReaderScreen.kt`).
+- **Desktop → Android reading position & progress sync (LAN and Dropbox).** Desktop now computes and saves portable `source` character offsets on every page turn (`Chapter::source_for_counted_offset`, `ChapterView.counted_to_source`), automatically backfills missing `source` offsets for already-saved in-progress desktop books on sync (`src/desktop/sync_backend.rs`, `src/reading_stats.rs`), and restores synced Android `source` offsets accurately when opening a book on desktop (`src/desktop/store.rs`).
+- **Android initial-sync `0% known` coverage race.** Deferred book profile analysis for newly LAN-downloaded books until after synced vocabulary is merged, and guarded `ensureBookProfile` and `ensureProfilesAnalyzed` so background analysis jobs started with an older `VocabMatcher` re-summarize against the latest vocabulary instead of overwriting `shelfSummaries` with stale `0%` values (`LanSyncModel.kt`, `OfflineLibraryModel.kt`).
+
 ## [2026.12.10.09] - 2026-12-10
 
 ### Added

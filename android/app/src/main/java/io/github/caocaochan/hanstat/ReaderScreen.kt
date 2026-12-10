@@ -128,6 +128,7 @@ internal fun ReaderScreen(
     tapToToggle: Boolean,
     defaultVertical: Boolean,
     initialDisplay: ReaderDisplay?,
+    displayVersion: Int = 0,
     onDisplay: (ReaderDisplay) -> Unit,
     keyInput: ReaderKeyInput,
     shortcuts: ReaderKeymap,
@@ -228,6 +229,17 @@ internal fun ReaderScreen(
     var pageColor by rememberSaveable { mutableStateOf(initialDisplay?.paper ?: "#F6EEE3") }
     var textColor by rememberSaveable { mutableStateOf(initialDisplay?.ink ?: "#302723") }
     var customColors by remember { mutableStateOf(initialDisplay?.customColors) }
+    var appliedDisplayVersion by remember { mutableIntStateOf(displayVersion) }
+    LaunchedEffect(displayVersion, initialDisplay) {
+        if (displayVersion != appliedDisplayVersion && initialDisplay != null) {
+            appliedDisplayVersion = displayVersion
+            layout = initialDisplay.layout
+            theme = initialDisplay.theme
+            pageColor = initialDisplay.paper
+            textColor = initialDisplay.ink
+            customColors = initialDisplay.customColors
+        }
+    }
     val saveDisplay = { onDisplay(ReaderDisplay(layout, theme, pageColor, textColor, customColors)) }
     val pagePalette = if (BuildConfig.EREADER_BUILD) p else theme.palette(p, pageColor, textColor, customColors)
     val saved = rememberReaderSavedItems(book.imported?.positionKey ?: book.id)
@@ -619,12 +631,13 @@ internal fun ReaderScreen(
     }
     val saveMeasured: (ReaderPage) -> Unit = { measured ->
         entry.source?.let { source ->
+            val pageEnd = measured.next ?: Int.MAX_VALUE
             val offset = if (isContinuous) {
                 viewportController.currentScrollOffset() ?: liveScroll.topOffset
-            } else if (visible.offset == Int.MAX_VALUE) {
-                measured.start
-            } else {
+            } else if (visible.offset in measured.start until pageEnd) {
                 visible.offset
+            } else {
+                measured.start
             }
             val fraction = if (isContinuous) {
                 (visible.chapter + liveScroll.fraction) / book.chapters.size

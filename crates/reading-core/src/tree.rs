@@ -173,6 +173,36 @@ impl Chapter {
         )
     }
 
+    /// Convert a GPUI desktop counted-character offset (matching [`Chapter::han_len`]
+    /// and `PageSlice::chars_before`) to a portable source position.
+    pub fn source_for_counted_offset(&self, offset: usize) -> u32 {
+        if offset == 0 {
+            return 0;
+        }
+        self.chars
+            .iter()
+            .enumerate()
+            .filter(|&(src, &c)| {
+                self.counts_at(src as u32, c) && !in_ranges(&self.spoiler_ranges, src as u32)
+            })
+            .nth(offset)
+            .map_or(self.chars.len(), |(src, _)| src) as u32
+    }
+
+    /// Convert a portable source position to a GPUI desktop counted-character offset.
+    pub fn counted_offset_for_source(&self, source: u32) -> Option<usize> {
+        Some(
+            self.chars
+                .get(..source as usize)?
+                .iter()
+                .enumerate()
+                .filter(|&(src, &c)| {
+                    self.counts_at(src as u32, c) && !in_ranges(&self.spoiler_ranges, src as u32)
+                })
+                .count(),
+        )
+    }
+
     pub fn source_excerpt(&self, source: u32) -> Option<String> {
         let source = source as usize;
         if source > self.chars.len() {
@@ -1381,5 +1411,34 @@ mod tests {
             },
         );
         assert_eq!(collect(&other), []);
+    }
+
+    #[test]
+    fn counted_offset_round_trips_with_source_offset() {
+        let html = "<html><body><p>第一章：你好，世界！</p><p>第二段 ABC 测试。</p></body></html>";
+        let doc = scraper::Html::parse_document(html);
+        let ch = build_doc(
+            &doc,
+            &ua_rules(),
+            &RuleSet::default(),
+            Source::Epub {
+                base: String::new(),
+                path: String::new(),
+                duchinese: false,
+                korean: false,
+            },
+        );
+        assert_eq!(ch.han_len, 12);
+        assert_eq!(ch.source_for_counted_offset(0), 0);
+        for offset in 1..ch.han_len as usize {
+            let src = ch.source_for_counted_offset(offset);
+            assert_eq!(ch.counted_offset_for_source(src), Some(offset));
+        }
+        let end_src = ch.source_for_counted_offset(ch.han_len as usize);
+        assert_eq!(end_src as usize, ch.chars.len());
+        assert_eq!(
+            ch.counted_offset_for_source(end_src),
+            Some(ch.han_len as usize)
+        );
     }
 }

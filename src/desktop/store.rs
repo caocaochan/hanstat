@@ -444,9 +444,46 @@ pub struct ChapterView {
     pub char_count: usize,
     /// Whether this chapter's DOM/blocks have been parsed (false for lazy EPUB stubs).
     pub loaded: bool,
+    /// Portable `tree::Chapter::chars` source index of each counted character in this chapter
+    /// (empty when unloaded or non-tree fallback).
+    pub counted_to_source: Vec<u32>,
+    /// Total length of `tree::Chapter::chars` when built from the shared chapter tree.
+    pub source_len: u32,
 }
 
 impl ChapterView {
+    /// Convert a counted-character offset (`PageSlice::chars_before`) to a portable
+    /// `hanstat_reading_core::tree::Chapter::chars` source index.
+    pub fn source_for_counted_offset(&self, offset: usize) -> Option<u32> {
+        if !self.loaded
+            || (self.counted_to_source.is_empty()
+                && self.source_len == 0
+                && self.spine_href.is_none())
+        {
+            return None;
+        }
+        if offset == 0 {
+            return Some(0);
+        }
+        Some(
+            self.counted_to_source
+                .get(offset)
+                .copied()
+                .unwrap_or(self.source_len),
+        )
+    }
+
+    /// Convert a portable source index to a counted-character offset for page restoration.
+    pub fn counted_offset_for_source(&self, source: u32) -> Option<usize> {
+        if !self.loaded
+            || (self.counted_to_source.is_empty()
+                && self.source_len == 0
+                && self.spine_href.is_none())
+        {
+            return None;
+        }
+        Some(self.counted_to_source.partition_point(|&src| src < source))
+    }
     /// Paragraphs aligned by original `para_idx` with spoiler translations and
     /// non-target-language paragraphs blanked out so Read Aloud never reads
     /// English translations while keeping exact `para_idx` highlighting aligned.
@@ -598,7 +635,7 @@ impl YeduStore {
     }
 
     /// Rebuild `self.books` from `self.history` + `reading_stats` + `known.read`
-    /// (loading any newly saved covers from disk as well).
+    /// (missing covers are decoded asynchronously via `load_missing_covers_async`).
     pub fn rebuild_books_from_history(&mut self) {
         self.books_rev = self.books_rev.wrapping_add(1);
         let now = now_unix();
@@ -1119,6 +1156,8 @@ pub fn load_open_book_blocking(
                         blocks: Vec::new(),
                         char_count: 0,
                         loaded: false,
+                        counted_to_source: Vec::new(),
+                        source_len: 0,
                     });
                 }
             }
@@ -1198,6 +1237,8 @@ pub fn load_open_book_blocking(
                 blocks,
                 char_count,
                 loaded: true,
+                counted_to_source: Vec::new(),
+                source_len: 0,
             });
         }
     }
@@ -1220,6 +1261,8 @@ pub fn load_open_book_blocking(
             }],
             char_count: 0,
             loaded: true,
+            counted_to_source: Vec::new(),
+            source_len: 0,
         });
     }
 
@@ -1265,7 +1308,11 @@ pub fn load_open_book_blocking(
             .unwrap_or_else(|| spine.min(open.chapters.len().saturating_sub(1)));
         open.current_chapter = ch_idx;
         open.current_page = 0;
-        open.pending_restore_offset = Some(place.offset as usize);
+        let restore_off = place
+            .source
+            .and_then(|src| open.chapters[ch_idx].counted_offset_for_source(src))
+            .unwrap_or(place.offset as usize);
+        open.pending_restore_offset = Some(restore_off);
     } else if let Some(first_non_empty) = open
         .chapters
         .iter()
@@ -1410,6 +1457,20 @@ pub fn build_epub_chapter_view(
         }
     });
 
+    let counted_to_source: Vec<u32> = ch_dom
+        .chars
+        .iter()
+        .enumerate()
+        .filter_map(|(src, &c)| {
+            let src_u32 = src as u32;
+            (hanstat_reading_core::tree::counted(korean, c)
+                && !hanstat_reading_core::tree::in_ranges(&ch_dom.uncounted_ranges, src_u32)
+                && !hanstat_reading_core::tree::in_ranges(&ch_dom.spoiler_ranges, src_u32))
+            .then_some(src_u32)
+        })
+        .collect();
+    let source_len = ch_dom.chars.len() as u32;
+
     ChapterView {
         spine_idx,
         spine_href: Some(spine_path.to_owned()),
@@ -1419,6 +1480,8 @@ pub fn build_epub_chapter_view(
         blocks,
         char_count,
         loaded: true,
+        counted_to_source,
+        source_len,
     }
 }
 
@@ -1641,7 +1704,7 @@ fn save_cover_thumb(
     let _ = hanstat::saver::write(path, buf);
 }
 
-fn load_cover_from_disk(id: &str) -> Option<CoverAsset> {
+pub fn load_cover_from_disk(id: &str) -> Option<CoverAsset> {
     let large = hanstat::history::large_cover_path(id);
     let small = hanstat::history::cover_path(id);
     let src_path = if large.is_file() {

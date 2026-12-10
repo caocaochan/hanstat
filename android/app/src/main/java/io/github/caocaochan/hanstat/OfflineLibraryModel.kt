@@ -399,61 +399,103 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
 
     suspend fun ensureBookProfile(book: ImportedBook): ShelfBookSummary? {
         val matcher = matcherInstance ?: return null
-        val file = profileFileFor(book)
+        val file = profileFileFor(book, matcher)
         if (file.isFile) {
             val cached = withContext(Dispatchers.Default) {
                 summarizeCachedProfiles(listOf(file.path), matcher).firstOrNull()
             }
             if (cached != null) {
-                withContext(Dispatchers.Main) { shelfSummaries = shelfSummaries + (book.id to cached) }
-                return cached
+                val latest = matcherInstance
+                val fresh = if (latest != null && latest !== matcher) {
+                    withContext(Dispatchers.Default) {
+                        val latestFile = profileFileFor(book, latest)
+                        if (latestFile.isFile) summarizeCachedProfiles(listOf(latestFile.path), latest).firstOrNull()
+                        else null
+                    }
+                } else cached
+                if (fresh != null) {
+                    withContext(Dispatchers.Main) { shelfSummaries = shelfSummaries + (book.id to fresh) }
+                }
+                return fresh
             }
         }
         if (segmentersLoading()) return null
-        return withContext(Dispatchers.Default) {
+        val built = withContext(Dispatchers.Default) {
             runCatching {
                 book.open().use { reader ->
                     buildAndSaveBookProfile(reader, matcher, file.path, null)
                 }.also { pruneProfiles(book, file) }
             }.getOrNull()
-        }?.also { summary ->
-            withContext(Dispatchers.Main) { shelfSummaries = shelfSummaries + (book.id to summary) }
-        }
+        } ?: return null
+        val latest = matcherInstance
+        val summary = if (latest != null && latest !== matcher) {
+            val latestFile = profileFileFor(book, latest)
+            if (latestFile == file && file.isFile) {
+                withContext(Dispatchers.Default) {
+                    summarizeCachedProfiles(listOf(file.path), latest).firstOrNull()
+                } ?: built
+            } else {
+                // Vocabulary/segmentation changed while analyzing; let the newer analysis write the summary.
+                return null
+            }
+        } else built
+        withContext(Dispatchers.Main) { shelfSummaries = shelfSummaries + (book.id to summary) }
+        return summary
     }
 
     suspend fun ensureProfilesAnalyzed(targetBooks: List<ImportedBook>) {
-        val matcher = matcherInstance ?: return
+        val initialMatcher = matcherInstance ?: return
         // Missing or unreadable (written by an older profile version or another segmenter).
-        val readable = withContext(Dispatchers.Default) { loadCachedSummariesInternal(targetBooks, matcher) }
+        val readable = withContext(Dispatchers.Default) { loadCachedSummariesInternal(targetBooks, initialMatcher) }
         val uncached = targetBooks.filter { it.id !in readable }
         if (uncached.isEmpty() || segmentersLoading()) {
+            val latestMatcher = matcherInstance ?: initialMatcher
             val refreshed = withContext(Dispatchers.Default) {
-                loadCachedSummariesInternal(books, matcher)
+                loadCachedSummariesInternal(books, latestMatcher)
             }
             withContext(Dispatchers.Main) { shelfSummaries = refreshed }
             return
         }
         try {
             uncached.forEachIndexed { index, book ->
+                val curMatcher = matcherInstance ?: return
                 withContext(Dispatchers.Main) {
                     analysisProgress = "Analyzing ${index + 1} of ${uncached.size}: ${book.title}"
                 }
-                val summary = withContext(Dispatchers.Default) {
+                val file = profileFileFor(book, curMatcher)
+                val built = withContext(Dispatchers.Default) {
                     runCatching {
-                        val file = profileFileFor(book, matcher)
                         book.open().use { reader ->
-                            buildAndSaveBookProfile(reader, matcher, file.path, null)
+                            buildAndSaveBookProfile(reader, curMatcher, file.path, null)
                         }.also { pruneProfiles(book, file) }
                     }.getOrNull()
                 }
-                if (summary != null) {
-                    withContext(Dispatchers.Main) {
-                        shelfSummaries = shelfSummaries + (book.id to summary)
+                if (built != null) {
+                    val latest = matcherInstance
+                    val summary = if (latest != null && latest !== curMatcher) {
+                        val latestFile = profileFileFor(book, latest)
+                        if (latestFile == file && file.isFile) {
+                            withContext(Dispatchers.Default) {
+                                summarizeCachedProfiles(listOf(file.path), latest).firstOrNull()
+                            }
+                        } else null
+                    } else built
+                    if (summary != null) {
+                        withContext(Dispatchers.Main) {
+                            shelfSummaries = shelfSummaries + (book.id to summary)
+                        }
                     }
                 }
             }
         } finally {
             withContext(Dispatchers.Main) { analysisProgress = null }
+        }
+    }
+
+    fun triggerMissingProfileAnalysis() {
+        val currentBooks = books
+        if (currentBooks.isNotEmpty()) {
+            viewModelScope.launch { ensureProfilesAnalyzed(currentBooks) }
         }
     }
 
@@ -2163,15 +2205,17 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
     ) {
         val snap = anki.snapshot
         val updated = withContext(Dispatchers.IO) {
+            val before = vocabStore.load()
             val state = vocabStore.mergeVocabulary(
                 hsk2025, hsk2021, hsk2, tocfl, koreanLevels,
                 markedZh, unknownZh, namesZh,
                 markedKo, unknownKo, namesKo,
                 lists,
             )
+            if (state == before) return@withContext null
             rebuildMatcher(state, snap)
             state
-        }
+        } ?: return
         withContext(Dispatchers.Main) {
             vocabulary = updated
             vocabVersion++
@@ -3032,16 +3076,25 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
         choice: LanSettingsChoice,
     ): LanSettingsChoice {
         val currentBooks = withContext(Dispatchers.Main) { books }
+        val currentDefaults = defaults.get()
         var appliedDirection = false
         var appliedTypography = false
         var appliedTheme = false
         var appliedDictOrder = false
         var appliedDictEnabled = false
+        var displayChanged = false
         if (choice.direction && incoming.direction != null) {
             val dir = incoming.direction
-            defaults.saveDirection(dir.vertical, dir.spread, dir.continuousScroll)
-            currentBooks.forEach {
-                ReaderDisplayStore(appContext, it.id).applyDirection(dir.vertical, dir.spread, dir.continuousScroll)
+            val curLayout = currentDefaults.layout
+            val changed = dir.vertical != curLayout.vertical ||
+                dir.spread != curLayout.spread ||
+                dir.continuousScroll != curLayout.continuousScroll
+            if (changed) {
+                defaults.saveDirection(dir.vertical, dir.spread, dir.continuousScroll)
+                currentBooks.forEach {
+                    ReaderDisplayStore(appContext, it.id).applyDirection(dir.vertical, dir.spread, dir.continuousScroll)
+                }
+                displayChanged = true
             }
             appliedDirection = true
         }
@@ -3059,11 +3112,23 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
             }
             val marginH = ((typo.marginsHundredths / 100f) * 20f).roundToInt().coerceIn(4, 64)
             val marginV = ((typo.marginsHundredths / 100f) * 18f).roundToInt().coerceIn(4, 48)
-            defaults.saveTypography(font, fontSize, spacing, margins, lineSpacing, paraSpacing, marginH, marginV)
-            currentBooks.forEach {
-                ReaderDisplayStore(appContext, it.id).applyTypography(
-                    font, fontSize, spacing, margins, lineSpacing, paraSpacing, marginH, marginV,
-                )
+            val curLayout = currentDefaults.layout
+            val changed = font != curLayout.font ||
+                abs(fontSize - curLayout.fontSize) > 0.01f ||
+                spacing != curLayout.spacing ||
+                margins != curLayout.margins ||
+                abs(lineSpacing - curLayout.lineSpacing) > 0.005f ||
+                abs(paraSpacing - curLayout.paragraphSpacing) > 0.005f ||
+                marginH != curLayout.marginH ||
+                marginV != curLayout.marginV
+            if (changed) {
+                defaults.saveTypography(font, fontSize, spacing, margins, lineSpacing, paraSpacing, marginH, marginV)
+                currentBooks.forEach {
+                    ReaderDisplayStore(appContext, it.id).applyTypography(
+                        font, fontSize, spacing, margins, lineSpacing, paraSpacing, marginH, marginV,
+                    )
+                }
+                displayChanged = true
             }
             appliedTypography = true
         }
@@ -3075,8 +3140,15 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
                 th.id == "follow-app" -> Quad(ReaderTheme.FollowApp, th.paper, th.ink, null)
                 else -> Quad(ReaderTheme.Custom, normalizeHex(th.paper, "#f6eee3"), normalizeHex(th.ink, "#302723"), th.id)
             }
-            defaults.saveTheme(theme, paper, ink, desktopId)
-            currentBooks.forEach { ReaderDisplayStore(appContext, it.id).applyTheme(theme, paper, ink) }
+            val changed = theme != currentDefaults.theme ||
+                !paper.equals(currentDefaults.paper, ignoreCase = true) ||
+                !ink.equals(currentDefaults.ink, ignoreCase = true) ||
+                desktopId != defaults.desktopThemeId()
+            if (changed) {
+                defaults.saveTheme(theme, paper, ink, desktopId)
+                currentBooks.forEach { ReaderDisplayStore(appContext, it.id).applyTheme(theme, paper, ink) }
+                displayChanged = true
+            }
             appliedTheme = true
         }
         if ((choice.dictOrder || choice.dictEnabled) && incoming.dictionaries != null) {
@@ -3084,7 +3156,9 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
                 orderedTitles = incoming.dictionaries.orderedTitles,
                 enabledTitles = if (choice.dictEnabled) incoming.dictionaries.enabledTitles else null,
             )
-            withContext(Dispatchers.Main) { dictionaries = updated }
+            withContext(Dispatchers.Main) {
+                if (dictionaries != updated) dictionaries = updated
+            }
             appliedDictOrder = choice.dictOrder
             appliedDictEnabled = choice.dictEnabled
         }
@@ -3119,7 +3193,8 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
         var appliedTracker = false
         if (choice.tracker && incoming.tracker != null) {
             val inc = incoming.tracker
-            val updated = trackerStore.load().copy(
+            val currentTracker = trackerStore.load()
+            val updated = currentTracker.copy(
                 dailyGoalMinutes = inc.dailyGoalMinutes.coerceIn(0, 600),
                 dailyGoalChars = inc.dailyGoalChars.coerceIn(0, 200_000),
                 idleMinutes = inc.idleMinutes.coerceIn(1, 60),
@@ -3128,40 +3203,53 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
                 goalListening = inc.goalListening,
                 speedAudio = inc.speedAudio,
             )
-            trackerStore.save(updated)
-            val today = stats.todaySummary(
-                todayEpoch = localReadingDayEpoch(updated.dayStartHour),
-                goalListening = updated.goalListening,
-            )
-            withContext(Dispatchers.Main) {
-                trackerSettings = updated
-                todayStats = today
-                statsVersion++
+            if (updated != currentTracker) {
+                trackerStore.save(updated)
+                val today = stats.todaySummary(
+                    todayEpoch = localReadingDayEpoch(updated.dayStartHour),
+                    goalListening = updated.goalListening,
+                )
+                withContext(Dispatchers.Main) {
+                    trackerSettings = updated
+                    todayStats = today
+                    statsVersion++
+                }
             }
             appliedTracker = true
         }
         var appliedCustomCols = false
         if (choice.customColumns && incoming.customColumns != null && incoming.customColumns.any) {
             val mergedCols = libraryMetaStore.mergeSyncedCustomColumns(incoming.customColumns)
-            withContext(Dispatchers.Main) { customColumns = mergedCols }
+            withContext(Dispatchers.Main) {
+                if (customColumns != mergedCols) customColumns = mergedCols
+            }
             appliedCustomCols = true
         }
         var appliedSkipHapax = false
         if (choice.skipHapax && incoming.skipHapax != null) {
-            libraryMetaStore.saveSkipHapax(incoming.skipHapax)
-            withContext(Dispatchers.Main) {
-                if (skipHapax != incoming.skipHapax) {
-                    skipHapax = incoming.skipHapax
+            val prevSkip = libraryMetaStore.loadSkipHapax()
+            if (prevSkip != incoming.skipHapax) {
+                libraryMetaStore.saveSkipHapax(incoming.skipHapax)
+                val curVocab = vocabStore.load()
+                val curAnki = withContext(Dispatchers.Main) {
+                    if (skipHapax != incoming.skipHapax) {
+                        skipHapax = incoming.skipHapax
+                    }
+                    anki.snapshot
+                }
+                rebuildMatcher(curVocab, curAnki, incoming.skipHapax)
+                withContext(Dispatchers.Main) {
+                    vocabVersion++
+                    refreshShelfSummariesAsync()
                 }
             }
-            rebuildMatcher(vocabulary, anki.snapshot, incoming.skipHapax)
             appliedSkipHapax = true
         }
         val applied = LanSettingsChoice(
             appliedDirection, appliedTypography, appliedTheme, appliedDictOrder, appliedDictEnabled, appliedVocab,
             appliedTracker, appliedCustomCols, appliedSkipHapax,
         )
-        if (applied.any) {
+        if (displayChanged) {
             withContext(Dispatchers.Main) { settingsVersion++ }
         }
         return applied
@@ -3317,12 +3405,19 @@ internal class OfflineLibraryModel(application: Application) : AndroidViewModel(
         }
     }
 
-    suspend fun receive(offer: LanOffer, input: IncomingBook, options: ImportOptions?): ImportedBook {
+    suspend fun receive(
+        offer: LanOffer,
+        input: IncomingBook,
+        options: ImportOptions?,
+        analyzeNow: Boolean = true,
+    ): ImportedBook {
         val book = storage.receive(offer, input, options)
         withContext(Dispatchers.Main) {
             if (books.none { it.id == book.id }) books = books + book
         }
-        viewModelScope.launch { ensureBookProfile(book) }
+        if (analyzeNow) {
+            viewModelScope.launch { ensureBookProfile(book) }
+        }
         return book
     }
 

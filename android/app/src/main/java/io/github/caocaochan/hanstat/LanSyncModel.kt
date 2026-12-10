@@ -760,7 +760,12 @@ internal class LanSyncModel(
                 onProgress("Receiving ${offer.title}…")
                 val input = session.incoming(requireNotNull(offer.bytes))
                 try {
-                    library.receive(offer, input, options)
+                    library.receive(
+                        offer,
+                        input,
+                        options,
+                        analyzeNow = !plan.downloadSettings.vocabulary,
+                    )
                     stored.add(offer.id)
                 } catch (cancelled: CancellationException) {
                     throw cancelled
@@ -822,6 +827,9 @@ internal class LanSyncModel(
                 LanSettingsChoice()
             }
         } else LanSettingsChoice()
+        if (stored.isNotEmpty() && plan.downloadSettings.vocabulary) {
+            withContext(Dispatchers.Main) { library.triggerMissingProfileAnalysis() }
+        }
         val appliedSessions = if (plan.downloadSessions && remoteSessions.isNotEmpty()) {
             try {
                 library.mergeSyncSessions(remoteSessions)

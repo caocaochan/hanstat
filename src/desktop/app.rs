@@ -2110,20 +2110,33 @@ impl YeduApp {
         let settings = self.store.settings.clone();
         let known_settings = self.store.known.clone();
 
+        let had_cover = self.store.covers.contains_key(&id);
         cx.spawn(async move |this, cx| {
             let orig_id = id.clone();
+            let orig_id_bg = orig_id.clone();
             let orig_path = path.clone();
             let result = cx
                 .background_executor()
                 .spawn(async move {
-                    analyze_book_full(
+                    let large_existed = hanstat::history::large_cover_path(&id).is_file();
+                    let res = analyze_book_full(
                         Some(id),
                         &path,
                         saved_sections,
                         seg_kind,
                         &settings,
                         &known_settings,
-                    )
+                    );
+                    res.map(|(full, entry)| {
+                        let need_reload = !had_cover
+                            || full.id != orig_id_bg
+                            || (!large_existed
+                                && hanstat::history::large_cover_path(&full.id).is_file());
+                        let cover = need_reload
+                            .then(|| crate::store::load_cover_from_disk(&full.id))
+                            .flatten();
+                        (full, entry, cover)
+                    })
                 })
                 .await;
 
@@ -2131,7 +2144,7 @@ impl YeduApp {
                 if app.book_analysis_gen == run_gen {
                     app.book_analyzing = false;
                     match result {
-                        Ok((full, entry)) => {
+                        Ok((full, entry, cover)) => {
                             let canonical_id = full.id.clone();
                             let canonical_path = full.path.clone();
                             if let Some(ob) = &mut app.store.open_book
@@ -2141,7 +2154,13 @@ impl YeduApp {
                                 ob.path = canonical_path;
                             }
                             let _ = app.store.history.record(entry, false);
-                            app.store.covers.remove(&canonical_id);
+                            if let Some(asset) = cover {
+                                app.store.covers.insert(canonical_id.clone(), asset);
+                            }
+                            if orig_id != canonical_id && app.store.history.find(&orig_id).is_none()
+                            {
+                                app.store.covers.remove(&orig_id);
+                            }
                             app.store.rebuild_books_from_history();
                             let mut wc = crate::dict_popup::WordCounts::default();
                             let pairs: Vec<(String, u32)> = full
@@ -2301,16 +2320,25 @@ impl YeduApp {
                 let k = known_settings.clone();
                 let res = cx
                     .background_executor()
-                    .spawn(async move { analyze_book_full(None, &path, None, seg_kind, &s, &k) })
+                    .spawn(async move {
+                        analyze_book_full(None, &path, None, seg_kind, &s, &k).map(|(_, entry)| {
+                            let cover = crate::store::load_cover_from_disk(&entry.id);
+                            (entry, cover)
+                        })
+                    })
                     .await;
-                if let Ok((_, entry)) = res {
+                if let Ok((entry, cover)) = res {
                     added += 1;
+                    let eid = entry.id.clone();
                     let do_rebuild = last_rebuild.elapsed() >= Duration::from_millis(500);
                     if do_rebuild {
                         last_rebuild = Instant::now();
                     }
                     let _ = this.update(cx, |app, cx| {
                         let _ = app.store.history.record(entry, false);
+                        if let Some(asset) = cover {
+                            app.store.covers.insert(eid, asset);
+                        }
                         if do_rebuild {
                             app.store.rebuild_books_from_history();
                         }
@@ -2391,7 +2419,12 @@ impl YeduApp {
                 let kz = know_zh.clone();
                 let kk = know_ko.clone();
                 let c = cancel.clone();
-                let outcome: Option<(hanstat::history::Entry, bool)> = cx
+                let outcome: Option<(
+                    hanstat::history::Entry,
+                    bool,
+                    Option<String>,
+                    Option<crate::store::CoverAsset>,
+                )> = cx
                     .background_executor()
                     .spawn(async move {
                         if c.load(Ordering::Relaxed) {
@@ -2408,7 +2441,7 @@ impl YeduApp {
                                     &kz
                                 };
                                 coverage_only_refresh(&entry, &s, know, &inputs_joined)
-                                    .map(|e| (e, false))
+                                    .map(|e| (e, false, None, None))
                             }
                             BatchJob::Full {
                                 entry,
@@ -2419,6 +2452,10 @@ impl YeduApp {
                                 } else {
                                     &kz
                                 };
+                                let orig_id = entry.id.clone();
+                                let had_large =
+                                    hanstat::history::large_cover_path(&orig_id).is_file();
+                                let had_small = hanstat::history::cover_path(&orig_id).is_file();
                                 match reanalyse_library_entry(
                                     &entry,
                                     seg_kind,
@@ -2428,13 +2465,29 @@ impl YeduApp {
                                     &inputs_joined,
                                     &c,
                                 ) {
-                                    Ok(e) => Some((e, false)),
+                                    Ok(e) => {
+                                        let id_changed = e.id != orig_id;
+                                        let cover_added = id_changed
+                                            || (!had_large
+                                                && hanstat::history::large_cover_path(&e.id)
+                                                    .is_file())
+                                            || (!had_small
+                                                && hanstat::history::cover_path(&e.id).is_file());
+                                        let new_cover = cover_added
+                                            .then(|| crate::store::load_cover_from_disk(&e.id))
+                                            .flatten();
+                                        let replaced_old_id = id_changed.then_some(orig_id);
+                                        Some((e, false, replaced_old_id, new_cover))
+                                    }
                                     Err(_) => None,
                                 }
                             }
                             BatchJob::Import { path } => {
                                 match analyze_book_full(None, &path, None, seg_kind, &s, &k) {
-                                    Ok((_, e)) => Some((e, true)),
+                                    Ok((_, e)) => {
+                                        let new_cover = crate::store::load_cover_from_disk(&e.id);
+                                        Some((e, true, None, new_cover))
+                                    }
                                     Err(_) => None,
                                 }
                             }
@@ -2446,7 +2499,7 @@ impl YeduApp {
                     break;
                 }
                 match outcome {
-                    Some((entry, is_import)) => {
+                    Some((entry, is_import, replaced_old_id, new_cover)) => {
                         updated_any = true;
                         let eid = entry.id.clone();
                         let do_rebuild = last_rebuild.elapsed() >= Duration::from_millis(500);
@@ -2459,7 +2512,14 @@ impl YeduApp {
                             } else {
                                 let _ = app.store.history.refresh(entry);
                             }
-                            app.store.covers.remove(&eid);
+                            if let Some(asset) = new_cover {
+                                app.store.covers.insert(eid, asset);
+                            }
+                            if let Some(old_id) = replaced_old_id
+                                && app.store.history.find(&old_id).is_none()
+                            {
+                                app.store.covers.remove(&old_id);
+                            }
                             if do_rebuild {
                                 app.store.rebuild_books_from_history();
                             }
@@ -6054,6 +6114,82 @@ impl YeduApp {
         .detach();
     }
 
+    pub fn export_manually_marked_dialog(
+        &mut self,
+        korean: bool,
+        unknown: bool,
+        as_csv: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let words: Vec<String> = match (korean, unknown) {
+            (true, false) => self.store.known.korean.marked.clone(),
+            (true, true) => self.store.known.korean.unknown.clone(),
+            (false, false) => self.store.known.marked.clone(),
+            (false, true) => self.store.known.unknown.clone(),
+        };
+        if words.is_empty() {
+            return;
+        }
+        let stem = match (korean, unknown) {
+            (true, false) => "korean-manually-marked-known",
+            (true, true) => "korean-manually-marked-unknown",
+            (false, false) => "manually-marked-known",
+            (false, true) => "manually-marked-unknown",
+        };
+        let ext = if as_csv { "csv" } else { "txt" };
+        let default_name = format!("{stem}.{ext}");
+        let kind_label = if unknown { "unknown" } else { "known" };
+        cx.spawn(async move |this, cx| {
+            let dialog = rfd::AsyncFileDialog::new().set_file_name(&default_name);
+            let dialog = if as_csv {
+                dialog
+                    .add_filter("CSV", &["csv"])
+                    .add_filter("Text file", &["txt"])
+            } else {
+                dialog
+                    .add_filter("Text file", &["txt"])
+                    .add_filter("CSV", &["csv"])
+            };
+            let Some(handle) = dialog.save_file().await else {
+                return;
+            };
+            let path = handle.path().to_path_buf();
+            let write_csv = match path
+                .extension()
+                .and_then(|e| e.to_str())
+                .map(|e| e.to_ascii_lowercase())
+                .as_deref()
+            {
+                Some("csv") => true,
+                Some("txt") => false,
+                _ => as_csv,
+            };
+            let count = words.len();
+            let res = cx
+                .background_executor()
+                .spawn(async move {
+                    let body = if write_csv {
+                        hanstat::known::format_word_list_csv(&words)
+                    } else {
+                        hanstat::known::format_word_list_txt(&words)
+                    };
+                    std::fs::write(&path, body)
+                })
+                .await;
+            let _ = this.update(cx, |app, cx| match res {
+                Ok(()) => app.push_toast(
+                    format!(
+                        "Exported {count} manually marked {kind_label} {}",
+                        if count == 1 { "word" } else { "words" }
+                    ),
+                    cx,
+                ),
+                Err(e) => app.push_toast(format!("Export failed: {e}"), cx),
+            });
+        })
+        .detach();
+    }
+
     pub fn start_reader_tts_from_para(&mut self, start_para: usize, cx: &mut Context<Self>) {
         let Some(open) = &self.store.open_book else {
             return;
@@ -6727,7 +6863,14 @@ impl YeduApp {
             })
         };
 
-        rs::set_left_at_progress(&open.id, spine, char_offset, None, progress);
+        let source = ch.source_for_counted_offset(char_offset).or_else(|| {
+            rs::left_at(&open.id).and_then(|p| {
+                (p.spine as usize == spine && p.offset as usize == char_offset)
+                    .then_some(p.source)
+                    .flatten()
+            })
+        });
+        rs::set_left_at_progress(&open.id, spine, char_offset, source, progress);
         let _ = rs::save();
     }
 

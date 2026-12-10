@@ -1554,29 +1554,76 @@ fn render_manual(app: &YeduApp, ko: bool, th: &YeduTheme, cx: &mut Context<YeduA
                     ))
                     .when(!marked.is_empty(), |d| {
                         d.child(
-                            button(
-                                "man-clear-all",
-                                "Clear all",
-                                None,
-                                ButtonVariant::Ghost,
-                                false,
-                                th,
-                            )
-                            .h(th.sz(24.0))
-                            .px(px(8.0))
-                            .text_size(th.sz(11.5))
-                            .on_click(cx.listener(
-                                move |this, _, _, cx| {
-                                    if ko {
-                                        this.store.known.korean.marked.clear();
-                                    } else {
-                                        this.store.known.marked.clear();
-                                    }
-                                    let _ = this.store.known.save();
-                                    this.trigger_library_recompute(cx);
-                                    this.push_toast("Cleared all manually marked words", cx);
-                                },
-                            )),
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(6.0))
+                                .child(
+                                    button(
+                                        "man-export-csv",
+                                        "Export .csv",
+                                        Some(Icon::Export),
+                                        ButtonVariant::Secondary,
+                                        false,
+                                        th,
+                                    )
+                                    .h(th.sz(24.0))
+                                    .px(px(8.0))
+                                    .text_size(th.sz(11.5))
+                                    .on_click(cx.listener(
+                                        move |this, _, _, cx| {
+                                            this.export_manually_marked_dialog(ko, false, true, cx);
+                                        },
+                                    )),
+                                )
+                                .child(
+                                    button(
+                                        "man-export-txt",
+                                        "Export .txt",
+                                        Some(Icon::Export),
+                                        ButtonVariant::Secondary,
+                                        false,
+                                        th,
+                                    )
+                                    .h(th.sz(24.0))
+                                    .px(px(8.0))
+                                    .text_size(th.sz(11.5))
+                                    .on_click(cx.listener(
+                                        move |this, _, _, cx| {
+                                            this.export_manually_marked_dialog(
+                                                ko, false, false, cx,
+                                            );
+                                        },
+                                    )),
+                                )
+                                .child(
+                                    button(
+                                        "man-clear-all",
+                                        "Clear all",
+                                        None,
+                                        ButtonVariant::Ghost,
+                                        false,
+                                        th,
+                                    )
+                                    .h(th.sz(24.0))
+                                    .px(px(8.0))
+                                    .text_size(th.sz(11.5))
+                                    .on_click(cx.listener(
+                                        move |this, _, _, cx| {
+                                            if ko {
+                                                this.store.known.korean.marked.clear();
+                                            } else {
+                                                this.store.known.marked.clear();
+                                            }
+                                            let _ = this.store.known.save();
+                                            this.trigger_library_recompute(cx);
+                                            this.push_toast(
+                                                "Cleared all manually marked words",
+                                                cx,
+                                            );
+                                        },
+                                    )),
+                                ),
                         )
                     }),
             )
@@ -1637,10 +1684,58 @@ fn render_manual(app: &YeduApp, ko: bool, th: &YeduTheme, cx: &mut Context<YeduA
                 .flex()
                 .flex_col()
                 .gap(px(10.0))
-                .child(kicker(
-                    format!("MARKED UNKNOWN ({}) — CLICK × TO RESTORE", unknown.len()),
-                    th.red_ink,
-                ))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .child(kicker(
+                            format!("MARKED UNKNOWN ({}) — CLICK × TO RESTORE", unknown.len()),
+                            th.red_ink,
+                        ))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(6.0))
+                                .child(
+                                    button(
+                                        "unk-export-csv",
+                                        "Export .csv",
+                                        Some(Icon::Export),
+                                        ButtonVariant::Secondary,
+                                        false,
+                                        th,
+                                    )
+                                    .h(th.sz(24.0))
+                                    .px(px(8.0))
+                                    .text_size(th.sz(11.5))
+                                    .on_click(cx.listener(
+                                        move |this, _, _, cx| {
+                                            this.export_manually_marked_dialog(ko, true, true, cx);
+                                        },
+                                    )),
+                                )
+                                .child(
+                                    button(
+                                        "unk-export-txt",
+                                        "Export .txt",
+                                        Some(Icon::Export),
+                                        ButtonVariant::Secondary,
+                                        false,
+                                        th,
+                                    )
+                                    .h(th.sz(24.0))
+                                    .px(px(8.0))
+                                    .text_size(th.sz(11.5))
+                                    .on_click(cx.listener(
+                                        move |this, _, _, cx| {
+                                            this.export_manually_marked_dialog(ko, true, false, cx);
+                                        },
+                                    )),
+                                ),
+                        ),
+                )
                 .child(unk_chips),
         );
     }

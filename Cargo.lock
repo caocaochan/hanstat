@@ -3302,7 +3302,7 @@ dependencies = [
 
 [[package]]
 name = "hanstat"
-version = "2026.1210.9"
+version = "2026.1210.10"
 dependencies = [
  "ab_glyph",
  "aho-corasick",

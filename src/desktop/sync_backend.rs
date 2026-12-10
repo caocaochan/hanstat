@@ -569,6 +569,38 @@ fn export_portable_reader_settings(
     ps
 }
 
+fn resolve_desktop_place(
+    revisions: &mut Revisions,
+    id: &str,
+    path: &std::path::Path,
+) -> Option<lan::Place> {
+    if let Some(place) = revisions.get(id) {
+        return Some(place);
+    }
+    let local = reading_stats::left_at(id)?;
+    if local.source.is_some() {
+        return None;
+    }
+    let input = hanstat::settings::Settings::load().inputs_for(path, Some(id));
+    let epub = hanstat_reading_core::epub::Epub::open_bounded(path, input.encoding, input.language)
+        .ok()?;
+    let spine_path = epub.spine.get(local.spine as usize)?;
+    let source = if local.offset == 0 {
+        0u32
+    } else {
+        let ch = hanstat_reading_core::tree::build(
+            &epub,
+            spine_path,
+            &mut hanstat_reading_core::tree::SheetCache::default(),
+        );
+        ch.source_for_counted_offset(local.offset as usize)
+    };
+    if reading_stats::update_place_source(id, local.spine, local.offset, source) {
+        let _ = reading_stats::save();
+    }
+    revisions.get(id)
+}
+
 fn build_lan_snapshot(
     store: &YeduStore,
     reader: &LanReaderState,
@@ -589,7 +621,7 @@ fn build_lan_snapshot(
             None
         };
         let place = if prefs.places {
-            revisions.get(&book.id)
+            resolve_desktop_place(revisions, &book.id, &book.path)
         } else {
             None
         };
@@ -695,7 +727,10 @@ fn build_transfer_plan(
 
     for offer in &proposal.upload {
         let local = shelf.iter().find(|b| b.id == offer.id);
-        let place = revisions.get(&offer.id);
+        let place = match local {
+            Some(book) => resolve_desktop_place(revisions, &offer.id, &book.path),
+            None => revisions.get(&offer.id),
+        };
         let left = reading_stats::left_at(&offer.id);
         expected.insert(offer.id.clone(), left);
         let file =
@@ -1591,7 +1626,7 @@ pub fn sync_dropbox_now_blocking(
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_else(|| format!("{}.{}", &id[..id.len().min(12)], format.extension()));
-        let place = revisions.get(id);
+        let place = resolve_desktop_place(&mut revisions, id, path);
         let saved_items = lan_saved::load_book(id);
         cloud_books.insert(
             id.clone(),
@@ -1706,7 +1741,11 @@ pub fn sync_dropbox_now_blocking(
                     saved_merged += 1;
                 }
                 if let Some(ref incoming) = bstate.place {
-                    let local_place = revisions.get(bid);
+                    let local_place = books
+                        .iter()
+                        .find(|(id, _, _)| id == bid)
+                        .and_then(|(_, _, path)| resolve_desktop_place(&mut revisions, bid, path))
+                        .or_else(|| revisions.get(bid));
                     match lan::compare_places(local_place.as_ref(), incoming) {
                         PlaceChange::Apply => {
                             if revisions.accept(bid, incoming.clone(), 0).is_ok() {
